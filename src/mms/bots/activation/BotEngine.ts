@@ -13821,24 +13821,41 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   }
 
   /**
-   * Which step of an unbroken exchange between bots the turn `row` is: for a chat turn another bot's message started,
-   * that message's place in the exchange (`fromBot.chain`, which crosses computers with it); for work, the step of the
-   * chat turn that handed it off; 0 for anything else (the owner's message, a thread's, a schedule, a wake, finished
-   * work), which starts a new exchange. Wakes never add to it, so a bot that wakes itself for weeks starts each exchange
-   * at one.
+   * The highest exchange count of the notices this turn read. Work, wakes and question defaults carry the count from
+   * their origin without adding to it. An owner message or Continue clears counts from before the renewal, including
+   * a wake that was still waiting. The dispatch records notices read at startup and through steering.
    */
-  private exchangeOf(row: BotActivationRow, depth = 0): number {
-    const chat = row.lane === 'chat' ? row : row.trigger.kind === 'work' ? this.store.activation(row.trigger.from) : undefined
-    if (chat?.lane !== 'chat') return 0
-    if (chat.trigger.kind === 'manual' && chat.trigger.fromBot) return Math.max(1, chat.trigger.fromBot.chain)
-    // A turn a wake (or a background command's end) started goes on from the turn that set it, adding nothing; so does
-    // the turn a question's default answer started, from the turn that asked. So answering from either is no way round
-    // the guard, and a bot that wakes itself from its owner's turn still starts at 0.
-    if (chat.idempotencyKey.startsWith('wake:')) return this.store.reminder(chat.idempotencyKey.slice('wake:'.length))?.exchange ?? 0
-    const asked = /^question:(.+):default$/.exec(chat.idempotencyKey)?.[1]
-    const asker = asked && depth < 8 ? this.store.question(asked)?.activationId : undefined
-    const from = asker ? this.store.activation(asker) : undefined
-    return from ? this.exchangeOf(from, depth + 1) : 0
+  private exchangeOf(row: BotActivationRow): number {
+    const renewedAt = this.store.chainBudgetFrom(row.botId).at
+    const pending = [row]
+    const seen = new Set<string>()
+    let exchange = 0
+    for (let turn = pending.pop(); turn; turn = pending.pop()) {
+      if (seen.has(turn.id)) continue
+      seen.add(turn.id)
+      if (turn.lane !== 'chat') {
+        const from = turn.trigger.kind === 'work' ? this.store.activation(turn.trigger.from) : undefined
+        if (from?.lane === 'chat') pending.push(from)
+        continue
+      }
+      for (const id of this.store.dispatch(turn.id, 1)?.prompt.merged ?? []) {
+        const notice = this.store.activation(id)
+        if (notice) pending.push(notice)
+      }
+      if (renewedAt > turn.createdAt) continue
+      if (turn.trigger.kind === 'manual' && turn.trigger.fromBot) {
+        exchange = Math.max(exchange, 1, turn.trigger.fromBot.chain)
+      } else if (turn.idempotencyKey.startsWith('wake:')) {
+        const wake = this.store.reminder(turn.idempotencyKey.slice('wake:'.length))
+        if (wake && renewedAt <= wake.createdAt) exchange = Math.max(exchange, wake.exchange)
+      } else {
+        const asked = /^question:(.+):default$/.exec(turn.idempotencyKey)?.[1]
+        const asker = asked ? this.store.question(asked)?.activationId : undefined
+        const from = asker ? this.store.activation(asker) : undefined
+        if (from) pending.push(from)
+      }
+    }
+    return exchange
   }
 
   /**
@@ -13912,9 +13929,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       if (tapped.text === undefined || tapped.text !== now)
         throw new BotEngineError('invalid_params', `Saved ask ${input.handoff} reads differently from the choice your owner tapped. Nothing was sent: ask them again with a new handoff choice.`)
     }
-    // The owner's Continue (or message) after this turn began starts the exchange again from it.
-    const renewed = this.store.chainBudgetFrom(botId).at > row.createdAt
-    const chain = renewed ? 1 : this.exchangeOf(row) + 1
+    const chain = this.exchangeOf(row) + 1
     if (target.paused) throw new BotEngineError('bot_paused', `${target.name} is paused, so it reads no messages now. Nothing was sent: tell your owner instead.`)
     if (target.elsewhere?.offline) throw new BotEngineError('computer_offline', `${target.elsewhere.computer} is offline, so ${target.name} can't get messages now. Nothing was sent: tell your owner instead.`)
     const entry = this.entry(botId)

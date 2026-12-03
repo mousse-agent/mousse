@@ -23,7 +23,7 @@ import { questionAsksOf } from '../../src/shared/bots/personal/questions'
 import { BOT_THREADS_READ_ONLY_TURN_NOTE } from '../../src/mms/bots/instructions'
 import { MAX_BOT_EXCHANGE_MESSAGES, MAX_BOT_MESSAGE_CHARS, botMessageFrom } from '../../src/shared/bots/personal/botMessages'
 import { rollUpChips } from '../../src/shared/bots/personal/chips'
-import { botFixture, chatOf, createBot, finish, flush, PI, start, type BotFixture } from './botFixture'
+import { atExchangeLimit, botFixture, chatOf, createBot, finish, flush, PI, start, type BotFixture } from './botFixture'
 
 
 let f: BotFixture
@@ -321,6 +321,32 @@ describe('bots can\'t loop on each other', () => {
     expect(await send(alpha, got.activation.id, 'Plusy', 'Thanks, all forty noted.')).toEqual({ to: 'Plusy' })
   })
 
+  it.each(['at startup', 'by steering'] as const)('a bot message at the limit holds the reply when batched %s', async (delivery) => {
+    const first = await chat(plusy, 'Tell Alpha everything.', 'm1')
+    await send(plusy, first.activation.id, 'Alpha', 'First finding.')
+    const running = await messageTurn(alpha)
+    await send(plusy, first.activation.id, 'Alpha', 'Second finding.')
+    await send(plusy, first.activation.id, 'Alpha', 'Last finding in a long exchange.')
+    const last = messageTurns(alpha).find((row) => row.trigger.input.includes('Last finding'))!
+    atExchangeLimit(f, last.id)
+
+    let reader = running
+    if (delivery === 'at startup') {
+      await finish(f, running.payload, 'completed', { text: 'Noted.' })
+      reader = await messageTurn(alpha)
+      expect(reader.prepared.prompt).toContain('Second finding.')
+      expect(reader.prepared.prompt).toContain('Last finding in a long exchange.')
+    } else {
+      const steer = reader.prepared.steer!
+      const taken = steer.take()!
+      expect(taken.text).toContain('Second finding.')
+      expect(taken.text).toContain('Last finding in a long exchange.')
+      steer.accepted(taken.token)
+    }
+    expect(await send(alpha, reader.activation.id, 'Plusy', 'Thanks for the findings.')).toMatchObject({ held: { holdId: expect.any(String) } })
+    expect(messageRows(plusy)).toHaveLength(0)
+  })
+
   it('work started in a turn a bot\'s message started carries the count on', async () => {
     const first = await chat(plusy, 'Tell Alpha.', 'm1')
     await send(plusy, first.activation.id, 'Alpha')
@@ -353,21 +379,54 @@ describe('bots can\'t loop on each other', () => {
     expect((await messageTurn(plusy)).activation.trigger).toMatchObject({ fromBot: { name: 'Alpha', chain: 2 } })
   })
 
-  it('the turn a question\'s default answer starts goes on with the exchange of the turn that asked', async () => {
+  it.each(['write before setting', 'write while waiting', 'Continue while waiting'] as const)('a wake starts a fresh exchange after renewal (%s)', async (renewal) => {
     const first = await chat(plusy, 'Tell Alpha.', 'm1')
     await send(plusy, first.activation.id, 'Alpha')
     await finish(f, first.payload, 'completed', { text: 'Told Alpha.' })
     const got = await messageTurn(alpha)
+    atExchangeLimit(f, got.activation.id)
+    const write = async () => {
+      f.clock.now += 1_000
+      const turn = await chat(alpha, 'Keep going.', 'm2')
+      await finish(f, turn.payload, 'completed', { text: 'Will do.' })
+    }
+    if (renewal === 'write before setting') await write()
+    const set = await f.bots.tools.wakes!.add(alpha, got.activation.id, { brief: 'Check again.', dueAt: new Date(f.clock.now + 60_000).toISOString() }) as { wakeId: string }
+    if (renewal === 'write while waiting') await write()
+    if (renewal === 'Continue while waiting') {
+      const answer = await send(alpha, got.activation.id, 'Plusy', 'Here is what I found.')
+      expect(answer.held).toBeDefined()
+      f.clock.now += 1_000
+      expect(await f.bots.service.answerChainHold(alpha, answer.held!.holdId, 'continue')).toMatchObject({ sent: 1 })
+      const continued = await messageTurn(plusy)
+      await finish(f, continued.payload, 'completed', { text: 'Noted.' })
+    }
+    await finish(f, got.payload, 'completed', { text: 'I will check again.' })
+    f.clock.now += 60_000
+    await f.bots.deliverDueReminders()
+    const woke = f.store.listActivations(alpha).find((row) => row.idempotencyKey === `wake:${set.wakeId}`)!
+    await start(f, woke.id)
+    expect(await send(alpha, woke.id, 'Plusy', 'Still broken.')).toEqual({ to: 'Plusy' })
+    expect((await messageTurn(plusy)).activation.trigger).toMatchObject({ fromBot: { chain: 1 } })
+  })
+
+  it('a series of nine question defaults carries the original exchange through to the reply', async () => {
+    const first = await chat(plusy, 'Tell Alpha.', 'm1')
+    await send(plusy, first.activation.id, 'Alpha')
+    await finish(f, first.payload, 'completed', { text: 'Told Alpha.' })
+    let got = await messageTurn(alpha)
     const asks = questionAsksOf({ question: 'Which flat?', choices: ['Flat A', 'Flat B'], ifNoAnswer: 'default', default: 'Flat A', after: 30 })
     if (!Array.isArray(asks)) throw new Error(asks.problem)
-    expect(f.bots.tools.questions!.ask(alpha, got.activation.id, asks)).toMatchObject({ asked: true })
-    await finish(f, got.payload, 'completed', { text: 'I asked.' })
-    f.clock.now += 31 * 60_000
-    await f.bots.deliverDueReminders()
-    await flush()
-    const defaulted = f.store.listActivations(alpha).find((row) => /^question:.+:default$/.test(row.idempotencyKey))!
-    await start(f, defaulted.id)
-    expect(await send(alpha, defaulted.id, 'Plusy', 'Went with Flat A.')).toEqual({ to: 'Plusy' })
+    for (let step = 0; step < 9; step += 1) {
+      expect(f.bots.tools.questions!.ask(alpha, got.activation.id, asks)).toMatchObject({ asked: true })
+      await finish(f, got.payload, 'completed', { text: 'I asked.' })
+      f.clock.now += 31 * 60_000
+      await f.bots.deliverDueReminders()
+      await flush()
+      const activation = f.store.laneActivations(alpha, 'chat', ['running']).find((row) => /^question:.+:default$/.test(row.idempotencyKey))!
+      got = { activation, ...(await start(f, activation.id)) }
+    }
+    expect(await send(alpha, got.activation.id, 'Plusy', 'Went with Flat A.')).toEqual({ to: 'Plusy' })
     expect((await messageTurn(plusy)).activation.trigger).toMatchObject({ fromBot: { name: 'Alpha', chain: 2 } })
   })
 
