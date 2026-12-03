@@ -196,20 +196,6 @@
       ],
       "claimedAt": "2026-12-03T11:00:16.835Z",
       "expiresAt": "2026-12-03T13:00:16.835Z"
-    },
-    {
-      "task": "wake-on-thread-archived",
-      "session": "Animatrix-13ea05",
-      "machine": "Animatrix",
-      "branch": "wake-on-thread-archived",
-      "paths": [
-        "src/mms/bots/wakeSources.ts",
-        "src/mms/wakes",
-        "src/mms/run/mcp/appTools/threadWakes.ts",
-        "src/shared/bots/personal/wakes.ts"
-      ],
-      "claimedAt": "2026-12-03T19:47:02.646Z",
-      "expiresAt": "2026-12-03T21:47:02.646Z"
     }
   ]
 }
