@@ -111,6 +111,9 @@ describe('commandContextFromDom app state', () => {
     const work = { threadId: 'thread-1', items: [], providerWork: true }
     expect(commandContextFromDom(null, state({ turnStates: idle, backgroundWorkByThread: { 'thread-1': work } }), noOverlay).runActive).toBe(true)
     expect(commandContextFromDom(null, state({ turnStates: idle, backgroundWorkByThread: { other: work } }), noOverlay).runActive).toBe(false)
+    // Scheduled jobs its agent made outlive its Stop: alone, they leave nothing to stop.
+    const jobs = { threadId: 'thread-1', items: [], providerWork: false, jobs: [{ id: 'job-1', name: 'Nightly', schedule: { kind: 'interval' as const, minutes: 60 }, nextRunAt: null }] }
+    expect(commandContextFromDom(null, state({ turnStates: idle, backgroundWorkByThread: { 'thread-1': jobs } }), noOverlay).runActive).toBe(false)
   })
 
   it('counts a thread waiting for its subagents as a run Stop can end', () => {

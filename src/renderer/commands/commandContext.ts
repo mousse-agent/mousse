@@ -1,5 +1,6 @@
 import type { CommandContext, OverlayScope } from '../../shared/commands'
 import { isRunningSubagent } from '../../shared/subagents'
+import { hasStoppableWork } from '../../shared/backgroundWork'
 import { isTurnStoppable } from '../../shared/types'
 import { selectSubagents } from '../hooks/useSubagents'
 import type { useAppStore } from '../stores/appStore'
@@ -48,9 +49,9 @@ export function commandContextFromDom(
     overlay: overlays.modalOpen ? 'modal' : (stack[stack.length - 1] ?? null),
     threadOpen: state.activeThreadId !== null,
     // A thread waiting for its subagents or its background work (monitors, commands, holds, the provider's own) can be
-    // stopped too: Stop then stops them.
+    // stopped too: Stop then stops them. Its scheduled jobs alone are not: they outlive its Stop.
     runActive: isTurnStoppable(turn) || selectSubagents(state, state.activeThreadId).some(isRunningSubagent) ||
-      Boolean(state.activeThreadId && state.backgroundWorkByThread?.[state.activeThreadId]),
+      Boolean(state.activeThreadId && hasStoppableWork(state.backgroundWorkByThread?.[state.activeThreadId])),
     mainAreaOpen: state.mainAreaOpen,
     projectsMode: state.sidebarMode === 'projects',
     inFilesPanel: Boolean(target?.closest('.files-panel')),

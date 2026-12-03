@@ -797,7 +797,10 @@ export class ScheduledJobService extends EventEmitter {
       // Jobs this process is already running are not claimed again, and a catch-up after downtime starts a few
       // runs per tick, not every overdue job in the same second; the rest stay due and follow shortly.
       this.sweepWebhookPayloadsIfDue()
-      const dueJobs = this.store.claimDueJobs(tickAt, { limit: MAX_STARTS_PER_TICK, skipJobIds: new Set(this.inFlight.keys()), ...(this.downtime ? { downtime: this.downtime } : {}) })
+      let saved = false
+      const dueJobs = this.store.claimDueJobs(tickAt, { limit: MAX_STARTS_PER_TICK, skipJobIds: new Set(this.inFlight.keys()), ...(this.downtime ? { downtime: this.downtime } : {}), onSaved: () => { saved = true } })
+      // What the tick changed (a job that ended at its time, a timed pause that ended, a claim) is told like any other change.
+      if (saved) this.emitUpdated()
       if (dueJobs.length >= MAX_STARTS_PER_TICK) this.scheduleCatchUp()
       for (const job of dueJobs) {
         if (job.runClaim) this.ownedRunClaims.set(job.id, job.runClaim.token)

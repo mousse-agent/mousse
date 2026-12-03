@@ -116,7 +116,7 @@ import { runningListText, runningNote, type RunningRegistry, type RunningScope, 
 import type { MonitorSummary, ThreadMonitors } from '../monitors/ThreadMonitors'
 import type { ThreadWakes } from '../wakes/ThreadWakes'
 import { PR_WATCH_BACKGROUND_PREFIX, type PullRequestWatchService } from '../git/PullRequestWatchService'
-import { PROVIDER_BACKGROUND_ID, type ThreadBackgroundWork } from '../../shared/backgroundWork'
+import { PROVIDER_BACKGROUND_ID, type BackgroundScheduledJob, type ThreadBackgroundWork } from '../../shared/backgroundWork'
 import { oneLineLabel, type ArchiveBlocker, type ArchiveBlockerKind } from '../../shared/archiveBlockers'
 import { agentMessage, AppToolTurns, createAppToolRegistry, type AgentAccessResult, type LacksReport, McpToolError, type BotAppToolDeps, type BotMemoryToolHost, type AgentApprovalResult, type OwnerReplyResult, type AgentArchiveResult, type AgentArchiveOwnResult, type AgentCreatedThread, type AgentRemoteThreadRequest, type AgentRemoteThreadResult, type RemoteProjectCandidate, type AgentQueueCommand, type AgentQueueResult, type AgentScheduleHost, type AgentRunCommandResult, type AgentSendResult, type AgentThreadRequest, type ApprovalRequestInfo, type AppToolHost, type RemoteThreadsHost, type AppToolTurn, type McpCaller, type QueueSnapshot, type ToolRegistry, userMcpProxy } from '../run/mcp/appTools'
 import { AGENT_THREAD_COMMAND, AGENT_THREAD_CREATED_ACTION, AGENT_THREAD_REPAIR_WINDOW_MS, agentThreadFingerprint, readAgentThreadReceipt, type AgentThreadIntent } from './agentThreadIntent'
@@ -255,6 +255,7 @@ import {
   type UserQuestionAnswers,
   type AnsweredQuestion,
   type ScheduledRunAgent,
+  type ScheduledJob,
   type ScheduledJobHeldTo,
   type ThreadNativeHelper,
   DEFAULT_CHAT_MODE,
@@ -343,6 +344,7 @@ import { readLinkedCheckout } from '../git/worktreeHeadFiles'
 import { hasLocalWorktreeCommits } from '../git/worktreeObjectFiles'
 import { recordCheckoutIdentity, sameCheckout } from '../workspace/checkoutIdentity'
 import { findWorktreeOwner } from '../scheduled/validateJobOptions'
+import { scheduledJobsByThread } from '../scheduled/threadJobs'
 import { jobPermissionRequest } from '../scheduled/jobPermission'
 import { occurrenceResultOfRun, scheduledReceiptId, type ScheduledRunProbe } from '../scheduled/ScheduledJobStore'
 import { UndoService } from '../actions/UndoService'
@@ -2223,6 +2225,23 @@ export class OrchestratorService extends EventEmitter {
     this.pullRequestWatch = watch
   }
 
+  /** The scheduled jobs each thread's agent made, as the scheduler last listed them (`setScheduledJobList`). */
+  private jobsByThread = new Map<string, BackgroundScheduledJob[]>()
+
+  /**
+   * The scheduler's jobs changed (made, edited, paused, resumed, deleted, run, ended): each thread whose own jobs look
+   * different now is told (`thread.backgroundWork`). Kept here so reading a thread's background work never reads the
+   * job files.
+   */
+  setScheduledJobList(jobs: readonly ScheduledJob[]): void {
+    const next = scheduledJobsByThread(jobs, new Date(), (threadId) => this.isLocalOnly(threadId))
+    const before = this.jobsByThread
+    this.jobsByThread = next
+    for (const threadId of new Set([...before.keys(), ...next.keys()])) {
+      if (JSON.stringify(before.get(threadId)) !== JSON.stringify(next.get(threadId))) this.backgroundWorkChanged(threadId)
+    }
+  }
+
   /** The thread's background work at a glance (counts and the latest event), or undefined when nothing runs. */
   monitorSummary(threadId: string): MonitorSummary | undefined {
     if (!this.monitors?.has(threadId)) return undefined
@@ -2266,12 +2285,15 @@ export class OrchestratorService extends EventEmitter {
           until: ''
         }]
       : []
+    // The jobs its agent made outlive it: listed apart from the items, never counted as busy.
+    const jobs = this.jobsByThread.get(threadId)
     return {
       threadId,
       items: [...items, ...wakes, ...prWatchItems],
       providerWork: this.providerBackground.has(threadId),
       ...(latest ? { latest } : {}),
-      ...(this.runEngine ? { busy: this.threadBusy(this.runEngine, threadId) } : {})
+      ...(this.runEngine ? { busy: this.threadBusy(this.runEngine, threadId) } : {}),
+      ...(jobs?.length ? { jobs } : {})
     }
   }
 

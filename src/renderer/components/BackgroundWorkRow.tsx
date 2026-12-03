@@ -1,11 +1,13 @@
 import { Fragment, useEffect, useRef, useState, type ComponentType, type ReactNode } from 'react'
-import { Activity, Bell, ChevronDown, ChevronRight, Clock, Stop, Terminal, X } from '../lib/icons'
+import { Activity, Bell, ChevronDown, ChevronRight, Clock, Repeat, Stop, Terminal, X } from '../lib/icons'
 import { isRunningSubagent, type SubagentSummary } from '../../shared/subagents'
 import {
   PROVIDER_BACKGROUND_ID,
   backgroundCounts,
   backgroundHeadline,
+  isKnownItem,
   type BackgroundCounts,
+  type BackgroundScheduledJob,
   type BackgroundWorkItem,
   type ThreadBackgroundWork
 } from '../../shared/backgroundWork'
@@ -21,16 +23,21 @@ import { useNativeSubagents } from '../hooks/useNativeSubagents'
 import { useNativeSubagentViewStore } from '../stores/nativeSubagentViewStore'
 import { openSubagentThread } from '../lib/sideThreadActions'
 import { useSubagents } from '../hooks/useSubagents'
+import { useNewDay } from '../hooks/useNewDay'
 import { samePlainData, useAppStore } from '../stores/appStore'
 import { BANNER_MAX_DEPTH, collectNeedingInput, type NeedingInput } from './subagentBannerLogic'
 import { BackgroundWorkIsland } from './BackgroundWorkIsland'
+import { describeSchedule, relativeWhen } from '../../shared/scheduleLabel'
 import './subagentComposerBanner.css'
 import './backgroundWorkRow.css'
+
+/** The kinds of work a line can be, besides a subagent: each has its own icon. */
+export type BackgroundMarkKind = 'command' | 'monitor' | 'waiting' | 'wake' | 'schedule'
 
 /** What a line's leading mark is: a subagent's provider circle, or the kind of work it is. */
 export type BackgroundLineMark =
   | { kind: 'avatar'; providerId: string; tone: SubagentBadgeTone }
-  | { kind: 'command' | 'monitor' | 'waiting' | 'wake' }
+  | { kind: BackgroundMarkKind }
 
 /** One line of the Details list: what it is, a word for its kind, what hovering tells, and how it is opened or stopped. */
 export interface BackgroundLine {
@@ -66,7 +73,7 @@ const KIND_WORDS: Record<BackgroundWorkItem['kind'], string> = {
   wake: 'Wake-up'
 }
 
-const KIND_MARKS: Record<BackgroundWorkItem['kind'], 'command' | 'monitor' | 'waiting' | 'wake'> = {
+const KIND_MARKS: Record<BackgroundWorkItem['kind'], BackgroundMarkKind> = {
   command: 'monitor',
   url: 'monitor',
   background: 'command',
@@ -74,11 +81,12 @@ const KIND_MARKS: Record<BackgroundWorkItem['kind'], 'command' | 'monitor' | 'wa
   wake: 'wake'
 }
 
-const MARK_ICONS: Record<'command' | 'monitor' | 'waiting' | 'wake', ComponentType<{ size?: number; className?: string; 'aria-hidden'?: boolean | 'true' }>> = {
+const MARK_ICONS: Record<BackgroundMarkKind, ComponentType<{ size?: number; className?: string; 'aria-hidden'?: boolean | 'true' }>> = {
   command: Terminal,
   monitor: Activity,
   waiting: Clock,
-  wake: Bell
+  wake: Bell,
+  schedule: Repeat
 }
 
 const clock = (iso: string): string => new Date(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
@@ -95,6 +103,8 @@ const msOf = (iso: string | null | undefined): number | undefined => {
 export interface BackgroundLineActions {
   stopSubagent: (childThreadId: string) => void
   stopItem: (id: string) => void
+  /** Opens a scheduled job where automations are managed; absent (a thread on another computer), its line only shows. */
+  openJob?: (jobId: string) => void
   openSubagent?: (childThreadId: string) => void
   openNative?: (toolCallId: string) => void
 }
@@ -108,8 +118,9 @@ export interface BackgroundLineSources {
 
 /**
  * The Details list: running subagents first (Mousse's, then the runtime's own), then the thread's own background
- * work, then the provider's. The provider's line stands for its background agents and shells; while one of its
- * agents is listed by name, that line is left out, since the agent is what it was.
+ * work, then the provider's, then the scheduled jobs its agent made. The provider's line stands for its background
+ * agents and shells; while one of its agents is listed by name, that line is left out, since the agent is what it was.
+ * A job's line opens it in Automations and has no Stop: it outlives the thread, and is paused or deleted there.
  */
 export function backgroundLines(
   subagents: readonly SubagentSummary[],
@@ -150,7 +161,7 @@ export function backgroundLines(
         ...(actions.openNative ? { open: () => actions.openNative!(card.toolCallId) } : {})
       }
     }),
-    ...(work?.items ?? []).map((item): BackgroundLine => {
+    ...(work?.items ?? []).filter(isKnownItem).map((item): BackgroundLine => {
       const wakes = item.kind === 'wake'
         ? (item.waitsFor ? (item.until ? `Wakes ${item.waitsFor}, or at ${when(item.until)} at the latest` : `Wakes ${item.waitsFor}`) : `Wakes at ${when(item.until)}`)
         : undefined
@@ -179,8 +190,29 @@ export function backgroundLines(
           note: 'Background agents or shells',
           stop: () => actions.stopItem(PROVIDER_BACKGROUND_ID)
         }]
-      : [])
+      : []),
+    ...(work?.jobs ?? []).map((job): BackgroundLine => {
+      const note = jobNote(job)
+      return {
+        key: `job:${job.id}`,
+        title: job.name,
+        kind: 'Scheduled job',
+        mark: { kind: 'schedule' },
+        tooltip: actions.openJob ? `Open ${job.name} in Automations` : note,
+        note,
+        ...(actions.openJob ? { open: () => actions.openJob!(job.id) } : {})
+      }
+    })
   ]
+}
+
+/** "Every day at 9:00 · next tomorrow 9:00", "Paused · Every 2 hours": its cadence, and when it runs next. */
+export function jobNote(job: BackgroundScheduledJob, now: Date = new Date()): string {
+  const cadence = describeSchedule(job.schedule, now)
+  if (job.paused) return `Paused · ${cadence}`
+  // A one-off already says when.
+  const next = job.schedule.kind !== 'once' && job.nextRunAt ? relativeWhen(job.nextRunAt, now) : ''
+  return next ? `${cadence} · next ${next}` : cadence
 }
 
 /**
@@ -192,12 +224,16 @@ export function stripCounts(work: ThreadBackgroundWork | undefined, runningSubag
   return runningNative && work?.providerWork ? { ...counts, commands: Math.max(0, counts.commands - 1) } : counts
 }
 
-/** "4 running, 1 wake-up": what runs, then the wake-ups still to come; "1 wake-up set" when only wake-ups are. */
+/**
+ * "4 running, 1 wake-up, 1 scheduled job": what runs, then the wake-ups still to come and the scheduled jobs; "1 wake-up
+ * set" when only wake-ups are.
+ */
 export function runningCount(counts: BackgroundCounts): string {
   const running = counts.subagents + counts.commands + counts.monitors
   const wakes = counts.wakes ? `${counts.wakes} ${counts.wakes === 1 ? 'wake-up' : 'wake-ups'}` : ''
-  if (!running) return wakes ? `${wakes} set` : ''
-  return wakes ? `${running} running, ${wakes}` : `${running} running`
+  const jobs = counts.jobs ? `${counts.jobs} ${counts.jobs === 1 ? 'scheduled job' : 'scheduled jobs'}` : ''
+  if (!running && !jobs) return wakes ? `${wakes} set` : ''
+  return [running ? `${running} running` : '', wakes, jobs].filter(Boolean).join(', ')
 }
 
 /** The line the island shows first: the work that reported last, else the first line. */
@@ -288,7 +324,7 @@ export function BackgroundWorkRowView({ headline, lines, open, onToggle, onStopA
   const avatars = lines.filter((line) => line.mark.kind === 'avatar')
   const shown = avatars.slice(0, STACK_LIMIT)
   const extra = avatars.length - shown.length
-  const onlyWakes = lines.length > 0 && lines.every((line) => line.mark.kind === 'wake')
+  const onlyWakes = lines.length > 0 && lines.every((line) => line.mark.kind === 'wake' || line.mark.kind === 'schedule')
   return (
     <div className="composer-banner background-work" role="status" aria-label="Background work" data-open={open || undefined}>
       <div className="background-work-head">
@@ -401,11 +437,13 @@ function WatchBelow({ threadId, depth }: { threadId: string; depth: number }) {
  * The island above a thread's composer, from its subagents (Mousse's and its runtime's own, and the questions asked
  * below them), and the background work the daemon pushed; nothing while none runs.
  */
-export function BackgroundWorkRow({ threadId, subagents, work, onStopAll }: {
+export function BackgroundWorkRow({ threadId, subagents, work, onStopAll, openJob }: {
   threadId: string
   subagents: readonly SubagentSummary[]
   work: ThreadBackgroundWork | undefined
   onStopAll: () => void
+  /** Opens one of its scheduled jobs in Automations; absent for a thread on another computer, whose jobs are kept there. */
+  openJob?: (jobId: string) => void
 }) {
   const [open, setOpen] = useState(false)
   const heldAsking = useRef<NeedingInput[]>([])
@@ -426,12 +464,15 @@ export function BackgroundWorkRow({ threadId, subagents, work, onStopAll }: {
         stopSubagent: (childThreadId) => void window.mousse.orchestrator.abort(childThreadId),
         stopItem: (id) => void window.mousse.threads.stopBackground(threadId, id),
         openSubagent: (childThreadId) => void openSubagentThread(childThreadId),
-        openNative: (toolCallId) => showNative({ threadId, toolCallId })
+        openNative: (toolCallId) => showNative({ threadId, toolCallId }),
+        ...(openJob ? { openJob } : {})
       }, { native, inheritedProvider }), asking, (id) => void openSubagentThread(id))
     : []
   const timed = (line: BackgroundLine) => line.since !== undefined || line.due !== undefined
   // The clock runs only while a time shows: the open list's, the closed island's one line, or a countdown ring.
   const now = useBackgroundWorkNow(open ? lines.some(timed) : (lines.length === 1 && timed(lines[0]!)) || lines.some((line) => line.due))
+  // A job's next run is said relative to today ("next tomorrow 9:00"): it moves on at midnight.
+  useNewDay(Boolean(work?.jobs?.length))
   if (!headline || !lines.length) return null
   const first = firstLineKey(lines, work)
   return (
@@ -447,7 +488,8 @@ export function BackgroundWorkRow({ threadId, subagents, work, onStopAll }: {
         open={open}
         onToggle={() => setOpen((value) => !value)}
         onClose={() => setOpen(false)}
-        onStopAll={onStopAll}
+        // Scheduled jobs alone leave nothing for Stop all to stop: they outlive the thread's Stop.
+        {...(lines.some((line) => line.mark.kind !== 'schedule') ? { onStopAll } : {})}
         now={now}
       />
     </>

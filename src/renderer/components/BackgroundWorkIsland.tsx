@@ -1,21 +1,24 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ComponentType } from 'react'
-import { Activity, Bell, ChevronDown, ChevronRight, ChevronUp, Clock, Stop, Terminal, X } from '../lib/icons'
+import { Activity, Bell, ChevronDown, ChevronRight, ChevronUp, Clock, Repeat, Stop, Terminal, X } from '../lib/icons'
 import { ProviderIcon } from '../lib/providerIcons'
 import { motionOff, scaleMotionMs, useMotionScale } from '../lib/motion'
 import { formatElapsed } from '../chat/components/agent-elements/tools/subagent-card-logic'
 import { CopyIconButton } from '../chat/components/agent-elements/tools/copy-icon-button'
-import type { BackgroundLine } from './BackgroundWorkRow'
+import type { BackgroundLine, BackgroundMarkKind } from './BackgroundWorkRow'
 import './backgroundWorkIsland.css'
 
 /** How long the closed island shows one line before the next. */
 export const ISLAND_TURN_MS = 4000
 
-/** What a line's ring is coloured by: a subagent (or one that needs you), a command, a monitor or hold, a wake-up. */
-export type RingTone = 'agent' | 'attention' | 'command' | 'monitor' | 'wake'
+/**
+ * What a line's ring is coloured by: a subagent (or one that needs you), a command, a monitor or hold, a wake-up, a
+ * scheduled job.
+ */
+export type RingTone = 'agent' | 'attention' | 'command' | 'monitor' | 'wake' | 'schedule'
 
 /**
  * How a line's ring draws: an arc going round while it works, the share of a timed wake-up's wait still to go, or a
- * still ring (a subagent that needs you, a wake-up that waits for an event).
+ * still ring (a subagent that needs you, a wake-up that waits for an event, a scheduled job: nothing of it runs now).
  */
 export function lineRing(line: BackgroundLine, now: number): { tone: RingTone; spin: boolean; left?: number } {
   const { mark } = line
@@ -25,6 +28,7 @@ export function lineRing(line: BackgroundLine, now: number): { tone: RingTone; s
     const left = (line.due.at - now) / (line.due.at - line.due.from)
     return { tone: 'wake', spin: false, left: Math.min(1, Math.max(0, left)) }
   }
+  if (mark.kind === 'schedule') return { tone: 'schedule', spin: false }
   return { tone: mark.kind === 'command' ? 'command' : 'monitor', spin: true }
 }
 
@@ -44,9 +48,9 @@ export function lineTime(line: BackgroundLine, now: number | undefined): string 
   return null
 }
 
-/** The words after a line's title on the closed island: a subagent's state or a wake-up's time, else its kind. */
+/** The words after a line's title on the closed island: a subagent's state, a wake-up's or a job's time, else its kind. */
 export function islandNote(line: BackgroundLine): string {
-  return (line.mark.kind === 'avatar' || line.mark.kind === 'wake') && line.note ? line.note : line.kind
+  return (line.mark.kind === 'avatar' || line.mark.kind === 'wake' || line.mark.kind === 'schedule') && line.note ? line.note : line.kind
 }
 
 /** Most subagents the open list shows before a "N more subagents" line that shows the rest. */
@@ -89,11 +93,12 @@ export function islandTurns(lines: readonly BackgroundLine[]): IslandTurn[] {
 /** "1 has a question", "2 have questions". */
 const questionsText = (count: number): string => (count === 1 ? '1 has a question' : `${count} have questions`)
 
-const KIND_ICONS: Record<'command' | 'monitor' | 'waiting' | 'wake', ComponentType<{ size?: number; 'aria-hidden'?: boolean | 'true' }>> = {
+const KIND_ICONS: Record<BackgroundMarkKind, ComponentType<{ size?: number; 'aria-hidden'?: boolean | 'true' }>> = {
   command: Terminal,
   monitor: Activity,
   waiting: Clock,
-  wake: Bell
+  wake: Bell,
+  schedule: Repeat
 }
 
 /**
@@ -202,7 +207,8 @@ interface BackgroundWorkIslandProps {
   open: boolean
   onToggle: () => void
   onClose: () => void
-  onStopAll: () => void
+  /** Stops all of it, as the thread's Stop; absent when nothing listed would stop (only scheduled jobs). */
+  onStopAll?: () => void
   /** Current time, for running times and countdowns. */
   now: number
 }
@@ -321,10 +327,12 @@ export function BackgroundWorkIsland({ headline, count, lines, firstKey, open, o
           <div className="bgi-panel">
             <div className="bgi-head">
               <span className="bgi-count">{count}</span>
-              <button type="button" className="bgi-stop-all" title="Stop all background work" onClick={onStopAll}>
-                <Stop size={12} aria-hidden="true" />
-                Stop all
-              </button>
+              {onStopAll && (
+                <button type="button" className="bgi-stop-all" title="Stop all background work" onClick={onStopAll}>
+                  <Stop size={12} aria-hidden="true" />
+                  Stop all
+                </button>
+              )}
               <button type="button" className="bgi-icon-btn" aria-label="Hide details" aria-expanded="true" title="Hide details" onClick={() => { refocus.current = true; onToggle() }}>
                 <ChevronDown size={16} aria-hidden="true" />
               </button>

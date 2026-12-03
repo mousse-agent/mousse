@@ -3146,6 +3146,8 @@ export class MmsProfileServices {
         if (seen.get(botId) !== botSchedulesSeen.get(botId)) this.personalBots?.schedulesEdited(botId)
       }
       botSchedulesSeen = seen
+      // The jobs a thread's agent made show with that thread's background work, kept current as they change.
+      this.orchestrator.setScheduledJobList(jobs as ScheduledJob[])
       // A change to the jobs (a rotated or removed secret, a deleted job) applies to the listener at once.
       this.webhookSecretCache.invalidate()
       this.reconcileScheduledWebhookListener(jobs as ScheduledJob[])
@@ -3153,6 +3155,12 @@ export class MmsProfileServices {
     this.scheduled.on('status', (status) => {
       this.events.emit({ channel: 'scheduled:status', data: status })
     })
+    try {
+      this.orchestrator.setScheduledJobList(this.scheduled.listJobs())
+    } catch (error) {
+      // The jobs are listed with the next change instead.
+      console.warn('scheduled jobs could not be read for the threads that made them', { error: error instanceof Error ? error.message : String(error) })
+    }
   }
 
   /** True when at least one job has a webhook (the listener has a reason to run). */

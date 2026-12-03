@@ -6,6 +6,7 @@ import { ActionsSection } from './ActionsSection'
 import { DeviceSection } from './DeviceSection'
 import { GitSection } from './GitSection'
 import { LineageSection } from './LineageSection'
+import { ScheduledJobsSection } from './ScheduledJobsSection'
 import { StartedThreadsSection } from './StartedThreadsSection'
 import { TodoSection } from './TodoSection'
 import {
@@ -32,6 +33,7 @@ export function SideCardSections({ threadId, projectId }: SideCardSectionsProps)
       <TodoSection threadId={threadId} projectId={projectId} />
       <GitSection threadId={threadId} projectId={projectId} />
       <ActionsSection threadId={threadId} projectId={projectId} />
+      <ScheduledJobsSection threadId={threadId} projectId={projectId} />
       <LineageSection threadId={threadId} projectId={projectId} />
       <StartedThreadsSection threadId={threadId} projectId={projectId} />
     </>

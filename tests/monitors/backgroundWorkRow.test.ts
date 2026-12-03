@@ -6,9 +6,9 @@
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { BackgroundWorkRow, backgroundLines, firstLineKey, runningCount } from '../../src/renderer/components/BackgroundWorkRow'
+import { BackgroundWorkRow, backgroundLines, firstLineKey, jobNote, runningCount } from '../../src/renderer/components/BackgroundWorkRow'
 import { ISLAND_TURN_MS, lineRing, lineTime } from '../../src/renderer/components/BackgroundWorkIsland'
-import { PROVIDER_BACKGROUND_ID, backgroundCounts, backgroundHeadline, type BackgroundWorkItem, type ThreadBackgroundWork } from '../../src/shared/backgroundWork'
+import { PROVIDER_BACKGROUND_ID, backgroundCounts, backgroundHeadline, type BackgroundScheduledJob, type BackgroundWorkItem, type ThreadBackgroundWork } from '../../src/shared/backgroundWork'
 import type { SubagentSummary } from '../../src/shared/subagents'
 import { useAppStore } from '../../src/renderer/stores/appStore'
 import { openSubagentThread } from '../../src/renderer/lib/sideThreadActions'
@@ -27,25 +27,38 @@ const item = (id: string, kind: BackgroundWorkItem['kind'], description = id): B
   id, kind, description, startedAt: '2026-11-20T10:00:00.000Z', until: '2026-11-20T10:30:00.000Z'
 })
 const work = (items: BackgroundWorkItem[], providerWork = false): ThreadBackgroundWork => ({ threadId: 't1', items, providerWork })
+const job = (id: string, fields: Partial<BackgroundScheduledJob> = {}): BackgroundScheduledJob => ({
+  id, name: `Job ${id}`, schedule: { kind: 'interval', minutes: 120 }, nextRunAt: null, ...fields
+})
 const subagent = (childThreadId: string, state: string) => ({ childThreadId, title: `Sub ${childThreadId}`, state }) as unknown as SubagentSummary
 
 describe('the background work line', () => {
   it.each([
-    [{ subagents: 2, commands: 1, monitors: 3, wakes: 0 }, 'Waiting on 2 subagents, 1 command and 3 monitors'],
-    [{ subagents: 0, commands: 2, monitors: 1, wakes: 0 }, 'Waiting on 2 commands and 1 monitor'],
-    [{ subagents: 1, commands: 0, monitors: 0, wakes: 0 }, 'Waiting on 1 subagent'],
-    [{ subagents: 0, commands: 0, monitors: 0, wakes: 0 }, ''],
+    [{ subagents: 2, commands: 1, monitors: 3, wakes: 0, jobs: 0 }, 'Waiting on 2 subagents, 1 command and 3 monitors'],
+    [{ subagents: 0, commands: 2, monitors: 1, wakes: 0, jobs: 0 }, 'Waiting on 2 commands and 1 monitor'],
+    [{ subagents: 1, commands: 0, monitors: 0, wakes: 0, jobs: 0 }, 'Waiting on 1 subagent'],
+    [{ subagents: 0, commands: 0, monitors: 0, wakes: 0, jobs: 0 }, ''],
     // A wake-up runs nothing: it is named after what runs, or alone.
-    [{ subagents: 0, commands: 0, monitors: 1, wakes: 1 }, 'Waiting on 1 monitor · 1 wake-up set'],
-    [{ subagents: 0, commands: 0, monitors: 0, wakes: 2 }, '2 wake-ups set']
+    [{ subagents: 0, commands: 0, monitors: 1, wakes: 1, jobs: 0 }, 'Waiting on 1 monitor · 1 wake-up set'],
+    [{ subagents: 0, commands: 0, monitors: 0, wakes: 2, jobs: 0 }, '2 wake-ups set'],
+    // A scheduled job runs nothing either, and outlives the thread: counted on its own, after the wake-ups.
+    [{ subagents: 0, commands: 0, monitors: 0, wakes: 0, jobs: 1 }, '1 scheduled job'],
+    [{ subagents: 0, commands: 0, monitors: 1, wakes: 1, jobs: 2 }, 'Waiting on 1 monitor · 1 wake-up set · 2 scheduled jobs']
   ])('%j → %s', (counts, text) => {
     expect(backgroundHeadline(counts)).toBe(text)
   })
 
   it('counts holds with monitors, the provider\'s own work with commands and wake-ups on their own', () => {
     const counts = backgroundCounts(work([item('mon-1', 'command'), item('mon-2', 'url'), item('kw-1', 'keep_working'), item('bg-1', 'background'), item('wake-1', 'wake')], true), 2)
-    expect(counts).toEqual({ subagents: 2, commands: 2, monitors: 3, wakes: 1 })
-    expect(backgroundCounts(undefined, 0)).toEqual({ subagents: 0, commands: 0, monitors: 0, wakes: 0 })
+    expect(counts).toEqual({ subagents: 2, commands: 2, monitors: 3, wakes: 1, jobs: 0 })
+    expect(backgroundCounts(undefined, 0)).toEqual({ subagents: 0, commands: 0, monitors: 0, wakes: 0, jobs: 0 })
+    expect(backgroundCounts({ ...work([]), jobs: [job('j1'), job('j2', { paused: true })] }, 0).jobs).toBe(2)
+  })
+
+  it('leaves out an item of a kind a newer version added, rather than counting it as a monitor', () => {
+    const newer = work([item('mon-1', 'command'), { ...item('x-1', 'command'), kind: 'later_kind' as BackgroundWorkItem['kind'] }])
+    expect(backgroundCounts(newer, 0)).toMatchObject({ monitors: 1 })
+    expect(backgroundLines([], newer, { stopSubagent: vi.fn(), stopItem: vi.fn() }).map((line) => line.key)).toEqual(['mon-1'])
   })
 })
 
@@ -97,9 +110,11 @@ describe('the island\'s first line', () => {
   })
 
   it.each([
-    [{ subagents: 2, commands: 1, monitors: 0, wakes: 1 }, '3 running, 1 wake-up'],
-    [{ subagents: 0, commands: 0, monitors: 1, wakes: 0 }, '1 running'],
-    [{ subagents: 0, commands: 0, monitors: 0, wakes: 2 }, '2 wake-ups set']
+    [{ subagents: 2, commands: 1, monitors: 0, wakes: 1, jobs: 0 }, '3 running, 1 wake-up'],
+    [{ subagents: 0, commands: 0, monitors: 1, wakes: 0, jobs: 0 }, '1 running'],
+    [{ subagents: 0, commands: 0, monitors: 0, wakes: 2, jobs: 0 }, '2 wake-ups set'],
+    [{ subagents: 1, commands: 0, monitors: 0, wakes: 1, jobs: 1 }, '1 running, 1 wake-up, 1 scheduled job'],
+    [{ subagents: 0, commands: 0, monitors: 0, wakes: 0, jobs: 2 }, '2 scheduled jobs']
   ])('the open list counts %j as "%s"', (counts, text) => {
     expect(runningCount(counts)).toBe(text)
   })
@@ -202,6 +217,41 @@ describe('the island', () => {
     expect(stopBackground).toHaveBeenCalledWith('t1', 'mon-1')
     act(() => { [...host.querySelectorAll('button')].find((button) => button.textContent === 'Stop all')!.click() })
     expect(onStopAll).toHaveBeenCalledTimes(1)
+  })
+
+  it('lists the thread\'s scheduled jobs after what runs: one opens it in Automations, and none has a Stop', async () => {
+    const openJob = vi.fn()
+    const withJob = { ...threadWork, jobs: [job('job-1', { name: 'Check the nightly' })] }
+    await act(async () => root.render(createElement(BackgroundWorkRow, { threadId: 't1', subagents: [], work: withJob, onStopAll: () => undefined, openJob })))
+    expect(island()!.getAttribute('aria-label')).toContain('Waiting on 1 command and 2 monitors · 1 scheduled job')
+    act(() => { island()!.click() })
+    const line = lineOf('Check the nightly')
+    expect(line.textContent).toContain('Every 2 hours')
+    expect(line.querySelector('button[aria-label^="Stop"]')).toBeNull()
+    act(() => { line.querySelector<HTMLElement>('button[aria-label="Open Check the nightly in Automations"]')!.click() })
+    expect(openJob).toHaveBeenCalledWith('job-1')
+    expect(stopBackground).not.toHaveBeenCalled()
+  })
+
+  it('moves the next run of a job said as "tomorrow" on to today at midnight', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] })
+    vi.setSystemTime(new Date(2026, 11, 4, 23, 59, 30))
+    const onlyJob = { ...work([]), jobs: [job('job-1', { name: 'Check the nightly', schedule: { kind: 'interval', minutes: 1440 }, nextRunAt: new Date(2026, 11, 5, 9, 0).toISOString() })] }
+    await act(async () => root.render(createElement(BackgroundWorkRow, { threadId: 't1', subagents: [], work: onlyJob, onStopAll: () => undefined })))
+    expect(shown()).toContain('next tomorrow')
+    act(() => { vi.advanceTimersByTime(60_000) })
+    expect(shown()).not.toContain('tomorrow')
+  })
+
+  it('with only scheduled jobs, shows them without Stop all: the thread\'s Stop would not end them', async () => {
+    const onlyJobs = { ...work([]), jobs: [job('job-1', { name: 'Check the nightly', paused: true })] }
+    await act(async () => root.render(createElement(BackgroundWorkRow, { threadId: 't1', subagents: [], work: onlyJobs, onStopAll: () => undefined })))
+    expect(island()!.getAttribute('aria-label')).toContain('1 scheduled job')
+    expect(shown()).toContain('Paused · Every 2 hours')
+    act(() => { island()!.click() })
+    expect([...host.querySelectorAll('button')].some((button) => button.textContent === 'Stop all')).toBe(false)
+    // A thread on another computer keeps its jobs there: its line shows, and opens nothing here.
+    expect(lineOf('Check the nightly').querySelector('button.bgi-line-main')).toBeNull()
   })
 
   it('turns again after it was opened and closed while pointed at', async () => {
@@ -321,6 +371,20 @@ describe('the island', () => {
     act(() => { elsewhere.dispatchEvent(pointer('pointerdown')) })
     expect(document.activeElement).toBe(elsewhere)
     elsewhere.remove()
+  })
+})
+
+describe('a scheduled job\'s line', () => {
+  const now = new Date(2026, 11, 4, 10, 0)
+  const at = (hour: number, day = 4) => new Date(2026, 11, day, hour, 0).toISOString()
+  it.each([
+    ['its cadence and its next run', job('j', { nextRunAt: at(12) }), /^Every 2 hours · next \d/],
+    ['a next run on another day by its day', job('j', { nextRunAt: at(9, 5) }), /^Every 2 hours · next tomorrow /],
+    ['only its cadence when paused', job('j', { paused: true }), /^Paused · Every 2 hours$/],
+    ['a one-off once, with its time', job('j', { schedule: { kind: 'once', runAt: at(15) }, nextRunAt: at(15) }), /^Once, \d[^·]*$/],
+    ['one run only when started as such', job('j', { schedule: { kind: 'manual' } }), /^Only when run$/]
+  ])('says %s', (_case, entry, text) => {
+    expect(jobNote(entry, now)).toMatch(text)
   })
 })
 
