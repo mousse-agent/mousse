@@ -1,8 +1,6 @@
 /* The live row at the end of a running turn (turn-progress.tsx): the current thought's headline, then what the turn
    does now. Each line is laid out like a tool row (18px icon box, 14px label on a 22px line) and is one line high
-   whatever its text, so the row keeps its height while the turn works. Its motion is the thinking icon's pulse while
-   the turn thinks (thinking-icon.css), a running call's icon pulse, or the dots below: transform and opacity only,
-   which the compositor draws. Each holds still while no one can see it (lib/offscreenMotion.ts). */
+   whatever its text, so the row keeps its height while the turn works. */
 
 .turn-live {
   gap: 2px;
