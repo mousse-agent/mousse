@@ -69,6 +69,7 @@ export function placeTooltip(
 }
 
 const SHOW_DELAY_MS = 380
+const LEAVE_DELAY_MS = 450
 
 /**
  * Replaces the native title tooltip. The title is lifted off the element
@@ -76,9 +77,9 @@ const SHOW_DELAY_MS = 380
  * Windows never draws its own bubble. A titled element inside another one
  * (a badge in a list row) shows its own title, and the outer one's again
  * once the pointer moves back onto it.
- * A click or a key press closes it until the pointer leaves, as the native
- * one does, so a button that changes under it (Send, Stop, Send) does not
- * bring it back.
+ * Once shown, it stays open long enough to move onto it and select its text.
+ * An outside click, Escape, or a key press over the trigger closes it until
+ * the pointer leaves, even if the trigger's title changes in the meantime.
  */
 export function AppTooltip() {
   const tipRef = useRef<HTMLDivElement>(null)
@@ -103,6 +104,8 @@ export function AppTooltip() {
   }, [anchor, text])
 
   useEffect(() => {
+    let overTip = false
+
     const clearTimer = () => {
       if (timerRef.current) {
         clearTimeout(timerRef.current)
@@ -120,6 +123,7 @@ export function AppTooltip() {
     }
 
     const clearTip = () => {
+      overTip = false
       setText(null)
       setAnchor(null)
       setPlace(null)
@@ -186,7 +190,7 @@ export function AppTooltip() {
       return chain
     }
 
-    const arm = (element: HTMLElement) => {
+    const arm = (element: HTMLElement, alreadyWaited = false) => {
       clearTimer()
       hostRef.current = null
       quietRef.current = false
@@ -195,28 +199,57 @@ export function AppTooltip() {
       for (const lifted of liftedRef.current) if (!chain.includes(lifted)) restore(lifted)
       for (const titled of chain) liftTitle(titled)
       liftedRef.current = chain
+      if (alreadyWaited) {
+        show(element)
+        return
+      }
       pendingRef.current = element
       timerRef.current = setTimeout(() => {
+        timerRef.current = null
         if (pendingRef.current === element) show(element)
       }, SHOW_DELAY_MS)
     }
 
     const onOver = (event: PointerEvent) => {
+      overTip = event.target instanceof Node && !!tipRef.current?.contains(event.target)
+      if (overTip) {
+        clearTimer()
+        return
+      }
       const current = hostRef.current ?? pendingRef.current
       const element = titledElement(event.target)
-      if (element && element === current) return
-      // The pointer is on another titled element (one inside the current one, or the one around it again), or
-      // somewhere else, even when the way out of the element went unseen.
-      if (element) arm(element)
+      if (element && element === current) {
+        if (hostRef.current) clearTimer()
+        return
+      }
+      if (hostRef.current && !quietRef.current) {
+        // Keep the current tooltip while the pointer crosses the gap, even over another titled control.
+        clearTimer()
+        timerRef.current = setTimeout(() => {
+          const next = element?.isConnected ? titledElement(element) : null
+          if (next) arm(next, true)
+          else hide()
+        }, element ? SHOW_DELAY_MS : LEAVE_DELAY_MS)
+      } else if (element) arm(element)
       else if (current) hide()
     }
 
     const onOut = (event: PointerEvent) => {
-      if (!liftedRef.current.length) return
-      const next = event.relatedTarget
-      // Still inside: the pointerover that follows picks the element.
-      if (next instanceof Node && liftedRef.current.some((element) => element.contains(next))) return
-      hide()
+      // Within the window the next pointerover decides whether to keep the tooltip.
+      if (!event.relatedTarget && liftedRef.current.length) hide()
+    }
+
+    const onPointerDown = (event: PointerEvent) => {
+      if (!(event.target instanceof Node && tipRef.current?.contains(event.target))) dismiss()
+    }
+
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!overTip || event.key === 'Escape') dismiss()
+    }
+
+    const onBlur = () => {
+      // A screenshot tool or the system context menu can temporarily take focus.
+      if (!overTip) hide()
     }
 
     const observer = new MutationObserver(() => {
@@ -248,19 +281,19 @@ export function AppTooltip() {
 
     document.addEventListener('pointerover', onOver)
     document.addEventListener('pointerout', onOut)
-    document.addEventListener('pointerdown', dismiss, true)
-    document.addEventListener('keydown', dismiss, true)
+    document.addEventListener('pointerdown', onPointerDown, true)
+    document.addEventListener('keydown', onKeyDown, true)
     window.addEventListener('scroll', onScroll, true)
-    window.addEventListener('blur', hide)
+    window.addEventListener('blur', onBlur)
     return () => {
       hide()
       observer.disconnect()
       document.removeEventListener('pointerover', onOver)
       document.removeEventListener('pointerout', onOut)
-      document.removeEventListener('pointerdown', dismiss, true)
-      document.removeEventListener('keydown', dismiss, true)
+      document.removeEventListener('pointerdown', onPointerDown, true)
+      document.removeEventListener('keydown', onKeyDown, true)
       window.removeEventListener('scroll', onScroll, true)
-      window.removeEventListener('blur', hide)
+      window.removeEventListener('blur', onBlur)
     }
   }, [])
 

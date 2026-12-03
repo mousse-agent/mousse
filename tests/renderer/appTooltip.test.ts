@@ -29,6 +29,11 @@ afterEach(() => {
 })
 
 const fire = (target: EventTarget, type: string) => act(() => { target.dispatchEvent(new Event(type, { bubbles: true })) })
+const move = (from: Element, to: Element) => act(() => {
+  from.dispatchEvent(new PointerEvent('pointerout', { bubbles: true, relatedTarget: to }))
+  to.dispatchEvent(new PointerEvent('pointerover', { bubbles: true, relatedTarget: from }))
+})
+const wait = (ms = 500) => act(() => { vi.advanceTimersByTime(ms) })
 const tooltip = () => document.querySelector('[role="tooltip"]')?.textContent ?? null
 const flushObserver = () => act(async () => { await Promise.resolve() })
 const hoverSend = () => {
@@ -67,8 +72,37 @@ describe('the app tooltip', () => {
   it('closes when the pointer reaches an element without a title', () => {
     hoverSend()
     fire(titleBar, 'pointerover')
+    wait()
     expect(tooltip()).toBeNull()
     expect(send.getAttribute('title')).toBe('Send')
+  })
+
+  it.each([false, true])('stays open across the gap and on the tooltip (gap has a title: %s)', (titledGap) => {
+    if (titledGap) titleBar.title = 'Nearby control'
+    hoverSend()
+    const bubble = document.querySelector('[role="tooltip"]')!
+
+    move(send, titleBar)
+    wait(250)
+    expect(tooltip()).toBe('Send')
+    move(titleBar, bubble)
+    wait(5000)
+    fire(bubble, 'pointerdown')
+    act(() => { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'c', ctrlKey: true })) })
+    fire(window, 'blur')
+    expect(tooltip()).toBe('Send')
+
+    move(bubble, titleBar)
+    wait()
+    expect(tooltip()).toBe(titledGap ? 'Nearby control' : null)
+    expect(send.title).toBe('Send')
+  })
+
+  it('closes with Escape while the pointer is on the tooltip', () => {
+    hoverSend()
+    move(send, document.querySelector('[role="tooltip"]')!)
+    act(() => { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })) })
+    expect(tooltip()).toBeNull()
   })
 
   it('closes when its element is removed', async () => {
@@ -87,12 +121,6 @@ describe('the app tooltip', () => {
     const name = document.createElement('span')
     row.append(name, badge)
     document.body.append(row)
-    const move = (from: Element, to: Element) => act(() => {
-      from.dispatchEvent(new PointerEvent('pointerout', { bubbles: true, relatedTarget: to }))
-      to.dispatchEvent(new PointerEvent('pointerover', { bubbles: true, relatedTarget: from }))
-    })
-    const wait = () => act(() => { vi.advanceTimersByTime(400) })
-
     fire(name, 'pointerover')
     wait()
     expect(tooltip()).toBe('Helper')
@@ -103,10 +131,11 @@ describe('the app tooltip', () => {
     expect(badge.hasAttribute('title')).toBe(false)
     expect(row.hasAttribute('title')).toBe(false)
     move(badge, name)
-    expect(badge.getAttribute('title')).toBe('Lives on Office PC')
     wait()
+    expect(badge.getAttribute('title')).toBe('Lives on Office PC')
     expect(tooltip()).toBe('Helper')
     move(name, titleBar)
+    wait()
     expect(tooltip()).toBeNull()
     expect(row.getAttribute('title')).toBe('Helper')
   })
