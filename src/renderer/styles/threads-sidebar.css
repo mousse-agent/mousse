@@ -348,7 +348,7 @@
 }
 
 .threads-sidebar-thread-name {
-  font-size: calc(1em + 1px);
+  font-size: calc(1em + 2px);
 }
 
 /* A title taken from the first message while the title model works: softly swept by the shared Soft Tide
@@ -796,6 +796,10 @@ html[data-theme='high-contrast'] .threads-sidebar-thread.threads-sidebar-card.pr
   line-height: 1.35;
   white-space: nowrap;
   text-overflow: ellipsis;
+}
+
+.threads-sidebar-card .threads-sidebar-card-title {
+  font-size: 12px;
 }
 
 .threads-sidebar-title-spinner {
