@@ -13,6 +13,18 @@
       "expiresAt": "2026-12-03T12:25:18.147Z"
     },
     {
+      "task": "fix-drafts-missing-project",
+      "session": "Animatrix-77f0b1",
+      "machine": "Animatrix",
+      "branch": "fix-drafts-missing-project",
+      "paths": [
+        "src/renderer/components/ThreadsSidebar.tsx",
+        "tests/renderer/sidebarAffordances.test.ts"
+      ],
+      "claimedAt": "2026-12-03T11:45:39.929Z",
+      "expiresAt": "2026-12-03T13:45:39.929Z"
+    },
+    {
       "task": "fix-thread-title-naming",
       "session": "Animatrix-cd3453",
       "machine": "Animatrix",
