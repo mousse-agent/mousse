@@ -46,7 +46,7 @@ import {
   settingCompactionPoint,
   type AgentAccessLevel
 } from '../../shared/settings'
-import { TitleModelCache, type TitleModelSource } from './TitleModelIndex'
+import { TitleModelCache, titleEffortFor, type TitleModelSource } from './TitleModelIndex'
 import { extractLimitFromError, shortCooldown, UsageLimitTracker } from '../models/usageLimits'
 import { candidateDeadlineMs, classifyOneShotFailure, oneShotWasSent } from '../harness/oneShot/runner'
 import { isLocalInstanceId } from '../../shared/localServers'
@@ -13801,9 +13801,12 @@ export class OrchestratorService extends EventEmitter {
     if (local) return this.localTitleText(local, system, prompt, options)
     const explicit = Boolean(selection.llmProvider?.trim() && selection.model?.trim())
     if (!explicit && (options.task === 'title' || options.task === 'branch_name')) return this.automaticTitleText(system, prompt, options)
+    const requestSelection = explicit && !selection.effort && (options.task === 'title' || options.task === 'branch_name')
+      ? this.withDefaultTitleEffort(selection, options.scope ?? DEVICE_SCOPE)
+      : selection
     try {
       const { text } = await this.harness.oneShot({
-        selection,
+        selection: requestSelection,
         ...(options.scope ? { scope: options.scope } : {}),
         purpose: 'title',
         system,
@@ -13822,6 +13825,21 @@ export class OrchestratorService extends EventEmitter {
       if (instanceId) this.markNamingLimit(instanceId, selection.model, error)
       this.reportTitleModelRefusal(error)
       throw error
+    }
+  }
+
+  /** Fills in the lowest reasoning effort for an explicit naming choice when no effort was stored. */
+  private withDefaultTitleEffort(selection: ModelOverride, scope: ProviderScope): ModelOverride {
+    try {
+      const resolved = this.harness.resolveStored?.(selection, { scope, purpose: 'title' })
+      if (!resolved) return selection
+      const entry = this.harness.instanceMap?.get?.(resolved.instanceId)
+      const listed = this.harness.catalog?.models(resolved.instanceId, scope)?.find((model) => model.id === resolved.model)
+      if (!entry || !listed) return selection
+      const effort = titleEffortFor(entry.driver, listed)
+      return effort ? { ...selection, effort } : selection
+    } catch {
+      return selection
     }
   }
 

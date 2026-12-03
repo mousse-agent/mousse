@@ -255,10 +255,10 @@ export function AgentsSettings({
               providerId={titleIsAutomatic ? '' : titleProvider}
               instanceId={titleIsAutomatic ? undefined : settings.title?.instanceId}
               modelId={titleIsAutomatic ? '' : titleModel}
-              effort={titleIsAutomatic ? undefined : settings.title?.effort}
+              selectEffort={false}
               onSelect={(llmProvider, pick, instanceId) =>
-                // Always the whole selection: a write without the instance or level clears it.
-                void updateSettings({ title: { ...(instanceId ? { instanceId } : {}), llmProvider, model: pick.model, ...(pick.effort ? { effort: pick.effort } : {}), mode: 'auto' } })
+                // Always the whole selection; no effort is stored so naming runs at the model's lowest effort.
+                void updateSettings({ title: { ...(instanceId ? { instanceId } : {}), llmProvider, model: pick.model, mode: 'auto' } })
               }
               clear={{
                 label: 'First line only',

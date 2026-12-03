@@ -23,7 +23,7 @@ import { promptCacheHourOn, type CredentialKind, type PromptCacheHour } from '..
 import type { ChatImageAttachment } from '../../../../shared/types'
 import { providerTakesImage } from '../../../../shared/imageLimits'
 import { normalizePermissionMode, permissionModeAllows, type PermissionLimits, type PermissionMode as ThreadPermissionMode } from '../../../../shared/permissionMode'
-import { applyEffortToModelId, parseThinkingSuffixFromModelId, supportedEffortOf } from '../../../../shared/modelVariants'
+import { applyEffortToModelId, lowestReasoningLevel, parseThinkingSuffixFromModelId, supportedEffortOf } from '../../../../shared/modelVariants'
 import { ONE_SHOT_SINGLE_REQUEST_ENV, ONE_SHOT_SPARE_IDLE_MS, ONE_SHOT_SPARE_SYSTEM, OneShotInput, oneShotLaunchKey, oneShotSpareMessage, oneShotUsesSpare, type OneShotSpare } from './oneShotSpare'
 import { releasePlace, reservePlace, spawnInPlace, type PlaceProcess } from '../../oneShot/places'
 import type { OneShotEvents, OneShotTransport, OneShotWireRequest } from '../../oneShot/route'
@@ -1433,7 +1433,7 @@ export class ClaudeSubscriptionProviderService {
     let level = spec.effort ?? supportedEffortOf(model, listed, CLAUDE_EFFORTS)
     if (!level && !suffix && oneShotUsesSpare(spec.task)) {
       const offered = (listed.find((entry) => entry.id === baseId) ?? listed.find((entry) => entry.id === model))?.efforts
-      if (offered?.includes('low')) level = 'low'
+      level = lowestReasoningLevel(offered)
     }
     const effort = level && CLAUDE_EFFORTS.has(level) ? level as Options['effort'] : undefined
     return { model: baseId, ...(effort ? { effort } : {}) }

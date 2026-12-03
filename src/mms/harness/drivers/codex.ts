@@ -24,14 +24,12 @@ import { recordHarnessSpawn, runHarness } from '../spawn'
 import { ALL_MIRROR_FIELDS, SIGN_OUT_MIRROR_FIELDS } from '../vendorMirror'
 import { CODEX_NATIVE_TOOLS } from '../vendors/codex/botApprovals'
 import { codexBotSandboxSupport } from '../vendors/codex/botSandbox'
-import { CODEX_APP_SERVER_FACTS, CODEX_DIRECT_FACTS } from '../oneShot/routes'
+import { CODEX_DIRECT_FACTS } from '../oneShot/routes'
 import type { OneShotRouteDecision } from '../oneShot/route'
 import { codexSettingsFile } from '../vendors/codex/codexConfigFile'
 
-/** OpenAI's own provider with Codex's ChatGPT sign-in: a direct request with no tools (`runCodexDirectOneShot`). */
+/** Direct request with no tools (`runCodexDirectOneShot` on OpenAI ChatGPT, `runCodexResponsesOneShot` on managed ChatGPT plan and custom routes). */
 const CODEX_DIRECT_ROUTE: OneShotRouteDecision = Object.freeze({ route: Object.freeze({ id: 'codex:direct' as const, facts: CODEX_DIRECT_FACTS }) })
-/** A managed entry, on its own provider: an app-server turn whose native tools config cannot all remove. */
-const CODEX_APP_SERVER_ROUTE: OneShotRouteDecision = Object.freeze({ route: Object.freeze({ id: 'codex:app_server' as const, facts: CODEX_APP_SERVER_FACTS }) })
 
 export const CODEX_CAPS: HarnessCaps = Object.freeze({
   ...CODEX_CAPABILITIES,
@@ -379,11 +377,10 @@ export function codexDriver(options: CodexDriverOptions): HarnessDriver {
     privateHomeFor: (config) => (config.setup === 'managed' ? 'required' : 'allowed'),
     canInstall: true,
     customModels: true,
-    // Thread titles, branch names, pull request drafts, commit messages (`service.oneShotTransport`). An entry on the
-    // user's own Codex runs on OpenAI's provider with a ChatGPT sign-in (Mousse treats any other sign-in as signed out):
-    // a direct request, held. A managed entry runs on its own provider: an app-server turn, best-effort.
-    // An entry on its own model provider runs them as app-server turns too: the direct request is ChatGPT's.
-    oneShotRoute: ({ config }) => (config.setup === 'managed' || config.modelRoute ? CODEX_APP_SERVER_ROUTE : CODEX_DIRECT_ROUTE),
+    // Thread titles, branch names, pull request drafts, commit messages (`oneShotTransport`). Every Codex entry runs
+    // them as one direct request with no tools: ChatGPT sign-in on OpenAI's provider via `openai-codex-responses`, and
+    // managed ChatGPT plan entries or custom model routes via `openai-responses`.
+    oneShotRoute: () => CODEX_DIRECT_ROUTE,
     methodLabel: (config) => (config.modelRoute ? ROUTE_METHOD_LABEL : 'ChatGPT sign-in'),
     settingsFile: codexSettingsFile,
     // Codex forks a loaded thread when its bearer changes, so the bearer is kept after turns proven drained.
