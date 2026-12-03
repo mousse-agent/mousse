@@ -248,11 +248,17 @@
   place-items: center;
 }
 
-.bgi-ring > svg {
+/* The ring's svg, or the Turning span that turns it while the work runs (lib/turning.tsx). */
+.bgi-ring > svg,
+.bgi-ring > .bgi-ring-spin {
   position: absolute;
   inset: 0;
   width: 100%;
   height: 100%;
+}
+
+.bgi-ring > svg,
+.bgi-ring-spin > svg {
   overflow: visible;
 }
 
@@ -268,18 +274,6 @@
   stroke-width: 7;
   stroke-linecap: round;
   filter: drop-shadow(0 0 2.5px color-mix(in srgb, var(--bgi-tone) 55%, transparent));
-}
-
-.bgi-ring-spin {
-  transform-box: view-box;
-  transform-origin: 50% 50%;
-  animation: bgi-spin 1.15s linear infinite;
-}
-
-@keyframes bgi-spin {
-  to {
-    transform: rotate(360deg);
-  }
 }
 
 .bgi-ring-mark {
