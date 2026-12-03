@@ -56,17 +56,6 @@
       "expiresAt": "2026-12-03T13:04:26.615Z"
     },
     {
-      "task": "mousse/mousse-regenerate-title-dedupe",
-      "session": "Animatrix-9502f6",
-      "machine": "Animatrix",
-      "branch": "mousse/mousse-regenerate-title-dedupe",
-      "paths": [
-        "src/shared/threadTitleText.ts"
-      ],
-      "claimedAt": "2026-12-03T10:25:15.487Z",
-      "expiresAt": "2026-12-03T12:25:15.487Z"
-    },
-    {
       "task": "new-thread-project-checkout",
       "session": "Animatrix-bd691e",
       "machine": "Animatrix",
