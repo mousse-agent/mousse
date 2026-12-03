@@ -73,6 +73,16 @@ const branchOption = (name: string) =>
   document.querySelector<HTMLButtonElement>(`[role="dialog"][aria-label="Where to work"] [role="option"][data-branch="${name}"]`)
 const computerButton = () => host.querySelector<HTMLButtonElement>('[aria-label="Run on"]')
 
+const alternateCheckout: Project = { ...project, id: 'alt', path: '/other/acme-web', checkoutOf: project.id }
+
+it('shows one project entry for linked checkout folders', () => {
+  renderPicker({ projectId: alternateCheckout.id, worktreeEnabled: false }, [project, alternateCheckout])
+  act(() => host.querySelector<HTMLButtonElement>('button[aria-label="Project"]')!.click())
+  const choices = [...document.querySelectorAll('[aria-label="Select project"] [role="menuitemradio"]')]
+  expect(choices.map((choice) => choice.textContent)).toEqual(['No project', 'acme-web'])
+  expect(choices[1].getAttribute('aria-checked')).toBe('true')
+})
+
 describe('new thread project picker', () => {
   it('reads the project, or "No project"', () => {
     renderPicker({ worktreeEnabled: false })
@@ -204,6 +214,42 @@ describe('new thread settings row', () => {
   })
   afterEach(() => {
     delete (window as unknown as { mousse?: unknown }).mousse
+  })
+
+  it.each([false, true])('switches checkout folders and keeps the workspace mode (%s)', async (worktreeEnabled) => {
+    const onChange = vi.fn()
+    const checkoutButton = () => host.querySelector<HTMLButtonElement>('button[aria-label^="Checkout:"]')
+    const workspace = { projectId: project.id, worktreeEnabled, baseBranch: worktreeEnabled ? 'feature' : undefined }
+    const render = (checkouts: Project[]) => act(() => root.render(createElement(ComposerThreadSettings, {
+      workspace, checkouts, onChange, readsGit: false, disabled: false
+    })))
+    render([project])
+    expect(checkoutButton()).toBeNull()
+    render([project, alternateCheckout])
+    await act(async () => checkoutButton()!.click())
+    const rows = [...document.querySelectorAll<HTMLButtonElement>('[aria-label="Checkouts"] [role="menuitemradio"]')]
+    expect(rows[0].getAttribute('aria-checked')).toBe('true')
+    expect(rows[1].title).toBe(alternateCheckout.path)
+    expect(rows[1].textContent).not.toContain('master')
+    act(() => rows[1].click())
+    expect(onChange).toHaveBeenCalledWith({ projectId: alternateCheckout.id, worktreeEnabled })
+    expect(document.querySelector('[aria-label="Checkouts"]')).toBeNull()
+  })
+
+  it('reads checkout branches only when Git reads are enabled', async () => {
+    const git = mockGit()
+    const workspace = { projectId: project.id, worktreeEnabled: false }
+    const checkouts = [project, alternateCheckout]
+    const render = (readsGit: boolean) => act(async () => root.render(createElement(ComposerThreadSettings, {
+      workspace, checkouts, onChange: vi.fn(), readsGit, disabled: false
+    })))
+    await render(false)
+    await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label^="Checkout:"]')!.click())
+    expect(git.status).not.toHaveBeenCalled()
+    expect(document.querySelector('[aria-label="Checkouts"]')!.textContent).not.toContain('master')
+
+    await render(true)
+    expect(document.querySelector('[aria-label="Checkouts"]')!.textContent).toContain('master')
   })
 
   it('offers the checkout or a worktree only once a project is picked', async () => {
