@@ -262,6 +262,24 @@ export function BackgroundWorkIsland({ headline, count, lines, firstKey, open, o
     )
   })
 
+  // Focus follows the swap of bar and list. Opening removes the bar focus was on, so it moves to Hide details in the
+  // list (and Escape still closes it); closing with Hide or Escape moves it back to what opens the list. A click outside
+  // leaves focus where that click put it.
+  const refocus = useRef(false)
+  const wasOpen = useRef(open)
+  useLayoutEffect(() => {
+    if (wasOpen.current === open) return
+    wasOpen.current = open
+    const island = islandRef.current
+    const active = document.activeElement
+    if (open && island && (!active || active === document.body || island.contains(active))) {
+      island.querySelector<HTMLElement>('.bgi-head [aria-expanded="true"]')?.focus()
+    } else if (!open && refocus.current) {
+      island?.querySelector<HTMLElement>('[aria-expanded="false"]')?.focus()
+    }
+    refocus.current = false
+  }, [open])
+
   // Open, a click outside or Escape closes it.
   useEffect(() => {
     if (!open) return
@@ -269,7 +287,9 @@ export function BackgroundWorkIsland({ headline, count, lines, firstKey, open, o
       if (!islandRef.current?.contains(event.target as Node)) onClose()
     }
     const escape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && islandRef.current?.contains(document.activeElement)) onClose()
+      if (event.key !== 'Escape' || !islandRef.current?.contains(document.activeElement)) return
+      refocus.current = true
+      onClose()
     }
     document.addEventListener('pointerdown', outside, true)
     document.addEventListener('keydown', escape)
@@ -289,9 +309,13 @@ export function BackgroundWorkIsland({ headline, count, lines, firstKey, open, o
   const agents = agentsNeedingYouFirst(lines.filter(isAgent))
   const listedAgents = allAgents ? agents : agents.slice(0, ISLAND_AGENTS_SHOWN)
   const moreAgents = agents.length - listedAgents.length
+  const askers = lines.filter(needsYou)
+  const announced = askers.length === 1 ? `${askers[0]!.title} has a question` : askers.length > 1 ? `${askers.length} subagents have questions` : ''
 
   return (
     <div className="bgi-slot">
+      {/* Says a new question to a screen reader, politely; the closed island's turns stay out of it, or every turn would be read. */}
+      <span className="sr-only" role="status">{announced}</span>
       <div ref={islandRef} className="bgi" role="group" aria-label="Background work" data-open={open || undefined}>
         {open ? (
           <div className="bgi-panel">
@@ -301,7 +325,7 @@ export function BackgroundWorkIsland({ headline, count, lines, firstKey, open, o
                 <Stop size={12} aria-hidden="true" />
                 Stop all
               </button>
-              <button type="button" className="bgi-icon-btn" aria-label="Hide details" aria-expanded="true" title="Hide details" onClick={onToggle}>
+              <button type="button" className="bgi-icon-btn" aria-label="Hide details" aria-expanded="true" title="Hide details" onClick={() => { refocus.current = true; onToggle() }}>
                 <ChevronDown size={16} aria-hidden="true" />
               </button>
             </div>

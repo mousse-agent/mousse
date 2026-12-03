@@ -357,21 +357,30 @@ export function BackgroundWorkRowView({ headline, lines, open, onToggle, onStopA
 }
 
 /**
- * Marks the subagents of the thread that ask a question, or have a question asked somewhere below them: the row says so
- * and opens the thread where it is answered.
+ * Every question asked below the thread, each opening the thread where it is answered: a subagent of the thread that
+ * asks says so on its own line, and each question asked deeper down gets a line of its own just after the subagent of
+ * the thread it hangs under, so two questions under one subagent are both there.
  */
 export function withQuestions(lines: readonly BackgroundLine[], asking: readonly NeedingInput[], open: (threadId: string) => void): BackgroundLine[] {
-  return lines.map((line) => {
-    const question = asking.find((entry) => line.key === `subagent:${entry.under}`)
-    if (!question) return line
-    const where = question.computer ? ` on ${question.computer}` : ''
-    return {
-      ...line,
+  return lines.flatMap((line) => {
+    const questions = asking.filter((entry) => line.key === `subagent:${entry.under}`)
+    if (!questions.length) return [line]
+    const where = (entry: NeedingInput) => (entry.computer ? ` on ${entry.computer}` : '')
+    const own = questions.find((entry) => entry.via === null)
+    const below = questions.filter((entry) => entry.via !== null).map((entry): BackgroundLine => ({
+      key: `question:${entry.childThreadId}`,
+      title: entry.title,
+      kind: 'Subagent',
+      tooltip: `Open ${entry.title}`,
+      mark: { kind: 'avatar', providerId: entry.provider || (line.mark.kind === 'avatar' ? line.mark.providerId : ''), tone: 'attention' },
+      note: `Has a question${where(entry)}, via ${entry.via}`,
       asks: true,
-      note: question.via ? `${question.title} has a question${where}` : `Has a question${where}`,
-      tooltip: `Open ${question.title}`,
-      open: () => open(question.openId)
-    }
+      open: () => open(entry.openId)
+    }))
+    const marked: BackgroundLine = own
+      ? { ...line, asks: true, note: `Has a question${where(own)}`, tooltip: `Open ${own.title}`, open: () => open(own.openId) }
+      : line
+    return [marked, ...below]
   })
 }
 

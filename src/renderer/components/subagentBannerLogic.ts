@@ -16,6 +16,8 @@ export interface NeedingInput {
   via: string | null
   /** That subagent's thread id: the asker's own for a direct subagent. */
   under: string
+  /** The provider the asker runs on, when it names one. */
+  provider?: string
 }
 
 /**
@@ -40,6 +42,7 @@ export function collectNeedingInput(
           title: lineageSubagentName(subagent),
           via,
           under: under ?? subagent.childThreadId,
+          ...(subagent.provider ? { provider: subagent.provider } : {}),
           ...(subagent.computer ? { computer: subagent.computer.name } : {})
         })
       }

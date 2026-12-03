@@ -235,23 +235,38 @@ describe('the island', () => {
     expect(titles()).toEqual(['Sub a', 'Sub b', 'Sub c', 'Sub d', 'Sub e', 'Measure folder sizes', 'CI for PR 12', 'review'])
   })
 
-  it('holds on a question, its own or one asked deeper down, and opens the thread that asks', async () => {
+  it('holds on every question, its own or asked deeper down, and each opens the thread that asks', async () => {
     vi.useFakeTimers()
+    vi.mocked(openSubagentThread).mockClear()
     const subs = ['a', 'b', 'c', 'd'].map((id) => subagent(id, id === 'd' ? 'needs_input' : 'working'))
-    // Sub a's own subagent asks too: the question reaches the island through Sub a.
-    useAppStore.setState({ subagentsByParent: { t1: subs, a: [subagent('a1', 'needs_input')] } })
+    // Two of Sub a's own subagents ask too: both reach the island, each on a line of its own.
+    useAppStore.setState({ subagentsByParent: { t1: subs, a: [subagent('a1', 'needs_input'), subagent('a2', 'needs_input')] } })
     await render(undefined, subs)
-    expect(shown()).toContain('2 subagents')
+    expect(shown()).toContain('3 subagents')
     expect(shown()).toContain('Have questions')
     act(() => { vi.advanceTimersByTime(ISLAND_TURN_MS * 3) })
     expect(shown()).toContain('Have questions')
 
     act(() => { island()!.click() })
-    expect(titles().slice(0, 2)).toEqual(['Sub a', 'Sub d'])
-    expect(lineOf('Sub a').textContent).toContain('Sub a1 has a question')
+    expect(titles().slice(0, 3)).toEqual(['Sub a1', 'Sub a2', 'Sub d'])
+    expect(lineOf('Sub a1').textContent).toContain('Has a question, via Sub a')
     expect(lineOf('Sub d').textContent).toContain('Has a question')
-    act(() => { lineOf('Sub a').querySelector<HTMLElement>('button[aria-label="Open Sub a1"]')!.click() })
-    expect(openSubagentThread).toHaveBeenCalledWith('a1')
+    act(() => { lineOf('Sub a1').querySelector<HTMLElement>('button[aria-label="Open Sub a1"]')!.click() })
+    act(() => { lineOf('Sub a2').querySelector<HTMLElement>('button[aria-label="Open Sub a2"]')!.click() })
+    expect(vi.mocked(openSubagentThread).mock.calls).toEqual([['a1'], ['a2']])
+    useAppStore.setState({ subagentsByParent: {} })
+  })
+
+  it('says a new question to a screen reader once, not each turn of the closed island', async () => {
+    vi.useFakeTimers()
+    const status = () => host.querySelector('[role="status"]')!.textContent
+    await render()
+    expect(status()).toBe('')
+    const subs = [subagent('a', 'working'), subagent('d', 'needs_input')]
+    useAppStore.setState({ subagentsByParent: { t1: subs } })
+    await render(undefined, subs)
+    expect(status()).toBe('Sub d has a question')
+    expect(host.querySelector('.bgi [role="status"]')).toBeNull()
     useAppStore.setState({ subagentsByParent: {} })
   })
 
@@ -283,6 +298,29 @@ describe('the island', () => {
     inside.focus()
     act(() => { inside.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
     expect(host.querySelector('ul[aria-label="What runs in the background"]')).toBeNull()
+  })
+
+  it('keeps keyboard focus with it: opening moves focus into the list, so Escape works, and closing moves it back', async () => {
+    await render()
+    island()!.focus()
+    act(() => { island()!.click() })
+    expect(document.activeElement).toBe(host.querySelector('button[aria-label="Hide details"]'))
+    act(() => { document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
+    expect(host.querySelector('ul[aria-label="What runs in the background"]')).toBeNull()
+    expect(document.activeElement).toBe(island())
+
+    act(() => { island()!.click() })
+    act(() => { host.querySelector<HTMLElement>('button[aria-label="Hide details"]')!.click() })
+    expect(document.activeElement).toBe(island())
+
+    // A click outside closes it and leaves focus where that click put it.
+    const elsewhere = document.createElement('button')
+    document.body.appendChild(elsewhere)
+    act(() => { island()!.click() })
+    elsewhere.focus()
+    act(() => { elsewhere.dispatchEvent(pointer('pointerdown')) })
+    expect(document.activeElement).toBe(elsewhere)
+    elsewhere.remove()
   })
 })
 
