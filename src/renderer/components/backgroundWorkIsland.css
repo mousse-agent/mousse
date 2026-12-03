@@ -5,12 +5,11 @@
  * works (only in the open list), a timed wake-up's ring empties as it nears.
  */
 
-/* Holds the closed capsule's place in the composer stack, a small gap above the composer, so the transcript ends above
-   it. The capsule grows upward from here, over the transcript, without moving anything. */
+/* Takes no room: the capsule floats over the transcript a small gap above the composer, so the transcript, its fade and
+   Go to latest stay where they are and the chat scrolls on beneath it. */
 .bgi-slot {
   position: relative;
-  height: 40px;
-  margin-bottom: 10px;
+  height: 0;
 }
 
 /* Under the composer in paint order (the composer comes after it), so it can slide away beneath it. */
@@ -18,7 +17,7 @@
   --bgi-track: color-mix(in srgb, var(--text-primary) 13%, transparent);
   --bgi-mark: color-mix(in srgb, var(--text-primary) 6%, transparent);
   position: absolute;
-  bottom: 0;
+  bottom: 10px;
   left: 50%;
   z-index: 0;
   width: 380px;
@@ -42,10 +41,6 @@
   transition:
     transform calc(200ms * var(--ui-motion-scale, 1)) ease-in,
     visibility 0s calc(200ms * var(--ui-motion-scale, 1));
-}
-
-.chat:has(.bgi-slot) .chat-jump {
-  translate: 0 50px;
 }
 
 /* The shared specular edge (specular.css), kept very dim: the island sits just above where you type. */
