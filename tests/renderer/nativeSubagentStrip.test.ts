@@ -1,20 +1,18 @@
 // @vitest-environment jsdom
 /**
- * Native subagents (Claude Code's own `Agent` calls) in the composer's background strip: each running one is listed by
- * name with its provider's circle, counts as a subagent rather than an anonymous command, and opens a live page of
- * its calls where a pill stands in for the composer.
+ * Native subagents (Claude Code's own `Agent` calls): the background-work island leaves them out, along with the
+ * provider work they stand for, and each has a live page of its calls where a pill stands in for the composer.
  */
 import { act, createElement, Fragment } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { BackgroundWorkRow, backgroundLines, stripCounts } from '../../src/renderer/components/BackgroundWorkRow'
+import { BackgroundWorkRow } from '../../src/renderer/components/BackgroundWorkRow'
 import { NativeSubagentPage } from '../../src/renderer/components/NativeSubagentPage'
 import { TitleBarNav } from '../../src/renderer/components/TitleBarNav'
 import { setThreadPathInTitleBar } from '../../src/renderer/lib/threadPathSetting'
 import { useAppStore } from '../../src/renderer/stores/appStore'
 import { useNativeSubagentViewStore } from '../../src/renderer/stores/nativeSubagentViewStore'
-import { backgroundHeadline, type ThreadBackgroundWork } from '../../src/shared/backgroundWork'
-import type { SubagentCardModel } from '../../src/renderer/chat/adapters/subagentCards'
+import type { ThreadBackgroundWork } from '../../src/shared/backgroundWork'
 import type { AgentActivityItem } from '../../src/shared/agentActivity'
 import type { ChatMessage, Project, Thread } from '../../src/shared/types'
 
@@ -43,37 +41,7 @@ const explore = (id: string, description: string, status: 'running' | 'done' = '
 const call = (id: string, seconds: number, parentId: string, status: 'running' | 'done' = 'done') =>
   row(id, seconds, { kind: 'command', toolName: 'Bash', command: `rg ${id}`, output: 'ok', parentId, status } as never)
 
-const nativeCard = (toolCallId: string, state: 'working' | 'done'): SubagentCardModel => ({
-  toolCallId, pending: false, childThreadId: null, delegationId: null, title: `Agent ${toolCallId}`, state, provider: null, model: null,
-  continued: false, latest: true, waitingOn: [], exact: true, createdAt: T0, completedAt: state === 'done' ? T0 + 1000 : null,
-  native: { agentType: 'Explore', model: null, taskId: null, result: null }
-})
 const providerWork = (on: boolean): ThreadBackgroundWork => ({ threadId: 't1', items: [], providerWork: on })
-const actions = { stopSubagent: vi.fn(), stopItem: vi.fn(), openNative: vi.fn() }
-
-describe('native subagents in the strip', () => {
-  it.each([
-    // [running native, provider work, headline, lines]
-    [0, true, 'Waiting on 1 command', ['Agent background work']],
-    [1, true, 'Waiting on 1 subagent', ['Agent n1']],
-    [2, true, 'Waiting on 2 subagents', ['Agent n1', 'Agent n2']],
-    // An agent of the turn running now: there is no provider background work, it still shows.
-    [1, false, 'Waiting on 1 subagent', ['Agent n1']]
-  ])('%i running, provider work %s → %s', (running, provider, headline, titles) => {
-    const cards = [nativeCard('n1', 'working'), nativeCard('n2', 'working')].slice(0, running).concat(nativeCard('old', 'done'))
-    expect(backgroundHeadline(stripCounts(providerWork(provider), 0, running))).toBe(headline)
-    const lines = backgroundLines([], providerWork(provider), actions, { native: cards, inheritedProvider: 'claude' })
-    expect(lines.map((line) => line.title)).toEqual(titles)
-  })
-
-  it('draws a native subagent with its provider circle, opens its page and has no Stop of its own', () => {
-    const [line] = backgroundLines([], providerWork(true), actions, { native: [nativeCard('n1', 'working')], inheritedProvider: 'claude' })
-    expect(line!.mark).toEqual({ kind: 'avatar', providerId: 'claude', tone: 'running' })
-    expect(line!.stop).toBeUndefined()
-    line!.open!()
-    expect(actions.openNative).toHaveBeenCalledWith('n1')
-  })
-})
 
 describe('the native subagent page', () => {
   let host: HTMLDivElement
@@ -121,18 +89,15 @@ describe('the native subagent page', () => {
 
   const pathNames = () => [...host.querySelectorAll('nav[aria-label="Thread path"] .titlebar-path-name')].map((name) => name.textContent)
 
-  it('opens from the strip on its task and calls, streams new calls, and goes back to the chat from its path', async () => {
+  it('shows its task and calls on its page, streams new calls, and goes back to the chat from its path', async () => {
     await act(async () => root.render(createElement(Fragment, null,
       createElement(TitleBarNav),
-      createElement(BackgroundWorkRow, { threadId: 't1', subagents: [], work: providerWork(true), onStopAll: () => undefined }),
+      createElement(BackgroundWorkRow, { threadId: 't1', work: providerWork(true) }),
       createElement(NativeSubagentPage, { threadId: 't1' }))))
-    const island = () => host.querySelector('button.bgi-bar[aria-expanded="false"]')
-    expect(island()!.getAttribute('aria-label')).toContain('Waiting on 1 subagent')
+    // The background-work island leaves subagents out, and the provider's work is that subagent: nothing shows.
+    expect(host.querySelector('[aria-label="Background work"]')).toBeNull()
     expect(pathNames()).toEqual(['acme-web', 'Fix the picker'])
-    // The closed island shows the subagent by name; its line is in the list it opens.
-    expect(island()!.textContent).toContain('picker code')
-    click(island())
-    click([...host.querySelectorAll('ul[aria-label="What runs in the background"] button')].find((button) => button.textContent?.includes('picker code')))
+    act(() => useNativeSubagentViewStore.getState().show({ threadId: 't1', toolCallId: 'a1' }))
 
     const page = () => host.querySelector('section[aria-label="picker code, native subagent"]')
     expect(page()).not.toBeNull()

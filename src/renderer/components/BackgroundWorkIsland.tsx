@@ -56,8 +56,11 @@ const KIND_ICONS: Record<'command' | 'monitor' | 'waiting' | 'wake', ComponentTy
   wake: Bell
 }
 
-/** A line's mark in its ring: the subagent's provider logo, or an icon for its kind. */
-function WorkRing({ line, size, now }: { line: BackgroundLine; size: number; now: number }) {
+/**
+ * A line's mark in its ring: the subagent's provider logo, or an icon for its kind. `still` draws no turning arc, for
+ * the closed island just above where you type: work going on shows only in the open list.
+ */
+function WorkRing({ line, size, now, still = false }: { line: BackgroundLine; size: number; now: number; still?: boolean }) {
   const ring = lineRing(line, now)
   const icon = Math.round(size * 0.46)
   const Icon = line.mark.kind === 'avatar' ? null : KIND_ICONS[line.mark.kind]
@@ -65,12 +68,12 @@ function WorkRing({ line, size, now }: { line: BackgroundLine; size: number; now
     <span className="bgi-ring" data-tone={ring.tone} style={{ width: size, height: size }} aria-hidden="true">
       <svg viewBox="0 0 100 100">
         <circle className="bgi-ring-track" cx="50" cy="50" r="44" />
-        {ring.spin ? (
+        {ring.spin ? (!still && (
           // `spin` keeps it turning with motion off, as the app's other spinners do: the work is still going.
           <g className="bgi-ring-spin spin">
             <circle className="bgi-ring-arc" cx="50" cy="50" r="44" pathLength={100} strokeDasharray="26 74" />
           </g>
-        ) : (
+        )) : (
           <circle
             className="bgi-ring-arc"
             cx="50"
@@ -148,10 +151,10 @@ interface BackgroundWorkIslandProps {
 }
 
 /**
- * A dark capsule just above the composer while the thread waits on background work. Closed, it shows one line at a
- * time (its ring, its name and what it does) and moves on to the next every few seconds, with a dot per line; held
- * still while pointed at or focused, or when motion is off. Clicked, it grows into the list: each line opens its
- * subagent, copies its command or stops it, and Stop all stops everything, as the thread's Stop.
+ * A capsule just above the composer while the thread waits on background work. Closed, it shows one line at a time
+ * (its mark, its name and what it does) and moves on to the next every few seconds, with a dot per line; held still
+ * while pointed at or focused, or when motion is off. Nothing spins while it is closed. Clicked, it grows into the
+ * list: each line copies its command or stops it, and Stop all stops everything listed.
  */
 export function BackgroundWorkIsland({ headline, count, lines, firstKey, open, onToggle, onClose, onStopAll, now }: BackgroundWorkIslandProps) {
   const islandRef = useRef<HTMLDivElement>(null)
@@ -242,7 +245,7 @@ export function BackgroundWorkIsland({ headline, count, lines, firstKey, open, o
             onBlur={() => setHeld(false)}
           >
             <span key={shown.key} className="bgi-shown">
-              <WorkRing line={shown} size={26} now={now} />
+              <WorkRing line={shown} size={26} now={now} still />
               <span className="bgi-shown-title">{shown.title}</span>
               <span className="bgi-shown-note">{islandNote(shown)}</span>
             </span>

@@ -8,6 +8,7 @@
 
 :where(
   .app .chat-input-area .composer:not(.chat--empty *),
+  .app .chat-input-area .bgi,
   .app .agent-chat-composer,
   .app .threads-sidebar-tab.active,
   .settings-seg button.on,
@@ -48,6 +49,7 @@
 
 :is(
   .app .chat-input-area .composer:not(.chat--empty *),
+  .app .chat-input-area .bgi,
   .app .agent-chat-composer,
   .app .threads-sidebar-tab.active,
   .settings-seg button.on,
@@ -98,6 +100,7 @@
 /* The ring is the edge: no border line under it. High contrast keeps its borders. */
 html:not([data-theme='high-contrast']) :is(
   .app .chat-input-area .composer:not(.chat--empty *),
+  .app .chat-input-area .bgi,
   .app .agent-chat-composer,
   .app .threads-sidebar-tab.active,
   .settings-seg button.on,

@@ -1,7 +1,8 @@
 /*
- * The island: a dark capsule just above a thread's composer while it waits on background work. It is dark in every
- * theme, like a status light, so its text and rings use their own light tokens. Each line has a ring in the colour of
- * its kind: an arc goes round while it works, a timed wake-up's ring empties as it nears.
+ * The island: a capsule just above a thread's composer while it waits on background work. It is lit as the composer
+ * is (its fill, sheen, glint and specular edge come from the composer's rules in polish.css and specular.css), so the
+ * two read as one surface in every theme. Each line has a ring in the colour of its kind: an arc goes round while it
+ * works, a timed wake-up's ring empties as it nears.
  */
 
 /* Holds the closed capsule's place in the composer stack, so the transcript ends above it and Go to latest sits
@@ -13,31 +14,26 @@
 }
 
 .bgi {
-  --bgi-surface: #08080a;
-  --bgi-text: #f4f4f6;
-  --bgi-text-2: rgba(244, 244, 246, 0.6);
-  --bgi-faint: rgba(244, 244, 246, 0.38);
-  --bgi-hover: rgba(255, 255, 255, 0.07);
-  --bgi-press: rgba(255, 255, 255, 0.11);
-  --bgi-track: rgba(255, 255, 255, 0.14);
-  --bgi-mark: rgba(255, 255, 255, 0.07);
+  --bgi-track: color-mix(in srgb, var(--text-primary) 13%, transparent);
+  --bgi-mark: color-mix(in srgb, var(--text-primary) 6%, transparent);
   position: absolute;
   bottom: 0;
   left: 50%;
   z-index: 5;
-  width: 320px;
+  width: 380px;
   max-width: 100%;
   height: 40px;
   overflow: hidden;
+  border: 1px solid var(--ui-line-strong);
   border-radius: 20px;
-  background: var(--bgi-surface);
-  color: var(--bgi-text);
-  box-shadow:
-    0 18px 40px -12px rgba(0, 0, 0, 0.6),
-    0 3px 10px rgba(0, 0, 0, 0.28),
-    inset 0 0 0 1px rgba(255, 255, 255, 0.07),
-    inset 0 1px 0 rgba(255, 255, 255, 0.1);
+  color: var(--text-primary);
+  box-shadow: var(--ui-raised-shadow);
   transform: translateX(-50%);
+}
+
+/* The shared specular edge (specular.css), kept very dim: the island sits just above where you type. */
+.app .chat-input-area .bgi::after {
+  opacity: 0.3;
 }
 
 .bgi[data-open] {
@@ -46,18 +42,14 @@
   border-radius: 24px;
 }
 
-html[data-theme='high-contrast'] .bgi {
-  box-shadow: inset 0 0 0 1px var(--text-primary);
-}
-
 /* Closed: one button, the line shown now and a dot per line. */
 .bgi-bar {
   display: flex;
   align-items: center;
   gap: 10px;
   width: 100%;
-  height: 40px;
-  padding: 0 16px 0 7px;
+  height: 100%;
+  padding: 0 16px 0 6px;
   border: 0;
   background: transparent;
   color: inherit;
@@ -68,11 +60,11 @@ html[data-theme='high-contrast'] .bgi {
 }
 
 .bgi-bar:hover {
-  background: var(--bgi-hover);
+  background: var(--ui-hover);
 }
 
 .bgi-bar:active {
-  background: var(--bgi-press);
+  background: var(--ui-pressed);
 }
 
 .bgi-bar:focus-visible,
@@ -80,7 +72,7 @@ html[data-theme='high-contrast'] .bgi {
 .bgi-stop-all:focus-visible,
 .bgi-line-main:focus-visible {
   outline: none;
-  background: var(--bgi-press);
+  background: var(--ui-pressed);
 }
 
 .bgi-shown {
@@ -100,8 +92,10 @@ html[data-theme='high-contrast'] .bgi {
   }
 }
 
+/* The name keeps its room; what follows it gives way first. */
 .bgi-shown-title {
-  flex: 0 1 auto;
+  flex: 0 0 auto;
+  max-width: 62%;
   min-width: 0;
   overflow: hidden;
   font-size: 13px;
@@ -114,7 +108,7 @@ html[data-theme='high-contrast'] .bgi {
   flex: 1 1 auto;
   min-width: 0;
   overflow: hidden;
-  color: var(--bgi-text-2);
+  color: var(--text-secondary);
   font-size: 12.5px;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -145,7 +139,7 @@ html[data-theme='high-contrast'] .bgi {
 
 .bgi-time {
   flex: 0 0 auto;
-  color: var(--bgi-text-2);
+  color: var(--text-secondary);
   font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
@@ -207,7 +201,7 @@ html[data-theme='high-contrast'] .bgi {
 /* A provider logo keeps its own colours; a plain one takes the island's text. */
 .bgi-ring[data-tone='agent'] .bgi-ring-mark,
 .bgi-ring[data-tone='attention'] .bgi-ring-mark {
-  color: var(--bgi-text);
+  color: var(--text-primary);
 }
 
 /* Open: the count, Stop all and Hide, then a line per thing that runs. */
@@ -244,7 +238,7 @@ html[data-theme='high-contrast'] .bgi {
   border: 0;
   border-radius: 8px;
   background: transparent;
-  color: var(--bgi-text-2);
+  color: var(--text-secondary);
   font: inherit;
   cursor: pointer;
   transition: background var(--ui-dur) ease, color var(--ui-dur) ease;
@@ -261,8 +255,8 @@ html[data-theme='high-contrast'] .bgi {
 }
 
 .bgi-icon-btn:hover {
-  background: var(--bgi-hover);
-  color: var(--bgi-text);
+  background: var(--ui-hover);
+  color: var(--text-primary);
 }
 
 .bgi-stop-all:hover,
@@ -316,11 +310,11 @@ button.bgi-line-main {
 }
 
 .bgi-line:hover > .bgi-line-main {
-  background: var(--bgi-hover);
+  background: var(--ui-hover);
 }
 
 button.bgi-line-main:active {
-  background: var(--bgi-press);
+  background: var(--ui-pressed);
 }
 
 .bgi-line-text {
@@ -351,7 +345,7 @@ button.bgi-line-main:active {
   flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
-  color: var(--bgi-faint);
+  color: var(--ui-faint);
   font-size: 11.5px;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -361,7 +355,7 @@ button.bgi-line-main:active {
 .bgi-line-command {
   min-width: 0;
   overflow: hidden;
-  color: var(--bgi-text-2);
+  color: var(--text-secondary);
   font-size: 12px;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -377,7 +371,7 @@ button.bgi-line-main:active {
 .bgi-line-go {
   position: absolute;
   right: 14px;
-  color: var(--bgi-faint);
+  color: var(--ui-faint);
   transition: opacity var(--ui-dur) ease;
 }
 
@@ -402,13 +396,13 @@ button.bgi-line-main:active {
   width: 28px;
   height: 28px;
   border-radius: 8px;
-  color: var(--bgi-faint);
+  color: var(--ui-faint);
 }
 
 .bgi-line-actions > button:not(.is-stop):hover,
 .bgi-line-actions > button:not(.is-stop):focus-visible {
-  background: var(--bgi-hover);
-  color: var(--bgi-text);
+  background: var(--ui-hover);
+  color: var(--text-primary);
 }
 
 @media (hover: none) {
