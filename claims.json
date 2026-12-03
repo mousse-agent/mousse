@@ -147,6 +147,21 @@
       ],
       "claimedAt": "2026-12-03T10:30:09.731Z",
       "expiresAt": "2026-12-03T12:30:09.731Z"
+    },
+    {
+      "task": "wake-launch-saved-ask-and-turn-tools",
+      "session": "Animatrix-193333",
+      "machine": "Animatrix",
+      "branch": "wake-launch-saved-ask-and-turn-tools",
+      "paths": [
+        "src/mms/bots/activation/turnKinds.ts",
+        "src/mms/bots/activation/BotEngine.ts",
+        "src/mms/bots/grants/compile.ts",
+        "src/mms/run/mcp/appTools/bots.ts",
+        "src/mms/bots/seams.ts"
+      ],
+      "claimedAt": "2026-12-03T11:00:16.835Z",
+      "expiresAt": "2026-12-03T13:00:16.835Z"
     }
   ]
 }
