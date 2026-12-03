@@ -26,7 +26,7 @@ import { MousseConfigStore } from './config/MousseConfigStore'
 import { MmsEventBus } from './events'
 import { SettingsStore } from './settings/SettingsStore'
 import { OwnerAddress } from './settings/OwnerAddress'
-import { normalizeExperimentalSettings, type MousseSettingsUpdate } from '../shared/settings'
+import { commandMaxMinutes, normalizeExperimentalSettings, normalizeGuardrailSettings, type MousseSettingsUpdate } from '../shared/settings'
 import { normalizeErrorReportSettings } from '../shared/bugReports'
 import { rewriteMovedDefaults } from './settings/movedDefaults'
 import { ProviderAuthService } from './providers/ProviderAuthService'
@@ -1285,7 +1285,9 @@ export class MmsProfileServices {
       working: (threadId, active) => this.threadRuntimes?.setPendingMonitors(threadId, active),
       changed: (threadId) => this.orchestrator.backgroundWorkChanged(threadId),
       recordFile: join(this.homeDir, 'monitors.json'),
-      threadExists: (threadId) => Boolean(this.threads.getThread(threadId))
+      threadExists: (threadId) => Boolean(this.threads.getThread(threadId)),
+      // The person's longest command time (Settings → Agents → Guardrails), read at each start.
+      backgroundMaxMinutes: () => commandMaxMinutes(normalizeGuardrailSettings(this.settings.get().guardrails))
     })
     this.monitors = monitors
     this.orchestrator.setMonitors(monitors)

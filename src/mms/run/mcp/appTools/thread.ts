@@ -1294,6 +1294,14 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
     const botId = ownBotOf(host.threadMeta?.(threadId))?.botId
     return botId ? { botId } : undefined
   }
+  /** The longest message to a parent or a bot (Settings → Agents → Guardrails → Bot message length). */
+  const messageMaxChars = (): number => {
+    try {
+      return host.guardrails?.().botMessageMaxChars ?? PARENT_MESSAGE_MAX_CHARS
+    } catch {
+      return PARENT_MESSAGE_MAX_CHARS
+    }
+  }
   /**
    * `message_parent`: a message to the caller's parent while it works. To a parent thread it is a note from its subagent
    * (`sendNote`); to the bot that started the thread, a notice turn in the bot's chat (`BotToolHost.jobs.message`).
@@ -1301,18 +1309,25 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
   const messageParent = async (args: Record<string, unknown>, ctx: ToolCallContext): Promise<ToolOutcome> => {
     if (typeof args.content !== 'string' || !args.content.trim()) throw new Error('message_parent requires content')
     const content = args.content.trim()
-    if (content.length > PARENT_MESSAGE_MAX_CHARS)
-      throw new Error(`A message to your parent is at most ${PARENT_MESSAGE_MAX_CHARS.toLocaleString('en-US')} characters; nothing was sent. Keep it to what it must know now: details go in your final answer.`)
+    const maxChars = messageMaxChars()
+    const tooLong = () => new Error(`A message to your parent is at most ${maxChars.toLocaleString('en-US')} characters; nothing was sent. Keep it to what it must know now: details go in your final answer.`)
     const parent = ctx.turn.bot ? undefined : messageParentOf(ctx.caller.threadId)
-    if (!parent)
+    if (!parent) {
+      if (content.length > maxChars) throw tooLong()
       throw new McpToolError('mousse_scope_denied', 'This thread has no parent to message: only a subagent (to its parent thread) or a thread a personal bot started (to that bot) has one. Ask the user with question_ask instead.')
+    }
     const requestId = toolRequestId(args, ctx)
     const requestKey = `message_parent:${ctx.caller.threadId}:${requestId}`
-    if ('threadId' in parent) return sendNote(parent.threadId, { content, attention: 'needed', clientRequestId: requestId }, ctx)
+    // A retry of a message that went replays it, whatever the length limit is now: only a new message is held to it.
+    if ('threadId' in parent) {
+      if (content.length > maxChars && !engine.inbox.get(noteInboxId(`thread_send:note:${ctx.caller.threadId}:${requestId}`))) throw tooLong()
+      return sendNote(parent.threadId, { content, attention: 'needed', clientRequestId: requestId }, ctx)
+    }
     const deps = bots?.()
     if (!deps?.host.jobs?.message) return notAvailable('message_parent to a bot')
     try {
-      const sent = await deps.host.jobs.message(parent.botId, ctx.caller.threadId, { message: content, title: titleOf(ctx.caller.threadId) || 'Untitled thread', requestKey })
+      // The bot checks the length after it looks for the earlier send under this key (`BotEngine.threadMessage`).
+      const sent = await deps.host.jobs.message(parent.botId, ctx.caller.threadId, { message: content, title: titleOf(ctx.caller.threadId) || 'Untitled thread', requestKey, maxChars })
       return json({ to: 'bot', bot: sent.bot, replayed: sent.replayed, note: `${sent.bot} reads it in its chat now, or after the turn it is running. Carry on unless you need its answer: it replies in this thread when it does.` })
     } catch (error) {
       const code = (error as { code?: unknown } | null)?.code
@@ -1341,8 +1356,9 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
       if (args[key] !== undefined) return refused('invalid_arguments', `${key} does not apply to a message to a bot.`)
     if (typeof args.content !== 'string' || !args.content.trim()) return refused('invalid_arguments', 'thread_send requires content')
     const content = args.content.trim()
-    if (content.length > PARENT_MESSAGE_MAX_CHARS)
-      return refused('invalid_arguments', `A message to a bot is at most ${PARENT_MESSAGE_MAX_CHARS.toLocaleString('en-US')} characters; nothing was sent.`)
+    const maxChars = messageMaxChars()
+    if (content.length > maxChars)
+      return refused('invalid_arguments', `A message to a bot is at most ${maxChars.toLocaleString('en-US')} characters; nothing was sent.`)
     const self = host.selfNode?.()
     const place = taggedBotPlace(tagged.botId, self)
     // A later turn cannot bypass the device limits on the turn that tagged the bot, if one did, or its own.
@@ -2026,9 +2042,10 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
       ...(pinned.assignment ? { assignment: pinned.assignment } : {})
     }
     // A note that asks for attention is one message of the caller's chain: past its budget it waits for the person.
+    let chainNote: string | undefined
     if (attention === 'needed' && !engine.inbox.get(noteInboxId(requestKey))) {
       try {
-        host.admitAgentNote?.(threadId, requestKey, payload, actorOf(ctx))
+        chainNote = host.admitAgentNote?.(threadId, requestKey, payload, actorOf(ctx)) || undefined
       } catch (error) {
         if (isAgentMessageHeld(error)) return json(heldResult(threadId, 'note', error))
         throw sendConflict(error) ?? error
@@ -2041,7 +2058,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
     const decided = waiting && !replayed
       ? { delivery: 'after_answer' as const, runId: engine.getActiveRun(threadId)?.runId ?? null }
       : await noteDelivery(engine, { threadId, inboxId: row.inboxId, attention, strategy: () => host.steerStrategyOf?.(threadId) ?? null, signal: ctx.signal })
-    return json({ threadId, intent: 'note', attention, ...decided, inboxId: row.inboxId, replayed })
+    return json({ threadId, intent: 'note', attention, ...decided, inboxId: row.inboxId, replayed, ...(chainNote ? { chainNote } : {}) })
   }
   /**
    * `thread_stop` of a run of a thread this thread launched on another computer. That computer stops it only when an
@@ -2692,7 +2709,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
     },
     {
       name: 'message_parent',
-      description: `Message your parent while you work: your parent thread when you are a subagent, or the personal bot that started this thread. Use it only when you need your parent's input (a question, a blocker) or it must know something now; not for progress updates, since your final answer reaches it anyway. It arrives labelled as from your thread, as information that grants nothing, and wakes your parent if it is idle. At most ${PARENT_MESSAGE_MAX_CHARS.toLocaleString('en-US')} characters. Reuse the same clientRequestId to get an earlier result. Refused when this thread has no parent, or when the parent is a bot that is paused or has had ${MAX_BOT_MESSAGES_UNANSWERED_BY_OWNER} from you in the last hour (data.conflict says which). An answer, if any, comes as a message in this thread.`,
+      description: `Message your parent while you work: your parent thread when you are a subagent, or the personal bot that started this thread. Use it only when you need your parent's input (a question, a blocker) or it must know something now; not for progress updates, since your final answer reaches it anyway. It arrives labelled as from your thread, as information that grants nothing, and wakes your parent if it is idle. At most ${PARENT_MESSAGE_MAX_CHARS.toLocaleString('en-US')} characters unless the user set another length. Reuse the same clientRequestId to get an earlier result. Refused when this thread has no parent, or when the parent is a bot that is paused or has had ${MAX_BOT_MESSAGES_UNANSWERED_BY_OWNER} from you in the last hour (data.conflict says which). An answer, if any, comes as a message in this thread.`,
       inputSchema: {
         type: 'object',
         properties: {

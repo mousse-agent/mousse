@@ -128,7 +128,7 @@ export function monitorTools(host: AppToolHost): MousseTool[] {
         properties: {
           description: { type: 'string', description: 'What it does, in a few words; the user sees it.' },
           command: { type: 'string', description: 'The shell command.' },
-          timeoutMinutes: { type: 'number', description: `How long it may run: default ${BACKGROUND_DEFAULT_MINUTES}, at most ${BACKGROUND_MAX_MINUTES}.` },
+          timeoutMinutes: { type: 'number', description: `How long it may run: default ${BACKGROUND_DEFAULT_MINUTES}, at most ${BACKGROUND_MAX_MINUTES} unless the user set another limit.` },
           clientRequestId: CLIENT_REQUEST_ID_SCHEMA
         },
         required: ['description', 'command']

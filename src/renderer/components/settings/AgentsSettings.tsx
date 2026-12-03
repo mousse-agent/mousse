@@ -8,7 +8,6 @@ import { normalizeContextSettings, normalizeExperimentalSettings } from '../../.
 import { Select, type SelectOption } from '../ui/Select'
 import type { InstanceSnapshot } from '../../../shared/harness/status'
 import { AgentAccessSettings } from './AgentAccessSettings'
-import { AgentAutomationsSettings } from './AgentAutomationsSettings'
 import { SecretsSettings } from './SecretsSettings'
 import { compactionModelOf, ContextCompactionControl } from './ContextCompactionControl'
 import { SettingsGroup, SettingsRow, Switch } from './SettingsRow'
@@ -134,9 +133,9 @@ function TitlePromptRow({ prompt, off, updateSettings }: {
 }
 
 /**
- * Settings > Agents, in five groups: Models (default, thread titles, bots), Context (compaction and
- * the prompt cache), Access (answering approvals on other threads), Subagents, and the limits on
- * Automations agents add. Replaces the old Models, Context and per-CLI Agents
+ * Settings > Agents, in four groups: Models (default, thread titles, bots), Context (compaction and
+ * the prompt cache), Access (answering approvals on other threads) and Subagents, then Secrets. The limits on
+ * automations agents add are on Guardrails. Replaces the old Models, Context and per-CLI Agents
  * pages; their stored keys are left untouched.
  */
 export function AgentsSettings({
@@ -358,8 +357,6 @@ export function AgentsSettings({
           />
         }
       />
-
-      <AgentAutomationsSettings />
 
       <SecretsSettings />
     </section>

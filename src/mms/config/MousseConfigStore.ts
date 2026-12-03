@@ -100,6 +100,7 @@ function splitSettings(full: MousseSettings): {
       context: full.context,
       agentAccess: full.agentAccess,
       runs: full.runs,
+      guardrails: full.guardrails,
       experimental: full.experimental,
       storage: full.storage,
       branches: full.branches,
@@ -626,6 +627,7 @@ export class MousseConfigStore {
       partial.context ||
       partial.agentAccess ||
       partial.runs ||
+      partial.guardrails ||
       partial.experimental ||
       partial.storage ||
       partial.branches ||
@@ -639,6 +641,7 @@ export class MousseConfigStore {
         ...(partial.context ? { context: partial.context as MousseSettingsSection['context'] } : {}),
         ...(partial.agentAccess ? { agentAccess: partial.agentAccess as MousseSettingsSection['agentAccess'] } : {}),
         ...(partial.runs ? { runs: partial.runs as MousseSettingsSection['runs'] } : {}),
+        ...(partial.guardrails ? { guardrails: partial.guardrails as MousseSettingsSection['guardrails'] } : {}),
         ...(partial.experimental ? { experimental: partial.experimental as MousseSettingsSection['experimental'] } : {}),
         ...(partial.storage ? { storage: partial.storage as MousseSettingsSection['storage'] } : {}),
         ...(partial.branches ? { branches: partial.branches as MousseSettingsSection['branches'] } : {}),

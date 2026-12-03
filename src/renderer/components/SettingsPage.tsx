@@ -2,12 +2,12 @@ import { findListedModel } from '../../shared/modelChoice'
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { applyAcrylicIntensity, persistLinuxAcrylicIntensity } from '../lib/acrylicIntensity'
 import { applyFrostedComposer, createFrostedComposerSaver } from '../lib/frostedComposer'
-import { Activity, ArrowLeft, Bot, FlaskConical, GitBranch, Keyboard, Laptop, MessagesSquare, Monitor, Network, Palette, PictureInPicture, Plug, Server, Settings, Sparkles, VolumeHigh } from '../lib/icons'
+import { Activity, ArrowLeft, Bot, FlaskConical, GitBranch, Keyboard, Laptop, MessagesSquare, Monitor, Network, Palette, PictureInPicture, Plug, Server, Settings, ShieldCheck, Sparkles, VolumeHigh } from '../lib/icons'
 import { SettingsPageTitle } from './settings/SettingsRow'
 import { ChatWallpaper } from './ChatWallpaper'
 import { SettingsSearch } from './settings/SettingsSearch'
 import { DelayedLoader } from './ui/DelayedLoader'
-import { landOnSettingsAnchor, searchIndex, searchSettings, type SettingsSearchResult, type SettingsSectionId } from '../lib/settingsSearch'
+import { landOnSettingsAnchor, searchIndex, searchSettings, settingsSectionFor, type SettingsSearchResult, type SettingsSectionId } from '../lib/settingsSearch'
 import type {
   FrostedComposerSlider,
   MousseSettings,
@@ -27,6 +27,7 @@ import { accountSection, takePendingSettingsAnchor, takePendingSettingsSection }
 import { mousseIdAvailable, useMousseIdAvailable, useMousseIdStore } from '../stores/mousseIdStore'
 import { StorageSettings } from './StorageSettings'
 import { AgentsSettings } from './settings/AgentsSettings'
+import { GuardrailsSettings } from './settings/GuardrailsSettings'
 import { ComputerUseSettings } from './settings/ComputerUseSettings'
 import { SourceControlSettings } from './settings/SourceControlSettings'
 import { GeneralSettings } from './settings/GeneralSettings'
@@ -52,6 +53,7 @@ const SETTINGS_SECTIONS = [
   { id: 'shortcuts', label: 'Shortcuts', icon: Keyboard, hue: 2, group: 'App', keywords: ['keyboard', 'keys', 'keybindings', 'hotkeys', 'rebind', 'command palette', 'accelerator', 'reset'] },
   { id: 'providers', label: 'Providers', icon: Plug, hue: 4, group: 'Agents', keywords: ['api key', 'subscription', 'claude', 'codex', 'openai', 'login', 'sign in', 'account', 'cache', 'update', 'telemetry'] },
   { id: 'agents', label: 'Agents', icon: Bot, hue: 1, group: 'Agents', keywords: ['main agent', 'orchestrator', 'model', 'title', 'subagent', 'cli', 'headless', 'claude code', 'codex', 'context', 'compaction', 'tokens', 'agent access', 'answer approvals', 'bot', 'experimental', 'worktree', 'subagent worktree'] },
+  { id: 'guardrails', label: 'Guardrails', icon: ShieldCheck, hue: 5, group: 'Agents', keywords: ['limits', 'goal', 'chain', 'loop', 'pause', 'nudge', 'bot messages', 'ping-pong', 'automations', 'schedules', 'background commands', 'watchers', 'timeout'] },
   { id: 'integrations', label: 'Skills & MCP', icon: Sparkles, hue: 6, group: 'Agents', keywords: ['skills', 'mcp', 'integrations', 'tools', 'web search', 'exa', 'parallel', 'servers', 'skill defaults'] },
   { id: 'computer', label: 'Computer use', icon: Monitor, hue: 3, group: 'Agents', keywords: ['computer use', 'cua', 'cua driver', 'desktop', 'apps', 'screen', 'click', 'automation'] },
   { id: 'connections', label: 'Devices', icon: Laptop, hue: 2, group: 'Connections', keywords: ['devices', 'network', 'pair', 'remote', 'invitation', 'ssh'] },
@@ -116,13 +118,14 @@ function ProfileSettingsPage({ profileId }: { profileId: string }) {
   const [restartRequired, setRestartRequired] = useState(false)
 
   // Opening at the old 'context' section, or with the compaction hash, focuses the compaction select on Agents.
-  const [initialRequest] = useState(() => window.location.hash === CONTEXT_COMPACTION_HASH ? 'context' : takePendingSettingsSection())
-  const [selectedSection, setActiveSection] = useState<SettingsSectionId>(() => settingsSectionId(initialRequest) ?? 'general')
-  const anchorSeq = useRef(0)
-  const [pendingAnchor, setPendingAnchor] = useState<PendingAnchor | null>(() => {
-    const anchor = initialRequest === 'context' ? CONTEXT_COMPACTION_ANCHOR : takePendingSettingsAnchor()
-    return anchor ? { anchor, seq: 0 } : null
+  const [initial] = useState(() => {
+    const request = window.location.hash === CONTEXT_COMPACTION_HASH ? 'context' : takePendingSettingsSection()
+    return { request, anchor: request === 'context' ? CONTEXT_COMPACTION_ANCHOR : takePendingSettingsAnchor() }
   })
+  // A setting that moved, asked for by its old page and anchor, opens the page it is on now.
+  const [selectedSection, setActiveSection] = useState<SettingsSectionId>(() => settingsSectionFor(settingsSectionId(initial.request) ?? 'general', initial.anchor))
+  const anchorSeq = useRef(0)
+  const [pendingAnchor, setPendingAnchor] = useState<PendingAnchor | null>(() => initial.anchor ? { anchor: initial.anchor, seq: 0 } : null)
   /** Why a search result's setting is not on its page; `focus` when nothing else took focus. */
   const [anchorNote, setAnchorNote] = useState<{ text: string; focus: boolean } | null>(null)
   const activeSection: SettingsSectionId = selectedSection
@@ -140,7 +143,7 @@ function ProfileSettingsPage({ profileId }: { profileId: string }) {
         } else if (anchor) {
           setPendingAnchor({ anchor, seq: ++anchorSeq.current })
         }
-        setActiveSection(section)
+        setActiveSection(settingsSectionFor(section, anchor))
       }
     }
     window.addEventListener('mousse:settings-section', openSection)
@@ -580,6 +583,8 @@ function ProfileSettingsPage({ profileId }: { profileId: string }) {
           {activeSection === 'labs' && <LabsSettings settings={settings} onUpdate={updateSettings} />}
 
           {activeSection === 'agents' && <AgentsSettings settings={settings} options={options} updateSettings={updateSettings} />}
+
+          {activeSection === 'guardrails' && <GuardrailsSettings settings={settings} updateSettings={updateSettings} />}
 
           {activeSection === 'computer' && <ComputerUseSettings settings={settings} onUpdate={updateSettings} />}
           {activeSection === 'source-control' && <SourceControlSettings />}

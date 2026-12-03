@@ -12,7 +12,7 @@ const FIELDS: ReadonlyArray<{ key: AgentJobLimitKey; label: string; unit: string
     label: 'At least',
     unit: 'minutes apart',
     name: 'Fewest minutes between runs',
-    anchor: 'agents-automations-interval',
+    anchor: 'guardrails-automations-interval',
     help: 'The fewest minutes between runs of an automation an agent adds or changes. It applies to the next add or change; existing ones keep their schedule.'
   }
 ]
@@ -24,7 +24,7 @@ interface Props {
 }
 
 /**
- * The limits on automations agents add: the rows of Settings → Agents → Automations. A value is
+ * The limits on automations agents add: the rows of Settings → Agents → Guardrails → Automations & schedules. A value is
  * saved when the field is left or Enter is pressed; one that is not a whole number in range is
  * refused with the range.
  */

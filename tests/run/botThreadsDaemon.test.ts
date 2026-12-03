@@ -14,7 +14,7 @@ import { BOT_MESSAGE_PREFIX, McpToolError, type AgentCreatedThread } from '../..
 import { agentMessageWords } from '../../src/shared/agentMessageWords'
 import { OWNER_ASK_REQUEST_PREFIX } from '../../src/mms/bots/ownerAsks'
 import { readAgentThreadReceipt } from '../../src/mms/orchestrator/agentThreadIntent'
-import { AGENT_MESSAGE_MAX_HOPS } from '../../src/mms/orchestrator/OrchestratorService'
+import { TEST_CHAIN_PAUSE } from './chainFixture'
 import type { PermissionMode } from '../../src/shared/permissionMode'
 import { permissionModeAllows } from '../../src/shared/permissionMode'
 import { dispatchMethod, type HandlerContext } from '../../src/mms/protocol/handlers'
@@ -498,7 +498,7 @@ describe('a bot\'s threads in the service ("use your threads")', () => {
     const gate = new Promise<void>((resolve) => { release = resolve })
     const w = world({ script: async () => { await gate; return 'done' } })
     // Its turn runs as the last agent message in a row an agent may send: an agent's next message would be refused.
-    const deep = w.d.engine.store.createRun({ threadId: w.chat.id, source: 'mcp', outcome: { sentByAgent: true, agentHops: AGENT_MESSAGE_MAX_HOPS } })
+    const deep = w.d.engine.store.createRun({ threadId: w.chat.id, source: 'mcp', outcome: { sentByAgent: true, agentHops: TEST_CHAIN_PAUSE } })
     w.turnRun('act-deep', deep.runId)
     const made: AgentCreatedThread[] = []
     for (let index = 0; index < 11; index += 1) made.push(await w.create(`busy${index}`, { title: `Busy ${index}` }))

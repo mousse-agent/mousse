@@ -688,6 +688,31 @@ describe('thread_send, thread_wait, thread_interrupt and thread_steer end to end
       expect(w.turnsOf(w.other.id).map((turn) => String(turn.prompt))).toEqual([expect.stringContaining('Message twelve.')])
     })
 
+    it('by default a long chain is only nudged: the 50th message goes with a reminder; a pause limit set in Settings holds the one past it', async () => {
+      const seen: Record<string, Record<string, unknown>> = {}
+      const w = world(async (input, mcp, d) => {
+        if (input.threadId !== w.parent.id) return 'ok'
+        const chainId = `chain:${input.runId}`
+        // Forty-nine messages went before in this chain, with no pause limit (the default).
+        for (let i = 0; i < 49; i += 1)
+          d.engine.chains.admit({ chainId, senderThreadId: w.parent.id, senderRunId: null, targetThreadId: w.other.id, kind: 'work', requestKey: `before:${i}`, payload: null })
+        seen.fiftieth = parse(await call(mcp!, 'thread_send', { threadId: w.other.id, content: 'Message fifty.', clientRequestId: 'fifty' }))
+        // The person sets "Agent chain pause: 51 messages": read at the next message, with no restart.
+        d.settings.guardrails = { ...d.settings.guardrails, chainPauseAt: 51 }
+        seen.fiftyFirst = parse(await call(mcp!, 'thread_send', { threadId: w.other.id, content: 'Message fifty-one.', clientRequestId: 'fifty-one' }))
+        seen.held = parse(await call(mcp!, 'thread_send', { threadId: w.other.id, content: 'Message fifty-two.', clientRequestId: 'fifty-two' }))
+        return 'ok'
+      })
+      await w.attach()
+      await w.d.orch.send(GO, false, { threadId: w.parent.id, clientRequestId: 'go' })
+      await waitFor(() => seen.held !== undefined, 'the sends')
+      expect(seen.fiftieth).toMatchObject({ delivery: 'started', chainNote: expect.stringContaining('50 messages without a word from a person') })
+      expect(String(seen.fiftieth.chainNote)).toContain('looping')
+      expect(seen.fiftyFirst).not.toHaveProperty('chainNote')
+      expect(seen.fiftyFirst).toMatchObject({ delivery: expect.stringMatching(/started|queued/) })
+      expect(seen.held).toMatchObject({ status: 'held', delivery: 'held_for_person' })
+    })
+
     describe('the person answers a held chain', () => {
       /** A world whose parent, at `GO`, spends its chain's budget and sends two messages to `other`, both held. */
       const heldWorld = async () => {

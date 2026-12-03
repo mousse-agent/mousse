@@ -102,6 +102,11 @@ export interface ThreadMonitorsDeps {
   env: () => NodeJS.ProcessEnv
   /** The shared background jobs; tests and a lone caller get their own. */
   jobs?: BackgroundJobService
+  /**
+   * The longest a background command may run, in minutes, read at each start (Settings → Agents → Guardrails);
+   * `Infinity` for no limit. Absent: `BACKGROUND_MAX_MINUTES`.
+   */
+  backgroundMaxMinutes?: () => number
   spawn?: (command: string, options: SpawnOptions) => ChildProcess
   connect?: (url: string) => MonitorSocket
   kill?: (pid: number, signal: NodeJS.Signals) => void
@@ -215,7 +220,7 @@ export class ThreadMonitors {
     if (!command) throw new MonitorInputError('A command is required.')
     if (command.length > MONITOR_COMMAND_CHARS) throw new MonitorInputError(`Keep command to ${MONITOR_COMMAND_CHARS} characters.`)
     if (!input.cwd) throw new MonitorInputError('background_run needs a project folder, and this thread has none.')
-    const minutes = monitorMinutes(input.timeoutMinutes, BACKGROUND_DEFAULT_MINUTES, BACKGROUND_MAX_MINUTES)
+    const minutes = monitorMinutes(input.timeoutMinutes, BACKGROUND_DEFAULT_MINUTES, this.deps.backgroundMaxMinutes?.() ?? BACKGROUND_MAX_MINUTES)
     return this.start({ threadId: input.threadId, kind: 'background', description, command, cwd: input.cwd, minutes }, input.requestKey)
   }
 

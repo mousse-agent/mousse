@@ -39,6 +39,7 @@ import {
   normalizeBranchNamingSettings,
   normalizeContextSettings,
   normalizeExperimentalSettings,
+  normalizeGuardrailSettings,
   normalizeRunSettings,
   resolveContextCompactionTokens,
   resolveModelForMode,
@@ -130,7 +131,7 @@ import { botMessage } from '../run/mcp/appTools/agentMessage'
 type BotSender = { botId: string; name: string; look?: BotLook; activationId: string; limit?: PermissionMode }
 import { createHash, randomUUID } from 'node:crypto'
 import { QueueCommands, type QueueIntent } from '../run/QueueCommands'
-import { AgentMessageHeld, CHAIN_BUDGET, chainIdOf, holdOutcomeNote, JOINED_SEND_COMMAND, type ChainHoldKind, type ChainHoldRecord, type ChainMessage } from '../run/AgentChains'
+import { AgentMessageHeld, chainIdOf, chainNudgeNote, holdOutcomeNote, JOINED_SEND_COMMAND, type ChainHoldKind, type ChainHoldRecord, type ChainMessage } from '../run/AgentChains'
 import { postNote } from '../run/mcp/appTools/threadNotes'
 import type { PlannedQueueCommand, QueueEffects } from '../queue/queueJournal'
 import { modeFactsFor, prepareSkills, sessionInstructions, settingsToolEnabled, turnPreamble, type SkillsContext } from '../run/mcp/appTools/assemble'
@@ -866,12 +867,6 @@ const CONTINUATION_REFUSALS: ReadonlySet<string> = new Set([
  * workflow admitted before the run could be marked started). The send answers them with the run and the error.
  */
 const ADMITTED_TURN_FAILURES = new WeakMap<object, { workflowRun?: WorkflowChatRun }>()
-
-/**
- * Agent messages in a row, without a person in between, that a message from an agent on another computer may be the end
- * of; the next one is refused. Senders on this computer are counted by their chain's budget instead (`CHAIN_BUDGET`).
- */
-export const AGENT_MESSAGE_MAX_HOPS = CHAIN_BUDGET
 
 /** What Continue needs to send a held `thread_send` of work (`AgentChains`, payload of kind `work`). */
 /** A held `thread_send` or first message as Continue sends it; `watchKey` is the notify watch its sender asked for. */
@@ -3434,6 +3429,11 @@ export class OrchestratorService extends EventEmitter {
     this.runEngine = engine
     this.installQueueJournal()
     if (!engine) return
+    // Chains are nudged and paused by the profile's guardrails, read at each message (Settings → Agents → Guardrails).
+    engine.chains.useLimits(() => {
+      const guardrails = normalizeGuardrailSettings(this.settingsStore.get().guardrails)
+      return { nudgeAt: guardrails.chainNudgeAt, pauseAt: guardrails.chainPauseAt }
+    })
     this.bindApprovals(engine)
     this.remoteSubagents = new RemoteSubagents({
       engine,
@@ -5477,6 +5477,7 @@ export class OrchestratorService extends EventEmitter {
       recordAgentAction: (target, actor, action, details) => this.recordAgentAction(target, actor, action, details),
       showAgentAction: (target, actor, summary, options) => this.showAgentAction(target.threadId, actor, summary, options),
       sendToThread: (threadId, input, options) => this.sendToThreadAsAgent(threadId, input, options),
+      guardrails: () => normalizeGuardrailSettings(this.settingsStore.get().guardrails),
       // A note that asks for attention is one message of its sender's chain; a bot's notes are counted by its own engine.
       admitAgentNote: (threadId, requestKey, payload, actor) => {
         let botRole: string | undefined
@@ -5485,7 +5486,8 @@ export class OrchestratorService extends EventEmitter {
         } catch {
           botRole = 'unknown'
         }
-        if (!actor.remote && !botRole) this.admitChainStep(this.withAgentHops(actor), threadId, 'note', requestKey, payload)
+        const step = !actor.remote && !botRole ? this.admitChainStep(this.withAgentHops(actor), threadId, 'note', requestKey, payload) : undefined
+        return step?.nudge ? chainNudgeNote(step.nudge) : undefined
       },
       watchSettle: (input) => {
         if (!this.settleNotices) throw new Error('Mousse cannot watch threads without the run engine.')
@@ -6063,7 +6065,7 @@ export class OrchestratorService extends EventEmitter {
       }
     ).catch((error: unknown) => {
       // Not sent: the message it counted is given back.
-      if (step) engine.chains.release(step)
+      if (step) engine.chains.release(step.chainId)
       throw error
     })
     if (!response.runId || response.sequence === undefined) throw new Error('The message was not recorded as a run.')
@@ -6072,24 +6074,27 @@ export class OrchestratorService extends EventEmitter {
       runId: response.runId,
       sequence: response.sequence,
       queued: response.queued === true || (replayed && engine.getRun(response.runId)?.status === 'queued'),
-      replayed
+      replayed,
+      // A long chain without a person: a reminder to check for a loop, never a hold (`ChainLimits.nudgeAt`).
+      ...(step?.nudge ? { chainNote: chainNudgeNote(step.nudge) } : {})
     }
   }
 
   /**
    * The sender with the count of agent messages in a row that led to this one (its own run's count, 0 for a run a person
    * started, plus one) and, for a sender on this computer, its chain (`chainIdOf`), whose budget decides whether the
-   * message goes (`admitChainStep`). A sender on another computer has no run here: past `AGENT_MESSAGE_MAX_HOPS` in a
-   * row its message is refused, unless it named its chain (`AgentActor.remote.chain`, issue #2045), which then decides.
+   * message goes (`admitChainStep`). A sender on another computer has no run here: past the pause limit (`chainHopLimit`)
+   * in a row its message is refused, unless it named its chain (`AgentActor.remote.chain`, issue #2045), which then decides.
    */
   private withAgentHops(actor: AgentActor): AgentActor {
     // A sender on another computer has no run here: its count was set by this computer when the call came in
     // (`bridge/routed/remoteAgent.ts`), the larger of what it carried and this computer's own count.
     if (actor.remote) {
       let hops = actor.hops ?? 1
-      if (hops > AGENT_MESSAGE_MAX_HOPS) {
+      const limit = this.chainHopLimit()
+      if (limit > 0 && hops > limit) {
         if (!actor.remote.chain)
-          throw new DomainRpcError('agent_hops_exceeded', `This message would be agent message number ${hops} in a row without a person in between; the limit is ${AGENT_MESSAGE_MAX_HOPS}. Wait for a person to reply before going on.`)
+          throw new DomainRpcError('agent_hops_exceeded', `This message would be agent message number ${hops} in a row without a person in between; the limit is ${limit}. Wait for a person to reply before going on.`)
         // Once a person let its chain go on here, the chain counts in this computer's budget: the place the message takes there.
         const chain = this.requireRunEngine().chains.get(actor.remote.chain)
         if (chain) hops = Math.min(hops, chain.used + 1)
@@ -6101,11 +6106,20 @@ export class OrchestratorService extends EventEmitter {
   }
 
   /**
-   * One more message of `sender`'s chain to `targetThreadId` (`AgentChains.admit`): the chain it was counted in, or
-   * undefined for a sender with no chain here. Past the budget a holdable message is kept and `AgentMessageHeld` thrown;
-   * one that cannot wait (`holdable` false) is refused (`ChainBudgetReached`, `agent_hops_exceeded`).
+   * Agent messages in a row, without a person in between, that a message from an agent on another computer may be the
+   * end of (the profile's chain pause limit); 0: no limit. Senders on this computer are counted by their chain instead.
    */
-  private admitChainStep(sender: AgentActor, targetThreadId: string, kind: ChainHoldKind, requestKey: string, payload: unknown, holdable = true, sameAs?: ChainMessage['sameAs']): string | undefined {
+  private chainHopLimit(): number {
+    return this.runEngine?.chains.limits().pauseAt ?? 0
+  }
+
+  /**
+   * One more message of `sender`'s chain to `targetThreadId` (`AgentChains.admit`): the chain it was counted in, and
+   * `nudge` when its sender is due a reminder; undefined for a sender with no chain here. At the pause limit a holdable
+   * message is kept and `AgentMessageHeld` thrown; one that cannot wait (`holdable` false) is refused
+   * (`ChainBudgetReached`, `agent_hops_exceeded`).
+   */
+  private admitChainStep(sender: AgentActor, targetThreadId: string, kind: ChainHoldKind, requestKey: string, payload: unknown, holdable = true, sameAs?: ChainMessage['sameAs']): { chainId: string; nudge?: number } | undefined {
     // A sender on another computer that named its chain: only its messages of work are held here, at its own count past
     // the limit or behind what its chain holds; until then it keeps no record here (`ChainMessage.remote`).
     const remote = sender.remote
@@ -6114,9 +6128,9 @@ export class OrchestratorService extends EventEmitter {
     const chains = this.requireRunEngine().chains
     const admission = chains.admit({
       chainId, senderThreadId: sender.threadId, senderRunId: sender.runId, targetThreadId, kind, requestKey, payload, holdable, ...(sameAs ? { sameAs } : {}),
-      ...(remote ? { remote: { rootThreadId: targetThreadId, over: (sender.hops ?? 1) > AGENT_MESSAGE_MAX_HOPS } } : {})
+      ...(remote ? { remote: { rootThreadId: targetThreadId, over: this.chainHopLimit() > 0 && (sender.hops ?? 1) > this.chainHopLimit() } } : {})
     })
-    if (admission.status === 'go') return admission.chainId
+    if (admission.status === 'go') return { chainId: admission.chainId, ...(admission.nudge ? { nudge: admission.nudge } : {}) }
     const rootThreadId = chains.get(admission.chainId)?.rootThreadId ?? sender.threadId
     if (!admission.replayed) this.showChainHold(rootThreadId)
     throw new AgentMessageHeld({ holdId: admission.hold.holdId, chainId: admission.chainId, rootThreadId, targetThreadId, replayed: admission.replayed, ...(admission.joined ? { joined: true } : {}) })
@@ -6934,7 +6948,7 @@ export class OrchestratorService extends EventEmitter {
       try {
         hops = this.withAgentHops(actor).hops ?? 1
       } catch {
-        hops = AGENT_MESSAGE_MAX_HOPS
+        hops = this.chainHopLimit() || hops
       }
     }
     return {
@@ -7632,7 +7646,7 @@ export class OrchestratorService extends EventEmitter {
     try {
       sender = bot ? botSenderHops(options.actor) : this.withAgentHops(options.actor)
       // A steer joins a live turn, so it cannot wait for the person: at the chain's budget it is refused. A retry is not counted again.
-      if (!bot && !engine.store.getReceipt(options.clientRequestId)) step = this.admitChainStep(sender, threadId, 'work', options.clientRequestId, null, false)
+      if (!bot && !engine.store.getReceipt(options.clientRequestId)) step = this.admitChainStep(sender, threadId, 'work', options.clientRequestId, null, false)?.chainId
     } catch (error) {
       return { status: 'rejected', reason: (error as { code?: string }).code ?? 'agent_hops_exceeded' }
     }

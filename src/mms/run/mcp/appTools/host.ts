@@ -3,6 +3,7 @@ import type { ComputerStatusKind } from '../../../../shared/netEngine/computerSt
 import type { BugReportService } from '../../../bugReports/BugReportService'
 import type { AgentJobLimits } from '../../../../shared/agentJobLimits'
 import type { PermissionMode } from '../../../../shared/permissionMode'
+import type { GuardrailSettings } from '../../../../shared/settings'
 import type { ModelOverride } from '../../../../shared/providerInstances'
 import type { BotWorkLevel } from '../../../../shared/bots/personal/definition'
 import type { ApprovalTag } from '../../../orchestrator/UserQuestionService'
@@ -57,6 +58,8 @@ export interface AgentSendResult {
   replayed: boolean
   /** The same message was still waiting under another request, and this one joined it: its result is that one's (issue #2044). */
   joined?: true
+  /** A reminder that its chain of agent messages has gone long without a person (`chainNudgeNote`); the message went. */
+  chainNote?: string
 }
 
 interface BotThreadWork {
@@ -550,7 +553,10 @@ export interface AppToolHost extends DelegationToolsHost {
    * Counts a note that asks for attention as one message of `actor`'s chain (issue #1442). Past the chain's budget the
    * note is kept for the person's Continue or Stop and `AgentMessageHeld` is thrown.
    */
-  admitAgentNote?(threadId: string, requestKey: string, payload: AgentNotePayload, actor: AgentActor): void
+  /** Counts a note that asks for attention in its sender's chain; returns a reminder when the chain has gone long (`chainNudgeNote`). */
+  /** The profile's guardrails now (Settings → Agents → Guardrails); absent: the defaults. */
+  guardrails?(): GuardrailSettings
+  admitAgentNote?(threadId: string, requestKey: string, payload: AgentNotePayload, actor: AgentActor): string | undefined | void
   /**
    * Watches the message `messageKey` sent to `targetThreadId` (`notify` on `thread_send` and `thread_create`): Mousse
    * tells the sending thread when the work it started waits on a person (once) and when it ends (SPEC §15.1). Once per
