@@ -462,7 +462,7 @@ export const UserMessage = memo(function UserMessage({
           {[...videos.values()].map((video) => {
             const attached = files.some(({ path }) => path === video.path);
             const opened = selectedVideo?.path === video.path;
-            const thumbnailScope = opened || (attached && !agent) ? "file" : agent ? undefined : "workspace";
+            const thumbnailScope = opened ? "file" : agent ? undefined : "workspace";
             return (
               <MessageVideoTile
                 key={JSON.stringify([threadId, video.path])}

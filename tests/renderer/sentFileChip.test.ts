@@ -68,11 +68,11 @@ describe('a video path in the transcript', () => {
       threadId: 'nod_0123456789abcdefghjkmnpqrs:current-thread'
     }
   ])('opens $filename in a dialog with video controls', async ({ content, filename, path, folder, threadId }) => {
-    const thumbnailUrl = 'mousse-media://thumbnail'
     const playerUrl = 'mousse-media://player'
     const openMediaUrl = vi.fn()
-      .mockResolvedValueOnce({ url: thumbnailUrl })
-      .mockResolvedValueOnce({ url: playerUrl })
+      .mockImplementation(async (_path, _project, _thread, _root, _details, thumbnail) => ({
+        url: thumbnail ? 'mousse-media://thumbnail' : playerUrl
+      }))
     const releaseMediaUrl = vi.fn().mockResolvedValue(undefined)
     vi.stubGlobal('mousse', { fs: { openMediaUrl, releaseMediaUrl } })
     await act(async () => show(content, threadId))
@@ -104,13 +104,34 @@ describe('a video path in the transcript', () => {
     expect([...videos.querySelectorAll('button')].map((button) => button.title)).toEqual(filenames)
   })
 
-  it('reads a pasted absolute path within the thread scope until the person opens it', async () => {
+  it.each([
+    'C:\\Recordings\\clip.mp4',
+    'Review this\n\n[Attached files: clip.mp4 (C:\\Recordings\\clip.mp4)]',
+  ])('reads an absolute path within the thread scope until the person opens it', async (content) => {
     const openMediaUrl = vi.fn().mockRejectedValue(new Error('File is outside the workspace'))
     vi.stubGlobal('mousse', { fs: { openMediaUrl } })
-    await act(async () => show('C:\\Recordings\\clip.mp4', 'current-thread'))
+    await act(async () => show(content, 'current-thread'))
     expect(openMediaUrl).toHaveBeenCalledExactlyOnceWith('C:\\Recordings\\clip.mp4', undefined, 'current-thread', undefined, false, true)
     await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="Preview clip.mp4"]')!.click())
     expect(openMediaUrl).toHaveBeenCalledWith('clip.mp4', undefined, 'current-thread', 'C:\\Recordings', false, false)
+  })
+
+  it('does not reuse the released thumbnail stream after a quick open and close', async () => {
+    const thumbnailUrl = 'mousse-media://original-thumbnail'
+    const openMediaUrl = vi.fn()
+      .mockResolvedValueOnce({ url: thumbnailUrl })
+      .mockImplementation(() => new Promise(() => {}))
+    const releaseMediaUrl = vi.fn().mockResolvedValue(undefined)
+    vi.stubGlobal('mousse', { fs: { openMediaUrl, releaseMediaUrl } })
+    await act(async () => show('C:\\Recordings\\clip.mp4', 'current-thread'))
+    const tile = host.querySelector<HTMLButtonElement>('button[aria-label="Preview clip.mp4"]')!
+    expect(tile.querySelector('video')?.getAttribute('src')).toBe(thumbnailUrl)
+
+    act(() => tile.click())
+    expect(releaseMediaUrl).toHaveBeenCalledWith(thumbnailUrl)
+    act(() => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })))
+    expect(tile.querySelector('video')).toBeNull()
+    expect(openMediaUrl).toHaveBeenLastCalledWith('C:\\Recordings\\clip.mp4', undefined, 'current-thread', undefined, false, true)
   })
 
   it('waits for a click before reading paths from an agent message', async () => {

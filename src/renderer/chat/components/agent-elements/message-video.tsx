@@ -46,7 +46,7 @@ function useVideoStream(path: string | null, threadId: string | null, thumbnailS
     const fs = window.mousse?.fs;
     if (!fs?.openMediaUrl) return;
     // Pasted paths can only request an automatic thumbnail inside the thread's folder.
-    // Opening a local video or attaching it explicitly can also read from its own folder.
+    // Opening a local video can also read from its own folder.
     const target = isQualifiedId(threadId) || thumbnailScope === "workspace" ? { path } : fileLocation(path);
     let cancelled = false;
     let url: string | undefined;
@@ -62,7 +62,10 @@ function useVideoStream(path: string | null, threadId: string | null, thumbnailS
     });
     return () => {
       cancelled = true;
-      if (url) release(url);
+      if (url) {
+        release(url);
+        setResult((current) => current?.url === url ? undefined : current);
+      }
     };
   }, [path, threadId, thumbnailScope]);
   if (!path || typeof window === "undefined" || !window.mousse?.fs?.openMediaUrl) return null;
