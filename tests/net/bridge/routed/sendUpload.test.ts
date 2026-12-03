@@ -13,15 +13,18 @@
  * - a short message sent while a long one to the same thread uploads; one to another thread meanwhile
  * - an owner from before `send.open`; a session without the bulk lane; a value damaged once, twice; an owner out of room
  * - a message with files to a bot there: sent once, the link dropping mid-send, the same message sent again once taken
+ * - values read a range at a time: a file of no bytes among others, the same request again, a file changed before it
+ *   goes, a value over 25 MiB with and without the caller's allowance (the large file itself: stagedUpload.test.ts)
  */
-import { readFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { RoutedClient } from '../../../../src/mms/bridge/routed/RoutedClient'
-import { sendTransition, sendWithValues, valueOfBytes, type SendDeps, type SendEvent, type SendState } from '../../../../src/mms/bridge/routed/sendUpload'
+import { sendTransition, sendWithValues, valueOfBytes, valueOfFile, type SendDeps, type SendEvent, type SendState } from '../../../../src/mms/bridge/routed/sendUpload'
 import { remoteBotVersions } from '../../../../src/mms/bridge/remote/RemoteBots'
 import { DomainRpcError } from '../../../../src/mms/protocol/domainRegistry'
-import { routedVersions, type RoutedReply } from '../../../../src/shared/bridge/routed'
+import { ROUTED_STAGE_ITEM_BYTES, routedVersions, type RoutedReply } from '../../../../src/shared/bridge/routed'
 import { NetError, type NodeId } from '../../../../src/shared/net'
 import { cleanup } from '../hub/fixture'
 import { routedOwner } from './routedFixture'
@@ -436,4 +439,81 @@ describe('a message with files to a bot on another computer', () => {
     expect(methods).toEqual(['bots.send.open', 'bots.chat.send'])
     expect(chat(bots!)).toHaveLength(1)
   }, 120_000)
+})
+
+describe('values read a range at a time', () => {
+  /** A send's deps over a real staging: opens it there, writes what `put` brings, and its call uses the values once. */
+  async function stagedDeps() {
+    const owner = await routedOwner({ staging: {} })
+    const { f, staging } = owner
+    const seen = { puts: 0, calls: 0, bytes: [] as Buffer[] }
+    const ledger = new Map<string, RoutedReply>()
+    const d: SendDeps = {
+      open: async (manifest) => staging!.openSend(manifest, f.callerNode),
+      put: async (stage, offset, bytes, onHeld) => {
+        seen.puts += 1
+        const length = bytes instanceof Uint8Array ? bytes.length : bytes.byteLength
+        const write = staging!.beginWrite(f.callerNode, stage, offset, length, undefined, { held: onHeld })
+        for await (const chunk of bytes instanceof Uint8Array ? [bytes] : bytes.chunks()) write.write(chunk)
+        return write.commit()
+      },
+      reconnected: async () => undefined,
+      call: async (stages) => {
+        const answered = ledger.get(stages.join())
+        if (answered) return answered
+        seen.calls += 1
+        const paths = await staging!.claimFiles(f.callerNode, stages, 'orchestrator.send')
+        seen.bytes = stages.map((stage) => readFileSync(paths.get(stage)!))
+        staging!.consume(stages)
+        ledger.set(stages.join(), OK)
+        return OK
+      },
+      stallMs: 60_000,
+      stalled: () => new Error('stalled'),
+      explain: (error) => error
+    }
+    return { ...owner, d, seen }
+  }
+
+  it('sends a file of no bytes with none on the lane, keeps the order of the values, and a retry gets the first receipt', async () => {
+    const { d, seen } = await stagedDeps()
+    const dir = mkdtempSync(join(tmpdir(), 'send-values-'))
+    const empty = join(dir, 'empty')
+    const small = join(dir, 'notes')
+    writeFileSync(empty, '')
+    writeFileSync(small, 'some notes')
+    const values = [await valueOfFile(empty, () => new Error('changed')), await valueOfFile(small, () => new Error('changed')), valueOfBytes(Buffer.from('"inline"'))]
+    const request = { send: 'snd_1', method: 'orchestrator.send' }
+    await expect(sendWithValues(values, request, d, new AbortController().signal)).resolves.toEqual(OK)
+    // The empty file was held once its digest was checked; only the other two went on the lane, in order.
+    expect(seen.puts).toBe(2)
+    expect(seen.bytes.map((bytes) => bytes.toString())).toEqual(['', 'some notes', '"inline"'])
+    // The same request again: the first receipt, nothing sent, no second call.
+    await expect(sendWithValues(values, request, d, new AbortController().signal)).resolves.toEqual(OK)
+    expect(seen).toMatchObject({ puts: 2, calls: 1 })
+    rmSync(dir, { recursive: true, force: true })
+  }, 120_000)
+
+  it('ends without the message when the file changes size before its bytes go', async () => {
+    const { d, seen } = await stagedDeps()
+    const dir = mkdtempSync(join(tmpdir(), 'send-values-'))
+    const path = join(dir, 'clip')
+    writeFileSync(path, Buffer.alloc(3 * 1024 * 1024, 1))
+    const value = await valueOfFile(path, () => new DomainRpcError('bot_attachment_refused', 'clip changed while it was sent.'))
+    writeFileSync(path, Buffer.alloc(1024, 1))
+    await expect(sendWithValues([value], { send: 'snd_2', method: 'orchestrator.send' }, d, new AbortController().signal)).rejects.toMatchObject({ code: 'bot_attachment_refused' })
+    expect(seen.calls).toBe(0)
+    rmSync(dir, { recursive: true, force: true })
+  }, 120_000)
+
+  it('takes a value over 25 MiB only where the caller allows it, and only read a range at a time', async () => {
+    const big = { size: ROUTED_STAGE_ITEM_BYTES + 1, blob: `blb_${'0'.repeat(64)}` as never, read: () => Promise.reject(new Error('read')) }
+    const ranged = { ...big, range: () => Promise.reject(new Error('range')) }
+    const d = deps({ delayMs: 1, stallMs: 1_000 })
+    const signal = new AbortController().signal
+    const request = { send: 'snd_3', method: 'orchestrator.send' }
+    await expect(sendWithValues([ranged], request, d, signal)).rejects.toMatchObject({ code: 'too_large' })
+    await expect(sendWithValues([big], request, d, signal, { item: 2 * ROUTED_STAGE_ITEM_BYTES })).rejects.toMatchObject({ code: 'too_large' })
+    expect(d.calls).toEqual([])
+  })
 })
