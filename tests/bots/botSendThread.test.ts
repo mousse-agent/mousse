@@ -15,7 +15,7 @@ import { defaultIntegrationActor } from '../../src/shared/integrations/actor'
 import { canonicalGrantName, grantHoldsCall } from '../../src/shared/toolAliases'
 import { appToolRegistry, appTurn, fakeAppToolHost, refusalOf } from '../run/appToolsFixture'
 import { delegationFixture } from '../run/delegationFixture'
-import { atExchangeLimit, botFixture, chatOf, createBot, finish, flush, start, type BotFixture } from './botFixture'
+import { atExchangeLimit, botFixture, chatOf, createBot, finish, flush, start, startSubagent, subagentRuns, type BotFixture } from './botFixture'
 
 let f: BotFixture
 let plusy: string
@@ -31,16 +31,25 @@ afterEach(() => f.close())
 
 type Started = Awaited<ReturnType<typeof start>>
 
-/** Calls from `turn` through the registry, under the retry key `key` (`mcp:<clientRequestId>`). */
-function registryFor(turn: Started) {
-  const host = fakeAppToolHost({ botRole: (id) => (id === turn.payload.threadId ? 'activation' : undefined) })
+/**
+ * Calls from `turn` through the registry, under the retry key `key` (`mcp:<clientRequestId>`). `role`: the bot thread's
+ * role, `subagent` for a turn of a work's subagent.
+ */
+function registryFor(turn: Started, role: 'activation' | 'subagent' = 'activation') {
+  const host = fakeAppToolHost({ botRole: (id) => (id === turn.payload.threadId ? role : undefined) })
   const { registry, turns, request } = appToolRegistry(f.runs, host.host, { bots: () => ({ host: f.bots.tools }) })
   turns.register(appTurn({ threadId: turn.payload.threadId, runId: turn.payload.runId, accessLevel: 'manage', actor: defaultIntegrationActor(false), bot: turn.prepared.authority }))
-  return async (name: string, args: Record<string, unknown>, key: string) => {
+  const call = async (name: string, args: Record<string, unknown>, key: string) => {
     const outcome = await registry.call(name, args, request({ threadId: turn.payload.threadId, runId: turn.payload.runId, toolCallId: key }))
     const refusal = refusalOf(outcome)
     return refusal ? { refused: refusal } : outcome.isError ? { error: outcome.text } : JSON.parse(outcome.text) as Record<string, unknown>
   }
+  /** The pre-call check a runtime's gate runs (`ToolHost.resolveAppCall`): refused there as the call is. */
+  const resolve = (name: string, args: Record<string, unknown>) => {
+    const resolved = registry.resolveCall(name, args, { threadId: turn.payload.threadId, runId: turn.payload.runId })
+    return 'refused' in resolved ? { refused: refusalOf(resolved.refused) } : resolved
+  }
+  return Object.assign(call, { resolve })
 }
 
 /** The rows other bots' messages left in `botId`'s chat, as their text. */
@@ -180,6 +189,36 @@ describe('who reaches a bot', () => {
     for (const [name, args] of [['thread_send', { thread: 'bot:Alpha', content: 'x' }], ['bot_send', { bot: 'Alpha', message: 'x' }]] as const)
       expect(await call(name, { ...args }, `mcp:${name}`), name).toMatchObject({ refused: { code: 'unavailable', message: expect.stringContaining("can't message your owner's other bots") } })
     expect(list).not.toHaveBeenCalled()
+    expect(send).not.toHaveBeenCalled()
+    expect(received(alpha)).toEqual([])
+  })
+
+  it('a subagent of the work a chat handed off messages another bot as its work would (F2)', async () => {
+    const turn = await chat(plusy, 'Test the login page; if it is a bug, tell Alpha.', 'm1')
+    const { workId } = await f.bots.tools.work.start(plusy, turn.payload.activationId, { title: 'Login test', brief: 'Test the login page. If it is a bug, tell Alpha.', key: 'w1' })
+    await finish(f, turn.payload, 'completed', { text: 'On it.' })
+    const work = await start(f, workId)
+    await work.prepared.authority.subagents!.start({ title: 'Login', brief: 'Try to log in and say what breaks.' })
+    const child = await startSubagent(f, subagentRuns(f, workId)[0]!)
+    expect(child.prepared.authority.appTools.has('bot_send')).toBe(true)
+    const call = registryFor(child, 'subagent')
+    expect(call.resolve('thread_send', { thread: 'bot:Alpha', content: 'The login page returns a 500.' })).toMatchObject({ name: 'thread_send', variant: 'bot_send' })
+    expect(await call('thread_send', { thread: 'bot:Alpha', content: 'The login page returns a 500.' }, 'mcp:sub-1')).toMatchObject({ sent: true, to: 'Alpha' })
+    expect(received(alpha)).toEqual([expect.stringContaining('The login page returns a 500.')])
+    // It is the work's message: Alpha's turn says it came from Plusy.
+    expect(messageTurns(alpha)[0]!.trigger).toMatchObject({ fromBot: { name: 'Plusy' } })
+  })
+
+  it('a bot: address with a work note\'s arguments is refused as invalid, in the pre-call check too, and no bot or work gets anything (F7)', async () => {
+    const turn = await chat(plusy, 'Tell Alpha.', 'm1')
+    const call = registryFor(turn)
+    const send = vi.spyOn(f.bots.tools.bots!, 'send')
+    for (const extra of [{ intent: 'note', runId: 'act-work' }, { intent: 'note' }, { runId: 'act-work' }]) {
+      const args = { thread: 'bot:Alpha', content: 'The login page returns a 500.', ...extra }
+      const invalid = { refused: { code: 'invalid_arguments', message: expect.stringContaining('leave out intent "note" and runId') } }
+      expect(call.resolve('thread_send', { ...args }), JSON.stringify(extra)).toMatchObject(invalid)
+      expect(await call('thread_send', { ...args }, `mcp:f7-${Object.keys(extra).join('-')}`), JSON.stringify(extra)).toMatchObject(invalid)
+    }
     expect(send).not.toHaveBeenCalled()
     expect(received(alpha)).toEqual([])
   })

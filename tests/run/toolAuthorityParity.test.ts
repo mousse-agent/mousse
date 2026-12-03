@@ -8,7 +8,7 @@
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterAll, describe, expect, it, vi } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import type { DefinitionAuthority } from '../../src/mms/agentDefinitions/definitionGate'
 import { createAgentToolAccess } from '../../src/mms/agents/WorkspaceAccessPolicy'
 import { createBotAuthority } from '../../src/mms/bots/authority/botAuthority'
@@ -22,6 +22,7 @@ import { BOT_THREADS_PERMISSION, botStarterManifest } from '../../src/shared/bot
 import { canonicalToolName, isBotVariant } from '../../src/shared/toolAliases'
 import { appTurn, fakeAppToolHost, refusalOf } from './appToolsFixture'
 import { delegationFixture } from './delegationFixture'
+import { oldToolNamesIn } from './oldToolNames'
 import { NO_FILE_SCOPE } from '../../src/mms/bots/files/BotFileAccess'
 
 const THREAD = 'thread-a'
@@ -129,8 +130,8 @@ const REQUESTS: Record<string, { label: string; threadId?: string }> = {
   'q-1': { label: 'bot question' }
 }
 
-/** What one kind of turn holds of every tool. */
-async function snapshotOf(kind: TurnKind) {
+/** What one kind of turn holds of every tool. `told` gets every text the turn reads: its tools as listed, and each call's answer. */
+async function snapshotOf(kind: TurnKind, told: string[] = []) {
   const fx = delegationFixture({ profileHome: mkdtempSync(join(base, 'profile-')) })
   try {
     const run = await fx.runningRun(THREAD)
@@ -230,6 +231,9 @@ async function snapshotOf(kind: TurnKind) {
     }
     const usable = (OrchestratorService.prototype as unknown as { usableAppTools(this: unknown, turn: AppToolTurn): string[] }).usableAppTools
       .call({ mcpToolRegistry: () => registry }, turns.get(run.runId)!)
+    for (const tool of [...registry.listForThread(THREAD, run.runId), ...registry.listForTurn(THREAD, run.runId)])
+      told.push(`${tool.name}: ${tool.description ?? ''} ${JSON.stringify(tool.inputSchema ?? {})}`)
+    told.push(...Object.entries(dispatch).map(([key, result]) => `${key} -> ${result}`), ...usable)
     return {
       listed: registry.listForThread(THREAD, run.runId).map((tool) => tool.name),
       pi: registry.listForTurn(THREAD, run.runId).map((tool) => `${tool.name}:${tool.class}`),
@@ -243,9 +247,21 @@ async function snapshotOf(kind: TurnKind) {
 }
 
 describe('who holds each Mousse tool, by kind of turn', () => {
-  it('matches the pinned table', async () => {
-    const table: Record<string, Awaited<ReturnType<typeof snapshotOf>>> = {}
-    for (const [name, kind] of Object.entries(KINDS)) table[name] = await snapshotOf(kind())
-    await expect(`${JSON.stringify(table, null, 1)}\n`).toMatchFileSnapshot('./__snapshots__/toolAuthorityParity.json')
+  const table: Record<string, Awaited<ReturnType<typeof snapshotOf>>> = {}
+  const told: Record<string, string[]> = {}
+  beforeAll(async () => {
+    for (const [name, kind] of Object.entries(KINDS)) table[name] = await snapshotOf(kind(), (told[name] = []))
   }, 120_000)
+
+  it('matches the pinned table', async () => {
+    await expect(`${JSON.stringify(table, null, 1)}\n`).toMatchFileSnapshot('./__snapshots__/toolAuthorityParity.json')
+  })
+
+  // docs/plans/bot-turn-capabilities.md, rule 1: what a turn is told names only tools it can call by that name.
+  it('names no old tool in what any kind of turn is listed or answered', () => {
+    for (const [name, texts] of Object.entries(told)) {
+      const wrong = texts.filter((text) => oldToolNamesIn(text).length).map((text) => `${oldToolNamesIn(text).join(', ')} in: ${text.slice(0, 200)}`)
+      expect(wrong, name).toEqual([])
+    }
+  })
 })

@@ -290,6 +290,18 @@ export function botVariantSays(name: string): { says: string; fixes: ToolArgs } 
   return { says: variant.says ?? name, fixes: variant.args({}) }
 }
 
+/**
+ * How text a model reads names the tool `name`: by the name it is listed under, never an old one (docs/plans/
+ * bot-turn-capabilities.md, rule 1). An old bot tool that became one form of its new one says that form
+ * (`thread_send with thread "bot:<name>" (…)`); any other old name is its new one; a listed name is itself.
+ */
+export function listedFormOf(name: string): string {
+  const canonical = canonicalToolName(name)
+  if (canonical === name) return name
+  const variant = own(MOUSSE_TOOL_ALIAS_TRANSLATIONS, name) ? MOUSSE_TOOL_ALIAS_TRANSLATIONS[name].says : undefined
+  return variant ? `${canonical} with ${variant}` : canonical
+}
+
 /** A call as its canonical tool takes it: the canonical name, and the arguments of the variant an old name is. */
 export function canonicalToolCall(name: string, args: ToolArgs): { name: string; args: ToolArgs } {
   if (own(MOUSSE_TOOL_ALIAS_ARGUMENTS, name)) return { name: canonicalToolName(name), args: { ...args, ...MOUSSE_TOOL_ALIAS_ARGUMENTS[name] } }

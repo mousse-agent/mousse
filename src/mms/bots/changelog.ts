@@ -276,8 +276,13 @@ export const BOT_CHANGELOG: readonly BotChangelogEntry[] = [
   {
     id: 51,
     date: '2026-12-03',
-    text: "In a turn another bot's message started, you can still answer it (thread_send to bot:<name>); only acting on your owner's threads is refused. Mousse never blocks that reply.",
+    text: "In a turn another bot's message started, you can still answer it (thread_send to bot:<name>). Mousse never blocks that reply.",
     gone: [/thread_create, thread_send, thread_stop, thread_archive and thread_update are refused/i]
+  },
+  {
+    id: 52,
+    date: '2026-12-03',
+    text: "A turn another of your owner's bots' message started acts on your owner's threads as a wake does, on the work it was given: it is no longer read-only. A subagent of your work can message your owner's other bots (thread_send to bot:<name>) as the work can. Older notes that say otherwise are out of date."
   }
 ]
 

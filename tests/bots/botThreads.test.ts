@@ -122,8 +122,9 @@ describe('"use your threads" in the bot engine', () => {
     await finish(f, running.payload, 'completed', { text: 'Stopped.' })
   })
 
-  // A chat turn the owner's message or tapped answer started, a turn a thread's outcome or an unanswered question
-  // started, and every run, may start, message, stop or archive threads; a chat turn another message started is told why not.
+  // A chat turn the owner's message or tapped answer started, a turn a thread's outcome, an unanswered question or
+  // another of the owner's bots started (docs/plans/bot-turn-capabilities.md, rule 3), and every run, may start, message,
+  // stop or archive threads.
   // A run is read by its trigger (`deriveBotProvenance`): one with none names no start, and only reads (#1360).
   const turns: Array<[string, { lane: 'chat' | 'run'; idempotencyKey: string; trigger?: BotActivationTrigger }, boolean, string]> = [
     ['the owner\'s message', { lane: 'chat', idempotencyKey: 'chat:req-1' }, true, ''],
@@ -138,7 +139,7 @@ describe('"use your threads" in the bot engine', () => {
     ['a thread outcome notice', { lane: 'chat', idempotencyKey: 'job:j1:a1' }, true, ''],
     ['a scheduled run', { lane: 'run', idempotencyKey: 'sched:b1:s1:2026-11-13T09:00:00.000Z', trigger: { kind: 'schedule', input: 'Check', scheduleId: 's1', occurrenceAt: '2026-11-13T09:00:00.000Z' } }, true, ''],
     ['the bot\'s first message', { lane: 'chat', idempotencyKey: 'create:req-1' }, true, ''],
-    ['another bot\'s message', { lane: 'chat', idempotencyKey: 'botmsg:m1' }, false, BOT_THREADS_NOT_OWNER_TEXT],
+    ['another bot\'s message', { lane: 'chat', idempotencyKey: 'botmsg:m1' }, true, ''],
     // Resume's retry of a turn a usage limit stopped acts as its original could.
     ['the owner\'s message Resume retried', { lane: 'chat', idempotencyKey: 'chat:resume:a1' }, true, ''],
     ['a wake Resume retried', { lane: 'chat', idempotencyKey: 'resume:wake:a1' }, true, ''],
@@ -146,7 +147,7 @@ describe('"use your threads" in the bot engine', () => {
     ['a thread outcome notice Resume retried', { lane: 'chat', idempotencyKey: 'resume:job:a1' }, true, ''],
     ['a thread\'s message Resume retried', { lane: 'chat', idempotencyKey: 'resume:threadmsg:a1' }, true, ''],
     ['the bot\'s first message Resume retried', { lane: 'chat', idempotencyKey: 'resume:create:a1' }, true, ''],
-    ['another bot\'s message Resume retried', { lane: 'chat', idempotencyKey: 'resume:a1' }, false, BOT_THREADS_NOT_OWNER_TEXT]
+    ['another bot\'s message Resume retried', { lane: 'chat', idempotencyKey: 'resume:a1' }, true, '']
   ]
   it.each(turns)('%s', (_name, row, all, refusal) => {
     expect(threadsActOf(row)).toBe(all)

@@ -89,7 +89,7 @@ export interface BotSituation {
  */
 export function customSlotsLine(slots: ReadonlyArray<{ name: string; description?: string }>): string {
   const listed = slots.map((slot) => (slot.description ? `${slot.name} (${cut(slot.description, 80)})` : slot.name)).join('; ')
-  return `Your owner's slots for work: ${listed}. Start work whose job matches a slot's name or description with work_start's slot set to it; other work by level, as before.`
+  return `Your owner's slots for work: ${listed}. Start work whose job matches a slot's name or description with thread_create (kind "subagent") and its slot set to it; other work by level, as before.`
 }
 
 /**
