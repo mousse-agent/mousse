@@ -137,20 +137,15 @@
       "machine": "Animatrix",
       "branch": "thread-tool-discovery-and-bot-reach",
       "paths": [
-        "src/mms/run/mcp/instructions.ts",
-        "src/mms/run/mcp/appTools/thread.ts",
-        "src/mms/run/mcp/appTools/taggedBots.ts",
-        "src/mms/run/mcp/appTools/index.ts",
-        "src/mms/run/mcp/appTools/addressedCall.ts",
-        "src/mms/bots/seams.ts",
-        "docs/bots.md",
-        "docs/plans/tool-api.md",
-        "tests/run/threadSendTaggedBot.test.ts",
-        "tests/run/delegationGuidance.test.ts",
-        "tests/run/mcpRelayTurnStart.test.ts"
+        "src/mms/bots/activation/BotEngine.ts",
+        "src/mms/bots/chat/BotChatService.ts",
+        "src/mms/bridge/remote/RemoteBots.ts",
+        "src/shared/bots/personal/definition.ts",
+        "tests/bots/botJobs.test.ts",
+        "tests/bots/botMessagesElsewhere.test.ts"
       ],
       "claimedAt": "2026-12-03T07:04:09.389Z",
-      "expiresAt": "2026-12-03T09:04:09.389Z"
+      "expiresAt": "2026-12-03T09:19:30.332Z"
     }
   ]
 }
