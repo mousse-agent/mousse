@@ -351,7 +351,7 @@ describe("a thread's message to a bot its person tagged, on another computer (bo
     expect((turn!.trigger as { fromBot?: unknown }).fromBot).toBeUndefined()
     expect(ownerChatTurn(turn!)).toBe(false)
     const input = (turn!.trigger as { input: string }).input
-    expect(input).toContain('Your owner tagged you')
+    expect(input).toContain("The agent of one of your owner's threads sent you this message")
     expect(input).toContain(`mousse://thread/${qualifyId(laptop.node, 'desk')}`)
     expect(messageRows(pc, alpha)).toEqual([])
 

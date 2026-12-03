@@ -25,7 +25,7 @@ describe('subagent guidance', () => {
 
       - If a listed Mousse tool fits the request, load its schema by name if deferred (for example with ToolSearch) and use it. Do not substitute chat or shell, or assume the tool is unavailable before trying to load it.
       - Track work in this thread with task_list, task_create and task_update. For recurring work use schedule_create. For a one-shot follow-up at a time or on a PR or thread event use wake. To watch a running condition use monitor_start.
-      - A bot the person tagged in this thread stays reachable via thread_send to bot:<id>. notify applies only to threads. Bots do not send a done notice.
+      - Any of the owner's bots is reachable via thread_send to bot:<name>, tagged in this thread or not. notify applies only to threads. Bots do not send a done notice.
       - Delegation: use thread_create with kind "subagent" for work that should run on another provider or model, or in parallel on its own thread, and thread_send with subagent to follow up on a subagent you already have.
       - Delegate only substantial work: a bounded task that runs on its own thread, in parallel, or on another provider or model. Give every subagent a short role-like title such as "API reviewer"; the title is how you address it later.
       - Continue the same subagent (thread_send with subagent: its title) when the next step builds on what it already read or did: fixing its findings, re-checking its own change, answering its question, the next iteration of the same work. It keeps its context, so this is faster and cheaper than starting over.

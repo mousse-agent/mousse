@@ -13,7 +13,7 @@ export function mousseOrchestrationInstructions(): string {
     '',
     '- If a listed Mousse tool fits the request, load its schema by name if deferred (for example with ToolSearch) and use it. Do not substitute chat or shell, or assume the tool is unavailable before trying to load it.',
     '- Track work in this thread with task_list, task_create and task_update. For recurring work use schedule_create. For a one-shot follow-up at a time or on a PR or thread event use wake. To watch a running condition use monitor_start.',
-    '- A bot the person tagged in this thread stays reachable via thread_send to bot:<id>. notify applies only to threads. Bots do not send a done notice.',
+    "- Any of the owner's bots is reachable via thread_send to bot:<name>, tagged in this thread or not. notify applies only to threads. Bots do not send a done notice.",
     ...mcpDelegationInstructions(),
     '- clientRequestId: pass a fresh clientRequestId for every new action that changes state (thread_create, thread_send, request_answer). Reuse the same value only when retrying the same call after an error or timeout; Mousse then returns the first result instead of acting twice.',
     '- Use question_ask for clarifying questions; use thread_read to read your thread\'s run events (and those of your parent or children).',

@@ -514,7 +514,7 @@ describe('the ledger in the bot engine', () => {
     await flush()
     const turn = f.store.listActivations(botId).find((row) => row.idempotencyKey.startsWith('threadmsg:t8:'))!
     const input = (turn.trigger as { input: string }).input
-    expect(input).toContain('Your owner tagged you')
+    expect(input).toContain("The agent of one of your owner's threads sent you this message")
     expect(input).not.toContain('A thread you started')
     expect(input).toContain('<quoted from="its message">\nPlease review PR 12.\n</quoted>')
     expect(chatOf(f, botId)).toContainEqual(expect.objectContaining({ text: 'Please review PR 12.', fromThread: { threadId: 't8', title: 'Desk' } }))

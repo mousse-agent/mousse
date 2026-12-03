@@ -293,7 +293,7 @@ export const PARENT_MESSAGE_MAX_CHARS = 2_000
 export function threadMessageInput(input: { threadId: string; title: string; message: string; tagged?: true }): string {
   return notice({ kind: 'thread_message', reply: 'if-needed', ref: input.threadId }, [
     input.tagged
-      ? "Your owner tagged you in a message to one of their threads, and that thread's agent sent you this message."
+      ? "The agent of one of your owner's threads sent you this message (your owner may have tagged you there, or it found you by name)."
       : 'A thread you started sent you a message while it works.',
     quoted('thread title', jobLine(input.title, 120)),
     `Link: ${threadLink(input.threadId)}`,
