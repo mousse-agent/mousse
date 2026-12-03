@@ -1,5 +1,7 @@
 import { mkdirSync } from 'node:fs'
 import { basename, join } from 'node:path'
+import { harnessAppError } from '../../../../shared/harness/types'
+import { lowestReasoningLevel, parseThinkingSuffixFromModelId, REASONING_LEVELS, supportedEffortOf } from '../../../../shared/modelVariants'
 import { CHATGPT_USAGE_URL } from '../../../../shared/providerAuth'
 import type { LlmModelOption } from '../../../../shared/settings'
 import { chatgptTokenCommand, type CliCommand } from '../../../run/mcp/attachment'
@@ -14,7 +16,7 @@ import { reportedUsageWindows, snapshotPlan, snapshotResets } from './rateLimits
 import { chatgptTokenBroker, type ChatGptTokenBroker } from './broker'
 import { CodexInstallation } from './installation'
 import { CODEX_MANAGED_VERSION } from './release'
-import { codexOneShotRunsOn } from './oneShot'
+import { runCodexResponsesOneShot, type CodexResponsesStream } from './directOneShot'
 import { telemetryOf } from '../../telemetry'
 import { ownedLaunchEnv } from '../../env'
 import { codexModelRouteView, routeAuthReading, routeLimitReset, routeProxyKey, routeUsage, type UsageProxyKeys } from './routeRuntime'
@@ -158,15 +160,15 @@ export async function userCodexLimits(userCodex: UserCodexLimits | undefined, em
   }
 }
 
+const MANAGED_EFFORTS: ReadonlySet<string> = new Set(REASONING_LEVELS)
+
 function modelOption(model: ChatGptModel): LlmModelOption {
   const efforts = model.capabilities.efforts
   return {
     id: model.id,
     label: model.label,
     ...(efforts?.length ? { efforts: [...efforts] } : {}),
-    ...(model.capabilities.images ? { images: true as const } : {}),
-    // Its subagent tools cannot be turned off for a single request: never offered for titles.
-    ...(codexOneShotRunsOn(model.multiAgentVersion) ? {} : { oneShot: false as const })
+    ...(model.capabilities.images ? { images: true as const } : {})
   }
 }
 
@@ -224,6 +226,8 @@ export interface ManagedCodexDependencies {
   userCodex?: () => UserCodexLimits
   /** The proxy management keys saved in Mousse, for a route that is a CLIProxyAPI (`routeUsage`). */
   proxyKeys?: () => UsageProxyKeys | undefined
+  /** Test seam: the transport of a managed direct OpenAI Responses one-shot (`runCodexResponsesOneShot`). */
+  responsesStream?: CodexResponsesStream
 }
 
 export function createManagedCodexRuntime(context: DriverContext, deps: ManagedCodexDependencies = {}): DriverRuntime {
@@ -293,6 +297,7 @@ export function createManagedCodexRuntime(context: DriverContext, deps: ManagedC
     clientInfo: { name: 'Mousse', title: 'Mousse' },
     modelProvider: MANAGED_MODEL_PROVIDER,
     modelRoute: route,
+    directOneShots: true,
     account: { read: account },
     models: { list: async (signal) => (await auth.listModels(signal)).map(modelOption) },
     prepareLaunch: async (signal) => {
@@ -471,7 +476,37 @@ export function createManagedCodexRuntime(context: DriverContext, deps: ManagedC
     forgetConversation: (threadId) => codex.forgetConversation(threadId),
     warm: () => codex.warm(),
     compactConversation: (request) => codex.compactConversation(request.threadId, request.history, request.instanceId, request.signal),
-    oneShotTransport: (spec) => codex.oneShotTransport(spec),
+    oneShotTransport: (spec) => route() ? codex.oneShotTransport(spec) : {
+      send: async (wire, events, signal) => {
+        signal.throwIfAborted()
+        const status = auth.status()
+        if (status.state !== 'signed_in')
+          throw harnessAppError({ code: 'signed_out', message: status.message ?? 'Sign in with ChatGPT.' })
+        const { baseId } = parseThinkingSuffixFromModelId(spec.model)
+        const listed = codex.models()
+        const effort = spec.effort ?? supportedEffortOf(spec.model, listed, MANAGED_EFFORTS)
+        const known = baseId === 'default' ? listed[0] : listed.find((model) => model.id === baseId)
+        const modelId = known?.id ?? (baseId === 'default' ? undefined : baseId)
+        if (!modelId)
+          throw harnessAppError({ code: 'model_unavailable', message: `Codex does not list ${baseId}. Refresh models or choose another title model in Settings → Agents.` })
+        const access = await auth.access(undefined, signal)
+        const directImages = known?.images ? wire.images : undefined
+        const defaultEffort = (spec.task === 'title' || spec.task === 'branch_name')
+          ? lowestReasoningLevel(known?.efforts)
+          : known?.defaultEffort
+        const result = await runCodexResponsesOneShot({
+          model: modelId,
+          effort: effort ?? defaultEffort,
+          token: access.accessToken,
+          baseUrl: deps.baseUrl ?? CHATGPT_API_BASE_URL,
+          system: wire.system,
+          prompt: wire.prompt,
+          ...(directImages?.length ? { images: directImages } : {}),
+          events
+        }, signal, deps.responsesStream)
+        return result.text
+      }
+    },
     stop: () => {
       // The gateway stops a runtime once its turns end, the newest one included (removal, shutdown).
       // It stays tracked until its last process has exited: a credential change meanwhile still

@@ -51,6 +51,12 @@ export const EFFORT_LEVELS = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'
  */
 export const REASONING_LEVELS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'ultracode'] as const
 export const EFFORT_SUFFIXES = new Set<string>(['off', ...REASONING_LEVELS])
+
+/** The lowest reasoning level a model offers (ordered by `REASONING_LEVELS`, skipping `off`). */
+export function lowestReasoningLevel(efforts: readonly string[] | undefined): string | undefined {
+  if (!efforts?.length) return undefined
+  return REASONING_LEVELS.find((level) => efforts.includes(level)) ?? efforts.find((level) => level !== 'off')
+}
 const SPEED_SUFFIXES = new Set(['fast', 'slow'])
 
 /** Legacy Antigravity advertises Gemini levels as distinct IDs, which must reach ACP intact. */

@@ -699,7 +699,7 @@ function ProfileModelFamilyMenu({
     return portaled ? <FloatingPortal>{emptyShell}</FloatingPortal> : emptyShell
   }
   const unavailableQuery = searchQuery.trim().toLowerCase()
-  const matchingUnavailable = favoritesShown && !searching
+  const matchingUnavailable = (favoritesShown || railFilter !== null) && !searching
     ? []
     : (unavailableProviders ?? []).filter(({ label }) => label.toLowerCase().includes(unavailableQuery))
 

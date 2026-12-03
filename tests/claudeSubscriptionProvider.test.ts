@@ -820,7 +820,7 @@ describe('Claude Subscription native provider', () => {
 
     it.each([
       ['offers low', [{ id: 'haiku', label: 'Haiku', efforts: ['low', 'medium'] }], 'haiku', 'low'],
-      ['does not offer low', [{ id: 'haiku', label: 'Haiku', efforts: ['medium', 'high'] }], 'haiku', undefined],
+      ['does not offer low', [{ id: 'haiku', label: 'Haiku', efforts: ['medium', 'high'] }], 'haiku', 'medium'],
       ['lists no levels', [{ id: 'haiku', label: 'Haiku' }], 'haiku', undefined],
       ['was chosen with a level', [{ id: 'haiku', label: 'Haiku', efforts: ['low', 'high'] }], 'haiku:high', 'high']
     ] as const)('a title on a model that %s runs at the right level', async (_case, models, model, effort) => {
