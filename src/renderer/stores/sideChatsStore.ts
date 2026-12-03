@@ -7,7 +7,7 @@ import { errorText } from '../lib/errorText'
 import { applyStreamedUpdates, dropSettledLiveText, landTranscriptMessage } from './liveTextStore'
 import { createMessageUpdateBatcher } from './messageUpdateBatcher'
 import { watchThreadTranscripts } from './threadTranscriptEvents'
-import { reconcileMessageSnapshot, sortMessagesDeterministic, upsertMessage, useAppStore } from './appStore'
+import { pendingOptimisticMessages, reconcileMessageSnapshot, sortMessagesDeterministic, upsertMessage, useAppStore } from './appStore'
 
 /**
  * Side chats (`Thread.lineage.relationship: 'side'`) shown in a thread's Side chats panel, and any other thread
@@ -141,7 +141,9 @@ export function watchSideChats(): () => void {
             // A replacement of a long side chat is its newest part (`earlier`): the rows before where it begins stay.
             const kept = snapshot.earlier ? rowsBefore(current, snapshot.earlier.before) : []
             whole = !snapshot.earlier || kept !== undefined
-            return sortMessagesDeterministic([...(kept ?? []), ...snapshot.messages])
+            // A prompt painted at send and not saved yet stays until its saved message comes.
+            const pending = pendingOptimisticMessages(current.slice(kept?.length ?? 0), snapshot.messages)
+            return sortMessagesDeterministic([...(kept ?? []), ...snapshot.messages, ...pending])
           })
           // Where its newest part begins is not among the rows shown (another branch): the rest is read again.
           if (!whole) void loadSideChat(snapshot.threadId)

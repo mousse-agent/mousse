@@ -58,3 +58,17 @@ describe("a replacement of a long side chat's transcript", () => {
     await vi.waitFor(() => expect(shown()).toEqual(branch.map((row) => row.id)))
   })
 })
+
+describe('a replacement while a sent prompt is not saved yet', () => {
+  const painted = { ...message(500, 'again'), id: 'optimistic:p' }
+  const hold = (extra: ChatMessage[]) =>
+    useSideChatsStore.setState((state) => ({ transcripts: { ...state.transcripts, side: [...rows(0, 300), ...extra] } }))
+
+  it('keeps the prompt until its saved copy comes, and drops what an undo took back', () => {
+    hold([painted])
+    deliver({ threadId: 'side', messages: rows(0, 290), replace: true })
+    expect(shown()).toEqual([...rows(0, 290).map((row) => row.id), 'optimistic:p'])
+    deliver({ threadId: 'side', messages: [...rows(0, 290), { ...painted, id: 'm-saved' }], replace: true })
+    expect(shown()).toEqual([...rows(0, 290).map((row) => row.id), 'm-saved'])
+  })
+})
