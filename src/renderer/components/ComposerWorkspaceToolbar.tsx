@@ -38,9 +38,8 @@ export interface ComposerDeviceProps {
   /** Asks the picked computer to open a folder as a project; resolves with its refusal, if any. */
   onOpenRemoteProject: (path: string) => Promise<string | undefined>
   /**
-   * With a project picked: where it is. The menu then offers only the computers that have it (and this computer, and the
-   * ones whose list is loading or failed, `runOnWithProject`), and ends with Add to machine (`onAddToMachine`) for the
-   * others.
+   * With a project picked: where it is. The menu offers computers that have it, the current pick, and computers
+   * whose list is still loading or failed. Add to machine (`onAddToMachine`) is available for the other computers.
    */
   places?: DraftProjectPlaces
   /** Reads a computer's project list again (a failed row picked). */

@@ -2239,8 +2239,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     setComposerWorkspaceDraft(activeThreadId, workspaceOnDevice(workspace, projects, node))
   }
 
-  // The draft's project and the computers that have it, wherever the draft runs: the computer menu lists this computer
-  // and those, and Add to machine puts it on any other, this computer included when it does not have it.
+  // The computer menu follows the draft's project. Add to machine can put it on a computer that does not have it yet.
   // Which other computers have it comes from their project lists, the one store every computer picker reads.
   const { node: draftNode, projectId: draftProjectId, localProjectId: draftLocalId } = workspace
   const computerLists = useComputerProjects()

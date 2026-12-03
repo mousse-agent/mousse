@@ -355,6 +355,20 @@ describe('new thread settings row', () => {
     expect([...document.querySelectorAll('[role="menu"][aria-label="Run on"] button')].map((item) => item.textContent)).toEqual(['Studio Mac', 'Add to machine'])
   })
 
+  it('leaves this computer out of Run on when only another computer has the project', async () => {
+    const node = 'n-mini' as NodeId
+    const devices = [computer('n-self', 'Studio Mac', true), computer(node, 'Mac mini')]
+    renderSettings({ projectId: `${node}:p1`, node, worktreeEnabled: false }, {
+      ...deviceProps(devices),
+      places: { ...places({ [node]: 'yes' }), here: false },
+      onAddToMachine: () => {}
+    })
+    await act(async () => computerButton()!.click())
+    const menu = document.querySelector('[role="menu"][aria-label="Run on"]')!
+    expect([...menu.querySelectorAll('[role="menuitemradio"]')].map((item) => item.textContent)).toEqual(['Mac mini'])
+    expect(menu.querySelector('[role="menuitem"]')?.textContent).toBe('Add to machine')
+  })
+
   it('names a computer whose projects are still being read, and one whose read failed with Retry, instead of leaving them out', () => {
     const onSelect = vi.fn()
     const onRetryProjects = vi.fn()
