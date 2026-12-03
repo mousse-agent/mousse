@@ -375,8 +375,9 @@ function groupFamilies(providerId: string, models: LlmModelOption[]): ModelFamil
 
   return [...byFamily.entries()]
     .flatMap((entry) => (local ? [entry] : splitByAlias(entry)))
+    .flatMap((entry) => (local ? [entry] : splitBySource(entry)))
     .map(([key, variants]) => {
-      const familyLabel = local ? variants[0]!.familyLabel : key
+      const familyLabel = local ? variants[0]!.familyLabel : key.split(SOURCE_SEPARATOR)[0]!
       const contexts = uniqueSorted(variants.map((variant) => variant.context))
       const efforts = uniqueEfforts([
         ...variants.map((variant) => variant.effort),
@@ -410,6 +411,30 @@ function groupFamilies(providerId: string, models: LlmModelOption[]): ModelFamil
     })
     .sort((a, b) => b.score - a.score || newestFirstCollator.compare(b.key, a.key))
     .map(({ family }) => family)
+}
+
+/** The `source/` prefix of a routed model id (`openai/o3` → `openai`), or '' when it has none. */
+function idSource(id: string): string {
+  const slash = id.indexOf('/')
+  return slash > 0 ? id.slice(0, slash) : ''
+}
+
+/**
+ * One model from two sources of a routing provider (`opencode-go/deepseek-v4-flash` and
+ * `opencode/deepseek-v4-flash`) is two families, so the picker lists each with its source. The key
+ * carries the source after `SOURCE_SEPARATOR` so it stays unique; the family's label is the part before it.
+ */
+const SOURCE_SEPARATOR = '\u0000'
+
+function splitBySource([familyLabel, variants]: [string, ParsedModelVariant[]]): Array<[string, ParsedModelVariant[]]> {
+  const sources = new Set(variants.map((variant) => idSource(variant.id)))
+  if (sources.size < 2) return [[familyLabel, variants]]
+  const split = new Map<string, ParsedModelVariant[]>()
+  for (const variant of variants) {
+    const key = `${familyLabel}${SOURCE_SEPARATOR}${idSource(variant.id)}`
+    split.set(key, [...(split.get(key) ?? []), variant])
+  }
+  return [...split.entries()]
 }
 
 /**

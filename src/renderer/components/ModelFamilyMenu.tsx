@@ -112,6 +112,8 @@ interface FlatModelEntry {
   listing: string
   /** The instance's name ("Claude Code 2"), with the model's maker for a multi-brand API. */
   providerLabel: string
+  /** The source a routing provider sends this model to (`openai` in `openai/o3`), shown after its name. */
+  upstream?: string
   /** The instance's name alone. */
   providerName: string
   /** The model's maker ("DeepSeek") where it is worth naming: a multi-brand API, and not the provider itself. */
@@ -324,6 +326,10 @@ function ProfileModelFamilyMenu({
           providerRank,
           familyRank: provider.familyRanks.get(family.familyId) ?? Number.MAX_SAFE_INTEGER,
           providerStatus: provider.status,
+          ...(() => {
+            const upstream = upstreamOf(family.variants.map((variant) => variant.id))
+            return upstream ? { upstream } : {}
+          })(),
           family,
           brandId: family.brandId,
           brandLabel: family.brandLabel,
@@ -697,13 +703,11 @@ function ProfileModelFamilyMenu({
     ? []
     : (unavailableProviders ?? []).filter(({ label }) => label.toLowerCase().includes(unavailableQuery))
 
-  // Rows filtered to one single-maker provider drop the logo and provider line, which would only
-  // repeat the selected rail item on every row. A multi-brand API keeps them: the logo is the maker.
+  // Rows filtered to one provider drop the provider line, which would only repeat the selected rail item.
   const oneProvider =
     (railFilter !== null || railItems.length <= 1) &&
     filteredEntries.length > 0 &&
     filteredEntries.every((entry) => entry.listing === filteredEntries[0]!.listing)
-  const compactRows = oneProvider && filteredEntries.every((entry) => !entry.multiBrand)
 
   const renderEntry = (entry: FlatModelEntry, index: number) => {
     const selected = isEntrySelected(entry)
@@ -732,7 +736,7 @@ function ProfileModelFamilyMenu({
       <div
         key={entry.key}
         data-model-index={index}
-        className={`model-picker-row${compactRows ? ' compact' : ''}${!compactRows && !subtitle && !entry.providerStatus ? ' bare' : ''}${isActive ? ' active' : ''}${
+        className={`model-picker-row compact${isActive ? ' active' : ''}${
           isHighlighted ? ' highlighted' : ''
         }${selected ? ' selected' : ''}`}
         onMouseEnter={(event) => {
@@ -757,17 +761,17 @@ function ProfileModelFamilyMenu({
             if (event.key === 'ArrowRight') enterRunSettings(event)
           }}
         >
-          {compactRows ? null : (
-            <span className="model-picker-row-icon">
-              <ProviderIcon providerId={entry.providerId} size={16} />
-              {entry.badge ? <span className="model-picker-instance-badge" aria-hidden="true">{entry.badge}</span> : null}
-            </span>
-          )}
+          {/* Every row carries its provider's logo, at the size of the name's line so rows stay one line high. */}
+          <span className="model-picker-row-icon">
+            <ProviderIcon providerId={entry.providerId} size={14} />
+            {entry.badge ? <span className="model-picker-instance-badge" aria-hidden="true">{entry.badge}</span> : null}
+          </span>
           <span className="model-picker-row-text">
             {/* Beside its own maker's logo (Claude Code's), the brand is not repeated ("Opus 5.5"); elsewhere it is named in full. */}
             <span className="model-picker-row-title">
               {providerMakerId(entry.providerId) === entry.brandId ? shortModelName(entry.family.familyLabel) : entry.family.familyLabel}
             </span>
+            {entry.upstream ? <span className="model-picker-row-upstream">{entry.upstream}</span> : null}
             {!subtitle && !entry.providerStatus ? null : (
               <span className="model-picker-row-subtitle">
                 {subtitle ? <span className="model-picker-row-provider">{subtitle}</span> : null}
@@ -1006,6 +1010,21 @@ export function makerLabelOf(
 export function modelRowSubtitle(entry: { providerName: string; makerLabel?: string }, oneProvider: boolean): string | undefined {
   if (oneProvider) return entry.makerLabel
   return [entry.providerName, entry.makerLabel].filter(Boolean).join(' · ')
+}
+
+/**
+ * The upstream source a routing provider (OpenCode, Pi, an ACP agent, a gateway) sends a model to: the
+ * `source/` prefix its ids carry (`openai/o3` → `openai`). None when the ids carry no prefix (Claude,
+ * Codex) or their prefixes differ.
+ */
+export function upstreamOf(ids: readonly string[]): string | undefined {
+  const prefixes = new Set(ids.map((id) => {
+    const slash = id.indexOf('/')
+    return slash > 0 ? id.slice(0, slash) : ''
+  }))
+  if (prefixes.size !== 1) return undefined
+  const [prefix] = prefixes
+  return prefix || undefined
 }
 
 /** `open` with `listing` added: the same set when there is none or it is open already. */
