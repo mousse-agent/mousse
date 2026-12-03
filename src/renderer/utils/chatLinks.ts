@@ -47,9 +47,14 @@ export function classifyLink(href: string): RoutedLink {
   }
   if (/^(?:mailto|tel):/i.test(value)) return { kind: 'reject' }
   // A file URL names a path like any other, but only one on this computer: another host would be reached when opened.
-  const target = /^file:/i.test(value) ? fileUrlPath(value) : value
+  const target = /^file:/i.test(value) ? fileUrlPath(value) : withoutSlashBeforeDrive(value)
   if (target === null) return { kind: 'reject' }
   return classifyPath(target.replace(/%5c/gi, '\\'))
+}
+
+/** `/C:/a` is `C:/a`: agents often write a Windows path with the slash a URL path puts before its drive. */
+function withoutSlashBeforeDrive(value: string): string {
+  return /^[/\\][a-zA-Z]:[/\\]/.test(value) ? value.slice(1) : value
 }
 
 /** The path of a `file:` URL with no host or `localhost` (`file:///C:/a` is `C:/a`); null for any other host. */
