@@ -1609,7 +1609,11 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
     if (!deleteRequest || deleteState.busy) return
     const targets = deleteRequest.kind === 'one' ? [deleteRequest.thread] : deleteRequest.threads
     setDeleteState({ busy: true })
-    const { deleted, error } = await deleteThreads(targets, (threadId) => window.mousse.threads.delete(threadId))
+    const { deleted, error } = await deleteThreads(targets, async (threadId) => {
+      await window.mousse.threads.delete(threadId)
+      const current = useAppStore.getState()
+      if (current.profileId === shownProfileId) current.forgetThreadPanel(threadId)
+    })
     if (error) {
       // What is still there stays in the dialog; what went is gone from it.
       const left = targets.filter((thread) => !deleted.includes(thread.id))

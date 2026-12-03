@@ -40,7 +40,7 @@ import { cursorIndex, parseCursor } from '../../shared/pageCursor'
 import { isThreadStarted } from '../../shared/threadTitle'
 import { withHeldModelPicks } from '../lib/modelPicks'
 import { tabFollowing, type SidebarTab, type ThreadListTab, type WorkspaceMode } from './sidebarTabFollow'
-import { threadPanels, type SavedThreadPanel } from './threadPanels'
+import { hasThreadPanel, threadPanels, type SavedThreadPanel } from './threadPanels'
 import type { ComputerFailureKind } from '../../shared/bridge/computerErrors'
 
 /** What the command palette leads with when it opens. */
@@ -486,6 +486,7 @@ export interface AppState {
   mainAreaOpen: boolean
   /** Each thread's side panel, saved as the thread is left (`threadPanels`). */
   panelByThread: Record<string, SavedThreadPanel>
+  forgetThreadPanel: (threadId: string) => void
   /** Thread side card preference. On at every launch; deliberately kept out of the per-profile workspace. */
   sideCardOn: boolean
   setSideCardOn: (sideCardOn: boolean) => void
@@ -971,7 +972,9 @@ function savePersonalWorkspace(state: AppState): void {
     // Open edits are saved without their images, which could be too large for this storage.
     const workspace = Object.fromEntries(personalWorkspaceKeys.map((key) => [key, key === 'queueEditDrafts' ? queueEditDraftsForStorage(state.queueEditDrafts) : state[key]]))
     // The panel fields at the top level belong to the thread on screen at the time of the write.
-    window.localStorage.setItem(`mousse-profile-${state.profileId}-workspace`, JSON.stringify({ ...workspace, panelThreadId: state.activeThreadId }))
+    const active = state.activeThreadId
+    const panelThreadId = active && (hasThreadPanel(state) || state.panelByThread[active]) ? active : null
+    window.localStorage.setItem(`mousse-profile-${state.profileId}-workspace`, JSON.stringify({ ...workspace, panelThreadId }))
   } catch { /* quota/private mode */ }
 }
 
@@ -1187,6 +1190,16 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
   threadsSidebarOpen: true,
   mainAreaOpen: false,
   panelByThread: {},
+  forgetThreadPanel: (threadId) => set((state) => {
+    const active = state.activeThreadId === threadId
+    if (!state.panelByThread[threadId] && (!active || !hasThreadPanel(state))) return state
+    const panelByThread = { ...state.panelByThread }
+    delete panelByThread[threadId]
+    return {
+      panelByThread,
+      ...(active ? { mainAreaOpen: false, mainView: DEFAULT_MAIN_VIEW, openedSurfaceKinds: [], viewedPullRequest: null } : {})
+    }
+  }),
   sideCardOn: true,
   sideCardFits: null,
   sideCardOverlayOpen: false,

@@ -75,10 +75,13 @@ describe('the shown thread is deleted', () => {
 
   it('with no other thread to show: the chat goes to a new chat', async () => {
     windowShowing('a', [thread('a'), thread('old', { archivedAt: at })])
+    useAppStore.getState().openSurfaceKind('pullRequest')
+    useAppStore.setState({ viewedPullRequest: { host: 'github.com', nameWithOwner: 'org/repo', number: 1 } })
     deleteInService('a')
     await vi.waitFor(() => expect(useAppStore.getState().activeThreadId).toBe('new-chat'))
     expect(api.newChatAfterDelete).toHaveBeenCalledTimes(1)
     expect(api.select).toHaveBeenCalledWith('new-chat')
+    expect(useAppStore.getState().panelByThread).not.toHaveProperty('a')
   })
 
   it('a subagent thread shown when its parent is deleted: the chat leaves it, never for another subagent', async () => {

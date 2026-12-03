@@ -66,14 +66,18 @@ function stillShownAndGone(threadId: string): boolean {
  * it (a refused delete put it back), or the window moved on. `unknown`: the service could not say yet.
  */
 export async function leaveDeletedThread(threadId: string, deps: LeaveDeletedThreadDeps = defaultDeps): Promise<'left' | 'stays' | 'unknown'> {
+  const profileId = useAppStore.getState().profileId
   let thread: Thread | null
   try {
     thread = await deps.getThread(threadId)
   } catch {
     return 'unknown'
   }
-  if (thread || !stillShownAndGone(threadId)) return 'stays'
-  const next = threadAfterDeletion(useAppStore.getState().threads, threadId)
+  const current = useAppStore.getState()
+  if (thread || current.profileId !== profileId || current.threads.some((entry) => entry.id === threadId)) return 'stays'
+  current.forgetThreadPanel(threadId)
+  if (current.activeThreadId !== threadId) return 'stays'
+  const next = threadAfterDeletion(current.threads, threadId)
   if (next) await deps.open(next)
   else await deps.createNew()
   return 'left'

@@ -25,6 +25,10 @@ export interface ThreadPanelFields {
 /** Threads remembered; the least recently left are forgotten first. */
 export const MAX_SAVED_THREAD_PANELS = 300
 
+export function hasThreadPanel(state: Pick<ThreadPanelFields, 'mainAreaOpen' | 'mainView' | 'openedSurfaceKinds' | 'viewedPullRequest'>): boolean {
+  return state.mainAreaOpen || state.mainView !== 'browser' || state.openedSurfaceKinds.length > 0 || state.viewedPullRequest !== null
+}
+
 /**
  * Completes an update that switches threads: the thread being left keeps its panel as it was, and the thread
  * being opened gets back the panel it had. A thread never opened before and the blank composer start with the panel closed.
@@ -37,10 +41,11 @@ export function withThreadPanel<T extends ThreadPanelFields>(before: T, patch: P
   const leaving = before.activeThreadId
   const entering = patch.activeThreadId ?? null
   let panelByThread = before.panelByThread
-  if (leaving !== null) {
+  const keepPanel = hasThreadPanel(before)
+  if (leaving !== null && (keepPanel || before.panelByThread[leaving])) {
     panelByThread = { ...before.panelByThread }
     delete panelByThread[leaving]
-    panelByThread[leaving] = {
+    if (keepPanel) panelByThread[leaving] = {
       open: before.mainAreaOpen,
       view: before.mainView,
       openedSurfaceKinds: before.openedSurfaceKinds,
