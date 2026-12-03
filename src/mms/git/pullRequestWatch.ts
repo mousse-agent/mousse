@@ -267,10 +267,11 @@ export function evaluatePullRequestWatch(
   remarkChanges.sort((a, b) => a.at - b.at)
   for (const item of remarkChanges) changes.push(item.change)
 
-  // In `wake` mode, cap consecutive remark-only wakes to break bot-reply loops; any push, check, or conflict resets it.
+  // In `wake` mode, cap consecutive remark-only wakes to break bot-reply loops; any push, check, conflict change, or conflict resolution resets it.
   if (options?.mode === 'wake') {
     const remarksOnly = changes.length > 0 && changes.every((change) => change.kind === 'comment' || change.kind === 'review')
-    const progress = headMoved || (changes.length > 0 && !remarksOnly)
+    const conflictResolved = !state.baseline && earlierConflicting && !conflictingNow
+    const progress = headMoved || conflictResolved || (changes.length > 0 && !remarksOnly)
     const remarkWakes = (progress ? 0 : (state.remarkWakes ?? 0)) + (remarksOnly ? 1 : 0)
     const ended: PullRequestWatchEnd | null = remarksOnly && remarkWakes >= MAX_CONSECUTIVE_REMARK_WAKES ? 'wake_limit' : null
     return { changes, next: { ...next, remarkWakes }, ended }

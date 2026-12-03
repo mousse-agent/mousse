@@ -144,6 +144,8 @@ export interface PullRequestWatchDeps {
   codeHost: CodeHost
   /** The folder `gh` runs in for this thread: its project's checkout, which names the same repository as every worktree. */
   folderFor(threadId: string): string | null
+  /** The thread's own checkout (its worktree if any, else its project folder) for resolving its branch's PR. */
+  checkoutFolderFor?(threadId: string): string | null
   /** False once the thread is in the trash or being purged. */
   isAvailable(threadId: string): boolean
   runStore(): RunStore | null
@@ -186,6 +188,8 @@ interface Due {
 export class PullRequestWatchService extends EventEmitter {
   private readonly entries = new Map<string, Sidecar>()
   private readonly hostPaused = new Map<string, number>()
+  /** Per-thread epoch incremented on watch start/stop/mode change so an in-flight start cannot commit after a stop or replacement. */
+  private readonly startEpochs = new Map<string, number>()
   /** Line comment pages already read in this tick, so threads with the same position share the request. */
   private pageReads = new Map<string, Promise<LineCommentRead>>()
   private requestsLeft = 0
@@ -254,11 +258,18 @@ export class PullRequestWatchService extends EventEmitter {
 
   // Turning a watch on and off ------------------------------------------------------------------------------------
 
+  private bumpStartEpoch(threadId: string): number {
+    const next = (this.startEpochs.get(threadId) ?? 0) + 1
+    this.startEpochs.set(threadId, next)
+    return next
+  }
+
   /**
    * Sets the watch of a linked thread. Turning it on (from off or from an ended watch) starts a new one: a new cutoff and
    * an empty memory, so nothing that already happened is reported. Turning on a watch that runs keeps its memory.
    */
   setMode(threadId: string, mode: PullRequestWatchMode, options?: { folder?: string }): PullRequestWatchStatus {
+    this.bumpStartEpoch(threadId)
     const thread = this.deps.threads.getThread(threadId)
     if (!thread) throw new PullRequestWatchError('thread_not_found', 'Thread not found')
     const link = thread.pullRequest
@@ -310,6 +321,8 @@ export class PullRequestWatchService extends EventEmitter {
   async startAgentWatch(threadId: string, pr?: { repo: string; number: number }): Promise<AgentPullRequestWatchResult> {
     const thread = this.deps.threads.getThread(threadId)
     if (!thread) throw new PullRequestWatchError('thread_not_found', 'Thread not found')
+    const stopGen = this.stopGeneration(threadId)
+    const epoch = this.bumpStartEpoch(threadId)
     const resolved = await this.resolveAgentWatchTarget(threadId, thread, pr)
     const detail = resolved.detail
     if (detail.state === 'merged' || detail.state === 'closed') {
@@ -321,6 +334,26 @@ export class PullRequestWatchService extends EventEmitter {
         nameWithOwner: detail.identity.nameWithOwner,
         host: detail.identity.host,
         state: detail.state
+      }
+    }
+    // Re-read thread and check whether Stop, archive, delete, unwatch, or a newer watch landed during the await.
+    const currentThread = this.deps.threads.getThread(threadId)
+    if (
+      !currentThread ||
+      !this.deps.isAvailable(threadId) ||
+      currentThread.archivedAt ||
+      this.stopGeneration(threadId) !== stopGen ||
+      this.startEpochs.get(threadId) !== epoch
+    ) {
+      return {
+        watching: false,
+        wasWatching: false,
+        number: detail.number,
+        url: detail.url,
+        nameWithOwner: detail.identity.nameWithOwner,
+        host: detail.identity.host,
+        state: 'open',
+        checks: detail.checks
       }
     }
     const previous = this.load(threadId)
@@ -336,8 +369,8 @@ export class PullRequestWatchService extends EventEmitter {
       isCrossRepository: detail.isCrossRepository,
       linkedAt: new Date(this.clock()).toISOString()
     }
-    if (!sameLinkedPullRequest(thread.pullRequest, detail.identity)) {
-      this.deps.threads.updateThreadMeta(threadId, { pullRequest: relinked(thread.pullRequest, link) }, { touch: false })
+    if (!sameLinkedPullRequest(currentThread.pullRequest, detail.identity)) {
+      this.deps.threads.updateThreadMeta(threadId, { pullRequest: relinked(currentThread.pullRequest, link) }, { touch: false })
     }
     const threadFolder = this.deps.folderFor(threadId)
     this.setMode(threadId, 'wake', resolved.folder && resolved.folder !== threadFolder ? { folder: resolved.folder } : undefined)
@@ -355,6 +388,7 @@ export class PullRequestWatchService extends EventEmitter {
 
   /** Stops the thread's agent PR watch (`wake` mode) without disturbing a user's `notify` watch. */
   stopAgentWatch(threadId: string): { watching: false; wasWatching: boolean; number?: number; nameWithOwner?: string } {
+    this.bumpStartEpoch(threadId)
     const thread = this.deps.threads.getThread(threadId)
     const entry = this.load(threadId)
     if (!thread || !entry || entry.mode !== 'wake' || entry.ended) {
@@ -380,18 +414,21 @@ export class PullRequestWatchService extends EventEmitter {
     pr?: { repo: string; number: number }
   ): Promise<{ folder: string; detail: PullRequestDetail }> {
     const threadFolder = this.deps.folderFor(threadId)
-    const target = pr ?? (thread.pullRequest ? { repo: thread.pullRequest.nameWithOwner, number: thread.pullRequest.number } : undefined)
+    const target: { repo: string; number: number; host?: string } | undefined = pr
+      ?? (thread.pullRequest ? { repo: thread.pullRequest.nameWithOwner, number: thread.pullRequest.number, host: thread.pullRequest.host } : undefined)
     if (target) {
-      const wanted = target.repo.trim().toLowerCase()
+      const wantedRepo = target.repo.trim().toLowerCase()
+      const wantedHost = target.host?.trim().toLowerCase()
       const candidates = [...new Set([threadFolder, ...(this.deps.projectFolders?.() ?? [])].filter((folder): folder is string => Boolean(folder)))]
       for (const folder of candidates) {
-        let name: string
+        let identity: { host: string; nameWithOwner: string }
         try {
-          name = (await this.deps.codeHost.repositoryIdentity(folder)).nameWithOwner
+          identity = await this.deps.codeHost.repositoryIdentity(folder)
         } catch {
           continue
         }
-        if (name.toLowerCase() !== wanted) continue
+        if (identity.nameWithOwner.toLowerCase() !== wantedRepo) continue
+        if (wantedHost && identity.host.toLowerCase() !== wantedHost) continue
         try {
           const detail = await this.deps.codeHost.getPullRequestDetail(folder, target.number, { force: true, lineComments: false })
           return { folder, detail }
@@ -402,7 +439,8 @@ export class PullRequestWatchService extends EventEmitter {
       throw new PullRequestWatchError('project_not_found', `${target.repo} is not one of the person's projects in Mousse, so its pull requests can't be watched.`)
     }
     if (!threadFolder) throw new PullRequestWatchError('project_missing', 'This thread has no project folder. Pass pr as "owner/repo#12" or its link.')
-    const lookup = await this.deps.codeHost.lookupPullRequest(threadFolder, undefined, { force: true })
+    const lookupFolder = this.deps.checkoutFolderFor?.(threadId) ?? threadFolder
+    const lookup = await this.deps.codeHost.lookupPullRequest(lookupFolder, undefined, { force: true })
     if (lookup.state !== 'found') {
       throw new PullRequestWatchError('pull_request_not_linked', 'No pull request is linked to this thread or open for its branch. Pass pr as "owner/repo#12" or its link.')
     }
@@ -445,6 +483,7 @@ export class PullRequestWatchService extends EventEmitter {
   /** A Stop reached these threads (the one stopped and every subagent below it): their watches end at once. */
   onStopped(threadIds: readonly string[]): void {
     for (const threadId of threadIds) {
+      this.bumpStartEpoch(threadId)
       if (!this.isWatched(threadId)) continue
       const entry = this.load(threadId)
       if (entry && entry.mode !== 'off' && !entry.ended) this.end(threadId, 'stopped')
@@ -453,6 +492,7 @@ export class PullRequestWatchService extends EventEmitter {
 
   /** The link was removed or the thread archived or trashed: the watch ends with its line. */
   onEnded(threadId: string, reason: PullRequestWatchEnd): void {
+    this.bumpStartEpoch(threadId)
     // An unlink has already cleared the link by now, so only the sidecar can say that the thread was watched.
     const entry = this.load(threadId)
     if (entry && entry.mode !== 'off' && !entry.ended) this.end(threadId, reason)
@@ -501,7 +541,14 @@ export class PullRequestWatchService extends EventEmitter {
       const waiting = Date.parse(entry.nextAt) > now || (entry.pausedUntil !== null && Date.parse(entry.pausedUntil) > now)
       // A notice a restart cut off goes out before anything is read: at the first tick whatever the schedule says, later
       // only when the thread is due, so a sink that keeps failing is retried on the same backoff as a read.
-      if (entry.state.pending.length && (this.bootReplay || !waiting) && !(await this.replay(thread.id, entry.watchRevision))) continue
+      if (entry.state.pending.length && (this.bootReplay || !waiting)) {
+        const result = await this.replay(thread.id, entry.watchRevision)
+        if (result === 'ended') {
+          const ended = this.entries.get(thread.id)?.ended?.reason
+          if (ended) this.emit('updated', { threadId: thread.id, number: entry.pr.number, changes: [`ended:${ended}`] })
+        }
+        if (result !== 'ok') continue
+      }
       const current = this.entries.get(thread.id)
       if (!current || current.watchRevision !== entry.watchRevision || current.mode === 'off' || current.ended) continue
       if (Date.parse(current.nextAt) > now) continue
@@ -631,7 +678,8 @@ export class PullRequestWatchService extends EventEmitter {
       if (this.current(member.threadId, revision)) this.readFailed(member.threadId, error)
       return
     }
-    if (!(await this.replay(member.threadId, revision))) return
+    const replayed = await this.replay(member.threadId, revision)
+    if (replayed === 'failed') return
     if (changed) {
       this.emit('updated', {
         threadId: member.threadId,
@@ -645,6 +693,11 @@ export class PullRequestWatchService extends EventEmitter {
               : [])
       })
     }
+    if (replayed === 'ended') {
+      const ended = this.entries.get(member.threadId)?.ended?.reason
+      if (ended) this.emit('updated', { threadId: member.threadId, number: detail.number, changes: [`ended:${ended}`] })
+      return
+    }
     if (evaluated.ended && this.current(member.threadId, revision)) this.end(member.threadId, evaluated.ended)
   }
 
@@ -652,20 +705,22 @@ export class PullRequestWatchService extends EventEmitter {
 
   /**
    * Steps 2 and 3 of a delivery for every notice prepared and not yet complete: write it into the thread (idempotent by
-   * the delivery id), then record its remarks as delivered. A thread that is no longer eligible drops them instead. False
-   * when the write failed (counted as a read failure, so the watch backs off and ends after eight) or the watch changed.
+   * the delivery id), then record its remarks as delivered. A terminal `endAfter` delivery persists `ended` in the same
+   * atomic write as completing the delivery so no crash window can re-deliver it. Returns `'ok'` when all pending items
+   * drained without ending the watch, `'ended'` when a terminal `endAfter` completed and ended the watch, or `'failed'`
+   * when delivery failed or the watch became ineligible.
    */
-  private async replay(threadId: string, revision: number): Promise<boolean> {
+  private async replay(threadId: string, revision: number): Promise<'ok' | 'ended' | 'failed'> {
     for (;;) {
       const entry = this.entries.get(threadId)
-      if (!entry || entry.watchRevision !== revision) return false
+      if (!entry || entry.watchRevision !== revision) return 'failed'
       const delivery = entry.state.pending[0]
-      if (!delivery) return true
+      if (!delivery) return 'ok'
       const reason = this.ineligible(threadId, entry)
       if (reason) {
         this.save(threadId, { ...entry, state: dropPendingDeliveries(entry.state) })
         if (reason !== 'off') this.end(threadId, reason)
-        return false
+        return 'failed'
       }
       try {
         if (delivery.delivery === 'wake' && this.deps.wake) {
@@ -686,24 +741,36 @@ export class PullRequestWatchService extends EventEmitter {
         }
       } catch (error) {
         if (this.current(threadId, revision)) this.readFailed(threadId, error)
-        return false
+        return 'failed'
       }
       const after = this.entries.get(threadId)
-      if (!after || after.watchRevision !== revision) return false
+      if (!after || after.watchRevision !== revision) return 'failed'
       const completed = completeDelivery(after.state, delivery.deliveryId)
       // The delivery must have left the queue, or this loop would never end.
-      if (completed === after.state) return false
-      // Step 3 is not acknowledged unless it is on disk. If it cannot be written the delivery stays prepared, nothing newer is
-      // admitted behind it, and the next replay finds the sink already holds it and tries again.
+      if (completed === after.state) return 'failed'
+      const endReason = delivery.endAfter
+      // Step 3 is not acknowledged unless it is on disk. For terminal deliveries (`endAfter`), persist `ended` in the
+      // same atomic write so a restart immediately after delivery never leaves the watch active.
       try {
-        this.saveStrict(threadId, { ...after, state: completed })
+        if (endReason) {
+          const endedAt = new Date(this.clock()).toISOString()
+          this.saveStrict(threadId, {
+            ...after,
+            ended: { reason: endReason, at: endedAt },
+            state: dropPendingDeliveries(completed),
+            watchRevision: after.watchRevision + 1
+          })
+        } else {
+          this.saveStrict(threadId, { ...after, state: completed })
+        }
       } catch (error) {
         if (this.current(threadId, revision)) this.readFailed(threadId, error)
-        return false
+        return 'failed'
       }
-      if (delivery.endAfter) {
-        if (this.current(threadId, revision)) this.end(threadId, delivery.endAfter)
-        return false
+      if (endReason) {
+        if (endReason !== 'unlinked') this.writeLinkWatch(threadId, 'off')
+        if (after.mode === 'wake') this.deps.onChanged?.(threadId)
+        return 'ended'
       }
     }
   }

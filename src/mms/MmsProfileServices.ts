@@ -1953,6 +1953,7 @@ export class MmsProfileServices {
       codeHost: this.gitService.codeHost,
       // The project's checkout names the repository every worktree of it shares, and exists whatever happens to a worktree.
       folderFor: (threadId) => resolveThreadProjectPath(this.projects, this.threads, threadId) ?? null,
+      checkoutFolderFor: (threadId) => this.orchestrator.mcpToolHost().gitFolderOf?.({ threadId }) ?? null,
       isAvailable: (threadId) => {
         const record = this.threads.lifecycleStore.get(threadId)
         return !record || record.state === 'active'

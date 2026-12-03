@@ -1036,6 +1036,8 @@ describe('PullRequestWatchService', () => {
       h = setup()
       await h.service.startAgentWatch('t1')
       await h.service.tick()
+      const updatedEvents: Array<{ changes: string[]; remarks?: unknown[] }> = []
+      h.service.on('updated', (event) => updatedEvents.push(event))
       for (let i = 0; i < MAX_CONSECUTIVE_REMARK_WAKES; i++) {
         h.gh.conversation.push({ id: `IC_${i}`, login: 'reviewer', association: 'MEMBER', body: `note ${i}`, createdAt: stamp(T0 + (i + 1) * 60_000) })
         await h.tick()
@@ -1044,6 +1046,9 @@ describe('PullRequestWatchService', () => {
       expect(h.wakes.at(-1)!.payload.text).toContain(`stopped watching this pull request after ${MAX_CONSECUTIVE_REMARK_WAKES}`)
       expect(h.service.status('t1')).toMatchObject({ state: 'ended', ended: { reason: 'wake_limit' } })
       expect(h.service.activeAgentWatch('t1')).toBeNull()
+      // Final remark at the wake limit still emits its remark update before `ended:wake_limit`.
+      expect(updatedEvents.filter((event) => event.changes.includes('comment'))).toHaveLength(MAX_CONSECUTIVE_REMARK_WAKES)
+      expect(updatedEvents.at(-1)?.changes).toEqual(['ended:wake_limit'])
     })
 
     it('stopAgentWatch stops wake mode without disturbing a user notify watch, and replays wake deliveries across restart', async () => {
@@ -1112,6 +1117,26 @@ describe('PullRequestWatchService', () => {
       expect(started).toMatchObject({ watching: true, number: 7, nameWithOwner: 'acme/app' })
       expect(custom.activeAgentWatch('t1')).toMatchObject({ pr: { number: 7, nameWithOwner: 'acme/app' } })
       await custom.stop()
+    })
+
+    it('cancels an in-flight startAgentWatch when Stop or unwatch arrives during target resolution', async () => {
+      h = setup()
+      let release!: () => void
+      h.gh.gate = new Promise<void>((resolve) => { release = resolve })
+      const starting = h.service.startAgentWatch('t1', { repo: 'acme/app', number: 7 })
+      await new Promise((resolve) => setTimeout(resolve, 10))
+      h.service.onStopped(['t1'])
+      release()
+      const result = await starting
+      expect(result.watching).toBe(false)
+      expect(h.service.activeAgentWatch('t1')).toBeNull()
+    })
+
+    it('matches the linked PR host when inferring target with pr omitted', async () => {
+      h = setup()
+      const linked = h.threads.getThread('t1')!.pullRequest!
+      h.threads.updateThreadMeta('t1', { pullRequest: { ...linked, host: 'ghe.example.com' } })
+      await expect(h.service.startAgentWatch('t1')).rejects.toThrow(/not one of the person's projects/)
     })
   })
 })

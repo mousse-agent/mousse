@@ -363,6 +363,15 @@ describe('ending', () => {
     expect(progress.next.remarkWakes).toBe(0)
     state = progress.next
 
+    // Conflict resolution (conflicting -> clean) resets remarkWakes; transient unknown does not.
+    state = evaluatePullRequestWatch(state, detail({ checkRuns: [check('ci', 'passing')], mergeState: 'conflicting' }), [], 'me', START + 60_000, { mode: 'wake' }).next
+    state = evaluatePullRequestWatch(state, detail({ checkRuns: [check('ci', 'passing')], mergeState: 'conflicting' }), [comment('c_conflict', { createdAt: T(50) })], 'me', START + 60_000, { mode: 'wake' }).next
+    expect(state.remarkWakes).toBe(1)
+    state = evaluatePullRequestWatch(state, detail({ checkRuns: [check('ci', 'passing')], mergeState: 'unknown' }), [], 'me', START + 60_000, { mode: 'wake' }).next
+    expect(state.remarkWakes).toBe(1)
+    state = evaluatePullRequestWatch(state, detail({ checkRuns: [check('ci', 'passing')], mergeState: 'clean' }), [], 'me', START + 60_000, { mode: 'wake' }).next
+    expect(state.remarkWakes).toBe(0)
+
     for (let index = 0; index < MAX_CONSECUTIVE_REMARK_WAKES; index++) {
       const result = evaluatePullRequestWatch(state, detail({ checkRuns: [check('ci', 'passing')] }), [comment(`d${index}`, { createdAt: T(100 + index) })], 'me', START + 60_000, { mode: 'wake' })
       if (index < MAX_CONSECUTIVE_REMARK_WAKES - 1) expect(result.ended).toBeNull()
