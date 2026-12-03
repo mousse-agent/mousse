@@ -164,6 +164,7 @@ function reviewActivityItems(read: WakePullRequestState): ReviewActivityItem[] {
       review
     })
   }
+  const viewerUnknown = read.viewer === null
   const viewerName = read.viewer?.toLowerCase() ?? null
   for (const comment of read.comments ?? []) {
     if (comment.path !== null && comment.path !== undefined) continue
@@ -177,7 +178,7 @@ function reviewActivityItems(read: WakePullRequestState): ReviewActivityItem[] {
       at,
       ms: Date.parse(at),
       edited: Boolean(editedAt),
-      reportable: !own && !isReviewAcknowledgement(comment),
+      reportable: !viewerUnknown && !own && !isReviewAcknowledgement(comment),
       comment
     })
   }
