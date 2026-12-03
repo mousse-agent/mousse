@@ -11,6 +11,7 @@ import {
   hasNamingSignal,
   heuristicTitle,
   heuristicTitleFromContext,
+  isSameThreadTitle,
   isVagueTitleText,
   MODEL_TITLE_MAX_CHARS,
   normalizeTitle,
@@ -19,6 +20,7 @@ import {
   TITLE_MAX_CHARS,
   TITLE_PROMPT_BUDGET,
   TITLE_REFINE_SYSTEM_PROMPT,
+  TITLE_REGENERATE_SYSTEM_PROMPT,
   TITLE_SYSTEM_PROMPT,
   titleContextOf,
   titleImagesOf,
@@ -155,12 +157,35 @@ describe('the prompt', () => {
     expect(TITLE_REFINE_SYSTEM_PROMPT.length + prompt.length).toBeLessThanOrEqual(TITLE_PROMPT_BUDGET)
   })
 
-  it('uses the refinement system prompt only when refining or regenerating, and keeps both within budget', () => {
+  it('uses the refinement or regeneration system prompt only when requested, and keeps all within budget', () => {
     expect(titleSystemPrompt()).toBe(TITLE_SYSTEM_PROMPT)
     expect(titleSystemPrompt(undefined, { refine: true })).toBe(TITLE_REFINE_SYSTEM_PROMPT)
     expect(titleSystemPrompt('Always in English', { refine: true })).toContain(TITLE_REFINE_SYSTEM_PROMPT)
+    expect(titleSystemPrompt(undefined, { refine: true, regenerate: true })).toBe(TITLE_REGENERATE_SYSTEM_PROMPT)
+    expect(TITLE_REGENERATE_SYSTEM_PROMPT).toContain('different phrasing or angle')
     expect(TITLE_SYSTEM_PROMPT).not.toMatch(/branch/i)
     expect(TITLE_REFINE_SYSTEM_PROMPT).not.toMatch(/branch/i)
+    expect(TITLE_REGENERATE_SYSTEM_PROMPT).not.toMatch(/branch/i)
+  })
+
+  it('asks for a different phrasing or angle when regenerating with a current title, within budget', () => {
+    const prompt = buildTitlePrompt({
+      request: 'Fix the OAuth callback loop',
+      previousTitle: 'Fix OAuth callback loop',
+      regenerate: true
+    })
+    expect(prompt).toContain('different phrasing or angle')
+    expect(prompt).toContain('Current title: Fix OAuth callback loop')
+    expect(TITLE_REGENERATE_SYSTEM_PROMPT.length + prompt.length).toBeLessThanOrEqual(TITLE_PROMPT_BUDGET)
+
+    const retryPrompt = buildTitlePrompt({
+      request: 'Fix the OAuth callback loop',
+      previousTitle: 'Fix OAuth callback loop',
+      regenerate: true,
+      regenerateRetry: true
+    })
+    expect(retryPrompt).toContain('previous attempt repeated Current title')
+    expect(TITLE_REGENERATE_SYSTEM_PROMPT.length + retryPrompt.length).toBeLessThanOrEqual(TITLE_PROMPT_BUDGET)
   })
 
   it.each([
@@ -290,6 +315,21 @@ describe('the model answer as a sidebar name', () => {
 
   it('cuts one word longer than the cap at a character rather than showing nothing', () => {
     expect(fitTitle('x'.repeat(TITLE_MAX_CHARS + 10))).toBe('x'.repeat(TITLE_MAX_CHARS))
+  })
+
+  it.each([
+    ['Fix OAuth callback loop', 'Fix OAuth callback loop', true],
+    ['Fix OAuth callback loop', 'fix oauth callback loop', true],
+    ['Fix OAuth callback loop', 'Fix  OAuth\tcallback loop', true],
+    ['Fix OAuth callback loop', 'Fix OAuthcallback loop', true],
+    ['Fix OAuth callback loop', 'Fix: OAuth, callback-loop!', true],
+    ['Café menu bug', 'Cafe\u0301 menu bug', true],
+    ['...', '---', false],
+    ['Fix OAuth callback loop', 'Resolve OAuth redirect loop', false],
+    ['Fix OAuth callback loop', 'OAuth callback loop fix', false],
+    ['Fix OAuth callback loop', 'Fix the OAuth callback loop', false]
+  ] as const)('isSameThreadTitle(%j, %j) === %s', (left, right, expected) => {
+    expect(isSameThreadTitle(left, right)).toBe(expected)
   })
 })
 

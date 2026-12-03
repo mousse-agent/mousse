@@ -265,7 +265,7 @@ import { MirroredRun, NativeMirrorThreads } from './nativeMirrorThreads'
 import { nativeSessionEpoch, type CallAttribution } from '../run/nativeHelpers'
 import { isDefaultThreadName } from '../../shared/threadTitle'
 import { agentMessageWords } from '../../shared/agentMessageWords'
-import { buildTitlePrompt, cleanTitleText, fitTitle, hasNamingSignal, heuristicTitle, heuristicTitleFromContext, normalizeTitle, shouldAttachTitleImages, titleContextOf, titleImagesOf, titleSystemPrompt, type TitleContext } from '../../shared/threadTitleText'
+import { buildTitlePrompt, cleanTitleText, fitTitle, hasNamingSignal, heuristicTitle, heuristicTitleFromContext, isSameThreadTitle, normalizeTitle, shouldAttachTitleImages, titleContextOf, titleImagesOf, titleSystemPrompt, type TitleContext } from '../../shared/threadTitleText'
 import { resolveThreadTitleLinks } from './threadTitleLinks'
 import { validOneShotImages } from '../harness/oneShot/route'
 import {
@@ -13540,8 +13540,10 @@ export class OrchestratorService extends EventEmitter {
   /**
    * A title for Regenerate: the first substantive request, up to two later ones and the opening of its reply, on the
    * chosen title model or Automatic's; on a cold daemon where providers have not finished their first check yet, waits
-   * briefly for those checks before falling back. With no model available or when the model fails or names nothing,
-   * uses the best heuristic title from the conversation. Empty only when the thread has no message that names anything.
+   * briefly for those checks before falling back. When a non-default current title exists, asks for a different phrasing
+   * or angle, treats capitalization/spacing/punctuation-only edits as repeats, retries once, and throws `title_unchanged`
+   * if no different title is generated. With no model available or when the initial attempt fails or names nothing, uses
+   * the best non-repeating heuristic title from the conversation. Empty only when the thread has no message that names anything.
    */
   async generateThreadTitle(messages: ChatMessage[], threadId?: string, options?: { allowLinkLookup?: boolean }): Promise<string> {
     const context = titleContextOf(messages)
@@ -13551,6 +13553,15 @@ export class OrchestratorService extends EventEmitter {
     // Regenerate always names the thread: a message that names nothing ("hello there") is used as written only when no
     // message in the conversation names a topic.
     const heuristic = heuristicTitleFromContext(context)
+    const existing = threadId ? this.threadStore?.getThread(threadId) : undefined
+    const previousTitle = existing?.name?.trim() && !isDefaultThreadName(existing.name) ? existing.name : undefined
+    const unchanged = (): never => {
+      throw new DomainRpcError('title_unchanged', 'No different title was generated. Kept the current title.')
+    }
+    const heuristicOrUnchanged = (): string => {
+      if (previousTitle && (!heuristic || isSameThreadTitle(heuristic, previousTitle))) unchanged()
+      return heuristic
+    }
     const scope = threadId ? this.threadScope(threadId) : undefined
     let availability = this.titleNamingAvailability(scope, threadId)
     if (availability === 'automatic_pending' && this.titleProbes) {
@@ -13558,15 +13569,35 @@ export class OrchestratorService extends EventEmitter {
       this.titleModels().rebuild()
       availability = this.titleNamingAvailability(scope, threadId)
     }
-    if (availability !== 'explicit' && availability !== 'automatic_ready') return heuristic
-    const existing = threadId ? this.threadStore?.getThread(threadId) : undefined
-    const previousTitle = existing && !isDefaultThreadName(existing.name) ? existing.name : undefined
+    if (availability !== 'explicit' && availability !== 'automatic_ready') return heuristicOrUnchanged()
+    const images = titleImagesOf(messages)
+    const callGenerate = (regenerateRetry = false) =>
+      this.generateTitleText(
+        {
+          ...context,
+          ...(previousTitle ? { previousTitle, regenerate: true, ...(regenerateRetry ? { regenerateRetry: true } : {}) } : {})
+        },
+        threadId,
+        undefined,
+        'regenerate',
+        { ...options, images }
+      )
+    let first: string | null
     try {
-      return (await this.generateTitleText({ ...context, ...(previousTitle ? { previousTitle } : {}) }, threadId, undefined, 'regenerate', { ...options, images: titleImagesOf(messages) })) ?? heuristic
+      first = await callGenerate(false)
     } catch (error) {
       this.warnTitleFailure(threadId, error)
-      return heuristic
+      return heuristicOrUnchanged()
     }
+    if (!first) return heuristicOrUnchanged()
+    if (!previousTitle || !isSameThreadTitle(first, previousTitle)) return first
+    try {
+      const retry = await callGenerate(true)
+      if (retry && !isSameThreadTitle(retry, previousTitle)) return retry
+    } catch (error) {
+      this.warnTitleFailure(threadId, error)
+    }
+    return unchanged()
   }
 
   /** Whether the person chose a title model (Settings → Agents → Thread titles). Pull request drafts and commit messages use only that one. */
@@ -13725,8 +13756,9 @@ export class OrchestratorService extends EventEmitter {
     }
     const candidateImages = shouldAttachTitleImages(enriched) ? validOneShotImages(options?.images) : []
     const imagesOnly = candidateImages.length > 0 && !heuristicTitle(context.request) && !context.reply && !context.later?.length
+    const regenerate = Boolean(enriched.regenerate && enriched.previousTitle)
     const refine = Boolean(enriched.previousTitle || enriched.reply)
-    const text = await this.titleModelText(titleSystemPrompt(this.settingsStore.get().title.prompt, { refine }), buildTitlePrompt(enriched), {
+    const text = await this.titleModelText(titleSystemPrompt(this.settingsStore.get().title.prompt, { refine, regenerate }), buildTitlePrompt(enriched), {
       task: 'title',
       scope: threadId ? this.threadScope(threadId) : undefined,
       ...(threadId ? { threadId } : {}),
