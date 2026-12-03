@@ -802,17 +802,6 @@ html[data-theme='high-contrast'] .threads-sidebar-thread.threads-sidebar-card.pr
   font-size: 12px;
 }
 
-.threads-sidebar-title-spinner {
-  display: inline-flex;
-  flex-shrink: 0;
-  color: var(--text-secondary);
-  vertical-align: middle;
-}
-
-.threads-sidebar-card-title > .threads-sidebar-title-spinner {
-  margin-inline-end: 6px;
-}
-
 /* Pinned: a glyph after the project name, so a pinned card is as tall as any other. */
 .threads-sidebar-card-pin {
   flex-shrink: 0;
