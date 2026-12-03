@@ -140,6 +140,7 @@ export function computerUpdateRows(input: ComputerUpdateInput): ComputerUpdateRo
     seen.add(row.node)
     const base = { node: row.node, name: row.name, ...(row.from ? { from: row.from } : {}) }
     if (targets.has(row.node) && (row.via === 'request' || row.via === 'ssh')) rows.push({ ...base, state: 'available', ...WAYS[row.via] })
+    else if (row.phase === 'offline') rows.push({ ...base, state: 'blocked', how: 'Offline', plan: 'Offline' })
     else {
       const reason = row.error ?? 'Update it there'
       rows.push({ ...base, state: 'blocked', how: reason, plan: shortSkipReason(reason) })
@@ -174,36 +175,6 @@ function withShownNames(rows: ComputerUpdateRow[], devices: readonly Device[], o
     const word = PLATFORM_WORDS[platform]
     return word && others.some((item) => item.platform !== platform) ? { ...row, name: `${row.name} (${word})` } : row
   })
-}
-
-/** Computers of the update list that run the same version, under one line with that version. */
-export interface ComputerVersionGroup {
-  /** The version they run; none when they never said it. */
-  version?: string
-  /** They already run the version Update everywhere brings. */
-  current: boolean
-  rows: ComputerUpdateRow[]
-}
-
-/**
- * The update list's computers grouped by the version they run: the up-to-date ones first, then the others newest
- * version first, those that never said their version last. Rows keep their order inside a group (this computer first).
- */
-export function groupByVersion(rows: readonly ComputerUpdateRow[]): ComputerVersionGroup[] {
-  const groups = new Map<string, ComputerVersionGroup>()
-  for (const row of rows) {
-    const current = row.state === 'up-to-date'
-    const key = `${current ? 'c' : 'o'}:${row.from ?? ''}`
-    const group = groups.get(key) ?? { ...(row.from ? { version: row.from } : {}), current, rows: [] }
-    group.rows.push(row)
-    groups.set(key, group)
-  }
-  const newest = (a?: string, b?: string): number => {
-    if (!a || !b) return a ? -1 : b ? 1 : 0
-    const dev = Number(isDevBuild(a)) - Number(isDevBuild(b))
-    return dev || (compareVersions(b, a) ?? 0)
-  }
-  return [...groups.values()].sort((a, b) => Number(b.current) - Number(a.current) || newest(a.version, b.version))
 }
 
 /** The nodes paired one way that only use this computer, from `netEngine.status`. */

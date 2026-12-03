@@ -356,12 +356,8 @@ html[data-theme='high-contrast'] .downloads-icon-btn.accent { color: var(--text-
   .downloads-ring-fill { transition: none; }
 }
 
-/* The update list's computers: a reason it can't update is quieter than a way it does. */
-.downloads-row-skip { color: var(--ui-faint); }
 .downloads-everywhere { flex: 1; }
-/* With computers listed: wider, on the shared modal surface (modal-surface.css sets its fill, light, radius and
-   shadow), the version they update to once on top with what it brings, then each computer's version and status on
-   lines of their own. */
+/* The updates popover uses the shared modal surface when paired computers are available. */
 .downloads-popover.computers {
   width: 420px;
   max-height: min(560px, calc(100vh - 16px));
@@ -383,22 +379,53 @@ html[data-theme='high-contrast'] .downloads-icon-btn.accent { color: var(--text-
 .downloads-popover.computers .downloads-row-glyph { align-self: flex-start; margin-top: -5px; }
 .downloads-everywhere-row { display: flex; align-items: center; gap: 8px; padding: 8px 4px 4px; }
 .downloads-everywhere-row + .downloads-list { margin-top: 8px; }
-/* The computers grouped by the version they run: the version on one quiet line (up-to-date ones say so in the
-   success colour), the computers' names under it, a reason one can't update on its own line. */
-.downloads-versions { display: flex; flex-direction: column; margin: 0; padding: 0; list-style: none; }
-.downloads-version + .downloads-version { margin-top: 4px; padding-top: 4px; border-top: 1px solid var(--ui-line); }
-.downloads-version-head {
+.downloads-release-name { flex: 1; }
+.downloads-release-header .downloads-icon-btn,
+.downloads-release-header .downloads-btn { flex-shrink: 0; }
+
+.downloads-offline {
   display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 8px 8px 2px;
+  align-items: center;
+  gap: 8px;
+  margin: 0 4px;
+  padding: 4px;
+  border-radius: var(--ui-control-radius);
   font-size: 12px;
-  font-weight: 600;
-  line-height: 1.3;
-  color: var(--text-secondary);
-  font-variant-numeric: tabular-nums;
+  line-height: 1.35;
 }
-.downloads-version-current { font-weight: 500; color: var(--success); }
-.downloads-version-computers { display: flex; flex-direction: column; margin: 0; padding: 0; list-style: none; }
-.downloads-row.downloads-computer { min-height: 30px; padding: 4px 4px 4px 8px; }
+.downloads-offline:focus-visible { outline: none; background-image: var(--ui-focus-layer); }
+.downloads-offline-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  color: var(--text-secondary);
+  font-weight: 600;
+}
+.downloads-offline-icon { position: relative; display: inline-flex; }
+.downloads-offline-icon::after {
+  position: absolute;
+  inset: 50% -1px auto;
+  height: 1.5px;
+  background: currentColor;
+  transform: rotate(45deg);
+  content: '';
+}
+.downloads-offline-names {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ui-faint);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.app-tooltip.downloads-offline-tooltip {
+  width: max-content;
+  max-width: min(360px, calc(100vw - 16px));
+  box-sizing: border-box;
+  max-height: calc(100vh - 16px);
+  overflow: auto;
+  overflow-wrap: anywhere;
+  pointer-events: auto;
+}
+.downloads-offline-tooltip ul { margin: 4px 0 0; padding-inline-start: 16px; }
+.downloads-offline-tooltip li { list-style: disc; }
