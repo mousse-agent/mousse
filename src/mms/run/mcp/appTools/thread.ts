@@ -16,7 +16,7 @@ import { heldResult, JOINED_NOTE, noteDelivery, noteFrom, noteInboxId, postNote,
 import { isAgentMessageHeld } from '../../AgentChains'
 import type { AgentArchiveResult, AgentCreatedThread, AgentQueueCommand, AgentQueueResult, AgentRunCommandResult, AgentThreadRequest, AppToolHost, ApprovalRequestInfo } from './host'
 import { archiveBlockersForAgent } from '../../../../shared/archiveBlockers'
-import { BOT_HELD_NOTE, type BotAppToolDeps } from './bots'
+import type { BotAppToolDeps } from './bots'
 import { THREAD_TAG_GUIDANCE, threadLink } from '../../../../shared/threadLink'
 import { jobStopCauseOf, PARENT_MESSAGE_MAX_CHARS } from '../../../../shared/bots/personal/jobs'
 import { MAX_BOT_MESSAGES_UNANSWERED_BY_OWNER } from '../../../../shared/bots/personal/botMessages'
@@ -1223,7 +1223,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
   /**
    * `notify` for a personal bot: a wake on the thread, set from its chat turn, so the bot carries on in its chat when the
    * thread finishes. Its brief names the thread and the first line of what the bot sent. A wake that can't be set (the
-   * thread already finished, a loop) says why, and the message stays sent.
+   * thread already finished or already has the same wake) says why, and the message stays sent.
    */
   const botNotify = async (threadId: string, title: string | undefined, sent: string, ctx: ToolCallContext): Promise<{ notify: { wakeId: string; next: string } | { set: false; why: string } }> => {
     const deps = bots?.()
@@ -1233,7 +1233,6 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
     const brief = `Thread ${title ? `"${oneLine(title, 120)}"` : threadId} finished the work you sent it${said ? ` ("${said}")` : ''}. Read its result (thread_read) and tell your owner what it did.`
     try {
       const wake = await deps.host.wakes.add(activation.botId, activation.activationId, { brief, event: { kind: 'thread', threadId } })
-      if ('held' in wake) return { notify: { set: false, why: `${BOT_HELD_NOTE} Use thread_wait when you need the result.` } }
       return { notify: { wakeId: wake.wakeId, next: BOT_NOTIFY_NEXT } }
     } catch (error) {
       return { notify: { set: false, why: error instanceof Error ? error.message : String(error) } }
