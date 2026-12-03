@@ -78,6 +78,19 @@
       ],
       "claimedAt": "2026-12-02T19:15:54.491Z",
       "expiresAt": "2026-12-02T21:15:54.491Z"
+    },
+    {
+      "task": "new-thread-project-checkout",
+      "session": "Animatrix-bd691e",
+      "machine": "Animatrix",
+      "branch": "new-thread-project-checkout",
+      "paths": [
+        "src/renderer/components/ThreadsSidebar.tsx",
+        "src/renderer/components/ProjectSettingsDialog.tsx",
+        "src/renderer/lib/projectGroups.ts"
+      ],
+      "claimedAt": "2026-12-03T06:03:19.941Z",
+      "expiresAt": "2026-12-03T08:03:19.941Z"
     }
   ]
 }
