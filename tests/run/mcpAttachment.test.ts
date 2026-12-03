@@ -24,7 +24,7 @@ import type { AcpTurnClient as AntigravityClient } from '../../src/mms/harness/d
 import { ClaudeSubscriptionAdapter, type ClaudeSubscriptionClient } from '../../src/mms/harness/drivers/claudeCode/adapter'
 import type { AdapterHost, TurnInput, TurnSink } from '../../src/mms/harness/adapter'
 import { acpMcpServers, claudeMcpServers, MOUSSE_MCP_TOKEN_ENV, stdioBridgeCli } from '../../src/mms/run/mcp/attachment'
-import { mousseOrchestrationInstructions } from '../../src/mms/run/mcp/instructions'
+import { ANTIGRAVITY_DISCOVERY_INSTRUCTIONS, mousseOrchestrationInstructions } from '../../src/mms/run/mcp/instructions'
 
 const MCP = { url: 'http://127.0.0.1:4567/mcp', token: 'tok-secret' }
 const homes: string[] = []
@@ -476,6 +476,7 @@ describe('Antigravity attachment', () => {
   }
   const prompts = (sent: Sent[]) => sent.filter((frame) => frame.method === 'session/prompt')
     .map((frame) => ((frame.params.prompt as Array<{ text: string }>)[0]).text)
+  const withGuide = (guide: string, prompt: string) => `<mousse_orchestration_instructions>\n${guide}\n\n${ANTIGRAVITY_DISCOVERY_INSTRUCTIONS}\n</mousse_orchestration_instructions>\n\n${prompt}`
 
   it('attaches an http server when the agent advertises http, with the guidance in the first prompt only', async () => {
     const sent: Sent[] = []
@@ -484,7 +485,8 @@ describe('Antigravity attachment', () => {
     await antigravity.chat({ ...chat, prompt: 'first', mcp: MCP, orchestrationInstructions: 'GUIDE' })
     const created = sent.find((frame) => frame.method === 'session/new')!
     expect(created.params.mcpServers).toEqual([{ name: 'mousse', type: 'http', url: MCP.url, headers: [{ name: 'Authorization', value: 'Bearer tok-secret' }] }])
-    expect(prompts(sent)[0]).toBe('<mousse_orchestration_instructions>\nGUIDE\n</mousse_orchestration_instructions>\n\nfirst')
+    expect(prompts(sent)[0]).toBe(withGuide('GUIDE', 'first'))
+    expect(prompts(sent)[0]).toMatch(/tool_search.*tool_call/)
 
     // After a revocation the thread's token changes: the session is reopened (resumed) with the new
     // one; the guidance is not repeated.
@@ -508,7 +510,7 @@ describe('Antigravity attachment', () => {
     expect(launch).toHaveBeenCalledTimes(1)
     expect(sent.filter((frame) => frame.method === 'initialize')).toHaveLength(1)
     expect(sent.filter((frame) => frame.method === 'session/new' || frame.method === 'session/resume')).toHaveLength(1)
-    expect(prompts(sent)).toEqual(['<mousse_orchestration_instructions>\nGUIDE\n</mousse_orchestration_instructions>\n\nfirst', 'second'])
+    expect(prompts(sent)).toEqual([withGuide('GUIDE', 'first'), 'second'])
     await antigravity.stop()
   })
 
@@ -549,7 +551,7 @@ describe('Antigravity attachment', () => {
     // A new token reopens (resumes) the session; the instructions changed since it was made.
     await antigravity.chat({ ...chat, prompt: 'second', history: 'history-1', mcp: { ...MCP, token: 'tok-2' }, orchestrationInstructions: 'GUIDE 2' })
     expect(sent.some((frame) => frame.method === 'session/resume')).toBe(true)
-    expect(prompts(sent)).toEqual(['<mousse_orchestration_instructions>\nGUIDE 2\n</mousse_orchestration_instructions>\n\nsecond'])
+    expect(prompts(sent)).toEqual([withGuide('GUIDE 2', 'second')])
     antigravity.commitConversation('t', 'history-2')
     sent.length = 0
     await antigravity.chat({ ...chat, prompt: 'third', history: 'history-2', mcp: { ...MCP, token: 'tok-2' }, orchestrationInstructions: 'GUIDE 2' })
@@ -573,7 +575,7 @@ describe('Antigravity attachment', () => {
     expect(launch).toHaveBeenCalledTimes(2)
     expect(sent.map((frame) => frame.method)).toContain('session/new')
     expect(sent.some((frame) => frame.method === 'session/resume' || frame.method === 'session/load')).toBe(false)
-    expect(prompts(sent)).toEqual(['<mousse_orchestration_instructions>\nNEW WORDS\n</mousse_orchestration_instructions>\n\nPrevious conversation (context only; do not repeat earlier actions):\nhistory-2\n\nCurrent request:\nthird'])
+    expect(prompts(sent)).toEqual([withGuide('NEW WORDS', 'Previous conversation (context only; do not repeat earlier actions):\nhistory-2\n\nCurrent request:\nthird')])
     // The new session holds the new words: the next turn goes on in it.
     antigravity.commitConversation('t', 'history-3')
     sent.length = 0

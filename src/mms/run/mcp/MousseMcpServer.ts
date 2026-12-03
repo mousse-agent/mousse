@@ -8,7 +8,9 @@ import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprot
 import { ANTIGRAVITY_INSTANCE_ID } from '../../../shared/providerInstances'
 import { mousseVersion } from '../../appVersion'
 import { McpToolError, refusalOutcome, type JsonSchema, type McpCredentialAuthority, type MousseTool, type ToolOutcome, type ToolRegistry } from './appTools'
-import { mousseOrchestrationInstructions } from './instructions'
+import { refused } from './appTools/refusal'
+import { ANTIGRAVITY_DISCOVERY_TOOLS, TOOL_CALL, TOOL_SEARCH, antigravityDirectTool, antigravityInvocation, antigravitySearch } from './antigravityToolDiscovery'
+import { ANTIGRAVITY_DISCOVERY_INSTRUCTIONS, mousseOrchestrationInstructions } from './instructions'
 import type { BearerTurn, CredentialRecord, McpCredentials, TurnSettlement } from './McpCredentials'
 import type { CallAttribution } from '../nativeHelpers'
 import { RELAY_BOT_INSTRUCTIONS, RELAY_INSTRUCTIONS, type RelayHandler } from './relay/handler'
@@ -187,7 +189,7 @@ export class MousseMcpServer implements McpAttachmentProvider {
        * every call is the run's own.
        */
       attribute?: (threadId: string, meta: unknown) => Promise<CallAttribution>
-      /** Whether `tools/list` should compact tool schemas for `provider` (defaults to Antigravity instances). */
+      /** Identifies Antigravity instances, which take a compact initial list and discover optional tools on demand. */
       compactToolSchemas?: (provider: string) => boolean
       /** Defaults to `127.0.0.1`. */
       host?: string
@@ -330,31 +332,46 @@ export class MousseMcpServer implements McpAttachmentProvider {
   /** One SDK server per request, bound to the credential the request's token resolved to. */
   private mcpServer(resolved: CredentialRecord, requestSignal: AbortSignal, handedOver: Array<() => void> = []): Server {
     const { registry, credentials } = this.options
+    const discovery = (this.options.compactToolSchemas ?? isCompactSchemaProvider)(resolved.provider)
     // A bot's thread gets no orchestration guidance: it names delegation and thread tools no bot can hold.
+    const instructions = [
+      registry.isBotThread(resolved.threadId) ? '' : mousseOrchestrationInstructions(),
+      discovery ? ANTIGRAVITY_DISCOVERY_INSTRUCTIONS : ''
+    ].filter(Boolean).join('\n\n')
     const server = new Server(
       { name: 'mousse', version: mousseVersion() },
-      { capabilities: { tools: {} }, ...(registry.isBotThread(resolved.threadId) ? {} : { instructions: mousseOrchestrationInstructions() }) }
+      { capabilities: { tools: {} }, ...(instructions ? { instructions } : {}) }
     )
     server.setRequestHandler(ListToolsRequestSchema, async () => {
-      // For the thread, not the turn's mode; the call-time check refuses a tool the list left out in any case.
-      // A bot's thread tools follow the run the credential acts for now (`ToolListing.botTurnTools`).
+      // The initial list follows the thread's capabilities. A bot's list also follows its turn's offered tools.
       const current = credentials.current(resolved.tokenHash) ?? resolved
-      const compact = (this.options.compactToolSchemas ?? isCompactSchemaProvider)(current.provider)
-      return {
-        tools: registry.listForThread(resolved.threadId, current.runId).map((tool) => listedTool(tool, { compact }))
-      }
+      const listed = registry.listForThread(resolved.threadId, current.runId)
+      const tools = discovery ? [...listed.filter(antigravityDirectTool), ...ANTIGRAVITY_DISCOVERY_TOOLS] : listed
+      return { tools: tools.map((tool) => listedTool(tool, { compact: discovery })) }
     })
     server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
-      const { clientRequestId, ...args } = (request.params.arguments ?? {}) as Record<string, unknown>
-      const toolCallId = typeof clientRequestId === 'string' && clientRequestId.trim()
-        ? `mcp:${clientRequestId.trim()}`
-        : `mcp:${randomUUID()}`
+      const given = request.params.arguments ?? {}
+      const invoked = discovery && request.params.name === TOOL_CALL
+      const call = invoked ? antigravityInvocation(given) : { name: request.params.name, args: given }
       const signal = AbortSignal.any([requestSignal, extra.signal])
       return this.tracked(resolved, async (authority) => {
+        if ('text' in call) return call
+        const { clientRequestId, ...args } = call.args
+        const toolCallId = typeof clientRequestId === 'string' && clientRequestId.trim() ? `mcp:${clientRequestId.trim()}` : `mcp:${randomUUID()}`
         // A call that is not the run's own (a native helper's, or one nothing ties to the run while a helper may be
         // running) holds the run's delegable authority only, and never takes the run's notices with its result.
         const helper = await this.attributed(authority.threadId, request.params._meta)
-        const outcome = await registry.call(request.params.name, args, { credential: authority, toolCallId, signal, ...(helper ? { helper } : {}) })
+        const site = { credential: authority, toolCallId, signal, ...(helper ? { helper } : {}) }
+        if (discovery && !invoked && call.name === TOOL_SEARCH) {
+          const tools = await registry.discoverAppTools(args, site)
+          // Keep notices pending for the next action so they can't push a schema past agy's result cap.
+          return antigravitySearch(args.query, tools.filter((tool) => !antigravityDirectTool(tool)).map(compactListedTool))
+        }
+        if (invoked) {
+          const target = registry.get(call.name)
+          if (!target || antigravityDirectTool(target)) return refused('unknown_tool', 'Use tool_search to find an optional Mousse tool, or call a directly listed tool by name.')
+        }
+        const outcome = await registry.call(call.name, args, site, invoked ? { discoveredAppTool: true } : undefined)
         return helper ? outcome : this.withBoundaryNotices(outcome, authority, signal, handedOver)
       })
     })
