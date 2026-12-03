@@ -6,7 +6,8 @@ import { Repeat } from '../../lib/icons'
 import { errorText } from '../../lib/errorText'
 
 /**
- * Settings → Agents → Automations: the limits on the automations agents add. Agents add them without asking, so there is no switch.
+ * Settings → Agents → Guardrails → Automations & schedules: the limits on the automations agents add. Agents add them
+ * without asking, so there is no switch.
  */
 export function AgentAutomationsSettings() {
   const [settings, setSettings] = useState<ScheduledSettings | null>(null)
@@ -30,9 +31,9 @@ export function AgentAutomationsSettings() {
 
   return (
     <SettingsGroup
-      title="Automations"
+      title="Automations & schedules"
       icon={Repeat}
-      anchor="agents-automations"
+      anchor="guardrails-automations"
       description="Set the shortest time between runs for automations agents add."
     >
       <AgentJobLimitFields settings={settings} save={save} />

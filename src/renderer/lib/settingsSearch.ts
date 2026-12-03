@@ -4,7 +4,7 @@ import { shortcutAnchor, shortcutRowTitle } from '../commands/shortcutEditing'
 import { STORAGE_RULE_COPY } from './storageCopy'
 
 /** The Settings pages, in nav order. */
-export const SETTINGS_SECTION_IDS = ['general', 'appearance', 'chat', 'speech', 'pill', 'shortcuts', 'providers', 'agents', 'integrations', 'computer', 'connections', 'this-computer', 'source-control', 'storage', 'activity', 'labs'] as const
+export const SETTINGS_SECTION_IDS = ['general', 'appearance', 'chat', 'speech', 'pill', 'shortcuts', 'providers', 'agents', 'guardrails', 'integrations', 'computer', 'connections', 'this-computer', 'source-control', 'storage', 'activity', 'labs'] as const
 export type SettingsSectionId = (typeof SETTINGS_SECTION_IDS)[number]
 
 /**
@@ -59,7 +59,6 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
   { title: 'Needs you', section: 'general', anchor: 'general-notify-needs-you', keywords: ['notifications', 'when a thread needs you', 'question', 'approval', 'toast', 'sound'] },
   { title: 'Stopped', section: 'general', anchor: 'general-notify-stopped', keywords: ['notifications', 'when a thread stops', 'interrupted', 'failed', 'usage limit', 'toast', 'sound'] },
   { title: 'Keep computer awake', section: 'general', anchor: 'general-keep-awake', keywords: ['sleep', 'awake', 'power', 'caffeinate', 'suspend', 'idle', 'battery'] },
-  { title: 'Goal turn limit', section: 'general', anchor: 'general-goal-turns', keywords: ['goal', '/goal', 'turns', 'continue', 'keep working', 'limit', 'autonomous'] },
   { title: 'Pick a project for new threads', section: 'general', anchor: 'general-new-thread-picker', keywords: ['new thread', 'project picker', 'picker', 'grid', 'choose project', 'one click'] },
   { title: 'Archive private threads after', section: 'general', anchor: 'general-private-expiry', keywords: ['private', 'expire', 'expiry', 'auto archive', 'auto delete', 'timer', 'incognito', 'chats'] },
   { title: 'All threads on my other devices', section: 'general', anchor: 'general-remote-notifications', keywords: ['notifications', 'remote', 'computers'] },
@@ -105,8 +104,18 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
   { title: 'Driver', section: 'computer', anchor: 'computer-driver-path', keywords: ['computer use', 'cua driver', 'path', 'choose', 'executable'] },
   { title: 'Agents can use this computer', section: 'computer', anchor: 'computer-agents', keywords: ['computer use', 'desktop', 'apps', 'click', 'type', 'bots', 'permission'] },
   { title: 'Secrets', section: 'agents', anchor: 'agents-secrets', keywords: ['secret', 'secrets', 'api key', 'token', 'password', 'credential', 'saved keys', 'revoke'] },
-  { title: 'Automations', section: 'agents', anchor: 'agents-automations', keywords: ['automations agents add', 'schedule', 'scheduled tasks', 'agent jobs', 'limits', 'allow', 'keep'] },
-  { title: 'At least', section: 'agents', anchor: 'agents-automations-interval', keywords: ['automations', 'limits', 'minutes apart', 'interval', 'fewest minutes between runs'] },
+
+  { title: 'Goals & agent chains', section: 'guardrails', anchor: 'guardrails-goals', keywords: ['guardrails', 'limits', 'loops'] },
+  { title: 'Goal turn limit', section: 'guardrails', anchor: 'guardrails-goal-turns', keywords: ['goal', '/goal', 'turns', 'continue', 'keep working', 'limit', 'autonomous'] },
+  { title: 'Agent chain nudge', section: 'guardrails', anchor: 'guardrails-chain-nudge', keywords: ['agent messages', 'chain', 'loop', 'looping', 'reminder', 'thread_send', 'limit'] },
+  { title: 'Agent chain pause', section: 'guardrails', anchor: 'guardrails-chain-pause', keywords: ['agent messages', 'chain', 'hold', 'held', 'continue', 'stop', 'limit', '12 messages'] },
+  { title: 'Bot messaging', section: 'guardrails', anchor: 'guardrails-bots', keywords: ['bots', 'messages between bots', 'limits'] },
+  { title: 'Bot-to-bot exchange limit', section: 'guardrails', anchor: 'guardrails-bot-exchange', keywords: ['bots', 'ping-pong', 'exchange', 'held', 'continue', 'limit'] },
+  { title: 'Bot message length', section: 'guardrails', anchor: 'guardrails-bot-message-length', keywords: ['bots', 'characters', 'message_parent', 'bot_send', 'length', 'limit'] },
+  { title: 'Automations & schedules', section: 'guardrails', anchor: 'guardrails-automations', keywords: ['automations agents add', 'schedule', 'scheduled tasks', 'agent jobs', 'limits', 'allow', 'keep'] },
+  { title: 'At least', section: 'guardrails', anchor: 'guardrails-automations-interval', keywords: ['automations', 'limits', 'minutes apart', 'interval', 'fewest minutes between runs'] },
+  { title: 'Commands & watchers', section: 'guardrails', anchor: 'guardrails-commands', keywords: ['background commands', 'watchers', 'limits'] },
+  { title: 'Max background command time', section: 'guardrails', anchor: 'guardrails-command-time', keywords: ['background_run', 'watch_start', 'watcher', 'timeout', 'hours', 'days', 'time limit'] },
 
   { title: 'Skills', section: 'integrations', anchor: 'integrations-skills' },
   { title: 'MCP servers', section: 'integrations', anchor: 'integrations-mcp', keywords: ['tools'] },
@@ -218,7 +227,11 @@ export const SETTINGS_ANCHOR_ALIASES: Readonly<Record<string, string>> = {
   'appearance-turn-changed-files': 'chat-turn-changed-files',
   'appearance-composer': 'chat-composer',
   'appearance-context-ring': 'chat-context-ring',
-  'appearance-frosted-composer': 'chat-frosted-composer'
+  'appearance-frosted-composer': 'chat-frosted-composer',
+  // Moved from General and Agents to the Guardrails page.
+  'general-goal-turns': 'guardrails-goal-turns',
+  'agents-automations': 'guardrails-automations',
+  'agents-automations-interval': 'guardrails-automations-interval'
 }
 
 /** The anchor a setting has now: `anchor` itself, or where it moved to. */

@@ -38,7 +38,7 @@ import type { RemoteSubagents } from '../../../../src/mms/orchestrator/RemoteSub
 import type { AppToolHost } from '../../../../src/mms/run/mcp/appTools'
 import { appToolRegistry, appTurn, refusalOf, type ReadRefusal } from '../../../run/appToolsFixture'
 import { MousseMainService } from '../../../../src/mms/MousseMainService'
-import { AGENT_MESSAGE_MAX_HOPS } from '../../../../src/mms/orchestrator/OrchestratorService'
+import { pauseChainsAt, TEST_CHAIN_PAUSE } from '../../../run/chainFixture'
 import { bumpStopGenerations, currentStopGeneration } from '../../../../src/mms/run/stopGeneration'
 import { remoteChainId } from '../../../../src/mms/bridge/routed/remoteAgent'
 import type { RemoteHeldSends } from '../../../../src/mms/orchestrator/remoteHeldSends'
@@ -66,6 +66,8 @@ const nameOf = (): string => portOf().computers()!.find((entry) => entry.node ==
 
 beforeAll(async () => {
   t = await linked()
+  // These are about holding at the pause limit, which is off by default (Settings → Agents → Guardrails).
+  pauseChainsAt(t.owner.runEngine)
   policy = (t.insideOwner.routes as unknown as { options: { policy: SqliteNodePolicy } }).options.policy
   const path = folder()
   git(path, 'init', '-q')
@@ -321,7 +323,7 @@ describe('the thread tools on a thread launched on another computer (issue #1160
     const real = store.getRun.bind(store)
     vi.spyOn(store, 'getRun').mockImplementation((runId) => {
       const run = real(runId)
-      return run && runId === launched.runId ? { ...run, outcome: { ...run.outcome, agentHops: AGENT_MESSAGE_MAX_HOPS } } : run
+      return run && runId === launched.runId ? { ...run, outcome: { ...run.outcome, agentHops: TEST_CHAIN_PAUSE } } : run
     })
     const { far, id } = await launched.launch()
     return { ...launched, far, id }

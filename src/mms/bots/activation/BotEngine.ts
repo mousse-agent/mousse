@@ -132,7 +132,7 @@ import { checkedCard, hasReplyCards, keepMousseCard, keepReplyCard, onlyWatcherS
 import { nudgeSlot, actionNudgeId, type ActionNudgeFollowUp } from './questionFollowUps'
 import { botTaskItems } from './botTasks'
 import type { BackgroundJobService } from '../../background/BackgroundJobService'
-import { BotWatchers, DEFAULT_WATCHER_MINUTES, MAX_WATCHER_COMMAND_CHARS, MAX_WATCHER_MINUTES, watcherMatchProblem, type WatcherEnd, type WatcherSpec, type WatcherView } from '../watchers'
+import { BotWatchers, DEFAULT_WATCHER_MINUTES, MAX_WATCHER_COMMAND_CHARS, watcherMatchProblem, type WatcherEnd, type WatcherSpec, type WatcherView } from '../watchers'
 import { lockedEnv } from '../../harness/env'
 import { BotSandboxResolver, type BotSandboxSupport, type BotSandboxTarget } from '../sandbox/BotSandboxResolver'
 import { BotFileAccess, BotFileAccessError, inside as insideFolder, realPathOf } from '../files/BotFileAccess'
@@ -148,12 +148,12 @@ import { sandboxInstallCommand } from '../sandbox/install'
 import { BOT_RUNNER_FENCED, BOT_SANDBOX_DEFAULT, BOT_SANDBOX_RUNTIME_NAMES, botRunnerHeldRefusal, botSandboxAllowanceFor, botSandboxAllowanceOf, type BotSandboxAllowance, botSandboxCard, botSandboxNetworkWidens, botSandboxReasonText, botSandboxRefusal, botSandboxSystemLine, type BotSandboxCard, type BotSandboxLaunch, type BotSandboxLaunchAnswer, type BotSandboxNetwork, type BotSandboxPolicy, type BotSandboxReach, type BotSandboxForwarded, type BotSandboxSetting, type BotSandboxUnavailable, type BotSandboxView } from '../../../shared/bots/personal/sandbox'
 import type { BotCommandSandbox } from '../../../shared/bots/personal/authority'
 import { BOT_OFFERS_REPORTED, MAX_OFFERS_PER_TURN, MAX_OFFER_TO_CHARS, OFFER_ROW_PREFIX, RECENT_OFFERS_LISTED, RECENT_OFFERS_WINDOW_MS, RECENT_OFFER_ROWS_READ, isOffersTaken, isRunToken, offerMessageProblem, offerRowText, offerShownState, plainOfferName, type BotOfferCard, type BotOfferOutcome, type BotRecentOffer } from '../../../shared/bots/personal/offers'
-import { BOT_MESSAGE_KEY_PREFIX, BOT_MESSAGE_REPEAT_WINDOW_MS, MAX_BOT_EXCHANGE_MESSAGES, MAX_BOT_MESSAGE_CHARS, MAX_BOT_MESSAGES_UNANSWERED_BY_OWNER, botAddressName, botMessageInput, botMessageKey, botMessageRowId, botMessageRowText, botNamed, otherComputerNote, type BotMessageSender, type OtherComputerBotsStatus } from '../../../shared/bots/personal/botMessages'
+import { BOT_MESSAGE_KEY_PREFIX, BOT_MESSAGE_REPEAT_WINDOW_MS, MAX_BOT_MESSAGES_UNANSWERED_BY_OWNER, botAddressName, botMessageInput, botMessageKey, botMessageRowId, botMessageRowText, botNamed, otherComputerNote, type BotMessageSender, type OtherComputerBotsStatus } from '../../../shared/bots/personal/botMessages'
 import { qualifyId } from '../../../shared/threadRef'
 import { OtherComputerBotRefusal, type OtherComputerBotMessage, type OtherComputersBotsPort } from '../../protocol/otherComputersBotsPort'
 import { message as mousseMessage, notice as mousseNotice, quoted } from '../../../shared/mousseContext'
 import { MAX_WAKE_BRIEF_CHARS, WAKE_LINE_PREFIX, wakeDeadline, wakeEventLabel, wakeFiredLabel, wakeInput, pendingWakeKey, SILENT_REPLY, readSilentReply, type BotWakeEndReason, type BotWakeEvent, type BotWakeFired, WATCHER_TAIL_CHARS, WATCH_REQUEST_HELD, WATCH_REQUEST_OTHER_COMMAND } from '../../../shared/bots/personal/wakes'
-import type { LlmProviderOption } from '../../../shared/settings'
+import { commandMaxMinutes, normalizeGuardrailSettings, type GuardrailSettings, type LlmProviderOption } from '../../../shared/settings'
 import { BOT_THREADS_READ_ONLY_TURN_NOTE, botAllowedOf, namedPowerOf, type BotAllowed, type BotSwitchedOff } from '../instructions'
 import { isProviderTurnCap, type Enforceability, type HarnessError, type ProviderSelection, type RunPolicy } from '../../../shared/harness/types'
 import type { NeutralTool } from '../../../shared/harness/tools'
@@ -1410,6 +1410,21 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
 
   // Bounded per-run memo; action publications invalidate it, including a matching Send.
   private readonly scheduledCallChecks = new Map<string, { revision: string; value: boolean }>()
+
+  /** The owner's guardrails now (Settings → Agents → Guardrails): read at each use, so a change applies at once. */
+  private guardrails(): GuardrailSettings {
+    try {
+      return normalizeGuardrailSettings(this.host.settings?.get().guardrails)
+    } catch {
+      return normalizeGuardrailSettings()
+    }
+  }
+
+  /** Whether the `chain`th message of one exchange between bots is past the owner's limit; never when it is 0 (no limit). */
+  private pastExchangeLimit(chain: number): boolean {
+    const limit = this.guardrails().botExchangeLimit
+    return limit > 0 && chain > limit
+  }
 
   /** An unchanged schedule's first run after a decline, unless that exact call was sent. */
   private scheduledCallNotSent(row: BotActivationRow): boolean {
@@ -13323,7 +13338,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const problem = match ? watcherMatchProblem(match) : undefined
     if (problem) throw new BotEngineError('invalid_params', problem)
     const minutes = input.minutes === undefined ? DEFAULT_WATCHER_MINUTES : input.minutes
-    if (!Number.isFinite(minutes) || minutes < 1 || minutes > MAX_WATCHER_MINUTES) throw new BotEngineError('invalid_params', `minutes is its time limit: 1 to ${MAX_WATCHER_MINUTES}.`)
+    // The owner's longest command time (Settings → Agents → Guardrails); none when they set 0.
+    const maxMinutes = commandMaxMinutes(this.guardrails())
+    if (!Number.isFinite(minutes) || minutes < 1 || minutes > maxMinutes) throw new BotEngineError('invalid_params', Number.isFinite(maxMinutes) ? `minutes is its time limit: 1 to ${maxMinutes}.` : 'minutes is its time limit: 1 or more.')
     if (this.store.registry(botId)?.pausedReason) throw new BotEngineError('bot_paused', 'You are paused, so nothing runs in the background.')
     if (!this.holdsCommands(botId)) throw new BotEngineError('permission_required', 'Background commands need "run commands". Ask for it with permission_ask (the tool shell), then start it again.')
     // The turn itself must hold it too: a run whose thread is narrowed to no commands starts none in the background.
@@ -13849,7 +13866,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * It is posted in that bot's chat, labelled as the sender's, in the transaction that queues the chat turn that reads
    * it. Refused, in words for the sender: no such bot, a name two bots share, a paused bot or one that can't run now,
    * the same message to the same bot again within the hour since the sender's owner last wrote (a loop). Held for the
-   * owner: a message past `MAX_BOT_EXCHANGE_MESSAGES` in one unbroken exchange between bots (ping-pong). There is no count of
+   * owner: a message past the exchange limit (`botExchangeLimit`, 100 by default) in one unbroken exchange between bots (ping-pong). There is no count of
    * messages in a day, and none on what the owner asked it to send.
    *
    * `requestKey` (the call's key): the message is delivered, or held, under an id derived from the sender, the thread its
@@ -13871,7 +13888,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     }
     const message = input.message.trim()
     if (!message) throw new BotEngineError('invalid_params', 'bot_send needs a message.')
-    if (message.length > MAX_BOT_MESSAGE_CHARS) throw new BotEngineError('invalid_params', `A message to another bot is at most ${MAX_BOT_MESSAGE_CHARS} characters. Shorten it; nothing was sent.`)
+    const maxChars = this.guardrails().botMessageMaxChars
+    if (message.length > maxChars) throw new BotEngineError('invalid_params', `A message to another bot is at most ${maxChars} characters. Shorten it; nothing was sent.`)
     const others = this.otherBots(botId)
     const named = input.to.replace(/\s+/g, ' ').trim()
     const matches = others.filter((bot) => botNamed({ ...bot, computer: bot.elsewhere?.computer }, named))
@@ -13916,14 +13934,14 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     if (!target.elsewhere && this.store.botMessageRowAfter(target.botId, botMessageRowText(sender.name, message), this.store.ownerLastWroteSeq(botId), repeatSince))
       throw new BotEngineError('bot_message_loop', `You already sent ${target.name} this same message since your owner last wrote. Nothing was sent: that would be a loop. Tell your owner where things stand instead.`)
     // Ping-pong: bots that keep answering each other with new words. A message that would be past
-    // `MAX_BOT_EXCHANGE_MESSAGES` in one unbroken exchange (`chain`, `exchangeOf`) is held for the owner (issue
+    // the exchange limit (`botExchangeLimit`) in one unbroken exchange (`chain`, `exchangeOf`) is held for the owner (issue
     // #1443); what else that exchange sends waits behind it (it is past the limit too), so Continue sends them in order.
     // A message of a new exchange (any other turn) goes now even while an old one waits: a hold never blocks the bot
     // for good. Messages a bot receives over a long time, or many at once, never add up: only one exchange counts.
     const held = this.store.heldChainSteps(botId).filter((hold) => hold.kind === 'message')
     const budgetFrom = this.store.chainBudgetFrom(botId).seq
     // A handoff goes now or not at all: never held, and never joined to a held copy of the same words.
-    const pastLimit = chain > MAX_BOT_EXCHANGE_MESSAGES
+    const pastLimit = this.pastExchangeLimit(chain)
     if (input.handoff !== undefined && pastLimit)
       throw new BotEngineError('invalid_params', `Your messages to bots wait for your owner's Continue now, so the handoff can't go. Nothing was sent: tell your owner.`)
     // The same message to the same bot while its first copy waits for the owner, since the same owner message or
@@ -14181,9 +14199,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   private deliverBotMessageInTx(botId: string, to: string, sender: BotMessageSender, message: string, activationId: string, messageId: string = randomUUID(), elsewhere?: { device: BotOwnerTurn; computer?: string }): BotEngineError | undefined {
     if (this.store.activationByKey(botMessageKey(botId, messageId))) return undefined
     // The turn this message starts is told when an answer from it would be past the exchange's limit.
-    const last = Math.max(1, sender.chain) + 1 > MAX_BOT_EXCHANGE_MESSAGES
+    const last = this.pastExchangeLimit(Math.max(1, sender.chain) + 1)
     // From a bot of another computer: held to that computer's limit here, and told where it came from.
-    const input = botMessageInput({ fromName: sender.name, message, last, ...(elsewhere?.computer ? { computer: elsewhere.computer } : {}) })
+    const input = botMessageInput({ fromName: sender.name, message, last, limit: this.guardrails().botExchangeLimit, ...(elsewhere?.computer ? { computer: elsewhere.computer } : {}) })
     const error = this.queueChatInTx(to, botMessageKey(botId, messageId), input, activationId, elsewhere?.device, { fromBot: sender })
     // The owner reads it in the receiving bot's chat, labelled as the sender's.
     if (!error) this.chat.post({ id: botMessageRowId(botId, messageId), botId: to, author: 'bot', kind: 'notice', text: botMessageRowText(sender.name, message), lane: 'chat' })

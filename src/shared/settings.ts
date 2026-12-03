@@ -428,6 +428,54 @@ export function normalizeRunSettings(raw?: Partial<RunSettings> | null): RunSett
 }
 
 /**
+ * Settings → Agents → Guardrails: the limits that keep agents and bots from running away, generous by default so they
+ * never get in the way of real work. A `0` means off (no limit), except `botMessageMaxChars`, which always has one.
+ *
+ * - `chainNudgeAt`: after this many agent messages in one chain without a person (and each time as many again), the
+ *   sender is reminded to check that it is not looping. Nothing waits.
+ * - `chainPauseAt`: at this many, the chain's next message waits for the person's Continue or Stop.
+ * - `botExchangeLimit`: messages in one unbroken exchange between bots before what they send waits for the owner.
+ * - `botMessageMaxChars`: the longest message an agent or a bot sends a bot, or a subagent its parent.
+ * - `commandMaxHours`: the longest a background command or a bot's watcher may run.
+ */
+export interface GuardrailSettings {
+  chainNudgeAt: number
+  chainPauseAt: number
+  botExchangeLimit: number
+  botMessageMaxChars: number
+  commandMaxHours: number
+}
+
+/** Each guardrail's default and range (`min`..`max`; where `min` is 0, 0 is off). */
+export const GUARDRAIL_RANGES: { readonly [K in keyof GuardrailSettings]: { readonly default: number; readonly min: number; readonly max: number } } = {
+  chainNudgeAt: { default: 50, min: 0, max: 10_000 },
+  chainPauseAt: { default: 0, min: 0, max: 10_000 },
+  botExchangeLimit: { default: 100, min: 0, max: 10_000 },
+  botMessageMaxChars: { default: 16_000, min: 1_000, max: 64_000 },
+  commandMaxHours: { default: 168, min: 0, max: 8_760 }
+}
+
+export function normalizeGuardrailSettings(raw?: Partial<GuardrailSettings> | null): GuardrailSettings {
+  const pick = (key: keyof GuardrailSettings): number => {
+    const value = raw?.[key]
+    const range = GUARDRAIL_RANGES[key]
+    return typeof value === 'number' && Number.isInteger(value) && value >= range.min && value <= range.max ? value : range.default
+  }
+  return {
+    chainNudgeAt: pick('chainNudgeAt'),
+    chainPauseAt: pick('chainPauseAt'),
+    botExchangeLimit: pick('botExchangeLimit'),
+    botMessageMaxChars: pick('botMessageMaxChars'),
+    commandMaxHours: pick('commandMaxHours')
+  }
+}
+
+/** The longest a background command or a bot's watcher may run, in minutes: unbounded when `commandMaxHours` is 0. */
+export function commandMaxMinutes(guardrails: Pick<GuardrailSettings, 'commandMaxHours'>): number {
+  return guardrails.commandMaxHours > 0 ? guardrails.commandMaxHours * 60 : Number.POSITIVE_INFINITY
+}
+
+/**
  * Features that are still being tried out, each off until turned on (Mousse ID (legacy) is the exception: on until
  * turned off).
  *
@@ -550,6 +598,8 @@ export interface MousseSettings {
   context: ContextSettings
   agentAccess: AgentAccessSettings
   runs: RunSettings
+  /** Settings → Agents → Guardrails. */
+  guardrails: GuardrailSettings
   experimental: ExperimentalSettings
   storage: StorageSettings
   /** Settings → Storage → Branches: how thread worktree branches are named. */
@@ -1022,6 +1072,7 @@ export function getDefaultSettings(): MousseSettings {
     context: normalizeContextSettings(),
     agentAccess: normalizeAgentAccessSettings(),
     runs: normalizeRunSettings(),
+    guardrails: normalizeGuardrailSettings(),
     experimental: normalizeExperimentalSettings(),
     storage: normalizeStorageSettings(),
     branches: normalizeBranchNamingSettings(),

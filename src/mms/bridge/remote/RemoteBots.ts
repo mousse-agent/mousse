@@ -1,6 +1,5 @@
 import { botActionRefusalText, isBotActionRefusalCode } from '../../../shared/bots/personal/actionRefusal'
-import { MAX_BOT_MESSAGE_CHARS } from '../../../shared/bots/personal/botMessages'
-import { PARENT_MESSAGE_MAX_CHARS } from '../../../shared/bots/personal/jobs'
+import { GUARDRAIL_RANGES } from '../../../shared/settings'
 import { BOT_OFFERS_REPORTED, MAX_OFFER_TO_CHARS, isBotOfferOutcome, isOfferId, isOffersTaken, isRunToken, offerCardFor, type BotOfferOutcome } from '../../../shared/bots/personal/offers'
 import { NetError, isBlobId, isId, type BlobId, type NodeCapability, type NodeId } from '../../../shared/net'
 import { isSendId, isStageId, type RoutedReply } from '../../../shared/bridge/routed'
@@ -300,7 +299,8 @@ export function validateRemoteBotParams(method: RemoteBotMethod, value: unknown)
       // The sending bot, its id there and its name; which turn in a row without the owner this one is.
       const from = p.from as Record<string, unknown> | null
       ok(!!from && typeof from === 'object' && !Array.isArray(from) && Object.keys(from).length === 3 && isBotId(from.botId) && text(from.name, MAX_BOT_NAME_CHARS) && whole(from.chain, 1, 1_000_000))
-      ok(text(p.message, MAX_BOT_MESSAGE_CHARS))
+      // As long as the sending computer's guardrail allows (Settings → Agents → Guardrails), at most its range's top.
+      ok(text(p.message, GUARDRAIL_RANGES.botMessageMaxChars.max))
       // Its id names the message's row there, as a message between bots of one computer does.
       ok(UUID.test(p.clientRequestId as string))
       if (p.since !== undefined) ok(typeof p.since === 'string' && ISO_TIME.test(p.since))
@@ -310,7 +310,7 @@ export function validateRemoteBotParams(method: RemoteBotMethod, value: unknown)
       // The thread there, by its own id there and its title; the message, as long as `message_parent`'s.
       const thread = p.thread as Record<string, unknown> | null
       ok(!!thread && typeof thread === 'object' && !Array.isArray(thread) && Object.keys(thread).sort().join() === 'id,title' && typeof thread.id === 'string' && THREAD_ID.test(thread.id) && typeof thread.title === 'string' && thread.title.length <= 200)
-      ok(text(p.message, PARENT_MESSAGE_MAX_CHARS))
+      ok(text(p.message, GUARDRAIL_RANGES.botMessageMaxChars.max))
       ok(UUID.test(p.clientRequestId as string))
       // The other computers whose person wrote the turn: each a node, at most a few, none twice.
       if (p.from !== undefined) ok(Array.isArray(p.from) && p.from.length > 0 && p.from.length <= MAX_THREAD_MESSAGE_FROM && p.from.every((node) => isId('node', node)) && new Set(p.from).size === p.from.length)

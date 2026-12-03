@@ -23,6 +23,7 @@ import { questionAsksOf } from '../../src/shared/bots/personal/questions'
 import { BOT_THREADS_READ_ONLY_TURN_NOTE } from '../../src/mms/bots/instructions'
 import { MAX_BOT_EXCHANGE_MESSAGES, botMessageFrom } from '../../src/shared/bots/personal/botMessages'
 import { rollUpChips } from '../../src/shared/bots/personal/chips'
+import { getDefaultSettings, type GuardrailSettings } from '../../src/shared/settings'
 import { atExchangeLimit, botFixture, chatOf, createBot, finish, flush, PI, start, type BotFixture } from './botFixture'
 
 
@@ -228,6 +229,56 @@ describe('a message that can\'t go', () => {
     await finish(f, turn.payload, 'completed', { text: 'Ok.' })
     await expect(send(plusy, turn.activation.id, 'Alpha')).rejects.toThrow(/This turn has ended/)
     expect(messageRows(alpha)).toEqual([])
+  })
+})
+
+describe('the owner\'s guardrails (Settings → Agents → Guardrails)', () => {
+  /** A fixture whose engine reads `guardrails` as the owner's settings, changeable while it runs. */
+  async function guarded(guardrails: Partial<GuardrailSettings>) {
+    f.close()
+    const settings = { ...getDefaultSettings(), guardrails: { ...getDefaultSettings().guardrails, ...guardrails } }
+    f = botFixture({ settings: { get: () => settings, set: () => settings } as never })
+    await f.bots.reconcileOnStartup()
+    plusy = (await createBot(f, { name: 'Plusy', description: 'Test the app and report what breaks.', reply: 'Hello.' })).botId
+    alpha = (await createBot(f, { name: 'Alpha', description: 'Keep track of bugs.', reply: 'Hello.' })).botId
+    return settings
+  }
+
+  it('with no exchange limit, a message deep in an exchange between bots goes, and the turn it starts may answer', async () => {
+    await guarded({ botExchangeLimit: 0 })
+    const first = await chat(plusy, 'Tell Alpha.', 'm1')
+    await send(plusy, first.activation.id, 'Alpha')
+    await finish(f, first.payload, 'completed', { text: 'Told Alpha.' })
+    const got = await messageTurn(alpha)
+    expect(got.prepared.prompt).not.toContain('Continue')
+    atExchangeLimit(f, got.activation.id)
+    expect(await send(alpha, got.activation.id, 'Plusy', 'Still going.')).toEqual({ to: 'Plusy' })
+    await finish(f, got.payload, 'completed', { text: 'Answered.' })
+    expect((await messageTurn(plusy)).prepared.prompt).not.toContain("Don't answer")
+  })
+
+  it('a lower exchange limit holds the message past it for the owner', async () => {
+    await guarded({ botExchangeLimit: 2 })
+    const first = await chat(plusy, 'Tell Alpha.', 'm1')
+    expect(await send(plusy, first.activation.id, 'Alpha')).toEqual({ to: 'Alpha' })
+    await finish(f, first.payload, 'completed', { text: 'Told Alpha.' })
+    const got = await messageTurn(alpha)
+    expect(got.prepared.prompt).not.toContain("Don't answer")
+    expect(await send(alpha, got.activation.id, 'Plusy', 'An answer.')).toEqual({ to: 'Plusy' })
+    await finish(f, got.payload, 'completed', { text: 'Answered.' })
+    // The second message of the exchange is the last one: that turn is told not to answer, and what it sends waits.
+    const last = await messageTurn(plusy)
+    expect(last.prepared.prompt).toContain('reached 2 messages')
+    expect(await send(plusy, last.activation.id, 'Alpha', 'One more.')).toMatchObject({ held: { holdId: expect.any(String) } })
+  })
+
+  it('a message to another bot is refused past the owner\'s length, read at each send', async () => {
+    const settings = await guarded({ botMessageMaxChars: 2_000 })
+    const turn = await chat(plusy, 'Tell Alpha.', 'm1')
+    await expect(send(plusy, turn.activation.id, 'Alpha', 'x'.repeat(2_001))).rejects.toThrow(/at most 2000 characters/)
+    expect(messageRows(alpha)).toEqual([])
+    settings.guardrails.botMessageMaxChars = 32_000
+    expect(await send(plusy, turn.activation.id, 'Alpha', 'y'.repeat(20_000))).toEqual({ to: 'Alpha' })
   })
 })
 

@@ -11,7 +11,7 @@ import { isKeyName, MAX_KEYS_PER_AUTOMATION } from '../../shared/automationKeys'
 import { parseTellMe, isThreadEventKind, THREAD_EVENT_KINDS, type ChatImageAttachment, type ChatMode, type ScheduledJobAgent, type ScheduledJobWorkspace, type TellMe, type ThreadEventKind } from '../../shared/types'
 import { PROVIDER_DRIVER_KINDS, type ModelOverride } from '../../shared/providerInstances'
 import { upgradeSelection } from '../../shared/modelSelection'
-import { MAX_USAGE_LIMIT_PAUSE_CAP } from '../../shared/settings'
+import { GUARDRAIL_RANGES, MAX_USAGE_LIMIT_PAUSE_CAP } from '../../shared/settings'
 import { parsePillSettings } from '../../shared/pill'
 import { MAX_GOAL_TURN_LIMIT } from '../../shared/threadGoal'
 import { isInlineImageMimeType } from '../../shared/imageLimits'
@@ -1049,6 +1049,7 @@ export function asSettingsPartial(v: unknown): Record<string, unknown> {
     'context',
     'agentAccess',
     'runs',
+    'guardrails',
     'provider',
     'title',
     'botModel',
@@ -1095,6 +1096,7 @@ export function asSettingsPartial(v: unknown): Record<string, unknown> {
   if (walked.agentAccess !== undefined) assertAgentAccessPatch(walked.agentAccess)
   if (walked.permissions !== undefined) assertPermissionsPatch(walked.permissions)
   if (walked.runs !== undefined) assertRunsPatch(walked.runs)
+  if (walked.guardrails !== undefined) assertGuardrailsPatch(walked.guardrails)
   if (walked.errorReports !== undefined) assertErrorReportsPatch(walked.errorReports)
   if (walked.branches !== undefined) assertBranchesPatch(walked.branches)
   return walked
@@ -1129,6 +1131,17 @@ function assertPermissionsPatch(value: unknown): void {
   }
   if (patch.defaultMode !== undefined && !isPermissionMode(patch.defaultMode))
     throw new Error('partial.permissions.defaultMode must be ask, accept_edits, auto or full')
+}
+
+/** Each guardrail is a whole number in its range (`GUARDRAIL_RANGES`); anything else is refused, not guessed at. */
+function assertGuardrailsPatch(value: unknown): void {
+  const patch = asPlainObject(value, 'partial.guardrails')
+  for (const [key, item] of Object.entries(patch)) {
+    const range = (GUARDRAIL_RANGES as Record<string, { min: number; max: number } | undefined>)[key]
+    if (!range) throw new Error(`partial.guardrails.${key} is not allowed`)
+    if (!Number.isInteger(item) || (item as number) < range.min || (item as number) > range.max)
+      throw new Error(`partial.guardrails.${key} must be a whole number from ${range.min} to ${range.max}`)
+  }
 }
 
 function assertRunsPatch(value: unknown): void {

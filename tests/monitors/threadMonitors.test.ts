@@ -317,6 +317,17 @@ describe('thread monitors', () => {
     expect(s.posted.at(-1)!.payload.end).toEqual({ reason: 'timeout', minutes: max })
   })
 
+  it('clamps a background command to the person\'s longest command time, read at each start; with none it runs as long as asked', () => {
+    let limit = 60
+    const s = setup({ backgroundMaxMinutes: () => limit })
+    const args = { description: 'build', command: 'make', cwd: '/repo' }
+    const clamped = s.monitors.startBackground({ ...args, threadId: 't1', timeoutMinutes: 600 })
+    expect(Date.parse(clamped.until) - Date.parse(clamped.startedAt)).toBe(60 * 60_000)
+    limit = Number.POSITIVE_INFINITY
+    const long = s.monitors.startBackground({ ...args, threadId: 't2', timeoutMinutes: 30 * 24 * 60 })
+    expect(Date.parse(long.until) - Date.parse(long.startedAt)).toBe(30 * 24 * 60 * 60_000)
+  })
+
   it('runs for the time limit the agent sets, however long, and a retry with the same request key starts nothing new', () => {
     const s = setup()
     const first = s.monitors.startMonitor(command('t1', { timeoutMinutes: 500, requestKey: 'k1' }))

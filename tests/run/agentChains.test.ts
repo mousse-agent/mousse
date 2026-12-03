@@ -4,11 +4,11 @@
  * threadActionsDaemon, threadCreateDaemon, threadSettleNoticeDaemon and queueEditDaemon.
  */
 import { afterEach, describe, expect, it } from 'vitest'
-import { CHAIN_BUDGET, chainIdOf } from '../../src/mms/run/AgentChains'
+import { chainIdOf, chainNudgeDue } from '../../src/mms/run/AgentChains'
 import { postNote } from '../../src/mms/run/mcp/appTools/threadNotes'
 import type { AgentActor, AgentNotePayload } from '../../src/mms/run/types'
 import { delegationFixture, type DelegationFixture } from './delegationFixture'
-import { spendChain } from './chainFixture'
+import { pauseChainsAt, spendChain, TEST_CHAIN_PAUSE } from './chainFixture'
 
 describe('the chain a run belongs to', () => {
   let f: DelegationFixture | undefined
@@ -52,15 +52,15 @@ describe('the chain a run belongs to', () => {
     const chainId = chainIdOf(f.store, root.runId)
     expect(chainId).toBe(`chain:${root.runId}`)
     spendChain(f.engine, chainId, 'p', 'q')
-    expect(f.engine.chains.get(chainId)).toMatchObject({ used: CHAIN_BUDGET, rootThreadId: 'p' })
+    expect(f.engine.chains.get(chainId)).toMatchObject({ used: TEST_CHAIN_PAUSE, rootThreadId: 'p' })
     f.engine.markTerminal(root.runId, 'completed')
     // A provider's continuation is not a person: the budget stays spent.
     started(f, await dispatch(f, 'p', 'continuation', 'provider-continuation'))
-    expect(f.engine.chains.get(chainId)?.used).toBe(CHAIN_BUDGET)
+    expect(f.engine.chains.get(chainId)?.used).toBe(TEST_CHAIN_PAUSE)
 
     const person = await dispatch(f, 'p', 'person', 'gui')
     expect(f.engine.getRun(person)?.outcome?.agentChain).toBeUndefined()
-    expect(f.engine.chains.get(chainId)).toMatchObject({ used: 0, total: CHAIN_BUDGET })
+    expect(f.engine.chains.get(chainId)).toMatchObject({ used: 0, total: TEST_CHAIN_PAUSE })
     // Agents still in that chain (on other threads) go on in the new budget.
     expect(f.engine.chains.admit({ chainId, senderThreadId: 'q', senderRunId: null, targetThreadId: 'r', kind: 'work', requestKey: 'after', payload: null })).toMatchObject({ status: 'go', seq: 1 })
   })
@@ -115,6 +115,65 @@ describe('the chain a run belongs to', () => {
   })
 })
 
+describe('the chain limits (Settings → Agents → Guardrails)', () => {
+  let f: DelegationFixture | undefined
+  afterEach(() => {
+    f?.dispose()
+    f = undefined
+  })
+
+  const send = (fx: DelegationFixture, chainId: string, key: string) =>
+    fx.engine.chains.admit({ chainId, senderThreadId: 'p', senderRunId: null, targetThreadId: 'q', kind: 'work', requestKey: key, payload: null })
+
+  it.each([
+    // [used, nudgeAt, due]
+    [49, 50, false],
+    [50, 50, true],
+    [51, 50, false],
+    [100, 50, true],
+    [150, 50, true],
+    [25, 25, true],
+    [50, 0, false],
+    [0, 50, false]
+  ])('the %ith message with a nudge every %i is due a nudge: %s', (used, nudgeAt, due) => {
+    expect(chainNudgeDue(used, nudgeAt)).toBe(due)
+  })
+
+  it('by default nothing pauses: a long chain goes on, and its sender is nudged at 50 and 100 messages', () => {
+    f = delegationFixture()
+    const nudged: number[] = []
+    for (let i = 1; i <= 120; i += 1) {
+      const admission = send(f, 'chain:long', `m${i}`)
+      expect(admission.status, `message ${i}`).toBe('go')
+      if (admission.status === 'go' && admission.nudge) nudged.push(admission.nudge)
+    }
+    expect(nudged).toEqual([50, 100])
+    expect(f.engine.chains.heldFor('chain:long')).toEqual([])
+    expect(() => f!.engine.chains.assertOpen('chain:long')).not.toThrow()
+  })
+
+  it('a pause limit holds the message past it, and one set or cleared later applies to the next message', () => {
+    f = delegationFixture()
+    let pauseAt = 3
+    f.engine.chains.useLimits(() => ({ nudgeAt: 0, pauseAt }))
+    for (let i = 1; i <= 3; i += 1) expect(send(f, 'chain:paused', `m${i}`)).toMatchObject({ status: 'go', seq: i })
+    const held = send(f, 'chain:paused', 'm4')
+    expect(held).toMatchObject({ status: 'held', replayed: false })
+    // The same request again finds its hold; one that cannot wait is refused.
+    expect(send(f, 'chain:paused', 'm4')).toMatchObject({ status: 'held', replayed: true })
+    expect(() => f!.engine.chains.assertOpen('chain:paused')).toThrow(/pause limit/)
+    // Pausing turned off: what is held stays for the person, so later messages still wait behind it.
+    pauseAt = 0
+    expect(send(f, 'chain:paused', 'm5')).toMatchObject({ status: 'held' })
+    // A chain with nothing held goes on at once once pausing is off.
+    pauseAt = 2
+    for (let i = 1; i <= 2; i += 1) send(f, 'chain:other', `o${i}`)
+    expect(f.engine.chains.paused(f.engine.chains.get('chain:other')!.used)).toBe(true)
+    pauseAt = 0
+    expect(send(f, 'chain:other', 'o3')).toMatchObject({ status: 'go', seq: 3 })
+  })
+})
+
 describe('the chain of a sender on another computer (issue #2045)', () => {
   let f: DelegationFixture | undefined
   afterEach(() => {
@@ -125,13 +184,14 @@ describe('the chain of a sender on another computer (issue #2045)', () => {
   it('keeps no record under the sender\'s limit; past it the chain starts at its budget on the target thread, and after Continue counts here', () => {
     f = delegationFixture()
     const chains = f.engine.chains
+    pauseChainsAt(f.engine)
     const chainId = 'remote:nod_mac:chain:run:far'
     const message = (key: string, over: boolean) =>
       chains.admit({ chainId, senderThreadId: 'far-thread', senderRunId: 'far-run', targetThreadId: 'here', kind: 'work', requestKey: key, payload: { key }, remote: { rootThreadId: 'here', over } })
     expect(message('under', false)).toEqual({ status: 'go', chainId, seq: 0 })
     expect(chains.get(chainId)).toBeNull()
     expect(message('past', true)).toMatchObject({ status: 'held', replayed: false })
-    expect(chains.get(chainId)).toMatchObject({ rootThreadId: 'here', used: CHAIN_BUDGET })
+    expect(chains.get(chainId)).toMatchObject({ rootThreadId: 'here', used: TEST_CHAIN_PAUSE })
     expect(chains.heldRoots()).toEqual(['here'])
     // Behind what it holds, under the limit or not.
     expect(message('behind', false)).toMatchObject({ status: 'held', replayed: false })

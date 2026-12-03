@@ -15,7 +15,6 @@ import {
 import { normalizeBotLook, type KnownBotLook } from '../../../shared/bots/personal/look'
 import type { Thread } from '../../../shared/types'
 import type { MmsProfileServices } from '../../MmsProfileServices'
-import { AGENT_MESSAGE_MAX_HOPS } from '../../orchestrator/OrchestratorService'
 import { isAgentMessageHeld } from '../../run/AgentChains'
 import { DomainRpcError } from '../../protocol/domainRegistry'
 import { cleanRemoteSenderTitle } from '../../run/mcp/appTools/agentMessage'
@@ -313,9 +312,11 @@ export class RemoteAgentCalls {
       own = (latest?.outcome?.agentHops ?? 0) + 1
     }
     const hops = Math.max(call.mark.hops, own, 1)
+    // This computer's chain pause limit (Settings → Agents → Guardrails); 0: none, so nothing is refused for its length.
+    const limit = this.deps.services.runEngine.chains.limits().pauseAt
     // A sender that takes a held answer is not refused: its chain decides here whether the message waits (`AgentChains`).
-    if (hops > AGENT_MESSAGE_MAX_HOPS && !holds)
-      throw new DomainRpcError('agent_hops_exceeded', `This message would be agent message number ${hops} in a row without a person in between; the limit is ${AGENT_MESSAGE_MAX_HOPS}. Wait for a person to reply before going on.`, { hops, max: AGENT_MESSAGE_MAX_HOPS })
+    if (limit > 0 && hops > limit && !holds)
+      throw new DomainRpcError('agent_hops_exceeded', `This message would be agent message number ${hops} in a row without a person in between; the limit is ${limit}. Wait for a person to reply before going on.`, { hops, max: limit })
     return hops
   }
 
