@@ -612,9 +612,10 @@ describe('what a match may be', () => {
   it.each([
     ['build (passed|failed)', undefined],
     ['^PASS\\b', undefined],
-    ['(a+)+$', /repeat a group/],
-    ['(\\d{2,})*', /repeat a group/],
-    ['(x)\\1', /back-references/],
+    ['(a+)+$', undefined],
+    ['(\\d{2,})*', undefined],
+    ['(x)\\1', /not a regular expression supported by RE2/],
+    ['x(?=y)', /not a regular expression supported by RE2/],
     ['([', /not a regular expression/],
     ['a'.repeat(201), /200 characters/]
   ])('%s', (pattern, problem) => {

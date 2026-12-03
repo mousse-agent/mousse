@@ -125,6 +125,29 @@ describe('a thread\'s monitors and a bot\'s commands on one service', () => {
     expect(s.working.at(-1)).toEqual(['t1', false])
   })
 
+  it('matches a complete 256,000-character line with overlapping repeats using the safe matcher', () => {
+    const s = setup()
+    const match = '^a*a*b$'
+    s.watchers.start(s.watcher('rem_1', { match }))
+    const nativeTest = RegExp.prototype.test
+    const spy = vi.spyOn(RegExp.prototype, 'test').mockImplementation(function (this: RegExp, input) {
+      // Fail immediately if the unsafe execution path comes back, without hanging the test runner.
+      if (this.source === match) throw new Error('Watcher used the native backtracking matcher')
+      return nativeTest.call(this, input)
+    })
+    try {
+      const prefix = 'a'.repeat(255_999)
+      const child = s.children[0]!
+      child.print(`${prefix}c\n`)
+      expect(s.watchers.has('rem_1')).toBe(true)
+      child.print(prefix.slice(0, 64_000))
+      child.print(`${prefix.slice(64_000)}b\n`)
+      expect(s.ends[0]?.end).toEqual({ kind: 'match', line: `${prefix}b` })
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
   it('a bot\'s command\'s output stays readable after it ends, paged, for the last hundred of each owner', () => {
     const s = setup()
     s.watchers.start(s.watcher('rem_long'))

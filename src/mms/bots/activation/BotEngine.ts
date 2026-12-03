@@ -3528,6 +3528,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       if (parked && reason === 'waiting') {
         const wait = this.store.workWait(row.id)
         if (wait && Date.parse(wait.dueAt) <= this.now() && !this.readsAtDeadline(wait)) this.deliverWorkWaitInTx(wait)
+        // A wait only enters the reminder timer once the work has parked.
+        this.store.db.afterCommit(() => this.armDue())
       }
       return parked
     })
@@ -13230,7 +13232,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       if (ownerAsks.length) this.store.run('UPDATE bot_reminders SET owner_asks_json = ? WHERE id = ?', JSON.stringify(ownerAsks), wakeId)
     })
     if (workWait) this.askedIn.set(from, this.store.lastMainDispatch(from)!.n)
-    this.armDue()
+    else this.armDue()
     this.changed({ botId })
     return { wakeId, dueAt, label: event ? wakeEventLabel(event) : '' }
   }

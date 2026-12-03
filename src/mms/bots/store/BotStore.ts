@@ -3460,7 +3460,11 @@ export class BotStore {
   /** Every bot's reminders due at or before `at`, oldest first. */
   dueReminders(at: string): BotReminderRow[] {
     // ISO timestamps with years above 9999 start with '+'. Sort them after four-digit years.
-    return this.all("SELECT * FROM bot_reminders WHERE status = 'waiting' AND (due_at GLOB '+*', due_at) <= (?, ?) ORDER BY due_at GLOB '+*', due_at, id", Number(at.startsWith('+')), at).map(reminderOf)
+    // Wait for work to park. Keep orphaned and ended work eligible so delivery can cancel its reminder.
+    return this.all(`SELECT r.* FROM bot_reminders r WHERE r.status = 'waiting' AND (r.due_at GLOB '+*', r.due_at) <= (?, ?)
+      AND NOT EXISTS (SELECT 1 FROM bot_activations a WHERE a.id = r.work_id
+        AND a.status NOT IN ('done', 'failed', 'cancelled') AND (a.status != 'blocked' OR a.end_reason IS NOT 'waiting'))
+      ORDER BY r.due_at GLOB '+*', r.due_at, r.id`, Number(at.startsWith('+')), at).map(reminderOf)
   }
 
   /** The soonest reminder still to come, of any bot. */
@@ -3470,11 +3474,10 @@ export class BotStore {
 
   /** The `limit` soonest reminders still to come, of any bot, soonest first. */
   nextReminders(botId: string | undefined, limit: number): BotReminderRow[] {
-    const now = this.now()
     return this.all(`SELECT * FROM bot_reminders WHERE status = 'waiting'
       AND bot_id IN (SELECT bot_id FROM bot_registry WHERE deleted_at IS NULL)
-      AND (work_id IS NULL OR (due_at GLOB '+*', due_at) > (?, ?) OR work_id IN (SELECT id FROM bot_activations WHERE status = 'blocked' AND end_reason = 'waiting'))
-      ${botId === undefined ? '' : 'AND bot_id = ?'} ORDER BY due_at GLOB '+*', due_at, id LIMIT ?`, Number(now.startsWith('+')), now, ...(botId === undefined ? [] : [botId]), limit).map(reminderOf)
+      AND (work_id IS NULL OR EXISTS (SELECT 1 FROM bot_activations a WHERE a.id = work_id AND a.status = 'blocked' AND a.end_reason = 'waiting'))
+      ${botId === undefined ? '' : 'AND bot_id = ?'} ORDER BY due_at GLOB '+*', due_at, id LIMIT ?`, ...(botId === undefined ? [] : [botId]), limit).map(reminderOf)
   }
 
   /** Moves a waiting reminder on; false when it was not waiting (delivered or cancelled meanwhile). */

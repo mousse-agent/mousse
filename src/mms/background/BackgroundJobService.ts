@@ -1,5 +1,6 @@
 import { spawn as nodeSpawn, type ChildProcess, type SpawnOptions } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
+import { RE2JS } from 're2js'
 import WebSocket from 'ws'
 import type { MonitorEnd } from '../../shared/backgroundWork'
 import { trackChildProcess } from '../diagnostics/liveCounts'
@@ -167,7 +168,7 @@ interface Job extends JobInfo {
   spec: JobSpec
   child?: ChildProcess
   socket?: JobSocket
-  pattern?: RegExp
+  pattern?: RE2JS
   partial: { out: string; err: string }
   output: string
   droppedLines: number
@@ -203,20 +204,24 @@ const sameOwner = (a: JobOwner, b: JobOwner): boolean => a.kind === b.kind && (a
 const ownerKey = (owner: JobOwner): string => (owner.kind === 'thread' ? `thread:${owner.threadId}` : `bot:${owner.botId}`)
 const cut = (text: string, max: number): string => (text.length > max ? `${text.slice(0, max - 1)}…` : text)
 
-/**
- * Why a pattern can't be a job's match, or undefined when it can: it must compile, be short, and have no nested or
- * repeated quantifier on a group and no back-reference, so a line of output can never make it run for long.
- */
-export function matchProblem(pattern: string): string | undefined {
-  if (pattern.length > MAX_MATCH_CHARS) return `Keep match to ${MAX_MATCH_CHARS} characters.`
+/** Compile a job's match with a linear-time engine so a long line cannot stall the daemon. */
+function compileMatch(pattern: string): RE2JS {
+  if (pattern.length > MAX_MATCH_CHARS) throw new JobInputError(`Keep match to ${MAX_MATCH_CHARS} characters.`)
   try {
-    new RegExp(pattern)
+    return RE2JS.compile(RE2JS.translateRegExp(pattern))
   } catch (error) {
-    return `match is not a regular expression: ${error instanceof Error ? error.message : String(error)}`
+    throw new JobInputError(`match is not a regular expression supported by RE2: ${error instanceof Error ? error.message : String(error)}`)
   }
-  if (/\\[1-9]|\\k</.test(pattern)) return 'match may not use back-references.'
-  // A group that holds a quantifier and is itself quantified: "(a+)+", "(.*x)*", "(\d{2,})+".
-  if (/\((?:[^()\\]|\\.)*(?:[+*]|\{\d+,?\d*\})(?:[^()\\]|\\.)*\)(?:[+*]|\{\d+,?\d*\})/.test(pattern)) return 'match may not repeat a group that repeats itself, such as (a+)+.'
+}
+
+/** Why a pattern can't be a job's match, or undefined when it can. */
+export function matchProblem(pattern: string): string | undefined {
+  try {
+    compileMatch(pattern)
+  } catch (error) {
+    if (error instanceof JobInputError) return error.message
+    throw error
+  }
   return undefined
 }
 
@@ -283,8 +288,7 @@ export class BackgroundJobService {
     if (spec.command && spec.url) throw new JobInputError('Give either command or url.')
     // Fail closed: a command without the environment its caller chose would get this process's, secrets and all.
     if (spec.command && (!spec.env || typeof spec.env !== 'object')) throw new JobInputError('A background command needs the environment it runs with.')
-    const problem = spec.match ? matchProblem(spec.match) : undefined
-    if (problem) throw new JobInputError(problem)
+    const pattern = spec.match ? compileMatch(spec.match) : undefined
     const job: Job = {
       id: spec.id ?? `${spec.idPrefix ?? 'job'}-${randomUUID().slice(0, 8)}`,
       owner: spec.owner,
@@ -293,7 +297,7 @@ export class BackgroundJobService {
       ...(spec.command ? { command: spec.command } : {}),
       ...(spec.url ? { url: spec.url } : {}),
       ...(spec.cwd ? { cwd: spec.cwd } : {}),
-      ...(spec.match ? { match: spec.match, pattern: new RegExp(spec.match) } : {}),
+      ...(pattern ? { match: spec.match, pattern } : {}),
       startedAt: this.now(),
       limitMs: spec.limitMs,
       events: 0,
@@ -425,7 +429,7 @@ export class BackgroundJobService {
   private event(job: Job, raw: string): void {
     if (job.ended || !raw.trim()) return
     const now = this.now()
-    const text = cut(raw.replace(/\s+$/, ''), MONITOR_EVENT_CHARS)
+    const text = cut(raw.trimEnd(), MONITOR_EVENT_CHARS)
     job.events += 1
     this.latest(job, text)
     if (job.batch.length === 0 && job.dropped === 0) job.batchStarted = now

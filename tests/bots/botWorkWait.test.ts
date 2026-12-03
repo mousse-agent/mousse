@@ -173,12 +173,30 @@ it('a scheduled run waits as work does (#1360): no slot held, its next occurrenc
   expect(JSON.stringify(f.store.dispatch(scheduled.activationId, 2)!.prompt)).toContain('Check again with the evidence already read.')
 })
 
+it('arms the timer for a future wait when work parks', async () => {
+  const { workId, turn } = await work()
+  const dueAt = new Date(f.clock.now + 60_000).toISOString()
+  const set = await f.bots.tools.wakes!.wait!(botId, workId, { brief: 'Check again', dueAt })
+  expect(f.bots.nextDueAt(botId)).toBeUndefined()
+  const beforePark = f.timers.length
+  await finish(f, turn.payload, 'completed', { text: '' })
+  expect(f.bots.nextDueAt(botId)).toBe(dueAt)
+  const timer = f.timers.slice(beforePark).find((entry) => entry.ms === 60_000)
+  expect(timer).toBeDefined()
+  f.clock.now += 60_000
+  timer!.fn()
+  await flush()
+  expect(f.store.reminder(set.wakeId)?.status).toBe('delivered')
+  expect(f.store.dispatches(workId)).toHaveLength(2)
+})
+
 // A wait can become due before the provider gives up its turn, or while a gate holds it.
-it.each(['event already happened', 'turn still running', 'permission wall', 'unknown calls'] as const)('does not arm a zero timer before parking: %s', async state => {
+it.each(['immediate wait', 'event already happened', 'turn still running', 'permission wall', 'unknown calls'] as const)('does not arm a zero timer before parking: %s', async state => {
   let idle = false
   f.host.wakeThread = () => ({ state: idle ? 'idle' : 'running' })
   const { workId, turn } = await work()
-  const set = await f.bots.tools.wakes!.wait!(botId, workId, { brief: 'Continue the release', ...(state === 'event already happened' ? { event: { kind: 'thread' as const, threadId: 'other' } } : { dueAt: new Date(f.clock.now + 5 * 60_000).toISOString() }) })
+  const dueAt = new Date(f.clock.now + (state === 'immediate wait' ? 0 : 5 * 60_000)).toISOString()
+  const set = await f.bots.tools.wakes!.wait!(botId, workId, { brief: 'Continue the release', ...(state === 'event already happened' ? { event: { kind: 'thread' as const, threadId: 'other' } } : { dueAt }) })
   let askId: string | undefined
   if (state === 'permission wall') {
     const wall = f.store.db.transaction(() => (f.bots as any).wallInTransaction(workId, ['running'], { dispatchN: 1, kind: 'escalate', permission: { tool: 'shell' }, reason: 'Run the check' }))
@@ -192,9 +210,10 @@ it.each(['event already happened', 'turn still running', 'permission wall', 'unk
     expect(f.store.activation(workId)?.status).toBe('paused')
   }
   idle = true
-  f.clock.now += 6 * 60_000
+  if (state !== 'immediate wait') f.clock.now += 6 * 60_000
   if (state === 'event already happened') await f.bots.checkWakeEvents()
   const before = f.timers.length
+  expect(f.store.dueReminders(f.store.now()).map((reminder) => reminder.id)).not.toContain(set.wakeId)
   await f.bots.deliverDueReminders()
   await f.bots.deliverDueReminders()
   expect(f.timers.slice(before).filter(t => t.ms === 0)).toEqual([])

@@ -70,7 +70,6 @@ function fakeBots(lane: BotLane = 'chat', options: { owner?: string; changes?: b
     },
     watchers: {
       start: (_botId, from, input) => {
-        if (input.match === '(a+)+') throw new Error('match may not repeat a group that repeats itself, such as (a+)+.')
         // A retry under the key of a call already made starts nothing (the engine's receipt).
         const first = watched.findIndex((entry) => entry.input.requestKey === input.requestKey)
         if (input.requestKey && first >= 0) return { watcherId: `rem_w${first + 1}`, until: '2026-11-08T10:00:00.000Z', replayed: true }

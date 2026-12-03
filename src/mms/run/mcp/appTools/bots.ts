@@ -348,7 +348,7 @@ export const BOT_TOOLS: Tool[] = [
       command: Type.String({ description: 'The command line.' }),
       brief: Type.String({ description: 'What you will do when it ends, standing on its own, as a note to yourself.' }),
       title: Type.Optional(Type.String({ description: 'A few words your owner will recognise, like "Nightly build". Left out: the start of the command.' })),
-      match: Type.Optional(Type.String({ description: 'Wake as soon as a line of output matches this regular expression, like "build (passed|failed)". No nested repeats or back-references.' })),
+      match: Type.Optional(Type.String({ description: 'Wake when a line of output matches this RE2 regular expression, like "build (passed|failed)". RE2 supports repeats and alternatives and rejects lookaround and backreferences.' })),
       minutes: Type.Optional(Type.Number({ description: `Its time limit in minutes (default ${DEFAULT_WATCHER_MINUTES}, at most ${MAX_WATCHER_MINUTES}).` }))
     })
   },
