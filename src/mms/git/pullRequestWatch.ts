@@ -117,6 +117,7 @@ export function checkOutcome(detail: Pick<PullRequestDetail, 'checkRuns'>): Chec
 
 interface Remark {
   id: string
+  edited: boolean
   at: number
   author: string
   change: PullRequestChange | null
@@ -133,6 +134,7 @@ function remarksOf(detail: PullRequestDetail, lineComments: readonly PullRequest
     const reportable = review.state !== 'pending' && review.state !== 'dismissed' && (review.state !== 'commented' || review.body.trim() !== '')
     remarks.set(`review:${review.id}`, {
       id: key,
+      edited: Boolean(editedAt),
       at: Date.parse(activeIso),
       author: review.author,
       change: reportable ? { kind: 'review', id: key, review, ...(editedAt ? { edited: true } : {}) } : null
@@ -159,6 +161,7 @@ function remarksOf(detail: PullRequestDetail, lineComments: readonly PullRequest
     const reportable = !isReviewAcknowledgement(comment)
     remarks.set(`comment:${comment.id}`, {
       id: key,
+      edited: Boolean(editedAt),
       at: Date.parse(activeIso),
       author: comment.author,
       change: reportable ? { kind: 'comment', id: key, comment, ...(editedAt ? { edited: true } : {}) } : null
@@ -201,12 +204,18 @@ export function evaluatePullRequestWatch(
 
   const remembered = new Set<string>(state.deliveredIds)
   for (const delivery of state.pending) for (const id of delivery.ids) remembered.add(id)
+  // If an edited version (`id@editedAt`) was already remembered, a later fallback read without `editedAt` (bare `id`) is not new.
+  const rememberedEditedBaseIds = new Set<string>()
+  for (const key of remembered) {
+    const sep = key.indexOf('@')
+    if (sep > 0) rememberedEditedBaseIds.add(key.slice(0, sep))
+  }
   const cutoff = cutoffMs(state.watchStartedAt)
   const seen = new Set<string>()
   const remarkChanges: Array<{ at: number; change: PullRequestChange }> = []
   const viewerName = viewer?.toLowerCase() ?? null
   for (const remark of remarksOf(detail, lineComments)) {
-    if (Number.isNaN(remark.at) || remark.at < cutoff || remembered.has(remark.id)) continue
+    if (Number.isNaN(remark.at) || remark.at < cutoff || remembered.has(remark.id) || (!remark.edited && rememberedEditedBaseIds.has(remark.id))) continue
     // Seen from now on: what was there when the watch began (the host's times have no fraction, so the whole second counts),
     // and what is skipped, so a later edit is not looked at again.
     const own = viewerName !== null && remark.author.toLowerCase() === viewerName

@@ -248,6 +248,18 @@ describe('remarks are new by activity time and delivery key, never by order', ()
     expect(changeIds(edited.changes)).toEqual([`2@${T(60)}`])
   })
 
+  it('does not re-deliver a post-watch comment first seen with editedAt when a later read lacks editedAt', () => {
+    const state = baselined()
+    const first = evaluate(state, detail({ comments: [comment('C2', { path: null, line: null, createdAt: T(20), edited: true, editedAt: T(24) })] }))
+    expect(changeIds(first.changes)).toEqual([`C2@${T(24)}`])
+    const sealed = completeDelivery(prepareDeliveries(first.next, [{ idPrefix: 'p', text: 't', ids: changeIds(first.changes) }], START).next, 'p:0')
+    // Transient metadata fallback omits editedAt: must not re-deliver as bare 'C2'.
+    expect(evaluate(sealed, detail({ comments: [comment('C2', { path: null, line: null, createdAt: T(20), edited: true })] })).changes).toEqual([])
+    // A real later edit with a newer editedAt still reports once.
+    const nextEdit = evaluate(sealed, detail({ comments: [comment('C2', { path: null, line: null, createdAt: T(20), edited: true, editedAt: T(90) })] }))
+    expect(changeIds(nextEdit.changes)).toEqual([`C2@${T(90)}`])
+  })
+
   it('reports a pre-existing review edited after the watch began', () => {
     const state = baselined(detail({ reviews: [review('R1', { submittedAt: T(-600), body: 'initial' })] }))
     const updated = evaluate(state, detail({ reviews: [review('R1', { submittedAt: T(-600), edited: true, editedAt: T(45), body: 'updated review' })] }))
