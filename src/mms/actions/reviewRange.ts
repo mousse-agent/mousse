@@ -1,7 +1,12 @@
+import { isAbsolute } from 'node:path'
 import type { ReviewRange, ReviewScope, ReviewSide } from '../../shared/review'
+import type { ThreadAction } from '../../shared/threadActions'
+import type { ChatMessage } from '../../shared/types'
 import { commitExistsAsync } from '../git/reviewDiff'
+import { samePath } from '../lifecycle/verifiedDelete'
 import { inThreadSnapshotScopeAsync } from '../workspace/SnapshotWorkspace'
 import { ThreadWorkspaceManager } from '../workspace/ThreadWorkspaceManager'
+import { sameTreeAsync } from './snapshots'
 import { ThreadActionService } from './ThreadActionService'
 
 export interface ResolvedReviewScope {
@@ -17,13 +22,40 @@ const NO_LONGER_AVAILABLE = 'Changes no longer available: the turn was undone or
 
 const commit = (sha: string): ReviewSide => ({ kind: 'commit', sha })
 
+/** Match a single merge of a remote-tracking ref, including the shell wrappers recorded by Codex. */
+function isUpstreamMerge(command: string): boolean {
+  const shell = /^(?:"[^"\r\n]*[\\/]powershell\.exe"[ \t]+-Command|(?:\/usr)?\/bin\/(?:bash|sh|zsh)[ \t]+-lc)[ \t]+(['"])([^'"\r\n]+)\1$/i.exec(command.trim())
+  return /^git[ \t]+merge[ \t]+--ff-only[ \t]+(?:origin|refs\/remotes\/[\w.-]+)\/[\w.-][\w./-]*$/.test(shell?.[2] ?? command.trim())
+}
+
+/** The imported tip was recorded by Git during this action and is on the end HEAD's first-parent path. */
+function importedTip(cwd: string, action: ThreadAction, messages: readonly ChatMessage[]): string | undefined {
+  const before = action.git?.headBefore
+  if (!before) return undefined
+  const candidates = new Set<string>()
+  for (const message of messages) {
+    const call = message.activity
+    if (message.turnId !== action.turnId || message.actionId !== action.id || call?.kind !== 'command' ||
+        call.status !== 'done' || call.exitCode !== 0 || !call.cwd || !isAbsolute(call.cwd) ||
+        !samePath(cwd, call.cwd) || !isUpstreamMerge(call.command)) continue
+    const update = /^Updating ([0-9a-f]{4,64})\.\.([0-9a-f]{4,64})\r?\nFast-forward\r?$/m.exec(call.output ?? '')
+    if (!update || !before.startsWith(update[1]!)) continue
+    // Use the action's full SHAs, so later changes to the remote ref cannot change the review.
+    const matches = action.commits.filter((sha) => sha.startsWith(update[2]!))
+    if (matches.length === 1) candidates.add(matches[0]!)
+  }
+  return candidates.size === 1 ? candidates.values().next().value : undefined
+}
+
 /**
  * Maps a turn or thread scope to a Git range in the thread's worktree, or, for a folder without Git, in its hidden
  * snapshot store. Returns null when the thread has no ready workspace of its own: only provisioned workspaces and
  * snapshot workspaces are checkpointed, so a thread without one has no turns to review. The working-tree scope does not
  * go through here.
  */
-export async function resolveReviewScope(threadDirectory: string, scope: ReviewScope): Promise<ResolvedReviewScope | null> {
+export async function resolveReviewScope(
+  threadDirectory: string, scope: ReviewScope, readMessages?: () => readonly ChatMessage[]
+): Promise<ResolvedReviewScope | null> {
   const workspace = await new ThreadWorkspaceManager(threadDirectory).loadOrSnapshotAsync()
   if (!workspace || workspace.lifecycle !== 'ready') return null
   const cwd = workspace.worktreePath
@@ -43,12 +75,21 @@ export async function resolveReviewScope(threadDirectory: string, scope: ReviewS
 
   const action = new ThreadActionService(threadDirectory).list().find((item) => item.turnId === scope.turnId && item.scope !== 'conversation')
   if (!action) return { cwd, range: { from: null, to: { kind: 'worktree' } }, unavailable: NOT_CHECKPOINTED }
-  // A turn always uses its own pair, never the previous turn's end: a stopped or failed turn still
-  // records its own SHAs, and a canceled run must not break the next turn's diff.
+  // Start from this turn's own snapshots. Only a proved upstream fast-forward can narrow its review range.
   // An unfinished action maps to the working tree although `beginTurn` starts it with endSha === startSha.
   const unfinished = action.state === 'planned' || action.state === 'running' || action.state === 'checkpointing'
   const to: ReviewSide = unfinished ? { kind: 'worktree' } : commit(action.endSha)
   const range: ReviewRange = { from: commit(action.startSha), to }
   const missing = !await exists(action.startSha) || (to.kind === 'commit' && !await exists(to.sha))
-  return missing ? { cwd, range, unavailable: NO_LONGER_AVAILABLE } : { cwd, range }
+  if (missing) return { cwd, range, unavailable: NO_LONGER_AVAILABLE }
+  const git = action.git
+  if (action.state === 'completed' && !workspace.snapshotOnly && git?.headBefore && git.headAfter &&
+      git.headBefore !== git.headAfter && !git.rewroteHistory && !git.operationInProgress && readMessages) {
+    const imported = importedTip(cwd, action, readMessages())
+    if (imported && await exists(imported) && await sameTreeAsync(cwd, action.startSha, git.headBefore, { exact: false })) {
+      // Keep the action's original snapshots for Undo. Both the file list and file contents use this review range.
+      return { cwd, range: { from: commit(imported), to } }
+    }
+  }
+  return { cwd, range }
 }

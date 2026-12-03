@@ -1972,7 +1972,8 @@ async function reviewTarget(ctx: HandlerContext, p: Record<string, unknown>): Pr
   // Turns and the thread's base belong to a thread's own worktree; a project id has neither.
   if (p.projectId !== undefined) throw new DomainRpcError('invalid_params', 'Turn and thread scopes need a threadId, not a projectId')
   const lookup = threadLookupContext(ctx, p)
-  const resolved = await resolveReviewScope(lookup.threadDirectory, scope)
+  const resolved = await resolveReviewScope(lookup.threadDirectory, scope,
+    () => ctx.mms.orchestrator.getMessagesForPersistence(lookup.threadId))
   if (!resolved) {
     return { scope, root: lookup.projectPath ?? '', range: { from: null, to: { kind: 'worktree' } }, unavailable: 'This thread has no worktree of its own, so its changes cannot be reviewed.' }
   }

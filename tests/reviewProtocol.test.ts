@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { MousseMainService } from '../src/mms/MousseMainService'
@@ -9,7 +9,8 @@ import { GUI_REQUIRED_METHODS } from '../src/main/mms/guiDaemonCompatibility'
 import { ThreadActionService } from '../src/mms/actions/ThreadActionService'
 import { ThreadWorkspaceManager } from '../src/mms/workspace/ThreadWorkspaceManager'
 import type { ReviewFileResult, ReviewFilesResult } from '../src/shared/review'
-import { actionOptions, gitFoundationFixture } from './fixtures/gitFoundation'
+import type { ChatMessage } from '../src/shared/types'
+import { actionOptions, git, gitFoundationFixture } from './fixtures/gitFoundation'
 
 describe('review.files and review.file through the daemon', () => {
   let f: ReturnType<typeof gitFoundationFixture>
@@ -62,6 +63,55 @@ describe('review.files and review.file through the daemon', () => {
     const file = await client.request<ReviewFileResult>('review.file', { threadId, scope: { kind: 'turn', turnId }, path: 'value.txt' })
     expect(file).toMatchObject({ root: worktree, path: 'value.txt', original: { content: 'base\n' }, modified: { content: 'turn one\n' } })
   })
+
+  it('reviews edits and commits after a recorded upstream fast-forward, including edits to imported files', async () => {
+    const updateTurn = 'turn-with-fast-forward'
+    const directory = mms.threads.getThreadDir(threadId)
+    writeFileSync(join(worktree, 'value.txt'), 'base\n')
+    rmSync(join(worktree, 'added.txt'))
+    f.commit(f.repo, 'imported version\n')
+    const upstream = f.commit(f.repo, 'imported only\n', 'upstream-only.txt')
+    git(f.repo, 'update-ref', 'refs/remotes/origin/master', upstream)
+    const command = `"C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command 'git merge --ff-only origin/master'`
+    const { result: output, action } = await new ThreadActionService(directory).runCheckpointedAction(
+      { ...actionOptions(worktree, updateTurn), threadId }, () => {
+        const result = git(worktree, 'merge', '--ff-only', 'origin/master')
+        f.commit(worktree, 'committed during the turn\n', 'committed.txt')
+        writeFileSync(join(worktree, 'value.txt'), 'edited after importing\n')
+        for (let file = 0; file < 99; file++) writeFileSync(join(worktree, `local-${file}.txt`), 'created during the turn\n')
+        return result
+      }
+    )
+    const scope = { kind: 'turn', turnId: updateTurn }
+    const ask = () => client.request<ReviewFilesResult>('review.files', { threadId, scope })
+    const before = await ask()
+    expect(before.files.map((file) => file.path)).toContain('upstream-only.txt')
+
+    const timestamp = new Date().toISOString()
+    const commandActivity = {
+      id: 'fast-forward', callId: 'ff-call', kind: 'command' as const, toolName: 'shell',
+      status: 'done' as const, startedAt: timestamp, command, output, exitCode: 0
+    }
+    const recordCommand = (cwd: string) => {
+      const message: ChatMessage = {
+        id: commandActivity.id, role: 'system', kind: 'mcp_tool_call', content: '', timestamp,
+        turnId: updateTurn, actionId: action.id, activity: { ...commandActivity, cwd }
+      }
+      mms.orchestrator.replaceConversationState(threadId, [message], { version: 2, fidelity: 'native', activeStartIndex: 0, messages: [] })
+    }
+    recordCommand(f.repo)
+    expect((await ask()).files.map((file) => file.path)).toContain('upstream-only.txt')
+
+    recordCommand(worktree)
+    const turn = await ask()
+    expect(turn.files).toHaveLength(101)
+    expect(turn.files.map((file) => file.path)).toEqual(expect.arrayContaining(['value.txt', 'committed.txt']))
+    expect(turn.files.map((file) => file.path)).not.toContain('upstream-only.txt')
+    const file = await client.request<ReviewFileResult>('review.file', { threadId, scope, path: 'value.txt' })
+    expect(file).toMatchObject({ original: { content: 'imported version\n' }, modified: { content: 'edited after importing\n' } })
+    expect(new ThreadActionService(directory).list().find((item) => item.id === action.id))
+      .toMatchObject({ startSha: action.startSha, endSha: action.endSha })
+  }, 30_000)
 
   it('lists the working tree by thread or project, staged and unstaged apart', async () => {
     writeFileSync(join(worktree, 'value.txt'), 'turn one then edited\n')
