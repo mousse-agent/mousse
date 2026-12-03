@@ -1,4 +1,4 @@
-import { normalizeGuardrailSettings, normalizeRunSettings, type GuardrailSettings, type MousseSettings, type MousseSettingsUpdate } from '../../../shared/settings'
+import { normalizeGuardrailSettings, normalizeRunSettings, type GuardrailSettings, type MousseSettings, type MousseSettingsUpdate, type RunSettings } from '../../../shared/settings'
 import { GOAL_TURN_LIMIT_CHOICES } from '../../../shared/threadGoal'
 import { MessagesSquare, Terminal, Workflow } from '../../lib/icons'
 import { Select } from '../ui/Select'
@@ -37,10 +37,13 @@ function hoursLabel(hours: number): string {
 export function GuardrailsSettings({ settings, updateSettings }: { settings: MousseSettings; updateSettings: (partial: MousseSettingsUpdate) => Promise<void> }) {
   const runs = normalizeRunSettings(settings.runs)
   const guardrails = normalizeGuardrailSettings(settings.guardrails)
+  // Only the field that changed is sent: two quick changes to different rows never write back each other's old value.
+  // The daemon merges a section's patch into what it has, so one field is a whole update.
+  const patch = (update: { guardrails?: Partial<GuardrailSettings>; runs?: Partial<RunSettings> }) => updateSettings(update as MousseSettingsUpdate)
   const set = (key: keyof GuardrailSettings, next: string) => {
     const value = Number(next)
     if (value === guardrails[key]) return
-    void updateSettings({ guardrails: { ...guardrails, [key]: value } })
+    void patch({ guardrails: { [key]: value } })
   }
   const select = (key: keyof GuardrailSettings, ariaLabel: string, label: (value: number) => string) => (
     <Select
@@ -64,7 +67,7 @@ export function GuardrailsSettings({ settings, updateSettings }: { settings: Mou
               value={String(runs.goalTurnLimit)}
               onChange={(next) => {
                 if (Number(next) === runs.goalTurnLimit) return
-                void updateSettings({ runs: { ...runs, goalTurnLimit: Number(next) } })
+                void patch({ runs: { goalTurnLimit: Number(next) } })
               }}
               options={[...new Set<number>([...GOAL_TURN_LIMIT_CHOICES, runs.goalTurnLimit])].sort((a, b) => a - b).map((choice) => ({ value: String(choice), label: `${choice} turns` }))}
             />

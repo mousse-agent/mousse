@@ -1310,18 +1310,24 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
     if (typeof args.content !== 'string' || !args.content.trim()) throw new Error('message_parent requires content')
     const content = args.content.trim()
     const maxChars = messageMaxChars()
-    if (content.length > maxChars)
-      throw new Error(`A message to your parent is at most ${maxChars.toLocaleString('en-US')} characters; nothing was sent. Keep it to what it must know now: details go in your final answer.`)
+    const tooLong = () => new Error(`A message to your parent is at most ${maxChars.toLocaleString('en-US')} characters; nothing was sent. Keep it to what it must know now: details go in your final answer.`)
     const parent = ctx.turn.bot ? undefined : messageParentOf(ctx.caller.threadId)
-    if (!parent)
+    if (!parent) {
+      if (content.length > maxChars) throw tooLong()
       throw new McpToolError('mousse_scope_denied', 'This thread has no parent to message: only a subagent (to its parent thread) or a thread a personal bot started (to that bot) has one. Ask the user with question_ask instead.')
+    }
     const requestId = toolRequestId(args, ctx)
     const requestKey = `message_parent:${ctx.caller.threadId}:${requestId}`
-    if ('threadId' in parent) return sendNote(parent.threadId, { content, attention: 'needed', clientRequestId: requestId }, ctx)
+    // A retry of a message that went replays it, whatever the length limit is now: only a new message is held to it.
+    if ('threadId' in parent) {
+      if (content.length > maxChars && !engine.inbox.get(noteInboxId(`thread_send:note:${ctx.caller.threadId}:${requestId}`))) throw tooLong()
+      return sendNote(parent.threadId, { content, attention: 'needed', clientRequestId: requestId }, ctx)
+    }
     const deps = bots?.()
     if (!deps?.host.jobs?.message) return notAvailable('message_parent to a bot')
     try {
-      const sent = await deps.host.jobs.message(parent.botId, ctx.caller.threadId, { message: content, title: titleOf(ctx.caller.threadId) || 'Untitled thread', requestKey })
+      // The bot checks the length after it looks for the earlier send under this key (`BotEngine.threadMessage`).
+      const sent = await deps.host.jobs.message(parent.botId, ctx.caller.threadId, { message: content, title: titleOf(ctx.caller.threadId) || 'Untitled thread', requestKey, maxChars })
       return json({ to: 'bot', bot: sent.bot, replayed: sent.replayed, note: `${sent.bot} reads it in its chat now, or after the turn it is running. Carry on unless you need its answer: it replies in this thread when it does.` })
     } catch (error) {
       const code = (error as { code?: unknown } | null)?.code

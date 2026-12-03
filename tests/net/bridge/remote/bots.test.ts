@@ -92,6 +92,17 @@ describe('bot method params', () => {
     bad('bots.personal.pause', { botId: BOT, extra: true })
   })
 
+  it('takes a message to a bot or a parent as long as the longest guardrail, in any script, and nothing longer', () => {
+    // 64,000 characters of 3-byte text, and of text JSON escapes to six bytes each.
+    for (const text of ['界'.repeat(64_000), '\u0001'.repeat(64_000)]) {
+      expect(validateRemoteBotParams('bots.botMessage.send', { botId: BOT, from: { botId: BOT, name: 'Alpha', chain: 1 }, message: text, clientRequestId: '00000000-0000-4000-8000-000000000001' })).toBeTruthy()
+      expect(validateRemoteBotParams('bots.threadMessage.send', { botId: BOT, thread: { id: 'thr_1', title: 'Fix login' }, message: text, clientRequestId: '00000000-0000-4000-8000-000000000002' })).toBeTruthy()
+    }
+    bad('bots.botMessage.send', { botId: BOT, from: { botId: BOT, name: 'Alpha', chain: 1 }, message: 'x'.repeat(64_001), clientRequestId: '00000000-0000-4000-8000-000000000003' })
+    // Every other call keeps its smaller cap.
+    bad('bots.chat.send', { botId: BOT, text: '界'.repeat(30_000), clientRequestId: 'r-2' })
+  })
+
   it('checks the About and image methods', () => {
     const REM = 'rem_00000000-0000-0000-0000-000000000000'
     expect(validateRemoteBotParams('bots.chat.attachment', { botId: BOT, messageId: 'm1', index: 0, offset: 40_960 })).toBeTruthy()

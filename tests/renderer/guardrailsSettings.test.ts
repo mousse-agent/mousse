@@ -127,6 +127,24 @@ it('saves each choice through the page to disk, the goal turn limit under its ol
   expect(control('Agent chain pause')!.textContent).toContain('25 messages')
 })
 
+it('an old link to a moved setting, by its old page and anchor, opens Guardrails and lands on the row', async () => {
+  const { openSettingsSection } = await import('../../src/renderer/lib/settingsNavigation')
+  // While Settings is open.
+  await act(async () => openSettingsSection('general', 'general-goal-turns'))
+  await vi.waitFor(() => expect(navItem('Guardrails').getAttribute('aria-current')).toBe('page'))
+  await vi.waitFor(() => expect(document.activeElement).toBe(control('Goal turn limit')))
+  expect(host.textContent).not.toContain("isn't on this page")
+  // And when Settings opens with it.
+  act(() => root.unmount())
+  root = createRoot(host)
+  openSettingsSection('agents', 'agents-automations-interval')
+  const { SettingsPage } = await import('../../src/renderer/components/SettingsPage')
+  await act(async () => root.render(createElement(SettingsPage)))
+  await vi.waitFor(() => expect(navItem('Guardrails').getAttribute('aria-current')).toBe('page'))
+  // Its field waits for the automation settings (none in this test), so the row itself takes focus.
+  await vi.waitFor(() => expect(host.querySelector('[data-settings-anchor="guardrails-automations-interval"]')?.contains(document.activeElement)).toBe(true))
+})
+
 it('no longer shows the goal turn limit on General or the automation limits on Agents', async () => {
   await open('General')
   await vi.waitFor(() => expect(host.querySelector('[data-settings-anchor="general-resume"]')).toBeTruthy())

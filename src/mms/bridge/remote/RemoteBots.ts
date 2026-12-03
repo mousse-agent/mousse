@@ -226,12 +226,22 @@ export function remoteBotLedgerMatch(name: RemoteBotMethod): ((params: unknown) 
   return (params) => (params && typeof params === 'object' && !Array.isArray(params) ? Object.fromEntries(Object.entries(params).filter(([key]) => !secret.includes(key))) : params)
 }
 
+/**
+ * The most bytes a call's params may take. A message to a bot or a parent may be as long as the sending computer's
+ * guardrail allows (`GUARDRAIL_RANGES.botMessageMaxChars.max` characters): up to 4 bytes each in UTF-8, more where JSON
+ * escapes them, plus the sender and ids, so those two take 512 KiB; every other call 64 KiB.
+ */
+const MESSAGE_PARAMS_BYTES = 512 * 1024
+const PARAMS_BYTES = 64 * 1024
+const paramsBytesOf = (method: RemoteBotMethod): number =>
+  method === 'bots.botMessage.send' || method === 'bots.threadMessage.send' ? MESSAGE_PARAMS_BYTES : PARAMS_BYTES
+
 export function validateRemoteBotParams(method: RemoteBotMethod, value: unknown): Record<string, unknown> {
   if (
     !value ||
     typeof value !== 'object' ||
     Array.isArray(value) ||
-    Buffer.byteLength(canonicalJson(value)) > 64 * 1024
+    Buffer.byteLength(canonicalJson(value)) > paramsBytesOf(method)
   )
     throw new NetError('bad_request')
   const p = value as Record<string, unknown>

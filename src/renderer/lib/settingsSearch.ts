@@ -240,6 +240,14 @@ export function currentSettingsAnchor(anchor: string, aliases: Readonly<Record<s
   return Object.hasOwn(aliases, anchor) ? aliases[anchor] : anchor
 }
 
+/**
+ * The page to open for `section` with `anchor`: the page the setting is on now, when the search knows the anchor (a
+ * setting that moved, asked for by its old page and anchor), otherwise `section`.
+ */
+export function settingsSectionFor(section: SettingsSectionId, anchor: string | undefined): SettingsSectionId {
+  return (anchor && settingsSearchEntry(anchor)?.section) || section
+}
+
 /** The index entry for an anchor (old anchors included), if the search knows it. */
 export function settingsSearchEntry(anchor: string): SettingsSearchEntry | undefined {
   const current = currentSettingsAnchor(anchor)
