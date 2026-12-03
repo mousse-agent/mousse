@@ -380,8 +380,9 @@ export class PullRequestWatchService extends EventEmitter {
     pr?: { repo: string; number: number }
   ): Promise<{ folder: string; detail: PullRequestDetail }> {
     const threadFolder = this.deps.folderFor(threadId)
-    if (pr) {
-      const wanted = pr.repo.trim().toLowerCase()
+    const target = pr ?? (thread.pullRequest ? { repo: thread.pullRequest.nameWithOwner, number: thread.pullRequest.number } : undefined)
+    if (target) {
+      const wanted = target.repo.trim().toLowerCase()
       const candidates = [...new Set([threadFolder, ...(this.deps.projectFolders?.() ?? [])].filter((folder): folder is string => Boolean(folder)))]
       for (const folder of candidates) {
         let name: string
@@ -392,24 +393,15 @@ export class PullRequestWatchService extends EventEmitter {
         }
         if (name.toLowerCase() !== wanted) continue
         try {
-          const detail = await this.deps.codeHost.getPullRequestDetail(folder, pr.number, { force: true, lineComments: false })
+          const detail = await this.deps.codeHost.getPullRequestDetail(folder, target.number, { force: true, lineComments: false })
           return { folder, detail }
         } catch (error) {
-          throw new PullRequestWatchError('read_failed', `${pr.repo}#${pr.number} could not be read: ${error instanceof Error ? error.message : String(error)}`)
+          throw new PullRequestWatchError('read_failed', `${target.repo}#${target.number} could not be read: ${error instanceof Error ? error.message : String(error)}`)
         }
       }
-      throw new PullRequestWatchError('project_not_found', `${pr.repo} is not one of the person's projects in Mousse, so its pull requests can't be watched.`)
+      throw new PullRequestWatchError('project_not_found', `${target.repo} is not one of the person's projects in Mousse, so its pull requests can't be watched.`)
     }
     if (!threadFolder) throw new PullRequestWatchError('project_missing', 'This thread has no project folder. Pass pr as "owner/repo#12" or its link.')
-    const linked = thread.pullRequest
-    if (linked) {
-      try {
-        const detail = await this.deps.codeHost.getPullRequestDetail(threadFolder, linked.number, { force: true, lineComments: false })
-        return { folder: threadFolder, detail }
-      } catch (error) {
-        throw new PullRequestWatchError('read_failed', `${linked.nameWithOwner}#${linked.number} could not be read: ${error instanceof Error ? error.message : String(error)}`)
-      }
-    }
     const lookup = await this.deps.codeHost.lookupPullRequest(threadFolder, undefined, { force: true })
     if (lookup.state !== 'found') {
       throw new PullRequestWatchError('pull_request_not_linked', 'No pull request is linked to this thread or open for its branch. Pass pr as "owner/repo#12" or its link.')
@@ -606,7 +598,7 @@ export class PullRequestWatchService extends EventEmitter {
     const intervalMs = changed || state.baseline ? this.minInterval : Math.min(entry.intervalMs * 2, this.maxInterval)
     // One notice for everything that changed (and in `wake` mode, a one-time wake on merge/close before ending).
     const idPrefix = `pr-update:${member.threadId}:${entry.watchRevision}`
-    const notices: Array<{ idPrefix: string; text: string; ids: string[]; delivery?: 'notify' | 'wake'; label?: string }> = []
+    const notices: Array<{ idPrefix: string; text: string; ids: string[]; delivery?: 'notify' | 'wake'; label?: string; endAfter?: PullRequestWatchEnd }> = []
     if (entry.mode === 'wake') {
       const wakeId = `${idPrefix}:${next.seq}`
       if (changed) {
@@ -615,7 +607,8 @@ export class PullRequestWatchService extends EventEmitter {
           delivery: 'wake',
           label: formatPullRequestWakeLabel(evaluated.changes, detail.identity, evaluated.ended === 'wake_limit' ? 'wake_limit' : null),
           text: formatPullRequestWakeNotice(evaluated.changes, detail, { wakeId, wakeLimitReached: evaluated.ended === 'wake_limit' }),
-          ids: changeIds(evaluated.changes)
+          ids: changeIds(evaluated.changes),
+          ...(evaluated.ended === 'wake_limit' ? { endAfter: 'wake_limit' as const } : {})
         })
       } else if (evaluated.ended === 'merged' || evaluated.ended === 'closed') {
         notices.push({
@@ -623,7 +616,8 @@ export class PullRequestWatchService extends EventEmitter {
           delivery: 'wake',
           label: formatPullRequestWakeLabel([], detail.identity, evaluated.ended),
           text: formatPullRequestWakeEndNotice(evaluated.ended, detail, wakeId),
-          ids: []
+          ids: [],
+          endAfter: evaluated.ended
         })
       }
     } else if (changed && !silent) {
@@ -705,6 +699,10 @@ export class PullRequestWatchService extends EventEmitter {
         this.saveStrict(threadId, { ...after, state: completed })
       } catch (error) {
         if (this.current(threadId, revision)) this.readFailed(threadId, error)
+        return false
+      }
+      if (delivery.endAfter) {
+        if (this.current(threadId, revision)) this.end(threadId, delivery.endAfter)
         return false
       }
     }

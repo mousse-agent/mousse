@@ -1069,5 +1069,49 @@ describe('PullRequestWatchService', () => {
       expect(h.service.stopAgentWatch('t1')).toMatchObject({ watching: false, wasWatching: true, number: 7 })
       expect(h.service.activeAgentWatch('t1')).toBeNull()
     })
+
+    it('ends a wake watch immediately after replaying a terminal merge wake across a restart, with no duplicate wake', async () => {
+      h = setup()
+      await h.service.startAgentWatch('t1')
+      await h.service.tick()
+
+      h.gh.state = 'MERGED'
+      h.sink.failures = 1
+      await h.tick()
+      expect(h.wakes).toHaveLength(0)
+
+      // Restart replays the pending merge wake and ends the watch without polling again or sending a second wake.
+      h.restart()
+      await h.service.tick()
+      expect(h.wakes).toHaveLength(1)
+      expect(h.wakes[0].payload.text).toContain('was merged, so Mousse stopped watching it')
+      expect(h.service.status('t1')).toMatchObject({ state: 'ended', ended: { reason: 'merged' } })
+      expect(h.service.activeAgentWatch('t1')).toBeNull()
+
+      const reads = h.gh.prViews()
+      await h.tick()
+      expect(h.wakes).toHaveLength(1)
+      expect(h.gh.prViews()).toBe(reads)
+    })
+
+    it('re-watches a linked PR by its repository when pr is omitted on a thread with no project folder', async () => {
+      h = setup()
+      // Simulate a thread with no project folder of its own, while the profile has the linked PR's project.
+      const savedFolder = 'J:/fake/project'
+      const custom = new PullRequestWatchService({
+        threads: h.threads,
+        codeHost: new GitHubCodeHost(h.gh.runner, h.now),
+        folderFor: () => null,
+        projectFolders: () => [savedFolder],
+        isAvailable: () => true,
+        runStore: () => h.f.store,
+        notify: async () => 'delivered',
+        clock: h.now
+      })
+      const started = await custom.startAgentWatch('t1')
+      expect(started).toMatchObject({ watching: true, number: 7, nameWithOwner: 'acme/app' })
+      expect(custom.activeAgentWatch('t1')).toMatchObject({ pr: { number: 7, nameWithOwner: 'acme/app' } })
+      await custom.stop()
+    })
   })
 })
