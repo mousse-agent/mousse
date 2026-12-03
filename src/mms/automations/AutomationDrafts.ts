@@ -586,7 +586,7 @@ export class AutomationDrafts {
       if (!Number.isFinite(at) || at <= this.now().getTime()) fail('until must be a future ISO date and time.')
       until = new Date(at).toISOString()
     }
-    if (!job.enabled || job.state === 'paused') return this.contract(job)
+    if ((!job.enabled || job.state === 'paused') && job.resumeAt === until) return this.contract(job)
     const reason = typeof args.reason === 'string' && args.reason.trim() ? args.reason.trim().slice(0, 200) : job.pausedReason
     const paused = this.deps.pause(job.id, reason, until)
     if (!paused) fail(`No automation ${id}.`)

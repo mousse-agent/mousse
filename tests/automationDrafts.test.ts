@@ -415,6 +415,32 @@ describe('the automation tools', () => {
     expect(service.getJob(managers)).toMatchObject({ enabled: true, permissionCeiling: 'accept_edits', permissionMode: 'accept_edits' })
   })
 
+  it.each([
+    ['moves the resume time', 1, 2, false],
+    ['clears the resume time', 1, undefined, false],
+    ['keeps an identical timed pause', 1, 1, true],
+    ['keeps a repeated indefinite pause', undefined, undefined, true]
+  ] as const)('%s when pausing an already paused automation', async (_name, oldDays, newDays, unchanged) => {
+    const { drafts, service } = setup()
+    const { draftId } = drafts.save({ ...PR_CHECK, project: 'p1' }, {})
+    drafts.turnOn(draftId)
+    const now = Date.now()
+    const dateIn = (days: number | undefined) => days === undefined ? undefined : new Date(now + days * 86_400_000).toISOString()
+    const pausedAt = new Date(now - 60_000).toISOString()
+    service.pauseJob(draftId, 'Away', dateIn(oldDays))
+    service.updateJob(draftId, { pausedAt })
+
+    const tools: AutomationToolHost = { drafts, isManagerThread: (id) => id === 'manager', botOf: () => undefined }
+    const pause = automationTools({ automations: () => tools } as unknown as AppToolHost).find((tool) => tool.name === 'automation_pause')!
+    const until = dateIn(newDays)
+    const result = await pause.handler({ id: draftId, ...(until ? { until } : {}) }, ctx('manager'))
+    expect(result.isError).toBeFalsy()
+    const saved = service.getJob(draftId)!
+    expect(saved).toMatchObject({ enabled: false, state: 'paused', pausedReason: 'Away' })
+    expect(saved.resumeAt).toBe(until)
+    if (unchanged) expect(saved.pausedAt).toBe(pausedAt)
+  })
+
   it('let a bot turn on own drafts and schedules, or write one and turn it on at once, and keep a draft with problems a draft', async () => {
     const { drafts, service } = setup()
     const tools: AutomationToolHost = { drafts, isManagerThread: (id) => id === 'manager', botOf: (id) => (id === 'bot-thread' ? 'bot_1' : id === 'bot2-thread' ? 'bot_2' : undefined) }
