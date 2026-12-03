@@ -1,5 +1,8 @@
 import { useAppStore } from '../stores/appStore'
-import { profileBound } from './readAfterBinding'
+import { profileBound, readWhenIdleAfterBinding } from './readAfterBinding'
+
+/** How long after the window opens this computer's nickname is read, when the window never goes idle first. */
+const SELF_NICKNAME_FIRST_READ_MS = 10_000
 
 /** What `bridge.nicknames` answers: this computer's nickname, and the other devices' by node id. */
 export interface DeviceNicknamesView {
@@ -25,19 +28,20 @@ export async function readSelfNickname(): Promise<void> {
 
 let following = false
 
-/** Keeps this computer's nickname current: once the profile is bound, on a networking change, and on a profile switch. */
+/** Keeps this computer's nickname current: once idle after the binding, on a networking change, and on a profile switch. */
 export function followSelfNickname(): void {
   if (following || typeof window === 'undefined' || !window.mousse?.platformRequest) return
   following = true
   const read = () => {
     if (profileBound()) void readSelfNickname()
   }
-  read()
+  // Opening the app waits on nothing: the first read is when the window is idle after the binding.
+  readWhenIdleAfterBinding(read, SELF_NICKNAME_FIRST_READ_MS)
+  // A profile switch drops the other profile's name for this computer and reads this one's.
   useAppStore.subscribe((state, previous) => {
-    if (state.profileReady && (!previous.profileReady || state.profileId !== previous.profileId)) {
-      if (state.profileId !== previous.profileId) state.setSelfNickname(undefined)
-      read()
-    }
+    if (state.profileId === previous.profileId || !previous.profileReady) return
+    state.setSelfNickname(undefined)
+    read()
   })
   // A nickname saved in any window (or by the CLI) is told as a networking change.
   window.mousse.netEngine?.onChanged?.((change) => {

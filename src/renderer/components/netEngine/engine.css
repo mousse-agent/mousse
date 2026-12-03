@@ -106,12 +106,20 @@
   max-width: 100%;
 }
 
+.device-nickname.is-editing {
+  display: flex;
+  width: 100%;
+}
+
 .device-nickname-btn {
   color: var(--text-secondary);
 }
 
-.device-nickname-input {
-  width: min(260px, 100%);
+.device-nickname .device-nickname-input {
+  width: min(240px, 100%);
+  min-width: 0;
+  height: 28px;
+  padding: 0 var(--space-8);
   font-size: var(--settings-fs-small);
   font-weight: 400;
 }
