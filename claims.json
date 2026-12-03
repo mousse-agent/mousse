@@ -91,6 +91,25 @@
       ],
       "claimedAt": "2026-12-03T09:59:49.674Z",
       "expiresAt": "2026-12-03T11:59:49.674Z"
+    },
+    {
+      "task": "remove-wake-watch-monitor-limits",
+      "session": "Animatrix-dd42ce",
+      "machine": "Animatrix",
+      "branch": "remove-wake-watch-monitor-limits",
+      "paths": [
+        "src/mms/bots/activation/BotEngine.ts",
+        "src/mms/wakes/ThreadWakes.ts",
+        "src/mms/git/PullRequestWatchService.ts",
+        "src/mms/git/pullRequestWatch.ts",
+        "src/shared/bots/personal/wakes.ts",
+        "src/mms/monitors/ThreadMonitors.ts",
+        "src/mms/bots/watchers.ts",
+        "src/mms/run/mcp/appTools/monitors.ts",
+        "src/mms/background/BackgroundJobService.ts"
+      ],
+      "claimedAt": "2026-12-03T10:30:09.731Z",
+      "expiresAt": "2026-12-03T12:30:09.731Z"
     }
   ]
 }
