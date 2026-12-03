@@ -261,27 +261,6 @@ export function ProjectSettingsDialog({ group, onAddCheckout, onClose }: {
   )
 }
 
-export function CheckoutPickerDialog({ checkouts, onPick, onClose }: {
-  checkouts: readonly Project[]
-  onPick: (id: string) => void
-  onClose: () => void
-}) {
-  const { byNode } = useComputers()
-  const localName = useAppStore((state) => state.appInfo?.deviceName) ?? 'This computer'
-  return (
-    <Modal open className="settings-scope project-settings" title="Choose checkout" onClose={onClose}>
-      <SettingsGroup>
-        {checkouts.map((checkout) => <SettingsRow key={checkout.id}
-          title={checkout.node ? byNode[checkout.node]?.name ?? UNKNOWN_COMPUTER_NAME : localName}
-          description={<code title={checkout.path}>{shortenPathMiddle(checkout.path, 54)}</code>}
-          leading={<Monitor size={15} />}
-          control={<button type="button" className="settings-btn" disabled={checkout.offline || checkout.notShared}
-            aria-label={`Start thread in ${checkout.path}`} onClick={() => onPick(checkout.id)}>Start thread</button>} />)}
-      </SettingsGroup>
-    </Modal>
-  )
-}
-
 function RepositoryDialog({ name, onSave, onDelete, onClose }: {
   name?: string
   onSave: (name: string) => Promise<void>

@@ -503,16 +503,15 @@ describe('archive and delete', () => {
 })
 
 describe('Project settings → Checkouts', () => {
-  it('starts the new thread in the checkout picked from a grouped project', async () => {
+  it('opens the composer directly in the last used checkout of a grouped project', async () => {
     const first = project('652b2863-7759-4529-ab46-8dba0579d866', 'Mousse')
     const second = { ...project('a654fff4-0c08-4e30-afaf-98db0ac2964f', 'Mousse'), path: '/p/mousse-next', order: 1, checkoutOf: first.id }
-    show([])
+    show([thread('latest', 'Work from the second folder', { projectId: second.id })])
     act(() => useAppStore.setState({ projects: [first, second] }))
     click(host.querySelector('[aria-label="New thread in Mousse"]')!)
-    expect(actions.createAndSelectProjectThread).not.toHaveBeenCalled()
-    click(document.querySelector('[aria-label="Start thread in /p/mousse-next"]')!)
     await flush()
     expect(actions.createAndSelectProjectThread).toHaveBeenCalledWith(second.id)
+    expect(document.querySelector('[role="dialog"]')).toBeNull()
   })
 
   it('adds a checkout to the same Project Settings without changing the first folder', async () => {
