@@ -94,6 +94,7 @@ function exchangeSender(row: BotChatRow): BotExchangeSender | undefined {
   const { message } = row
   const from: BotMessageFrom | undefined = message.author === 'bot' ? botMessageFrom(message) : undefined
   if (from) return { name: from.name, ...(from.botId ? { botId: from.botId } : {}) }
+  // Only `fromThread`: a thread's question (`question.thread`) stays out of the fold, so its answers stay in view.
   const thread = message.fromThread
   return thread ? { name: thread.title?.trim() || 'A thread', threadId: thread.threadId } : undefined
 }

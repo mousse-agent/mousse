@@ -15,6 +15,7 @@ describe('promptSegments', () => {
       { kind: 'text', text: ' now' }
     ])
     expect(promptDisplayText('`[@alpha](mousse://bot/b1)`')).toBe('`[@alpha](mousse://bot/b1)`')
+    expect(promptSegments('``[@alpha](mousse://bot/b1)``')).toEqual([{ kind: 'text', text: '``[@alpha](mousse://bot/b1)``' }])
   })
 
   it('splits out Markdown links with their label as written', () => {

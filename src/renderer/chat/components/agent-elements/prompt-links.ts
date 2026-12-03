@@ -16,11 +16,11 @@ export type PromptSegment =
   | { kind: "link"; text: string; href: string };
 
 /**
- * Inline code (left as text); a Markdown link with a web or thread address; a thread address as `<…>`; a bare web
- * address; a bare thread address.
+ * Inline code in single or double backticks (left as text); a Markdown link with a web, thread or bot address; a
+ * thread address as `<…>`; a bare web address; a bare thread address.
  */
 const LINK_PATTERN =
-  /(`[^`\n]*`)|\[([^\[\]\n]+)\]\((https?:\/\/[^\s()<>]+(?:\([^\s()<>]*\)[^\s()<>]*)*|mousse:\/\/thread\/[\w-]+(?::[\w-]+)?\/?|mousse:\/\/bot\/[\w-]+(?::[\w-]+)?\/?)\)|<(mousse:\/\/thread\/[\w-]+(?::[\w-]+)?\/?)>|https?:\/\/[^\s<>"'`]+|mousse:\/\/thread\/[\w-]+(?::[\w-]+)?\/?/gi;
+  /(``[^\n]*?``|`[^`\n]*`)|\[([^\[\]\n]+)\]\((https?:\/\/[^\s()<>]+(?:\([^\s()<>]*\)[^\s()<>]*)*|mousse:\/\/thread\/[\w-]+(?::[\w-]+)?\/?|mousse:\/\/bot\/[\w-]+(?::[\w-]+)?\/?)\)|<(mousse:\/\/thread\/[\w-]+(?::[\w-]+)?\/?)>|https?:\/\/[^\s<>"'`]+|mousse:\/\/thread\/[\w-]+(?::[\w-]+)?\/?/gi;
 
 /** Punctuation that ends a sentence rather than the address it follows. */
 const TRAILING_PUNCTUATION = /[.,;:!?'"]+$/;
