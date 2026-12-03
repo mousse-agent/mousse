@@ -29,6 +29,7 @@ type Packed = [number, number, number, number, number, number, number, string, (
 
 interface FileEntry {
   agent: UsageAgentId
+  parserVersion?: number
   size: number
   mtimeMs: number
   /** Where the next read starts: just after the last complete line. */
@@ -296,19 +297,20 @@ export class UsageHistoryScanner {
       }
     })
     report.files = work.length
+    const parserVersion = source.parser.version
     const toRead = work.filter(({ path, size, mtimeMs }) => {
       const cached = cache.files[path]
-      return !(cached && cached.size === size && cached.mtimeMs === mtimeMs)
+      return !(cached && cached.parserVersion === parserVersion && cached.size === size && cached.mtimeMs === mtimeMs)
     })
     const sessionCwds = toRead.length && source.agent === 'antigravity' ? await loadAntigravityCwds(found) : undefined
     await mapLimit(toRead, READ_CONCURRENCY, async ({ path, size, mtimeMs }) => {
       const cached = cache.files[path]
       try {
         let entry: FileEntry
-        if (cached && size > cached.size && cached.offset > 0 && (await guardOf(path, cached.offset)) === cached.guard) {
+        if (cached && cached.parserVersion === parserVersion && size > cached.size && cached.offset > 0 && (await guardOf(path, cached.offset)) === cached.guard) {
           entry = { ...cached, recs: [...cached.recs], models: [...cached.models], sessions: [...cached.sessions], cwds: [...cached.cwds], state: structuredClone(cached.state) }
         } else {
-          entry = { agent: source.agent, size, mtimeMs, offset: 0, guard: '', state: source.parser.initial(), models: [], sessions: [], cwds: [], recs: [] }
+          entry = { agent: source.agent, parserVersion, size, mtimeMs, offset: 0, guard: '', state: source.parser.initial(), models: [], sessions: [], cwds: [], recs: [] }
         }
         await readLines(path, entry, source.parser, floor, sessionCwds)
         entry.size = size
