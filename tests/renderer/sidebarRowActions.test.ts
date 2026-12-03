@@ -247,7 +247,7 @@ describe('regenerating a title', () => {
     expect(progress()).toBeNull()
   })
 
-  it('clears progress on failure and restores it when Retry starts', async () => {
+  it('shows the unchanged-title message when a retry follows a generic failure', async () => {
     const first = Promise.withResolvers<void>()
     const retry = Promise.withResolvers<void>()
     threadsApi.regenerateTitle.mockReturnValueOnce(first.promise).mockReturnValueOnce(retry.promise)
@@ -261,9 +261,11 @@ describe('regenerating a title', () => {
 
     click(toastButton('retry'))
     expect(progress()).not.toBeNull()
-    await act(async () => retry.resolve())
+    await act(async () => retry.reject({ code: 'title_unchanged', message: 'No different title was generated. Kept the current title.' }))
     expect(progress()).toBeNull()
     expect(row('a').textContent).toContain('Existing title')
+    expect(toast()?.getAttribute('role')).toBe('status')
+    expect(toast()?.textContent).toContain('No different title was generated.')
   })
 
   it('preserves the current title and shows a clear message when no different title is generated', async () => {

@@ -435,7 +435,7 @@ export function normalizeTitle(raw: string): string | null {
 }
 
 function canonicalTitleKey(title: string): string {
-  const normalized = title.normalize('NFKC').toLowerCase()
+  const normalized = title.normalize('NFKC').toLowerCase().replaceAll('ß', 'ss').replaceAll('ς', 'σ')
   const alnum = normalized.replace(/[^\p{L}\p{N}\p{M}]/gu, '')
   return alnum || normalized.replace(/\s+/g, ' ').trim()
 }

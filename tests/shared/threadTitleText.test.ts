@@ -327,7 +327,9 @@ describe('the model answer as a sidebar name', () => {
     ['...', '---', false],
     ['Fix OAuth callback loop', 'Resolve OAuth redirect loop', false],
     ['Fix OAuth callback loop', 'OAuth callback loop fix', false],
-    ['Fix OAuth callback loop', 'Fix the OAuth callback loop', false]
+    ['Fix OAuth callback loop', 'Fix the OAuth callback loop', false],
+    ['Straßenkarte laden', 'STRASSENKARTE LADEN', true],
+    ['ΟΣ', 'οσ', true],
   ] as const)('isSameThreadTitle(%j, %j) === %s', (left, right, expected) => {
     expect(isSameThreadTitle(left, right)).toBe(expected)
   })

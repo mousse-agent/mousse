@@ -1649,16 +1649,18 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
 
   const regenerateThreadTitle = async (threadId: string) => {
     const pending = titleRegenerations.current
-    if (pending.has(threadId)) return
-    let unchangedMessage: string | undefined
     await runWithToast('regenerate the title', async () => {
+      if (pending.has(threadId)) return
       pending.add(threadId)
       setRegeneratingTitleIds(new Set(pending))
       try {
         await window.mousse.threads.regenerateTitle(threadId)
       } catch (error) {
         if (errorCodeOf(error) === 'title_unchanged') {
-          unchangedMessage = readableError(error, 'No different title was generated. Kept the current title.')
+          showToast({
+            message: readableError(error, 'No different title was generated. Kept the current title.'),
+            action: { label: 'Retry', run: () => void regenerateThreadTitle(threadId) }
+          })
           return
         }
         throw error
@@ -1667,12 +1669,6 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
         setRegeneratingTitleIds(new Set(pending))
       }
     }, { retry: true })
-    if (unchangedMessage) {
-      showToast({
-        message: unchangedMessage,
-        action: { label: 'Retry', run: () => void regenerateThreadTitle(threadId) }
-      })
-    }
   }
 
   const handleRegenerateTitle = () => {
