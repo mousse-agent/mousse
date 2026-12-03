@@ -94,7 +94,7 @@ function ThreadDevice({ thread }: { thread: Pick<Thread, 'node' | 'offline' | 'n
  * tree row puts what is left on its title's line, and with `hideEmpty` (a card, whose logo sits on its top line) it
  * shows nothing.
  */
-export function ThreadBranchLine({ thread, threadId, pullRequests, end, wordy = false, model = true, hideEmpty = false, shows = 'branch', className }: {
+export function ThreadBranchLine({ thread, threadId, pullRequests, end, wordy = false, model = true, hideEmpty = false, showBranchIcon = false, shows = 'branch', className }: {
   thread: LineThread
   threadId: string
   pullRequests: readonly ThreadPullRequestSummary[]
@@ -105,6 +105,7 @@ export function ThreadBranchLine({ thread, threadId, pullRequests, end, wordy = 
   /** The model's logo at the end. */
   model?: boolean
   hideEmpty?: boolean
+  showBranchIcon?: boolean
   shows?: ThreadLineShows
   className: string
 }) {
@@ -132,7 +133,7 @@ export function ThreadBranchLine({ thread, threadId, pullRequests, end, wordy = 
       {!single && (
         <span className="threads-sidebar-branch">
           {withComputer && <ThreadComputerBadge thread={thread} withName tooltip={false} className="threads-sidebar-card-device" />}
-          {branch?.worktree && <GitBranch size={11} strokeWidth={2} className="threads-sidebar-branch-icon" aria-label="Own worktree" />}
+          {(branch?.worktree || (showBranchIcon && branch?.branch)) && <GitBranch size={11} strokeWidth={2} className="threads-sidebar-branch-icon" aria-label={branch?.worktree ? 'Own worktree' : undefined} aria-hidden={!branch?.worktree} />}
           {branch?.branch && <span className="threads-sidebar-branch-name">{branch.branch}</span>}
         </span>
       )}
