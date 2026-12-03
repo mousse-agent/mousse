@@ -3350,11 +3350,6 @@ export class BotStore {
     return undefined
   }
 
-  /** How many messages from other bots reached bot `botId`'s chat after row `afterSeq` (the ping-pong guard). */
-  botMessagesReceivedAfter(botId: string, afterSeq: number): number {
-    return num(this.get("SELECT COUNT(*) AS n FROM bot_messages WHERE bot_id = ? AND substr(id, 1, 10) = 'bm_botmsg_' AND seq > ?", botId, afterSeq)?.n) ?? 0
-  }
-
   /** How many chat rows activation `activationId` left whose id starts with `prefix` (offers of one turn). */
   countMessagesWithPrefix(activationId: string, prefix: string): number {
     return num(this.get('SELECT COUNT(*) AS n FROM bot_messages WHERE activation_id = ? AND substr(id, 1, ?) = ?', activationId, prefix.length, prefix)?.n) ?? 0
@@ -3379,16 +3374,16 @@ export class BotStore {
   }
 
   /** How many of bot `botId`'s chat rows whose id starts with `prefix` came after row `afterSeq`. */
-  chatRowsAfter(botId: string, prefix: string, afterSeq: number): number {
-    return num(this.get('SELECT COUNT(*) AS n FROM bot_messages WHERE bot_id = ? AND substr(id, 1, ?) = ? AND seq > ?', botId, prefix.length, prefix, afterSeq)?.n) ?? 0
+  chatRowsAfter(botId: string, prefix: string, afterSeq: number, sinceAt = ''): number {
+    return num(this.get('SELECT COUNT(*) AS n FROM bot_messages WHERE bot_id = ? AND substr(id, 1, ?) = ? AND seq > ? AND at >= ?', botId, prefix.length, prefix, afterSeq, sinceAt)?.n) ?? 0
   }
 
   /**
    * Whether bot `botId`'s chat got a message from another bot reading exactly `text` (`botMessageRowText`: the sender's
    * name and the message) after row `afterSeq` (loop detection).
    */
-  botMessageRowAfter(botId: string, text: string, afterSeq: number): boolean {
-    return this.get("SELECT 1 AS hit FROM bot_messages WHERE bot_id = ? AND substr(id, 1, 10) = 'bm_botmsg_' AND text = ? AND seq > ? LIMIT 1", botId, text, afterSeq) !== undefined
+  botMessageRowAfter(botId: string, text: string, afterSeq: number, sinceAt = ''): boolean {
+    return this.get("SELECT 1 AS hit FROM bot_messages WHERE bot_id = ? AND substr(id, 1, 10) = 'bm_botmsg_' AND text = ? AND seq > ? AND at >= ? LIMIT 1", botId, text, afterSeq, sinceAt) !== undefined
   }
 
   /**

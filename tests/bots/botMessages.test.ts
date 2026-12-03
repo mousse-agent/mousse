@@ -19,7 +19,7 @@ import { BotMemoryStore } from '../../src/mms/bots/memory/BotMemoryStore'
 import { createBotContextProvider } from '../../src/mms/bots/memory/contextPack'
 import { botTools } from '../../src/mms/run/mcp/appTools/bots'
 import type { MousseTool, ToolCallContext } from '../../src/mms/run/mcp/appTools/types'
-import { MAX_BOT_MESSAGE_CHARS, MAX_BOT_MESSAGES_UNANSWERED_BY_OWNER, botMessageFrom } from '../../src/shared/bots/personal/botMessages'
+import { MAX_BOT_EXCHANGE_MESSAGES, MAX_BOT_MESSAGE_CHARS, botMessageFrom } from '../../src/shared/bots/personal/botMessages'
 import { rollUpChips } from '../../src/shared/bots/personal/chips'
 import { botFixture, chatOf, createBot, finish, flush, PI, start, type BotFixture } from './botFixture'
 
@@ -228,7 +228,7 @@ describe('a message that can\'t go', () => {
 })
 
 describe('bots can\'t loop on each other', () => {
-  it(`ping-pong stops: two bots answering each other with new words stop once one has had ${MAX_BOT_MESSAGES_UNANSWERED_BY_OWNER} messages from bots without its owner; that turn is told not to answer, what it sends waits for the owner's Continue, and the owner's next message lets it send again`, async () => {
+  it(`ping-pong stops: two bots answering each other with new words stop after ${MAX_BOT_EXCHANGE_MESSAGES} messages in one exchange; that turn is told not to answer, what it sends waits for the owner's Continue, and Continue starts a new exchange`, async () => {
     const first = await chat(plusy, 'Tell Alpha.', 'm1')
     expect(await send(plusy, first.activation.id, 'Alpha')).toEqual({ to: 'Alpha' })
     await finish(f, first.payload, 'completed', { text: 'Told Alpha.' })
@@ -248,27 +248,28 @@ describe('bots can\'t loop on each other', () => {
       }
       expect(await answer).toEqual({ to: name })
       sent += 1
-      expect(sent, 'the exchange never stopped').toBeLessThan(4 * MAX_BOT_MESSAGES_UNANSWERED_BY_OWNER)
+      expect(sent, 'the exchange never stopped').toBeLessThan(2 * MAX_BOT_EXCHANGE_MESSAGES)
       await finish(f, got.payload, 'completed', { text: 'Answered.' })
       ;[from, to] = [to, from]
       got = await messageTurn(from)
       // The row of turns without the owner is still counted on each turn.
       expect(got.activation.trigger).toMatchObject({ fromBot: { chain: sent } })
     }
-    // Each bot answered until it had had its share: the last one, Alpha, had the limit.
-    expect(from).toBe(alpha)
-    expect(sent).toBe(2 * MAX_BOT_MESSAGES_UNANSWERED_BY_OWNER - 1)
+    // The exchange carried exactly the limit, both bots' messages counted together.
+    expect(sent).toBe(MAX_BOT_EXCHANGE_MESSAGES)
     await finish(f, got.payload, 'completed', { text: 'I stopped here.' })
-    // The owner chooses Continue in Alpha's chat: what waited reaches Plusy. (The chat page holds the newest rows only,
-    // so the held message is found by its words, not by counting.)
+    // The owner chooses Continue in the holder's chat: what waited reaches the other bot. (The chat page holds the newest
+    // rows only, so the held message is found by its words, not by counting.)
     const waited = `Answer ${sent + 1}: a new finding.`
-    const plusyGot = () => messageRows(plusy).map((row) => botMessageFrom(row)?.message)
-    expect(plusyGot()).not.toContain(waited)
-    expect(await f.bots.service.answerChainHold(alpha, f.bots.service.list().bots.find((bot) => bot.id === alpha)!.chainHold!.holdId, 'continue')).toEqual({ sent: 1, stopped: 0, failed: 0 })
-    expect(plusyGot()).toContain(waited)
-    // The owner writes to Alpha: it may tell Plusy again.
-    const again = await chat(alpha, 'Go on, tell Plusy.', 'm2')
-    expect(await send(alpha, again.activation.id, 'Plusy', 'Here is where things stand.')).toEqual({ to: 'Plusy' })
+    const got2 = () => messageRows(to).map((row) => botMessageFrom(row)?.message)
+    expect(got2()).not.toContain(waited)
+    expect(await f.bots.service.answerChainHold(from, f.bots.service.list().bots.find((bot) => bot.id === from)!.chainHold!.holdId, 'continue')).toEqual({ sent: 1, stopped: 0, failed: 0 })
+    expect(got2()).toContain(waited)
+    // Continue started a new exchange: the turn it started counts from one, and may answer.
+    const next = await messageTurn(to)
+    expect(next.activation.trigger).toMatchObject({ fromBot: { chain: 1 } })
+    expect(next.prepared.prompt).not.toContain("Don't answer")
+    expect(await send(to, next.activation.id, from === plusy ? 'Plusy' : 'Alpha', 'Thanks, carrying on.')).toEqual({ to: from === plusy ? 'Plusy' : 'Alpha' })
   })
 
   it('a loop is refused: the same message to the same bot again before the owner writes; the owner\'s next message clears it', async () => {
@@ -285,10 +286,23 @@ describe('bots can\'t loop on each other', () => {
     expect(await send(plusy, again.activation.id, 'Alpha', 'The login page returns a 500.')).toEqual({ to: 'Alpha' })
   })
 
-  it('no count in a day: more than thirty messages from one bot', async () => {
+  it('the same words an hour later are a new message (a daily report), not a loop', async () => {
+    const turn = await chat(plusy, 'Tell Alpha.', 'm1')
+    await send(plusy, turn.activation.id, 'Alpha', 'The nightly build passed.')
+    f.clock.now += 61 * 60_000
+    expect(await send(plusy, turn.activation.id, 'Alpha', 'The nightly build passed.')).toEqual({ to: 'Alpha' })
+    expect(messageRows(alpha)).toHaveLength(2)
+  })
+
+  it('no count in a day, and messages never add up: Alpha gets forty at once from Plusy, and still answers', async () => {
     const turn = await chat(plusy, 'Tell Alpha everything.', 'm1')
     for (let i = 0; i < 40; i += 1) await send(plusy, turn.activation.id, 'Alpha', `Finding ${i}`)
     expect(messageRows(alpha)).toHaveLength(40)
+    await finish(f, turn.payload, 'completed', { text: 'Told Alpha.' })
+    // However many it has had, each is one step of a short exchange: Alpha's answer goes now.
+    const got = await messageTurn(alpha)
+    expect(got.prepared.prompt).not.toContain("Don't answer")
+    expect(await send(alpha, got.activation.id, 'Plusy', 'Thanks, all forty noted.')).toEqual({ to: 'Plusy' })
   })
 
   it('work started in a turn a bot\'s message started carries the count on', async () => {
@@ -303,7 +317,7 @@ describe('bots can\'t loop on each other', () => {
     expect((await messageTurn(plusy)).activation.trigger).toMatchObject({ fromBot: { name: 'Alpha', chain: 2 } })
   })
 
-  it('a wake set in such a turn is the next in the same row, and its turn sends within it', async () => {
+  it('a wake set in such a turn is the next in the same row, and a message its turn sends starts a new exchange', async () => {
     const first = await chat(plusy, 'Tell Alpha.', 'm1')
     await send(plusy, first.activation.id, 'Alpha')
     await finish(f, first.payload, 'completed', { text: 'Told Alpha.' })
@@ -317,6 +331,7 @@ describe('bots can\'t loop on each other', () => {
     const woke = f.store.listActivations(alpha).find((row) => row.idempotencyKey === `wake:${set.wakeId}`)!
     await start(f, woke.id)
     expect(await send(alpha, woke.id, 'Plusy', 'Still broken.')).toEqual({ to: 'Plusy' })
-    expect((await messageTurn(plusy)).activation.trigger).toMatchObject({ fromBot: { name: 'Alpha', chain: 3 } })
+    // Wakes never add to an exchange between bots: a bot that wakes itself for weeks still starts each one at one.
+    expect((await messageTurn(plusy)).activation.trigger).toMatchObject({ fromBot: { name: 'Alpha', chain: 1 } })
   })
 })

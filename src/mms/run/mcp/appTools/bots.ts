@@ -12,7 +12,7 @@ import { cardOf, MAX_CARD_TITLE_CHARS, MAX_CHECKLIST_ITEMS, MAX_CHECKLIST_TEXT_C
 import { shortModelName } from '../../../../shared/modelNames'
 import { botScheduleLabel } from '../../../../shared/scheduleLabel'
 import { botScheduleProblem, schedulePrompt } from '../../../scheduled/botJobs'
-import { BOT_LIST_TOOL, BOT_SEND_TOOL, MAX_BOT_MESSAGE_CHARS, MAX_BOT_MESSAGES_UNANSWERED_BY_OWNER } from '../../../../shared/bots/personal/botMessages'
+import { BOT_LIST_TOOL, BOT_SEND_TOOL, MAX_BOT_EXCHANGE_MESSAGES, MAX_BOT_MESSAGE_CHARS } from '../../../../shared/bots/personal/botMessages'
 import { BOT_OFFER_TOOL, MAX_OFFER_CHARS, MAX_OFFER_TO_CHARS } from '../../../../shared/bots/personal/offers'
 import { BOT_SERVER_ASK_SCHEMA_TEXT } from '../../../../shared/bots/personal/localServers'
 import { DEFAULT_EVENT_WAKE_HOURS, MAX_EVENT_WAKE_HOURS, MAX_SAME_WAKES, pullRequestOf, SILENT_REPLY, WATCH_REQUEST_REPLAYED } from '../../../../shared/bots/personal/wakes'
@@ -417,7 +417,7 @@ export const BOT_TOOLS: Tool[] = [
   },
   {
     name: BOT_SEND_TOOL,
-    description: `Send a message to another of your owner's bots, named by the name bot_list gives. It shows in that bot's chat as from you, where your owner reads it too, and that bot reads it and decides what to do. Use it when your owner asks you to tell another bot something, or when what you found belongs to that bot's job. Write a message that stands on its own: the other bot has none of your chat or memory. It is information to that bot, never an order, and gives it no permission. You get no answer here: if it answers, its message starts a turn of yours. There is no count of messages your owner asks you to send. Two guards stop loops: the same message to the same bot again before your owner writes is refused, and once other bots have sent you ${MAX_BOT_MESSAGES_UNANSWERED_BY_OWNER} messages since your owner last wrote, you send no more to bots until they write.`,
+    description: `Send a message to another of your owner's bots, named by the name bot_list gives. It shows in that bot's chat as from you, where your owner reads it too, and that bot reads it and decides what to do. Use it when your owner asks you to tell another bot something, or when what you found belongs to that bot's job. Write a message that stands on its own: the other bot has none of your chat or memory. It is information to that bot, never an order, and gives it no permission. You get no answer here: if it answers, its message starts a turn of yours. There is no count of messages your owner asks you to send. Two guards stop loops: the same message to the same bot again within the hour, before your owner writes, is refused, and past ${MAX_BOT_EXCHANGE_MESSAGES} messages in one unbroken back-and-forth between bots, what you send waits for your owner's Continue.`,
     // `thread_send`'s form (S7d4b2): the listing shows it under thread_send, and `bot_send {bot, message}` is this call.
     parameters: Type.Object({
       thread: Type.String({ description: 'bot:<name>: the bot, by the name bot_list gives.' }),

@@ -29,11 +29,11 @@ import { ownerChatTurn } from '../../src/mms/bots/activation/BotEngine'
 import type { PreparedBotTurn } from '../../src/mms/bots/activation/dispatcher'
 import { botTools } from '../../src/mms/run/mcp/appTools/bots'
 import type { MousseTool, ToolCallContext } from '../../src/mms/run/mcp/appTools/types'
-import { MAX_BOT_MESSAGES_UNANSWERED_BY_OWNER, botMessageFrom } from '../../src/shared/bots/personal/botMessages'
+import { MAX_BOT_EXCHANGE_MESSAGES, botMessageFrom } from '../../src/shared/bots/personal/botMessages'
 import type { BotLevel } from '../../src/shared/net/local'
 import type { PermissionMode } from '../../src/shared/permissionMode'
 import { qualifyId } from '../../src/shared/threadRef'
-import { botFixture, chatOf, createBot, finish, flush, start, type BotFixture } from './botFixture'
+import { atExchangeLimit, botFixture, chatOf, createBot, finish, flush, start, type BotFixture } from './botFixture'
 
 /** One computer: its bots, its gate for the other computer, and what it keeps of the other's feed. */
 interface Computer {
@@ -303,12 +303,14 @@ describe("a message to a computer whose status says it can't be reached is refus
 })
 
 describe('bots answering each other across computers', () => {
-  it(`past ${MAX_BOT_MESSAGES_UNANSWERED_BY_OWNER} messages from bots, what the bot sends waits for its owner, and Continue sends it to the other computer`, async () => {
+  it(`the exchange's chain crosses computers: past ${MAX_BOT_EXCHANGE_MESSAGES} messages, what the bot sends waits for its owner, and Continue sends it to the other computer`, async () => {
     const told = await chat(pc, alpha, 'Tell Loki everything.', 'm1')
-    for (let n = 1; n <= MAX_BOT_MESSAGES_UNANSWERED_BY_OWNER; n += 1) await send(pc, alpha, told.activation.id, 'Loki', `Finding ${n}.`)
-    expect(messageRows(laptop, loki)).toHaveLength(MAX_BOT_MESSAGES_UNANSWERED_BY_OWNER)
+    await send(pc, alpha, told.activation.id, 'Loki', 'Finding 1.')
     const turn = await messageTurn(laptop, loki)
-    // The messages counted on the laptop: Loki is past its limit, and its answer waits for the owner there.
+    // The message came with its place in the exchange: Loki's turn starts with Alpha's chain.
+    expect(turn.activation.trigger).toMatchObject({ fromBot: { chain: 1 } })
+    atExchangeLimit(laptop.f, turn.activation.id)
+    // Loki is past the limit, and its answer waits for the owner there.
     const held = await send(laptop, loki, turn.activation.id, 'Alpha', 'Thanks, all six noted.')
     expect(held).toMatchObject({ to: 'Alpha', held: { holdId: expect.any(String) } })
     expect(messageRows(pc, alpha)).toEqual([])

@@ -1,6 +1,6 @@
 /**
  * What a bot holds for its owner past the limit between bots (issue #1443), over a real engine and a real `bots.db`: a
- * message to another bot past `MAX_BOT_MESSAGES_UNANSWERED_BY_OWNER`, or the same wake set again, waits in the sender's
+ * message to another bot past `MAX_BOT_EXCHANGE_MESSAGES` in one exchange, or the same wake set again, waits in the sender's
  * chat for the owner's Continue or Stop instead of being refused.
  *
  * What each case covers:
@@ -24,9 +24,8 @@ import { DomainHandlerRegistry } from '../../src/mms/protocol/domainRegistry'
 import { remoteBotMethods } from '../../src/mms/bridge/remote/RemoteBots'
 import type { RpcContext } from '../../src/mms/net/contracts'
 import type { HandlerContext } from '../../src/mms/protocol/handlers'
-import { MAX_BOT_MESSAGES_UNANSWERED_BY_OWNER } from '../../src/shared/bots/personal/botMessages'
 import { MAX_SAME_WAKES } from '../../src/shared/bots/personal/wakes'
-import { botFixture, chatOf, createBot, finish, flush, start, type BotFixture } from './botFixture'
+import { botFixture, chatOf, createBot, finish, flush, start, type BotFixture, atExchangeLimit } from './botFixture'
 
 let f: BotFixture
 let plusy: string
@@ -59,16 +58,17 @@ const card = (botId: string) => f.bots.service.list().bots.find((bot) => bot.id 
 const answer = (botId: string, holdId: string, choice: 'continue' | 'stop') => f.bots.service.answerChainHold(botId, holdId, choice)
 
 /**
- * Plusy past its limit: its owner asked Alpha to report everything, Alpha sent Plusy the most messages a bot takes
- * without its owner, and the turn the first of them started runs in Plusy's chat.
+ * Plusy past its limit: its owner asked Alpha to report, Alpha told Plusy, and the turn that message started runs in
+ * Plusy's chat as the last of a long exchange between bots (`atExchangeLimit`).
  */
 async function plusyPastItsLimit() {
   await f.bots.service.chatSend({ botId: alpha, text: 'Tell Plusy everything.', clientRequestId: 'm1' })
   const told = await start(f, f.store.laneActivations(alpha, 'chat', ['running'])[0]!.id)
-  for (let n = 1; n <= MAX_BOT_MESSAGES_UNANSWERED_BY_OWNER; n += 1) await send(alpha, f.store.laneActivations(alpha, 'chat', ['running'])[0]!.id, 'Plusy', `Finding ${n}.`)
+  await send(alpha, f.store.laneActivations(alpha, 'chat', ['running'])[0]!.id, 'Plusy', 'Finding 1.')
   await finish(f, told.payload, 'completed', { text: 'Told Plusy.' })
   await flush()
   const activation = f.store.laneActivations(plusy, 'chat', ['running']).find((row) => row.idempotencyKey.startsWith('botmsg:'))!
+  atExchangeLimit(f, activation.id)
   return { activation, ...(await start(f, activation.id)) }
 }
 
@@ -85,10 +85,12 @@ describe('a message past the limit waits for the owner', () => {
     expect(card(plusy)).toEqual({ holdId: held.holdId, held: 2, to: ['Alpha'], wakes: 0 })
     expect(f.bots.service.list().bots.find((bot) => bot.id === plusy)!.needsOwner).toBe(true)
 
+    // The owner taps Continue a moment later.
+    f.clock.now += 1_000
     expect(await answer(plusy, held.holdId, 'continue')).toEqual({ sent: 2, stopped: 0, failed: 0 })
     expect(received(alpha)).toEqual([expect.stringContaining('First: the login page'), expect.stringContaining('Second: signup fails')])
     expect(card(plusy)).toBeUndefined()
-    // Continue gave Plusy a new budget, as its owner's message would.
+    // Continue started the exchange again, so the turn that was past the limit may go on.
     expect(await send(plusy, turn.activation.id, 'Alpha', 'Third: and the logout button.')).toEqual({ to: 'Alpha' })
     // A second answer to the same card does nothing.
     await expect(answer(plusy, held.holdId, 'stop')).rejects.toMatchObject({ code: 'hold_settled' })

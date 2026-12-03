@@ -12,11 +12,10 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { defaultIntegrationActor } from '../../src/shared/integrations/actor'
-import { MAX_BOT_MESSAGES_UNANSWERED_BY_OWNER } from '../../src/shared/bots/personal/botMessages'
 import { canonicalGrantName, grantHoldsCall } from '../../src/shared/toolAliases'
 import { appToolRegistry, appTurn, fakeAppToolHost, refusalOf } from '../run/appToolsFixture'
 import { delegationFixture } from '../run/delegationFixture'
-import { botFixture, chatOf, createBot, finish, flush, start, type BotFixture } from './botFixture'
+import { atExchangeLimit, botFixture, chatOf, createBot, finish, flush, start, type BotFixture } from './botFixture'
 
 let f: BotFixture
 let plusy: string
@@ -55,15 +54,16 @@ async function chat(botId: string, text: string, id: string) {
   return start(f, f.store.laneActivations(botId, 'chat', ['running'])[0]!.id)
 }
 
-/** Plusy past its limit: Alpha sent it the most messages a bot takes without its owner; the first one's turn runs. */
+/** Plusy past its limit: Alpha told it something, and that message's turn runs as the last of a long exchange. */
 async function plusyPastItsLimit() {
   await f.bots.service.chatSend({ botId: alpha, text: 'Tell Plusy everything.', clientRequestId: 'm1' })
   const told = await start(f, f.store.laneActivations(alpha, 'chat', ['running'])[0]!.id)
-  for (let n = 1; n <= MAX_BOT_MESSAGES_UNANSWERED_BY_OWNER; n += 1)
-    await f.bots.tools.bots!.send(alpha, told.payload.activationId, { to: 'Plusy', message: `Finding ${n}.` })
+  await f.bots.tools.bots!.send(alpha, told.payload.activationId, { to: 'Plusy', message: 'Finding 1.' })
   await finish(f, told.payload, 'completed', { text: 'Told Plusy.' })
   await flush()
-  return start(f, f.store.laneActivations(plusy, 'chat', ['running']).find((row) => row.idempotencyKey.startsWith('botmsg:'))!.id)
+  const activation = f.store.laneActivations(plusy, 'chat', ['running']).find((row) => row.idempotencyKey.startsWith('botmsg:'))!
+  atExchangeLimit(f, activation.id)
+  return start(f, activation.id)
 }
 
 describe('a retry is one message', () => {
