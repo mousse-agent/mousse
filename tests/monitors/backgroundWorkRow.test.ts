@@ -10,6 +10,10 @@ import { BackgroundWorkRow, backgroundLines, firstLineKey, runningCount } from '
 import { ISLAND_TURN_MS, lineRing, lineTime } from '../../src/renderer/components/BackgroundWorkIsland'
 import { PROVIDER_BACKGROUND_ID, backgroundCounts, backgroundHeadline, type BackgroundWorkItem, type ThreadBackgroundWork } from '../../src/shared/backgroundWork'
 import type { SubagentSummary } from '../../src/shared/subagents'
+import { useAppStore } from '../../src/renderer/stores/appStore'
+import { openSubagentThread } from '../../src/renderer/lib/sideThreadActions'
+
+vi.mock('../../src/renderer/lib/sideThreadActions', () => ({ openSubagentThread: vi.fn(async () => undefined) }))
 
 // The command's colours are a matter of looks (checked in the app); here it shows as plain text.
 vi.mock('../../src/renderer/chat/components/agent-elements/code-highlighter', () => ({
@@ -131,7 +135,12 @@ describe('the island', () => {
 
   beforeEach(() => {
     stopBackground.mockClear()
-    ;(window as unknown as { mousse: unknown }).mousse = { orchestrator: { abort: vi.fn() }, threads: { stopBackground } }
+    ;(window as unknown as { mousse: unknown }).mousse = {
+      orchestrator: { abort: vi.fn() },
+      threads: { stopBackground },
+      // The lists below the thread's subagents, read to find questions asked deeper down: as the store holds them.
+      subagents: { list: async (id: string) => useAppStore.getState().subagentsByParent[id] ?? [], onUpdated: () => () => undefined }
+    }
     Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
     host = document.createElement('div')
     document.body.appendChild(host)
@@ -205,9 +214,11 @@ describe('the island', () => {
     expect(shown()).toContain('review')
   })
 
-  it('takes several subagents as one turn, and lists three (those that need you first) with the rest behind "N more"', async () => {
+  const titles = () => [...host.querySelectorAll('.bgi-line-title')].map((title) => title.textContent)
+
+  it('takes several subagents as one turn, and lists three with the rest behind "N more"', async () => {
     vi.useFakeTimers()
-    await render(undefined, ['a', 'b', 'c', 'd', 'e'].map((id) => subagent(id, id === 'd' ? 'needs_input' : 'working')))
+    await render(undefined, ['a', 'b', 'c', 'd', 'e'].map((id) => subagent(id, 'working')))
     const seen = new Set<string>()
     for (let turn = 0; turn < 6; turn++) {
       seen.add(shown()!)
@@ -215,14 +226,34 @@ describe('the island', () => {
     }
     // Four turns, not eight: the work's three lines and one for all five subagents.
     expect(seen.size).toBe(4)
-    expect([...seen].find((text) => text.includes('5 subagents'))).toContain('1 needs you')
+    expect([...seen].find((text) => text.includes('5 subagents'))).toContain('Working')
     expect([...seen].some((text) => text.includes('Sub a'))).toBe(false)
 
     act(() => { island()!.click() })
-    const titles = () => [...host.querySelectorAll('.bgi-line-title')].map((title) => title.textContent)
-    expect(titles()).toEqual(['Sub d', 'Sub a', 'Sub b', '2 more subagents', 'Measure folder sizes', 'CI for PR 12', 'review'])
+    expect(titles()).toEqual(['Sub a', 'Sub b', 'Sub c', '2 more subagents', 'Measure folder sizes', 'CI for PR 12', 'review'])
     act(() => { [...host.querySelectorAll('button')].find((button) => button.textContent?.includes('2 more subagents'))!.click() })
-    expect(titles()).toEqual(['Sub d', 'Sub a', 'Sub b', 'Sub c', 'Sub e', 'Measure folder sizes', 'CI for PR 12', 'review'])
+    expect(titles()).toEqual(['Sub a', 'Sub b', 'Sub c', 'Sub d', 'Sub e', 'Measure folder sizes', 'CI for PR 12', 'review'])
+  })
+
+  it('holds on a question, its own or one asked deeper down, keeps it in view, and opens the thread that asks', async () => {
+    vi.useFakeTimers()
+    const subs = ['a', 'b', 'c', 'd'].map((id) => subagent(id, id === 'd' ? 'needs_input' : 'working'))
+    // Sub a's own subagent asks too: the question reaches the island through Sub a.
+    useAppStore.setState({ subagentsByParent: { t1: subs, a: [subagent('a1', 'needs_input')] } })
+    await render(undefined, subs)
+    expect(shown()).toContain('2 subagents')
+    expect(shown()).toContain('Have questions')
+    act(() => { vi.advanceTimersByTime(ISLAND_TURN_MS * 3) })
+    expect(shown()).toContain('Have questions')
+    expect(host.querySelector('[aria-label="Background work"]')!.hasAttribute('data-asking')).toBe(true)
+
+    act(() => { island()!.click() })
+    expect(titles().slice(0, 2)).toEqual(['Sub a', 'Sub d'])
+    expect(lineOf('Sub a').textContent).toContain('Sub a1 has a question')
+    expect(lineOf('Sub d').textContent).toContain('Has a question')
+    act(() => { lineOf('Sub a').querySelector<HTMLElement>('button[aria-label="Open Sub a1"]')!.click() })
+    expect(openSubagentThread).toHaveBeenCalledWith('a1')
+    useAppStore.setState({ subagentsByParent: {} })
   })
 
   it('closes on a click outside it or on Escape', async () => {

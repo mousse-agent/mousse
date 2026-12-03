@@ -1,4 +1,4 @@
-/* Top of the composer: a subagent has a question. */
+/* Rows at the top of the composer: a remote subagent's or a native helper's notice, and a bot's background work. */
 
 .composer-banner {
   display: flex;

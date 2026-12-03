@@ -3,6 +3,7 @@ import type { Thread, ThreadNativeHelper } from '../../shared/types'
 import { openThread } from '../lib/openThread'
 import { stopThreadNow } from '../lib/stopThread'
 import { useAppStore } from '../stores/appStore'
+import './subagentComposerBanner.css'
 
 const RUNTIME_NAMES: Record<ThreadNativeHelper['runtime'], string> = { codex: 'Codex', claude: 'Claude Code' }
 

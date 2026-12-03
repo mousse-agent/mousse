@@ -55,16 +55,18 @@ export const ISLAND_AGENTS_SHOWN = 3
 const MOST_DOTS = 5
 /** The key of the closed island's one turn for all the subagents. */
 export const SUBAGENTS_TURN = 'subagents'
+/** The key of the closed island's turn for the subagents that ask a question: while there is one, it stays on it. */
+export const ASKING_TURN = 'asking'
 
 const isAgent = (line: BackgroundLine): boolean => line.mark.kind === 'avatar'
-const needsYou = (line: BackgroundLine): boolean => line.mark.kind === 'avatar' && line.mark.tone !== 'running'
+const needsYou = (line: BackgroundLine): boolean => line.asks === true
 
-/** Subagents that need you first, then the rest in their order. */
+/** Subagents that ask a question first, then the rest in their order. */
 export function agentsNeedingYouFirst(agents: readonly BackgroundLine[]): BackgroundLine[] {
   return [...agents].sort((a, b) => Number(needsYou(b)) - Number(needsYou(a)))
 }
 
-/** One turn of the closed island: a line, or all the subagents together. */
+/** One turn of the closed island: a line, all the subagents together, or those that ask a question. */
 export interface IslandTurn {
   key: string
   lines: BackgroundLine[]
@@ -72,13 +74,20 @@ export interface IslandTurn {
 
 /**
  * What the closed island turns through: a turn per line, except two or more subagents, which take one turn together,
- * so twenty subagents add one turn and one dot, not twenty.
+ * so twenty subagents add one turn and one dot, not twenty. Subagents that ask a question come first, in a turn of
+ * their own.
  */
 export function islandTurns(lines: readonly BackgroundLine[]): IslandTurn[] {
+  const asking = lines.filter(needsYou)
   const agents = lines.filter(isAgent)
-  if (agents.length < 2) return lines.map((line) => ({ key: line.key, lines: [line] }))
-  return [{ key: SUBAGENTS_TURN, lines: agents }, ...lines.filter((line) => !isAgent(line)).map((line) => ({ key: line.key, lines: [line] }))]
+  const rest = agents.length < 2
+    ? lines.filter((line) => !needsYou(line)).map((line) => ({ key: line.key, lines: [line] }))
+    : [{ key: SUBAGENTS_TURN, lines: agents }, ...lines.filter((line) => !isAgent(line)).map((line) => ({ key: line.key, lines: [line] }))]
+  return asking.length ? [{ key: ASKING_TURN, lines: asking }, ...rest] : rest
 }
+
+/** "1 has a question", "2 have questions". */
+const questionsText = (count: number): string => (count === 1 ? '1 has a question' : `${count} have questions`)
 
 const KIND_ICONS: Record<'command' | 'monitor' | 'waiting' | 'wake', ComponentType<{ size?: number; 'aria-hidden'?: boolean | 'true' }>> = {
   command: Terminal,
@@ -123,8 +132,11 @@ function WorkRing({ line, size, now, still = false }: { line: BackgroundLine; si
   )
 }
 
-/** The closed island's turn for several subagents: a few of their logos, how many, and how many need you. */
-function SubagentsShown({ agents, now }: { agents: readonly BackgroundLine[]; now: number }) {
+/**
+ * The closed island's turn for several subagents: a few of their logos, how many, and how many ask a question; for
+ * those that ask, "Have questions".
+ */
+function SubagentsShown({ agents, asking, now }: { agents: readonly BackgroundLine[]; asking: boolean; now: number }) {
   const waiting = agents.filter(needsYou).length
   return (
     <>
@@ -132,7 +144,7 @@ function SubagentsShown({ agents, now }: { agents: readonly BackgroundLine[]; no
         {agentsNeedingYouFirst(agents).slice(0, 3).map((line) => <WorkRing key={line.key} line={line} size={22} now={now} still />)}
       </span>
       <span className="bgi-shown-title">{agents.length} subagents</span>
-      <span className="bgi-shown-note">{waiting ? `${waiting} ${waiting === 1 ? 'needs' : 'need'} you` : 'Working'}</span>
+      <span className="bgi-shown-note">{asking ? 'Have questions' : waiting ? questionsText(waiting) : 'Working'}</span>
     </>
   )
 }
@@ -211,7 +223,9 @@ export function BackgroundWorkIsland({ headline, count, lines, firstKey, open, o
   const [allAgents, setAllAgents] = useState(false)
   const moving = useMotionScale() > 0
   const turns = islandTurns(lines)
-  const turning = !open && !held && moving && turns.length > 1
+  // A question holds the closed island on it until it is answered.
+  const asking = turns[0]?.key === ASKING_TURN
+  const turning = !open && !held && moving && !asking && turns.length > 1
 
   // A new report shows first again.
   useEffect(() => setTurn(0), [firstKey])
@@ -265,7 +279,7 @@ export function BackgroundWorkIsland({ headline, count, lines, firstKey, open, o
   }, [open, onClose])
 
   const start = Math.max(0, turns.findIndex((entry) => entry.lines.some((line) => line.key === firstKey)))
-  const shown = turns[(start + turn) % turns.length]!
+  const shown = asking ? turns[0]! : turns[(start + turn) % turns.length]!
   const single = shown.lines.length === 1 ? shown.lines[0]! : null
   const time = turns.length === 1 && single ? lineTime(single, now) : null
   const agents = agentsNeedingYouFirst(lines.filter(isAgent))
@@ -274,7 +288,7 @@ export function BackgroundWorkIsland({ headline, count, lines, firstKey, open, o
 
   return (
     <div className="bgi-slot">
-      <div ref={islandRef} className="bgi" role="group" aria-label="Background work" data-open={open || undefined}>
+      <div ref={islandRef} className="bgi" role="group" aria-label="Background work" data-open={open || undefined} data-asking={asking || undefined}>
         {open ? (
           <div className="bgi-panel">
             <div className="bgi-head">
@@ -323,7 +337,7 @@ export function BackgroundWorkIsland({ headline, count, lines, firstKey, open, o
                   <span className="bgi-shown-title">{single.title}</span>
                   <span className="bgi-shown-note">{islandNote(single)}</span>
                 </>
-              ) : <SubagentsShown agents={shown.lines} now={now} />}
+              ) : <SubagentsShown agents={shown.lines} asking={shown.key === ASKING_TURN} now={now} />}
             </span>
             {turns.length > 1 ? (
               <span className="bgi-dots" aria-hidden="true">

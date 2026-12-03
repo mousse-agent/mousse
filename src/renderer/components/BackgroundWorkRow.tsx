@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useState, type ComponentType, type ReactNode } from 'react'
+import { Fragment, useEffect, useRef, useState, type ComponentType, type ReactNode } from 'react'
 import { Activity, Bell, ChevronDown, ChevronRight, Clock, Stop, Terminal, X } from '../lib/icons'
 import { isRunningSubagent, type SubagentSummary } from '../../shared/subagents'
 import {
@@ -20,7 +20,11 @@ import { SubagentAvatar, useThreadProviderId } from './SubagentAvatar'
 import { useNativeSubagents } from '../hooks/useNativeSubagents'
 import { useNativeSubagentViewStore } from '../stores/nativeSubagentViewStore'
 import { openSubagentThread } from '../lib/sideThreadActions'
+import { useSubagents } from '../hooks/useSubagents'
+import { samePlainData, useAppStore } from '../stores/appStore'
+import { BANNER_MAX_DEPTH, collectNeedingInput, type NeedingInput } from './subagentBannerLogic'
 import { BackgroundWorkIsland } from './BackgroundWorkIsland'
+import './subagentComposerBanner.css'
 import './backgroundWorkRow.css'
 
 /** What a line's leading mark is: a subagent's provider circle, or the kind of work it is. */
@@ -46,6 +50,8 @@ export interface BackgroundLine {
   since?: number
   /** A wake-up due at a time: when it was set and when it is due (ms), for its countdown. */
   due?: { from: number; at: number }
+  /** A subagent that asks a question, or has one asked below it: it waits on you. */
+  asks?: true
   /** Opens its own view: a subagent's thread, a native subagent's page. */
   open?: () => void
   /** Stops only it; none for a native subagent, which only its agent (or the thread's Stop) can end. */
@@ -351,8 +357,40 @@ export function BackgroundWorkRowView({ headline, lines, open, onToggle, onStopA
 }
 
 /**
- * The island above a thread's composer, from its subagents (Mousse's and its runtime's own), and the background work
- * the daemon pushed; nothing while none runs.
+ * Marks the subagents of the thread that ask a question, or have a question asked somewhere below them: the row says so
+ * and opens the thread where it is answered.
+ */
+export function withQuestions(lines: readonly BackgroundLine[], asking: readonly NeedingInput[], open: (threadId: string) => void): BackgroundLine[] {
+  return lines.map((line) => {
+    const question = asking.find((entry) => line.key === `subagent:${entry.under}`)
+    if (!question) return line
+    const where = question.computer ? ` on ${question.computer}` : ''
+    return {
+      ...line,
+      asks: true,
+      note: question.via ? `${question.title} has a question${where}` : `Has a question${where}`,
+      tooltip: `Open ${question.title}`,
+      open: () => open(question.openId)
+    }
+  })
+}
+
+/** Keeps the lists of the subagents still going below `threadId` fresh, so a question deep in the tree reaches the island. */
+function WatchBelow({ threadId, depth }: { threadId: string; depth: number }) {
+  const subagents = useSubagents(threadId)
+  if (depth >= BANNER_MAX_DEPTH) return null
+  return (
+    <>
+      {subagents.filter(isRunningSubagent).map((subagent) => (
+        <WatchBelow key={subagent.childThreadId} threadId={subagent.childThreadId} depth={depth + 1} />
+      ))}
+    </>
+  )
+}
+
+/**
+ * The island above a thread's composer, from its subagents (Mousse's and its runtime's own, and the questions asked
+ * below them), and the background work the daemon pushed; nothing while none runs.
  */
 export function BackgroundWorkRow({ threadId, subagents, work, onStopAll }: {
   threadId: string
@@ -361,6 +399,13 @@ export function BackgroundWorkRow({ threadId, subagents, work, onStopAll }: {
   onStopAll: () => void
 }) {
   const [open, setOpen] = useState(false)
+  const heldAsking = useRef<NeedingInput[]>([])
+  const asking = useAppStore((state) => {
+    const next = collectNeedingInput(state.subagentsByParent, threadId)
+    if (samePlainData(heldAsking.current, next)) return heldAsking.current
+    heldAsking.current = next
+    return next
+  })
   const native = useNativeSubagents(threadId)
   const inheritedProvider = useThreadProviderId(threadId)
   const showNative = useNativeSubagentViewStore((state) => state.show)
@@ -368,12 +413,12 @@ export function BackgroundWorkRow({ threadId, subagents, work, onStopAll }: {
   const counts = stripCounts(work, subagents.filter(isRunningSubagent).length, runningNative)
   const headline = backgroundHeadline(counts)
   const lines = headline
-    ? backgroundLines(subagents, work, {
+    ? withQuestions(backgroundLines(subagents, work, {
         stopSubagent: (childThreadId) => void window.mousse.orchestrator.abort(childThreadId),
         stopItem: (id) => void window.mousse.threads.stopBackground(threadId, id),
         openSubagent: (childThreadId) => void openSubagentThread(childThreadId),
         openNative: (toolCallId) => showNative({ threadId, toolCallId })
-      }, { native, inheritedProvider })
+      }, { native, inheritedProvider }), asking, (id) => void openSubagentThread(id))
     : []
   const timed = (line: BackgroundLine) => line.since !== undefined || line.due !== undefined
   // The clock runs only while a time shows: the open list's, the closed island's one line, or a countdown ring.
@@ -381,16 +426,21 @@ export function BackgroundWorkRow({ threadId, subagents, work, onStopAll }: {
   if (!headline || !lines.length) return null
   const first = firstLineKey(lines, work)
   return (
-    <BackgroundWorkIsland
-      headline={headline}
-      count={runningCount(counts)}
-      lines={lines}
-      {...(first ? { firstKey: first } : {})}
-      open={open}
-      onToggle={() => setOpen((value) => !value)}
-      onClose={() => setOpen(false)}
-      onStopAll={onStopAll}
-      now={now}
-    />
+    <>
+      {subagents.filter(isRunningSubagent).map((subagent) => (
+        <WatchBelow key={subagent.childThreadId} threadId={subagent.childThreadId} depth={2} />
+      ))}
+      <BackgroundWorkIsland
+        headline={headline}
+        count={runningCount(counts)}
+        lines={lines}
+        {...(first ? { firstKey: first } : {})}
+        open={open}
+        onToggle={() => setOpen((value) => !value)}
+        onClose={() => setOpen(false)}
+        onStopAll={onStopAll}
+        now={now}
+      />
+    </>
   )
 }

@@ -71,7 +71,6 @@ import { MousseAgentChatShell } from '../chat/components/MousseAgentChatShell'
 import { createTurnActions, type TurnActions } from '../chat/components/agent-elements/turn-actions'
 import { countRender } from '../chat/components/agent-elements/render-counts'
 import { SubagentParentBar } from './SubagentParentBar'
-import { SubagentComposerBanner } from './SubagentComposerBanner'
 import { findSubagentEntry, isSubagentStartingOptimistically } from './subagentStatus'
 import { useSubagents } from '../hooks/useSubagents'
 import { useBackgroundWork } from '../hooks/useBackgroundWork'
@@ -2661,7 +2660,6 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
               banner={<>
                 <RemoteSubagentNotice runsOn={activeThread?.runsOn} />
                 <NativeHelperNotice thread={activeThread} />
-                <SubagentComposerBanner threadId={activeThreadId} />
               </>}
               searchMentions={searchMentions}
               mentionScope={mentionScope}

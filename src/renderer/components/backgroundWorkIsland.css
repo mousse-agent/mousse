@@ -33,8 +33,9 @@
   transition: transform calc(280ms * var(--ui-motion-scale, 1)) cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
-/* Scrolled up to read (Go to latest shows), the closed capsule slides down behind the composer, out of sight. */
-.chat:has(.chat-jump:not([data-hidden])) .bgi:not([data-open]) {
+/* Scrolled up to read (Go to latest shows), the closed capsule slides down behind the composer, out of sight; a
+   subagent's question keeps it in view. */
+.chat:has(.chat-jump:not([data-hidden])) .bgi:not([data-open], [data-asking]) {
   visibility: hidden;
   pointer-events: none;
   transform: translate(-50%, 38px);
