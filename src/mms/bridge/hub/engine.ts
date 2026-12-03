@@ -40,6 +40,18 @@ const TWINS: Partial<Record<BridgeMethod, Twin>> = {
   'projects.open': same('projects.open'),
   'projects.match': same('projects.match'),
   'composer.options': same('composer.options'),
+  // `provider` carries the Hub's `agent` filter so the routed row does not collide with `ROUTED_AGENT_KEY`.
+  'usage.history': {
+    method: routedNetMethod('usage.history'),
+    params: (value) => {
+      const { range, timeZone, agent } = value as BridgeRemoteParams['usage.history']
+      return {
+        range,
+        ...(timeZone === undefined ? {} : { timeZone }),
+        ...(agent === undefined ? {} : { provider: agent })
+      }
+    }
+  },
   'threads.setModel': same('threads.setModel'),
   'orchestrator.pendingQuestions': same('orchestrator.pendingQuestions'),
   // The routed send answers once the turn is admitted. Images go with v1's `attachments.stage`, which has no twin,
