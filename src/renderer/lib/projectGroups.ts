@@ -1,5 +1,6 @@
-import type { Project } from '../../shared/types'
+import type { Project, Thread } from '../../shared/types'
 import { projectGroupIds, projectOriginOf, type GroupableProject as Groupable } from '../../shared/projectGroups'
+import { isThreadStarted } from '../../shared/threadTitle'
 
 /**
  * The checkouts of one repository, as the sidebar lists them. Older computers can still supply `sameAs`.
@@ -38,6 +39,25 @@ export function groupProjects<P extends Groupable>(projects: readonly P[]): Proj
   const position = new Map(projects.map((project, index) => [project.id, index]))
   groups.sort((a, b) => position.get(a.project.id)! - position.get(b.project.id)!)
   return { groups, groupOf }
+}
+
+/** Use the checkout of the last chat started by the user, including archived chats. */
+export function newThreadCheckout(group: ProjectGroup, threads: readonly Thread[]): Project | undefined {
+  const available = group.members.filter((project) => !project.offline && !project.notShared)
+  const byId = new Map(available.map((project) => [project.id, project]))
+  let preferred: Project | undefined
+  let newest = ''
+  for (const thread of threads) {
+    if (!thread.projectId || thread.localOnly || thread.lineage || thread.createdByThreadId ||
+      thread.startedByBot || thread.scheduledJobId || !isThreadStarted(thread)) continue
+    const project = byId.get(thread.projectId)
+    const started = thread.startedAt ?? thread.createdAt
+    if (project && (!preferred || started > newest)) {
+      preferred = project
+      newest = started
+    }
+  }
+  return preferred ?? available[0]
 }
 
 /** A clone reply can fill in the origin of an earlier row for the same checkout. */

@@ -63,11 +63,11 @@ import { AlsoOnBadge, ThreadComputerBadge } from './ComputerBadge'
 import { ThreadAnsweredAsTag, ThreadBranchLine, ThreadHoverCard, ThreadModelIcon, type ThreadLineShows } from './ThreadRowDetails'
 import { hasTooltipTarget } from './AppTooltip'
 import { UNKNOWN_COMPUTER_NAME, offlineLabel, threadComputerState, useComputers } from '../lib/computers'
-import { groupComputers, groupOnSeveralComputers, groupProjects, type ProjectGroup } from '../lib/projectGroups'
+import { groupComputers, groupOnSeveralComputers, groupProjects, newThreadCheckout, type ProjectGroup } from '../lib/projectGroups'
 import { projectHueColor, projectHues } from '../lib/projectHues'
 import { ProjectIcon } from './ProjectIcon'
 import { projectTooltip, thisHomeFolder } from '../lib/projectTooltip'
-import { CheckoutPickerDialog, ProjectSettingsDialog } from './ProjectSettingsDialog'
+import { ProjectSettingsDialog } from './ProjectSettingsDialog'
 import { useThreadProjectColors } from '../lib/threadProjectColorsSetting'
 import { threadPullRequestsOf, type ThreadPullRequestSummary } from '../../shared/pullRequests'
 import { ThreadReplyPreview } from './ThreadRowExtras'
@@ -965,7 +965,6 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
 
 
   const [settingsProjectId, setSettingsProjectId] = useState<string | null>(null)
-  const [choosingCheckout, setChoosingCheckout] = useState<string | null>(null)
 
   const [renaming, setRenaming] = useState<RenamingTarget | null>(null)
   // The thread whose card shows beside the row the pointer rests on (`ThreadHoverCard`), and that row.
@@ -1299,18 +1298,25 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
 
   const openProject = () => useAppStore.getState().setNewProjectOpen(true)
 
-  // `projectId` is the project that names its group, so it is also the group's id. A retry reuses the draft a
-  // failed attempt may have made.
-  const createCheckoutThread = (groupId: string, projectId: string) => runWithToast('start a thread', async () => {
-    setExpandedProjects((prev) => new Set(prev).add(groupId))
-    await createAndSelectProjectThread(projectId)
-  }, { retry: true })
-  const createProjectThread = (groupId: string) => {
-    const group = groupById.get(groupId)
-    if (group && group.members.length > 1) setChoosingCheckout(groupId)
-    else void createCheckoutThread(groupId, group?.project.id ?? groupId)
+  const createProjectThread = (projectId: string) => {
+    // Retry keeps the checkout once an attempt has picked one.
+    let checkoutId: string | undefined
+    return runWithToast('start a thread', async () => {
+      const { projects, threads } = useAppStore.getState()
+      const { groups, groupOf } = groupProjects(projects)
+      const groupId = groupOf.get(checkoutId ?? projectId)
+      const group = groups.find((entry) => entry.id === groupId)
+      const checkout = checkoutId
+        ? group?.members.find((entry) => entry.id === checkoutId && !entry.offline && !entry.notShared)
+        : group && newThreadCheckout(group, threads)
+      if (!group || !checkout) throw new Error(checkoutId
+        ? 'The selected checkout is unavailable.'
+        : 'No checkout for this project is available.')
+      checkoutId = checkout.id
+      setExpandedProjects((prev) => new Set(prev).add(group.id))
+      await createAndSelectProjectThread(checkout.id)
+    }, { retry: true })
   }
-  const checkoutChoices = choosingCheckout ? groupById.get(choosingCheckout) : undefined
 
   // The Projects tree's rows in order, as the keyboard walks them: each group (the projects, then "No project"
   // when it has threads), and the shown threads of an open one.
@@ -2521,15 +2527,6 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
 
       {tabMenu && <ThreadsTabMenu x={tabMenu.x} y={tabMenu.y} onClose={closeTabMenu} onHideAllBotThreads={handleHideAllBotThreads} />}
       {draftMenu && <UnsentChatMenu x={draftMenu.x} y={draftMenu.y} onClose={closeDraftMenu} onDiscard={handleDiscardDraft} />}
-
-      {checkoutChoices && createPortal(<CheckoutPickerDialog
-        checkouts={checkoutChoices.members}
-        onPick={(projectId) => {
-          setChoosingCheckout(null)
-          void createCheckoutThread(checkoutChoices.id, projectId)
-        }}
-        onClose={() => setChoosingCheckout(null)}
-      />, document.body)}
 
       {settingsGroup && createPortal(<ProjectSettingsDialog
         group={settingsGroup}

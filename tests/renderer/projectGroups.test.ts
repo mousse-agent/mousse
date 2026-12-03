@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { groupComputers, groupProjects } from '../../src/renderer/lib/projectGroups'
-import type { Project } from '../../src/shared/types'
+import { groupComputers, groupProjects, newThreadCheckout } from '../../src/renderer/lib/projectGroups'
+import type { Project, Thread } from '../../src/shared/types'
 
 let sequence = 0
 function project(id: string, over: Partial<Project> = {}): Project {
@@ -12,6 +12,36 @@ const B = 'nod_b'
 const C = 'nod_c'
 const a = `origin_${'a'.repeat(64)}`
 const b = `origin_${'b'.repeat(64)}`
+
+describe('newThreadCheckout', () => {
+  const local = project('local', { repositoryOrigin: a })
+  const second = project('second-local', { repositoryOrigin: a })
+  const mac = project(`${B}:mac`, { node: B, repositoryOrigin: a })
+
+  function chat(checkout: Project, day: number, overrides: Partial<Thread> = {}): Thread {
+    const at = `2026-12-0${day}T00:00:00.000Z`
+    return { id: `chat-${day}`, name: 'New chat', projectId: checkout.id, createdAt: at, updatedAt: at, startedAt: at, order: 0, ...overrides }
+  }
+
+  it('uses the last chat started in the group, including a different computer or a second checkout', () => {
+    const group = groupProjects([local, second, mac]).groups[0]!
+    const previous = [
+      chat(mac, 3, { archivedAt: '2026-12-04T00:00:00.000Z' }),
+      chat(local, 2, { updatedAt: '2026-12-07T00:00:00.000Z' }),
+      chat(second, 4, { startedAt: undefined }),
+      chat(local, 5, { localOnly: true }),
+      chat(local, 6, { createdByThreadId: 'parent' })
+    ]
+    expect(newThreadCheckout(group, previous)).toBe(mac)
+    expect(newThreadCheckout(group, [...previous, chat(second, 7)])).toBe(second)
+  })
+
+  it('skips unavailable checkouts and uses the first available checkout when there is no history', () => {
+    const group = groupProjects([local, second, { ...mac, offline: true }]).groups[0]!
+    expect(newThreadCheckout(group, [chat(mac, 3), chat(second, 2)])).toBe(second)
+    expect(newThreadCheckout(group, [])).toBe(local)
+  })
+})
 
 describe('groupProjects', () => {
   it('makes one group of a project and the other computers’ projects that match it', () => {
