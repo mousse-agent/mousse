@@ -106,6 +106,8 @@ const TOOLS: Record<string, readonly [Verb, string]> = {
   // Reminders and wake-ups
   remind: ["set", "a reminder"],
   wake: ["set", "a wake-up"],
+  watch_pull_request: ["start", "watching a pull request in Mousse"],
+  unwatch_pull_request: ["stop", "watching a pull request in Mousse"],
   reminder_list: ["check", "reminders"],
   reminder_cancel: ["cancel", "a reminder"],
   // Schedules
@@ -227,6 +229,7 @@ const SUBJECTS: Record<string, readonly string[]> = {
   schedule_create: ["name", "prompt"],
   monitor_start: ["description", "command", "url"],
   background_run: ["description", "command"],
+  watch_pull_request: ["pr"],
 };
 
 const SUBJECT_KEYS = ["query", "url", "title", "name", "question", "description", "content", "message", "text", "brief", "prompt", "command", "skill", "path"];

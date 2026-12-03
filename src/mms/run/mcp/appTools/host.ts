@@ -453,6 +453,8 @@ export interface AppToolHost extends DelegationToolsHost {
   monitors?(): ThreadMonitors | undefined
   /** The thread's own wake-ups (`wake`, `reminder_list`, `reminder_cancel`); read at call time. */
   threadWakes?(): import('../../../wakes/ThreadWakes').ThreadWakes | undefined
+  /** Continuous daemon PR watching (`watch_pull_request`, `unwatch_pull_request`); read at call time. */
+  pullRequestWatch?(): import('../../../git/PullRequestWatchService').PullRequestWatchService | undefined
   web?: WebTools
   devGui?: DevGuiTools
   /**

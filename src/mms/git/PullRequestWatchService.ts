@@ -3,8 +3,10 @@ import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import {
   pullRequestIdentityKey,
+  relinked,
   remarkActivityTime,
   sameLinkedPullRequest,
+  type GitPullRequestInfo,
   type LineCommentRead,
   type PullRequestComment,
   type PullRequestDetail,
@@ -18,6 +20,7 @@ import type { Thread } from '../../shared/types'
 import { atomicWriteJsonSync } from '../data/AtomicFs'
 import type { RunStore } from '../run/RunStore'
 import { currentStopGeneration } from '../run/stopGeneration'
+import type { ThreadWakePayload } from '../run/types'
 import type { CodeHost } from './CodeHost'
 import { PullRequestReadError } from './GitHubCodeHost'
 import {
@@ -29,6 +32,9 @@ import {
   dropPendingDeliveries,
   evaluatePullRequestWatch,
   formatPullRequestNotice,
+  formatPullRequestWakeEndNotice,
+  formatPullRequestWakeLabel,
+  formatPullRequestWakeNotice,
   hostTimestamp,
   initialWatchState,
   prepareDeliveries,
@@ -72,6 +78,27 @@ export class PullRequestWatchError extends Error {
 }
 
 export const WATCH_SIDECAR_FILE = 'pull-request-watch.json'
+/** Prefix for background-work ids representing an active agent PR watch (`watch_pull_request`). */
+export const PR_WATCH_BACKGROUND_PREFIX = 'pr-watch:'
+
+/** What `startAgentWatch` returns to the `watch_pull_request` tool. */
+export interface AgentPullRequestWatchResult {
+  watching: boolean
+  wasWatching: boolean
+  number: number
+  url: string
+  nameWithOwner: string
+  host: string
+  state: 'open' | 'merged' | 'closed'
+  checks?: GitPullRequestInfo['checks']
+}
+
+/** Active agent PR watch summary for the thread's background-work bar. */
+export interface ActiveAgentPullRequestWatch {
+  id: string
+  pr: PullRequestIdentity
+  startedAt: string
+}
 /** Watches one profile runs at once; each polls, so the number is bounded. */
 export const MAX_WATCHED_THREADS = 50
 const MIN_INTERVAL_MS = 60_000
@@ -92,6 +119,8 @@ interface Sidecar {
   /** `off` keeps the record so the next watch continues the revision and no id is ever written twice. */
   mode: PullRequestWatchMode
   pr: PullRequestIdentity
+  /** Project folder resolved for `pr` when watching a repository outside the thread's own project. */
+  folder?: string
   watchRevision: number
   /** The thread's stop generation when the watch was turned on; a higher one means a Stop reached the thread. */
   stopGeneration: number
@@ -123,6 +152,12 @@ export interface PullRequestWatchDeps {
    * it wrote it, `already` when the thread already held it. It throws when the line could not be saved.
    */
   notify(threadId: string, text: string, messageId: string): Promise<'delivered' | 'already'>
+  /** Posts a framed `thread_wake` notice into the thread's inbox (for `wake` mode watches), idempotent by `key`. */
+  wake?(threadId: string, payload: ThreadWakePayload, key: string): Promise<'delivered' | 'already'> | void
+  /** Project folders in the profile, used to resolve `owner/repo#N` when `watch_pull_request` names a repository. */
+  projectFolders?(): string[]
+  /** Called when a thread's agent PR watch starts, stops, or ends so the background-work row refreshes. */
+  onChanged?(threadId: string): void
   /** Calls `listener` when a run of any thread ends; returns the unsubscribe function. */
   onRunEnd?(listener: (threadId: string) => void): () => void
   /** Keeps what a read said about the pull request (its state, title, draft) on the threads linked to it. */
@@ -223,32 +258,36 @@ export class PullRequestWatchService extends EventEmitter {
    * Sets the watch of a linked thread. Turning it on (from off or from an ended watch) starts a new one: a new cutoff and
    * an empty memory, so nothing that already happened is reported. Turning on a watch that runs keeps its memory.
    */
-  setMode(threadId: string, mode: PullRequestWatchMode): PullRequestWatchStatus {
+  setMode(threadId: string, mode: PullRequestWatchMode, options?: { folder?: string }): PullRequestWatchStatus {
     const thread = this.deps.threads.getThread(threadId)
     if (!thread) throw new PullRequestWatchError('thread_not_found', 'Thread not found')
     const link = thread.pullRequest
     if (!link) throw new PullRequestWatchError('pull_request_not_linked', 'This thread has no pull request to watch.')
     const previous = this.load(threadId)
+    const wasWake = previous?.mode === 'wake' && !previous.ended
     const now = this.clock()
     if (mode === 'off') {
       // What was prepared but not yet delivered is withdrawn.
-      if (previous) this.saveOrRefuse(threadId, { ...previous, mode: 'off', ended: null, state: dropPendingDeliveries(previous.state), watchRevision: previous.watchRevision + 1 })
+      if (previous) this.saveOrRefuse(threadId, { ...previous, mode: 'off', folder: undefined, ended: null, state: dropPendingDeliveries(previous.state), watchRevision: previous.watchRevision + 1 })
       this.writeLinkWatch(threadId, 'off')
+      if (wasWake) this.deps.onChanged?.(threadId)
       return this.status(threadId)
     }
-    if (mode !== 'notify' && mode !== 'event') throw new PullRequestWatchError('invalid_params', 'Unknown watch mode')
+    if (mode !== 'notify' && mode !== 'event' && mode !== 'wake') throw new PullRequestWatchError('invalid_params', 'Unknown watch mode')
     if (!(previous && previous.mode !== 'off' && !previous.ended) && this.activeCount() >= MAX_WATCHED_THREADS) {
       throw new PullRequestWatchError('too_many_watches', `At most ${MAX_WATCHED_THREADS} threads can watch a pull request at once. Turn another watch off first.`)
     }
     const pr: PullRequestIdentity = { host: link.host, nameWithOwner: link.nameWithOwner, number: link.number }
     const running = previous && previous.mode !== 'off' && !previous.ended && sameLinkedPullRequest(previous.pr, pr)
     const revision = (previous?.watchRevision ?? Math.floor(now / 1000)) + 1
+    const folder = options?.folder ?? (running ? previous.folder : undefined)
     const next: Sidecar = running
-      ? { ...previous, mode, watchRevision: revision }
+      ? { ...previous, mode, ...(folder ? { folder } : {}), watchRevision: revision }
       : {
           version: 1,
           mode,
           pr,
+          ...(folder ? { folder } : {}),
           watchRevision: revision,
           stopGeneration: this.stopGeneration(threadId),
           state: initialWatchState(now),
@@ -259,17 +298,137 @@ export class PullRequestWatchService extends EventEmitter {
         }
     this.saveOrRefuse(threadId, next)
     this.writeLinkWatch(threadId, mode)
+    if (wasWake || mode === 'wake') this.deps.onChanged?.(threadId)
     this.nudge()
     return this.status(threadId)
   }
 
   /**
-   * A thread-event automation needs this thread's pull request read: a watch that is on (Notify serves it too) stays as it
-   * is; otherwise one starts in `event` mode, which tells no one and only wakes the automation.
+   * Starts a continuous agent PR watch (`wake` mode) for `threadId`, resolving and linking the pull request if needed.
+   * Returns `watching: false` when the pull request is already merged or closed.
+   */
+  async startAgentWatch(threadId: string, pr?: { repo: string; number: number }): Promise<AgentPullRequestWatchResult> {
+    const thread = this.deps.threads.getThread(threadId)
+    if (!thread) throw new PullRequestWatchError('thread_not_found', 'Thread not found')
+    const resolved = await this.resolveAgentWatchTarget(threadId, thread, pr)
+    const detail = resolved.detail
+    if (detail.state === 'merged' || detail.state === 'closed') {
+      return {
+        watching: false,
+        wasWatching: false,
+        number: detail.number,
+        url: detail.url,
+        nameWithOwner: detail.identity.nameWithOwner,
+        host: detail.identity.host,
+        state: detail.state
+      }
+    }
+    const previous = this.load(threadId)
+    const wasWatching = Boolean(previous && previous.mode === 'wake' && !previous.ended && sameLinkedPullRequest(previous.pr, detail.identity))
+    const link: ThreadPullRequestLink = {
+      number: detail.number,
+      url: detail.url,
+      host: detail.identity.host,
+      nameWithOwner: detail.identity.nameWithOwner,
+      headRefName: detail.headRefName,
+      baseRefName: detail.baseRefName,
+      headRepository: detail.headRepository,
+      isCrossRepository: detail.isCrossRepository,
+      linkedAt: new Date(this.clock()).toISOString()
+    }
+    if (!sameLinkedPullRequest(thread.pullRequest, detail.identity)) {
+      this.deps.threads.updateThreadMeta(threadId, { pullRequest: relinked(thread.pullRequest, link) }, { touch: false })
+    }
+    const threadFolder = this.deps.folderFor(threadId)
+    this.setMode(threadId, 'wake', resolved.folder && resolved.folder !== threadFolder ? { folder: resolved.folder } : undefined)
+    return {
+      watching: true,
+      wasWatching,
+      number: detail.number,
+      url: detail.url,
+      nameWithOwner: detail.identity.nameWithOwner,
+      host: detail.identity.host,
+      state: 'open',
+      checks: detail.checks
+    }
+  }
+
+  /** Stops the thread's agent PR watch (`wake` mode) without disturbing a user's `notify` watch. */
+  stopAgentWatch(threadId: string): { watching: false; wasWatching: boolean; number?: number; nameWithOwner?: string } {
+    const thread = this.deps.threads.getThread(threadId)
+    const entry = this.load(threadId)
+    if (!thread || !entry || entry.mode !== 'wake' || entry.ended) {
+      return { watching: false, wasWatching: false }
+    }
+    const { number, nameWithOwner } = entry.pr
+    this.setMode(threadId, 'off')
+    return { watching: false, wasWatching: true, number, nameWithOwner }
+  }
+
+  /** Active agent PR watch for `threadId`, if any (for the background-work row and archive blockers). */
+  activeAgentWatch(threadId: string): ActiveAgentPullRequestWatch | null {
+    const thread = this.deps.threads.getThread(threadId)
+    const link = thread?.pullRequest
+    const entry = this.load(threadId)
+    if (!thread || !link || !entry || entry.mode !== 'wake' || entry.ended || !sameLinkedPullRequest(entry.pr, link)) return null
+    return { id: `${PR_WATCH_BACKGROUND_PREFIX}${threadId}`, pr: entry.pr, startedAt: entry.state.watchStartedAt }
+  }
+
+  private async resolveAgentWatchTarget(
+    threadId: string,
+    thread: Thread,
+    pr?: { repo: string; number: number }
+  ): Promise<{ folder: string; detail: PullRequestDetail }> {
+    const threadFolder = this.deps.folderFor(threadId)
+    if (pr) {
+      const wanted = pr.repo.trim().toLowerCase()
+      const candidates = [...new Set([threadFolder, ...(this.deps.projectFolders?.() ?? [])].filter((folder): folder is string => Boolean(folder)))]
+      for (const folder of candidates) {
+        let name: string
+        try {
+          name = (await this.deps.codeHost.repositoryIdentity(folder)).nameWithOwner
+        } catch {
+          continue
+        }
+        if (name.toLowerCase() !== wanted) continue
+        try {
+          const detail = await this.deps.codeHost.getPullRequestDetail(folder, pr.number, { force: true, lineComments: false })
+          return { folder, detail }
+        } catch (error) {
+          throw new PullRequestWatchError('read_failed', `${pr.repo}#${pr.number} could not be read: ${error instanceof Error ? error.message : String(error)}`)
+        }
+      }
+      throw new PullRequestWatchError('project_not_found', `${pr.repo} is not one of the person's projects in Mousse, so its pull requests can't be watched.`)
+    }
+    if (!threadFolder) throw new PullRequestWatchError('project_missing', 'This thread has no project folder. Pass pr as "owner/repo#12" or its link.')
+    const linked = thread.pullRequest
+    if (linked) {
+      try {
+        const detail = await this.deps.codeHost.getPullRequestDetail(threadFolder, linked.number, { force: true, lineComments: false })
+        return { folder: threadFolder, detail }
+      } catch (error) {
+        throw new PullRequestWatchError('read_failed', `${linked.nameWithOwner}#${linked.number} could not be read: ${error instanceof Error ? error.message : String(error)}`)
+      }
+    }
+    const lookup = await this.deps.codeHost.lookupPullRequest(threadFolder, undefined, { force: true })
+    if (lookup.state !== 'found') {
+      throw new PullRequestWatchError('pull_request_not_linked', 'No pull request is linked to this thread or open for its branch. Pass pr as "owner/repo#12" or its link.')
+    }
+    try {
+      const detail = await this.deps.codeHost.getPullRequestDetail(threadFolder, lookup.pullRequest.number, { force: true, lineComments: false })
+      return { folder: threadFolder, detail }
+    } catch (error) {
+      throw new PullRequestWatchError('read_failed', `Pull request #${lookup.pullRequest.number} could not be read: ${error instanceof Error ? error.message : String(error)}`)
+    }
+  }
+
+  /**
+   * A thread-event automation needs this thread's pull request read: a watch that is on (Notify or Wake serves it too)
+   * stays as it is; otherwise one starts in `event` mode, which tells no one and only wakes the automation.
    */
   ensureEventWatch(threadId: string): PullRequestWatchStatus {
     const current = this.status(threadId)
-    if ((current.mode === 'notify' || current.mode === 'event') && current.state !== 'ended' && current.state !== 'off') return current
+    if ((current.mode === 'notify' || current.mode === 'event' || current.mode === 'wake') && current.state !== 'ended' && current.state !== 'off') return current
     return this.setMode(threadId, 'event')
   }
 
@@ -356,7 +515,7 @@ export class PullRequestWatchService extends EventEmitter {
       if (Date.parse(current.nextAt) > now) continue
       if (current.pausedUntil !== null && Date.parse(current.pausedUntil) > now) continue
       if ((this.hostPaused.get(current.pr.host.toLowerCase()) ?? 0) > now) continue
-      const folder = this.deps.folderFor(thread.id)
+      const folder = current.folder ?? this.deps.folderFor(thread.id)
       if (!folder) {
         // The project was removed: nothing can be read, and nothing will bring it back.
         this.end(thread.id, 'project_missing')
@@ -435,7 +594,7 @@ export class PullRequestWatchService extends EventEmitter {
     if (!this.current(member.threadId, revision)) return
     const now = this.clock()
     const lineComments: PullRequestComment[] = [...(incremental?.comments ?? []), ...(reconcile?.comments ?? [])]
-    const evaluated = evaluatePullRequestWatch(state, detail, lineComments, viewer, now)
+    const evaluated = evaluatePullRequestWatch(state, detail, lineComments, viewer, now, { mode: entry.mode })
     let next = advanceWatchReads(evaluated.next, { incremental, reconcile }, now)
     next = { ...next, readFailures: 0, notFound: 0 }
     const changed = evaluated.changes.length > 0
@@ -445,8 +604,31 @@ export class PullRequestWatchService extends EventEmitter {
     this.emit('read', { threadId: member.threadId, headSha: detail.headSha || null, previousHead: state.headSha, at: now })
     // The baseline only records, so it does not count as a quiet read.
     const intervalMs = changed || state.baseline ? this.minInterval : Math.min(entry.intervalMs * 2, this.maxInterval)
-    // One notice for everything that changed.
-    const notices = changed && !silent ? [{ idPrefix: `pr-update:${member.threadId}:${entry.watchRevision}`, text: formatPullRequestNotice(evaluated.changes, detail), ids: changeIds(evaluated.changes) }] : []
+    // One notice for everything that changed (and in `wake` mode, a one-time wake on merge/close before ending).
+    const idPrefix = `pr-update:${member.threadId}:${entry.watchRevision}`
+    const notices: Array<{ idPrefix: string; text: string; ids: string[]; delivery?: 'notify' | 'wake'; label?: string }> = []
+    if (entry.mode === 'wake') {
+      const wakeId = `${idPrefix}:${next.seq}`
+      if (changed) {
+        notices.push({
+          idPrefix,
+          delivery: 'wake',
+          label: formatPullRequestWakeLabel(evaluated.changes, detail.identity, evaluated.ended === 'wake_limit' ? 'wake_limit' : null),
+          text: formatPullRequestWakeNotice(evaluated.changes, detail, { wakeId, wakeLimitReached: evaluated.ended === 'wake_limit' }),
+          ids: changeIds(evaluated.changes)
+        })
+      } else if (evaluated.ended === 'merged' || evaluated.ended === 'closed') {
+        notices.push({
+          idPrefix,
+          delivery: 'wake',
+          label: formatPullRequestWakeLabel([], detail.identity, evaluated.ended),
+          text: formatPullRequestWakeEndNotice(evaluated.ended, detail, wakeId),
+          ids: []
+        })
+      }
+    } else if (changed && !silent) {
+      notices.push({ idPrefix, text: formatPullRequestNotice(evaluated.changes, detail), ids: changeIds(evaluated.changes) })
+    }
     const prepared = prepareDeliveries(next, notices, now)
     // Step 1 must be on disk before the thread is written to: if it cannot be written, nothing is delivered and the read repeats.
     try {
@@ -492,7 +674,22 @@ export class PullRequestWatchService extends EventEmitter {
         return false
       }
       try {
-        await this.deps.notify(threadId, delivery.text, `msg:${delivery.deliveryId}`)
+        if (delivery.delivery === 'wake' && this.deps.wake) {
+          await this.deps.wake(
+            threadId,
+            {
+              kind: 'thread_wake',
+              wakeId: delivery.deliveryId,
+              label: delivery.label ?? 'Following up · pull request update',
+              brief: `Pull request #${entry.pr.number} update`,
+              text: delivery.text,
+              attention: 'needed'
+            },
+            `pr-watch:${delivery.deliveryId}`
+          )
+        } else {
+          await this.deps.notify(threadId, delivery.text, `msg:${delivery.deliveryId}`)
+        }
       } catch (error) {
         if (this.current(threadId, revision)) this.readFailed(threadId, error)
         return false
@@ -555,12 +752,17 @@ export class PullRequestWatchService extends EventEmitter {
   private end(threadId: string, reason: PullRequestWatchEnd): void {
     const entry = this.entries.get(threadId) ?? this.load(threadId)
     if (!entry) return
+    const wasWake = entry.mode === 'wake' && !entry.ended
     const now = new Date(this.clock()).toISOString()
     this.save(threadId, { ...entry, ended: { reason, at: now }, state: dropPendingDeliveries(entry.state), watchRevision: entry.watchRevision + 1 })
     if (reason !== 'unlinked') this.writeLinkWatch(threadId, 'off')
+    if (wasWake) this.deps.onChanged?.(threadId)
     if (reason === 'trashed') return
-    const line = watchEndedLine(reason, entry.pr.number)
-    void this.deps.notify(threadId, line, `msg:pr-watch-ended:${threadId}:${entry.watchRevision}`).catch(() => undefined)
+    // A `wake` watch already delivered a framed wake notice for merged/closed/wake_limit; skip a duplicate passive line.
+    if (!(wasWake && (reason === 'merged' || reason === 'closed' || reason === 'wake_limit'))) {
+      const line = watchEndedLine(reason, entry.pr.number)
+      void this.deps.notify(threadId, line, `msg:pr-watch-ended:${threadId}:${entry.watchRevision}`).catch(() => undefined)
+    }
     this.emit('updated', { threadId, number: entry.pr.number, changes: [`ended:${reason}`] })
   }
 
@@ -616,7 +818,7 @@ export class PullRequestWatchService extends EventEmitter {
     const now = this.clock()
     const fresh: Sidecar = {
       version: 1,
-      mode: 'notify',
+      mode: link.watch === 'wake' ? 'wake' : link.watch === 'event' ? 'event' : 'notify',
       pr: { host: link.host, nameWithOwner: link.nameWithOwner, number: link.number },
       watchRevision: (existing?.watchRevision ?? Math.floor(now / 1000)) + 1,
       stopGeneration: this.stopGeneration(threadId),

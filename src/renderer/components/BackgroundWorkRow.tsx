@@ -143,7 +143,7 @@ export function backgroundLines(
       kind: KIND_WORDS[item.kind],
       mark: { kind: KIND_MARKS[item.kind] },
       tooltip: item.kind === 'wake'
-        ? (item.waitsFor ? `Wakes ${item.waitsFor}, or at ${when(item.until)} at the latest` : `Wakes at ${when(item.until)}`)
+        ? (item.waitsFor ? (item.until ? `Wakes ${item.waitsFor}, or at ${when(item.until)} at the latest` : `Wakes ${item.waitsFor}`) : `Wakes at ${when(item.until)}`)
         : [item.url, `Ends by ${clock(item.until)} at the latest`].filter(Boolean).join('\n'),
       ...(item.command ? { command: item.command } : {}),
       stop: () => actions.stopItem(item.id)

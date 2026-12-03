@@ -39,6 +39,8 @@ export class FakeGh {
   title = 'Add thing'
   state: 'OPEN' | 'MERGED' | 'CLOSED' = 'OPEN'
   headSha = 'a'.repeat(40)
+  mergeable: 'MERGEABLE' | 'CONFLICTING' | 'UNKNOWN' = 'MERGEABLE'
+  mergeStateStatus = 'CLEAN'
   /** How the pull request's author relates to the repository, and whether the branch is in a fork. */
   authorAssociation = 'OWNER'
   fork = false
@@ -108,6 +110,8 @@ export class FakeGh {
       headRepositoryOwner: { login: this.fork ? 'forker' : owner },
       isCrossRepository: this.fork,
       reviewDecision: '',
+      mergeable: this.mergeable,
+      mergeStateStatus: this.mergeStateStatus,
       updatedAt: stamp(Date.now()),
       mergedAt: this.state === 'MERGED' ? stamp(Date.now()) : null,
       closedAt: this.state === 'CLOSED' ? stamp(Date.now()) : null,
