@@ -38,7 +38,7 @@ html .ui-modal-surface {
 /* Mousse Dark: one near-black surface with the shared accent tint (--ui-lift, polish.css), its light stretched over
    the whole panel so a header never reads as a lighter band. */
 html[data-theme='blacksphere-plus'] .ui-modal-surface {
-  background-color: color-mix(in srgb, var(--ui-lift) 8.5%, var(--surface-base));
+  background-color: color-mix(in srgb, var(--ui-lift) 5.5%, var(--surface-base));
   --ui-glint: color-mix(in srgb, var(--ui-lift) 32%, transparent);
   --ui-sheen: radial-gradient(150% 130% at 50% -25%, color-mix(in srgb, var(--ui-lift) 6%, transparent) 0%, color-mix(in srgb, var(--ui-lift) 2%, transparent) 55%, transparent 100%);
 }
