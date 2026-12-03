@@ -161,8 +161,7 @@ export function routeLink(href: string, context?: { threadId?: string; projectId
     }
     const pullRequest = parseGitHubPullRequestUrl(route.url)
     if (pullRequest && typeof window !== 'undefined' && typeof window.mousse?.pullRequests?.view === 'function') {
-      openViewedPullRequest(pullRequest, context?.threadId ?? store.activeThreadId)
-      store.openSurfaceKind('pullRequest')
+      openViewedPullRequest(pullRequest)
       return true
     }
     const tabId = store.addBrowserTab(store.activeThreadId)

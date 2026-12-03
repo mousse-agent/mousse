@@ -58,7 +58,11 @@ export function surfaceTabItems(input: {
     key: `files:${path}`, view: 'files', label: path.replace(/\\/g, '/').split('/').pop() || path,
     title: path, resourceId: path, closable: true
   }))
-  for (const kind of input.opened) {
+  // Browser and Terminal can have tabs created while their thread is in the background.
+  const kinds = [...input.opened]
+  if (input.browsers.length && !kinds.includes('browser')) kinds.push('browser')
+  if (input.terminals.length && !kinds.includes('terminal')) kinds.push('terminal')
+  for (const kind of kinds) {
     if (kind === 'terminal') {
       // Numbered by position from the second: "Terminal", "Terminal 2", ...
       let plain = 0

@@ -1,22 +1,33 @@
 import type { StateCreator, StoreMutatorIdentifier } from 'zustand'
 import type { MainView } from '../../shared/types'
+import type { PullRequestIdentity } from '../../shared/pullRequests'
 
-/** The side panel as one thread left it: open or closed, and the tab in front. */
+/** The side panel as one thread left it. Older workspaces saved only `open` and `view`. */
 export interface SavedThreadPanel {
   open: boolean
   view: MainView
+  openedSurfaceKinds?: MainView[]
+  viewedPullRequest?: PullRequestIdentity | null
 }
 
 export interface ThreadPanelFields {
   activeThreadId: string | null
+  profileReady: boolean
+  workspaceReady: boolean
   mainAreaOpen: boolean
   mainView: MainView
+  openedSurfaceKinds: MainView[]
+  viewedPullRequest: PullRequestIdentity | null
   /** Each thread's side panel, by thread id. */
   panelByThread: Record<string, SavedThreadPanel>
 }
 
 /** Threads remembered; the least recently left are forgotten first. */
 export const MAX_SAVED_THREAD_PANELS = 300
+
+export function hasThreadPanel(state: Pick<ThreadPanelFields, 'mainAreaOpen' | 'mainView' | 'openedSurfaceKinds' | 'viewedPullRequest'>): boolean {
+  return state.mainAreaOpen || state.mainView !== 'browser' || state.openedSurfaceKinds.length > 0 || state.viewedPullRequest !== null
+}
 
 /**
  * Completes an update that switches threads: the thread being left keeps its panel as it was, and the thread
@@ -30,26 +41,36 @@ export function withThreadPanel<T extends ThreadPanelFields>(before: T, patch: P
   const leaving = before.activeThreadId
   const entering = patch.activeThreadId ?? null
   let panelByThread = before.panelByThread
-  if (leaving !== null) {
+  const keepPanel = hasThreadPanel(before)
+  if (leaving !== null && (keepPanel || before.panelByThread[leaving])) {
     panelByThread = { ...before.panelByThread }
     delete panelByThread[leaving]
-    panelByThread[leaving] = { open: before.mainAreaOpen, view: before.mainView }
+    if (keepPanel) panelByThread[leaving] = {
+      open: before.mainAreaOpen,
+      view: before.mainView,
+      openedSurfaceKinds: before.openedSurfaceKinds,
+      viewedPullRequest: before.viewedPullRequest
+    }
     const keys = Object.keys(panelByThread)
     for (const key of keys.slice(0, Math.max(0, keys.length - MAX_SAVED_THREAD_PANELS))) delete panelByThread[key]
   }
-  const saved = (entering === null ? undefined : before.panelByThread[entering])
-    ?? (before.mainView === 'subagent' ? { open: false, view: 'browser' as const }
-      : leaving !== null ? { open: false, view: before.mainView } : undefined)
+  const saved = entering === null ? undefined : before.panelByThread[entering]
+  // The cold start loads the last active panel before it knows which thread to show.
+  if (!saved && entering !== null && leaving === null && before.profileReady && !before.workspaceReady) return patch
+  const view = saved?.view ?? 'browser'
+  const openedSurfaceKinds = saved?.openedSurfaceKinds
+    ?? (saved?.open && view !== 'documents' && view !== 'subagent' ? [view] : [])
   // An update that spreads the whole state names every field (and the same map): only a changed value is its own.
   const spread = patch.panelByThread === before.panelByThread
-  const own = (key: 'mainAreaOpen' | 'mainView') => patch[key] !== undefined && (!spread || patch[key] !== before[key])
-  const setsOpen = own('mainAreaOpen')
-  const setsView = own('mainView')
+  const own = (key: 'mainAreaOpen' | 'mainView' | 'openedSurfaceKinds' | 'viewedPullRequest') =>
+    patch[key] !== undefined && (!spread || patch[key] !== before[key])
   return {
     ...patch,
     ...(panelByThread !== before.panelByThread ? { panelByThread } : {}),
-    ...(saved && !setsOpen ? { mainAreaOpen: saved.open } : {}),
-    ...(saved && !setsView ? { mainView: saved.view } : {})
+    ...(!own('mainAreaOpen') ? { mainAreaOpen: saved?.open ?? false } : {}),
+    ...(!own('mainView') ? { mainView: view } : {}),
+    ...(!own('openedSurfaceKinds') ? { openedSurfaceKinds } : {}),
+    ...(!own('viewedPullRequest') ? { viewedPullRequest: saved?.viewedPullRequest ?? null } : {})
   }
 }
 

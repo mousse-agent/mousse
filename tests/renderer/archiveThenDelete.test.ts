@@ -23,7 +23,7 @@ vi.mock('../../src/renderer/lib/computers', async (importOriginal) => ({
 const at = '2026-10-25T10:00:00.000Z'
 const thread = (id: string, over: Partial<Thread> = {}): Thread => ({ id, name: `Thread ${id}`, createdAt: at, updatedAt: at, startedAt: at, order: 0, ...over })
 
-const appKeys = ['projects', 'threads', 'activeThreadId', 'threadsSidebarView', 'threadFeedOrder'] as const
+const appKeys = ['projects', 'threads', 'activeThreadId', 'threadsSidebarView', 'threadFeedOrder', 'panelByThread'] as const
 const appOriginal = Object.fromEntries(appKeys.map((key) => [key, useAppStore.getState()[key]]))
 
 let host: HTMLDivElement
@@ -175,11 +175,14 @@ describe('the Archived section', () => {
   })
 
   it('keeps the dialog open with the reason when a delete is refused, holding only what is left', async () => {
+    const panel = { open: true, view: 'pullRequest' as const, viewedPullRequest: { host: 'github.com', nameWithOwner: 'org/repo', number: 1 } }
+    useAppStore.setState({ panelByThread: { old1: panel, old2: panel, [`${LAPTOP}:far`]: panel } })
     refuse.old1 = 'A run is still stopping.'
     await deleteAllFromMenu()
     await click(document.querySelector<HTMLElement>('[data-testid="archived-delete-confirm"]'))
     expect(deleted).not.toContain('old1')
     expect(deleted).toContain('old2')
+    expect(useAppStore.getState().panelByThread).toEqual({ old1: panel })
     const alert = document.querySelector('[data-testid="archived-delete-error"]')
     expect(alert?.getAttribute('role')).toBe('alert')
     expect(alert?.textContent).toBe('“Old one” was not deleted: A run is still stopping.')

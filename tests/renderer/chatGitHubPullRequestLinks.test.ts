@@ -9,9 +9,10 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { PullRequestDetail, PullRequestIdentity } from '../../src/shared/pullRequests'
 import { Markdown } from '../../src/renderer/chat/components/agent-elements/markdown'
+import { MainViewTabs } from '../../src/renderer/components/MainViewTabs'
 import { PullRequestPanel } from '../../src/renderer/components/PullRequestPanel'
 import { useAppStore } from '../../src/renderer/stores/appStore'
-import { clearViewedPullRequest, useGitPullRequestStore } from '../../src/renderer/stores/pullRequestStore'
+import { useGitPullRequestStore } from '../../src/renderer/stores/pullRequestStore'
 import { parseGitHubPullRequestUrl } from '../../src/renderer/utils/chatLinks'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -85,7 +86,6 @@ beforeEach(() => {
 })
 
 afterEach(() => {
-  clearViewedPullRequest()
   act(() => root.unmount())
   host.remove()
   vi.unstubAllGlobals()
@@ -143,7 +143,53 @@ describe('clicking a GitHub pull request link in chat', () => {
     const back = host.querySelector<HTMLButtonElement>('button[aria-label="Back to this thread’s pull request"]')
     expect(back).not.toBeNull()
     await act(async () => { back!.click() })
-    expect(useGitPullRequestStore.getState().viewedPullRequest).toBeNull()
+    expect(host.querySelector('button[aria-label="Back to this thread’s pull request"]')).toBeNull()
+  })
+
+  it('restores each thread’s linked PR, other tabs and selected tab', async () => {
+    const app = useAppStore.getState()
+    const switchTo = (id: string) => act(async () => app.switchToThread(id))
+    const tabs = () => [...host.querySelectorAll('nav[aria-label="Main area view"] .main-view-tab-select')].map((button) => button.textContent)
+    const selected = () => host.querySelector('nav [aria-current="page"]')?.textContent
+    const clickPullRequest = async (number: number) => {
+      await act(async () => {
+        root.render(createElement('div', null,
+          createElement(Markdown, { content: `[Open PR](https://github.com/external/project/pull/${number})` }),
+          createElement(MainViewTabs),
+          createElement(PullRequestPanel)
+        ))
+      })
+      await act(async () => { host.querySelector('a')!.click() })
+      await vi.waitFor(() => expect(host.textContent).toContain(`PR ${number} in external/project`))
+    }
+
+    act(() => app.openSurfaceKind('files'))
+    await clickPullRequest(7)
+    expect(tabs()).toEqual(['Files', 'Pull request'])
+
+    await switchTo('thread-2')
+    expect(tabs()).toEqual([])
+    expect(useAppStore.getState().mainAreaOpen).toBe(false)
+    act(() => {
+      app.openSurfaceKind('git')
+      app.openSurfaceKind('sideChats')
+    })
+    await clickPullRequest(8)
+    expect(tabs()).toEqual(['Changes', 'Side chats', 'Pull request'])
+
+    await switchTo('thread-1')
+    expect(tabs()).toEqual(['Files', 'Pull request'])
+    expect(selected()).toBe('Pull request')
+    expect(host.textContent).toContain('PR 7 in external/project')
+    await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="Close Pull request"]')!.click() })
+
+    await switchTo('thread-2')
+    expect(tabs()).toEqual(['Changes', 'Side chats', 'Pull request'])
+    expect(selected()).toBe('Pull request')
+    expect(host.textContent).toContain('PR 8 in external/project')
+    await switchTo('thread-1')
+    expect(tabs()).toEqual(['Files'])
+    expect(selected()).toBe('Files')
   })
 
   it('keeps non-PR GitHub links opening in the Browser panel and bot-chat PR links opening externally', async () => {

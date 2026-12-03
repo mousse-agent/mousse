@@ -114,6 +114,32 @@ describe("each thread's side panel", () => {
     useAppStore.setState({ activeThreadId: 'B', mainAreaOpen: false, panelByThread: { B: { open: true, view: 'files' } } })
     expect(panel()).toEqual({ open: false, view: 'git' })
   })
+
+  it('loads the saved tabs only for their owning thread after a profile reload', () => {
+    const saved = new Map<string, string>()
+    vi.stubGlobal('window', { localStorage: { getItem: (key: string) => saved.get(key) ?? null, setItem: (key: string, value: string) => { saved.set(key, value) } } })
+    const { activateProfile, setActiveThreadId, openSurfaceKind } = useAppStore.getState()
+    try {
+      activateProfile('with-panels')
+      setActiveThreadId('A')
+      openSurfaceKind('files')
+      setActiveThreadId('B')
+      openSurfaceKind('pullRequest')
+      const viewedPullRequest = { host: 'github.com', nameWithOwner: 'a/b', number: 7 }
+      useAppStore.setState({ viewedPullRequest })
+
+      activateProfile('other-profile')
+      activateProfile('with-panels')
+      setActiveThreadId('C')
+      expect(useAppStore.getState()).toMatchObject({ mainAreaOpen: false, openedSurfaceKinds: [], viewedPullRequest: null })
+      setActiveThreadId('B')
+      expect(useAppStore.getState()).toMatchObject({ mainAreaOpen: true, openedSurfaceKinds: ['pullRequest'], viewedPullRequest })
+      setActiveThreadId('A')
+      expect(useAppStore.getState()).toMatchObject({ mainAreaOpen: true, openedSurfaceKinds: ['files'], viewedPullRequest: null })
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
 })
 
 describe('view fallbacks when a surface or document closes', () => {
@@ -167,10 +193,10 @@ describe('old agent references', () => {
     useAppStore.setState({ activeThreadId: 'current', mainView: 'files', mainAreaOpen: false, openedSurfaceKinds: ['files'] })
   })
 
-  it('opens the thread that owns the agent and leaves the main area alone', () => {
+  it('opens the thread that owns the agent with that thread’s own panel', () => {
     openChatReference(agentRef({ threadId: 'owner' }))
     expect(select).toHaveBeenCalledWith('owner')
-    expect(useAppStore.getState()).toMatchObject({ activeThreadId: 'owner', mainView: 'files', mainAreaOpen: false, openedSurfaceKinds: ['files'] })
+    expect(useAppStore.getState()).toMatchObject({ activeThreadId: 'owner', mainAreaOpen: false, openedSurfaceKinds: [] })
   })
 
   it('does nothing more when that thread is already open', () => {

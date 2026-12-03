@@ -407,6 +407,7 @@ describe('the Side chats panel of a thread on another computer', () => {
       ? Promise.resolve({ providers: [{ id: 'studio-pi', label: 'Pi on Studio', models: [{ id: 'big', label: 'Big Model' }] }], defaultModel: null })
       : never())
     useAppStore.setState({ activeThreadId: PARENT, threads: [there(PARENT, 'Fix the build')] })
+    useAppStore.getState().openSurfaceKind('sideChats')
     render()
     expect(text(host.querySelector('.side-chats-empty > p'))).toBe('Ask on the side. Nothing here joins this thread.')
 
