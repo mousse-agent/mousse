@@ -26,7 +26,7 @@ export const BOT_MESSAGE_REPEAT_WINDOW_MS = 60 * 60_000
 /** The most messages one thread sends a bot in an hour, since the owner last wrote to it (`agent_hops_exceeded`). */
 export const MAX_BOT_MESSAGES_UNANSWERED_BY_OWNER = 100
 /** Most characters of one message. */
-export const MAX_BOT_MESSAGE_CHARS = 2_000
+export const MAX_BOT_MESSAGE_CHARS = 16_000
 
 /** The key of the chat turn a bot's message starts: `botmsg:<sender's bot id>:<message id>`. */
 export const BOT_MESSAGE_KEY_PREFIX = 'botmsg:'

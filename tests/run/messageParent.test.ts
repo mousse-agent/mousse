@@ -47,16 +47,19 @@ describe('message_parent', () => {
     return { registry, call, notes, child: child.childThreadId }
   }
 
-  it('a read-only subagent\'s message reaches its parent as a note from it; the same text again is refused, a retry replays', async () => {
+  it('delivers a 16,000-character parent note, accepts the same text with a fresh key, and replays a retry', async () => {
     const { registry, call, notes, child } = await world()
     expect(registry.listForThread(child).map((tool) => tool.name)).toContain('message_parent')
-    const sent = JSON.parse((await call(child, { content: 'Blocked: which branch?', clientRequestId: 'r1' })).text)
+    const content = 'x'.repeat(16_000)
+    expect(await denied(call(child, { content: content + 'x' }))).toMatchObject({ message: expect.stringContaining('at most 16,000 characters') })
+    expect(notes('parent')).toHaveLength(0)
+    const sent = JSON.parse((await call(child, { content, clientRequestId: 'r1' })).text)
     expect(sent).toMatchObject({ threadId: 'parent', intent: 'note', attention: 'needed', replayed: false })
-    expect(notes('parent').map((row) => row.payload)).toEqual([expect.objectContaining({ senderThreadId: child, from: 'subagent', senderAccess: 'read_only', text: 'Blocked: which branch?' } satisfies Partial<AgentNotePayload>)])
+    expect(notes('parent').map((row) => row.payload)).toEqual([expect.objectContaining({ senderThreadId: child, from: 'subagent', senderAccess: 'read_only', text: content } satisfies Partial<AgentNotePayload>)])
 
-    expect(JSON.parse((await call(child, { content: 'Blocked: which branch?', clientRequestId: 'r1' })).text)).toMatchObject({ replayed: true })
-    expect(await denied(call(child, { content: 'Blocked: which branch?', clientRequestId: 'r2' }))).toMatchObject({ code: 'mousse_conflict', details: expect.objectContaining({ conflict: 'duplicate_message' }) })
-    expect(notes('parent')).toHaveLength(1)
+    expect(JSON.parse((await call(child, { content, clientRequestId: 'r2' })).text)).toMatchObject({ replayed: false })
+    expect(JSON.parse((await call(child, { content, clientRequestId: 'r1' })).text)).toMatchObject({ replayed: true })
+    expect(notes('parent').map((row) => (row.payload as AgentNotePayload).text)).toEqual([content, content])
   })
 
   it('a thread with no parent does not list it, and a call is refused', async () => {
