@@ -27,6 +27,23 @@
       "expiresAt": "2026-12-03T12:25:18.147Z"
     },
     {
+      "task": "codex-direct-one-shots-and-title-effort",
+      "session": "Animatrix-22e0ba",
+      "machine": "Animatrix",
+      "branch": "codex-direct-one-shots-and-title-effort",
+      "paths": [
+        "src/mms/harness/vendors/codex/",
+        "src/mms/harness/drivers/codex.ts",
+        "src/mms/models/modelCandidates.ts",
+        "src/mms/orchestrator/OrchestratorService.ts",
+        "src/renderer/components/settings/AgentsSettings.tsx",
+        "src/renderer/components/settings/SettingsModelPicker.tsx",
+        "src/renderer/components/ModelFamilyMenu.tsx"
+      ],
+      "claimedAt": "2026-12-03T20:28:20.794Z",
+      "expiresAt": "2026-12-03T22:28:20.794Z"
+    },
+    {
       "task": "files-3d-preview",
       "session": "Animatrix-017b04",
       "machine": "Animatrix",
