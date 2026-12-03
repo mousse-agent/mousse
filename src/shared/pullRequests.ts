@@ -334,12 +334,14 @@ export interface PullRequestPushTarget {
   reason: string | null
 }
 
-/** What a watch does when its pull request changes: nothing, or tell the thread with a line in it. It never wakes the agent. */
 /**
- * `notify`: the thread gets a notice for each change. `event`: an automation wakes on the changes and the thread gets no
- * notice (set by the daemon only, for a thread-event automation; `notify` serves it too).
+ * What a watch does when its pull request changes:
+ * - `notify`: the thread gets a passive notice line (never wakes the agent).
+ * - `event`: an automation wakes on the changes and the thread gets no notice (`notify` and `wake` serve it too).
+ * - `wake`: started by the thread's agent (`watch_pull_request`); wakes the thread via its inbox (`thread_wake`) on
+ *   checks, new or edited reviews/comments, merge conflicts, and merge/close, with a consecutive remark-only cap.
  */
-export type PullRequestWatchMode = 'off' | 'notify' | 'event'
+export type PullRequestWatchMode = 'off' | 'notify' | 'event' | 'wake'
 
 /** One page-bounded read of line comments: `drained` says the read reached the end; otherwise it continues at `nextPage`. */
 export interface LineCommentRead {
@@ -356,6 +358,7 @@ export interface LineCommentRead {
 export type PullRequestWatchEnd =
   | 'merged'
   | 'closed'
+  | 'wake_limit'
   | 'id_cap'
   | 'read_failures'
   | 'not_found'

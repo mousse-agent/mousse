@@ -114,6 +114,7 @@ import { steerReleaseWindow, steerStrategy, stopStrategy, type SteerDelivery } f
 import { runningListText, runningNote, type RunningRegistry, type RunningScope, type RunningThreadInfo, type RunningViewer } from '../running/RunningRegistry'
 import type { MonitorSummary, ThreadMonitors } from '../monitors/ThreadMonitors'
 import type { ThreadWakes } from '../wakes/ThreadWakes'
+import { PR_WATCH_BACKGROUND_PREFIX, type PullRequestWatchService } from '../git/PullRequestWatchService'
 import { PROVIDER_BACKGROUND_ID, type ThreadBackgroundWork } from '../../shared/backgroundWork'
 import { oneLineLabel, type ArchiveBlocker, type ArchiveBlockerKind } from '../../shared/archiveBlockers'
 import { agentMessage, AppToolTurns, createAppToolRegistry, type AgentAccessResult, type LacksReport, McpToolError, type BotAppToolDeps, type BotMemoryToolHost, type AgentApprovalResult, type OwnerReplyResult, type AgentArchiveResult, type AgentArchiveOwnResult, type AgentCreatedThread, type AgentRemoteThreadRequest, type AgentRemoteThreadResult, type RemoteProjectCandidate, type AgentQueueCommand, type AgentQueueResult, type AgentScheduleHost, type AgentRunCommandResult, type AgentSendResult, type AgentThreadRequest, type ApprovalRequestInfo, type AppToolHost, type RemoteThreadsHost, type AppToolTurn, type McpCaller, type QueueSnapshot, type ToolRegistry, userMcpProxy } from '../run/mcp/appTools'
@@ -2231,6 +2232,7 @@ export class OrchestratorService extends EventEmitter {
 
   /** Threads' agents' own wake-ups (`wake`): shown with the thread's background work, and cancelled by its Stop. */
   private threadWakes: ThreadWakes | null = null
+  private pullRequestWatch: PullRequestWatchService | null = null
 
   setThreadWakes(wakes: ThreadWakes | null): void {
     this.threadWakes = wakes
@@ -2238,7 +2240,11 @@ export class OrchestratorService extends EventEmitter {
 
   /** The thread's agent has a wake-up still to come. */
   hasThreadWake(threadId: string): boolean {
-    return this.threadWakes?.has(threadId) ?? false
+    return (this.threadWakes?.has(threadId) ?? false) || Boolean(this.pullRequestWatch?.activeAgentWatch(threadId))
+  }
+
+  setPullRequestWatch(watch: PullRequestWatchService | null): void {
+    this.pullRequestWatch = watch
   }
 
   /** The thread's background work at a glance (counts and the latest event), or undefined when nothing runs. */
@@ -2273,9 +2279,20 @@ export class OrchestratorService extends EventEmitter {
       startedAt: wake.setAt,
       until: wake.dueAt
     }))
+    const prWatch = this.pullRequestWatch?.activeAgentWatch(threadId)
+    const prWatchItems = prWatch
+      ? [{
+          id: prWatch.id,
+          kind: 'wake' as const,
+          description: `Watching ${prWatch.pr.nameWithOwner}#${prWatch.pr.number}`,
+          waitsFor: `when ${prWatch.pr.nameWithOwner}#${prWatch.pr.number} updates`,
+          startedAt: prWatch.startedAt,
+          until: ''
+        }]
+      : []
     return {
       threadId,
-      items: [...items, ...wakes],
+      items: [...items, ...wakes, ...prWatchItems],
       providerWork: this.providerBackground.has(threadId),
       ...(latest ? { latest } : {}),
       ...(this.runEngine ? { busy: this.threadBusy(this.runEngine, threadId) } : {})
@@ -2309,6 +2326,7 @@ export class OrchestratorService extends EventEmitter {
    */
   async stopBackground(threadId: string, id: string): Promise<boolean> {
     if (id === PROVIDER_BACKGROUND_ID) return this.providerBackground.has(threadId) ? this.stopProviderWork(threadId) : false
+    if (id === `${PR_WATCH_BACKGROUND_PREFIX}${threadId}`) return Boolean(this.pullRequestWatch?.stopAgentWatch(threadId).wasWatching)
     if (this.threadWakes?.cancel(threadId, id)) return true
     return Boolean(this.monitors?.stopByPerson(threadId, id))
   }
@@ -5413,6 +5431,7 @@ export class OrchestratorService extends EventEmitter {
       running: (turn) => this.runningText(turn, 'list'),
       monitors: () => this.monitors ?? undefined,
       threadWakes: () => this.threadWakes ?? undefined,
+      pullRequestWatch: () => this.pullRequestWatch ?? undefined,
       web: new WebTools(this.providerAuth.credentials),
       devGui: new DevGuiTools(),
       appletPreview: () => appletPreviewService(),
@@ -7528,6 +7547,10 @@ export class OrchestratorService extends EventEmitter {
       for (const wake of this.threadWakes?.list(id) ?? []) {
         const brief = oneLineLabel(wake.brief, 120)
         add({ kind: 'wake', label: 'Wake-up', itemId: wake.wakeId, at: wake.dueAt, ...(brief ? { brief } : {}) })
+      }
+      const prWatch = this.pullRequestWatch?.activeAgentWatch(id)
+      if (prWatch) {
+        add({ kind: 'wake', label: `Watching ${prWatch.pr.nameWithOwner}#${prWatch.pr.number}`, itemId: prWatch.id })
       }
       if (this.providerBackground.has(id) && !found.has('provider')) add({ kind: 'provider', label: 'Background work' })
       // Its saved approval requests are among them, told apart by `approval`.

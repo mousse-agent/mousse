@@ -15,8 +15,12 @@ import {
   dropPendingDeliveries,
   evaluatePullRequestWatch,
   formatPullRequestNotice,
+  formatPullRequestWakeEndNotice,
+  formatPullRequestWakeLabel,
+  formatPullRequestWakeNotice,
   hostTimestamp,
   initialWatchState,
+  MAX_CONSECUTIVE_REMARK_WAKES,
   NOTICE_PR_BYTES,
   prepareDeliveries,
   RECONCILE_MS,
@@ -338,13 +342,67 @@ describe('ending', () => {
     expect(evaluate(state, detail({ state: 'closed' }))).toMatchObject({ ended: 'closed', changes: [] })
   })
 
-  it('never ends a watch because of how many comments came: a busy discussion is not a loop of wakes', () => {
+  it('never ends a notify watch because of how many comments came: a busy discussion is not a loop of wakes', () => {
     let state = baselined()
     for (let index = 0; index < 30; index++) {
       const result = evaluate(state, detail(), [comment(`c${index}`, { createdAt: T(10 + index) })])
       expect(result.ended).toBeNull()
       state = result.next
     }
+  })
+
+  it('in wake mode, caps consecutive remark-only updates and resets on push, check, or conflict progress', () => {
+    let state = baselined()
+    for (let index = 0; index < MAX_CONSECUTIVE_REMARK_WAKES - 1; index++) {
+      const result = evaluatePullRequestWatch(state, detail(), [comment(`c${index}`, { createdAt: T(10 + index) })], 'me', START + 60_000, { mode: 'wake' })
+      expect(result.ended).toBeNull()
+      state = result.next
+    }
+    // A check passing resets the consecutive remark counter.
+    const progress = evaluatePullRequestWatch(state, detail({ checkRuns: [check('ci', 'passing')] }), [], 'me', START + 60_000, { mode: 'wake' })
+    expect(progress.next.remarkWakes).toBe(0)
+    state = progress.next
+
+    // Conflict resolution (conflicting -> clean) resets remarkWakes; transient unknown does not.
+    state = evaluatePullRequestWatch(state, detail({ checkRuns: [check('ci', 'passing')], mergeState: 'conflicting' }), [], 'me', START + 60_000, { mode: 'wake' }).next
+    state = evaluatePullRequestWatch(state, detail({ checkRuns: [check('ci', 'passing')], mergeState: 'conflicting' }), [comment('c_conflict', { createdAt: T(50) })], 'me', START + 60_000, { mode: 'wake' }).next
+    expect(state.remarkWakes).toBe(1)
+    state = evaluatePullRequestWatch(state, detail({ checkRuns: [check('ci', 'passing')], mergeState: 'unknown' }), [], 'me', START + 60_000, { mode: 'wake' }).next
+    expect(state.remarkWakes).toBe(1)
+    state = evaluatePullRequestWatch(state, detail({ checkRuns: [check('ci', 'passing')], mergeState: 'clean' }), [], 'me', START + 60_000, { mode: 'wake' }).next
+    expect(state.remarkWakes).toBe(0)
+
+    for (let index = 0; index < MAX_CONSECUTIVE_REMARK_WAKES; index++) {
+      const result = evaluatePullRequestWatch(state, detail({ checkRuns: [check('ci', 'passing')] }), [comment(`d${index}`, { createdAt: T(100 + index) })], 'me', START + 60_000, { mode: 'wake' })
+      if (index < MAX_CONSECUTIVE_REMARK_WAKES - 1) expect(result.ended).toBeNull()
+      else expect(result.ended).toBe('wake_limit')
+      state = result.next
+    }
+  })
+
+  it('reports merge conflicts once per head, ignores unknown while computing, and formats wake notices', () => {
+    let state = baselined(detail({ mergeState: 'clean' }))
+    const conflict = evaluate(state, detail({ mergeState: 'conflicting' }))
+    expect(kinds(conflict.changes)).toEqual(['conflicting'])
+    expect(formatPullRequestNotice(conflict.changes, detail())).toContain('merge conflicts')
+    state = conflict.next
+
+    // Still conflicting or transiently unknown: no duplicate report.
+    expect(evaluate(state, detail({ mergeState: 'conflicting' })).changes).toEqual([])
+    const unknown = evaluate(state, detail({ mergeState: 'unknown' }))
+    expect(unknown.changes).toEqual([])
+    expect(evaluate(unknown.next, detail({ mergeState: 'conflicting' })).changes).toEqual([])
+
+    // Pushing a new head that still conflicts reports once for the new head.
+    const moved = evaluate(state, detail({ headSha: 'bbbbbbb2222222222222222222222222222222bb', mergeState: 'conflicting' }))
+    expect(kinds(moved.changes)).toEqual(['conflicting'])
+
+    const wakeText = formatPullRequestWakeNotice(moved.changes, detail(), { wakeId: 'w1' })
+    expect(wakeText).toContain('<mousse_notice kind="thread_wake" ref="w1">')
+    expect(wakeText).toContain('merge conflicts')
+    expect(wakeText).toContain('unwatch_pull_request')
+    expect(formatPullRequestWakeLabel(moved.changes, detail().identity)).toBe('Following up · acme/app#7 · merge conflict')
+    expect(formatPullRequestWakeEndNotice('merged', detail(), 'w2')).toContain('was merged, so Mousse stopped watching it')
   })
 })
 

@@ -155,6 +155,7 @@ async function snapshotOf(kind: TurnKind) {
       quickActions: {} as never,
       monitors: () => ({}) as never,
       threadWakes: () => ({}) as never,
+      pullRequestWatch: () => ({}) as never,
       secrets: () => ({}) as never,
       terminals: () => ({ list: () => [], output: () => undefined, mask: (text: string) => text }) as never,
       appearance: () => ({}) as never,

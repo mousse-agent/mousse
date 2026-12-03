@@ -27,6 +27,7 @@ import { monitorTools } from './monitors'
 import { profilerTools } from './profiler'
 import { projectGitTools } from './projectGit'
 import { quickActionTools, runningTools } from './quickActions'
+import { pullRequestWatchTools } from './pullRequestWatch'
 import { REQUEST_ANSWER_KINDS, requestAnswerTool } from './requestAnswer'
 import { ToolRegistry, type ToolAccessPolicy, type ToolRegistryOptions } from './registry'
 import { scheduleTools } from './schedules'
@@ -243,7 +244,7 @@ export function createAppToolRegistry(input: {
   add('thread', threads.filter((tool) => tool.name !== 'thread_create'))
   add('schedules', [...(engine ? scheduleTools(host, engine) : []), ...automationTools(host)])
   add('skills', skillTools(host))
-  add('quickActions', [...quickActionTools(host), ...runningTools(host), ...monitorTools(host)])
+  add('quickActions', [...quickActionTools(host), ...runningTools(host), ...monitorTools(host), ...pullRequestWatchTools(host)])
   add('devGui', devGuiTools(host))
   add('web', webTools(host))
   add('browser', browserTools(host))

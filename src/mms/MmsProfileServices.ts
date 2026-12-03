@@ -1953,12 +1953,16 @@ export class MmsProfileServices {
       codeHost: this.gitService.codeHost,
       // The project's checkout names the repository every worktree of it shares, and exists whatever happens to a worktree.
       folderFor: (threadId) => resolveThreadProjectPath(this.projects, this.threads, threadId) ?? null,
+      checkoutFolderFor: (threadId) => this.orchestrator.mcpToolHost().gitFolderOf?.({ threadId }) ?? null,
       isAvailable: (threadId) => {
         const record = this.threads.lifecycleStore.get(threadId)
         return !record || record.state === 'active'
       },
       runStore: () => this.runEngine.store,
       notify: (threadId, text, messageId) => this.orchestrator.noteThreadUpdate(threadId, text, { messageId }),
+      wake: (threadId, payload, key) => { postNote(this.runEngine, key, payload, threadId) },
+      projectFolders: () => this.projects.listProjects().map((project) => project.path),
+      onChanged: (threadId) => this.orchestrator.backgroundWorkChanged(threadId),
       noteStates: (details) => { this.threads.notePullRequestStates(details) },
       onRunEnd: (listener) => {
         const handler = (event: ThreadEvent): void => {
@@ -1969,6 +1973,7 @@ export class MmsProfileServices {
         return () => { this.orchestrator.off('run-event', handler) }
       }
     })
+    this.orchestrator.setPullRequestWatch(this.pullRequestWatch)
     // A bot's wakes on a thread look when its run ends or it is archived, not only at the next tick. The run's end is
     // told before its turn lets go of the thread, and its next run may start at once: the wakes take the outcome from
     // this event, not from how the thread stands.
