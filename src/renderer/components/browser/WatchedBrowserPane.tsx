@@ -164,8 +164,8 @@ function inputLine(health: ChannelHealth | undefined, note: { text: string; at: 
 function PageDialog({ dialog, canAnswer, hint, answer }: { dialog: WatchedBrowserDialog; canAnswer: boolean; hint?: string; answer(accept: boolean, text?: string): void }) {
   const [text, setText] = useState(dialog.defaultPrompt ?? '')
   const leaving = dialog.type === 'beforeunload'
-  return <div className="watched-browser-dialog" role="alertdialog" aria-label="The page asks">
-    <div className="watched-browser-dialog-card">
+  return <div className="ui-modal-overlay watched-browser-dialog" role="alertdialog" aria-label="The page asks">
+    <div className="ui-modal-surface watched-browser-dialog-card">
       <p className="watched-browser-dialog-message">{leaving ? 'Leave this page? Changes you made may not be saved.' : dialog.message || 'The page asks you to continue.'}</p>
       {dialog.type === 'prompt' && <input aria-label="Your answer" value={text} maxLength={4096} disabled={!canAnswer} onChange={(event) => setText(event.target.value)}
         onKeyDown={(event) => { if (event.key === 'Enter') answer(true, text) }} />}
@@ -191,8 +191,8 @@ export function filesAskText(chooser: { multiple: boolean; site?: string }): str
  */
 function FileRequest({ chooser, choose, cancel }: { chooser: { multiple: boolean; site?: string }; choose?(): void; cancel(): void }) {
   const asks = filesAskText(chooser)
-  return <div className="watched-browser-dialog" role="dialog" aria-label={asks}>
-    <div className="watched-browser-dialog-card">
+  return <div className="ui-modal-overlay watched-browser-dialog" role="dialog" aria-label={asks}>
+    <div className="ui-modal-surface watched-browser-dialog-card">
       <p className="watched-browser-dialog-message">{asks}.</p>
       <p className="watched-browser-dialog-hint">{choose ? 'Only what you choose goes to the page.' : 'Choose files on the computer the browser is on.'}</p>
       <div className="watched-browser-dialog-actions">

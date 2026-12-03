@@ -195,15 +195,22 @@ html[data-theme='solarized-dark'] {
    leans to the accent by the same mild amount (about #111113 for a #111111 gray) at the brightness it had. */
 html[data-theme='blacksphere-plus'] {
   --ui-lift: color-mix(in srgb, var(--accent) 25%, white);
-  --ui-raised: color-mix(in srgb, var(--ui-lift) 7%, var(--surface-base));
+  --ui-raised: color-mix(in srgb, var(--ui-lift) 4.5%, var(--surface-base));
+  /* Selection keeps the step it had over the former, lighter raised fill. */
+  --ui-selected-fill: color-mix(in srgb, var(--accent) 18%, color-mix(in srgb, var(--text-primary) 7%, var(--surface-base)));
   --ui-hover: color-mix(in srgb, var(--ui-lift) 6%, transparent);
   --ui-pressed: color-mix(in srgb, var(--ui-lift) 10%, transparent);
   --main-tab-selected: color-mix(in srgb, var(--ui-lift) 9%, transparent);
   --ui-glint: color-mix(in srgb, var(--ui-lift) 55%, transparent);
-  --ui-sheen: radial-gradient(125% 80% at 50% -10%, color-mix(in srgb, var(--ui-lift) 16%, transparent) 0%, color-mix(in srgb, var(--ui-lift) 4%, transparent) 36%, transparent 66%);
+  --ui-sheen: radial-gradient(125% 80% at 50% -10%, color-mix(in srgb, var(--ui-lift) 10%, transparent) 0%, color-mix(in srgb, var(--ui-lift) 2.5%, transparent) 36%, transparent 66%);
   --ui-line: rgba(255, 255, 255, 0.075);
   --ui-line-strong: rgba(255, 255, 255, 0.13);
   --ui-aura-strength: 0.16;
+}
+
+/* The composer's / list sits inside the composer, which lifts --ui-raised; --ui-menu-fill keeps the popover fill. */
+html .composer-command-suggestions {
+  background: var(--ui-menu-fill);
 }
 
 /* Solarized text is dim: an accent tint either vanishes or drops the selected
@@ -831,11 +838,33 @@ html .chat-primary-button {
 }
 
 /* ---------- Floating surfaces ---------- */
-html .threads-context-menu,
-html .composer-workspace-menu {
+/* The one popover and menu fill. Set on html, so it is the theme's raised fill even inside the composer, which lifts
+   --ui-raised for itself. */
+html {
+  --ui-menu-fill: var(--ui-raised);
+}
+
+/* Every menu and popover: one raised surface, hairline edge, specular light and the menu drop. Each keeps only its
+   own place, size and padding. */
+html :is(
+  .threads-context-menu,
+  .composer-workspace-menu,
+  .bot-menu,
+  .bot-model-pop,
+  .bot-tasks-popover,
+  .bot-grant-pick,
+  .side-card-git-popover,
+  .side-card-device-menu,
+  .files-places-menu,
+  .browser-menu,
+  .chat-mention-menu > div,
+  .chat-network-actions > div,
+  .chat-network-publish[open]
+) {
   border: 1px solid var(--ui-line-strong);
   border-radius: var(--ui-menu-radius);
-  box-shadow: var(--ui-menu-drop);
+  background: var(--ui-menu-fill);
+  box-shadow: var(--ui-specular), var(--ui-menu-drop);
 }
 
 html .threads-context-menu-item,
