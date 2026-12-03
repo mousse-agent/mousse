@@ -44,20 +44,6 @@
       "expiresAt": "2026-12-03T14:16:32.752Z"
     },
     {
-      "task": "fix-handoff-attachment-budget",
-      "session": "Animatrix-c94a90",
-      "machine": "Animatrix",
-      "branch": "fix-handoff-attachment-budget",
-      "paths": [
-        "src/mms/run/handoff/budget.ts",
-        "tests/run/handoffBudget.test.ts",
-        "tests/run/handoffService.test.ts",
-        "docs/run-engine/SPEC.md"
-      ],
-      "claimedAt": "2026-12-03T12:14:29.611Z",
-      "expiresAt": "2026-12-03T14:14:29.611Z"
-    },
-    {
       "task": "fix-thread-title-naming",
       "session": "Animatrix-cd3453",
       "machine": "Animatrix",
