@@ -15,6 +15,8 @@ import { parseThreadLink, threadLink } from "../../../../shared/threadLink";
 import { parseQualifiedId } from "../../../../shared/threadRef";
 import { LinkLabel, threadLinkLabel } from "./link-label-view";
 import { ThreadChip } from "../../../components/ThreadChip";
+import { BotTag } from "../../../components/bots/BotTag";
+import { parseBotLink } from "../../../../shared/botLink";
 import { promptSegments } from "./prompt-links";
 import { WithSentQuotes } from "../../../components/QuotePill";
 import { Bot, File as FileIcon, IconPhoto } from "../../../lib/icons";
@@ -311,6 +313,8 @@ function PromptText({ text, chips }: { text: string; chips?: SentChipResolver })
         if (segment.kind === "text") return <Fragment key={i}>{withSentChips(segment.text, chips, String(i))}</Fragment>;
         const threadId = parseThreadLink(segment.href);
         if (threadId) return <ThreadChip key={i} threadId={threadId} label={threadLinkLabel(segment.href, segment.text)} />;
+        const botId = parseBotLink(segment.href);
+        if (botId) return <BotTag key={i} botId={botId}>{segment.text}</BotTag>;
         return (
           <a
             key={i}

@@ -77,13 +77,26 @@ const noteRow = (note: BotWindowLine): BotChatRow => (note.cut
   ? { kind: 'system', id: note.id, at: note.at, text: note.text, cut: true }
   : { kind: 'system', id: note.id, at: note.at, text: note.text, note: note.error ? 'error' : 'info' })
 
+/** Who sent a message in a run: another of the owner's bots (`botId`, as `botMessageFrom` has it), or an agent thread (`threadId`). */
+export interface BotExchangeSender { name: string; botId?: string; threadId?: string }
+
 /**
- * A run of messages the owner's other bots sent this bot, one after another (`botMessageFrom`), which the chat folds
- * behind one quiet line ("Coxy sent 2 messages") so they don't crowd out the owner's own conversation. `id`: its first
- * message's id, which stays as the run grows; `start` and `end`: its rows (`end` exclusive); `senders`: each bot once,
- * in the order they first wrote.
+ * A run of messages the owner's other bots or agent threads sent this bot, one after another (`botMessageFrom`,
+ * `fromThread`), which the chat folds behind one quiet line ("Coxy sent 2 messages") so they don't crowd out the
+ * owner's own conversation. `id`: its first message's id, which stays as the run grows; `start` and `end`: its rows
+ * (`end` exclusive); `senders`: each sender once, in the order they first wrote.
  */
-export interface BotExchange { id: string; start: number; end: number; senders: BotMessageFrom[] }
+export interface BotExchange { id: string; start: number; end: number; senders: BotExchangeSender[] }
+
+/** The sender of a row another bot or an agent thread sent this bot, else undefined. */
+function exchangeSender(row: BotChatRow): BotExchangeSender | undefined {
+  if (row.kind !== 'message') return undefined
+  const { message } = row
+  const from: BotMessageFrom | undefined = message.author === 'bot' ? botMessageFrom(message) : undefined
+  if (from) return { name: from.name, ...(from.botId ? { botId: from.botId } : {}) }
+  const thread = message.fromThread
+  return thread ? { name: thread.title?.trim() || 'A thread', threadId: thread.threadId } : undefined
+}
 
 /**
  * The runs of other bots' messages among `rows`. Any other row ends a run (the bot's reply, the owner's message, a
@@ -94,7 +107,7 @@ export function botExchanges(rows: readonly BotChatRow[], days: ReadonlyArray<{ 
   const runs: BotExchange[] = []
   let run: BotExchange | undefined
   rows.forEach((row, index) => {
-    const from = row.kind === 'message' && row.message.author === 'bot' ? botMessageFrom(row.message) : undefined
+    const from = exchangeSender(row)
     if (!from) { run = undefined; return }
     if (run && !days[index]?.day) {
       run.end = index + 1
@@ -107,8 +120,10 @@ export function botExchanges(rows: readonly BotChatRow[], days: ReadonlyArray<{ 
   return runs
 }
 
-/** One bot, by its id when both rows keep it, else by the name each holds. */
-const sameSender = (a: BotMessageFrom, b: BotMessageFrom) => (a.botId && b.botId ? a.botId === b.botId : a.name === b.name)
+/** One thread by its id; one bot by its id when both rows keep it, else by the name each holds. */
+const sameSender = (a: BotExchangeSender, b: BotExchangeSender) => (a.threadId || b.threadId
+  ? a.threadId === b.threadId
+  : a.botId && b.botId ? a.botId === b.botId : a.name === b.name)
 
 /** The quiet line an answer the owner tapped leaves in place of their bubble: "You answered “Flat B”". */
 export function tappedAnswerLine(label: string): string {
