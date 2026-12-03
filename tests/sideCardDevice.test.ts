@@ -227,7 +227,7 @@ describe('picking where a new chat runs', () => {
     const remoteOnly = draftProjectPlaces({ projectId: 'node-1:remote-x', worktreeEnabled: false, node }, listed, allReady)!
     expect(remoteOnly).toMatchObject({ source: { id: 'node-1:remote-x' }, here: false })
     expect([...remoteOnly.computers]).toEqual([[node, 'yes']])
-    expect(runOnRows({ localName: 'PC', devices, workspace: { node }, places: remoteOnly }).map((option) => option.name)).toEqual(['PC', 'Studio'])
+    expect(runOnRows({ localName: 'PC', devices, workspace: { node }, places: remoteOnly }).map((option) => option.name)).toEqual(['Studio'])
     expect(addTargets(devices, remoteOnly, undefined, 'PC').map((target) => [target.node, target.name])).toEqual([[HERE, 'PC'], [other, 'Laptop']])
     expect(draftProjectPlaces({ worktreeEnabled: false, node }, listed, allReady)).toBeUndefined()
   })
