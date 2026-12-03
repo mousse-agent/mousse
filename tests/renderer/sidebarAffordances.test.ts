@@ -31,6 +31,7 @@ vi.mock('../../src/renderer/components/chats/ChatsSidebar', () => ({ ChatsSideba
 const { ThreadsSidebar } = await import('../../src/renderer/components/ThreadsSidebar')
 const { ToastHost, dismissToast } = await import('../../src/renderer/components/ui/Toast')
 const { useAppStore } = await import('../../src/renderer/stores/appStore')
+const { useThreadFilterStore } = await import('../../src/renderer/stores/threadFilterStore')
 const { useSidebarOpenStore } = await import('../../src/renderer/lib/sidebarOpen')
 const { useSidebarShowMoreStore } = await import('../../src/renderer/lib/sidebarShowMore')
 const { hasMoreBelow, revealDelta } = await import('../../src/renderer/lib/sidebarScroll')
@@ -63,7 +64,7 @@ function preload(): unknown {
   })
 }
 
-const appKeys = ['projects', 'threads', 'threadActivity', 'activeThreadId', 'threadsSidebarView', 'sidebarMode', 'composerDrafts'] as const
+const appKeys = ['projects', 'threads', 'threadActivity', 'activeThreadId', 'threadsSidebarView', 'sidebarMode', 'composerDrafts', 'composerWorkspaceDrafts'] as const
 const appInitial = useAppStore.getInitialState()
 const appOriginal = Object.fromEntries(appKeys.map((key) => [key, appInitial[key]]))
 
@@ -85,6 +86,7 @@ afterEach(() => {
   document.body.innerHTML = ''
   useAppStore.setState(appOriginal)
   Object.assign(appInitial, appOriginal)
+  useThreadFilterStore.setState(useThreadFilterStore.getInitialState(), true)
   // Show more outlives a sidebar mount; one test's expanded project must not open the next test's.
   useSidebarShowMoreStore.setState({ groups: new Set() })
   vi.clearAllMocks()
@@ -529,6 +531,41 @@ describe('unsent drafts', () => {
     expect(actions.selectThread).toHaveBeenCalledWith('n')
     draft({ n: ' ' })
     expect(rowOf('n')).toBeNull()
+  })
+
+  it('moves an unsent draft to the project picked in its composer and back when the project is cleared', () => {
+    show([{ ...chat, projectId: undefined }], { active: chat.id })
+    for (const group of [projectRow(), projectRow('No project')]) {
+      if (group.getAttribute('aria-expanded') === 'false') click(group)
+    }
+    draft({ n: 'A draft question' })
+    const groupOfDraft = () => rowOf('n')?.closest('[role="group"]')?.id
+    expect(groupOfDraft()).toBe(projectRow('No project').getAttribute('aria-owns'))
+
+    act(() => useAppStore.getState().setComposerWorkspaceDraft(chat.id, { projectId: 'p1', worktreeEnabled: true }))
+    expect(groupOfDraft()).toBe(projectRow().getAttribute('aria-owns'))
+    expect(rowOf('n')?.textContent).toContain('A draft question')
+
+    act(() => useThreadFilterStore.getState().setProject('p1'))
+    expect(groupOfDraft()).toBe(projectRow().getAttribute('aria-owns'))
+    act(() => useAppStore.getState().setComposerWorkspaceDraft(chat.id, { worktreeEnabled: false }))
+    expect(rowOf('n')).toBeNull()
+    act(() => useThreadFilterStore.getState().setProject(null))
+    expect(groupOfDraft()).toBe(projectRow('No project').getAttribute('aria-owns'))
+  })
+
+  it('uses the saved draft workspace on a Threads card, including a project on another computer', () => {
+    const node = 'nod_studio'
+    const remote = { ...project(`${node}:p2`, 'Studio project'), node }
+    useAppStore.setState({
+      composerDrafts: { n: 'A draft question' },
+      composerWorkspaceDrafts: { n: { projectId: remote.id, node, worktreeEnabled: false } }
+    })
+    show([chat], { view: 'threads', projects: [project('p1', 'Mousse'), remote] })
+    expect(row('n').textContent).toContain('Studio project')
+
+    act(() => useAppStore.getState().setComposerWorkspaceDraft(chat.id, { worktreeEnabled: false }))
+    expect(row('n').textContent).toContain('No project')
   })
 
   it('gives a new chat nothing to rename, pin, archive or drag; its menu only discards the draft', () => {
