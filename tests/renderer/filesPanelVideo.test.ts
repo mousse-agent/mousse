@@ -186,3 +186,27 @@ describe('FilesPanel video playback and asset polling', () => {
     expect(host.querySelector('img')?.getAttribute('src')).toBe('blob:test-2')
   })
 })
+
+describe('FilesPanel Show in folder', () => {
+  it('shows the open file of this computer selected in its folder', async () => {
+    const showInFolder = vi.fn(async () => undefined)
+    const mousse = (window as unknown as { mousse: { fs: Record<string, unknown>; localFiles?: unknown } }).mousse
+    mousse.fs.listDrives = async () => []
+    mousse.localFiles = { showInFolder }
+    await act(async () => root.render(createElement(FilesPanel, { showing: true })))
+    await act(async () => host.querySelector<HTMLButtonElement>('.open-image')!.click())
+    await flush()
+    const button = host.querySelector<HTMLButtonElement>('button[aria-label="Show in folder"]')
+    expect(button, host.innerHTML).not.toBeNull()
+    await act(async () => button!.click())
+    expect(showInFolder).toHaveBeenCalledWith('/repo/shot.png')
+  })
+
+  it('offers no Show in folder for a file of another computer', async () => {
+    await act(async () => root.render(createElement(FilesPanel, { showing: true })))
+    await act(async () => host.querySelector<HTMLButtonElement>('.open-image')!.click())
+    await flush()
+    expect(host.querySelector('button[aria-label="Close preview"]')).not.toBeNull()
+    expect(host.querySelector('button[aria-label="Show in folder"]')).toBeNull()
+  })
+})

@@ -12,6 +12,7 @@ import { classifyLink, inlineCodeFileHref, routeLink, safeMarkdownUrl } from "..
 import { LinkLabel, threadLinkLabel } from "./link-label-view";
 import { ThreadChip } from "../../../components/ThreadChip";
 import { BotTag } from "../../../components/bots/BotTag";
+import { useFileLinkMenu } from "../../../components/FileLinkMenu";
 import { THREAD_LINK_PREFIX } from "../../../../shared/threadLink";
 import { BOT_LINK_PREFIX } from "../../../../shared/botLink";
 import { copyMathAsTex } from "../../../markdown/math/copyMathAsTex";
@@ -405,6 +406,25 @@ function renderInlineCode(children: ReactNode, props: ComponentProps<"code">): R
   );
 }
 
+/** A link to a file: a click opens it in Files; a right-click offers Show in folder and Copy path. */
+function FileLinkAnchor({ href, path, children, ...props }: ComponentProps<"a"> & { href: string; path: string }) {
+  const { bind, menu } = useFileLinkMenu(path);
+  return (
+    <>
+      <a
+        {...props}
+        {...bind}
+        href={href}
+        onClick={(event) => { event.preventDefault(); routeLink(href); }}
+        className="an-md-link"
+      >
+        <LinkLabel href={href}>{children}</LinkLabel>
+      </a>
+      {menu}
+    </>
+  );
+}
+
 // Hoisted to module scope on purpose: defining these inline per render
 // gives every Markdown a brand-new `components` identity, which forces
 // Streamdown to reconcile + re-run shiki highlighting for ALL code blocks
@@ -472,6 +492,10 @@ const markdownComponents: Components = {
     if (route.kind === "thread") return <ThreadChip threadId={route.threadId} label={threadLinkLabel(routedHref, children)} />;
     // A tagged bot is its face and name, which open its chat.
     if (route.kind === "bot" && !route.messageId) return <BotTag botId={route.botId}>{children}</BotTag>;
+    // A file link also offers Show in folder and Copy path on right-click.
+    if (route.kind === "file" || route.kind === "relative-file") {
+      return <FileLinkAnchor {...props} href={routedHref} path={route.path}>{children}</FileLinkAnchor>;
+    }
     return (
       <a
         {...props}

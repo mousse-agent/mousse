@@ -4,7 +4,7 @@ import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, use
 import Editor, { type BeforeMount, type OnMount } from '@monaco-editor/react'
 import type { Monaco } from '@monaco-editor/react'
 import type { editor } from 'monaco-editor'
-import { AlertTriangle, ArrowShrink, ChevronRight, Code2, Eye, Maximize, Search, WrapText, X } from '../lib/icons'
+import { AlertTriangle, ArrowShrink, ChevronRight, Code2, Eye, FolderOpen, Maximize, Search, WrapText, X } from '../lib/icons'
 import { profilePreferenceKey } from '../lib/profilePreferences'
 import { useCommand } from '../commands/commandRegistry'
 import { remoteFilesRoot, useFilesRoot } from '../hooks/useActiveProjectPath'
@@ -1020,6 +1020,14 @@ export function FilesPanel({ showing = true }: FilesPanelProps) {
     ? selected.target.path : selectedPath
   const crumbPath = selectedLocation ? normalizeWorkspacePath(selectedLocation, filesRoot) : null
   const crumbs = crumbPath ? fileCrumbs(crumbPath, filesRoot) : []
+  const fullPath = selectedLocation && !isAbsolutePath(selectedLocation) && filesRoot ? absoluteFilesPath(selectedLocation, filesRoot) : selectedLocation
+  // Only a file of this computer can be shown in its folder.
+  const folderPath = !remote && fullPath && isAbsolutePath(fullPath) ? normalizeFolderPath(fullPath) : null
+  const showInFolder = () => {
+    if (!folderPath) return
+    void window.mousse.localFiles.showInFolder(folderPath).catch((error: unknown) =>
+      showToast({ key: 'files-show-in-folder', tone: 'error', message: ipcErrorLine(error) || 'Couldn’t show the file in its folder.' }))
+  }
 
   if (!showing) return null
 
@@ -1084,7 +1092,7 @@ export function FilesPanel({ showing = true }: FilesPanelProps) {
       }}>
         {/* One row: where the file is, then its controls as small icon buttons. */}
         <div className="panel-toolbar files-editor-toolbar">
-          <div className="files-crumbs" title={selectedLocation && !isAbsolutePath(selectedLocation) && filesRoot ? absoluteFilesPath(selectedLocation, filesRoot) : selectedLocation ?? undefined}>
+          <div className="files-crumbs" title={fullPath ?? undefined}>
             {crumbs.map((crumb, index) => <Fragment key={index}>
               {index > 0 && <ChevronRight size={12} className="files-crumb-sep" aria-hidden="true" />}
               <span className={`files-crumb${index === crumbs.length - 1 ? ' current' : ''}`}>{crumb}</span>
@@ -1102,6 +1110,7 @@ export function FilesPanel({ showing = true }: FilesPanelProps) {
             {showsSource && <BarButton label="Wrap lines" pressed={wordWrap} onClick={() => setWordWrap(!wordWrap)}>
               <WrapText size={14} strokeWidth={2} />
             </BarButton>}
+            {folderPath && <BarButton label="Show in folder" onClick={showInFolder}><FolderOpen size={14} strokeWidth={2} /></BarButton>}
             <BarButton label="Close preview" shortcut="Esc" onClick={closePreview}><X size={14} strokeWidth={2} /></BarButton>
           </div>
         </div>
