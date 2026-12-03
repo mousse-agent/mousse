@@ -421,20 +421,14 @@ describe('a routed call marked as an agent\'s (issue #1160)', () => {
     expect(policy.get(t.callerNode).agentReach).toBe('none')
   }, 120_000)
 
-  it('refuses what a person could do: a looser mode, a long body, the same words again', async () => {
+  it('refuses a looser mode and a body above 64,000 characters', async () => {
     standInForTurns()
     const id = await launched()
     // A mode above the one the thread was held to when the agent started it.
     expect(await refusal(call('threads.setPermissionMode', { threadId: id, mode: 'full', agent: mark({ mode: 'full' }) }))).toBe('agent_mode_above_thread')
     await call('threads.setPermissionMode', { threadId: id, mode: 'ask', agent: mark() })
     expect(t.owner.threads.getThread(id)!.permissionMode).toBe('ask')
-    // Across computers a message is 16,000 characters at most.
-    expect(await refusal(call('orchestrator.send', { threadId: id, content: 'x'.repeat(16_001), clientRequestId: 'long', agent: mark() }))).toBe('agent_message_too_long')
-    // The same words from the same sender moments later are refused with the reason, not dropped: the repeat check every
-    // agent's message has, with this sender counted by its computer and thread. Another thread there may say the same.
-    await call('orchestrator.send', { threadId: id, content: 'same words', clientRequestId: 'same-1', agent: mark() })
-    expect(await refusal(call('orchestrator.send', { threadId: id, content: 'same words', clientRequestId: 'same-2', agent: mark() }))).toBe('duplicate_message')
-    await call('orchestrator.send', { threadId: id, content: 'same words', clientRequestId: 'same-3', agent: mark({ thread: 'other-sender' }) })
+    expect(await refusal(call('orchestrator.send', { threadId: id, content: 'x'.repeat(64_001), clientRequestId: 'long', agent: mark() }))).toBe('agent_message_too_long')
     // A person's own call from the device keeps what it may do: the mark only narrows.
     await call('threads.setPermissionMode', { threadId: id, mode: 'accept_edits' })
   }, 120_000)

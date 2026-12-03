@@ -301,7 +301,7 @@ export const ROUTED_AGENT_READ = Object.freeze({ textMax: 16_384, pageBytes: 64 
 /** The longest sender title an envelope carries. */
 export const ROUTED_AGENT_TITLE_MAX = 80
 /** The longest message an agent on another computer may send (an agent on the same computer may send 100,000). */
-export const ROUTED_AGENT_BODY_MAX = 16_000
+export const ROUTED_AGENT_BODY_MAX = 64_000
 
 /**
  * Keys no routed call may ever carry, whatever a row says: they would name a folder, a command or

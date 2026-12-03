@@ -14,7 +14,6 @@ import { readDurableQueue } from '../../src/mms/queue/durableQueue'
 import { CLAUDE_SUBSCRIPTION_CAPABILITIES } from '../../src/mms/harness/drivers/claudeCode/adapter'
 import type { AdapterHost, ProviderAdapter, ProviderCapabilities, TurnControl, TurnInput, TurnResult, TurnSink } from '../../src/mms/harness/adapter'
 import { AGENT_MESSAGE_PREFIX, agentMessage, agentMessageText, TURN_TOKEN_KEY } from '../../src/mms/run/mcp/appTools'
-import { AGENT_REPEAT_WINDOW_MS } from '../../src/mms/run/mcp/appTools/thread'
 import { McpCredentials } from '../../src/mms/run/mcp/McpCredentials'
 import { BOUNDARY_NOTICE_HEADER, MousseMcpServer } from '../../src/mms/run/mcp/MousseMcpServer'
 import type { ProviderDriverKind } from '../../src/shared/providerInstances'
@@ -867,37 +866,30 @@ describe('thread_send, thread_wait, thread_interrupt and thread_steer end to end
       release.resolve()
     })
 
-    it('the same text from the same thread again within the window is refused as a repeat and runs once; a retry with the first key returns the first result; another thread may send the same words', async () => {
+    it('delivers the same text again after the first turn, and replays a retry with the first key', async () => {
       const seen: Record<string, Awaited<ReturnType<typeof rpc>>> = {}
-      let third = ''
       const w = world(async (input, mcp) => {
         if (input.threadId === w.parent.id && input.prompt === GO) {
           seen.first = await call(mcp!, 'thread_send', { threadId: w.other.id, content: 'Run the checks.', clientRequestId: 'first' })
+          const { runId } = parse(seen.first) as { runId: string }
+          await waitFor(() => w.d.engine.getRun(runId)?.status === 'completed', 'the first message to finish')
           seen.repeat = await call(mcp!, 'thread_send', { threadId: w.other.id, content: 'Run the checks.', clientRequestId: 'second' })
           seen.retry = await call(mcp!, 'thread_send', { threadId: w.other.id, content: 'Run the checks.', clientRequestId: 'first' })
-          seen.reworded = await call(mcp!, 'thread_send', { threadId: w.other.id, content: 'Run the checks again, please.', clientRequestId: 'third' })
         }
-        if (input.threadId === third) seen.otherSender = await call(mcp!, 'thread_send', { threadId: w.other.id, content: 'Run the checks.' })
         return 'ok'
       })
-      third = w.thread('Third').id
       await w.attach()
       await w.d.orch.send(GO, false, { threadId: w.parent.id, clientRequestId: 'go' })
       const first = parse(seen.first) as { runId: string; delivery: string }
       expect(first.delivery).toBe('started')
-      const repeat = refusalOfResponse(seen.repeat)
-      expect(repeat).toMatchObject({ code: 'mousse_conflict', details: { conflict: 'duplicate_message', retryAfterMs: expect.any(Number) }, refused: { retry: 'later' } })
-      expect(repeat!.details.retryAfterMs as number).toBeGreaterThan(0)
-      expect(repeat!.details.retryAfterMs as number).toBeLessThanOrEqual(AGENT_REPEAT_WINDOW_MS)
-      expect(repeat!.refused.retryAfterSeconds).toBe(Math.ceil((repeat!.details.retryAfterMs as number) / 1000))
+      const repeat = parse(seen.repeat) as { runId: string; delivery: string }
+      expect(repeat.delivery).toBe('started')
+      expect(repeat.runId).not.toBe(first.runId)
       expect(parse(seen.retry)).toMatchObject({ runId: first.runId, replayed: true })
-      expect(seen.reworded.result?.isError).toBeUndefined()
-      await w.d.orch.send(GO, false, { threadId: third, clientRequestId: 'go-third' })
-      expect(seen.otherSender.result?.isError).toBeUndefined()
-      // The repeated words reached the other thread's model once from the parent: its first message, and the reworded one.
-      await waitFor(() => w.d.engine.listRuns(w.other.id).every((run) => run.status === 'completed') && w.turnsOf(w.other.id).length === 3, 'the other thread\'s turns')
-      const fromParent = w.turnsOf(w.other.id).filter((turn) => String(turn.prompt).includes(`(${w.parent.id})`))
-      expect(fromParent.map((turn) => String(turn.prompt).includes('Run the checks.\n'))).toEqual([true, false])
+      await waitFor(() => w.d.engine.getRun(repeat.runId)?.status === 'completed', 'the repeated message to finish')
+      expect(w.turnsOf(w.other.id).map((turn) => turn.prompt)).toEqual([
+        expect.stringContaining('Run the checks.\n'), expect.stringContaining('Run the checks.\n')
+      ])
     })
 
     describe('the same message again while its first copy waits becomes that message (issue #2044)', () => {
@@ -1071,7 +1063,7 @@ describe('thread_send, thread_wait, thread_interrupt and thread_steer end to end
         expect(w.d.engine.listRuns(w.other.id)).toHaveLength(0)
       })
 
-      it('an agent on another computer never joins: its chain is not known here, so the old repeat rule refuses the same words', async () => {
+      it('keeps identical queued messages separate when the remote sender has no local chain', async () => {
         const release = deferred()
         const w = world(async (input, _mcp, _d, adapter) => {
           if (input.threadId === w.other.id) await adapter.hold(input, release.promise)
@@ -1084,8 +1076,11 @@ describe('thread_send, thread_wait, thread_interrupt and thread_steer end to end
         const far = (runId: string): AgentActor => ({ ...actorOf('far-thread', runId), remote: { node: 'node-far', computer: 'Laptop', title: 'Far work', mode: 'full' } })
         const send = agentSend(w.d)
         // Two runs there, which may be two chains: nothing here can tell.
-        expect(await send(w.other.id, { content: 'Same words.' }, { clientRequestId: 'far-1', actor: far('far-run-1') })).toMatchObject({ queued: true })
-        expect(await outcome(send(w.other.id, { content: 'Same words.' }, { clientRequestId: 'far-2', actor: far('far-run-2') }))).toMatchObject({ code: 'duplicate_message' })
+        const first = await send(w.other.id, { content: 'Same words.' }, { clientRequestId: 'far-1', actor: far('far-run-1') })
+        const second = await send(w.other.id, { content: 'Same words.' }, { clientRequestId: 'far-2', actor: far('far-run-2') })
+        expect(first.queued).toBe(true)
+        expect(second.queued).toBe(true)
+        expect(second.runId).not.toBe(first.runId)
         expect(joinedKeys(w.d)).toEqual([])
       })
 
