@@ -266,12 +266,31 @@ describe('composer model picker', () => {
     await hover('Fast 1')
     expect(columnModel()).toBe('Opus 5.5')
     expect(checkedLevel()).toBe('High')
-    // Fast 1 has two speeds and Opus one: the footer stays empty for Opus.
-    expect(footer()).not.toBeNull()
-    expect(speeds()).toHaveLength(0)
+    // Fast 1 has two speeds but the selected Opus has one: no footer row is left empty for it.
+    expect(footer()).toBeNull()
     act(() => level('Extra high').click())
     expect(onModelSelect).toHaveBeenCalledTimes(1)
     expect(onModelSelect).toHaveBeenCalledWith('claude-subscription', 'opus:xhigh', undefined)
+  })
+
+  it('shows the provider logo on every row, and the upstream source after the model name', () => {
+    const rowIcons = () => [...document.querySelectorAll('.model-picker-row')].map((row) => Boolean(row.querySelector('.model-picker-row-icon')?.firstElementChild))
+    const upstreams = () => [...document.querySelectorAll('.model-picker-row')].map((row) => row.querySelector('.model-picker-row-upstream')?.textContent ?? null)
+    // One single-source provider: logo on each row, no upstream label.
+    render({ models: [opus, sonnet] })
+    expect(rowIcons()).toEqual([true, true])
+    expect(upstreams()).toEqual([null, null])
+    act(() => root.unmount())
+    root = createRoot(host)
+    // A provider routing to many sources names each row's source, so the same model from two can be told apart.
+    const routed = [
+      { id: 'opencode-go/deepseek-v4-flash', label: 'DeepSeek V4 Flash (Go)' },
+      { id: 'opencode/deepseek-v4-flash', label: 'DeepSeek V4 Flash' },
+      { id: 'openai/o3', label: 'o3' }
+    ]
+    render({ providers: [provider(routed, false, 'OpenCode', 'opencode')], providerId: 'opencode', modelId: 'openai/o3' })
+    expect(rowIcons().every(Boolean)).toBe(true)
+    expect(upstreams()).toEqual(['opencode-go', 'opencode', 'openai'])
   })
 
   // Starting from Opus at Low, a level every model below offers: it never carries over.

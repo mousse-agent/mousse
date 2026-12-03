@@ -334,16 +334,16 @@ export function modelPickerRunSettings({ providers, onSelect, onClose, footerEnd
       const resolved = resolveTarget(entry)
       return resolveReasoning(resolved.providerId, resolved.modelId, resolved.models).levels.length
     })),
-    // Under the picker: the selected model's speed on the left, `footerEnd` on the right. The bar
-    // stays while any listed model has speeds, so the picker keeps its size whichever model is selected.
-    footer: (target: ModelPickTarget | undefined, all: ModelPickTarget[]) => {
+    // Under the picker: the selected model's speed on the left, `footerEnd` on the right. With neither
+    // (a model with no Fast mode and no permission chip) there is no bar, so it leaves no empty row.
+    footer: (target: ModelPickTarget | undefined) => {
       const speedsOf = (entry: ModelPickTarget) => {
         const resolved = resolveTarget(entry)
         return getModelSpeedOptions(resolved.providerId, resolved.modelId, resolved.models)
       }
-      if (!footerEnd && !all.some((entry) => speedsOf(entry))) return null
       const resolved = target ? resolveTarget(target) : undefined
       const speeds = target ? speedsOf(target) : undefined
+      if (!footerEnd && !speeds) return null
       return <>
         <div className="model-picker-footer-start">
           {resolved && speeds ? <SpeedToggle key={`${resolved.instanceId ?? resolved.providerId}:${resolved.modelId}`} target={resolved} onSelect={onSelect} onClose={onClose} /> : null}
