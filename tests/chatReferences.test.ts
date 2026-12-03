@@ -110,6 +110,8 @@ describe('chat references', () => {
     // A file URL opens like its path, only on this computer: another host would be reached when opened.
     expect(classifyLink('file:///repo/a.ts')).toEqual({ kind: 'relative-file', path: '/repo/a.ts' })
     expect(classifyLink('file://server/share/a.ts').kind).toBe('reject')
+    // A Windows path written as a URL path, with a slash before its drive, opens that file.
+    expect(classifyLink('/C:/Users/me/plan.md')).toEqual({ kind: 'relative-file', path: 'C:/Users/me/plan.md' })
     expect(classifyLink('file:////server/share/a.ts').kind).toBe('reject')
     expect(safeMarkdownUrl('mousse-file://open?path=src%2Fa.ts&line=2')).toBe('mousse-file://open?path=src%2Fa.ts&line=2')
     expect(safeMarkdownUrl('javascript:alert(1)')).toBe('')
