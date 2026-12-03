@@ -1,11 +1,13 @@
 import { NetError, newId, type NodeId, type RpcId } from '../../../shared/net'
 import {
+  ROUTED_AGENT_KEY,
   ROUTED_LARGE_READS,
   ROUTED_RUN_WAIT_DEADLINE_MS,
   ROUTED_LARGE_READS_PER_CALLER,
   ROUTED_METHODS,
   ROUTED_RENAMED_METHODS,
   ROUTED_DROPPABLE_KEYS,
+  ROUTED_STAGE_PART_BYTES,
   ROUTED_STAGED_KEY,
   isRoutedPagedReply,
   isRoutedReply,
@@ -308,9 +310,9 @@ export class RoutedClient {
     const asked = AbortSignal.any([this.deps.signal, ...(options.signal ? [options.signal] : [])])
     const reply = await this.inOrder(node, method, params, asked, async () => {
       const big = (row.stageable ?? []).filter((key) => params[key] !== undefined && sizeOf(params[key]) > ROUTED_INLINE_MAX_BYTES)
-      // Values too large for the request travel with it as one send, to an owner that takes them so: their bytes on the
-      // bulk lane, then the call, accepted once they are all in (`sendWithValues`).
-      if (big.length && (await this.takesSends(node, session, computer, method, row)))
+      // Values too large for the request can travel as one send: their bytes arrive first, then the call names them.
+      // This gives a marked call the same stage IDs on every retry, including over a v1 link.
+      if (big.length && (await this.takesSends(node, session, computer, method, row, params[ROUTED_AGENT_KEY] !== undefined)))
         return this.sendWithValues(node, computer, method, row, params, big, options, asked)
       // To an older owner they go up first, with a deadline that follows their progress: a large image over a slow relay
       // takes as long as it keeps moving. The call's own total time starts once they are up.
@@ -386,11 +388,12 @@ export class RoutedClient {
     }
   }
 
-  /** Whether `node` takes a message's large values with it (`routed.send.open` and the bulk lane) for `method`. */
-  private async takesSends(node: NodeId, session: BridgeClient, computer: ComputerRef, method: string, row: RoutedRow): Promise<boolean> {
-    if (typeof session.putStaged !== 'function') return false
+  /** A marked send needs stable stage IDs on v1 links too, where parts travel as routed calls. */
+  private async takesSends(node: NodeId, session: BridgeClient, computer: ComputerRef, method: string, row: RoutedRow, agent: boolean): Promise<boolean> {
+    const bulk = typeof session.putStaged === 'function'
+    if (!bulk && !agent) return false
     const versions = await this.guard(node, session, computer, () => this.versions(node, session))
-    return versions?.['send.open'] !== undefined && routedKeysAt(row, versions?.[method] ?? 0).includes(ROUTED_STAGED_KEY)
+    return versions?.['send.open'] !== undefined && (bulk || versions['stage.part'] !== undefined) && routedKeysAt(row, versions[method] ?? 0).includes(ROUTED_STAGED_KEY)
   }
 
   /**
@@ -415,7 +418,7 @@ export class RoutedClient {
       big.map((key) => valueOfBytes(Buffer.from(JSON.stringify(params[key])))),
       { send, method },
       {
-        ...this.sendLane(node, computer, method),
+        ...this.sendLane(node, computer, method, params[ROUTED_AGENT_KEY] !== undefined),
         // Each opening is a request of its own: its answer is where the send stands now, never an earlier one's.
         open: (manifest, signal) =>
           this.invoke(node, computer, 'send.open', openWire, manifest, { idem: `${send}:open:${newId('rpc')}`, signal }),
@@ -427,12 +430,13 @@ export class RoutedClient {
   }
 
   /** What every send to `node` does the same way, whatever its call: the bulk lane, the wait for a lost link, the stall. */
-  private sendLane(node: NodeId, computer: ComputerRef, method: string): Pick<SendDeps, 'put' | 'reconnected' | 'stallMs' | 'stalled' | 'explain'> {
+  private sendLane(node: NodeId, computer: ComputerRef, method: string, allowParts = false): Pick<SendDeps, 'put' | 'reconnected' | 'stallMs' | 'stalled' | 'explain'> {
     return {
       put: (stage, offset, bytes, onHeld, signal) => {
         const session = this.deps.session(node)
-        if (typeof session.putStaged !== 'function') throw computerOutdated(computer, method, ROUTED_STAGED_KEY)
-        return session.putStaged(stage, offset, bytes, { signal, onHeld })
+        if (session.putStaged) return session.putStaged(stage, offset, bytes, { signal, onHeld })
+        if (allowParts) return this.putSendParts(node, computer, stage, offset, bytes, onHeld, signal)
+        throw computerOutdated(computer, method, ROUTED_STAGED_KEY)
       },
       reconnected: async (signal) => void (await this.reopened(node, computer, Date.now() + RECONNECT_WINDOW_MS, signal, false)),
       stallMs: DEFAULT_DEADLINE_MS + RECONNECT_WINDOW_MS,
@@ -440,6 +444,33 @@ export class RoutedClient {
       explain: (error) =>
         error instanceof NetError && error.code === 'deadline_exceeded' ? timedOut(computer) : (translateNetError(error, computer, 'send') ?? error)
     }
+  }
+
+  /** Upload a reserved value over a v1 link using the same stage ID on every attempt of the send. */
+  private async putSendParts(
+    node: NodeId, computer: ComputerRef, stage: string, offset: number, bytes: Uint8Array,
+    onHeld: (received: number) => void, signal: AbortSignal
+  ): Promise<number> {
+    const wire: Wire = { net: routedNetMethod('stage.part'), durable: true, deadlineMs: DEFAULT_DEADLINE_MS, enveloped: true }
+    let received = offset
+    while (received < offset + bytes.length) {
+      const start = received - offset
+      const part = bytes.subarray(start, start + ROUTED_STAGE_PART_BYTES)
+      const reply = await this.invoke(node, computer, 'stage.part', wire, { stage, offset: received, dataB64: Buffer.from(part).toString('base64') }, { signal })
+      if (!reply.ok) {
+        const { code, message } = reply.error
+        if (code === 'stage_not_found' || code === 'stage_corrupt')
+          throw new NetError('conflict', message, { details: { reason: code } })
+        throw refusalError(reply.error)
+      }
+      const progress = reply.result as { stage?: string; received?: number } | undefined
+      const next = progress?.received
+      if (progress?.stage !== stage || typeof next !== 'number' || !Number.isSafeInteger(next) || next < received + part.length || next > offset + bytes.length)
+        throw new DomainRpcError('bad_reply', 'The other computer sent an unreadable reply.')
+      received = next
+      onHeld(received)
+    }
+    return received
   }
 
   /**

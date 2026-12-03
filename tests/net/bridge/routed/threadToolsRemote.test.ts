@@ -288,6 +288,7 @@ describe('the thread tools on a thread launched on another computer (issue #1160
     expect(String(turns[0]!.input.content)).toContain(content)
     // The same request id again: the first result, nothing new there.
     const again = await tool('thread_send', { threadId: id, content, clientRequestId: 'send-1' })
+    expect(again.isError, JSON.stringify(again.body)).toBeUndefined()
     expect(again.body).toMatchObject({ runId: sent.body.runId })
     expect(t.owner.runEngine.listRuns(far, { limit: 10 })).toHaveLength(1)
   }, 120_000)
