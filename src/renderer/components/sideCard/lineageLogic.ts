@@ -21,7 +21,7 @@ type LineageSubagent = Pick<SubagentSummary, 'childThreadId' | 'state' | 'create
  * Claude Code's `Agent`). A native one has no thread: `childThreadId` is the call's message id, and its row
  * shows its card in the conversation instead of opening a thread.
  */
-export type LineageEntry = Pick<SubagentSummary, 'childThreadId' | 'state' | 'createdAt' | 'updatedAt' | 'title' | 'provider' | 'model' | 'waitingOn' | 'computer'> & {
+export type LineageEntry = Pick<SubagentSummary, 'childThreadId' | 'state' | 'createdAt' | 'updatedAt' | 'title' | 'provider' | 'model' | 'waitingOn' | 'computer' | 'wakeSet'> & {
   native?: boolean
   launched?: boolean
   /** A native subagent's line under its name: its kind of agent in plain words and its model (`nativeSubagentLabel`). */
@@ -165,9 +165,10 @@ const FINISHED_LABELS: Record<string, string> = {
   interrupted: 'Interrupted'
 }
 
-/** What a subagent waits on: its own subagents when they are known, else just "subagents". */
-export function waitingLabel(subagent: Pick<SubagentSummary, 'waitingOn'>): string {
+/** What a subagent waits on: its own subagents when they are known, a wake-up it set, else just "subagents". */
+export function waitingLabel(subagent: Pick<SubagentSummary, 'waitingOn' | 'wakeSet'>): string {
   const count = subagent.waitingOn.length
+  if (count === 0 && subagent.wakeSet) return 'Waiting for a wake-up'
   return count > 0 ? `Waiting on ${count} ${count === 1 ? 'subagent' : 'subagents'}` : 'Waiting on subagents'
 }
 
@@ -175,7 +176,7 @@ export function waitingLabel(subagent: Pick<SubagentSummary, 'waitingOn'>): stri
  * Muted text on the right of a row: the state while running, otherwise how long ago it finished. A subagent on another
  * computer whose Stop has not reached that computer yet says so: its run there may still be going.
  */
-export function lineageStatusLabel(subagent: Pick<LineageEntry, 'state' | 'updatedAt' | 'waitingOn' | 'computer' | 'launched'>, now: number): string {
+export function lineageStatusLabel(subagent: Pick<LineageEntry, 'state' | 'updatedAt' | 'waitingOn' | 'computer' | 'launched' | 'wakeSet'>, now: number): string {
   if (subagent.computer?.stopRequested) return 'Stop requested'
   if (subagent.state === 'waiting') return waitingLabel(subagent)
   const running = RUNNING_LABELS[subagent.state]

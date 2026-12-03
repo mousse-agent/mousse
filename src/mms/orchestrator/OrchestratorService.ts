@@ -2236,6 +2236,11 @@ export class OrchestratorService extends EventEmitter {
     this.threadWakes = wakes
   }
 
+  /** The thread's agent has a wake-up still to come. */
+  hasThreadWake(threadId: string): boolean {
+    return this.threadWakes?.has(threadId) ?? false
+  }
+
   /** The thread's background work at a glance (counts and the latest event), or undefined when nothing runs. */
   monitorSummary(threadId: string): MonitorSummary | undefined {
     if (!this.monitors?.has(threadId)) return undefined
@@ -10454,7 +10459,8 @@ export class OrchestratorService extends EventEmitter {
       store: engine.store,
       thread: (threadId) => this.threadStore?.getThread(threadId),
       hasPendingQuestion: (threadId) => this.questions.listPendingForThread(threadId).length > 0,
-      remote: (threadId) => this.remoteSubagentOverlay(threadId)
+      remote: (threadId) => this.remoteSubagentOverlay(threadId),
+      hasWake: (threadId) => this.hasThreadWake(threadId)
     }, parentThreadId)
   }
 
