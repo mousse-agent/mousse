@@ -7,16 +7,15 @@
  * - a retry of a held message: the same hold, never a second; Continue sends it once; a retry after that is that message
  * - a retry of a message the owner stopped: refused again, nothing held or sent
  * - one key, one message: two turns on their own threads never share one; a key never sends a second bot a message
- * - who reaches a bot: only by address (never a bot field); a turn without bot messaging is told so; a thread's agent is
- *   refused, and reads no bot nor sends
+ * - who reaches a bot: only by address (never a bot field); a turn without bot messaging is told so; a thread's agent
+ *   reaches one nobody tagged as a thread message, never as bot_send
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { defaultIntegrationActor } from '../../src/shared/integrations/actor'
-import { MAX_BOT_MESSAGES_UNANSWERED_BY_OWNER } from '../../src/shared/bots/personal/botMessages'
 import { canonicalGrantName, grantHoldsCall } from '../../src/shared/toolAliases'
 import { appToolRegistry, appTurn, fakeAppToolHost, refusalOf } from '../run/appToolsFixture'
 import { delegationFixture } from '../run/delegationFixture'
-import { botFixture, chatOf, createBot, finish, flush, start, type BotFixture } from './botFixture'
+import { atExchangeLimit, botFixture, chatOf, createBot, finish, flush, start, type BotFixture } from './botFixture'
 
 let f: BotFixture
 let plusy: string
@@ -55,15 +54,16 @@ async function chat(botId: string, text: string, id: string) {
   return start(f, f.store.laneActivations(botId, 'chat', ['running'])[0]!.id)
 }
 
-/** Plusy past its limit: Alpha sent it the most messages a bot takes without its owner; the first one's turn runs. */
+/** Plusy past its limit: Alpha told it something, and that message's turn runs as the last of a long exchange. */
 async function plusyPastItsLimit() {
   await f.bots.service.chatSend({ botId: alpha, text: 'Tell Plusy everything.', clientRequestId: 'm1' })
   const told = await start(f, f.store.laneActivations(alpha, 'chat', ['running'])[0]!.id)
-  for (let n = 1; n <= MAX_BOT_MESSAGES_UNANSWERED_BY_OWNER; n += 1)
-    await f.bots.tools.bots!.send(alpha, told.payload.activationId, { to: 'Plusy', message: `Finding ${n}.` })
+  await f.bots.tools.bots!.send(alpha, told.payload.activationId, { to: 'Plusy', message: 'Finding 1.' })
   await finish(f, told.payload, 'completed', { text: 'Told Plusy.' })
   await flush()
-  return start(f, f.store.laneActivations(plusy, 'chat', ['running']).find((row) => row.idempotencyKey.startsWith('botmsg:'))!.id)
+  const activation = f.store.laneActivations(plusy, 'chat', ['running']).find((row) => row.idempotencyKey.startsWith('botmsg:'))!
+  atExchangeLimit(f, activation.id)
+  return start(f, activation.id)
 }
 
 describe('a retry is one message', () => {
@@ -184,22 +184,23 @@ describe('who reaches a bot', () => {
     expect(received(alpha)).toEqual([])
   })
 
-  it('a thread\'s agent is refused, and reads no bot nor sends', async () => {
-    const list = vi.spyOn(f.bots.tools.bots!, 'list')
+  it('a thread\'s agent reaches a bot nobody tagged by its name, as a thread message, never as bot_send', async () => {
     const send = vi.spyOn(f.bots.tools.bots!, 'send')
-    const host = fakeAppToolHost({ threadMeta: (id) => (id === 'agent' ? { id, name: 'Fix login', createdAt: '', updatedAt: '', startedAt: '', projectId: 'p1' } as never : undefined) })
+    const message = vi.spyOn(f.bots.tools.jobs!, 'message')
+    const host = fakeAppToolHost({ threadMeta: (id) => (id === 'agent' ? { id, name: 'Fix login', createdAt: '', updatedAt: '', startedAt: '', projectId: 'p1' } as never : undefined), runSentFrom: () => [] })
     const fx = delegationFixture()
     try {
       const run = await fx.runningRun('agent')
       const { registry, turns, request } = appToolRegistry(fx.engine, host.host, { bots: () => ({ host: f.bots.tools }) })
       turns.register(appTurn({ threadId: 'agent', runId: run.runId }))
       const outcome = await registry.call('thread_send', { thread: 'bot:Alpha', content: 'The login page returns a 500.' }, request({ threadId: 'agent', runId: run.runId, toolCallId: 'mcp:agent-1' }))
-      expect(refusalOf(outcome)).toMatchObject({ code: 'unknown_address' })
+      expect(refusalOf(outcome)).toBeUndefined()
+      expect(JSON.parse(outcome.text)).toMatchObject({ to: 'bot', bot: 'Alpha', botId: alpha })
     } finally {
       fx.dispose()
     }
-    expect(list).not.toHaveBeenCalled()
     expect(send).not.toHaveBeenCalled()
+    expect(message).toHaveBeenCalledWith(alpha, 'agent', expect.objectContaining({ message: 'The login page returns a 500.', tagged: true }))
     expect(received(alpha)).toEqual([])
   })
 })

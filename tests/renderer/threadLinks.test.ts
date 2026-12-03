@@ -98,6 +98,8 @@ describe('a thread link in a bot\'s message', () => {
     ]
     await act(async () => { await useBotsStore.getState().loadChat('b1') })
     act(() => root.render(createElement(BotChatView, { bot })))
+    expect(links().map((link) => link.textContent)).toEqual([source.name])
+    await click(host.querySelector('.bot-exchange-line button[aria-expanded="false"]')!)
     expect(links().map((link) => link.textContent)).toEqual([source.name, source.name])
     expect(links()[0]?.querySelector('[data-provider-icon="openai"]')).toBeTruthy()
     await click(links()[0]!)

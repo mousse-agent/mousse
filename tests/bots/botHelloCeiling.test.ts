@@ -81,9 +81,13 @@ function hello(lane: 'chat' | 'run', catalogue: 'search' | 'use_tool') {
 }
 
 describe('a bot\'s hello', () => {
-  it.each(['chat', 'run'] as const)('on Codex and Pi, the %s lane stays under the ceiling, its tools only the core set', (lane) => {
-    const { listed, system } = hello(lane, 'use_tool')
+  it.each(['chat', 'run'] as const)('on Codex and Pi, the %s lane lists only core tools', (lane) => {
+    const { listed } = hello(lane, 'use_tool')
     expect(listed.map((tool) => tool.name).filter((name) => !BOT_CORE_TOOLS.includes(name))).toEqual([])
+  })
+
+  it.each(['chat', 'run'] as const)('on Codex and Pi, the %s lane stays under the ceiling', (lane) => {
+    const { listed, system } = hello(lane, 'use_tool')
     expect(system.length + size(listed)).toBeLessThanOrEqual(CEILING.codexPi)
   })
 

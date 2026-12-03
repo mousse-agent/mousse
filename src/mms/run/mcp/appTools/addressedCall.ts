@@ -142,10 +142,10 @@ export function addressedArgs(call: AddressedCall): AddressedArgs {
     // address recorded, so a retry reaches the same bot after a rename.
     if (tool === 'thread_send' && botReachSends(call.bots)) return { args: { ...rest, bot: target.botId }, resolved }
     if (botReachSends(call.bots)) return { refused: refused('unavailable', `${resolved.address} names a bot, and ${tool} does not reach bots: send it a message with thread_send.`) }
-    // A thread's agent: a bot the person tagged in that thread takes a message (thread_send's
-    // handler checks that tag again before anything is sent); the bot that started the thread is told to use message_parent.
+    // A thread's agent: any of the owner's bots takes a message (thread_send's handler checks
+    // the bot again before anything is sent); the bot that started the thread is told to use message_parent.
     if (tool === 'thread_send' && call.bots === 'own') return { args: { ...rest, bot: target.botId }, resolved }
-    if (call.bots === 'own') return { refused: refused('unavailable', `${resolved.address} names a bot, and ${tool} does not reach bots: send a bot the person tagged a message with thread_send.`) }
+    if (call.bots === 'own') return { refused: refused('unavailable', `${resolved.address} names a bot, and ${tool} does not reach bots: send the bot a message with thread_send.`) }
     return { refused: refused('unavailable', `${resolved.address} names a bot, and ${tool} does not reach bots yet: use bot_send to message another bot.`) }
   }
   return { args: { ...rest, threadId: target.threadId }, resolved }

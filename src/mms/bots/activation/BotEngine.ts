@@ -149,7 +149,7 @@ import { sandboxInstallCommand } from '../sandbox/install'
 import { BOT_RUNNER_FENCED, BOT_SANDBOX_DEFAULT, BOT_SANDBOX_RUNTIME_NAMES, botRunnerHeldRefusal, botSandboxAllowanceFor, botSandboxAllowanceOf, type BotSandboxAllowance, botSandboxCard, botSandboxNetworkWidens, botSandboxReasonText, botSandboxRefusal, botSandboxSystemLine, type BotSandboxCard, type BotSandboxLaunch, type BotSandboxLaunchAnswer, type BotSandboxNetwork, type BotSandboxPolicy, type BotSandboxReach, type BotSandboxForwarded, type BotSandboxSetting, type BotSandboxUnavailable, type BotSandboxView } from '../../../shared/bots/personal/sandbox'
 import type { BotCommandSandbox } from '../../../shared/bots/personal/authority'
 import { BOT_OFFERS_REPORTED, MAX_OFFERS_PER_TURN, MAX_OFFER_TO_CHARS, OFFER_ROW_PREFIX, RECENT_OFFERS_LISTED, RECENT_OFFERS_WINDOW_MS, RECENT_OFFER_ROWS_READ, isOffersTaken, isRunToken, offerMessageProblem, offerRowText, offerShownState, plainOfferName, type BotOfferCard, type BotOfferOutcome, type BotRecentOffer } from '../../../shared/bots/personal/offers'
-import { BOT_MESSAGE_KEY_PREFIX, MAX_BOT_MESSAGE_CHARS, MAX_BOT_MESSAGES_UNANSWERED_BY_OWNER, botAddressName, botMessageInput, botMessageKey, botMessageRowId, botMessageRowText, botNamed, otherComputerNote, type BotMessageSender, type OtherComputerBotsStatus } from '../../../shared/bots/personal/botMessages'
+import { BOT_MESSAGE_KEY_PREFIX, BOT_MESSAGE_REPEAT_WINDOW_MS, MAX_BOT_EXCHANGE_MESSAGES, MAX_BOT_MESSAGE_CHARS, MAX_BOT_MESSAGES_UNANSWERED_BY_OWNER, botAddressName, botMessageInput, botMessageKey, botMessageRowId, botMessageRowText, botNamed, otherComputerNote, type BotMessageSender, type OtherComputerBotsStatus } from '../../../shared/bots/personal/botMessages'
 import { qualifyId } from '../../../shared/threadRef'
 import { OtherComputerBotRefusal, type OtherComputerBotMessage, type OtherComputersBotsPort } from '../../protocol/otherComputersBotsPort'
 import { message as mousseMessage, notice as mousseNotice, quoted } from '../../../shared/mousseContext'
@@ -11585,7 +11585,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * (`threadmsg:<thread>:<request>`) that starts with the message framed as data from that thread, with its link, and it
    * wakes an idle bot. The same request again replays. Refused, in words for the thread: a deleted or paused bot, or one
    * that can't run now; or
-   * `MAX_BOT_MESSAGES_UNANSWERED_BY_OWNER` of its messages since the owner last wrote, with no person in between.
+   * `MAX_BOT_MESSAGES_UNANSWERED_BY_OWNER` of its messages in the last hour since the owner last wrote.
    */
   async threadMessage(botId: string, threadId: string, input: { message: string; title: string; requestKey: string; tagged?: true; device?: BotOwnerTurn & { checkedWriters?: readonly string[] }; from?: readonly string[] }): Promise<{ bot: string; replayed: boolean }> {
     const registry = this.store.registry(botId)
@@ -11605,9 +11605,10 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const threadMessageNodes = new Set([...(input.from ?? []), ...(input.device?.checkedWriters ?? [])])
     if (input.device?.node) threadMessageNodes.add(input.device.node)
     const rowPrefix = `${WAKE_LINE_PREFIX}threadmsg_${threadId}_`
-    const sent = this.store.chatRowsAfter(botId, rowPrefix, this.store.ownerLastWroteSeq(botId))
+    // Counted over the last hour only: a thread that messages a bot now and then over days never runs out.
+    const sent = this.store.chatRowsAfter(botId, rowPrefix, this.store.ownerLastWroteSeq(botId), new Date(this.now() - BOT_MESSAGE_REPEAT_WINDOW_MS).toISOString())
     if (sent >= MAX_BOT_MESSAGES_UNANSWERED_BY_OWNER)
-      throw new BotEngineError('agent_hops_exceeded', `This thread has sent ${name} ${sent} messages since the user last wrote to it, with no person in between. Nothing was sent: carry on with your work, and put what is left in your final answer.`)
+      throw new BotEngineError('agent_hops_exceeded', `This thread has sent ${name} ${sent} messages in the last hour, with no word from the user to it. Nothing was sent: carry on with your work, and put what is left in your final answer.`)
     const activationId = newActivationId()
     const refused = this.store.db.transaction(() => {
       // A tagged send is held to the sending computer's limit, or to the device the thread's job is held to.
@@ -13257,7 +13258,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     this.store.db.transaction(() => {
       if (workWait && (this.store.activation(from)?.status !== 'running' || this.store.workWait(from)?.status === 'waiting')) throw new BotEngineError('invalid_params', 'This work already waits or has ended. End your turn.')
       this.wakeAllowance(botId, from, workWait)
-      this.store.insertReminder({ id: wakeId, botId, dueAt, text: brief, work: null, replyTo: (workWait && setting?.trigger.kind === 'work' ? setting.trigger.replyTo : this.ownerMessageOf(from)) ?? null, createdAt: this.store.now(), wake: true, event, chain, ownerSet: false, ...(workWait ? { workId: from } : {}), device: this.deviceOfId(botId, from) })
+      this.store.insertReminder({ id: wakeId, botId, dueAt, text: brief, work: null, replyTo: (workWait && setting?.trigger.kind === 'work' ? setting.trigger.replyTo : this.ownerMessageOf(from)) ?? null, createdAt: this.store.now(), wake: true, event, chain, exchange: setting ? this.exchangeOf(setting) : 0, ownerSet: false, ...(workWait ? { workId: from } : {}), device: this.deviceOfId(botId, from) })
       if (ownerAsks.length) this.store.run('UPDATE bot_reminders SET owner_asks_json = ? WHERE id = ?', JSON.stringify(ownerAsks), wakeId)
     })
     if (workWait) this.askedIn.set(from, this.store.lastMainDispatch(from)!.n)
@@ -13392,7 +13393,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const unavailable = input.sandbox.kind === 'unavailable'
     const dueAt = new Date(this.now() + (unavailable ? HELD_LAUNCH_MS : limitMs + 2 * 60_000)).toISOString()
     const request = this.ownerMessageOf(from) ?? (setting.trigger.kind === 'work' ? setting.trigger.replyTo : undefined)
-    this.store.insertReminder({ id: watcherId, botId, dueAt, text: brief, work: null, replyTo: request ?? null, createdAt: this.store.now(), wake: true, event: unavailable ? { ...event, held: true } : event, chain, ownerSet: false, device: this.deviceOfId(botId, from) })
+    this.store.insertReminder({ id: watcherId, botId, dueAt, text: brief, work: null, replyTo: request ?? null, createdAt: this.store.now(), wake: true, event: unavailable ? { ...event, held: true } : event, chain, exchange: this.exchangeOf(setting), ownerSet: false, device: this.deviceOfId(botId, from) })
     const until = new Date(this.now() + limitMs).toISOString()
     const keep = (held: boolean) => {
       if (!receiptKey) return
@@ -13834,6 +13835,44 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   }
 
   /**
+   * The highest exchange count of the notices this turn read. Work, wakes and question defaults carry the count from
+   * their origin without adding to it. An owner message or Continue clears counts from before the renewal, including
+   * a wake that was still waiting. The dispatch records notices read at startup and through steering.
+   */
+  private exchangeOf(row: BotActivationRow): number {
+    const renewedAt = this.store.chainBudgetFrom(row.botId).at
+    const pending = [row]
+    const seen = new Set<string>()
+    let exchange = 0
+    for (let turn = pending.pop(); turn; turn = pending.pop()) {
+      if (seen.has(turn.id)) continue
+      seen.add(turn.id)
+      if (turn.lane !== 'chat') {
+        const from = turn.trigger.kind === 'work' ? this.store.activation(turn.trigger.from) : undefined
+        if (from?.lane === 'chat') pending.push(from)
+        continue
+      }
+      for (const id of this.store.dispatch(turn.id, 1)?.prompt.merged ?? []) {
+        const notice = this.store.activation(id)
+        if (notice) pending.push(notice)
+      }
+      if (renewedAt > turn.createdAt) continue
+      if (turn.trigger.kind === 'manual' && turn.trigger.fromBot) {
+        exchange = Math.max(exchange, 1, turn.trigger.fromBot.chain)
+      } else if (turn.idempotencyKey.startsWith('wake:')) {
+        const wake = this.store.reminder(turn.idempotencyKey.slice('wake:'.length))
+        if (wake && renewedAt <= wake.createdAt) exchange = Math.max(exchange, wake.exchange)
+      } else {
+        const asked = /^question:(.+):default$/.exec(turn.idempotencyKey)?.[1]
+        const asker = asked ? this.store.question(asked)?.activationId : undefined
+        const from = asker ? this.store.activation(asker) : undefined
+        if (from) pending.push(from)
+      }
+    }
+    return exchange
+  }
+
+  /**
    * How many turns in a row that no owner's message started led to the turn `row`: a chat turn's own count, and for work
    * the count of the chat turn that handed it off, so work never starts a chain again.
    */
@@ -13847,8 +13886,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * `bot_send`: the turn `from` (a chat turn, work or a scheduled run: `BOT_TURN_KINDS`'s `botSend`) sends another of the owner's bots a message.
    * It is posted in that bot's chat, labelled as the sender's, in the transaction that queues the chat turn that reads
    * it. Refused, in words for the sender: no such bot, a name two bots share, a paused bot or one that can't run now,
-   * the same message to the same bot again since the sender's owner last wrote (a loop), or a sender that has had
-   * `MAX_BOT_MESSAGES_UNANSWERED_BY_OWNER` messages from bots since its owner last wrote (ping-pong). There is no count of
+   * the same message to the same bot again within the hour since the sender's owner last wrote (a loop). Held for the
+   * owner: a message past `MAX_BOT_EXCHANGE_MESSAGES` in one unbroken exchange between bots (ping-pong). There is no count of
    * messages in a day, and none on what the owner asked it to send.
    *
    * `requestKey` (the call's key): the message is delivered, or held, under an id derived from the sender, the thread its
@@ -13904,27 +13943,31 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       if (tapped.text === undefined || tapped.text !== now)
         throw new BotEngineError('invalid_params', `Saved ask ${input.handoff} reads differently from the choice your owner tapped. Nothing was sent: ask them again with a new handoff choice.`)
     }
-    const chain = this.unownedChainOf(row) + 1
+    const chain = this.exchangeOf(row) + 1
     if (target.paused) throw new BotEngineError('bot_paused', `${target.name} is paused, so it reads no messages now. Nothing was sent: tell your owner instead.`)
     if (target.elsewhere?.offline) throw new BotEngineError('computer_offline', `${target.elsewhere.computer} is offline, so ${target.name} can't get messages now. Nothing was sent: tell your owner instead.`)
     const entry = this.entry(botId)
     const sender: BotMessageSender = { botId, name: (entry.published ?? entry.draft).name, chain }
-    // Loop detection, the one limit on messages between bots: the same words to the same bot again before the owner
-    // writes. A bot of another computer keeps its chat there, which checks it (`receiveBotMessage`'s `since`).
-    if (!target.elsewhere && this.store.botMessageRowAfter(target.botId, botMessageRowText(sender.name, message), this.store.ownerLastWroteSeq(botId)))
+    // Loop detection: the same words to the same bot again within the hour, before the owner writes. A bot of another computer keeps its chat there, which checks it (`receiveBotMessage`'s `since`).
+    // Only within the last hour: the same words a day later (a daily report) are a new message, not a loop.
+    const repeatSince = new Date(this.now() - BOT_MESSAGE_REPEAT_WINDOW_MS).toISOString()
+    if (!target.elsewhere && this.store.botMessageRowAfter(target.botId, botMessageRowText(sender.name, message), this.store.ownerLastWroteSeq(botId), repeatSince))
       throw new BotEngineError('bot_message_loop', `You already sent ${target.name} this same message since your owner last wrote. Nothing was sent: that would be a loop. Tell your owner where things stand instead.`)
-    // Ping-pong: bots that keep answering each other with new words. Past `MAX_BOT_MESSAGES_UNANSWERED_BY_OWNER` messages
-    // from other bots since its owner last wrote or chose Continue, the message is held for the owner (issue #1443), and
-    // while the bot holds a message, what it sends next waits behind it, so Continue sends them in order.
+    // Ping-pong: bots that keep answering each other with new words. A message that would be past
+    // `MAX_BOT_EXCHANGE_MESSAGES` in one unbroken exchange (`chain`, `exchangeOf`) is held for the owner (issue
+    // #1443); what else that exchange sends waits behind it (it is past the limit too), so Continue sends them in order.
+    // A message of a new exchange (any other turn) goes now even while an old one waits: a hold never blocks the bot
+    // for good. Messages a bot receives over a long time, or many at once, never add up: only one exchange counts.
     const held = this.store.heldChainSteps(botId).filter((hold) => hold.kind === 'message')
     const budgetFrom = this.store.chainBudgetFrom(botId).seq
     // A handoff goes now or not at all: never held, and never joined to a held copy of the same words.
-    if (input.handoff !== undefined && (held.length || this.store.botMessagesReceivedAfter(botId, budgetFrom) >= MAX_BOT_MESSAGES_UNANSWERED_BY_OWNER))
+    const pastLimit = chain > MAX_BOT_EXCHANGE_MESSAGES
+    if (input.handoff !== undefined && pastLimit)
       throw new BotEngineError('invalid_params', `Your messages to bots wait for your owner's Continue now, so the handoff can't go. Nothing was sent: tell your owner.`)
     // The same message to the same bot while its first copy waits for the owner, since the same owner message or
     // Continue, becomes that copy (issue #2044): the repeat's id replays it from now on. One held before the owner wrote
     // again is another chain's: this one is a new message, held behind it.
-    const copies = held.filter((hold) => (hold.payload as HeldBotMessage).to === target.botId && (hold.payload as HeldBotMessage).message === message)
+    const copies = !pastLimit ? [] : held.filter((hold) => (hold.payload as HeldBotMessage).to === target.botId && (hold.payload as HeldBotMessage).message === message)
     // A hold kept before holds knew their chain (`budgetFrom`) can't be matched to one: the same message stays refused.
     if (copies.some((hold) => (hold.payload as HeldBotMessage).budgetFrom === undefined))
       throw new BotEngineError('bot_message_loop', `This same message to ${target.name} already waits for your owner. Nothing more was sent.`)
@@ -13934,14 +13977,14 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       if (input.requestKey && !payload.joined?.includes(messageId)) this.store.updateHeldChainStep(same.holdId, { ...payload, joined: [...payload.joined ?? [], messageId] } satisfies HeldBotMessage)
       return { to: target.name, held: { holdId: same.holdId }, replayed: true, joined: true }
     }
-    if (held.length || this.store.botMessagesReceivedAfter(botId, budgetFrom) >= MAX_BOT_MESSAGES_UNANSWERED_BY_OWNER) {
+    if (pastLimit) {
       const hold = this.store.holdChainStep(botId, 'message', { to: target.botId, toName: target.name, message, sender, messageId, budgetFrom } satisfies HeldBotMessage, heldMessageId(messageId))
       this.changed({ botId })
       return { to: target.name, held: { holdId: hold.holdId } }
     }
     if (target.elsewhere) {
       // Its computer posts it in that bot's chat, under this id, so a retry is the same message there.
-      const sent = await this.sendElsewhere(target.elsewhere, { from: sender, message, messageId, since: this.store.ownerLastWroteAt(botId) || EPOCH })
+      const sent = await this.sendElsewhere(target.elsewhere, { from: sender, message, messageId, since: [this.store.ownerLastWroteAt(botId) || EPOCH, repeatSince].sort().at(-1)! })
       return { to: target.name, ...(sent.replayed ? { replayed: true as const } : {}) }
     }
     const activationId = newActivationId()
@@ -14175,8 +14218,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    */
   private deliverBotMessageInTx(botId: string, to: string, sender: BotMessageSender, message: string, activationId: string, messageId: string = randomUUID(), elsewhere?: { device: BotOwnerTurn; computer?: string }): BotEngineError | undefined {
     if (this.store.activationByKey(botMessageKey(botId, messageId))) return undefined
-    // The turn this message starts is told when it is the last its bot may answer before its owner writes.
-    const last = this.store.botMessagesReceivedAfter(to, this.store.chainBudgetFrom(to).seq) + 1 >= MAX_BOT_MESSAGES_UNANSWERED_BY_OWNER
+    // The turn this message starts is told when an answer from it would be past the exchange's limit.
+    const last = Math.max(1, sender.chain) + 1 > MAX_BOT_EXCHANGE_MESSAGES
     // From a bot of another computer: held to that computer's limit here, and told where it came from.
     const input = botMessageInput({ fromName: sender.name, message, last, ...(elsewhere?.computer ? { computer: elsewhere.computer } : {}) })
     const error = this.queueChatInTx(to, botMessageKey(botId, messageId), input, activationId, elsewhere?.device, { fromBot: sender })
@@ -14260,14 +14303,15 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     if (target.elsewhere) {
       // Sent first, under the id it was held with: its computer takes it once, so a Continue that settles after another
       // sent it adds nothing there. The owner's Continue is past the repeat guard, as for a bot of this computer.
-      await this.sendElsewhere(target.elsewhere, { from: message.sender, message: message.message, messageId: message.messageId ?? randomUUID() })
+      await this.sendElsewhere(target.elsewhere, { from: { ...message.sender, chain: 1 }, message: message.message, messageId: message.messageId ?? randomUUID() })
       return this.store.settleChainHold(hold.holdId, 'continued')
     }
     const activationId = newActivationId()
     const sent = this.store.db.transaction(() => {
       if (!this.store.settleChainHold(hold.holdId, 'continued')) return false
       // Under the id the send was held with, so a retry of that send finds it delivered.
-      const refused = this.deliverBotMessageInTx(hold.botId, target.botId, message.sender, message.message, activationId, message.messageId)
+      // The owner's Continue starts the exchange again: what it sends is the first message of a new one.
+      const refused = this.deliverBotMessageInTx(hold.botId, target.botId, { ...message.sender, chain: 1 }, message.message, activationId, message.messageId)
       if (refused) throw new BotEngineError(refused.code, `${target.name} can't take messages now.`)
       return true
     })

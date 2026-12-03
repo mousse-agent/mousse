@@ -31,7 +31,6 @@ import { dropPendingThreadRows, isPendingRowId, pruneRowKeys, servedPendingRows,
 import { runWithToast } from '../lib/actionToast'
 import { copyThreadReference } from '../lib/threadReference'
 import { PillTabs, type PillTab } from './ui/PillTabs'
-import { Spinner } from './ui/Spinner'
 import { ChatsSidebar } from './chats/ChatsSidebar'
 import { ProfileSwitcher } from './profiles/ProfileSwitcher'
 import { DeleteArchivedDialog } from './sidebar/DeleteArchivedDialog'
@@ -148,13 +147,13 @@ const tooltipIfTruncated = (fullTitle: string) => (event: React.MouseEvent<HTMLE
 
 /**
  * A row's title: it ends in an ellipsis where it does not fit and stays still on hover, the full text in its tooltip.
- * `provisional`: taken from the first message while the title model works; shimmers softly until the model's title replaces it.
+ * Shimmers while the first generated title or a regenerated title is pending.
  */
-function ThreadTitle({ name, fullTitle, provisional, onDoubleClick }: { name: string; fullTitle?: string; provisional?: boolean; onDoubleClick?: (event: React.MouseEvent<HTMLElement>) => void }) {
+function ThreadTitle({ name, fullTitle, titlePending, onDoubleClick }: { name: string; fullTitle?: string; titlePending?: boolean; onDoubleClick?: (event: React.MouseEvent<HTMLElement>) => void }) {
   const shimmerAnimations = useAppStore((s) => s.shimmerAnimations)
-  const shimmer = Boolean(provisional) && shimmerAnimations
+  const shimmer = Boolean(titlePending) && shimmerAnimations
   const pause = useOffscreenPause<HTMLSpanElement>(shimmer)
-  const className = provisional
+  const className = titlePending
     ? shimmer
       ? 'threads-sidebar-thread-name provisional an-text-shimmer an-text-shimmer--active'
       : 'threads-sidebar-thread-name provisional'
@@ -167,11 +166,7 @@ function ThreadTitle({ name, fullTitle, provisional, onDoubleClick }: { name: st
 }
 
 function TitleRegenerationStatus() {
-  return (
-    <span className="threads-sidebar-title-spinner" role="status" aria-label="Regenerating title" title="Regenerating title">
-      <Spinner size={12} />
-    </span>
-  )
+  return <span className="sr-only" role="status" aria-label="Regenerating title">Regenerating title</span>
 }
 
 
@@ -367,9 +362,9 @@ export function ThreadCardBody({
   /** A new chat not sent yet: titled by its draft, with the draft's mark in place of a status. */
   unsent?: boolean
 }) {
-  const provisional = !unsent && thread.titleSource === 'provisional'
+  const titlePending = !unsent && (isRegeneratingTitle || thread.titleSource === 'provisional')
   const shimmerAnimations = useAppStore((s) => s.shimmerAnimations)
-  const pause = useOffscreenPause<HTMLSpanElement>(provisional && shimmerAnimations)
+  const pause = useOffscreenPause<HTMLSpanElement>(titlePending && shimmerAnimations)
   return (
     <>
       <span className="threads-sidebar-card-body">
@@ -400,7 +395,7 @@ export function ThreadCardBody({
             {isRegeneratingTitle && <TitleRegenerationStatus />}
             {thread.localOnly && <Lock size={11} strokeWidth={2} className="thread-private-icon" aria-label="Private" />}
             {thread.expiresAt && <ThreadExpiryIcon expiresAt={thread.expiresAt} size={11} />}
-            {provisional ? (
+            {titlePending ? (
               <span ref={pause} className={shimmerAnimations ? 'threads-sidebar-card-title-text provisional an-text-shimmer an-text-shimmer--active' : 'threads-sidebar-card-title-text provisional'}>{thread.name}</span>
             ) : unsent ? (
               <UnsentChatText threadId={threadId} />
@@ -710,7 +705,7 @@ const SidebarThreadRow = memo(function SidebarThreadRow({
           ) : unsentChat ? (
             <UnsentChatTitle threadId={thread.id} />
           ) : (
-            <ThreadTitle name={thread.name} fullTitle={fullTitle} provisional={thread.titleSource === 'provisional'} onDoubleClick={renameFromTitle} />
+            <ThreadTitle name={thread.name} fullTitle={fullTitle} titlePending={regeneratingTitle || thread.titleSource === 'provisional'} onDoubleClick={renameFromTitle} />
           )}
           {!isRenaming && <ThreadAnsweredAsTag answeredAs={thread.answeredAs} />}
         </span>

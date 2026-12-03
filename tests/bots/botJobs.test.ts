@@ -12,6 +12,7 @@ import { threadsActOf } from '../../src/mms/bots/activation/BotEngine'
 import { endedLine, jobAskerOf, jobResultOf, jobStateOf, jobStep, jobStopCauseOf, resultLine, type JobThreadView } from '../../src/mms/bots/jobs'
 import { BOT_JOB_LINE_CHARS, BOT_REPORT_MAX_CHARS, jobLine } from '../../src/shared/bots/personal/jobs'
 import type { ChatMessage } from '../../src/shared/types'
+import { MAX_BOT_MESSAGES_UNANSWERED_BY_OWNER } from '../../src/shared/bots/personal/botMessages'
 import { botFixture, chatOf, createBot, finish, flush, start, type BotFixture } from './botFixture'
 
 describe('a thread\'s standing as a job', () => {
@@ -496,17 +497,20 @@ describe('the ledger in the bot engine', () => {
 
     // While the bot answers, more wait.
     await send('Also: the tests need a database.', 'k2')
-    // Past the messages a thread may send since the owner last wrote, it is refused too.
-    for (let n = 3; n <= 6; n += 1) await send(`Finding ${n}`, `k${n + 1}`)
-    await expect(send('Finding 7', 'k8')).rejects.toMatchObject({ code: 'agent_hops_exceeded' })
-    expect(messageTurns()).toHaveLength(6)
+    // Past the messages a thread may send in an hour since the owner last wrote, it is refused too; an hour on, it may
+    // send again, so a thread that messages a bot now and then never runs out.
+    for (let n = 3; n <= MAX_BOT_MESSAGES_UNANSWERED_BY_OWNER; n += 1) await send(`Finding ${n}`, `k${n + 1}`)
+    await expect(send('One too many', 'k-over')).rejects.toMatchObject({ code: 'agent_hops_exceeded' })
+    expect(messageTurns()).toHaveLength(MAX_BOT_MESSAGES_UNANSWERED_BY_OWNER)
+    f.clock.now += 61 * 60_000
+    expect(await send('An hour later.', 'k-later')).toEqual({ bot: 'Alpha', replayed: false })
 
     // A paused bot reads no messages: the thread is told, and no turn starts.
     const settings = getDefaultSettings(); settings.experimental.botAsksFirstOff = false
     f.host.settings = { get: () => settings } as never
     await f.bots.service.pause(botId)
     await expect(f.bots.threadMessage(botId, 't7', { message: 'Hello?', title: 'Other', requestKey: 'p1' })).rejects.toMatchObject({ code: 'bot_paused' })
-    expect(messageTurns()).toHaveLength(6)
+    expect(messageTurns()).toHaveLength(MAX_BOT_MESSAGES_UNANSWERED_BY_OWNER + 1)
   })
 
   it('a message from a thread whose person tagged the bot (thread_send to bot:<id>) says so, not that the bot started it', async () => {
@@ -514,7 +518,7 @@ describe('the ledger in the bot engine', () => {
     await flush()
     const turn = f.store.listActivations(botId).find((row) => row.idempotencyKey.startsWith('threadmsg:t8:'))!
     const input = (turn.trigger as { input: string }).input
-    expect(input).toContain('Your owner tagged you')
+    expect(input).toContain("The agent of one of your owner's threads sent you this message")
     expect(input).not.toContain('A thread you started')
     expect(input).toContain('<quoted from="its message">\nPlease review PR 12.\n</quoted>')
     expect(chatOf(f, botId)).toContainEqual(expect.objectContaining({ text: 'Please review PR 12.', fromThread: { threadId: 't8', title: 'Desk' } }))

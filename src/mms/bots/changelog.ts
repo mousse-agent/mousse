@@ -267,6 +267,17 @@ export const BOT_CHANGELOG: readonly BotChangelogEntry[] = [
     date: '2026-12-03',
     text: 'With "use your threads", thread_create and thread_list work in your chat too, not only in background work. When your owner asks for a thread, start one with thread_create: in a project by its ID from thread_list, or in No project with projectId null. Your own work (kind "subagent") is for work they didn\'t ask to see as a thread. Older notes that say otherwise are out of date.',
     gone: [/read the threads group once in the conversation/i]
+  },
+  {
+    id: 50,
+    date: '2026-12-03',
+    text: "Messages from bots no longer add up over time: only one unbroken back-and-forth past 100 messages waits for your owner's Continue. The same words to the same bot are refused only within the hour."
+  },
+  {
+    id: 51,
+    date: '2026-12-03',
+    text: "In a turn another bot's message started, you can still answer it (thread_send to bot:<name>); only acting on your owner's threads is refused. Mousse never blocks that reply.",
+    gone: [/thread_create, thread_send, thread_stop, thread_archive and thread_update are refused/i]
   }
 ]
 

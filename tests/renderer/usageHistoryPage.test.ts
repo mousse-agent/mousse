@@ -170,7 +170,7 @@ describe('the Usage page tabs', () => {
     expect(q('[aria-label="Usage filters"]')).toBe(toolbar)
     expect(limitTrends).toHaveBeenLastCalledWith('7d')
     expect(q('[data-testid="usage-provider-filter"]')?.textContent).toContain('Claude')
-    expect(q('[data-testid="usage-limit-trends"]')?.textContent).toContain('Reported accounts with room')
+    expect(q('[data-testid="usage-limit-trends"]')?.textContent).toContain('Average left across reported accounts')
     expect(q('#usage-attention')).toBeNull()
     const details = q('details')!
     expect(details.hasAttribute('open')).toBe(false)
@@ -180,7 +180,7 @@ describe('the Usage page tabs', () => {
     await click(q('[data-testid="usage-provider-filter"]')!)
     expect([...document.querySelectorAll('[role="option"]')].map((option) => option.textContent)).toEqual(['All providers', 'ChatGPT', 'Claude', 'Grok'])
     await click([...document.querySelectorAll<HTMLElement>('[role="option"]')].find((option) => option.textContent === 'ChatGPT')!)
-    expect(q('[data-testid="usage-limit-trends"]')?.textContent).not.toContain('Reported accounts with room')
+    expect(q('[data-testid="usage-limit-trends"]')?.textContent).not.toContain('Average left across reported accounts')
     await click(tab('History'))
     expect(usageHistory).toHaveBeenLastCalledWith(expect.objectContaining({ agent: 'codex', range: '7d' }))
   })
