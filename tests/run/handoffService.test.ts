@@ -6,7 +6,7 @@
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { CLAUDE_SUBSCRIPTION_CAPABILITIES } from '../../src/mms/harness/drivers/claudeCode/adapter'
 import { PI_TEST_CAPABILITIES } from '../support/piStub'
 import type { HandoffItem } from '../../src/mms/run/handoff/budget'
@@ -171,6 +171,7 @@ describe('provider switch through the orchestrator (SPEC §16.1)', () => {
   let daemon: Phase6Daemon | undefined
 
   afterEach(async () => {
+    vi.unstubAllEnvs()
     await daemon?.stop().catch(() => undefined)
     daemon = undefined
     if (previousHome === undefined) delete process.env.MOUSSE_HOME
@@ -189,6 +190,26 @@ describe('provider switch through the orchestrator (SPEC §16.1)', () => {
     daemon = phase6Daemon(home, [pi, claude])
     return { pi, claude, d: daemon }
   }
+
+  it('hands over the text of a message with an earlier image even with a tight budget', async () => {
+    vi.stubEnv('MOUSSE_HANDOFF_TOKEN_CAP', '1000')
+    const { claude, d } = setup()
+    const thread = d.store.createThread('Switch with an image')
+    const text = 'Use this screenshot as the reference for the settings layout.'
+    const image = {
+      name: 'settings.png',
+      mimeType: 'image/png',
+      data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='
+    }
+    d.orch.setThreadModelOverride(thread.id, PI)
+    await d.orch.send({ content: text, images: [image] }, false, { threadId: thread.id, clientRequestId: 'send-image' })
+    expect(d.orch.getMessages(thread.id).find((message) => message.role === 'user')?.images).toHaveLength(1)
+
+    d.orch.setThreadModelOverride(thread.id, CLAUDE)
+    await d.orch.send('resume', false, { threadId: thread.id, clientRequestId: 'resume-with-handoff' })
+
+    expect(claude.turns[0].prompt).toContain(`[user] ${text}`)
+  })
 
   it('delivers a full_summary <handoff> block in the prompt, links it from the marker, and takes a switch made while it is pending from the next turn on', async () => {
     let release!: () => void

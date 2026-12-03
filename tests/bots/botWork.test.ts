@@ -36,7 +36,7 @@ async function chat(text: string, id: string, replyTo?: string) {
 const summary = () => f.bots.service.list().bots.find((bot) => bot.id === botId)!
 
 describe('the chat is the front desk', () => {
-  it('a chat turn gets the work and reminder tools and not what can take long; work gets the web and, of the work tools, its wait, models, reminders and background commands', async () => {
+  it('a chat turn gets the work and reminder tools and not what can take long; work gets the web and, of the work tools, its wait, models, reminders, background commands and handing on work', async () => {
     const { prepared, payload, activation } = await chat('Find me a good vacuum', 'm1')
     const allowed = prepared.policy.tools!.allow!
     for (const tool of BOT_WORK_TOOLS) expect(allowed).toContain(tool)
@@ -48,9 +48,9 @@ describe('the chat is the front desk', () => {
     const workAllowed = work.prepared.policy.tools!.allow!
     expect(workAllowed).toContain('web_search')
     expect(workAllowed).toContain('web_fetch')
-    // Of the chat's work tools, work keeps its wait tool, the list of models its subagents may run on, and (#1360)
-    // reminders and background commands, detached; it hands out no work and stops none.
-    const kept = ['model_list', 'work_wait', 'remind', 'watch_start']
+    // Of the chat's work tools, work keeps its wait tool, the list of models its subagents may run on, (#1360) reminders
+    // and background commands, detached, and (#1448) handing on separate work; it stops none.
+    const kept = ['model_list', 'work_wait', 'remind', 'watch_start', 'work_start']
     for (const tool of BOT_WORK_TOOLS) if (!kept.includes(tool)) expect(workAllowed).not.toContain(tool)
     for (const tool of kept) expect(workAllowed).toContain(tool)
     expect(work.prepared.prompt).toContain('Compare three vacuums under £250.')

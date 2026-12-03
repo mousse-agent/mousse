@@ -36,7 +36,10 @@ export interface BotTurnRights {
   workWait: boolean
   /** `bot_list` and `bot_send`: messages to the owner's other bots. */
   botSend: boolean
-  /** `work_start`: hands a job to work. Only the chat does: work and runs do it themselves, with subagents. */
+  /**
+   * `work_start`: hands a job to separate work. The chat does, and so do work and scheduled runs, except where a webhook
+   * request started the chain (`BotEngine.webhookRooted`). A run started by hand does not.
+   */
   workStart: boolean
   /** `subagent_*`: splits the job among subagents. Only a run's main turn: the chat hands long jobs to work instead. */
   subagents: boolean
@@ -60,7 +63,7 @@ const CHAT_ACTING: BotTurnRights = {
  *   the work those start), so a bot can finish what it was asked to do. Only work rooted in outside input (a webhook)
  *   is held back (`WEBHOOK_ROOTED_REFUSED`). A held call's result acts only as far as the turn that held the call did.
  * - `workWait` only in a run: the chat has one slot (`slotFree`) and nothing may hold it while it waits; it sets a wake.
- * - `workStart` never in a run: work does the job itself, splitting it among subagents; it does not hand it on.
+ * - `workStart` not in a run started by hand: nobody asked it to hand anything on.
  * - `subagents` never in the chat: it hands long jobs to work.
  * - A run started by hand (`manual`) asks nobody, waits for nothing and messages no bot: nobody asked it to and nobody
  *   waits on its report.
@@ -82,11 +85,11 @@ export const BOT_TURN_KINDS: Readonly<Record<BotActivationProvenance, BotTurnRig
   action_result: CHAT_ACTING,
   work: {
     lane: 'run', ownerWords: false, memoryLane: 'run', threadsAct: true,
-    watchStart: true, remind: true, relayAnswer: false, asksOwner: true, workWait: true, botSend: true, workStart: false, subagents: true
+    watchStart: true, remind: true, relayAnswer: false, asksOwner: true, workWait: true, botSend: true, workStart: true, subagents: true
   },
   schedule: {
     lane: 'run', ownerWords: false, memoryLane: 'run', threadsAct: true,
-    watchStart: true, remind: true, relayAnswer: false, asksOwner: true, workWait: true, botSend: true, workStart: false, subagents: true
+    watchStart: true, remind: true, relayAnswer: false, asksOwner: true, workWait: true, botSend: true, workStart: true, subagents: true
   },
   manual: {
     lane: 'run', ownerWords: false, memoryLane: 'run', threadsAct: true,
