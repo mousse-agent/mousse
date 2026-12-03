@@ -94,8 +94,7 @@ export function setComposerReply(threadId: string, reply: ComposerReply | null):
   if (!reply) {
     if (!all.delete(threadId)) return
   } else {
-    const held = all.get(threadId)
-    if (held && held.messageId === reply.messageId && held.text === reply.text) return
+    // Each pick is its own reply, even of the message already held: a send clears only the one it took.
     all.delete(threadId)
     all.set(threadId, { messageId: reply.messageId, text: reply.text })
     while (all.size > MAX_KEPT) all.delete(all.keys().next().value as string)
@@ -103,10 +102,12 @@ export function setComposerReply(threadId: string, reply: ComposerReply | null):
   changed()
 }
 
-/** Cancels the thread's reply once `sent` went with a message; a reply picked since stays. */
+/**
+ * Cancels the thread's reply once `sent` (the reply `composerReplyFor` gave when the send began) went with a message.
+ * A reply picked since stays, even a new pick of the same message.
+ */
 export function clearSentReply(threadId: string, sent: ComposerReply): void {
-  const held = replies().get(threadId)
-  if (held && held.messageId === sent.messageId && held.text === sent.text) setComposerReply(threadId, null)
+  if (replies().get(threadId) === sent) setComposerReply(threadId, null)
 }
 
 /** Puts back a reply whose message did not go, unless another reply was picked since. */

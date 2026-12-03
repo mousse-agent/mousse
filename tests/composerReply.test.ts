@@ -90,15 +90,28 @@ describe("a thread's reply", () => {
     expect(composerReplyFor('thread-a')).toBeUndefined()
   })
 
-  it('goes once sent, but a reply picked while the message was on its way stays', () => {
+  // A send takes the reply held when it began (`composerReplyFor`) and clears only that one once the message goes.
+  it('goes once sent', () => {
     setComposerReply('thread-a', first)
-    clearSentReply('thread-a', first)
+    const sending = composerReplyFor('thread-a')!
+    clearSentReply('thread-a', sending)
     expect(composerReplyFor('thread-a')).toBeUndefined()
-
-    setComposerReply('thread-a', second)
-    clearSentReply('thread-a', first)
-    expect(composerReplyFor('thread-a')).toEqual(second)
   })
+
+  const picksDuringSend: Array<{ name: string; picks: Array<typeof first>; after: typeof first }> = [
+    { name: 'another message', picks: [second], after: second },
+    { name: 'the same message again', picks: [first], after: first },
+    { name: 'another message, then the sent one again', picks: [second, first], after: first }
+  ]
+  for (const row of picksDuringSend) {
+    it(`stays when Reply picked ${row.name} while the message was on its way`, () => {
+      setComposerReply('thread-a', first)
+      const sending = composerReplyFor('thread-a')!
+      for (const pick of row.picks) setComposerReply('thread-a', pick)
+      clearSentReply('thread-a', sending)
+      expect(composerReplyFor('thread-a')).toEqual(row.after)
+    })
+  }
 
   it('comes back when its message did not go, unless another reply was picked since', () => {
     restoreUnsentReply('thread-a', first)

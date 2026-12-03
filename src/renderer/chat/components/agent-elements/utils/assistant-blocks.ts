@@ -194,9 +194,20 @@ function isHandoffMarker(message: SettleTurnMessage): boolean {
   return (message.metadata as { contextHandoff?: unknown } | undefined)?.contextHandoff != null;
 }
 
+/**
+ * A line Mousse adds to the thread (a warning, the secrets shared with /secform), drawn as a quiet notice. Like a
+ * compaction row it is never the agent's answer.
+ */
+function isThreadNoticeRow(message: SettleTurnMessage): boolean {
+  return (message.metadata as { notice?: unknown } | undefined)?.notice === true;
+}
+
 /** The text of a reply row, or "" when the message is not one. */
 function replyText(message: SettleTurnMessage): string {
-  if (message.role !== "assistant" || isCompactionRow(message) || isProviderRetryRow(message) || isHandoffMarker(message)) return "";
+  if (
+    message.role !== "assistant" || isCompactionRow(message) || isProviderRetryRow(message) || isHandoffMarker(message) ||
+    isThreadNoticeRow(message)
+  ) return "";
   return (message.parts ?? [])
     .filter(isTextPart)
     .map((part) => part.text.trim())

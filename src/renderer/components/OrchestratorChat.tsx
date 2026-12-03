@@ -1715,8 +1715,9 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     // message is known to be an ordinary one: a composer command leaves the reply for the next message.
     const replying = spokenText === undefined ? composerReplyFor(activeThreadId) : undefined
     let replySent: ComposerReply | undefined
+    // Kept with the thread it was picked in, so it comes back there even when another thread is shown by then.
     const restoreReply = () => {
-      if (replySent && activeThreadId) restoreUnsentReply(activeThreadId, replySent)
+      if (replySent && activeThreadId && pane.getState().profileId === profileId) restoreUnsentReply(activeThreadId, replySent)
     }
     // A file is sent as its path on this computer, which the agent of a thread on another computer can't read. A long
     // paste is text, so there it goes in the message itself.
@@ -1917,10 +1918,10 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
       if (steerRow) queue.endComposerSteer(steerRow, steered === true || steered === false)
       if (steerRow && steered === false) steerShown = steerRow
       if (steered && typeof steered === 'object' && steered.refused) {
+        restoreReply()
         if (stillVisible()) {
           setSendError(steered.message || STEER_NOT_ARRIVED)
           setInput((current) => unsentText(current, trimmed))
-          restoreReply()
         }
         return
       }
@@ -1934,11 +1935,11 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
               (await window.mousse.queue.list(steerThread)).some((item) => item.content.trim() === sentTrimmed),
             dropOptimistic: () => {}
           }).then((outcome) => {
+            if (outcome === 'missing') restoreReply()
             if (!stillVisible()) return
             if (outcome === 'missing') {
               setSendError(STEER_NOT_ARRIVED)
               setInput((current) => unsentText(current, trimmed))
-              restoreReply()
             } else if (outcome === 'arrived') {
               setSendError(null)
               releaseComposerUrls()

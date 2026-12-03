@@ -1556,19 +1556,19 @@ export function ChatComposer({
       }
       return
     }
+    // Escape cancels a reply first; the words typed (or brought back by Up) stay.
+    if (e.key === 'Escape' && plainKey && reply) {
+      e.preventDefault()
+      e.stopPropagation()
+      reply.onCancel()
+      return
+    }
     if (e.key === 'Escape' && recalledRef.current !== null && input === recalledRef.current) {
       e.preventDefault()
       e.stopPropagation()
       recalledRef.current = null
       onInputChange('')
       setCaret(0)
-      return
-    }
-    // Escape cancels a reply; the words typed stay.
-    if (e.key === 'Escape' && plainKey && reply) {
-      e.preventDefault()
-      e.stopPropagation()
-      reply.onCancel()
       return
     }
     if (e.key === 'Enter' && e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey) {

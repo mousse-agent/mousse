@@ -148,6 +148,20 @@ describe('Reply in a thread', () => {
     expect(composer().value).toBe('Which region?')
   })
 
+  it('cancels the reply before Escape clears a prompt Up brought back', async () => {
+    await openThread()
+    await press('ArrowUp')
+    expect(composer().value).toBe('Fix the staging deploy')
+    await act(async () => replyOn('answer')!.click())
+
+    await press('Escape')
+    expect(bar()).toBeNull()
+    expect(composer().value).toBe('Fix the staging deploy')
+    // With no reply, Escape clears the prompt Up brought back, as before.
+    await press('Escape')
+    expect(composer().value).toBe('')
+  })
+
   it('stays with its thread across a thread switch', async () => {
     await openThread()
     await act(async () => replyOn('answer')!.click())
@@ -187,6 +201,37 @@ describe('Reply in a thread', () => {
   })
 })
 
+describe('a reply steered into a running turn', () => {
+  it('comes back to its thread when the steer is refused after another thread was opened', async () => {
+    let answer!: (result: unknown) => void
+    orchestrator.isTurnActive = vi.fn(async () => true)
+    orchestrator.steer = vi.fn(() => new Promise((resolve) => { answer = resolve }))
+    const { useAppStore } = await import('../../src/renderer/stores/appStore')
+    // A turn running in thread A: Ctrl+Enter steers into it.
+    useAppStore.setState({ loading: true, turnStates: {} })
+    await openThread()
+    await act(async () => replyOn('prompt')!.click())
+    await type('Use eu-west-1')
+    await act(async () => { composer().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true, cancelable: true })) })
+    await settle()
+    const steers = (orchestrator.steer as ReturnType<typeof vi.fn>).mock.calls as Array<[string, string]>
+    expect(steers).toHaveLength(1)
+    expect(steers[0]![0]).toBe('> Fix the staging deploy\n\nUse eu-west-1')
+    expect(bar()).toBeNull()
+
+    await act(async () => useAppStore.setState({ activeThreadId: 'thread-b', messages: [] as never }))
+    await settle()
+    await act(async () => answer({ refused: true, code: 'computer_offline', message: 'Mac mini is offline.' }))
+    await settle()
+    await act(async () => useAppStore.setState({
+      activeThreadId: 'thread-a',
+      messages: [{ id: 'u-1', role: 'user', content: 'Fix the staging deploy', timestamp: new Date().toISOString(), turnId: 'run-1' }] as never
+    }))
+    await settle()
+    expect(barText()).toBe('Fix the staging deploy')
+  })
+})
+
 describe('Reply on a message in the transcript', () => {
   const at = (seconds: number) => new Date(Date.parse('2026-11-09T10:00:00.000Z') + seconds * 1000).toISOString()
   const messages: ChatMessage[] = [
@@ -206,6 +251,24 @@ describe('Reply on a message in the transcript', () => {
     )))
     // Both prompts and the finished answer; not the answer of the running turn.
     expect(replies()).toHaveLength(3)
+    act(() => replies()[1]!.click())
+    expect(reply).toHaveBeenCalledExactlyOnceWith({ messageId: 'a1', text: 'First answer' })
+  })
+
+  it("quotes the agent's answer, not a warning Mousse added after it", () => {
+    const reply = vi.fn()
+    act(() => root.render(createElement(
+      TurnActionsContext.Provider,
+      { value: { ...createTurnActions({ prompt: () => undefined, send: vi.fn() }), reply } },
+      createElement(MessageList, {
+        messages: mousseToUIMessages([
+          messages[0]!,
+          messages[1]!,
+          { id: 'w1', role: 'system', kind: 'warning', content: 'Uncommitted changes could not be put back.', timestamp: at(2) } as ChatMessage
+        ]),
+        status: 'ready'
+      })
+    )))
     act(() => replies()[1]!.click())
     expect(reply).toHaveBeenCalledExactlyOnceWith({ messageId: 'a1', text: 'First answer' })
   })
