@@ -1136,6 +1136,12 @@ html[data-theme='high-contrast'] .threads-sidebar-thread.threads-sidebar-card.pr
   color: var(--text-secondary);
 }
 
+.threads-context-menu-separator {
+  height: 1px;
+  margin: 4px var(--ui-menu-row-x);
+  background: var(--ui-line);
+}
+
 .threads-context-menu-item {
   display: flex;
   align-items: center;
