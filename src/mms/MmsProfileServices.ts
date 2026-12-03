@@ -71,7 +71,7 @@ import { MousseMcpServer } from './run/mcp/MousseMcpServer'
 import { EffectWorker } from './run/EffectWorker'
 import { TERMINAL_RUN_STATUSES, type DaemonEndCause, type RunRecord, type ThreadEvent } from './run/types'
 import { jobThreadIn, launchedHereAndThere, launchedThreadsIn, watchLaunchedThreads } from './bots/launchedThreads'
-import { readRunResultText } from './run/delegation/hold'
+import { childBusy, readRunResultText } from './run/delegation/hold'
 import { Reconciler } from './run/Reconciler'
 import { RunEngine } from './run/RunEngine'
 import type { BotEngine } from './bots/activation/BotEngine'
@@ -954,7 +954,7 @@ export class MmsProfileServices {
       },
       runs: () => this.runEngine,
       // What a bot's wakes wait on: one of the owner's threads it may see, and a pull request of one of their projects.
-      wakeThread: (from, threadId, runId) => wakeThreadState(this.wakeThreadDeps((caller, id) => !('refused' in botThreadReach(this.orchestrator.mcpToolHost(), this.runEngine, caller, id))), from, threadId, runId),
+      wakeThread: (from, threadId, runId, settled) => wakeThreadState(this.wakeThreadDeps((caller, id) => !('refused' in botThreadReach(this.orchestrator.mcpToolHost(), this.runEngine, caller, id))), from, threadId, runId, settled),
       pullRequestState: (repo, number, fresh) => this.wakePullRequestState(repo, number, fresh),
       // The threads a bot started, hidden ones too, and how each stands: the bot is busy while any of them works. Of
       // those done, only the ones not archived and updated in the last six hours ("Recent").
@@ -1298,10 +1298,10 @@ export class MmsProfileServices {
       file: join(this.homeDir, 'thread-wakes.json'),
       post: (threadId, payload, key) => { postNote(runEngine, key, payload, threadId) },
       changed: (threadId) => this.orchestrator.backgroundWorkChanged(threadId),
-      threadState: (from, threadId, runId) => wakeThreadState(this.wakeThreadDeps((caller, id) => {
+      threadState: (from, threadId, runId, settled) => wakeThreadState(this.wakeThreadDeps((caller, id) => {
         if (this.orchestrator.mcpToolHost().botRole?.(id)) return false
         return !(this.threads.getThread(id)?.localOnly && !this.threads.getThread(caller)?.localOnly)
-      }), from, threadId, runId),
+      }), from, threadId, runId, settled),
       pullRequestState: (repo, number, fresh) => this.wakePullRequestState(repo, number, fresh),
       threadExists: (threadId) => Boolean(this.threads.getThread(threadId))
     })
@@ -1996,6 +1996,12 @@ export class MmsProfileServices {
       this.personalBots?.threadRunEnded(payload.threadId)
       this.threadWakes.threadRunEnded(payload.threadId)
     })
+    // What a thread runs in the background changed (a monitor, command or hold ended, a wake-up of its own fired): wakes
+    // waiting for it to be done look now, not at the next tick.
+    this.orchestrator.on('background-work', (payload: { threadId: string }) => {
+      void this.personalBots?.checkWakeEvents(undefined, { threadId: payload.threadId }).catch(() => undefined)
+      this.threadWakes.threadRunEnded(payload.threadId)
+    })
     // Retry clears why a thread's worktree could not be set up: a bot's job still open on its failed run (a restart lost
     // the run's end) reads it first and ends with why, and the retried run's work opens a follow-up job.
     this.orchestrator.on('setup-retry', (payload: { threadId: string }) => this.personalBots?.checkJobs(payload.threadId))
@@ -2100,6 +2106,15 @@ export class MmsProfileServices {
       run: (id, runId) => {
         const run = this.runEngine.store.getRun(runId)
         return run && run.threadId === id ? { status: run.status, endedAt: run.completedAt, ended: TERMINAL_RUN_STATUSES.has(run.status) } : undefined
+      },
+      // The rule a subagent's result waits on, and the thread's own wake-ups still to come. One that can't be read keeps
+      // the wake waiting: the next look reads it again.
+      busy: (id, from) => {
+        try {
+          return childBusy(this.runEngine.store, id) || this.threadWakes?.has(id, from) === true
+        } catch {
+          return true
+        }
       }
     }
   }

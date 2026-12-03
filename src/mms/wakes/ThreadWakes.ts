@@ -8,7 +8,9 @@ import {
   wakeFiredLabel,
   wakeInput,
   type BotWakeEvent,
-  type BotWakeFired
+  type BotWakeFired,
+  type PullRequestWakeOn,
+  type ThreadWakeOn
 } from '../../shared/bots/personal/wakes'
 import { notice } from '../../shared/mousseContext'
 import { atomicWriteJsonSync } from '../data/AtomicFs'
@@ -24,7 +26,7 @@ import { WakeDetector, type WakeCheckOnly } from './wakeDetector'
 
 /**
  * A thread agent's wake-ups (`wake`): it carries on later in its own thread without the person writing, at a time, when
- * another thread finishes its turn, or when a pull request merges, its checks settle or it gets a review. The same tool,
+ * another thread is done, finishes its turn or is archived, or when a pull request merges, its checks settle or it gets a review. The same tool,
  * limits and decisions as a personal bot's wakes (`shared/bots/personal/wakes`, `bots/wakeSources`); only where they are
  * kept and how they are said differ:
  *
@@ -83,7 +85,7 @@ export interface ThreadWakesDeps {
   /** The thread's wakes changed: the app is told (`thread.backgroundWork`). */
   changed?(threadId: string): void
   /** How thread `threadId` stands for the agent of thread `from`, for a wake on run `runId`'s end (`wakeThreadState`). */
-  threadState(from: string, threadId: string, runId?: string): WakeThreadState
+  threadState(from: string, threadId: string, runId?: string, settled?: boolean): WakeThreadState
   /** A pull request of one of the person's projects (`pullRequestStateOf`); with `fresh`, as read from then on. */
   pullRequestState(repo: string, number: number, fresh?: { notBefore: number }): Promise<WakePullRequestState | { none: true } | { problem: string }>
   /** Whether the thread still exists (a wake of a deleted one is dropped). */
@@ -114,7 +116,7 @@ export class ThreadWakes {
   constructor(private readonly deps: ThreadWakesDeps) {
     this.detector = new WakeDetector<ThreadWake>({
       waiting: () => this.record.wakes.filter((wake) => wake.event),
-      threadState: (wake, threadId, runId) => this.deps.threadState(wake.threadId, threadId, runId),
+      threadState: (wake, threadId, runId, settled) => this.deps.threadState(wake.threadId, threadId, runId, settled),
       pullRequestState: (_wake, repo, number, fresh) => this.deps.pullRequestState(repo, number, fresh),
       // A wake whose pull request was read past its deadline, and shows nothing that happened by then, gives up.
       expire: (wake, _now, why) => !this.closed && this.record.wakes.includes(wake) && this.fire(wake, why),
@@ -141,7 +143,7 @@ export class ThreadWakes {
    * `wake`: thread `threadId`'s agent carries on later, at `dueAt` or once `event` happens (giving up after `hours`).
    * Throws `ThreadWakeError`, in words for the agent, when it can't be set.
    */
-  async add(threadId: string, input: { brief: string; dueAt?: string; event?: { kind: 'thread'; threadId: string } | { kind: 'pr'; repo: string; number: number; on?: 'merged' | 'checks' | 'review' }; hours?: number }): Promise<{ wakeId: string; dueAt: string; label: string }> {
+  async add(threadId: string, input: { brief: string; dueAt?: string; event?: { kind: 'thread'; threadId: string; on?: ThreadWakeOn } | { kind: 'pr'; repo: string; number: number; on?: PullRequestWakeOn }; hours?: number }): Promise<{ wakeId: string; dueAt: string; label: string }> {
     const brief = input.brief.trim()
     if (!brief) throw new ThreadWakeError('A wake-up needs a brief: what you will do then.')
     if (brief.length > MAX_WAKE_BRIEF_CHARS) throw new ThreadWakeError(`Keep the brief to ${MAX_WAKE_BRIEF_CHARS.toLocaleString('en-US')} characters: say what to do more briefly, then try again.`)
@@ -150,7 +152,7 @@ export class ThreadWakes {
       let checked: ThreadWake['event'] | { problem: string }
       if (input.event.kind === 'thread') {
         if (input.event.threadId === threadId) throw new ThreadWakeError('That is this thread. To carry on after this turn, wake at a time (inMinutes).')
-        checked = threadWakeEvent(input.event, this.deps.threadState(threadId, input.event.threadId), clockTime)
+        checked = threadWakeEvent(input.event, this.deps.threadState(threadId, input.event.threadId, undefined, input.event.on === 'settled'), clockTime)
       } else {
         checked = pullRequestWakeEvent(input.event, await this.deps.pullRequestState(input.event.repo, input.event.number), "the person's")
       }
@@ -189,8 +191,12 @@ export class ThreadWakes {
       .map((wake) => ({ wakeId: wake.id, brief: wake.brief, setAt: wake.setAt, dueAt: wake.dueAt, ...(wake.event ? { waitsFor: wakeEventLabel(wake.event) } : {}) }))
   }
 
-  has(threadId: string): boolean {
-    return this.record.wakes.some((wake) => wake.threadId === threadId)
+  /**
+   * Whether the thread has a wake-up still to come; with `doneOf`, besides one waiting for that thread to be done (so two
+   * threads waiting for each other to be done don't hold each other for ever).
+   */
+  has(threadId: string, doneOf?: string): boolean {
+    return this.record.wakes.some((wake) => wake.threadId === threadId && !(doneOf && wake.event?.kind === 'thread' && wake.event.on === 'settled' && wake.event.threadId === doneOf))
   }
 
   /** Cancels one of the thread's wakes (the agent's `reminder_cancel`, or the person's Stop on its row). */
