@@ -283,12 +283,13 @@ function declaringRetryKey(tool: MousseTool): MousseTool {
 }
 
 /**
- * Which bots `bot:` may name: the owner's other bots for a bot turn that holds `bot_send` (never a bot's subagent); for
- * any other thread, only the bot that started it, read from the thread, never from the bots' store.
+ * Which bots `bot:` may name: the owner's other bots for a bot turn that holds `bot_send` (its chat, its work and its
+ * work's subagents alike, as `compileBotThread` grants it); for any other thread, only the bot that started it, read
+ * from the thread, never from the bots' store.
  */
 export function botReachOf(turn: AppToolTurn): BotReach {
   if (!turn.bot) return 'own'
-  return turn.bot.appTools.has(BOT_SEND_TOOL) && turn.bot.role !== 'subagent' ? 'others' : 'none'
+  return turn.bot.appTools.has(BOT_SEND_TOOL) ? 'others' : 'none'
 }
 
 /** `list_delegations`' rows as `thread_read view: delegations` returns them: the thread they belong to, then the rows. */
@@ -1156,7 +1157,7 @@ export class ToolRegistry {
     const { needs } = ask
     // A run nobody answers (`approvals: 'never'`) is refused at once rather than waiting for a person.
     if (ask.unattended) return refused('needs_person', APPROVALS_REFUSED_MESSAGE)
-    const notApproved = `The user did not approve ${tool.name}, so it did not run. Do not retry it unless they ask.`
+    const notApproved = `The user did not approve ${canonicalToolName(tool.name)}, so it did not run. Do not retry it unless they ask.`
     const rejected: ToolOutcome = refused('not_approved', notApproved)
     if (!this.options.askApproval) return rejected
     try {

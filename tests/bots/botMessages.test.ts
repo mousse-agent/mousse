@@ -202,7 +202,7 @@ describe('a message that can\'t go', () => {
     ['itself, by name', () => ({ to: 'Plusy' }), /no other bot named "Plusy"/],
     ['itself, by id', () => ({ to: plusy }), /no other bot named/],
     ['a paused bot', () => ({ to: 'Alpha' }), /Alpha is paused, so it reads no messages now\. Nothing was sent/, () => f.bots.pauseBot(alpha)],
-    ['an empty message', () => ({ to: 'Alpha', message: '  ' }), /needs a message/],
+    ['an empty message', () => ({ to: 'Alpha', message: '  ' }), /needs content/],
     ['a message that is too long', () => ({ to: 'Alpha', message: 'x'.repeat(16_001) }), /at most 16000 characters/]
   ]
   it.each(ROWS)('%s', async (_name, input, why, before) => {

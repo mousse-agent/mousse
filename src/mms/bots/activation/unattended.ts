@@ -27,7 +27,7 @@ export function chatSideOf(row: Pick<BotActivationRow, 'lane' | 'idempotencyKey'
 
 /**
  * Which notices one turn takes in together (`BotEngine.noticeBatchInTx`): those that may act on the owner's threads (a
- * wake-up, a thread's notice or message: `acting`), or another bot's message, which only reads them (`botmsg`). A batch
+ * wake-up, a thread's notice or message: `acting`), or another bot's message (`botmsg`), whose handoff binds its own ask. A batch
  * never holds both, so it never gains a power one of its notices lacked. Undefined: not a notice.
  */
 export type NoticeClass = 'acting' | 'botmsg' | 'work-reply'

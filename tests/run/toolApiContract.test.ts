@@ -45,16 +45,17 @@ describe('what started a turn, and the rules that read it', () => {
     ['job:j1', 'chat', manual, 'job', false, 'run', undefined, true],
     ['resume:resume:job:j1', 'chat', manual, 'job', false, 'run', undefined, true],
     ['threadmsg:t1', 'chat', manual, 'threadmsg', false, 'run', undefined, true],
-    ['botmsg:b1:m1', 'chat', manual, 'botmsg', false, 'run', 'not_owner', true],
-    ['resume:act1', 'chat', manual, 'botmsg', false, 'run', 'not_owner', true],
+    // Another of the owner's bots' message acts on the owner's threads, as a wake does (docs/plans/bot-turn-capabilities.md, rule 3).
+    ['botmsg:b1:m1', 'chat', manual, 'botmsg', false, 'run', undefined, true],
+    ['resume:act1', 'chat', manual, 'botmsg', false, 'run', undefined, true],
     // Δ #1361: a held call's result is a turn of its own, which acts as far as the turn that held the call did.
     ['action:a1', 'chat', manual, 'action_result', false, 'run', undefined, true],
     ['action:a2', 'chat', { ...manual, threadsReadOnly: 'not_owner' }, 'action_result', false, 'run', 'not_owner', true],
     // Δ #1360: a start no build names asks nobody.
     ['future:start', 'chat', manual, 'unknown', false, 'run', 'not_owner', false],
     // No build writes these (the owner's retries are `chat:resume:`, `answer:resume:`): behind a `resume:`, never the owner's.
-    ['resume:chat:msg', 'chat', manual, 'botmsg', false, 'run', 'not_owner', true],
-    ['resume:answer:q', 'chat', manual, 'botmsg', false, 'run', 'not_owner', true],
+    ['resume:chat:msg', 'chat', manual, 'botmsg', false, 'run', undefined, true],
+    ['resume:answer:q', 'chat', manual, 'botmsg', false, 'run', undefined, true],
     ['work:k1', 'run', work, 'work', false, 'run', undefined, true],
     // Δ #1360: a scheduled run asks its owner, and waits for the answer as work does.
     ['sched:b:s1:t', 'run', schedule, 'schedule', false, 'run', undefined, true],
@@ -73,7 +74,7 @@ describe('what started a turn, and the rules that read it', () => {
   // A stored provenance wins over the key and trigger: each row's key or trigger alone reads the other way.
   const STORED: Array<[string, BotLane, BotActivationTrigger, BotActivationProvenance, boolean, BotLane, 'not_owner' | undefined, boolean]> = [
     ['future:start', 'chat', manual, 'owner_message', true, 'chat', undefined, true],
-    ['chat:msg', 'chat', manual, 'botmsg', false, 'run', 'not_owner', true],
+    ['chat:msg', 'chat', manual, 'botmsg', false, 'run', undefined, true],
     ['answer:q', 'chat', manual, 'unknown', false, 'run', 'not_owner', false],
     ['manual:m1', 'run', manual, 'work', false, 'run', undefined, true],
     ['work:k1', 'run', work, 'manual', false, 'run', undefined, false],
@@ -194,13 +195,13 @@ const EXPECTED: Record<Start, Observed | typeof UNREADABLE> = {
   'job:j1': chatTurn('job', 'run', null),
   'resume:resume:job:j1': chatTurn('job', 'run', null),
   'threadmsg:t1': chatTurn('threadmsg', 'run', null),
-  'botmsg:b1:m1': chatTurn('botmsg', 'run', 'not_owner'),
-  'resume:act1': chatTurn('botmsg', 'run', 'not_owner'),
+  'botmsg:b1:m1': chatTurn('botmsg', 'run', null),
+  'resume:act1': chatTurn('botmsg', 'run', null),
   // Δ #1361: a held call's result (master: held as another bot's message is, reading the owner's threads only).
   'action:a1': chatTurn('action_result', 'run', null),
   'future:start': UNREADABLE,
   'future:start as owner_message': chatTurn('owner_message', 'chat', null),
-  'chat:other as botmsg': chatTurn('botmsg', 'run', 'not_owner'),
+  'chat:other as botmsg': chatTurn('botmsg', 'run', null),
   work: runTurn('work'),
   schedule: runTurn('schedule'),
   manual: runTurn('manual'),

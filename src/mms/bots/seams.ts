@@ -247,8 +247,7 @@ export interface BotToolHost {
    */
   wakes?: {
     wait?(botId: string, from: string, input: { brief: string; dueAt?: string; event?: BotWakeEvent; hours?: number }): Promise<{ wakeId: string; dueAt: string; label: string }>
-    /** A chat's same wake set again and again is held for the owner instead (`BotChainHeld`). */
-    add(botId: string, from: string, input: { brief: string; dueAt?: string; event?: BotWakeEvent; hours?: number; ask?: string }): Promise<{ wakeId: string; dueAt: string; label: string } | BotChainHeld>
+    add(botId: string, from: string, input: { brief: string; dueAt?: string; event?: BotWakeEvent; hours?: number; ask?: string }): Promise<{ wakeId: string; dueAt: string; label: string }>
   }
   /**
    * The ledger (docs/plans/bot-context.md §16): a job the turn `from` handed to one of the owner's threads, by sending it
@@ -429,9 +428,6 @@ export interface BotContextProvider {
 }
 
 /** One journal row to write. `kind` follows bot-context.md §3. */
-/** A step held for the owner past its chain's limit (issue #1443): it waits for their Continue or Stop. */
-export interface BotChainHeld { held: { holdId: string } }
-
 export interface BotJournalInput {
   botId: string
   kind: BotJournalKind

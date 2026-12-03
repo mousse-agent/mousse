@@ -1,13 +1,12 @@
 /**
  * A bot's wakes: follow-ups it sets for itself, at a time or when a thread finishes or a pull request merges. When one
  * comes, the bot carries on in its own chat, in a turn no person started (`wake:`); the chat shows only what it says. A wake
- * on an event ends once anyway when the event can't come (closed, archived, deleted, out of sight, past its time). No
- * count in a row or in a day: only the same wake set again and again before the owner writes is refused, as a loop. A
- * wake starts when it is due, at any hour.
+ * on an event ends once anyway when the event can't come (closed, archived, deleted, out of sight, past its time). A
+ * duplicate pending wake is refused. A wake starts when it is due, at any hour.
  */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { NO_ANSWER_REPLY, ownerChatTurn } from '../../src/mms/bots/activation/BotEngine'
-import { MAX_SAME_WAKES, wakeFiredLabel, type BotWakeEvent } from '../../src/shared/bots/personal/wakes'
+import { wakeFiredLabel, type BotWakeEvent } from '../../src/shared/bots/personal/wakes'
 import { botInstructions } from '../../src/mms/bots/instructions'
 import { botFixture, chatOf, createBot, finish, flush, runDispatch, start, type BotFixture } from './botFixture'
 
@@ -207,19 +206,19 @@ describe('a wake on an event', () => {
 })
 
 describe('limits', () => {
-  it('no count in a row: a wake turn sets the next one as often as there is something new to wait for', async () => {
+  it('no count in a row: a wake turn sets the next one with the same brief after every delivery', async () => {
     const turn = await chat('Keep an eye on the build', 'm1')
     let from = turn.activation.id
     let payload = turn.payload
     // Past the old cap of five in a row.
     for (let n = 1; n <= 8; n += 1) {
-      const set = await wake(from, { brief: `Look at step ${n} of the build.`, dueAt: inMinutes(1) })
+      const set = await wake(from, { brief: 'Check the build.', dueAt: inMinutes(1) })
       await finish(f, payload, 'completed', { text: 'Still going.' })
       f.clock.now += MIN
       await f.bots.deliverDueReminders()
       const row = wakeTurn(set.wakeId)!
       const started = await start(f, row.id)
-      expect(started.prepared.prompt).toContain(`This is wake-up ${n} in a row without your owner.`)
+      expect(started.prepared.prompt).toContain(`This is wake-up ${n} in a row without your owner writing.`)
       expect(started.prepared.prompt).not.toContain('at most')
       from = row.id
       payload = started.payload
@@ -235,28 +234,40 @@ describe('limits', () => {
     await expect(wake(turn.activation.id, { brief: 'One more.', dueAt: inMinutes(60) })).resolves.toMatchObject({ wakeId: expect.any(String) })
   })
 
-  it(`a loop waits for the owner: the same wake ${MAX_SAME_WAKES} times since the owner wrote, cancelled ones included, is held until Continue; the owner's next message clears it`, async () => {
-    let turn = await chat('Keep checking the deploy', 'm1')
-    for (let n = 0; n < MAX_SAME_WAKES; n += 1) {
-      // The same brief however it is spaced or cased, and cancelling it does not reset it.
-      const set = await wake(turn.activation.id, { brief: n % 2 ? 'check  the deploy!' : 'Check the deploy.', dueAt: inMinutes(5) })
-      f.bots.tools.reminders.cancel(botId, set.wakeId)
+  it('refuses a duplicate pending wake and accepts the same request again after cancelling it', async () => {
+    const turn = await chat('Keep checking the deploy', 'm1')
+    const input = { brief: 'Check the deploy.', dueAt: inMinutes(5) }
+    for (let n = 0; n < 5; n += 1) {
+      const set = await wake(turn.activation.id, input)
+      await expect(wake(turn.activation.id, { ...input, brief: 'check  the deploy!' })).rejects.toThrow('already pending')
+      expect(f.bots.tools.reminders.cancel(botId, set.wakeId)).toBe(true)
     }
-    const held = await wake(turn.activation.id, { brief: 'Check the deploy.', dueAt: inMinutes(5) })
-    expect(held).toEqual({ held: { holdId: expect.stringMatching(/^bhold_/) } })
-    await expect(wake(turn.activation.id, { brief: 'check the deploy', dueAt: inMinutes(5) })).rejects.toThrow('already waits for your owner')
-    expect(f.bots.service.list().bots.find((bot) => bot.id === botId)!.chainHold).toMatchObject({ held: 1, wakes: 1, to: [] })
-    // Something new to wait for is no loop: another brief, or the same brief on an event.
-    await expect(wake(turn.activation.id, { brief: 'Check the deploy: step 2 started.', dueAt: inMinutes(5) })).resolves.toMatchObject({ wakeId: expect.any(String) })
-    await expect(wake(turn.activation.id, { brief: 'Check the deploy.', event: { kind: 'pr', repo: 'acme/app', number: 12 } })).resolves.toMatchObject({ wakeId: expect.any(String) })
-    await finish(f, turn.payload, 'completed', { text: 'Watching.' })
-    // Continue sets it.
-    const count = f.store.wakesSetSince(botId, '').length
-    expect(await f.bots.service.answerChainHold(botId, (held as { held: { holdId: string } }).held.holdId, 'continue')).toEqual({ sent: 1, stopped: 0, failed: 0 })
-    expect(f.store.wakesSetSince(botId, '').slice(count)).toEqual([expect.objectContaining({ text: 'Check the deploy.' })])
+    await wake(turn.activation.id, input)
+    await wake(turn.activation.id, { ...input, dueAt: inMinutes(6) })
+    expect(f.bots.tools.reminders.list(botId)).toHaveLength(2)
+  })
+
+  it('accepts timed and event wakes more than two years out alongside the default one-day wait', async () => {
+    const turn = await chat('Follow up much later', 'm1')
+    const hours = 800 * 24
+    const dueAt = inMinutes(hours * 60)
+    const event = { kind: 'pr' as const, repo: 'acme/app', number: 12 }
+    await expect(wake(turn.activation.id, { brief: 'At date', dueAt })).resolves.toMatchObject({ dueAt })
+    await expect(wake(turn.activation.id, { brief: 'Long event wait', event, hours })).resolves.toMatchObject({ dueAt })
+    await expect(wake(turn.activation.id, { brief: 'Default event wait', event })).resolves.toMatchObject({ dueAt: inMinutes(24 * 60) })
+    await expect(wake(turn.activation.id, { brief: 'Out of range', event, hours: Number.MAX_VALUE })).rejects.toThrow('valid date')
+  })
+
+  it('orders extended-year timestamps after ordinary dates and leaves them pending when an earlier wake fires', async () => {
+    const turn = await chat('Keep both appointments', 'm1')
+    const far = await wake(turn.activation.id, { brief: 'Far appointment', dueAt: '+010001-01-01T00:00:00.000Z' })
+    const near = await wake(turn.activation.id, { brief: 'Near appointment', dueAt: inMinutes(1) })
+    expect(f.bots.tools.reminders.list(botId).map((reminder) => reminder.reminderId)).toEqual([near.wakeId, far.wakeId])
+    await finish(f, turn.payload, 'completed', { text: 'Set both.' })
     f.clock.now += MIN
-    turn = await chat('Keep checking', 'm2')
-    await expect(wake(turn.activation.id, { brief: 'Check the deploy.', dueAt: inMinutes(5) })).resolves.toMatchObject({ wakeId: expect.any(String) })
+    await f.bots.deliverDueReminders()
+    expect(wakeTurn(near.wakeId)).toBeDefined()
+    expect(wakeTurn(far.wakeId)).toBeUndefined()
   })
 
   it('only the chat sets wakes: work is refused', async () => {

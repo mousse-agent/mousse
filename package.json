@@ -82,6 +82,7 @@
     "node-pty": "^1.0.0",
     "pele": "^1.10.0",
     "qrcode-generator": "^1.5.2",
+    "re2js": "2.10.0",
     "sharp": "^0.34.5",
     "shiki": "^3.23.0",
     "simple-git": "^3.27.0",

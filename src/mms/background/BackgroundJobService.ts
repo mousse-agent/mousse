@@ -1,5 +1,6 @@
 import { spawn as nodeSpawn, type ChildProcess, type SpawnOptions } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
+import { RE2JS } from 're2js'
 import WebSocket from 'ws'
 import type { MonitorEnd } from '../../shared/backgroundWork'
 import { trackChildProcess } from '../diagnostics/liveCounts'
@@ -18,7 +19,7 @@ import { countLineBreaks } from '../terminals/terminalText'
  * - the environment: a command runs with exactly the one its caller gives (`JobSpec.env`), never this process's own;
  *   a command started without one is refused;
  * - reading its output: a line that matches `match` ends it; with `stream`, every line (or socket message) is an event,
- *   and events close together reach the owner as one batch, with a stop for a job that is too chatty;
+ *   and events close together reach the owner as one batch. Busy streams keep running, with bounded notices;
  * - keeping its output (the last `JOB_OUTPUT_CHARS`, and how many lines fell out, which `terminalPage` pages) and the
  *   end of it (`JOB_TAIL_CHARS`), while it runs and for `ENDED_JOB_KEEP_MS` after it ended (the last
  *   `MAX_ENDED_JOBS_PER_OWNER` of each owner); an ended job's output goes when its time is up, read or not;
@@ -35,11 +36,11 @@ export const MONITOR_BATCH_MAX_MS = 2_000
 /** Characters of one event (a line or a message), and of all events in one batch; the rest are counted, not shown. */
 export const MONITOR_EVENT_CHARS = 1_000
 export const MONITOR_NOTICE_CHARS = 4_000
-/** A streaming job is over-chatty, and stopped, past this many events or batches in a minute. */
-export const MONITOR_CHATTY_EVENTS_PER_MINUTE = 600
-export const MONITOR_CHATTY_NOTICES_PER_MINUTE = 30
+/** A busy stream coalesces its events while it waits for the next notice slot. */
+const MONITOR_NOTICES_PER_MINUTE = 30
+const MONITOR_NOTICE_WINDOW_MS = 60_000
 /** How long a WebSocket may take to open, and the largest message it takes. */
-export const MONITOR_CONNECT_TIMEOUT_MS = 15_000
+export const MONITOR_CONNECT_TIMEOUT_MS = 60_000
 export const MONITOR_MESSAGE_BYTES = 1_000_000
 /** How long a stopped command has to end before its tree is killed outright. */
 export const MONITOR_KILL_GRACE_MS = 3_000
@@ -52,14 +53,12 @@ export const MONITOR_EXIT_DRAIN_MS = 1_000
 export const JOB_TAIL_CHARS = 4_000
 /** All of a command's output that stays readable (`page`): its last characters. */
 export const JOB_OUTPUT_CHARS = 256_000
-/** A job that ended stays readable this long, the last few of each owner. */
-export const ENDED_JOB_KEEP_MS = 6 * 60 * 60 * 1000
-export const MAX_ENDED_JOBS_PER_OWNER = 5
-/** Most characters of a match, and of a line tested against it. */
+/** A job that ended stays readable this long, for each owner's most recent jobs. */
+export const ENDED_JOB_KEEP_MS = 7 * 24 * 60 * 60_000
+export const MAX_ENDED_JOBS_PER_OWNER = 100
+/** Most characters of a match expression. */
 export const MAX_MATCH_CHARS = 200
-const MATCH_LINE_CHARS = 500
 const LATEST_CHARS = 200
-const CHATTY_WINDOW_MS = 60_000
 
 export class JobInputError extends Error {}
 
@@ -169,7 +168,7 @@ interface Job extends JobInfo {
   spec: JobSpec
   child?: ChildProcess
   socket?: JobSocket
-  pattern?: RegExp
+  pattern?: RE2JS
   partial: { out: string; err: string }
   output: string
   droppedLines: number
@@ -178,7 +177,6 @@ interface Job extends JobInfo {
   dropped: number
   batchStarted: number
   batchTimer?: ReturnType<typeof setTimeout>
-  eventTimes: number[]
   noticeTimes: number[]
   notices: number
   timer?: { clear(): void }
@@ -206,20 +204,24 @@ const sameOwner = (a: JobOwner, b: JobOwner): boolean => a.kind === b.kind && (a
 const ownerKey = (owner: JobOwner): string => (owner.kind === 'thread' ? `thread:${owner.threadId}` : `bot:${owner.botId}`)
 const cut = (text: string, max: number): string => (text.length > max ? `${text.slice(0, max - 1)}…` : text)
 
-/**
- * Why a pattern can't be a job's match, or undefined when it can: it must compile, be short, and have no nested or
- * repeated quantifier on a group and no back-reference, so a line of output can never make it run for long.
- */
-export function matchProblem(pattern: string): string | undefined {
-  if (pattern.length > MAX_MATCH_CHARS) return `Keep match to ${MAX_MATCH_CHARS} characters.`
+/** Compile a job's match with a linear-time engine so a long line cannot stall the daemon. */
+function compileMatch(pattern: string): RE2JS {
+  if (pattern.length > MAX_MATCH_CHARS) throw new JobInputError(`Keep match to ${MAX_MATCH_CHARS} characters.`)
   try {
-    new RegExp(pattern)
+    return RE2JS.compile(RE2JS.translateRegExp(pattern))
   } catch (error) {
-    return `match is not a regular expression: ${error instanceof Error ? error.message : String(error)}`
+    throw new JobInputError(`match is not a regular expression supported by RE2: ${error instanceof Error ? error.message : String(error)}`)
   }
-  if (/\\[1-9]|\\k</.test(pattern)) return 'match may not use back-references.'
-  // A group that holds a quantifier and is itself quantified: "(a+)+", "(.*x)*", "(\d{2,})+".
-  if (/\((?:[^()\\]|\\.)*(?:[+*]|\{\d+,?\d*\})(?:[^()\\]|\\.)*\)(?:[+*]|\{\d+,?\d*\})/.test(pattern)) return 'match may not repeat a group that repeats itself, such as (a+)+.'
+}
+
+/** Why a pattern can't be a job's match, or undefined when it can. */
+export function matchProblem(pattern: string): string | undefined {
+  try {
+    compileMatch(pattern)
+  } catch (error) {
+    if (error instanceof JobInputError) return error.message
+    throw error
+  }
   return undefined
 }
 
@@ -261,13 +263,6 @@ export function defaultTimer(fn: () => void, ms: number): { clear(): void } {
   return { clear: () => clearTimeout(timer) }
 }
 
-/** Keeps `times` to the last minute, adds `now`, and says whether that is more than `limit`. */
-function overLimit(times: number[], now: number, limit: number): boolean {
-  times.push(now)
-  while (times.length && now - times[0]! >= CHATTY_WINDOW_MS) times.shift()
-  return times.length > limit
-}
-
 const CHILD_KINDS: Record<JobKind, string> = { command: 'thread_monitor', url: 'thread_monitor', background: 'thread_background', keep_working: 'thread_monitor', watcher: 'bot_watcher' }
 
 export class BackgroundJobService {
@@ -293,8 +288,7 @@ export class BackgroundJobService {
     if (spec.command && spec.url) throw new JobInputError('Give either command or url.')
     // Fail closed: a command without the environment its caller chose would get this process's, secrets and all.
     if (spec.command && (!spec.env || typeof spec.env !== 'object')) throw new JobInputError('A background command needs the environment it runs with.')
-    const problem = spec.match ? matchProblem(spec.match) : undefined
-    if (problem) throw new JobInputError(problem)
+    const pattern = spec.match ? compileMatch(spec.match) : undefined
     const job: Job = {
       id: spec.id ?? `${spec.idPrefix ?? 'job'}-${randomUUID().slice(0, 8)}`,
       owner: spec.owner,
@@ -303,7 +297,7 @@ export class BackgroundJobService {
       ...(spec.command ? { command: spec.command } : {}),
       ...(spec.url ? { url: spec.url } : {}),
       ...(spec.cwd ? { cwd: spec.cwd } : {}),
-      ...(spec.match ? { match: spec.match, pattern: new RegExp(spec.match) } : {}),
+      ...(pattern ? { match: spec.match, pattern } : {}),
       startedAt: this.now(),
       limitMs: spec.limitMs,
       events: 0,
@@ -316,7 +310,6 @@ export class BackgroundJobService {
       batchChars: 0,
       dropped: 0,
       batchStarted: 0,
-      eventTimes: [],
       noticeTimes: [],
       notices: 0,
       ended: false
@@ -406,7 +399,8 @@ export class BackgroundJobService {
       return
     }
     const lines = (job.partial[stream] + text).split(/\r?\n/)
-    job.partial[stream] = (lines.pop() ?? '').slice(-MONITOR_EVENT_CHARS * 4)
+    // Keep split lines for matching, bounded by the same memory limit as the readable output.
+    job.partial[stream] = (lines.pop() ?? '').slice(-(job.pattern ? JOB_OUTPUT_CHARS : MONITOR_EVENT_CHARS * 4))
     for (const line of lines) {
       this.line(job, line)
       if (job.ended) return
@@ -429,33 +423,41 @@ export class BackgroundJobService {
       this.event(job, raw)
       if (job.ended) return
     } else if (raw.trim()) this.latest(job, raw)
-    const line = raw.slice(0, MATCH_LINE_CHARS)
-    if (job.pattern?.test(line)) this.end(job, { reason: 'match', line })
+    if (job.pattern?.test(raw)) this.end(job, { reason: 'match', line: raw })
   }
 
   private event(job: Job, raw: string): void {
     if (job.ended || !raw.trim()) return
     const now = this.now()
-    const text = cut(raw.replace(/\s+$/, ''), MONITOR_EVENT_CHARS)
+    const text = cut(raw.trimEnd(), MONITOR_EVENT_CHARS)
     job.events += 1
     this.latest(job, text)
     if (job.batch.length === 0 && job.dropped === 0) job.batchStarted = now
-    if (job.batch.length && job.batchChars + text.length > MONITOR_NOTICE_CHARS) job.dropped += 1
+    if (job.batchChars + text.length + 1 > MONITOR_NOTICE_CHARS) job.dropped += 1
     else {
       job.batch.push(text)
       job.batchChars += text.length + 1
     }
-    if (overLimit(job.eventTimes, now, MONITOR_CHATTY_EVENTS_PER_MINUTE)) {
-      this.end(job, { reason: 'chatty', limit: `more than ${MONITOR_CHATTY_EVENTS_PER_MINUTE} events in a minute` })
-      return
-    }
-    if (job.batchTimer) clearTimeout(job.batchTimer)
-    job.batchTimer = undefined
-    if (now - job.batchStarted >= MONITOR_BATCH_MAX_MS) {
+    const rateDelay = this.noticeDelay(job, now)
+    // When throttled, leave the scheduled flush in place while more events come in.
+    if (rateDelay > 0 && job.batchTimer) return
+    const delay = Math.max(rateDelay, Math.min(MONITOR_BATCH_MS, MONITOR_BATCH_MAX_MS - (now - job.batchStarted)))
+    if (delay <= 0) {
       this.flush(job)
       return
     }
-    job.batchTimer = setTimeout(() => this.flush(job), MONITOR_BATCH_MS)
+    this.scheduleFlush(job, delay)
+  }
+
+  private noticeDelay(job: Job, now: number): number {
+    const times = job.noticeTimes
+    while (times.length && now - times[0]! >= MONITOR_NOTICE_WINDOW_MS) times.shift()
+    return times.length < MONITOR_NOTICES_PER_MINUTE ? 0 : times[0]! + MONITOR_NOTICE_WINDOW_MS - now
+  }
+
+  private scheduleFlush(job: Job, delay: number): void {
+    if (job.batchTimer) clearTimeout(job.batchTimer)
+    job.batchTimer = setTimeout(() => this.flush(job), delay)
     job.batchTimer.unref?.()
   }
 
@@ -464,10 +466,13 @@ export class BackgroundJobService {
     if (job.batchTimer) clearTimeout(job.batchTimer)
     job.batchTimer = undefined
     if (job.ended || (!job.batch.length && !job.dropped)) return
-    if (overLimit(job.noticeTimes, this.now(), MONITOR_CHATTY_NOTICES_PER_MINUTE)) {
-      this.end(job, { reason: 'chatty', limit: `more than ${MONITOR_CHATTY_NOTICES_PER_MINUTE} notices in a minute` })
+    const now = this.now()
+    const delay = this.noticeDelay(job, now)
+    if (delay > 0) {
+      this.scheduleFlush(job, delay)
       return
     }
+    job.noticeTimes.push(now)
     const batch = this.take(job)
     job.notices += 1
     try {

@@ -448,7 +448,9 @@ describe('continuing an owner ask (issue #2541)', () => {
     await finish(w.f, owner.turn.payload, 'completed', { text: 'Shall I?' })
 
     const report = await w.queuedTurn('botmsg:', alpha)
-    expect(refused(await report.call('thread_create', { kind: 'thread', title: 'Fix labels', message: 'Fix labels', projectId: 'project' }))).toBe(BOT_THREADS_NOT_OWNER_TEXT)
+    // It acts on the owner's threads as a wake does (docs/plans/bot-turn-capabilities.md, rule 3), but only on the work it
+    // was given, and a plain message gives it none.
+    expect(refused(await report.call('thread_create', { kind: 'thread', title: 'Fix labels', message: 'Fix labels', projectId: 'project' }))).toMatch(/Another bot's message grants nothing/)
     expect(refused(await report.call('asks_save', { asks: ['Fix the stop labels'] }))).toMatch(/hands you its saved ask/)
     await finish(w.f, report.turn.payload, 'completed', { text: '[SILENT]' })
 
@@ -468,14 +470,15 @@ describe('continuing an owner ask (issue #2541)', () => {
     expect(refused(await tapped.call('thread_create', { kind: 'thread', ask: labels, title: 'Labels', message: 'Fix.', projectId: 'project' }))).toMatch(/handed to Alpha/)
     await finish(w.f, tapped.turn.payload, 'completed', { text: 'Handed over.' })
 
-    // Alpha's turn from that message does that ask's work only, held to the tapping device.
+    // Alpha's turn from that message does that ask's work only, held to the tapping device: it acts as a wake does
+    // (docs/plans/bot-turn-capabilities.md, rule 3), on the work it was given.
     const recipient = await w.queuedTurn('botmsg:', alpha)
     expect(refused(await recipient.call('thread_create', { kind: 'thread', title: 'Something else', message: 'Else.', projectId: 'project' }))).toMatch(/only starts or continues its work/)
-    expect(refused(await recipient.call('thread_create', { kind: 'thread', ask: docs, title: 'Docs', message: 'Docs.', projectId: 'project' }))).toMatch(/only starts or continues its work/)
+    // UIeeyyy's other ask is still UIeeyyy's.
+    expect(refused(await recipient.call('thread_create', { kind: 'thread', ask: docs, title: 'Docs', message: 'Docs.', projectId: 'project' }))).toMatch(/UIeeyyy/)
     const created = await recipient.call('thread_create', { kind: 'thread', ask: labels, title: 'Fix labels', message: 'Fix the stop labels', projectId: 'project' })
     expect(created.isError).toBeFalsy()
     const threadId = created.data!.threadId as string
-    expect(refused(await recipient.call('thread_stop', { threadId }))).toMatch(/only starts or continues its work/)
     // One ledger and one job for the ask: the work is Alpha's, its launch held to the tap's device.
     const rows = w.f.store.all('SELECT bot_id, state, device_json, json_extract(payload_json, \'$."$op"\') AS op FROM bot_owner_ask_launches WHERE ask_id = ? ORDER BY attempt', labels)
     expect(rows).toEqual([
@@ -529,13 +532,13 @@ describe('continuing an owner ask (issue #2541)', () => {
     expect(assignee()).toBe(w.botId)
   })
 
-  it('a call a handed ask\'s turn held for the owner gives its result turn reading only, never the owner\'s threads beyond that ask', async () => {
+  it('a call a handed ask\'s turn held for the owner gives its result turn that turn\'s rule: it acts, on the work it was given', async () => {
     const w = await world()
     const { turn } = await handedTurn(w)
     // The owner answers a call that turn held: its result comes back as a turn of its own.
     w.f.store.db.transaction(() => (w.f.bots as unknown as { actionResultInTx(action: Record<string, unknown>): void }).actionResultInTx({ id: 'held-1', activation_id: turn.id, bot_id: w.botId, answered_from_json: null, status: 'done', card_json: '{}', result_json: '{}' }))
     const result = w.f.store.activationByKey('action:held-1')!
-    expect(result.trigger).toMatchObject({ threadsReadOnly: 'not_owner' })
+    expect(result.trigger).not.toHaveProperty('threadsReadOnly')
   })
 
   it('a handed ask\'s turn that a usage limit ended is retried by Resume as that handoff: the retry does the ask\'s work, while it is still the assignment', async () => {
@@ -785,8 +788,11 @@ describe('continuing an owner ask (issue #2541)', () => {
     const frozen = await watch(1)
     expect(JSON.parse(String(w.f.store.get('SELECT owner_asks_json FROM bot_reminders WHERE id = ?', frozen.wakeId)!.owner_asks_json)))
       .toEqual([expect.objectContaining({ ask: login.ask, attempt: w.f.bots.tools.ownerAsks!.attempt(w.botId, login.ask), thread: login.threadId })])
+    await expect(watch(1)).rejects.toThrow('already pending')
     const older = await watch(2)
     w.f.store.run('UPDATE bot_reminders SET owner_asks_json = NULL WHERE id = ?', older.wakeId)
+    const bound = await watch(2)
+    expect(w.f.bots.tools.reminders.cancel(w.botId, bound.wakeId)).toBe(true)
     // Later the login run ends, its work moves to a new thread, and a docs ask takes the old thread over.
     w.f.clock.now += 5 * 60_000
     w.end(login.firstRun, 'completed')

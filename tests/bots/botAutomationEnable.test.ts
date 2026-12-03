@@ -70,7 +70,7 @@ describe('a bot turning automations on', () => {
     await finish(f, after.payload, 'completed', { text: 'Drafted.' })
   })
 
-  it('allowed, work and the owner\'s chat hold it and About lists it; a turn another bot\'s message started is refused it', async () => {
+  it('allowed, work and the owner\'s chat hold it and About lists it; a turn another bot\'s message started holds it too', async () => {
     await allow()
     expect(row()).toMatchObject({ enabled: true })
     expect(row()!.builtIn).toBeFalsy()
@@ -91,8 +91,8 @@ describe('a bot turning automations on', () => {
     await flush()
     const other = await start(f, fromBot.id)
     expect(f.store.activation(fromBot.id)?.provenance).toBe('botmsg')
-    // The registry's per-call check refuses it there, as it refuses acting on the owner's threads.
-    expect(botAppToolRefusal(other.prepared.authority, ENABLE, {})).toMatch(/Not on this kind of turn/)
+    // It acts on the owner's threads as a wake does (docs/plans/bot-turn-capabilities.md, rule 3), so it may turn one on.
+    expect(botAppToolRefusal(other.prepared.authority, ENABLE, {})).toBeUndefined()
     await finish(f, other.payload, 'completed', { text: 'Skipped.' })
   })
 

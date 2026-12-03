@@ -3,8 +3,6 @@ import {
   BACKGROUND_MAX_MINUTES,
   KEEP_WORKING_DEFAULT_MINUTES,
   MONITOR_BATCH_MS,
-  MONITOR_CHATTY_EVENTS_PER_MINUTE,
-  MONITOR_CHATTY_NOTICES_PER_MINUTE,
   MONITOR_DEFAULT_MINUTES,
   MonitorInputError,
   type MonitorView,
@@ -81,7 +79,7 @@ export function monitorTools(host: AppToolHost): MousseTool[] {
         'url: a WebSocket (wss://, or ws:// on this computer only); every message the server sends is an event.',
         `Events within ${MONITOR_BATCH_MS} ms of each other arrive as one notice.`,
         'Make the script print on failure, on exit and on timeout too, not only on success: a script that prints nothing looks the same as one still waiting.',
-        `Filter its output to the lines you need (grep): a monitor that reports more than ${MONITOR_CHATTY_EVENTS_PER_MINUTE} events or ${MONITOR_CHATTY_NOTICES_PER_MINUTE} notices in a minute is stopped.`,
+        'Busy monitors keep running. Notices batch the output and report how many events were omitted when a batch fills.',
         'When it ends (the script exits, the socket closes, its time runs out, the thread is stopped, or Mousse restarts) a last notice says why; after a timeout start it again if you still need it.',
         'Prefer a monitor or background_run to polling in a loop or waiting in your turn. The thread shows as Working while it runs. Stop it with background_stop.'
       ].join(' '),

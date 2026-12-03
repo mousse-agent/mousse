@@ -1,4 +1,5 @@
 import type { BotLane } from '../../../shared/bots/personal/definition'
+import { listedFormOf } from '../../../shared/toolAliases'
 import type { BotActivationProvenance } from '../store/BotStore'
 
 /**
@@ -27,7 +28,7 @@ export interface BotTurnRights {
   watchStart: boolean
   /** `remind`. A run's reminder says its text; it hands out work only where `workStart` holds. */
   remind: boolean
-  /** `question_answer`: passes on to work an answer the owner gave in the chat. */
+  /** `request_answer` of a question the bot's work asked: passes on to work an answer the owner gave in the chat. */
   relayAnswer: boolean
   /** `question_ask` and `question_withdraw`. In a run, a question it waits on parks the run until it is answered. */
   asksOwner: boolean
@@ -46,7 +47,7 @@ export interface BotTurnRights {
 
 /**
  * A chat turn the owner did not start that may still act: the bot's first message, a wake, a question's default, a
- * thread's notice or message, a held call's result.
+ * thread's notice or message, another of the owner's bots' message, a held call's result.
  */
 const CHAT_ACTING: BotTurnRights = {
   lane: 'chat', ownerWords: false, memoryLane: 'run', threadsAct: true,
@@ -57,8 +58,10 @@ const CHAT_ACTING: BotTurnRights = {
  * The table. Reasons for each "no":
  * - `memoryLane: 'run'` outside the owner's message or tap: only the owner says what the bot keeps about them.
  * - `relayAnswer` only for the owner's message or tap: an answer passed on to work must be the owner's.
- * - `threadsAct` never for another bot's message or an unknown start: text the owner never saw would steer their
- *   threads. A held call's result acts only as far as the turn that held the call did.
+ * - `threadsAct` never for an unknown start: what it may do is not known. Every turn the owner set in motion acts on
+ *   their threads (a wake, a schedule, a question's default, a thread's message, another of their bots' message, and
+ *   the work those start), so a bot can finish what it was asked to do. Only work rooted in outside input (a webhook)
+ *   is held back (`WEBHOOK_ROOTED_REFUSED`). A held call's result acts only as far as the turn that held the call did.
  * - `workWait` only in a run: the chat has one slot (`slotFree`) and nothing may hold it while it waits; it sets a wake.
  * - `workStart` not in a run started by hand: nobody asked it to hand anything on.
  * - `subagents` never in the chat: it hands long jobs to work.
@@ -76,7 +79,7 @@ export const BOT_TURN_KINDS: Readonly<Record<BotActivationProvenance, BotTurnRig
   question: CHAT_ACTING,
   job: CHAT_ACTING,
   threadmsg: CHAT_ACTING,
-  botmsg: { ...CHAT_ACTING, threadsAct: false },
+  botmsg: CHAT_ACTING,
   // A held call's result: acts as a chat turn the owner did not start, its threads held to the turn that held the call
   // (`threadsActOf` reads the trigger's `threadsReadOnly`) and its device's limit (`ownerTurn`).
   action_result: CHAT_ACTING,
@@ -128,7 +131,7 @@ export function turnRefusals(rights: BotTurnRights, held: ReadonlySet<string>): 
   const refused = new Map<string, string>()
   for (const [tool, cell] of TURN_TOOLS) {
     if (rights[cell] || !held.has(tool)) continue
-    refused.set(tool, tool === 'question_answer' ? BOT_RELAY_OWNER_ONLY_TEXT : `Not on this kind of turn: ${tool} is not for it. Say in your reply what you would do.`)
+    refused.set(tool, tool === 'question_answer' ? BOT_RELAY_OWNER_ONLY_TEXT : `Not on this kind of turn: ${listedFormOf(tool)} is not for it. Say in your reply what you would do.`)
   }
   return refused
 }

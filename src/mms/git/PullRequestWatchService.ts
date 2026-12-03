@@ -100,7 +100,7 @@ export interface ActiveAgentPullRequestWatch {
   startedAt: string
 }
 /** Watches one profile runs at once; each polls, so the number is bounded. */
-export const MAX_WATCHED_THREADS = 50
+export const MAX_WATCHED_THREADS = 500
 const MIN_INTERVAL_MS = 60_000
 const MAX_INTERVAL_MS = 600_000
 const TICK_MS = 15_000
@@ -633,7 +633,7 @@ export class PullRequestWatchService extends EventEmitter {
     if (!this.current(member.threadId, revision)) return
     const now = this.clock()
     const lineComments: PullRequestComment[] = [...(incremental?.comments ?? []), ...(reconcile?.comments ?? [])]
-    const evaluated = evaluatePullRequestWatch(state, detail, lineComments, viewer, now, { mode: entry.mode })
+    const evaluated = evaluatePullRequestWatch(state, detail, lineComments, viewer)
     let next = advanceWatchReads(evaluated.next, { incremental, reconcile }, now)
     next = { ...next, readFailures: 0, notFound: 0 }
     const changed = evaluated.changes.length > 0
@@ -652,10 +652,9 @@ export class PullRequestWatchService extends EventEmitter {
         notices.push({
           idPrefix,
           delivery: 'wake',
-          label: formatPullRequestWakeLabel(evaluated.changes, detail.identity, evaluated.ended === 'wake_limit' ? 'wake_limit' : null),
-          text: formatPullRequestWakeNotice(evaluated.changes, detail, { wakeId, wakeLimitReached: evaluated.ended === 'wake_limit' }),
-          ids: changeIds(evaluated.changes),
-          ...(evaluated.ended === 'wake_limit' ? { endAfter: 'wake_limit' as const } : {})
+          label: formatPullRequestWakeLabel(evaluated.changes, detail.identity),
+          text: formatPullRequestWakeNotice(evaluated.changes, detail, { wakeId }),
+          ids: changeIds(evaluated.changes)
         })
       } else if (evaluated.ended === 'merged' || evaluated.ended === 'closed') {
         notices.push({
@@ -748,7 +747,8 @@ export class PullRequestWatchService extends EventEmitter {
       const completed = completeDelivery(after.state, delivery.deliveryId)
       // The delivery must have left the queue, or this loop would never end.
       if (completed === after.state) return 'failed'
-      const endReason = delivery.endAfter
+      // A pending delivery from an older build may still carry the retired remark-only limit.
+      const endReason = delivery.endAfter === 'wake_limit' ? undefined : delivery.endAfter
       // Step 3 is not acknowledged unless it is on disk. For terminal deliveries (`endAfter`), persist `ended` in the
       // same atomic write so a restart immediately after delivery never leaves the watch active.
       try {
@@ -823,8 +823,8 @@ export class PullRequestWatchService extends EventEmitter {
     if (reason !== 'unlinked') this.writeLinkWatch(threadId, 'off')
     if (wasWake) this.deps.onChanged?.(threadId)
     if (reason === 'trashed') return
-    // A `wake` watch already delivered a framed wake notice for merged/closed/wake_limit; skip a duplicate passive line.
-    if (!(wasWake && (reason === 'merged' || reason === 'closed' || reason === 'wake_limit'))) {
+    // A `wake` watch already delivered a framed wake notice for merged/closed; skip a duplicate passive line.
+    if (!(wasWake && (reason === 'merged' || reason === 'closed'))) {
       const line = watchEndedLine(reason, entry.pr.number)
       void this.deps.notify(threadId, line, `msg:pr-watch-ended:${threadId}:${entry.watchRevision}`).catch(() => undefined)
     }

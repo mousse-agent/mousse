@@ -1,6 +1,6 @@
 /**
  * What a bot holds for its owner past the limit between bots (issue #1443), over a real engine and a real `bots.db`: a
- * message to another bot past `MAX_BOT_EXCHANGE_MESSAGES` in one exchange, or the same wake set again, waits in the sender's
+ * message to another bot past `MAX_BOT_EXCHANGE_MESSAGES` in one exchange, or a legacy held wake, waits in the sender's
  * chat for the owner's Continue or Stop instead of being refused.
  *
  * What each case covers:
@@ -24,7 +24,6 @@ import { DomainHandlerRegistry } from '../../src/mms/protocol/domainRegistry'
 import { remoteBotMethods } from '../../src/mms/bridge/remote/RemoteBots'
 import type { RpcContext } from '../../src/mms/net/contracts'
 import type { HandlerContext } from '../../src/mms/protocol/handlers'
-import { MAX_SAME_WAKES } from '../../src/shared/bots/personal/wakes'
 import { botFixture, chatOf, createBot, finish, flush, start, type BotFixture, atExchangeLimit } from './botFixture'
 
 let f: BotFixture
@@ -189,20 +188,17 @@ describe('what an answer covers', () => {
       const activation = f.store.laneActivations(plusy, 'chat', ['running'])[0]!
       return { activation, ...(await start(f, activation.id)) }
     }
-    const due = () => new Date(f.clock.now + 5 * 60_000).toISOString()
-    const wake = (from: string) => f.bots.tools.wakes!.add(plusy, from, { brief: 'Check the deploy.', dueAt: due() })
+    const due = new Date(f.clock.now + 5 * 60_000).toISOString()
+    const wake = (from: string) => f.bots.tools.wakes!.add(plusy, from, { brief: 'Check the deploy.', dueAt: due })
     let turn = await turnOf('Keep checking the deploy', 'w1')
-    for (let n = 0; n < MAX_SAME_WAKES; n += 1) await wake(turn.activation.id)
-    const held = await wake(turn.activation.id) as { held: { holdId: string } }
-    expect(held.held.holdId).toMatch(/^bhold_/)
+    const held = f.store.holdChainStep(plusy, 'wake', { brief: 'Check the deploy.', dueAt: due, event: null, hours: 24, chain: 4, replyTo: null })
     await finish(f, turn.payload, 'completed', { text: 'Watching.' })
-    // The owner writes: the count starts again, the held one still waits.
+    // The held wake survives a new message from the owner.
     f.clock.now += 60_000
     turn = await turnOf('Any news?', 'w2')
-    const count = f.store.wakesSetSince(plusy, '').length
     await expect(wake(turn.activation.id)).rejects.toThrow('already waits for your owner')
-    expect(await answer(plusy, held.held.holdId, 'continue')).toEqual({ sent: 1, stopped: 0, failed: 0 })
-    expect(f.store.wakesSetSince(plusy, '').length).toBe(count + 1)
+    expect(await answer(plusy, held.holdId, 'continue')).toEqual({ sent: 1, stopped: 0, failed: 0 })
+    expect(f.bots.tools.reminders.list(plusy)).toEqual([expect.objectContaining({ dueAt: due })])
   })
 
   it('a wake held in a turn held to another device keeps that device through Continue: the turn it starts is held to it', async () => {
@@ -210,13 +206,14 @@ describe('what an answer covers', () => {
     const activation = f.store.laneActivations(plusy, 'chat', ['running'])[0]!
     const turn = await start(f, activation.id)
     const due = new Date(f.clock.now + 5 * 60_000).toISOString()
-    const wake = () => f.bots.tools.wakes!.add(plusy, activation.id, { brief: 'Check the deploy.', dueAt: due })
-    for (let n = 0; n < MAX_SAME_WAKES; n += 1) await wake()
-    const held = await wake() as { held: { holdId: string } }
+    const held = f.store.holdChainStep(plusy, 'wake', {
+      brief: 'Check the deploy.', dueAt: due, event: null, hours: 24, chain: 4, replyTo: null,
+      device: { limit: 'ask', node: 'n_phone' }
+    })
     await finish(f, turn.payload, 'completed', { text: 'Watching.' })
     const wakeIds = () => f.store.all('SELECT id FROM bot_reminders WHERE bot_id = ? AND wake = 1', plusy).map((row) => String(row.id))
     const before = new Set(wakeIds())
-    expect(await answer(plusy, held.held.holdId, 'continue')).toEqual({ sent: 1, stopped: 0, failed: 0 })
+    expect(await answer(plusy, held.holdId, 'continue')).toEqual({ sent: 1, stopped: 0, failed: 0 })
     const set = wakeIds().filter((id) => !before.has(id))
     expect(set).toHaveLength(1)
     expect(f.store.reminder(set[0]!)!.device).toEqual({ limit: 'ask', node: 'n_phone' })

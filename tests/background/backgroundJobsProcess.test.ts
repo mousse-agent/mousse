@@ -175,7 +175,6 @@ describe('a restart with commands and wake-ups pending', () => {
       post: (threadId, payload) => { threadPosts.push({ threadId, payload }) },
       threadState: () => ({ state: 'deleted' }),
       pullRequestState: async () => ({ none: true }),
-      personLastWroteAt: () => undefined,
       threadExists: () => true,
       now: () => f.clock.now
     })
