@@ -273,20 +273,22 @@ describe('the thread tools on a thread launched on another computer (issue #1160
     expect(calls.mock.calls.map(([, method]) => method)).not.toContain('runs.wait')
   }, 120_000)
 
-  it('sends a message there as the agent\'s, and a replay with the same request id makes no second run', async () => {
+  it('delivers 64,000 characters as the agent\'s, and a replay makes no second run', async () => {
     standInForTurns()
     const { thread, runId: launcherRun, tool, launch } = await launcher()
     const { far, id } = await launch()
-    const sent = await tool('thread_send', { threadId: id, content: 'Now run the integration tests.', clientRequestId: 'send-1' })
+    const content = '界'.repeat(64_000)
+    const sent = await tool('thread_send', { threadId: id, content, clientRequestId: 'send-1' })
     expect(sent.isError, JSON.stringify(sent.body)).toBeUndefined()
     expect(sent.body).toMatchObject({ threadId: id, computer: nameOf(), runId: expect.any(String), delivery: 'started', replayed: false })
     // There: the agent's run, its sender this launcher and its run here, never a person's.
     expect(t.owner.runEngine.getRun(sent.body.runId)).toMatchObject({ threadId: far, source: 'mcp', outcome: { sentByAgent: true } })
     await vi.waitFor(() => expect(turns).toHaveLength(1))
     expect(turns[0]!.agent).toMatchObject({ kind: 'agent', from: { node: t.callerNode, thread: thread.id, run: launcherRun } })
-    expect(String(turns[0]!.input.content)).toContain('Now run the integration tests.')
+    expect(String(turns[0]!.input.content)).toContain(content)
     // The same request id again: the first result, nothing new there.
-    const again = await tool('thread_send', { threadId: id, content: 'Now run the integration tests.', clientRequestId: 'send-1' })
+    const again = await tool('thread_send', { threadId: id, content, clientRequestId: 'send-1' })
+    expect(again.isError, JSON.stringify(again.body)).toBeUndefined()
     expect(again.body).toMatchObject({ runId: sent.body.runId })
     expect(t.owner.runEngine.listRuns(far, { limit: 10 })).toHaveLength(1)
   }, 120_000)

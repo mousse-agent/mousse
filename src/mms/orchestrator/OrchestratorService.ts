@@ -119,7 +119,7 @@ import { PROVIDER_BACKGROUND_ID, type ThreadBackgroundWork } from '../../shared/
 import { oneLineLabel, type ArchiveBlocker, type ArchiveBlockerKind } from '../../shared/archiveBlockers'
 import { agentMessage, AppToolTurns, createAppToolRegistry, type AgentAccessResult, type LacksReport, McpToolError, type BotAppToolDeps, type BotMemoryToolHost, type AgentApprovalResult, type OwnerReplyResult, type AgentArchiveResult, type AgentArchiveOwnResult, type AgentCreatedThread, type AgentRemoteThreadRequest, type AgentRemoteThreadResult, type RemoteProjectCandidate, type AgentQueueCommand, type AgentQueueResult, type AgentScheduleHost, type AgentRunCommandResult, type AgentSendResult, type AgentThreadRequest, type ApprovalRequestInfo, type AppToolHost, type RemoteThreadsHost, type AppToolTurn, type McpCaller, type QueueSnapshot, type ToolRegistry, userMcpProxy } from '../run/mcp/appTools'
 import { AGENT_THREAD_COMMAND, AGENT_THREAD_CREATED_ACTION, AGENT_THREAD_REPAIR_WINDOW_MS, agentThreadFingerprint, readAgentThreadReceipt, type AgentThreadIntent } from './agentThreadIntent'
-import { AGENT_REPEAT_WINDOW_MS, botRequestPrefix, lineageRelation } from '../run/mcp/appTools/thread'
+import { botRequestPrefix, lineageRelation } from '../run/mcp/appTools/thread'
 import { OWNER_ASK_REQUEST_PREFIX } from '../bots/ownerAsks'
 import { botMessage } from '../run/mcp/appTools/agentMessage'
 
@@ -265,7 +265,7 @@ import { MirroredRun, NativeMirrorThreads } from './nativeMirrorThreads'
 import { nativeSessionEpoch, type CallAttribution } from '../run/nativeHelpers'
 import { isDefaultThreadName } from '../../shared/threadTitle'
 import { agentMessageWords } from '../../shared/agentMessageWords'
-import { buildTitlePrompt, cleanTitleText, fitTitle, hasNamingSignal, heuristicTitle, heuristicTitleFromContext, normalizeTitle, shouldAttachTitleImages, titleContextOf, titleImagesOf, titleSystemPrompt, type TitleContext } from '../../shared/threadTitleText'
+import { buildTitlePrompt, cleanTitleText, fitTitle, hasNamingSignal, heuristicTitle, heuristicTitleFromContext, isSameThreadTitle, normalizeTitle, shouldAttachTitleImages, titleContextOf, titleImagesOf, titleSystemPrompt, type TitleContext } from '../../shared/threadTitleText'
 import { resolveThreadTitleLinks } from './threadTitleLinks'
 import { validOneShotImages } from '../harness/oneShot/route'
 import {
@@ -754,11 +754,6 @@ export interface OrchestratorSendOptions extends TurnSender {
    * thread's lock, right before the run is committed; it throws `thread_settings_changed` when anything changed.
    */
   bindCheck?: () => void
-  /**
-   * Daemon-only: runs last in the engine's admission of a new message, under the thread's lock, after every other check
-   * passed; a throw refuses the send before its run exists. A replay never runs it. `thread_send`'s repeat check.
-   */
-  onAdmit?: () => void
   /** A held message the person's Continue sends: its hold settles with the run (`chainHold` of the engine's send). */
   chainHold?: string
 }
@@ -849,7 +844,6 @@ export const STARTUP_DRAIN_SPACING_MS = 250
 const SCHEDULED_NEVER_STARTED = 'Interrupted: never started'
 
 /** Open per-run threads one scheduled job may have; archive or delete some, or bind the job to a thread. */
-const MAX_OPEN_SCHEDULED_THREADS = 10
 /** What a scheduled run's agent is told about saying nothing new; hidden from the thread. */
 export const SCHEDULED_SILENT_NOTICE = '[Mousse] The next message comes from a scheduled automation that runs on its own. If this run finds nothing new to report, reply with exactly [SILENT] and nothing else.'
 
@@ -908,23 +902,12 @@ function requestKeyConflict(): DomainRpcError {
 }
 
 /**
- * Who sent an agent's message, as the caps and the repeat check count senders: its thread here, or for an agent on
- * another computer that computer and its thread there (`AgentActor.remote`, `AgentOrigin.from`), so one computer and
- * two computers follow one rule.
+ * Who sent an agent's message: its thread here, or the computer and thread there for a remote sender.
  */
 function agentSenderKey(agent: AgentActor | AgentOrigin): string {
   if ('remote' in agent && agent.remote) return `${agent.remote.node}:${agent.threadId}`
   if ('from' in agent && agent.from) return `${agent.from.node}:${agent.from.thread}`
   return agent.threadId ?? ''
-}
-
-/**
- * The key of the repeat check: the same text from the same sending thread to the same thread, and for an agent's
- * `thread_send` in the same chain and mode too (`scope`), so a message that would not join its first copy (issue #2044)
- * is not refused as its repeat either.
- */
-function agentRepeatKey(threadId: string, senderThreadId: string, content: string, scope?: { chain?: string; mode?: PermissionMode }): string {
-  return createHash('sha256').update(JSON.stringify([threadId, senderThreadId, content, ...(scope ? [scope.chain ?? null, scope.mode ?? null] : [])])).digest('hex')
 }
 
 /**
@@ -2179,8 +2162,6 @@ export class OrchestratorService extends EventEmitter {
   private botThreads: BotThreads | null = null
   /** `thread_create` calls in flight by key, so two calls with one key make one thread. */
   private readonly agentCreations = new Map<string, { fingerprint: string; task: Promise<AgentCreatedThread> }>()
-  /** Agents' messages of the last `AGENT_REPEAT_WINDOW_MS`, by `agentRepeatKey`, oldest first: the repeat check of `thread_send`. */
-  private readonly recentAgentMessages = new Map<string, { at: number }>()
   /** Agents' sends that may join a waiting copy, one at a time per sender and target (`oneAtATime`). */
   private readonly joinTurns = new Map<string, Promise<void>>()
   /** Chains whose person's answer is being carried out: a second answer meanwhile is refused (issue #1443). */
@@ -5043,13 +5024,13 @@ export class OrchestratorService extends EventEmitter {
   }
 
   /** Steer a specific run. Only the thread's active run receives the text; anything else is ignored. */
-  async steerRun(runId: string, text: string, clientRequestId: string, threadId?: string, actor?: AgentSender, ceiling?: PermissionMode, deviceLimit?: PermissionMode, sender?: TurnSender, admit?: () => void): Promise<CommandResult> {
+  async steerRun(runId: string, text: string, clientRequestId: string, threadId?: string, actor?: AgentSender, ceiling?: PermissionMode, deviceLimit?: PermissionMode, sender?: TurnSender): Promise<CommandResult> {
     const engine = this.requireRunEngine()
     const target = threadId ?? engine.getRun(runId)?.threadId
     if (!target) return { status: 'ignored', reason: 'run_not_found', runId, sequence: 0 }
     this.assertNotBotThread(target)
     this.assertAnsweredAsSteer(target, sender)
-    const result = await engine.dispatch({ kind: 'steer', threadId: target, clientRequestId, runId, ...(actor ? { actor, textLength: text.length, ceiling: ceiling ?? 'ask' } : {}) }, admit ? { admit } : undefined)
+    const result = await engine.dispatch({ kind: 'steer', threadId: target, clientRequestId, runId, ...(actor ? { actor, textLength: text.length, ceiling: ceiling ?? 'ask' } : {}) })
     if (result.status === 'accepted' && !result.replayed) {
       // An agent's steer says so in the transcript row it leaves, and keeps the sender's mode, wherever it ends
       // up: read by the live turn, or (it missed its turn, or was never read) run as a turn of its own.
@@ -6024,8 +6005,7 @@ export class OrchestratorService extends EventEmitter {
     // A key that held a message names that message: used for another, it is a conflict, and it never joins anything.
     const heldUnder = bot || options.chainHold ? null : engine.chains.holdByRequestKey(options.clientRequestId)
     if (heldUnder && (heldUnder.targetThreadId !== threadId || (heldUnder.payload as HeldWork | null)?.input?.content !== input.content)) throw requestKeyConflict()
-    // The same message joins its first copy (issue #2044) only from an agent on this computer, with a chain both copies
-    // name: a routed sender carries none here (#2045), and keeps the old rules. Only a new request joins.
+    // A new request can join a waiting copy from the same local agent in the same chain (issue #2044).
     const joinMode = mode && sender.chain && !sender.remote && !options.chainHold && !heldUnder && !engine.store.getReceipt(options.clientRequestId) ? mode : undefined
     const send = () => this.admitAgentMessage(threadId, input, options, { bot, sender, letter, mode, joinMode })
     // One at a time per sender and target: a second copy sent while the first is being admitted finds it queued.
@@ -6059,11 +6039,7 @@ export class OrchestratorService extends EventEmitter {
         threadId, input, clientRequestId: options.clientRequestId, actor: options.actor, ...(mode ? { mode } : {}), ...(options.notify ? { watchKey: options.notify.messageKey } : {}),
         ...(options.hidePreamble ? { hidePreamble: true as const } : {}), ...(options.runningMinutes !== undefined ? { runningMinutes: options.runningMinutes } : {})
       } satisfies HeldWork, true, joinMode ? this.joinHeldWork(threadId, sender, input.content, joinMode, options.clientRequestId, options.notify) : undefined)
-    // The same text from the same thread again within the window is refused as a repeat, decided at admission (under the
-    // thread's lock, so two at once cannot both pass) and only for a new request: a retry with the same key replays.
-    const repeatKey = agentRepeatKey(threadId, agentSenderKey(options.actor), input.content, joinMode ? { chain: sender.chain, mode: joinMode } : undefined)
-    const claim = { at: 0 }
-    const response = await this.sendGuardedAgainstRepeat(repeatKey, claim, () => this.send(
+    const response = await this.send(
       { content: letter.content, mode: 'agent' },
       false,
       {
@@ -6083,10 +6059,9 @@ export class OrchestratorService extends EventEmitter {
         ...(options.refuseWhilePaused ? { refuseWhilePaused: true } : {}),
         ...(options.chainHold ? { chainHold: options.chainHold } : {}),
         ...(options.continuation ? { continuationOfRunId: options.continuation.runId, restartRecovery: true } : {}),
-        ...(options.predecessor ? { predecessorRunId: options.predecessor } : {}),
-        onAdmit: () => this.claimAgentMessage(repeatKey, claim)
+        ...(options.predecessor ? { predecessorRunId: options.predecessor } : {})
       }
-    )).catch((error: unknown) => {
+    ).catch((error: unknown) => {
       // Not sent: the message it counted is given back.
       if (step) engine.chains.release(step)
       throw error
@@ -6098,37 +6073,6 @@ export class OrchestratorService extends EventEmitter {
       sequence: response.sequence,
       queued: response.queued === true || (replayed && engine.getRun(response.runId)?.status === 'queued'),
       replayed
-    }
-  }
-
-  /**
-   * Refuses an agent's message when the same sender sent the same text to the same thread within
-   * `AGENT_REPEAT_WINDOW_MS` (`duplicate_message`, with when it may be sent again), else records it. In memory: a restart
-   * forgets what was sent, as it forgets each run's count of sends.
-   */
-  private claimAgentMessage(key: string, claim: { at: number }): void {
-    const now = Date.now()
-    // Entries are added in time order and never changed, so the expired ones are at the front.
-    for (const [old, entry] of this.recentAgentMessages) {
-      if (now - entry.at < AGENT_REPEAT_WINDOW_MS) break
-      this.recentAgentMessages.delete(old)
-    }
-    const earlier = this.recentAgentMessages.get(key)
-    if (earlier) {
-      const retryAfterMs = AGENT_REPEAT_WINDOW_MS - (now - earlier.at)
-      throw new DomainRpcError('duplicate_message', `The same message was sent to this thread by the same thread ${Math.ceil((now - earlier.at) / 1000)} s ago; it was not sent again.`, { retryAfterMs })
-    }
-    claim.at = now
-    this.recentAgentMessages.set(key, claim)
-  }
-
-  /** Runs an agent's send; when it fails after its message was recorded for the repeat check, the record goes, so a fresh try is no repeat. */
-  private async sendGuardedAgainstRepeat<T>(key: string, claim: { at: number }, send: () => Promise<T>): Promise<T> {
-    try {
-      return await send()
-    } catch (error) {
-      if (this.recentAgentMessages.get(key) === claim) this.recentAgentMessages.delete(key)
-      throw error
     }
   }
 
@@ -7664,7 +7608,7 @@ export class OrchestratorService extends EventEmitter {
    * narrowed, so a caller whose permission mode is stricter than the one the run is bound to is refused: its words would
    * run with more authority than the caller itself has. A run bound to a stricter mode than the caller's takes the steer.
    * The owner's bot steers with "use your threads" (`botSenderOf`), as its message does: in the thread's own mode, or no
-   * wider than the device its owner wrote from, labelled as the bot's words, held to the same repeat check.
+   * wider than the device its owner wrote from, labelled as the bot's words.
    */
   /**
    * A personal bot's note to a thread it started (`thread_send` with intent `note`): its turn must hold `thread_send`,
@@ -7697,13 +7641,7 @@ export class OrchestratorService extends EventEmitter {
     // sender's mode travels with the steer wherever it ends up (SPEC §15.1).
     const callerMode = bot ? bot.limit ?? 'full' : this.senderMode(sender)
     const letter = bot ? this.botLetter(sender, bot, text) : this.agentLetter(sender, text)
-    // A bot's message that joins the running turn (`thread_send`) is held to the same repeat check as one that starts or
-    // waits for a turn: the same text again within the window is refused, decided at admission so a retry replays.
-    const repeat = bot ? { key: agentRepeatKey(threadId, agentSenderKey(options.actor), text), claim: { at: 0 } } : undefined
-    const steer = () => this.steerRun(runId, letter.content, options.clientRequestId, threadId, letter.sender, callerMode, undefined, sender.remote ? { sentFrom: { node: sender.remote.node } } : undefined, repeat ? () => this.claimAgentMessage(repeat.key, repeat.claim) : undefined)
-    const result = repeat ? await this.sendGuardedAgainstRepeat(repeat.key, repeat.claim, steer) : await steer()
-    // A steer the engine admitted and then refused (the run ended meanwhile) sent nothing: a fresh try is no repeat.
-    if (repeat && result.status !== 'accepted' && this.recentAgentMessages.get(repeat.key) === repeat.claim) this.recentAgentMessages.delete(repeat.key)
+    const result = await this.steerRun(runId, letter.content, options.clientRequestId, threadId, letter.sender, callerMode, undefined, sender.remote ? { sentFrom: { node: sender.remote.node } } : undefined)
     if (step && result.status === 'rejected') engine.chains.release(step)
     if (result.status === 'rejected' && result.reason === 'ceiling_exceeded') return { status: 'ceiling_exceeded', callerMode, targetMode: this.runPermissionMode(runId) }
     return this.agentRunCommandResult(engine, threadId, runId, result)
@@ -13540,8 +13478,10 @@ export class OrchestratorService extends EventEmitter {
   /**
    * A title for Regenerate: the first substantive request, up to two later ones and the opening of its reply, on the
    * chosen title model or Automatic's; on a cold daemon where providers have not finished their first check yet, waits
-   * briefly for those checks before falling back. With no model available or when the model fails or names nothing,
-   * uses the best heuristic title from the conversation. Empty only when the thread has no message that names anything.
+   * briefly for those checks before falling back. When a non-default current title exists, asks for a different phrasing
+   * or angle, treats capitalization/spacing/punctuation-only edits as repeats, retries once, and throws `title_unchanged`
+   * if no different title is generated. With no model available or when the initial attempt fails or names nothing, uses
+   * the best non-repeating heuristic title from the conversation. Empty only when the thread has no message that names anything.
    */
   async generateThreadTitle(messages: ChatMessage[], threadId?: string, options?: { allowLinkLookup?: boolean }): Promise<string> {
     const context = titleContextOf(messages)
@@ -13551,6 +13491,15 @@ export class OrchestratorService extends EventEmitter {
     // Regenerate always names the thread: a message that names nothing ("hello there") is used as written only when no
     // message in the conversation names a topic.
     const heuristic = heuristicTitleFromContext(context)
+    const existing = threadId ? this.threadStore?.getThread(threadId) : undefined
+    const previousTitle = existing?.name?.trim() && !isDefaultThreadName(existing.name) ? existing.name : undefined
+    const unchanged = (): never => {
+      throw new DomainRpcError('title_unchanged', 'No different title was generated. Kept the current title.')
+    }
+    const heuristicOrUnchanged = (): string => {
+      if (previousTitle && (!heuristic || isSameThreadTitle(heuristic, previousTitle))) unchanged()
+      return heuristic
+    }
     const scope = threadId ? this.threadScope(threadId) : undefined
     let availability = this.titleNamingAvailability(scope, threadId)
     if (availability === 'automatic_pending' && this.titleProbes) {
@@ -13558,15 +13507,35 @@ export class OrchestratorService extends EventEmitter {
       this.titleModels().rebuild()
       availability = this.titleNamingAvailability(scope, threadId)
     }
-    if (availability !== 'explicit' && availability !== 'automatic_ready') return heuristic
-    const existing = threadId ? this.threadStore?.getThread(threadId) : undefined
-    const previousTitle = existing && !isDefaultThreadName(existing.name) ? existing.name : undefined
+    if (availability !== 'explicit' && availability !== 'automatic_ready') return heuristicOrUnchanged()
+    const images = titleImagesOf(messages)
+    const callGenerate = (regenerateRetry = false) =>
+      this.generateTitleText(
+        {
+          ...context,
+          ...(previousTitle ? { previousTitle, regenerate: true, ...(regenerateRetry ? { regenerateRetry: true } : {}) } : {})
+        },
+        threadId,
+        undefined,
+        'regenerate',
+        { ...options, images }
+      )
+    let first: string | null
     try {
-      return (await this.generateTitleText({ ...context, ...(previousTitle ? { previousTitle } : {}) }, threadId, undefined, 'regenerate', { ...options, images: titleImagesOf(messages) })) ?? heuristic
+      first = await callGenerate(false)
     } catch (error) {
       this.warnTitleFailure(threadId, error)
-      return heuristic
+      return heuristicOrUnchanged()
     }
+    if (!first) return heuristicOrUnchanged()
+    if (!previousTitle || !isSameThreadTitle(first, previousTitle)) return first
+    try {
+      const retry = await callGenerate(true)
+      if (retry && !isSameThreadTitle(retry, previousTitle)) return retry
+    } catch (error) {
+      this.warnTitleFailure(threadId, error)
+    }
+    return unchanged()
   }
 
   /** Whether the person chose a title model (Settings → Agents → Thread titles). Pull request drafts and commit messages use only that one. */
@@ -13725,8 +13694,9 @@ export class OrchestratorService extends EventEmitter {
     }
     const candidateImages = shouldAttachTitleImages(enriched) ? validOneShotImages(options?.images) : []
     const imagesOnly = candidateImages.length > 0 && !heuristicTitle(context.request) && !context.reply && !context.later?.length
+    const regenerate = Boolean(enriched.regenerate && enriched.previousTitle)
     const refine = Boolean(enriched.previousTitle || enriched.reply)
-    const text = await this.titleModelText(titleSystemPrompt(this.settingsStore.get().title.prompt, { refine }), buildTitlePrompt(enriched), {
+    const text = await this.titleModelText(titleSystemPrompt(this.settingsStore.get().title.prompt, { refine, regenerate }), buildTitlePrompt(enriched), {
       task: 'title',
       scope: threadId ? this.threadScope(threadId) : undefined,
       ...(threadId ? { threadId } : {}),
@@ -15913,7 +15883,6 @@ export class OrchestratorService extends EventEmitter {
             if (request.images?.length && imageDataChars(repairQueueJournal(this.threadStore, threadId)) + imageDataChars([request]) > QUEUE_IMAGES_MAX_DATA_CHARS)
               throw knownAppError({ code: 'queue_images_full', message: 'Too many images are waiting in this thread. Send this once they have gone.' }, { category: 'unavailable', retryable: true })
           }
-          opts?.onAdmit?.()
         }
       : undefined
 
@@ -20644,13 +20613,6 @@ export class OrchestratorService extends EventEmitter {
     }
     if (existing) return { threadId: existing, created: false }
     if (ingress.threadId) throw new Error('Scheduled thread is unavailable')
-    // Only a new worktree per run is a resource that piles up; a run on the project's checkout archives its thread when it ends.
-    if (ingress.workspace?.kind === 'newWorktree') {
-      const open = store.listAllThreads().filter((thread) => thread.scheduledJobId === ingress.jobId && !thread.archivedAt).length
-      if (open >= MAX_OPEN_SCHEDULED_THREADS) {
-        throw new Error(`Job has ${MAX_OPEN_SCHEDULED_THREADS} open per-run worktree threads; archive or delete some, or bind the job to a thread.`)
-      }
-    }
     // The resolver runs a non-Git project on its own checkout; a job that asked for a new worktree must not.
     if (ingress.workspace?.kind === 'newWorktree' && projectPath) {
       let gitBacked = false

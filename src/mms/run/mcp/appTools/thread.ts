@@ -72,13 +72,6 @@ export const THREAD_READ_MAX_BYTES = 64 * 1024
 const THREAD_EVENT_PREVIEW_CHARS = 4096
 /** Another thread's final run text, as a tool returns it (`thread_wait`'s `resultText`, a `run.result` event), is cut to this many characters. */
 export const THREAD_RESULT_MAX_CHARS = 4_000
-/**
- * The same text from the same sending thread to the same thread within this window is refused as a repeat
- * (`duplicate_message`). Two minutes is longer than an MCP client waits on a call (about a minute) plus the retry an agent
- * makes when a send seemed to fail, which is the repeat this catches; it is short enough that sending the same words again
- * after the other thread has answered ("continue") still goes through.
- */
-export const AGENT_REPEAT_WINDOW_MS = 120_000
 /** A removed message's text is cut to this many characters in the transcript row (the event keeps more). */
 const REMOVED_TEXT_ROW_CHARS = 600
 /** The follow-up a subagent gets when `thread_update access … apply: now` stopped its turn. */
@@ -741,8 +734,9 @@ const SEND_CONFLICTS: Readonly<Record<string, string>> = {
     'The thread is waiting for the user to answer a question or an approval; a message from an agent never answers or skips it. Try again after the user has answered.',
   agent_hops_exceeded:
     'Too many agent messages in a row without a person in between: this chain of agent messages reached its limit, and a steer or a change to another thread\'s queue cannot wait for the person. End your turn and let a person reply; a thread_send to a thread on this computer is kept for the person instead.',
+  // Older computers can still refuse a repeat when they receive a routed send.
   duplicate_message:
-    `You sent the same text to this thread less than ${AGENT_REPEAT_WINDOW_MS / 60_000} minutes ago, so it was not sent again. If your earlier call failed or timed out, call again with the same clientRequestId to get its result. To send it again on purpose, wait until retryAfterMs has passed, or write a new message.`,
+    'The receiving computer refused the same text sent recently. If your earlier call failed or timed out, call again with the same clientRequestId to get its result.',
   device_limit:
     "Your owner wrote to you from a device this computer holds below that thread's access, so you can't send to it in this turn. Ask your owner to send it from the computer, or to message the thread themselves.",
   // A bot's recovery of a run a restart cut off (`RunEngine.continuationRefusal`): nothing was sent.
@@ -1302,24 +1296,6 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
     return botId ? { botId } : undefined
   }
   /**
-   * `message_parent`'s repeat check, as `thread_send`'s: the same text from the same thread within
-   * `AGENT_REPEAT_WINDOW_MS` is refused, unless it is a retry of the same request (which replays). In memory.
-   */
-  const recentParentMessages = new Map<string, { at: number; requestKey: string }>()
-  const claimParentMessage = (key: string, requestKey: string): { at: number; requestKey: string } => {
-    const now = Date.now()
-    for (const [old, entry] of recentParentMessages) {
-      if (now - entry.at < AGENT_REPEAT_WINDOW_MS) break
-      recentParentMessages.delete(old)
-    }
-    const earlier = recentParentMessages.get(key)
-    if (earlier && earlier.requestKey !== requestKey)
-      throw new McpToolError('mousse_conflict', `You sent your parent the same text less than ${AGENT_REPEAT_WINDOW_MS / 60_000} minutes ago, so it was not sent again. If your earlier call failed or timed out, call again with the same clientRequestId.`, { conflict: 'duplicate_message', retryAfterMs: AGENT_REPEAT_WINDOW_MS - (now - earlier.at) })
-    const claim = earlier ?? { at: now, requestKey }
-    recentParentMessages.set(key, claim)
-    return claim
-  }
-  /**
    * `message_parent`: a message to the caller's parent while it works. To a parent thread it is a note from its subagent
    * (`sendNote`); to the bot that started the thread, a notice turn in the bot's chat (`BotToolHost.jobs.message`).
    */
@@ -1333,22 +1309,15 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
       throw new McpToolError('mousse_scope_denied', 'This thread has no parent to message: only a subagent (to its parent thread) or a thread a personal bot started (to that bot) has one. Ask the user with question_ask instead.')
     const requestId = toolRequestId(args, ctx)
     const requestKey = `message_parent:${ctx.caller.threadId}:${requestId}`
-    const repeatKey = `${ctx.caller.threadId}\u0000${content}`
-    const claim = claimParentMessage(repeatKey, requestKey)
+    if ('threadId' in parent) return sendNote(parent.threadId, { content, attention: 'needed', clientRequestId: requestId }, ctx)
+    const deps = bots?.()
+    if (!deps?.host.jobs?.message) return notAvailable('message_parent to a bot')
     try {
-      if ('threadId' in parent) return await sendNote(parent.threadId, { content, attention: 'needed', clientRequestId: requestId }, ctx)
-      const deps = bots?.()
-      if (!deps?.host.jobs?.message) return notAvailable('message_parent to a bot')
-      try {
-        const sent = await deps.host.jobs.message(parent.botId, ctx.caller.threadId, { message: content, title: titleOf(ctx.caller.threadId) || 'Untitled thread', requestKey })
-        return json({ to: 'bot', bot: sent.bot, replayed: sent.replayed, note: `${sent.bot} reads it in its chat now, or after the turn it is running. Carry on unless you need its answer: it replies in this thread when it does.` })
-      } catch (error) {
-        const code = (error as { code?: unknown } | null)?.code
-        throw new McpToolError('mousse_conflict', error instanceof Error ? error.message : String(error), { conflict: typeof code === 'string' ? code : 'not_sent' })
-      }
+      const sent = await deps.host.jobs.message(parent.botId, ctx.caller.threadId, { message: content, title: titleOf(ctx.caller.threadId) || 'Untitled thread', requestKey })
+      return json({ to: 'bot', bot: sent.bot, replayed: sent.replayed, note: `${sent.bot} reads it in its chat now, or after the turn it is running. Carry on unless you need its answer: it replies in this thread when it does.` })
     } catch (error) {
-      if (recentParentMessages.get(repeatKey) === claim) recentParentMessages.delete(repeatKey)
-      throw error
+      const code = (error as { code?: unknown } | null)?.code
+      throw new McpToolError('mousse_conflict', error instanceof Error ? error.message : String(error), { conflict: typeof code === 'string' ? code : 'not_sent' })
     }
   }
   /**
@@ -2547,8 +2516,8 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
     },
     {
       name: 'thread_send',
-      description: `Send a message to another thread, as work (the default) or as a note. A note (intent "note") is information that grants nothing: you may send one to any thread of your family (your parent, siblings, your subagents and those below them), from a read-only subagent too. It arrives labelled with your thread and what you may do, never as the user's words, and returns delivery: presented (it reached the running turn), waiting_on_command (the runtime injects it when the running command ends), waiting_for_boundary (it arrives with that turn's next Mousse tool call, otherwise at its next turn), started (an idle thread got a turn for it), queued (attention "none": it waits for the thread's next turn) or after_answer (the thread waits on a question or approval; a note never answers one). interrupt: true restarts the running reply of a thread of your family with the note on a runtime that cannot inject it; it is refused (waiting_on_request) while that thread waits on a person. A note to a thread outside your family joins the running turn you name with runId. Work is a new assignment: anyone in your family may send it. To a thread that mirrors a helper its runtime started, nothing is sent: delivery runtime_owned names the agent id and the runtime's own message tool. Work runs as follows. The thread's model receives it labelled as a message from an agent in your thread, not from the user, and runs it under your permission mode when that is stricter than the thread's own; it never gets more than the thread itself allows. It starts a turn when the thread is idle and queues behind the running turn otherwise (it never steers the running turn). While the thread waits for the user to answer a question or approval, or is paused by a usage limit, the message waits in its queue (it never answers the one or ends the other); an archived thread is unarchived by it. The same text you sent it in the last ${AGENT_REPEAT_WINDOW_MS / 60_000} minutes is refused (data.conflict says so). The same text while your first copy still waits there (queued, or held) is no refusal: it joins that copy (joined: true), with its result. When the agent messages that followed one person\'s message reach their limit, the next is kept for the person to Continue or Stop and returns status held (delivery held_for_person): end your turn and do not send it again. For a message to a thread, set notify when you need the result: Mousse then tells you when the work settles (and once before that if it waits for a person), and you end your turn instead of waiting. Returns the run it created and delivery: started (a turn began with it) or queued (it waits behind the running turn). Sent to your own subagent (threadId, or subagent: its title), it is a follow-up task on its thread, which keeps its context (the same clientRequestId never starts it twice, under this name or continue_subagent, and Mousse sends you the result without notify); a subagent of another tree is reached only through its parent. Send to any of the owner's bots with thread "bot:<name>" (or "bot:<id>") and content; it need not be tagged ([@Name](mousse://bot/<id>)) in this thread, though work a webhook started reaches only a tagged one. A tag alone sends nothing. Bots do not send a done notice. Mousse skips notify on bot messages. ${REMOTE_REACH} A message there is at most ${ROUTED_AGENT_BODY_MAX.toLocaleString('en-US')} characters; status uncertain means that computer did not confirm it (call again with the same clientRequestId: it is never sent twice); notify works there too: Mousse follows that computer's run and tells you when it settles.`,
-      botDescription: `Send a message to one of your owner's threads. Its model receives it labelled as a message from you, not from your owner, in that thread's own mode; its questions and approvals come to you in a thread you started, else they wait for your owner. When the thread is running a turn, the message joins that turn now, as Steer in the app does (delivery presented); pass queue: true to have it wait behind that turn instead (delivery queued). Work under a saved ask, and a run carried on or restarted, never joins: it waits behind the running turn (delivery queued). When the thread is idle it starts a turn (delivery started). If the running turn can't take it (it just ended or has not started yet, or it runs in a looser mode than your turn allows), it starts or waits for a turn instead and notJoined says why. A thread on another computer: the message waits behind its running turn. While the thread waits for your owner to answer a question or approval, or is paused by a usage limit, the message waits in its queue; an archived thread is unarchived by it. The same text you sent it in the last ${AGENT_REPEAT_WINDOW_MS / 60_000} minutes is refused (data.conflict says so). Send as many messages as the work needs: there is no count per turn, per run or per day, and no limit on messages in a row. Give the saved ask for a new job here. More work for an ask goes to the thread it works in, running or idle, under the same ask (and job); a run a restart cut off there is carried on, once, unless someone stopped it. The job reports when it ends or needs someone. intent "note" is information rather than a task: it joins the running turn the same way; a thread you started also takes one while idle (attention needed starts a turn for it, none waits for its next turn). A note to a thread this turn was not given never starts or interrupts a turn there: it waits for that thread's next turn.`,
+      description: `Send a message to another thread, as work (the default) or as a note. A note (intent "note") is information that grants nothing: you may send one to any thread of your family (your parent, siblings, your subagents and those below them), from a read-only subagent too. It arrives labelled with your thread and what you may do, never as the user's words, and returns delivery: presented (it reached the running turn), waiting_on_command (the runtime injects it when the running command ends), waiting_for_boundary (it arrives with that turn's next Mousse tool call, otherwise at its next turn), started (an idle thread got a turn for it), queued (attention "none": it waits for the thread's next turn) or after_answer (the thread waits on a question or approval; a note never answers one). interrupt: true restarts the running reply of a thread of your family with the note on a runtime that cannot inject it; it is refused (waiting_on_request) while that thread waits on a person. A note to a thread outside your family joins the running turn you name with runId. Anyone in your family can assign work. For a runtime-owned helper, delivery runtime_owned gives its agent ID and native message tool. Work is attributed to your thread and runs with the stricter permission mode. Work starts an idle thread, queues behind a running turn, pending question or approval, or usage pause, and unarchives an archived thread. On this computer, a matching message from the same sender in the same chain and mode joins a queued or held copy (joined: true). After delivery, a fresh clientRequestId sends the same text again. Reuse the earlier clientRequestId to get its result. When the agent messages that followed one person\'s message reach their limit, the next is kept for the person to Continue or Stop and returns status held (delivery held_for_person): end your turn and do not send it again. For a message to a thread, set notify when you need the result: Mousse then tells you when the work settles (and once before that if it waits for a person), and you end your turn instead of waiting. Returns the run and delivery: started or queued. Sent to your own subagent (threadId, or subagent: its title), it is a follow-up task on its thread, which keeps its context (the same clientRequestId never starts it twice, under this name or continue_subagent, and Mousse sends you the result without notify); a subagent of another tree is reached only through its parent. Send to any of the owner's bots with thread "bot:<name>" (or "bot:<id>") and content; it need not be tagged ([@Name](mousse://bot/<id>)) in this thread, though work a webhook started reaches only a tagged one. A tag alone sends nothing. Bots do not send a done notice. Mousse skips notify on bot messages. ${REMOTE_REACH} A message there is at most ${ROUTED_AGENT_BODY_MAX.toLocaleString('en-US')} characters; status uncertain means that computer did not confirm it (call again with the same clientRequestId: it is never sent twice); notify works there too: Mousse follows that computer's run and tells you when it settles.`,
+      botDescription: `Send a message to one of your owner's threads. Its model receives it labelled as a message from you, not from your owner, in that thread's own mode; its questions and approvals come to you in a thread you started, else they wait for your owner. When the thread is running a turn, the message joins that turn now, as Steer in the app does (delivery presented); pass queue: true to have it wait behind that turn instead (delivery queued). Work under a saved ask, and a run carried on or restarted, never joins: it waits behind the running turn (delivery queued). When the thread is idle it starts a turn (delivery started). If the running turn can't take it (it just ended or has not started yet, or it runs in a looser mode than your turn allows), it starts or waits for a turn instead and notJoined says why. A thread on another computer: the message waits behind its running turn. While the thread waits for your owner to answer a question or approval, or is paused by a usage limit, the message waits in its queue; an archived thread is unarchived by it. Send as many messages as the work needs: there is no count per turn, per run or per day, and no limit on messages in a row. Give the saved ask for a new job here. More work for an ask goes to the thread it works in, running or idle, under the same ask (and job); a run a restart cut off there is carried on, once, unless someone stopped it. The job reports when it ends or needs someone. intent "note" is information rather than a task: it joins the running turn the same way; a thread you started also takes one while idle (attention needed starts a turn for it, none waits for its next turn). A note to a thread this turn was not given never starts or interrupts a turn there: it waits for that thread's next turn.`,
       botInputSchema: {
         type: 'object',
         properties: {
@@ -2724,7 +2693,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
     },
     {
       name: 'message_parent',
-      description: `Message your parent while you work: your parent thread when you are a subagent, or the personal bot that started this thread. Use it only when you need your parent's input (a question, a blocker) or it must know something now; not for progress updates, since your final answer reaches it anyway. It arrives labelled as from your thread, as information that grants nothing, and wakes your parent if it is idle. At most ${PARENT_MESSAGE_MAX_CHARS.toLocaleString('en-US')} characters. Refused when this thread has no parent, when you sent the same text in the last ${AGENT_REPEAT_WINDOW_MS / 60_000} minutes, and, to a bot, when it is paused or has had ${MAX_BOT_MESSAGES_UNANSWERED_BY_OWNER} from you in the last hour (data.conflict says which). An answer, if any, comes as a message in this thread.`,
+      description: `Message your parent while you work: your parent thread when you are a subagent, or the personal bot that started this thread. Use it only when you need your parent's input (a question, a blocker) or it must know something now; not for progress updates, since your final answer reaches it anyway. It arrives labelled as from your thread, as information that grants nothing, and wakes your parent if it is idle. At most ${PARENT_MESSAGE_MAX_CHARS.toLocaleString('en-US')} characters. Reuse the same clientRequestId to get an earlier result. Refused when this thread has no parent, or when the parent is a bot that is paused or has had ${MAX_BOT_MESSAGES_UNANSWERED_BY_OWNER} from you in the last hour (data.conflict says which). An answer, if any, comes as a message in this thread.`,
       inputSchema: {
         type: 'object',
         properties: {

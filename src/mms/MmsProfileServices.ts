@@ -934,8 +934,6 @@ export class MmsProfileServices {
           return this.threads.getThread(threadId) ? 'active' : record ? 'trashed' : 'missing'
         }
       },
-      // A bot's checklist: the task list of its thread (read when its summary is built).
-      threadTasks: (threadId) => this.threadRuntimes.listTasks(threadId),
       // A deleted bot's home thread: like the lifecycle RPCs, wait briefly for other requests to
       // finish, and retry a busy refusal a few times before reporting it.
       trashThread: async (threadId) => {
@@ -1392,14 +1390,6 @@ export class MmsProfileServices {
       unseenDone: new UnseenDoneStore(homeDir),
       liveWork: new LiveWorkMarks(homeDir)
     })
-    // A bot's task list changed: its header's checklist reads it again.
-    if (personalBots) {
-      const onTasks = (payload: { threadId?: unknown }): void => {
-        if (typeof payload?.threadId === 'string') personalBots.threadTasksChanged(payload.threadId)
-      }
-      this.threadRuntimes.on('tasks.updated', onTasks)
-      this.platform.onDispose(() => { this.threadRuntimes.off('tasks.updated', onTasks) })
-    }
     // Mousse made a thread's worktree or renamed its branch: windows read that card's branch again (`git.heads`).
     this.platform.onDispose(onThreadBranchChanged((threadId) => {
       if (this.threads.getThread(threadId)) this.events.broadcast('protocol:event', { type: 'git.headsChanged', data: { threadIds: [threadId] } })
@@ -1568,6 +1558,8 @@ export class MmsProfileServices {
       update: (id, patch) => this.scheduled.updateJob(id, patch),
       remove: (id) => this.scheduled.deleteJob(id),
       pause: (id, reason, until) => this.scheduled.pauseJob(id, reason, until),
+      resume: (id) => this.scheduled.resumeJob(id),
+      updateBotSchedule: (job, patch, device) => this.botSchedules.update(job, patch, { device }),
       projects: () => this.projects.listProjects().map(({ id, name }) => ({ id, name })),
       thread: (id) => this.threads.getThread(id),
       watch: (threadId) => this.syncThreadEventWatch(threadId),
@@ -1588,6 +1580,7 @@ export class MmsProfileServices {
       managerWorkspace: () => automationManagerWorkspace(this.homeDir, this.automationManagerProjectId ? this.projects.getProject(this.automationManagerProjectId)?.path : undefined),
       botOf: (threadId) => this.personalBots?.tools.activationOf(threadId)?.botId,
       activationOf: (threadId) => this.personalBots?.tools.activationOf(threadId)?.activationId,
+      deviceOf: (activationId) => this.personalBots?.ownerDevice(activationId),
       saveLeftOff: (activationId, text) => this.personalBots?.saveLeftOff(activationId, text),
       // "Check this daily" in an ordinary chat: a person's thread, not a run's, a bot's or the manager's.
       ordinaryThread: (threadId) => {

@@ -21,7 +21,7 @@ import { extractAppletParts } from '../../../shared/applets'
 import { pullRequestWakeEvent, threadWakeEvent, type WakePullRequestState, type WakeThreadState } from '../wakeSources'
 import { WakeDetector, type WakeCheckOnly } from '../../wakes/wakeDetector'
 import type { BotMemoryStore } from '../memory/BotMemoryStore'
-import { botItem } from '../memory/items'
+import { botItem, botItems } from '../memory/items'
 import { OwnerAsks, ownerAskBindingsOf, type OwnerAskBinding, type OwnerAskLaunch, type OwnerAskOperation, type OwnerAskTarget } from '../ownerAsks'
 import { OwnerReplies } from '../ownerReplies'
 import { parseJournalRef } from '../../../shared/bots/personal/items'
@@ -89,7 +89,6 @@ import {
   ENDED_ACTIVATION_STATUSES,
   MAX_BOT_CUSTOM_SLOTS,
   MAX_BOT_DESCRIPTION_CHARS,
-  MAX_BOT_SCHEDULES,
   MAX_QUEUED_ACTIVATIONS,
   UNREADABLE_DEVICE,
   deviceToSave,
@@ -545,8 +544,6 @@ export interface BotEngineHost {
   toolList?(threadId: string, runId: string): { count: number; chars: number } | undefined
   /** Archives a thread (#681): a deleted bot's threads, kept 30 days before the purge. */
   archiveThread?(threadId: string): Promise<unknown> | void
-  /** The task list (`task_create`) kept on a thread, oldest first. Absent: no checklist is shown. */
-  threadTasks?(threadId: string): import('../../../shared/types').Task[]
   /**
    * A deleted bot's private temporary folder outside Mousse's data, named after its turns' working folder (`cwd`: its files
    * folder), is removed (Claude Code's commands on Linux). Must not throw.
@@ -688,9 +685,6 @@ export function botAskedText(title: string, then: string): string {
 }
 /** The stuck error after the journal could not be written (bot-context.md §4). */
 export const BOT_JOURNAL_ERROR: BotError = { text: 'I can\'t save my work. Free some disk space.', action: { kind: 'retry', label: 'Try again' } }
-/** Failed runs in a row that pause a bot's schedules. */
-export const BOT_FAILURE_PAUSE_STREAK = 3
-
 /** Work and reminders (docs/plans/bot-always-free.md). */
 const MAX_WORK_TITLE_CHARS = 80
 const MAX_REMINDER_TEXT_CHARS = 2_000
@@ -830,12 +824,12 @@ interface LiveDispatch {
 
 /**
  * What a subagent of a bot's work is compiled with: what a thread's subagent may use of the bot's tools, within the grant
- * (`subagentManifest`). Its work is a run, which may act on the owner's threads, so the subagent may too; the profiler and
- * its own task list; and subagents of its own, at any depth, where the work may split its job (`turnRightsOf`). Nothing
+ * (`subagentManifest`). Its work is a run, which may act on the owner's threads, so the subagent may too; the profiler
+ * and subagents of its own, at any depth, where the work may split its job (`turnRightsOf`). Nothing
  * that asks the owner, and none of the bot's own tools.
  */
 function subagentBotTools(row: BotActivationRow) {
-  return { escalate: false, consult: false, subagent: true, threads: 'all', profiler: true, tasks: true, subagents: turnRightsOf(row).subagents, cards: true, bots: turnRightsOf(row).botSend } as const
+  return { escalate: false, consult: false, subagent: true, threads: 'all', profiler: true, subagents: turnRightsOf(row).subagents, cards: true, bots: turnRightsOf(row).botSend } as const
 }
 
 /** What a compiled turn started with that a runtime opens once for the whole turn (`LiveDispatch.powers`). */
@@ -1353,7 +1347,10 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       // The threads it started that still work: it is busy while it manages them.
       launched: (botId) => this.launchedThreads(botId),
       watchers: (botId) => this.watchers.list(botId).map((view) => ({ id: view.id, title: view.title, command: view.command, startedAt: view.startedAt, until: view.until, ...(view.lastLine ? { lastLine: view.lastLine } : {}) })),
-      tasks: (threadIds) => botTaskItems(threadIds, (threadId) => this.host.threadTasks?.(threadId) ?? []),
+      tasks: (botId, now) => {
+        const memory = this.syncItemMemoryListener()
+        return memory ? botTaskItems(botItems(memory, botId), now) : []
+      },
       // Where each granted MCP server stands now, for About (on, switched off, changed, gone, or MCP off). Before the
       // servers were read since Mousse started, nothing is known: they are read in the background, and About names what
       // it can.
@@ -1386,6 +1383,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       ...(host.devices ? { devices: host.devices } : {}),
       ...(host.webPictures ? { webPictures: host.webPictures } : {})
     })
+    this.syncItemMemoryListener()
     this.transfer = new BotTransferService({
       profileHome: host.profileHome,
       store: host.store,
@@ -2443,7 +2441,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * One occurrence of a bot's schedule, handed over by the shared scheduler (`ScheduledJobService`), which owns the
    * schedule's time and moves it on. In one transaction this inserts the occurrence's run activation, keyed
    * `sched:<botId>:<scheduleId>:<occurrenceAt>`, so a repeated hand-over (after a crash) inserts nothing. It never piles
-   * up copies: while the bot is paused (by its owner, after three failed runs, or by a usage limit), or the same
+   * up copies: while the bot is paused (by its owner or by a usage limit), or the same
    * schedule's previous run still waits in the queue, runs, waits at a wall or waits for the internet, the occurrence is
    * skipped and says why. Other runs and the owner's work never skip it: they run beside it. An open ask is not a skip:
    * asks don't block. Before the startup pass nothing is inserted and the occurrence stays due.
@@ -2461,7 +2459,6 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const registry = this.store.registry(botId)
     if (!registry || registry.deletedAt) return { kind: 'skipped', reason: 'bot_deleted' }
     if (input.say !== undefined) {
-      if (input.ownerAsked === false) return { kind: 'skipped', reason: 'say_owner_required' }
       const occurrenceKey = input.occurrenceKey ?? occurrenceAt
       const existing = this.findScheduledOccurrence({ botId, scheduleId, occurrenceKey })
       if (existing && 'messageId' in existing) return { kind: 'said', messageId: existing.messageId }
@@ -3797,22 +3794,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     this.journalInTx({ botId: row.botId, kind: 'run_end', lane: 'run', activationId: row.id, sourceKey: `act:${row.id}:end`, who: 'mousse', text: reason ?? 'done', json: { v: 1, reason: reason ?? 'done' } })
   }
 
-  /**
-   * One more failed run in a row; at three the bot's schedules pause, with one notice. A usage
-   * limit, a stop or a chat failure never counts.
-   */
+  /** Keep the streak for run reporting. Each failed activation already has its own error row. */
   private countFailure(row: BotActivationRow): void {
-    // Three failed schedules pause the schedules; work the chat started fails on its own, in its report.
-    if (row.trigger.kind === 'work') return
-    const paused = this.recorded(row, () => {
-      const streak = this.store.bumpFailureStreak(row.botId)
-      const registry = this.store.registry(row.botId)
-      if (streak < BOT_FAILURE_PAUSE_STREAK || registry?.pausedReason) return false
-      this.store.setPaused(row.botId, 'failures')
-      this.chat.post({ botId: row.botId, author: 'bot', kind: 'notice', text: 'I\'ve paused my schedules after three failed runs. Resume when it\'s fixed.', activationId: row.id, lane: 'run', id: `bm_${row.id}_paused` })
-      return true
-    }) ?? false
-    if (paused) this.changed({ botId: row.botId })
+    if (row.trigger.kind !== 'work') this.recorded(row, () => this.store.bumpFailureStreak(row.botId))
   }
 
   /**
@@ -3935,10 +3919,10 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       // another bot's message started). The profiler: in both lanes
       // (the chat without its minutes-long watch). Mousse's look: in both lanes. The owner's scheduled jobs, secrets and
       // quick actions (`owner`): in both lanes, making and changing jobs only where it may act on threads. None of them
-      // needs a grant. Its task list.
+      // needs a grant.
       // A run's main turn holds what its start allows (`BOT_TURN_KINDS`): reminders and background commands (detached),
       // asking, waiting and messaging other bots, each as its row says.
-      botTools: { workWaiting: row.lane === 'run' && rights.workWait, escalate: true, consult: definition.context.length > 0, memory: true, scheduled: row.lane === 'run' && row.trigger.kind === 'schedule', frontDesk: row.lane === 'chat', viewAttachments: row.lane === 'chat' && this.host.harness.catalog?.toolImages(selection.instanceId, selection.model), watcherStart: row.lane === 'chat' || rights.watchStart, timers: row.lane === 'run' && rights.remind, threads: 'all', profiler: true, themes: true, owner: true, tasks: true, images: this.imagePick(row.botId) !== null, applets: true, subagents: row.lane === 'run' && rights.subagents, workStart: row.lane === 'run' && rights.workStart && !this.webhookRooted(row), questions: row.lane === 'chat' || rights.asksOwner, cards: true, bots: row.lane === 'chat' || rights.botSend, catalogue: this.catalogueOf(selection.instanceId) }
+      botTools: { workWaiting: row.lane === 'run' && rights.workWait, escalate: true, consult: definition.context.length > 0, memory: true, scheduled: row.lane === 'run' && row.trigger.kind === 'schedule', frontDesk: row.lane === 'chat', viewAttachments: row.lane === 'chat' && this.host.harness.catalog?.toolImages(selection.instanceId, selection.model), watcherStart: row.lane === 'chat' || rights.watchStart, timers: row.lane === 'run' && rights.remind, threads: 'all', profiler: true, themes: true, owner: true, images: this.imagePick(row.botId) !== null, applets: true, subagents: row.lane === 'run' && rights.subagents, workStart: row.lane === 'run' && rights.workStart && !this.webhookRooted(row), questions: row.lane === 'chat' || rights.asksOwner, cards: true, bots: row.lane === 'chat' || rights.botSend, catalogue: this.catalogueOf(selection.instanceId) }
     })
     const compiled = compileWith(effective, grant.digest)
     if (!compiled.ok) return this.block(row, 'policy_unenforceable', compiled.error.reason ?? compiled.error.message)
@@ -10239,7 +10223,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const stuck: BotStoredError | undefined = code === 'policy_unenforceable'
       ? { code, error: { text: why ? `I can't run on the providers set up here: ${why}` : 'I can\'t run on the providers set up here.', action: { kind: 'open_providers', label: 'Open providers' } } }
       : undefined
-    // Nobody waits on a run to continue it: it ends failed, and counts toward the failure pause.
+    // Nobody waits on a run to continue it: it ends with a failure reported for that run.
     if (row.lane === 'run') {
       this.failActivation(row, code, stuck)
       return { code, refused: reason }
@@ -10353,6 +10337,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * is repaired by the next one. A failure pauses the activation with `reconcile_failed`.
    */
   async reconcileOnStartup(): Promise<void> {
+    this.syncItemMemoryListener()
     try {
       try { new PageChecks(this.store).cleanupOrphanFiles() } catch (error) { console.warn('orphan page-change files could not be removed', error) }
       try { new PageChecks(this.store).recoverFlights() } catch (error) { console.warn('interrupted page checks could not be recovered', error) }
@@ -10886,10 +10871,20 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     return creators.size ? this.host.launchedThreads(creators) : []
   }
 
-  /** The task list of a bot's thread changed (`task_create`, `task_update`): its summary is read again. Never throws. */
-  threadTasksChanged(threadId: string): void {
-    const bot = this.botOf(threadId)
-    if (bot) this.changed({ botId: bot.botId })
+  private itemMemory?: { store: BotMemoryStore; off: () => void }
+
+  private syncItemMemoryListener(store?: BotMemoryStore): BotMemoryStore | undefined {
+    const memory = store ?? this.host.ownerAskMemory
+    if (!memory) {
+      this.itemMemory?.off()
+      this.itemMemory = undefined
+      return undefined
+    }
+    if (this.itemMemory?.store !== memory) {
+      this.itemMemory?.off()
+      this.itemMemory = { store: memory, off: memory.onItemsChanged((botId) => { this.changed({ botId }) }) }
+    }
+    return memory
   }
 
   /**
@@ -11292,6 +11287,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   private readonly ownerAskTools: NonNullable<BotToolHost['ownerAsks']> = {
     attempt: (botId, ask) => this.ownerAsks.attempt(botId, ask),
     save: (botId, from, texts, memory) => {
+      this.syncItemMemoryListener(memory)
       const row = this.store.activation(from)
       const messageId = row?.botId === botId && ownerChatTurn(row) ? this.answeredOwnerMessageOf(from) : undefined
       // The owner's tap on a start choice approved exactly its one line of work: that, and only that, is saved as their
@@ -14989,8 +14985,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   }
 
   /**
-   * A schedule (§5.5): an automation whose Who is the bot, in the shared store. At least a minute apart, and at most
-   * `MAX_BOT_SCHEDULES` per bot (a ceiling only a runaway reaches). The bot adds its own with `bot_schedule_add`, the owner from the Automations page; it needs no approval
+   * A schedule (§5.5): an automation whose Who is the bot, in the shared store. At least a minute apart.
+   * The bot adds its own with `bot_schedule_add`, the owner from the Automations page; it needs no approval
    * (schedules are not permissions) and changes no revision. `device`: the other device it is added for (from there, or
    * by the bot in a turn held to it); its runs are held to that device (`ScheduledJobBot.device`).
    */
@@ -15544,6 +15540,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * next start carries its activation on with the time it really has left.
    */
   close(): void {
+    this.itemMemory?.off()
+    this.itemMemory = undefined
     this.transfer.close()
     // Background commands end with this process; at the next start each one's bot is told (`checkWakeEvents`).
     this.watchers.close()

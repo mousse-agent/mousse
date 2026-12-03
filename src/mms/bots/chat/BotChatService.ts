@@ -12,7 +12,7 @@ import { realpathSync } from 'node:fs'
 import { join, relative, sep } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { withAppletNames, type BotChatApplet, type BotChatMessage, type BotChip, type BotDetail, type BotSummary } from '../../../shared/bots/personal/chat'
-import { BOT_BASE_SLOT_NAMES, BOT_MODEL_SLOT_KEYS, DEFAULT_BOT_MODEL, ENDED_ACTIVATION_STATUSES, MAX_BOT_CUSTOM_SLOT_DESCRIPTION, MAX_BOT_CUSTOM_SLOTS, MAX_BOT_DESCRIPTION_CHARS, MAX_BOT_NAME_CHARS, MAX_BOT_SCHEDULES, type BotCustomSlot, type BotDefinition, type BotModelPick, type BotModelSlotKey, type BotModelSlots, type BotSchedule } from '../../../shared/bots/personal/definition'
+import { BOT_BASE_SLOT_NAMES, BOT_MODEL_SLOT_KEYS, DEFAULT_BOT_MODEL, ENDED_ACTIVATION_STATUSES, MAX_BOT_CUSTOM_SLOT_DESCRIPTION, MAX_BOT_CUSTOM_SLOTS, MAX_BOT_DESCRIPTION_CHARS, MAX_BOT_NAME_CHARS, type BotCustomSlot, type BotDefinition, type BotModelPick, type BotModelSlotKey, type BotModelSlots, type BotSchedule } from '../../../shared/bots/personal/definition'
 import { normalizeBotLook, type BotLook } from '../../../shared/bots/personal/look'
 import { isSpecialAsk } from '../../../shared/bots/personal/escalation'
 import { plainCards, type BotCard } from '../../../shared/bots/personal/cards'
@@ -73,7 +73,7 @@ export interface BotAutomationFacts {
   whenText?: string
   botName: string
   look: BotLook
-  /** The bot itself is paused (by its owner, after three failed runs, or until a usage limit resets). */
+  /** The bot itself is paused (by its owner, by a legacy failure pause, or until a usage limit resets). */
   paused: boolean
   pausedText?: string
   /** Newest first. */
@@ -1485,7 +1485,7 @@ export class BotChatService {
 
   /**
    * Why `bots.schedules.add` would be refused, before anything is saved: its time or prompt (`botScheduleProblem`,
-   * which also bounds an interval), a bot at its ceiling of schedules, or a model no longer offered here.
+   * which also bounds an interval), or a model no longer offered here.
    */
   async scheduleCheck(botId: string, when: BotSchedule['when'], prompt: string, model?: string): Promise<void> {
     await this.scheduleChecked(botId, when, prompt, model)
@@ -1496,7 +1496,6 @@ export class BotChatService {
     this.engine.definitionOf(botId)
     const asked = { when, prompt }
     if (botScheduleProblem(when, prompt)) throw setupRefused('invalid_params', 'schedule_invalid', asked)
-    if (this.engine.schedulesOf(botId).length >= MAX_BOT_SCHEDULES) throw setupRefused('schedule_limit', 'schedule_limit', asked)
     if (!model) return undefined
     const option = optionByName(model, await this.pickableOptions().catch(() => []))
     if (!option) throw setupRefused('model_unavailable', 'model_unavailable', asked)

@@ -29,6 +29,12 @@ describe('a run whose tree a webhook started', () => {
       restorePoint: { get: () => undefined, set: () => undefined }
     }
     const fake = fakeAppToolHost({ appearance: () => host, permissionModeFor: () => 'full' })
+    fake.host.automations = () => ({
+      drafts: {} as never,
+      isManagerThread: () => false,
+      botOf: () => undefined,
+      ordinaryThread: () => true
+    })
     const { registry, turns, request } = appToolRegistry(fx.engine, fake.host)
     /** A running run on `threadId`, sent as `send` says, with a turn registered for it. */
     const started = async (threadId: string, send: { clientRequestId: string; source: string; actor?: AgentActor }) => {
@@ -55,9 +61,11 @@ describe('a run whose tree a webhook started', () => {
     expect(refusal).toMatchObject({ code: 'started_by_webhook', refused: { code: 'not_granted', retry: 'never' } })
     expect(refusal!.message).toContain('started by a webhook')
     expect(w.usable('hook', run)).not.toContain('theme_set')
+    const edit = await w.call('hook', run, 'automation_update', { id: 'paused-job', enabled: true })
+    expect(refusalOf(edit)?.code).toBe('started_by_webhook')
     expect(w.usable('hook', run)).toContain('theme_read')
     expect((await w.call('hook', run, 'theme_read', {})).isError).toBeFalsy()
-    expect([...WEBHOOK_ROOTED_REFUSED].sort()).toEqual(['automation_enable', 'computer_use_request', 'create_quick_action', 'schedule_create', 'schedule_run', 'schedule_update', 'theme_set'])
+    expect([...WEBHOOK_ROOTED_REFUSED].sort()).toEqual(['automation_enable', 'automation_update', 'computer_use_request', 'create_quick_action', 'schedule_create', 'schedule_run', 'schedule_update', 'theme_set'])
   })
 
   it('carries to its subagents and to the messages its agents send', async () => {

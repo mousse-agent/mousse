@@ -1,6 +1,5 @@
 /**
- * Bot Phase 1 §5.3.3: pause, resume and the failure streak. Three failed runs in a row pause the
- * bot's schedules with one notice; a run that ends done resets the streak; chat failures never
+ * Bot Phase 1 §5.3.3: pause, resume and the failure streak. A run that ends done resets the streak; chat failures never
  * count. Pause stops schedules only: the chat still works. Resume clears the pause, the streak and
  * the stuck error.
  */
@@ -37,19 +36,21 @@ async function chatOnce(id: string, status: 'completed' | 'failed') {
 const notices = () => chatOf(f, botId).filter((message) => message.text === PAUSE_NOTICE)
 
 describe('the failure streak', () => {
-  it('three failed runs pause the schedules with one notice', async () => {
-    expect(await runOnce('r1', 'failed')).toMatchObject({ status: 'failed' })
-    await runOnce('r2', 'failed')
-    expect(f.store.registry(botId)).toMatchObject({ failureStreak: 2, pausedReason: null })
-    await runOnce('r3', 'failed')
-    expect(f.store.registry(botId)).toMatchObject({ failureStreak: 3, pausedReason: 'failures' })
-    expect(notices()).toMatchObject([{ author: 'bot', kind: 'notice' }])
-    // A fourth failure posts no second notice.
-    await runOnce('r4', 'failed')
-    expect(notices()).toHaveLength(1)
-    expect(f.bots.service.get(botId).summary).toMatchObject({ state: 'paused', stateText: 'Paused' })
-    // Failures say so in plain words, never the provider's own message.
-    expect(chatOf(f, botId).filter((message) => message.kind === 'error').every((message) => !JSON.stringify(message).includes('provider_error'))).toBe(true)
+  it('reports failed runs and still starts an unrelated schedule after three failures', async () => {
+    await f.bots.reconcileOnStartup()
+    const healthy = f.bots.addSchedule(botId, { when: { kind: 'interval', minutes: 20 }, prompt: 'Check another feed' }, 'owner')
+    const failed = f.bots.addSchedule(botId, { when: { kind: 'interval', minutes: 5 }, prompt: 'Check the news' }, 'owner')
+    const firstDue = Date.parse(failed.nextAt!)
+    for (let index = 0; index < 3; index += 1) {
+      const { inserted } = await f.tickSchedules(new Date(firstDue + index * 5 * 60_000))
+      expect(inserted).toHaveLength(1)
+      await runDispatch(f, inserted[0]!, 1, { status: 'failed', outcome: { error: 'provider_error' } })
+      expect(f.store.activation(inserted[0]!)).toMatchObject({ status: 'failed', trigger: { scheduleId: failed.scheduleId } })
+    }
+    expect(chatOf(f, botId).filter((message) => message.kind === 'error')).toHaveLength(3)
+    const tick = await f.tickSchedules(new Date(healthy.nextAt!))
+    expect(tick.inserted.map((id) => f.store.activation(id)?.trigger)).toContainEqual(expect.objectContaining({ scheduleId: healthy.scheduleId }))
+    expect(f.store.registry(botId)).toMatchObject({ failureStreak: 3, pausedReason: null })
   })
 
   it('a run that ends done resets the streak', async () => {
@@ -107,6 +108,7 @@ describe('pause and resume', () => {
 
   it('resume clears a failures pause, the streak and the stuck error', async () => {
     for (const id of ['r1', 'r2', 'r3']) await runOnce(id, 'failed')
+    f.store.setPaused(botId, 'failures')
     f.store.setError(botId, { code: 'bot_no_provider', error: { text: 'Set up a provider so I can work.' } })
     await f.bots.service.resume(botId)
     expect(f.store.registry(botId)).toMatchObject({ pausedReason: null, pausedUntil: null, failureStreak: 0, error: null })
@@ -115,7 +117,7 @@ describe('pause and resume', () => {
 })
 
 describe('pauses that stay (review round 2)', () => {
-  it('a run its runtime cannot hold ends failed and counts: three in a row pause the schedules', async () => {
+  it('a run its runtime cannot hold ends failed with a policy error for that run', async () => {
     f.host.harness.checkPolicy = () => ({ ok: false, error: { code: 'policy_unenforceable', message: 'no', missing: ['toolControl'], reason: 'This provider cannot limit tools.' } })
     for (const id of ['b1', 'b2', 'b3']) {
       const activation = await f.bots.activate({ botId, input: 'Check the news', clientRequestId: id })
@@ -124,8 +126,7 @@ describe('pauses that stay (review round 2)', () => {
     }
     await flush()
     expect(f.store.activationsWith(['blocked'])).toEqual([])
-    expect(f.store.registry(botId)).toMatchObject({ pausedReason: 'failures', failureStreak: 3, error: { code: 'policy_unenforceable' } })
-    expect(notices()).toHaveLength(1)
+    expect(f.store.registry(botId)).toMatchObject({ pausedReason: null, failureStreak: 3, error: { code: 'policy_unenforceable' } })
   })
 
   it('a usage limit never replaces the owner\'s pause, and its reset lifts nothing else', async () => {
@@ -154,6 +155,6 @@ describe('pauses that stay (review round 2)', () => {
     await f.tickSchedules(new Date(f.clock.now))
     expect(f.store.registry(botId)).toMatchObject({ pausedReason: null, failureStreak: 2 })
     await runOnce('f3', 'failed')
-    expect(f.store.registry(botId)).toMatchObject({ pausedReason: 'failures', failureStreak: 3 })
+    expect(f.store.registry(botId)).toMatchObject({ pausedReason: null, failureStreak: 3 })
   })
 })

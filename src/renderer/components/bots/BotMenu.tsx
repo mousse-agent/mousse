@@ -27,6 +27,7 @@ export function BotMenu({ bot, onFind }: { bot: BotSummary; onFind?: () => void 
   const remoteComputers = useBotsStore((s) => s.remoteComputers)
   const paused = bot.state === 'paused'
   const checklistHidden = useBotChecklistHidden(bot.id)
+  const hasChecklist = Boolean(bot.tasks?.length)
   // Transfer is offered only when the user has multiple computers (hidden completely on a single-computer setup).
   const hasOtherComputers = Boolean(bot.lives) || allComputers.length > 0 || remoteComputers.length > 0
   // Only a service that says which devices reach the bot can set it; one already private has nothing to wall off. A
@@ -51,7 +52,7 @@ export function BotMenu({ bot, onFind }: { bot: BotSummary; onFind?: () => void 
     {open && <div className="bot-menu" role="menu" aria-label={`${bot.name} menu`}>
       {setupItem(<><Info size={14} aria-hidden />About this bot</>, () => useBotsStore.setState({ aboutOpen: true }))}
       {onFind && <button type="button" role="menuitem" onClick={pick(onFind)}><Search size={14} aria-hidden />Find in chat</button>}
-      <button type="button" role="menuitem" onClick={pick(() => setBotChecklistHidden(bot.id, !checklistHidden))}>{checklistHidden ? <Eye size={14} aria-hidden /> : <EyeOff size={14} aria-hidden />}{checklistHidden ? 'Show checklist' : 'Hide checklist'}</button>
+      {(hasChecklist || checklistHidden) && <button type="button" role="menuitem" onClick={pick(() => setBotChecklistHidden(bot.id, !checklistHidden))}>{checklistHidden ? <Eye size={14} aria-hidden /> : <EyeOff size={14} aria-hidden />}{checklistHidden ? 'Show checklist' : 'Hide checklist'}</button>}
       {setupItem(<><Pencil size={14} aria-hidden />Rename</>, () => useBotsStore.setState({ dialog: { kind: 'rename', botId: bot.id }, error: null }))}
       {setupItem(<><Image size={14} aria-hidden />Change look</>, () => useBotsStore.setState({ dialog: { kind: 'look', botId: bot.id }, error: null }))}
       {setupItem(<>{paused ? <Play size={14} aria-hidden /> : <Pause size={14} aria-hidden />}{paused ? 'Resume' : 'Pause'}</>, () => void (paused ? store().resume(bot.id) : store().pause(bot.id)))}

@@ -184,7 +184,7 @@ export const MAX_CHOICE_LABEL_CHARS = 40
 export const MAX_CHOICE_DETAIL_CHARS = 120
 
 /** The most questions one `question_ask` call may ask together (`questions`). */
-export const MAX_QUESTIONS_PER_CALL = 4
+export const MAX_QUESTIONS_PER_CALL = 10
 
 /**
  * What `question_ask` is refused with when it repeats a question the owner has not answered or written about since:

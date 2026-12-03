@@ -354,8 +354,7 @@ export type AgentApprovalResult =
  */
 export interface AgentScheduleHost {
   /**
-   * The limits on jobs agents create as they are now (`scheduled.agentJobMaxActive`, `agentJobMinIntervalMinutes`,
-   * `agentJobLifetimeDays`), read at every call. Read only: a person sets them on the Scheduled page, and no tool does.
+   * The minimum cadence for jobs agents create or change. A person sets it in Settings.
    */
   jobLimits(): AgentJobLimits
   list(): ScheduledJob[]

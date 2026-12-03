@@ -16,7 +16,7 @@ import { botManifestDigest, compileBotThread, type CompileInput } from '../../sr
 import { QuickActionTools } from '../../src/mms/orchestrator/QuickActionTools'
 import type { AgentScheduleHost, AppToolHost, BotAppToolDeps, RemoteThreadsHost } from '../../src/mms/run/mcp/appTools'
 import {
-  BOT_SCHEDULE_ACT_TOOLS, BOT_TASK_TOOLS, BOT_THREAD_ACT_TOOLS,
+  BOT_SCHEDULE_ACT_TOOLS, BOT_THREAD_ACT_TOOLS,
   BOT_THREAD_READ_TOOLS, BOT_THREADS_PERMISSION, botStarterManifest
 } from '../../src/shared/bots/personal/manifest'
 import { BOT_SCHEDULES_NOT_OWNER_TEXT } from '../../src/shared/bots/personal/walls'
@@ -60,7 +60,7 @@ describe('a bot uses what a thread\'s agent can', () => {
     const compiled = compileBotThread({
       grant, digest: botManifestDigest(grant), thread: {}, scratch, profileHome: profile, filesFolder: files,
       nativeNames: (tools) => ({ ok: true, names: [...tools] }), remaining: { deadlineMs: 600_000 },
-      botTools: options.botTools ?? { escalate: true, consult: false, memory: true, threads: 'all', profiler: true, owner: true, tasks: true }
+      botTools: options.botTools ?? { escalate: true, consult: false, memory: true, threads: 'all', profiler: true, owner: true }
     })
     if (!compiled.ok) throw new Error(compiled.error.message)
     const role = options.role ?? 'activation'
@@ -121,15 +121,15 @@ describe('a bot uses what a thread\'s agent can', () => {
   const WORK_UNDER_THREAD_NAMES = ['work_start', 'work_list', 'work_note', 'work_stop']
   // What each kind of turn holds of the tools this PR adds. `asWork`: the lacked thread tools it may list only as those.
   const lanes: Array<[string, Parameters<typeof world>[0], { has: readonly string[]; lacks: readonly string[]; asWork?: readonly string[] }]> = [
-    ['work holds every thread control, scheduled jobs, secrets with "run commands", quick actions and its task list', { tools: ['shell'] },
-      { has: [...BOT_THREAD_READ_TOOLS, ...BOT_THREAD_ACT_TOOLS, 'schedule_list', ...BOT_SCHEDULE_ACT_TOOLS, 'secret_request', 'secret_run', 'create_quick_action', ...BOT_TASK_TOOLS], lacks: [] }],
+    ['work holds every thread control, scheduled jobs, secrets with "run commands" and quick actions (never thread task tools)', { tools: ['shell'] },
+      { has: [...BOT_THREAD_READ_TOOLS, ...BOT_THREAD_ACT_TOOLS, 'schedule_list', ...BOT_SCHEDULE_ACT_TOOLS, 'secret_request', 'secret_run', 'create_quick_action'], lacks: ['task_create', 'task_list', 'task_update'] }],
     ['without "run commands", secrets are asked for and never run', {}, { has: ['secret_request'], lacks: ['secret_run'] }],
-    ['a turn that may only read lists its jobs and reads threads, and changes nothing', { botTools: { escalate: true, consult: false, threads: 'read', owner: true, tasks: true } },
+    ['a turn that may only read lists its jobs and reads threads, and changes nothing', { botTools: { escalate: true, consult: false, threads: 'read', owner: true } },
       { has: [...BOT_THREAD_READ_TOOLS, 'schedule_list'], lacks: [...BOT_THREAD_ACT_TOOLS, ...BOT_SCHEDULE_ACT_TOOLS], asWork: ['thread_create', 'thread_send', 'thread_stop'] }],
-    ['a bot without "use your threads" keeps its jobs, secrets, quick actions and task list', { grant: [] }, { has: [...BOT_TASK_TOOLS, 'schedule_list', ...BOT_SCHEDULE_ACT_TOOLS, 'secret_request', 'create_quick_action'], lacks: BOT_THREAD_READ_TOOLS, asWork: ['thread_list'] }],
-    ['a consult has none', { role: 'context', botTools: { escalate: false, consult: false } }, { has: [], lacks: [...BOT_THREAD_READ_TOOLS, 'schedule_list', 'secret_request', 'create_quick_action', ...BOT_TASK_TOOLS] }],
-    ['a subagent of the work: what a thread\'s subagent may use', { tools: ['shell'], role: 'subagent', botTools: { escalate: false, consult: false, subagent: true, threads: 'all', profiler: true, tasks: true } },
-      { has: [...BOT_THREAD_READ_TOOLS, ...BOT_THREAD_ACT_TOOLS, ...BOT_TASK_TOOLS], lacks: ['schedule_list', ...BOT_SCHEDULE_ACT_TOOLS, 'secret_request', 'secret_run', 'create_quick_action', 'theme_set'] }]
+    ['a bot without "use your threads" keeps its jobs, secrets and quick actions', { grant: [] }, { has: ['schedule_list', ...BOT_SCHEDULE_ACT_TOOLS, 'secret_request', 'create_quick_action'], lacks: [...BOT_THREAD_READ_TOOLS, 'task_create', 'task_list', 'task_update'], asWork: ['thread_list'] }],
+    ['a consult has none', { role: 'context', botTools: { escalate: false, consult: false } }, { has: [], lacks: [...BOT_THREAD_READ_TOOLS, 'schedule_list', 'secret_request', 'create_quick_action', 'task_create', 'task_list', 'task_update'] }],
+    ['a subagent of the work: what a thread\'s subagent may use', { tools: ['shell'], role: 'subagent', botTools: { escalate: false, consult: false, subagent: true, threads: 'all', profiler: true } },
+      { has: [...BOT_THREAD_READ_TOOLS, ...BOT_THREAD_ACT_TOOLS], lacks: ['schedule_list', ...BOT_SCHEDULE_ACT_TOOLS, 'secret_request', 'secret_run', 'create_quick_action', 'theme_set', 'task_create', 'task_list', 'task_update'] }]
   ]
   it.each(lanes)('%s', async (_name, options, { has, lacks, asWork = [] }) => {
     const { compiled, listed } = await world(options)
@@ -345,7 +345,7 @@ describe('a bot uses what a thread\'s agent can', () => {
     })
   })
 
-  describe('quick actions and its task list', () => {
+  describe('quick actions and dropped thread task tools', () => {
     it('adds a quick action without asking', async () => {
       const created = vi.fn()
       const { call, asked } = await world({ host: { quickActions: new QuickActionTools(created) } })
@@ -354,20 +354,21 @@ describe('a bot uses what a thread\'s agent can', () => {
       expect(created).toHaveBeenCalledWith(expect.objectContaining({ label: 'Run tests' }))
     })
 
-    it('keeps a task list with no permission', async () => {
-      const { call } = await world({ grant: [] })
-      expect(await call('task_create', { description: 'Read the logs' })).toMatchObject({ error: false })
-      expect((await call('task_list')).text).toContain('Read the logs')
+    it('refuses task_create, task_list, and task_update on personal bots', async () => {
+      const { call, listed } = await world({ grant: [] })
+      for (const name of ['task_create', 'task_list', 'task_update']) {
+        expect(listed().some((tool) => tool.name === name), name).toBe(false)
+        expect(await call(name, name === 'task_create' ? { description: 'Read the logs' } : {})).toMatchObject({ error: true })
+      }
     })
   })
 
   describe('a subagent of its work', () => {
     it('acts on its owner\'s threads as its work would, and is refused what a thread\'s subagent is', async () => {
-      const { call, host } = await world({ role: 'subagent', tools: ['shell'], botTools: { escalate: false, consult: false, subagent: true, threads: 'all', profiler: true, tasks: true } })
+      const { call, host } = await world({ role: 'subagent', tools: ['shell'], botTools: { escalate: false, consult: false, subagent: true, threads: 'all', profiler: true } })
       expect(await call('thread_send', { threadId: 'mine', runId: 'run-9', content: 'Stop after the build.', intent: 'note' })).toMatchObject({ error: false })
       expect(host.steerRun).toHaveBeenCalled()
-      expect(await call('task_create', { description: 'Part one' })).toMatchObject({ error: false })
-      for (const tool of ['schedule_list', 'secret_request', 'create_quick_action']) expect(await call(tool, {}), tool).toMatchObject({ error: true })
+      for (const tool of ['schedule_list', 'secret_request', 'create_quick_action', 'task_create', 'task_list', 'task_update']) expect(await call(tool, {}), tool).toMatchObject({ error: true })
     })
   })
 })

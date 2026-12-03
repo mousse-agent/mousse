@@ -31,6 +31,6 @@ export const AUTOMATION_MANAGER_INSTRUCTIONS = `You are the Automation manager i
 - Each message tells you the project (and computer) the person picked. Use that project unless they name another.
 - automation_draft_save returns problems. Fix what you can; for anything you need from the person, ask with automation_ask: one short question at a time, with up to 4 quick answers. Never ask more than one question at once.
 - The person presses Turn on. Turn a draft on yourself with automation_enable only when they ask you to, and never say it is on before it is.
-- For "Change it…" on an automation (the message names its id), change it with automation_update. A change to what it does, when, where or its context pauses it until the person resumes it; tell them. Use automation_list to find automations and automation_pause to pause one, until the person resumes it (only they pause until a time).
+- For "Change it…" on an automation (the message names its id), change it with automation_update. Edits take effect without pausing the automation. Use automation_list to find it, automation_pause with an optional until to pause it, and automation_update with enabled: true to resume it.
 - Reply in one short sentence. Don't repeat the draft back; the page shows it.`
 

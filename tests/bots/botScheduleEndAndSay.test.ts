@@ -171,10 +171,9 @@ it('until at the scheduled minute includes that occurrence', async () => {
   expect(f.book.list(botId)).toEqual([])
 })
 
-it('a newly added fixed line always records ownerAsked', () => {
+it('an owner-set fixed line records who asked for it', () => {
   const entry = f.bots.addSchedule(botId, { when: { kind: 'interval', minutes: 5 }, say: 'Hello' }, 'owner')
   expect(f.scheduler.getJob(entry.jobId)!.bot).toMatchObject({ say: 'Hello', ownerAsked: true })
-  expect(() => f.bots.addSchedule(botId, { when: { kind: 'interval', minutes: 5 }, say: 'Not owner words' }, 'bot')).toThrow(/owner|prompt/i)
 })
 
 it.each([false, true])('a fixed line missing ownerAsked is repaired and said (restore: %s)', async restore => {
@@ -196,21 +195,13 @@ it.each([false, true])('a fixed line missing ownerAsked is repaired and said (re
   expect(f.store.listActivations(botId).filter(row => row.lane === 'run')).toEqual([])
 })
 
-it('an explicitly non-owner fixed line is kept paused with an actionable reason', async () => {
-  const { MousseConfigStore, jobToDefinition } = await import('../../src/mms/config/MousseConfigStore')
-  const entry = f.bots.addSchedule(botId, { when: { kind: 'interval', minutes: 5 }, say: 'Hello' }, 'owner')
-  const config = (f.scheduler as unknown as { store: { config: InstanceType<typeof MousseConfigStore> } }).store.config
-  config.updateScheduledSection({ jobs: f.scheduler.listJobs().map(row => {
-    const definition = jobToDefinition(row)
-    if (row.id === entry.jobId) definition.bot!.ownerAsked = false
-    return definition
-  }) })
+it('delivers a fixed line added for standing work without an owner-started turn', async () => {
+  const entry = f.bots.addSchedule(botId, { when: { kind: 'interval', minutes: 5 }, say: 'Hello' }, 'bot')
   await f.bots.reconcileOnStartup()
-  await f.tickSchedules(new Date(T0 + 5 * MIN))
-  expect(chatOf(f, botId).some(row => row.text === 'Hello')).toBe(false)
-  expect(f.bots.runScheduledOccurrence({ botId, scheduleId: entry.scheduleId, say: 'Hello', ownerAsked: false, prompt: 'Say exactly: Hello', occurrenceAt: f.store.now() })).toEqual({ kind: 'skipped', reason: 'say_owner_required' })
-  expect(chatOf(f, botId).some(row => row.text === 'Hello' && f.store.message(row.id)?.tell === 'now')).toBe(false)
-  expect(f.scheduler.getJob(entry.jobId)).toMatchObject({ state: 'paused', bot: { say: 'Hello', ownerAsked: false }, pausedReason: expect.stringMatching(/owner|prompt/i) })
+  const tick = await f.tickSchedules(new Date(T0 + 5 * MIN))
+  expect(tick.inserted).toEqual([])
+  expect(chatOf(f, botId).filter(row => row.text === 'Hello')).toHaveLength(1)
+  expect(f.scheduler.getJob(entry.jobId)).toMatchObject({ state: 'scheduled', enabled: true, bot: { say: 'Hello', ownerAsked: false } })
 })
 
 it('forget history keeps ended and said markers while clearing other history', async () => {

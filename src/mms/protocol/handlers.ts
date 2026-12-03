@@ -2100,9 +2100,7 @@ const SCHEDULED_SETTING_KEYS: readonly string[] = Object.values(AGENT_JOB_LIMIT_
 function scheduledSettings(config: MousseConfigStore): ScheduledSettings {
   const limits = config.agentJobLimits()
   return {
-    agentJobMaxActive: limits.maxActive,
     agentJobMinIntervalMinutes: limits.minIntervalMinutes,
-    agentJobLifetimeDays: limits.lifetimeDays
   }
 }
 

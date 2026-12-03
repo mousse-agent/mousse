@@ -13,7 +13,6 @@ import { SILENT_REPLY, WATCH_REQUEST_REPLAYED } from '../../src/shared/bots/pers
 import type { MousseTool, ToolCallContext } from '../../src/mms/run/mcp/appTools/types'
 import type { BotAuthority } from '../../src/shared/bots/personal/authority'
 import type { BotLane, BotModelSlots, BotSchedule } from '../../src/shared/bots/personal/definition'
-import { MAX_BOT_SCHEDULES } from '../../src/shared/bots/personal/definition'
 import { BOT_FILE_TOOLS } from '../../src/shared/bots/personal/manifest'
 import type { BotModelOption } from '../../src/shared/bots/personal/methods'
 import { BOT_ITEM_TOOLS } from '../../src/shared/bots/personal/items'
@@ -147,12 +146,12 @@ describe('schedule tools', () => {
     expect(bots.activity.drain('d1')).toEqual([])
   })
 
-  it('refuses a schedule past the ceiling, an interval under a minute, and a bad time', async () => {
+  it('adds a schedule past the former ceiling and still validates the time', async () => {
     const bots = fakeBots()
-    for (let n = 0; n < MAX_BOT_SCHEDULES; n += 1) expect((await bots.call('bot_schedule_add', { when: { kind: 'interval', minutes: 30 + n }, prompt: `task ${n}` })).isError).toBeFalsy()
+    for (let n = 0; n < 1000; n += 1) expect((await bots.call('bot_schedule_add', { when: { kind: 'interval', minutes: 30 + n }, prompt: `task ${n}` })).isError).toBeFalsy()
     const past = await bots.call('bot_schedule_add', { when: { kind: 'interval', minutes: 60 }, prompt: 'one more' })
-    expect(past).toMatchObject({ isError: true, text: expect.stringContaining(`${MAX_BOT_SCHEDULES} schedules`) })
-    expect(bots.schedules).toHaveLength(MAX_BOT_SCHEDULES)
+    expect(past.isError).toBeFalsy()
+    expect(bots.schedules).toHaveLength(1001)
     const fresh = fakeBots()
     expect(await fresh.call('bot_schedule_add', { when: { kind: 'interval', minutes: 0 }, prompt: 'x' })).toMatchObject({ isError: true, text: expect.stringContaining('at least 1') })
     expect(await fresh.call('bot_schedule_add', { when: { kind: 'cron', expr: '0 9 * *' }, prompt: 'x' })).toMatchObject({ isError: true })

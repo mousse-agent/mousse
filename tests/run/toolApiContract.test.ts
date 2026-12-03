@@ -155,7 +155,8 @@ function chatTurn(provenance: BotActivationProvenance, memoryLane: BotLane, thre
     provenance, memoryLane, threadsReadOnly, held: CHAT_HELD, subagents: false,
     calls: {
       thread_change: threadsReadOnly ? 'refused:not_granted' : unattended || provenance === 'owner_tap' ? 'refused:mousse_scope_denied' : 'ok',
-      say: memoryLane === 'chat' ? 'ok' : 'refused:failed', remind: acts, watch_start: acts, question_ask: acts, question_withdraw: acts === 'ok' ? 'refused:failed' : acts,
+      // Δ #2634: any chat turn sets a schedule's fixed line (`say`), not only the owner's message or tap.
+      say: 'ok', remind: acts, watch_start: acts, question_ask: acts, question_withdraw: acts === 'ok' ? 'refused:failed' : acts,
       question_answer: owner ? 'refused:failed' : 'refused:not_granted (owner only)', bot_list: 'ok', bot_send: acts, work_start: owner || unattended ? 'refused:failed' : 'ok', subagent_start: 'refused:unavailable', work_wait: 'refused:not_granted'
     }
   }
