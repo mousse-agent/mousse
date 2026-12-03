@@ -27,6 +27,19 @@
       "expiresAt": "2026-12-03T12:25:18.147Z"
     },
     {
+      "task": "composer-checkout-picker",
+      "session": "Animatrix-1e29cf",
+      "machine": "Animatrix",
+      "branch": "composer-checkout-picker",
+      "paths": [
+        "src/renderer/components/ComposerWorkspaceToolbar.tsx",
+        "src/renderer/components/OrchestratorChat.tsx",
+        "src/renderer/styles/composer-workspace.css"
+      ],
+      "claimedAt": "2026-12-03T17:07:28.391Z",
+      "expiresAt": "2026-12-03T19:07:28.391Z"
+    },
+    {
       "task": "files-3d-preview",
       "session": "Animatrix-017b04",
       "machine": "Animatrix",
