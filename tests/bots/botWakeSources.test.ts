@@ -254,11 +254,17 @@ describe('a wake on a thread: its turn (turn), its being done (settled) or its a
     expect(threadWakeOutcome(event, seen[state])).toEqual(expected)
   })
 
-  it('reads busy only where the reader gives it, and a turn still saving a run that ended says how that run ended', () => {
+  it('reads busy only for a wake on the thread being done, for whom asks, and a turn still saving a run that ended says how that run ended', () => {
     const deps: WakeThreadDeps = { thread: () => ({ name: 'Fix login' }), trashed: () => false, reachable: () => true, working: () => true, lastRun: () => ({ status: 'failed' }), currentRun: () => 'r1' }
-    expect(wakeThreadState(deps, 'home', 't1')).toEqual({ state: 'running', title: 'Fix login', runId: 'r1' })
-    expect(wakeThreadState({ ...deps, busy: () => true }, 'home', 't1')).toEqual({ state: 'running', title: 'Fix login', runId: 'r1', busy: true })
-    expect(wakeThreadState({ ...deps, busy: () => false }, 'home', 't1')).toEqual({ state: 'running', title: 'Fix login', runId: 'r1', busy: false, lastRun: { status: 'failed' } })
+    const asked: string[] = []
+    const busy = (value: boolean) => (_id: string, from: string) => { asked.push(from); return value }
+    expect(wakeThreadState(deps, 'home', 't1', undefined, true)).toEqual({ state: 'running', title: 'Fix login', runId: 'r1' })
+    // A wake on a turn or an archive never reads it.
+    expect(wakeThreadState({ ...deps, busy: busy(true) }, 'home', 't1')).toEqual({ state: 'running', title: 'Fix login', runId: 'r1' })
+    expect(asked).toEqual([])
+    expect(wakeThreadState({ ...deps, busy: busy(true) }, 'home', 't1', undefined, true)).toEqual({ state: 'running', title: 'Fix login', runId: 'r1', busy: true })
+    expect(wakeThreadState({ ...deps, busy: busy(false) }, 'home', 't1', undefined, true)).toEqual({ state: 'running', title: 'Fix login', runId: 'r1', busy: false, lastRun: { status: 'failed' } })
+    expect(asked).toEqual(['home', 'home'])
   })
 
   it('says which it waits for, and what happened', () => {

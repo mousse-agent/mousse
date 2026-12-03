@@ -197,6 +197,21 @@ describe('a wake on a thread being done', () => {
     expect(fired()).toEqual([[set.wakeId, 'Following up · "Port the parser" done']])
   }, 60_000)
 
+  it('two threads waiting for each other to be done do not hold each other: the first to end wakes the other', async () => {
+    const { services, watcher, worker, first, set, fired } = await setUp()
+    const second = await running(services, watcher.id, 'watcher')
+    const back = await services.threadWakes.add(worker.id, { brief: 'Check the review.', event: { kind: 'thread', threadId: watcher.id, on: 'settled' } })
+    services.runEngine.markTerminal(second, 'completed')
+    await settle()
+    // The reviewer's only wake-up waits for the worker to be done: for the worker's own wake, the reviewer is done.
+    expect(services.runEngine.inbox.listForThread(worker.id).filter(isThreadWakeRow).map((row) => (row.payload as ThreadWakePayload).wakeId)).toEqual([back.wakeId])
+    // The worker now has that notice to answer, so the reviewer's wake on it still waits.
+    services.runEngine.markTerminal(first, 'completed')
+    await settle()
+    expect(fired()).toEqual([])
+    expect(services.threadWakes.list(watcher.id).map((wake) => wake.wakeId)).toEqual([set.wakeId])
+  }, 60_000)
+
   it('a background command that ends by itself leaves its notice for the thread to answer: the wake waits for that', async () => {
     const { services, watcher, worker, first, set, fired } = await setUp()
     const command = services.monitors.startBackground({ threadId: worker.id, description: 'Build', cwd: tmpdir(), command: `"${process.execPath}" -e "0"` })

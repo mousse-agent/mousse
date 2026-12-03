@@ -954,7 +954,7 @@ export class MmsProfileServices {
       },
       runs: () => this.runEngine,
       // What a bot's wakes wait on: one of the owner's threads it may see, and a pull request of one of their projects.
-      wakeThread: (from, threadId, runId) => wakeThreadState(this.wakeThreadDeps((caller, id) => !('refused' in botThreadReach(this.orchestrator.mcpToolHost(), this.runEngine, caller, id))), from, threadId, runId),
+      wakeThread: (from, threadId, runId, settled) => wakeThreadState(this.wakeThreadDeps((caller, id) => !('refused' in botThreadReach(this.orchestrator.mcpToolHost(), this.runEngine, caller, id))), from, threadId, runId, settled),
       pullRequestState: (repo, number, fresh) => this.wakePullRequestState(repo, number, fresh),
       // The threads a bot started, hidden ones too, and how each stands: the bot is busy while any of them works. Of
       // those done, only the ones not archived and updated in the last six hours ("Recent").
@@ -1298,10 +1298,10 @@ export class MmsProfileServices {
       file: join(this.homeDir, 'thread-wakes.json'),
       post: (threadId, payload, key) => { postNote(runEngine, key, payload, threadId) },
       changed: (threadId) => this.orchestrator.backgroundWorkChanged(threadId),
-      threadState: (from, threadId, runId) => wakeThreadState(this.wakeThreadDeps((caller, id) => {
+      threadState: (from, threadId, runId, settled) => wakeThreadState(this.wakeThreadDeps((caller, id) => {
         if (this.orchestrator.mcpToolHost().botRole?.(id)) return false
         return !(this.threads.getThread(id)?.localOnly && !this.threads.getThread(caller)?.localOnly)
-      }), from, threadId, runId),
+      }), from, threadId, runId, settled),
       pullRequestState: (repo, number, fresh) => this.wakePullRequestState(repo, number, fresh),
       threadExists: (threadId) => Boolean(this.threads.getThread(threadId))
     })
@@ -2109,9 +2109,9 @@ export class MmsProfileServices {
       },
       // The rule a subagent's result waits on, and the thread's own wake-ups still to come. One that can't be read keeps
       // the wake waiting: the next look reads it again.
-      busy: (id) => {
+      busy: (id, from) => {
         try {
-          return childBusy(this.runEngine.store, id) || this.threadWakes?.has(id) === true
+          return childBusy(this.runEngine.store, id) || this.threadWakes?.has(id, from) === true
         } catch {
           return true
         }

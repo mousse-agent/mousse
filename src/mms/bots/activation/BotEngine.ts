@@ -411,7 +411,7 @@ export interface BotEngineHost {
    * usage limit; its last run when idle. `runId`: the run a wake waits for (`wakeThreadState`). Absent: no wakes on
    * threads here.
    */
-  wakeThread?(from: string, threadId: string, runId?: string): WakeThreadState
+  wakeThread?(from: string, threadId: string, runId?: string, settled?: boolean): WakeThreadState
   /**
    * A pull request's state, read through a project of the owner's whose repository is `repo` ("owner/name"). `none` when
    * no project is; `problem` when it could not be read. `fresh`: as read from then on. Absent: no wakes on pull requests here.
@@ -1279,9 +1279,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     host.store.launchChanged = (botId) => this.releaseChatProcess(botId)
     this.wakeEvents = new WakeDetector<BotReminderRow & { setAt: string }>({
       waiting: () => this.store.waitingEventWakes().map((wake) => ({ ...wake, setAt: wake.createdAt })),
-      threadState: (wake, threadId, runId) => {
+      threadState: (wake, threadId, runId, settled) => {
         const home = this.store.registry(wake.botId)?.homeThreadId
-        return home ? this.host.wakeThread?.(home, threadId, runId) : undefined
+        return home ? this.host.wakeThread?.(home, threadId, runId, settled) : undefined
       },
       pullRequestState: (_wake, repo, number, fresh) => this.host.pullRequestState?.(repo, number, fresh),
       // A watcher fires from its process (`watcherEnded`); one that no longer runs here was ended by a restart. One the
@@ -14359,7 +14359,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     let checked: BotWakeEvent | { problem: string }
     if (event.kind === 'thread') {
       const home = this.store.registry(botId)?.homeThreadId
-      checked = threadWakeEvent(event, home ? this.host.wakeThread?.(home, event.threadId) : undefined, clockTime)
+      checked = threadWakeEvent(event, home ? this.host.wakeThread?.(home, event.threadId, undefined, event.on === 'settled') : undefined, clockTime)
     } else {
       if (!this.host.pullRequestState) throw new BotEngineError('invalid_params', 'Wake-ups on pull requests can\'t be set here.')
       if (event.on !== undefined && !['merged', 'checks', 'review'].includes(event.on)) throw new BotEngineError('invalid_params', 'on is merged, checks or review.')

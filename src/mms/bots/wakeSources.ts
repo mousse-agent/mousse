@@ -38,10 +38,11 @@ export interface WakeThreadDeps {
   /** One run of the thread, and whether it has ended; undefined when it is unknown. */
   run?(threadId: string, runId: string): { status: string; endedAt?: string | null; ended: boolean } | undefined
   /**
-   * Whether the thread is still busy: a run live or queued, or anything it started or that waits to start its next turn
-   * (the rule a subagent's result waits on, `childBusy`), or a wake-up of its own still to come.
+   * Whether the thread is still busy for thread `from`: a run live or queued, or anything it started or that waits to
+   * start its next turn (the rule a subagent's result waits on, `childBusy`), or a wake-up of its own still to come
+   * besides one waiting for `from` to be done (two threads waiting for each other to be done would wait for ever).
    */
-  busy?(threadId: string): boolean
+  busy?(threadId: string, from: string): boolean
 }
 
 /**
@@ -49,13 +50,14 @@ export interface WakeThreadDeps {
  * `runId`: the run a wake waits for. Once it has ended the thread is done for that wake, with that run's outcome, though
  * a later run works now; while it works the thread is running, though another run of it just ended.
  */
-export function wakeThreadState(deps: WakeThreadDeps, from: string, threadId: string, runId?: string): WakeThreadState {
+export function wakeThreadState(deps: WakeThreadDeps, from: string, threadId: string, runId?: string, settled?: boolean): WakeThreadState {
   const thread = deps.thread(threadId)
   if (!thread || deps.trashed(threadId)) return { state: 'deleted' }
   if (!deps.reachable(from, threadId)) return { state: 'unreachable' }
   const title = thread.name?.trim() || undefined
   if (thread.archivedAt) return { state: 'archived', ...(title ? { title } : {}) }
-  const busy = deps.busy ? { busy: deps.busy(threadId) } : {}
+  // Read only for a wake on the thread being done (`settled`): the other wakes never use it.
+  const busy = settled && deps.busy ? { busy: deps.busy(threadId, from) } : {}
   const awaited = runId ? deps.run?.(threadId, runId) : undefined
   if (awaited?.ended) return { state: 'idle', ...(title ? { title } : {}), lastRun: { status: awaited.status, ...(awaited.endedAt ? { endedAt: awaited.endedAt } : {}) }, ...busy }
   if (awaited) return { state: 'running', ...(title ? { title } : {}), runId: runId!, ...busy }
