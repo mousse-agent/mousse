@@ -151,24 +151,25 @@ export async function valueOfFile(path: string, changed: () => Error): Promise<S
 }
 
 /**
- * The bytes of `value` from `from` to its end, read a bounded range at a time as the bulk lane takes them. A read that
- * fails is kept in `failed`: the lane ends with its own error, and the send ends with this one (a file changed or gone).
+ * A range of a value could not be read (a file changed or gone): what the bulk lane ends with when the stream it sends
+ * on is still the one in use, carrying the read's own error (`cause`), which the send ends with.
  */
-function rangedBytes(value: SendValue & { range: NonNullable<SendValue['range']> }, from: number, failed: { error?: unknown }): StagedBytes {
-  // Each attempt of the put reads afresh; only the latest one's failure is the send's (an earlier stream was refused).
-  let attempt = 0
+class StagedReadError extends NetError {
+  constructor(cause: unknown) {
+    super('internal', 'A value could not be read.', { cause })
+  }
+}
+
+/** The bytes of `value` from `from` to its end, read a bounded range at a time as the bulk lane takes them. */
+function rangedBytes(value: SendValue & { range: NonNullable<SendValue['range']> }, from: number): StagedBytes {
   return {
     byteLength: value.size - from,
     async *chunks() {
-      const mine = ++attempt
-      // A failure an earlier attempt left is not this one's.
-      delete failed.error
       for (let at = from; at < value.size; at += SEND_READ_BYTES)
         try {
           yield await value.range(at, Math.min(value.size, at + SEND_READ_BYTES))
         } catch (error) {
-          if (mine === attempt) failed.error = error
-          throw error
+          throw new StagedReadError(error)
         }
     }
   }
@@ -294,9 +295,8 @@ export async function sendWithValues(
         const from = now.held[index]!
         const value = values[index]!
         let bytes: Uint8Array | StagedBytes
-        const source: { error?: unknown } = {}
         try {
-          bytes = value.range ? rangedBytes(value as Parameters<typeof rangedBytes>[0], from, source) : (await bytesOf(index)).subarray(from)
+          bytes = value.range ? rangedBytes(value as Parameters<typeof rangedBytes>[0], from) : (await bytesOf(index)).subarray(from)
         } catch (error) {
           // The value is no longer what the send opened with: it ends, and the message does not go.
           step({ kind: 'refused', error })
@@ -311,8 +311,8 @@ export async function sendWithValues(
             continue
           }
           // A range of the value could not be read: the value is no longer what the send opened with, as above.
-          if (source.error !== undefined) {
-            step({ kind: 'refused', error: source.error })
+          if (error instanceof StagedReadError) {
+            step({ kind: 'refused', error: error.cause })
             continue
           }
           const event = eventOfWriteError(error)

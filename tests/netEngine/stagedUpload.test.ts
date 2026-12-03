@@ -17,7 +17,7 @@ import { EngineClient } from '../../src/mms/netEngine/session/client'
 import { EngineHost, type EngineHostPort, type StagedWrite } from '../../src/mms/netEngine/session/host'
 import { engineLimits } from '../../src/mms/netEngine/limits'
 import { ROUTED_STAGE_ITEM_BYTES, ROUTED_STAGE_PART_BYTES, type RoutedReply } from '../../src/shared/bridge/routed'
-import { SEND_READ_BYTES, sendWithValues, valueOfFile, type SendDeps } from '../../src/mms/bridge/routed/sendUpload'
+import { SEND_READ_BYTES, sendWithValues, valueOfBytes, valueOfFile, type SendDeps } from '../../src/mms/bridge/routed/sendUpload'
 import type { EngineConnection } from '../../src/mms/netEngine/session/transport'
 import { fakeLink } from './fakeLink'
 
@@ -104,7 +104,7 @@ function pair(
   }
   /** The owner restarts: a new staging over the same saved state and folder takes the bulk lane's writes. */
   const restart = () => (staging = stagingOf())
-  return { client, staging, caller, open, crossed: link.crossed, restart }
+  return { client, staging, caller, open, crossed: link.crossed, restart, cut: link.cut }
 }
 
 describe('a value sent with a message, on the bulk lane', () => {
@@ -193,6 +193,53 @@ describe('a value sent with a message, on the bulk lane', () => {
     await expect(client.putStaged(stage, 0, source)).resolves.toBe(bytes.length)
     expect({ opened, attempts }).toEqual({ opened: 1, attempts: 2 })
     expect((await staging.resolve(caller, [stage], 'orchestrator.send')).get(stage)!.equals(bytes)).toBe(true)
+  })
+
+  it('goes on after a lost link when the pending read of a refused stream failed while it waited to open again', async () => {
+    engineLimits().refusedStreamRetryFirstMs = 300
+    let refusals = 1
+    const first = pair(undefined, { refuse: () => refusals-- > 0 })
+    const bytes = Buffer.from(Array.from({ length: 2 * P + 9 }, (_, i) => (i * 5) % 251))
+    const value = { ...valueOfBytes(bytes), range: async (start: number, end: number) => bytes.subarray(start, end) }
+    let reads = 0
+    const ranged = {
+      ...value,
+      range: async (start: number, end: number) => {
+        // The refused stream's read fails inside its wait, and the link goes before the stream opens again.
+        if (++reads === 1) {
+          await new Promise((resolve) => setTimeout(resolve, 50))
+          setTimeout(() => first.cut(), 50)
+          throw new Error('the refused stream read a file that changed')
+        }
+        return value.range(start, end)
+      }
+    }
+    // The link comes back as a new one, to a computer that holds the send afresh.
+    const second = pair()
+    let now: typeof first = first
+    let reconnected = 0
+    const seen = { put: 0, held: [] as number[], digests: [] as string[], calls: 0 }
+    const deps: SendDeps = {
+      open: async (manifest) => now.staging.openSend(manifest, now.caller),
+      put: (stage, offset, data, onHeld, signal) => now.client.putStaged(stage, offset, data, { signal, onHeld }),
+      reconnected: async () => {
+        reconnected += 1
+        now = second
+      },
+      call: async (stages) => {
+        seen.digests.push(await fileDigest((await now.staging.claimFiles(now.caller, stages, 'orchestrator.send')).get(stages[0]!)!))
+        return { ok: true, result: { receiptId: 'r1' } }
+      },
+      stallMs: 60_000,
+      stalled: () => new Error('stalled'),
+      explain: (error) => error
+    }
+    await expect(sendWithValues([ranged], { send: `snd_${'d'.repeat(32)}`, method: 'orchestrator.send' }, deps, new AbortController().signal)).resolves.toEqual({
+      ok: true,
+      result: { receiptId: 'r1' }
+    })
+    expect(reconnected).toBe(1)
+    expect(seen.digests).toEqual([value.blob])
   })
 
   it('keeps waiting while the owner keeps saying it holds more, however long it takes in all', async () => {
