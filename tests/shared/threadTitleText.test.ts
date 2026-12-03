@@ -15,12 +15,15 @@ import {
   MODEL_TITLE_MAX_CHARS,
   normalizeTitle,
   replyGist,
+  shouldAttachTitleImages,
   TITLE_MAX_CHARS,
   TITLE_PROMPT_BUDGET,
+  TITLE_REFINE_SYSTEM_PROMPT,
   TITLE_SYSTEM_PROMPT,
   titleContextOf,
   titleImagesOf,
-  titleLength
+  titleLength,
+  titleSystemPrompt
 } from '../../src/shared/threadTitleText'
 import { agentMessage } from '../../src/mms/run/mcp/appTools/agentMessage'
 
@@ -147,7 +150,31 @@ describe('the prompt', () => {
     expect(prompt).toContain('Reply began: The checkout retries stop after one failure.')
     expect(prompt).toContain('Hints: 2 images; left out: code')
     expect(prompt).not.toContain('```')
+    expect(prompt).not.toMatch(/Title:\s*$/)
     expect(TITLE_SYSTEM_PROMPT.length + prompt.length).toBeLessThanOrEqual(TITLE_PROMPT_BUDGET)
+    expect(TITLE_REFINE_SYSTEM_PROMPT.length + prompt.length).toBeLessThanOrEqual(TITLE_PROMPT_BUDGET)
+  })
+
+  it('uses the refinement system prompt only when refining or regenerating, and keeps both within budget', () => {
+    expect(titleSystemPrompt()).toBe(TITLE_SYSTEM_PROMPT)
+    expect(titleSystemPrompt(undefined, { refine: true })).toBe(TITLE_REFINE_SYSTEM_PROMPT)
+    expect(titleSystemPrompt('Always in English', { refine: true })).toContain(TITLE_REFINE_SYSTEM_PROMPT)
+    expect(TITLE_SYSTEM_PROMPT).not.toMatch(/branch/i)
+    expect(TITLE_REFINE_SYSTEM_PROMPT).not.toMatch(/branch/i)
+  })
+
+  it.each([
+    [{ request: 'bot thread + info sidecard line alignment' }, true],
+    [{ request: '' }, true],
+    [{ request: '', reply: 'The modal overlaps the header.' }, true],
+    [{ request: '[image 1: before.png]', reply: 'The modal overlaps the header.' }, true],
+    [{ request: 'fix this [image 1: before.png]', reply: 'The modal overlaps the header.' }, true],
+    [{ request: 'fix this', reply: 'Fixed OAuth callback retries.' }, true],
+    [{ request: 'hi', reply: 'How can I help?' }, true],
+    [{ request: 'bot thread + info sidecard line alignment', reply: 'Made the bot thread header 6px shorter.' }, false],
+    [{ request: 'bot thread + info sidecard line alignment [image 1: before.png]', reply: 'Made the bot thread header 6px shorter.' }, false]
+  ] as const)('shouldAttachTitleImages(%j) === %s', (context, expected) => {
+    expect(shouldAttachTitleImages(context)).toBe(expected)
   })
 
   it('says when the request has no words of its own', () => {
@@ -192,7 +219,11 @@ describe('the model answer as a sidebar name', () => {
   })
 
   it.each([
+    'TITLE',
+    'title',
     'UNTITLED',
+    'Untitled chat',
+    'Untitled thread',
     'UNUTTERABLE',
     'Title: "UNUTTERABLE."',
     'NONE',
