@@ -4,6 +4,7 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { MmsProtocolError } from '../src/mms/protocol/client'
 import type { AttachedBrowserCommand } from '../src/mms/protocol/connectionCommands'
 import type { BrowserActionResult, BrowserObservation, BrowserSessionRecord, BrowserWorkerRequest } from '../src/shared/browser/types'
 import { FakeDebugger } from './fixtures/agent-platform/electron-attached-browser/fakeGuest'
@@ -55,6 +56,32 @@ class FakeClock {
 }
 
 describe('AttachedBrowserHost production ownership', () => {
+  it.each([
+    { reason: 'the registration is already gone', code: 'session_closed', message: 'Attached browser registration is not current', canShutDown: true },
+    { reason: 'the profile is shutting down', code: 'session_closed', message: 'Profile browser services are stopped', canShutDown: false },
+    { reason: 'the connection does not own the registration', code: 'policy_denied', message: 'Only the owning GUI connection can unregister this tab', canShutDown: false }
+  ])('decides whether shutdown can finish when $reason', async ({ code, message, canShutDown }) => {
+    const artifactRoot = await mkdtemp(join(tmpdir(), 'mousse-attached-host-'))
+    roots.push(artifactRoot)
+    const binding = { profileId: 'prof_host', epoch: 7 }
+    const refusal = new MmsProtocolError(code, message)
+    const host = new AttachedBrowserHost({
+      binding: () => binding,
+      request: async (_sender, method, params) => {
+        if (method === 'browser.attachments.unregister') throw refusal
+        return { ...(params as object), profileId: binding.profileId, profileEpoch: binding.epoch, artifactRoot }
+      }
+    })
+    const page = { url: 'http://127.0.0.1/page', title: 'Fixture', nameValue: '', result: '', posts: 0, cookie: '', destroyed: false, loaderId: 'loader', frameId: 'frame' }
+    const owner = new Contents(10, null, { ...page, url: 'app://mousse' })
+    const guest = new Contents(11, owner, page)
+    host.observeGuest(owner as never, guest as never)
+    await host.registerTab(owner as never, { localTabId: 'local_tab', webContentsId: guest.id })
+
+    if (canShutDown) await expect(host.shutdown()).resolves.toBeUndefined()
+    else await expect(host.shutdown()).rejects.toMatchObject({ errors: [refusal] })
+  })
+
   it('routes the registered existing guest and drains raw work before unregistering it', async () => {
     const artifactRoot = await mkdtemp(join(tmpdir(), 'mousse-attached-host-'))
     roots.push(artifactRoot)
