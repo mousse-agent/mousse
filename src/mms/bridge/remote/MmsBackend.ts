@@ -28,6 +28,7 @@ import {
 import type { RemoteBackendPort, RemoteChatExtras } from './RemoteApi'
 import { mmsJson } from './jsonOutput'
 import { BRIDGE_REMOTE_METHODS, type BridgeOrdinaryMethod } from './capabilities'
+import { validateRemoteParams } from './dto'
 import { COMPOSER_COMMANDS } from '../../../shared/composerCommands'
 import { withHiddenBots } from './botReach'
 import { withLegacySettledAt, withLegacySettledAtIn } from '../../../shared/archivedAt'
@@ -229,7 +230,8 @@ export class MmsRemoteBackend implements RemoteBackendPort {
   private async executeFor(method: BridgeOrdinaryMethod, params: Record<string, unknown>, caller?: { node: NodeId }): Promise<unknown> {
     // The mark of an agent's call is set only by another computer's daemon, through the routed API, never by a phone.
     // `usage.history` uses `agent` for its provider filter, validated by `dto.ts` against `USAGE_AGENT_LABELS`.
-    if (method !== 'usage.history' && Object.hasOwn(params, 'agent')) throw new NetError('bad_request', `${method} does not take agent.`)
+    if (method === 'usage.history') validateRemoteParams('usage.history', params)
+    else if (Object.hasOwn(params, 'agent')) throw new NetError('bad_request', `${method} does not take agent.`)
     if (typeof params.threadId === 'string' && !this.remoteThread(params.threadId))
       throw new NetError('stream_unknown', 'Thread is outside this profile inventory.')
     if (

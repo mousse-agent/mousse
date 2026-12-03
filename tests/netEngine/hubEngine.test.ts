@@ -8,7 +8,8 @@
  */
 import { createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
-import { writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { newId, type NodeId, type RpcId } from '../../src/shared/net'
@@ -16,6 +17,7 @@ import { executeBridgeHubLocal } from '../../src/mms/bridge/hub/local'
 import { portableRepository } from '../../src/mms/bridge/dispatch'
 import type { EngineCaller } from '../../src/mms/net/contracts'
 import { canonicalJson } from '../../src/mms/net/sync/codec'
+import { parseUsageHistory } from '../../src/renderer/lib/usageHistoryDevices'
 import { eventually, pairProfiles, type Pair } from './checks/harness'
 
 const codeOf = async (work: Promise<unknown>): Promise<unknown> =>
@@ -109,6 +111,75 @@ describe('the Hub over an engine pairing', () => {
     const requests = (await hub('requests', { target })) as Array<{ method: string; state: string }>
     for (const method of ['threads.setModel', 'orchestrator.send', 'orchestrator.steer', 'orchestrator.abort'])
       expect(requests.find((row) => row.method === method)?.state, method).toBe('completed')
+  }, 60_000)
+
+  it('reads usage history from the paired computer without leaking local paths, projects or sessions', async () => {
+    const logs = mkdtempSync(join(tmpdir(), 'hub-engine-usage-history-'))
+    const previous = process.env.MOUSSE_USAGE_LOG_HOME
+    try {
+      const file = join(logs, '.claude', 'projects', 'secret-engine-project', 'session.jsonl')
+      mkdirSync(join(file, '..'), { recursive: true })
+      writeFileSync(
+        file,
+        `${JSON.stringify({
+          type: 'assistant',
+          sessionId: 's1',
+          timestamp: new Date(Date.now() - 3_600_000).toISOString(),
+          message: {
+            id: 'msg_1',
+            model: 'claude-sonnet-5-5',
+            usage: {
+              input_tokens: 12,
+              cache_read_input_tokens: 3000,
+              cache_creation_input_tokens: 0,
+              output_tokens: 88
+            }
+          }
+        })}\n`
+      )
+      process.env.MOUSSE_USAGE_LOG_HOME = logs
+      const reply = await hub('usageHistory', { target, range: '24h', timeZone: 'UTC' })
+      const history = parseUsageHistory(reply)
+      expect(history.totals).toEqual({ input: 12, cacheRead: 3000, cacheWrite: 0, output: 88 })
+      expect(history.agents.map((agent) => agent.id)).toEqual(['claude-code'])
+      const text = JSON.stringify(reply)
+      expect(text).not.toContain('secret-engine-project')
+      expect(text).not.toContain(logs.replaceAll('\\', '\\\\'))
+      expect(reply).toMatchObject({ projects: [], topSessions: [] })
+      // Filtering by an agent with no entries still succeeds and returns zero totals.
+      const codex = parseUsageHistory(
+        await hub('usageHistory', { target, range: '24h', timeZone: 'UTC', agent: 'codex' })
+      )
+      expect(codex.totals).toEqual({ input: 0, cacheRead: 0, cacheWrite: 0, output: 0 })
+      // Direct routed calls still reject invalid parameters instead of falling back silently.
+      const directBad = pair.caller.netEngine
+        .client(target)
+        .rpc('routed.usage.history', { range: '1y' }, { id: newId('rpc'), deadlineMs: 10_000 })
+      expect(await codeOf(directBad)).toBe('bad_request')
+      const directBadProvider = pair.caller.netEngine
+        .client(target)
+        .rpc('routed.usage.history', { range: '24h', provider: 'cursor' }, { id: newId('rpc'), deadlineMs: 10_000 })
+      expect(await codeOf(directBadProvider)).toBe('bad_request')
+    } finally {
+      if (previous === undefined) delete process.env.MOUSSE_USAGE_LOG_HOME
+      else process.env.MOUSSE_USAGE_LOG_HOME = previous
+      rmSync(logs, { recursive: true, force: true })
+    }
+  }, 60_000)
+
+  it('allows usage history for view-only pairings and refuses blocked pairings', async () => {
+    const again = () => pair.fabric.connect(pair.callerComputer, pair.ownerOnCaller)
+    await pair.ownerLocal('bridge.policy', { node: pair.callerOnOwner, work: false })
+    try {
+      await again()
+      const reply = await hub('usageHistory', { target, range: '24h', timeZone: 'UTC' })
+      expect(parseUsageHistory(reply).range).toBe('24h')
+      await pair.ownerLocal('bridge.policy', { node: pair.callerOnOwner, blocked: true })
+      expect(await codeOf(hub('usageHistory', { target, range: '24h', timeZone: 'UTC' }))).toBe('computer_forbidden')
+    } finally {
+      await pair.ownerLocal('bridge.policy', { node: pair.callerOnOwner, work: true, blocked: false })
+      await again()
+    }
   }, 60_000)
 
   it('refuses a send that names v1 staged images, and the methods with no routed twin', async () => {

@@ -924,6 +924,8 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   }),
   'projects.match': read('computer', ['roots', 'remotes'], { via: 'backend', required: ['roots'] }),
   'composer.options': read('computer', ['threadId'], { via: 'backend' }),
+  // `provider` filters the agent logs (`agent` on the Hub/phone API) so it does not collide with `ROUTED_AGENT_KEY`.
+  'usage.history': read('computer', ['range', 'timeZone', 'provider'], { via: 'backend', required: ['range'] }),
   'projects.list': read('computer', []),
   'threads.list': read('computer', ['projectId']),
   // Version 2: `perThread`, one message hit per thread (the sidebar's filter on another computer). Version 3:
@@ -1458,7 +1460,6 @@ export const ROUTED_LOCAL_METHODS: readonly RoutedLocalRule[] = [
       'A workflow starts from a /workflow command in a routed send, and reconciling an uncertain effect is decided on the computer that ran it.'
   },
   {
-    methods: ['usage.history'],
     prefixes: ['settings.', 'stats.', 'storage.', 'scheduled.', 'mcp.', 'webTools.'],
     reason: 'Settings and services of the computer, not thread features.'
   },

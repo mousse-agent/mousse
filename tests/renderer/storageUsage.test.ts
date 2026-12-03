@@ -157,9 +157,12 @@ describe('machines', () => {
 
   it('names why a machine is unavailable', () => {
     expect(machineStatusLabel({ code: 'peer_offline' })).toBe('Offline')
+    expect(machineStatusLabel({ code: 'computer_offline' })).toBe('Offline')
     expect(machineStatusLabel({ code: 'route_unreachable' })).toBe('Offline')
     expect(machineStatusLabel({ code: 'method_not_available' })).toBe('Older version or no permission')
     expect(machineStatusLabel({ code: 'forbidden' })).toBe('Older version or no permission')
+    expect(machineStatusLabel({ code: 'computer_forbidden' })).toBe('Older version or no permission')
+    expect(machineStatusLabel({ code: 'computer_outdated' })).toBe('Older version or no permission')
     expect(machineStatusLabel({ code: 'internal' })).toBe('Unavailable')
     expect(machineStatusLabel(new Error('boom'))).toBe('Unavailable')
     expect(machineStatusLabel(null)).toBe('Unavailable')

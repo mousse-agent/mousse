@@ -1285,6 +1285,11 @@ export class OwnerRoutes {
     // A routed send returns once the turn is admitted, however long the turn runs.
     if (method === 'orchestrator.send') forwarded.await = 'ack'
     if (row.via === 'backend') {
+      // `routed.usage.history` names its provider filter `provider` so it does not collide with `ROUTED_AGENT_KEY`.
+      if (method === 'usage.history' && forwarded.provider !== undefined) {
+        forwarded.agent = forwarded.provider
+        delete forwarded.provider
+      }
       // The backend answers without the request barrier of the protocol handlers; hold it here.
       const result = await services.runOwnedRequest(routedNetMethod(method), () =>
         this.backend.execute(method as BridgeOrdinaryMethod, forwarded, {

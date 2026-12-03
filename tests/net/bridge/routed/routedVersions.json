@@ -1169,6 +1169,11 @@
     "digest": "2a27f073e7829290",
     "security": "926c4af141d1208d"
   },
+  "usage.history": {
+    "version": 1,
+    "digest": "f3df56718390264d",
+    "security": "4f2aa5f92e3a87e6"
+  },
   "workflowRuns.answer": {
     "version": 1,
     "digest": "1846cbdbdbc3fd53",
