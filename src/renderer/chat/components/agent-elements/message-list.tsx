@@ -341,7 +341,6 @@ function TurnWorkStatus({
     return (
       <div className="turn-work" data-find-ignore>
         <LiveWorkLabel startedAt={startedAt ?? null} waits={waits ?? NO_WAITS} waitingLabel={waitingLabel} />
-        <div className="turn-work-rule" aria-hidden="true" />
       </div>
     );
   }
