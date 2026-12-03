@@ -12,6 +12,9 @@ import { useGoneFiles, useRecordedTurn, type PresenceQuery, type RecordedTurn } 
 import { extractFilePathArg } from "./utils/tool-adapters";
 import { isRecord, isV5ToolPart } from "./utils/assistant-blocks";
 
+// A checkout or update can bring hundreds of files into a turn's diff. Leave bulk diffs to Changes.
+const MAX_SUMMARY_FILES = 100;
+
 interface FileEdit {
   /** Relative to the project folder when it is inside it. */
   path: string;
@@ -299,12 +302,13 @@ export function TurnEditSummary({ messages, turnId, threadId: shownThreadId }: {
     () => (edits ? mergeFiles(edits.files, recorded, root, caseInsensitive) : []),
     [edits, recorded, root, caseInsensitive],
   );
+  const hideSummary = files.length > MAX_SUMMARY_FILES || recorded?.truncated === true;
   // Null until the user toggles it: the setting decides, then the list stays as the user left it.
   const [userOpen, setUserOpen] = useState<boolean | null>(null);
   const open = userOpen ?? mode === "list";
   const queries = useMemo(() => files.filter((file) => !file.deleted).map((file) => file.presence), [files]);
-  const gone = useGoneFiles(threadId, queries, open && files.length > 0, caseInsensitive);
-  if (!edits) return null;
+  const gone = useGoneFiles(threadId, queries, open && !hideSummary && files.length > 0, caseInsensitive);
+  if (!edits || hideSummary) return null;
   // Nothing from the calls yet: an empty mark whose time on screen reads the recorded changes.
   if (files.length === 0) return edits.toolCalls && recorded === undefined ? <div ref={ref} className="turn-edits-probe" aria-hidden="true" /> : null;
   let added = 0;

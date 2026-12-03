@@ -30,6 +30,7 @@ const FOLDER = '/wt/t1'
 const outside = '/elsewhere/notes.txt'
 /** What Mousse recorded for each turn, what each folder holds now, and which files outside the folder are gone. */
 let recorded: Record<string, ReviewFileEntry[]>
+let truncatedTurns: Set<string>
 let onDisk: Record<string, string[]>
 let goneOutside: Set<string>
 const reads: string[] = []
@@ -46,6 +47,7 @@ beforeEach(() => {
   resetRecordedTurnsForTests()
   reads.length = 0
   recorded = {}
+  truncatedTurns = new Set()
   onDisk = {}
   goneOutside = new Set()
   ;(window as unknown as { mousse: unknown }).mousse = {
@@ -56,7 +58,7 @@ beforeEach(() => {
       files: async ({ scope }: { scope: ReviewScope }): Promise<ReviewFilesResult> => {
         const turnId = scope.kind === 'turn' ? scope.turnId : ''
         reads.push(turnId)
-        return { root: FOLDER, scope, range: { from: null, to: { kind: 'worktree' } }, truncated: false, mergeCommits: 0, files: recorded[turnId] ?? [] }
+        return { root: FOLDER, scope, range: { from: null, to: { kind: 'worktree' } }, truncated: truncatedTurns.has(turnId), mergeCommits: 0, files: recorded[turnId] ?? [] }
       },
       turnFile: async ({ path }: { path: string }): Promise<TurnFileResult> =>
         goneOutside.has(path) ? { kind: 'missing', path } : { kind: 'plain', path }
@@ -173,6 +175,22 @@ describe('in the chat', () => {
     return createElement(MessageList, { messages: ui, status })
   }
   const render = (status: 'streaming' | 'ready') => act(() => root.render(createElement(Transcript, { status })))
+
+  it.each([
+    { count: 100, truncated: false, expected: '100 files changed' },
+    { count: 101, truncated: false, expected: null },
+    { count: 570, truncated: false, expected: null },
+    { count: 100, truncated: true, expected: null }
+  ])('shows $expected for a $count-file diff (truncated: $truncated)', async ({ count, truncated, expected }) => {
+    recorded['turn-1'] = Array.from({ length: count }, (_, index) => entry(`src/a${index + 1}.ts`, 1, 1))
+    if (truncated) truncatedTurns.add('turn-1')
+    useAppStore.setState({ messages: turn(1) })
+    render('ready')
+    await settle()
+    await settle()
+    expect(reads).toEqual(['turn-1'])
+    expect(host.querySelector('section[aria-label$="files changed"], section[aria-label="1 file changed"]')?.getAttribute('aria-label') ?? null).toBe(expected)
+  })
 
   it('reads nothing while the turn runs, and reads it once it ends', async () => {
     recorded['turn-1'] = [entry('src/a1.ts', 1, 1), entry('src/gen.ts', 5, 0)]

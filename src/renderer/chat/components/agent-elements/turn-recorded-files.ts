@@ -22,6 +22,7 @@ import { errorText } from '../../../lib/errorText'
 export interface RecordedTurn {
   root: string;
   files: ReviewFileEntry[];
+  truncated: boolean;
 }
 
 /** How long a summary stays on screen before its turn is read: scrolling past reads nothing. */
@@ -65,7 +66,7 @@ function readRecordedTurn(threadId: string, turnId: string): Promise<RecordedTur
   if (running) return running;
   const read = inTurn(async () => {
     const result = await window.mousse.review.files({ threadId, scope: { kind: "turn", turnId } });
-    const value = result.unavailable ? null : { root: result.root, files: result.files };
+    const value = result.unavailable ? null : { root: result.root, files: result.files, truncated: result.truncated };
     remember(key, value);
     return value;
   })
