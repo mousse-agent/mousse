@@ -33,7 +33,7 @@ const TAB_ICONS = {
 
 export function MainViewTabs() {
   const mainView = useAppStore((state) => state.mainView)
-  const setMainView = useAppStore((state) => state.setMainView)
+  const profileId = useAppStore((state) => state.profileId)
   const activeThreadId = useAppStore((state) => state.activeThreadId)
   const opened = useAppStore((state) => state.openedSurfaceKinds)
   const terminals = useAppStore((state) => state.projectTerminalTabs)
@@ -93,8 +93,8 @@ export function MainViewTabs() {
     if (!visibleViews || subagentOnly) return
     const views = visibleViews.split(',')
     if (views.includes(mainView)) return
-    setMainView(views[0] as SurfaceTabItem['view'])
-  }, [visibleViews, mainView, setMainView, subagentOnly])
+    useAppStore.setState({ mainView: views[0] as SurfaceTabItem['view'] })
+  }, [visibleViews, mainView, subagentOnly])
 
   useEffect(() => {
     if (!menuOpen) return
@@ -127,6 +127,7 @@ export function MainViewTabs() {
     // Leaving the current view may discard an unsaved agent draft.
     if (item.view !== useAppStore.getState().mainView && !await confirmNavigation()) return
     const store = useAppStore.getState()
+    if (store.activeThreadId !== activeThreadId || store.profileId !== profileId) return
     if (item.view === 'subagent') useAppStore.setState({ mainView: item.view })
     else store.setMainView(item.view)
     store.setMainAreaOpen(true)
@@ -150,7 +151,10 @@ export function MainViewTabs() {
     const store = useAppStore.getState()
     // Closing the last tab closes the panel with it.
     const last = items.length === 1
-    const closePanelIfLast = () => { if (last) useAppStore.getState().setMainAreaOpen(false) }
+    const closePanelIfLast = () => {
+      const current = useAppStore.getState()
+      if (last && current.activeThreadId === activeThreadId && current.profileId === profileId) current.setMainAreaOpen(false)
+    }
     if (item.view === 'files' && item.resourceId) {
       void closeFileTab(scope, item.resourceId).then((closed) => { if (closed) closePanelIfLast() })
       return

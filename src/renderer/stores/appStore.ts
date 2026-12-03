@@ -28,6 +28,7 @@ import { isQualifiedId } from '../../shared/threadRef'
 import type { SubagentSummary } from '../../shared/subagents'
 import type { ThreadBackgroundWork } from '../../shared/backgroundWork'
 import type { AppletReference } from '../../shared/applets'
+import type { PullRequestIdentity } from '../../shared/pullRequests'
 import type { ChatMode } from '../../shared/types'
 import { DEFAULT_CHAT_MODE } from '../../shared/types'
 import { workspacePendingKey } from '../lib/newThread'
@@ -483,7 +484,7 @@ export interface AppState {
   setSidebarMode: (sidebarMode: WorkspaceMode) => void
   threadsSidebarOpen: boolean
   mainAreaOpen: boolean
-  /** Each thread's side panel (open, and its tab in front), saved as the thread is left (`threadPanels`). */
+  /** Each thread's side panel, saved as the thread is left (`threadPanels`). */
   panelByThread: Record<string, SavedThreadPanel>
   /** Thread side card preference. On at every launch; deliberately kept out of the per-profile workspace. */
   sideCardOn: boolean
@@ -519,6 +520,8 @@ export interface AppState {
   mainView: MainView
   /** Surfaces the user opened in the side panel. Agents is added on its own. */
   openedSurfaceKinds: MainView[]
+  /** PR opened from a link in the active thread. Null shows the thread's own PR. */
+  viewedPullRequest: PullRequestIdentity | null
   openSurfaceKind: (kind: MainView) => void
   closeSurfaceKind: (kind: MainView) => void
   projectTerminalTabs: ProjectTerminalTab[]
@@ -872,17 +875,14 @@ const workspaceStorage = createJSONStorage(() =>
 
 const STANDALONE_KEY = '__standalone__'
 
-/** The thread a Documents tab belongs to: the thread of its applet or changed file, or none for plain Markdown. */
+/** The thread a Documents tab belongs to. */
 export function documentTabThread(tab: DocumentTab): string | null {
-  return tab.applet?.threadId ?? tab.turnFile?.threadId ?? null
+  return tab.applet?.threadId ?? tab.turnFile?.threadId ?? tab.ownerThreadId ?? null
 }
 
-/** The Documents tabs a thread's panel shows: its own, and those of no thread. */
+/** The Documents tabs a thread's panel shows. */
 export function documentTabsForThread(tabs: DocumentTab[], threadId: string | null): DocumentTab[] {
-  return tabs.filter((tab) => {
-    const owner = documentTabThread(tab)
-    return owner === null || owner === threadId
-  })
+  return tabs.filter((tab) => documentTabThread(tab) === threadId)
 }
 
 /** The Documents tab a thread's panel shows in front: the one it last selected, else its first. */
@@ -896,7 +896,7 @@ const personalWorkspaceKeys = [
   'projectTerminalTabs', 'activeProjectTerminalTabByThread', 'browserTabs',
   'browserActiveTabByThread', 'browserElementAttachmentsByThread', 'mainView',
   'sidebarMode', 'mainAreaWidth', 'threadsSidebarWidth', 'threadsSidebarOpen', 'mainAreaOpen', 'panelByThread', 'chatMode',
-  'openedSurfaceKinds', 'sideCardCollapsed', 'chatsSidebarCollapsed',
+  'openedSurfaceKinds', 'viewedPullRequest', 'sideCardCollapsed', 'chatsSidebarCollapsed',
   'composerDrafts', 'composerReferences', 'composerWorkspaceDrafts', 'threadsSidebarView', 'lastThreadListView', 'threadFeedOrder',
   'reviewIgnoreWhitespace', 'queueEditDrafts', 'lastNewThreadProjectId', 'newProjectParent'
 ] as const
@@ -970,12 +970,13 @@ function savePersonalWorkspace(state: AppState): void {
   try {
     // Open edits are saved without their images, which could be too large for this storage.
     const workspace = Object.fromEntries(personalWorkspaceKeys.map((key) => [key, key === 'queueEditDrafts' ? queueEditDraftsForStorage(state.queueEditDrafts) : state[key]]))
-    window.localStorage.setItem(`mousse-profile-${state.profileId}-workspace`, JSON.stringify(workspace))
+    // The panel fields at the top level belong to the thread on screen at the time of the write.
+    window.localStorage.setItem(`mousse-profile-${state.profileId}-workspace`, JSON.stringify({ ...workspace, panelThreadId: state.activeThreadId }))
   } catch { /* quota/private mode */ }
 }
 
 /** A profile's own layout and drafts in this window (`savePersonalWorkspace`); defaults where none are saved. */
-function personalWorkspaceOf(profileId: string) {
+function personalWorkspaceOf(profileId: string, threadId: string | null = null) {
   let next = {
     projectTerminalTabs: [],
     activeProjectTerminalTabByThread: {},
@@ -1000,6 +1001,7 @@ function personalWorkspaceOf(profileId: string) {
     sidebarMode: 'projects' as WorkspaceMode,
     mainView: DEFAULT_MAIN_VIEW as MainView,
     openedSurfaceKinds: [] as MainView[],
+    viewedPullRequest: null as PullRequestIdentity | null,
     mainAreaWidth: null as number | null,
     threadsSidebarWidth: DEFAULT_THREADS_SIDEBAR_WIDTH,
     threadsSidebarOpen: true,
@@ -1012,13 +1014,38 @@ function personalWorkspaceOf(profileId: string) {
   if (typeof window !== 'undefined') {
     try {
       const raw = window.localStorage.getItem(`mousse-profile-${profileId}-workspace`)
-      if (raw) next = sanitizeSavedWorkspace({ ...next, ...JSON.parse(raw) })
+      if (raw) {
+        const { panelThreadId, ...saved } = JSON.parse(raw)
+        const panels = saved.panelByThread as Record<string, SavedThreadPanel> | undefined
+        if (typeof panelThreadId === 'string') {
+          saved.panelByThread = {
+            ...panels,
+            [panelThreadId]: {
+              open: saved.mainAreaOpen,
+              view: saved.mainView,
+              openedSurfaceKinds: saved.openedSurfaceKinds,
+              viewedPullRequest: saved.viewedPullRequest
+            }
+          }
+        }
+        if (panelThreadId !== undefined && panelThreadId !== threadId) {
+          const panel = threadId === null ? undefined : saved.panelByThread?.[threadId] as SavedThreadPanel | undefined
+          saved.mainView = panel?.view ?? DEFAULT_MAIN_VIEW
+          saved.mainAreaOpen = panel?.open ?? false
+          saved.openedSurfaceKinds = panel?.openedSurfaceKinds ?? []
+          saved.viewedPullRequest = panel?.viewedPullRequest ?? null
+        }
+        next = sanitizeSavedWorkspace({ ...next, ...saved })
+      }
       if (!Array.isArray(next.threadFeedOrder)) next.threadFeedOrder = []
       if (typeof next.lastNewThreadProjectId !== 'string') next.lastNewThreadProjectId = null
       if (typeof next.newProjectParent !== 'string') next.newProjectParent = null
       if (!next.panelByThread || typeof next.panelByThread !== 'object' || Array.isArray(next.panelByThread)) next.panelByThread = {}
-      // The tab's subagent is kept only for the life of this window.
-      next.panelByThread = Object.fromEntries(Object.entries(next.panelByThread).filter(([, panel]) => panel?.view !== 'subagent'))
+      // Subagent tabs are kept only for the life of this window. Restore the rest of the thread's panel.
+      next.panelByThread = Object.fromEntries(Object.entries(next.panelByThread).filter(([, panel]) => panel).map(([id, panel]) => {
+        const { mainView, openedSurfaceKinds } = sanitizeSavedWorkspace({ mainView: panel.view, openedSurfaceKinds: panel.openedSurfaceKinds ?? [panel.view] })
+        return [id, { ...panel, view: mainView, openedSurfaceKinds }]
+      }))
       next.queueEditDrafts = queueEditDraftsFromStorage(next.queueEditDrafts)
     } catch { /* malformed profile-local state is discarded */ }
   }
@@ -1045,7 +1072,7 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
     return {
       ...state,
       // The person's layout of that profile (sidebar, panel, drafts), as `activateProfile` would load it.
-      ...personalWorkspaceOf(view.profileId),
+      ...personalWorkspaceOf(view.profileId, view.activeThreadId ?? null),
       warmView: { profileId: view.profileId, ...(view.profile ? { profile: view.profile } : {}) },
       threads: view.threads,
       projects: Array.isArray(view.projects) ? view.projects : [],
@@ -1204,6 +1231,7 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
   stopRequests: {},
   mainView: DEFAULT_MAIN_VIEW,
   openedSurfaceKinds: [],
+  viewedPullRequest: null,
   openSurfaceKind: (kind) => set((state) => ({
     openedSurfaceKinds: state.openedSurfaceKinds.includes(kind)
       ? state.openedSurfaceKinds
@@ -1217,7 +1245,7 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
     const mainView = state.mainView === kind
       ? openedSurfaceKinds[0] ?? state.mainView
       : state.mainView
-    return { openedSurfaceKinds, mainView }
+    return { openedSurfaceKinds, mainView, ...(kind === 'pullRequest' ? { viewedPullRequest: null } : {}) }
   }),
   projectTerminalTabs: [],
   activeProjectTerminalTabByThread: {},
@@ -1634,7 +1662,7 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
   openDocument: (title, markdown) => {
     const id = crypto.randomUUID()
     set((s) => ({
-      documentTabs: [...s.documentTabs, { id, title, markdown }],
+      documentTabs: [...s.documentTabs, { id, title, markdown, ownerThreadId: s.activeThreadId }],
       activeDocumentTabByThread: { ...s.activeDocumentTabByThread, [s.activeThreadId ?? STANDALONE_KEY]: id },
       mainView: 'documents'
     }))

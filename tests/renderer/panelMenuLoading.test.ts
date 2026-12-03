@@ -58,11 +58,10 @@ describe('terminal tab labels', () => {
   })
 })
 
-describe('Documents tabs by thread', () => {
+describe('Sidebar tabs by thread', () => {
   const docs = [
     { id: 'a-diff', title: 'a.ts', markdown: '', turnFile: { threadId: 'A', profileId: null, path: '/repo/a.ts' } },
     { id: 'b-applet', title: 'Chart', markdown: '', applet: { threadId: 'B', profileId: null, reference: { title: 'Chart' } } },
-    { id: 'notes', title: 'Notes', markdown: '# notes' }
   ]
   const labels = () => [...host.querySelectorAll('.main-view-tab-label')].map((node) => text(node))
   const front = () => text(host.querySelector('[aria-current="page"] .main-view-tab-label'))
@@ -74,19 +73,37 @@ describe('Documents tabs by thread', () => {
       mainView: 'documents', mainAreaOpen: true, documentTabs: docs as never, activeDocumentTabByThread: {}
     })
     act(() => root.render(createElement(MainViewTabs)))
-    expect(labels()).toEqual(['a.ts', 'Notes'])
+    expect(labels()).toEqual(['a.ts'])
     expect(front()).toBe('a.ts')
 
     show('B')
+    expect(labels()).toEqual(['Chart'])
+    act(() => { useAppStore.getState().openDocument('Notes', '# notes') })
     expect(labels()).toEqual(['Chart', 'Notes'])
-    const notes = [...host.querySelectorAll<HTMLButtonElement>('.main-view-tab-select')].find((button) => text(button) === 'Notes')!
-    await act(async () => notes.click())
     expect(front()).toBe('Notes')
 
     show('A')
+    expect(labels()).toEqual(['a.ts'])
     expect(front()).toBe('a.ts')
     show('B')
     expect(front()).toBe('Notes')
+  })
+
+  it('keeps browser and terminal tabs with their thread, including tabs opened in the background', () => {
+    const app = useAppStore.getState()
+    useAppStore.setState({ activeThreadId: 'A', mainAreaOpen: true, openedSurfaceKinds: [], browserTabs: [], projectTerminalTabs: [] })
+    app.addProjectTerminalTab('A')
+    const pinned = app.addBrowserTab(null)
+    const background = app.addBrowserTab('B')
+    app.updateBrowserTab(pinned, { title: 'Shared browser' })
+    app.updateBrowserTab(background, { title: 'B browser' })
+
+    act(() => root.render(createElement(MainViewTabs)))
+    expect(labels()).toEqual(['Shared browser', 'Terminal'])
+    show('B')
+    expect(labels()).toEqual(['Shared browser', 'B browser'])
+    show('A')
+    expect(labels()).toEqual(['Shared browser', 'Terminal'])
   })
 
   it("closing a thread's last document leaves Documents even while another thread keeps its own", () => {

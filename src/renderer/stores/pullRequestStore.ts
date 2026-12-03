@@ -53,8 +53,6 @@ interface PullRequestState {
   details: Record<string, PullRequestDetailEntry>
   /** Details read by explicit repository identity (`pullRequestIdentityKey`), e.g. from clicking a PR link in chat. */
   viewedDetails: Record<string, PullRequestDetailEntry>
-  /** Pull request opened explicitly from a link in `threadId`; null shows the active thread's own pull request. */
-  viewedPullRequest: { identity: PullRequestIdentity; threadId: string | null } | null
   /** The scope the create form is open for; the form shows in the section of that folder and branch. */
   createForm: PullRequestScope | null
   /** The surface whose button opened the form; only that surface shows it, so it never opens twice. */
@@ -68,7 +66,6 @@ export const useGitPullRequestStore = create<PullRequestState>(() => ({
   entries: {},
   details: {},
   viewedDetails: {},
-  viewedPullRequest: null,
   createForm: null,
   createFormHost: 'changes'
 }))
@@ -322,15 +319,16 @@ export function refreshViewedPullRequest(identity: PullRequestIdentity, options:
   return next.promise
 }
 
-/** Opens a linked GitHub pull request in the pull request side panel for `threadId` and begins reading it. */
-export function openViewedPullRequest(identity: PullRequestIdentity, threadId: string | null): void {
-  useGitPullRequestStore.setState({ viewedPullRequest: { identity, threadId } })
+/** Shows a linked GitHub pull request in the visible thread's panel and begins reading it. */
+export function openViewedPullRequest(identity: PullRequestIdentity): void {
+  useAppStore.setState({ viewedPullRequest: identity })
+  useAppStore.getState().openSurfaceKind('pullRequest')
   void refreshViewedPullRequest(identity)
 }
 
 /** Returns the pull request side panel to the active thread's own pull request. */
 export function clearViewedPullRequest(): void {
-  useGitPullRequestStore.setState({ viewedPullRequest: null })
+  useAppStore.setState({ viewedPullRequest: null })
 }
 
 /** The detail of a pull request opened from a chat link; null when none is selected. */

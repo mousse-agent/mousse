@@ -736,6 +736,7 @@ export interface DocumentTab {
   id: string
   title: string
   markdown: string
+  ownerThreadId?: string | null
   /** Set when the tab shows an applet from a thread rather than Markdown. */
   applet?: { threadId: string; profileId: string | null; reference: AppletReference }
   /**

@@ -85,7 +85,7 @@ export function MainViewPanel({ open = true }: { open?: boolean }) {
         {browserMounted && <Suspense fallback={null}><BrowserPanel active={mainView === 'browser' && visible} /></Suspense>}
       </KeepMounted>
       {mainView !== 'files' && mainView !== 'terminal' && mainView !== 'browser' && (
-        <div className="keep-mounted-pane"><Suspense fallback={null}>{transientPanel}</Suspense></div>
+        <div key={activeThreadId} className="keep-mounted-pane"><Suspense fallback={null}>{transientPanel}</Suspense></div>
       )}
       {!empty && <ComputerSurfaceNote />}
     </KeepMountedStack>
