@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type ComponentType } from
 import { Activity, Bell, ChevronDown, ChevronRight, ChevronUp, Clock, Repeat, Stop, Terminal, X } from '../lib/icons'
 import { ProviderIcon } from '../lib/providerIcons'
 import { motionOff, scaleMotionMs, useMotionScale } from '../lib/motion'
+import { Turning } from '../lib/turning'
 import { formatElapsed } from '../chat/components/agent-elements/tools/subagent-card-logic'
 import { CopyIconButton } from '../chat/components/agent-elements/tools/copy-icon-button'
 import type { BackgroundLine, BackgroundMarkKind } from './BackgroundWorkRow'
@@ -109,27 +110,29 @@ function WorkRing({ line, size, now, still = false }: { line: BackgroundLine; si
   const ring = lineRing(line, now)
   const icon = Math.round(size * 0.46)
   const Icon = line.mark.kind === 'avatar' ? null : KIND_ICONS[line.mark.kind]
+  const svg = (
+    <svg viewBox="0 0 100 100">
+      <circle className="bgi-ring-track" cx="50" cy="50" r="44" />
+      {ring.spin ? (!still && (
+        <circle className="bgi-ring-arc" cx="50" cy="50" r="44" pathLength={100} strokeDasharray="26 74" />
+      )) : (
+        <circle
+          className="bgi-ring-arc"
+          cx="50"
+          cy="50"
+          r="44"
+          pathLength={100}
+          strokeDasharray={`${((ring.left ?? 1) * 100).toFixed(1)} 100`}
+          transform="rotate(-90 50 50)"
+        />
+      )}
+    </svg>
+  )
   return (
     <span className="bgi-ring" data-tone={ring.tone} style={{ width: size, height: size }} aria-hidden="true">
-      <svg viewBox="0 0 100 100">
-        <circle className="bgi-ring-track" cx="50" cy="50" r="44" />
-        {ring.spin ? (!still && (
-          // `spin` keeps it turning with motion off, as the app's other spinners do: the work is still going.
-          <g className="bgi-ring-spin spin">
-            <circle className="bgi-ring-arc" cx="50" cy="50" r="44" pathLength={100} strokeDasharray="26 74" />
-          </g>
-        )) : (
-          <circle
-            className="bgi-ring-arc"
-            cx="50"
-            cy="50"
-            r="44"
-            pathLength={100}
-            strokeDasharray={`${((ring.left ?? 1) * 100).toFixed(1)} 100`}
-            transform="rotate(-90 50 50)"
-          />
-        )}
-      </svg>
+      {/* A spinning ring turns whole (its track is a plain circle) through Turning (lib/turning.tsx), which keeps it
+          turning with motion off, as the app's other spinners do: the work is still going. */}
+      {ring.spin && !still ? <Turning className="bgi-ring-spin">{svg}</Turning> : svg}
       <span className="bgi-ring-mark">
         {line.mark.kind === 'avatar' ? <ProviderIcon providerId={line.mark.providerId} size={icon} /> : Icon && <Icon size={icon} aria-hidden="true" />}
       </span>
