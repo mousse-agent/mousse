@@ -143,22 +143,6 @@
       ],
       "claimedAt": "2026-12-03T06:37:30.648Z",
       "expiresAt": "2026-12-03T08:37:30.648Z"
-    },
-    {
-      "task": "thread-tool-discovery-and-bot-reach",
-      "session": "Animatrix-99cd83",
-      "machine": "Animatrix",
-      "branch": "thread-tool-discovery-and-bot-reach",
-      "paths": [
-        "src/mms/bots/activation/BotEngine.ts",
-        "src/mms/bots/chat/BotChatService.ts",
-        "src/mms/bridge/remote/RemoteBots.ts",
-        "src/shared/bots/personal/definition.ts",
-        "tests/bots/botJobs.test.ts",
-        "tests/bots/botMessagesElsewhere.test.ts"
-      ],
-      "claimedAt": "2026-12-03T07:04:09.389Z",
-      "expiresAt": "2026-12-03T09:19:30.332Z"
     }
   ]
 }
