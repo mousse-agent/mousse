@@ -170,6 +170,30 @@
       "expiresAt": "2026-12-03T13:13:24.524Z"
     },
     {
+      "task": "viewed-pr-closes-on-thread-switch",
+      "session": "Animatrix-cb605b",
+      "machine": "Animatrix",
+      "branch": "viewed-pr-closes-on-thread-switch",
+      "paths": [
+        "src/renderer/components/MainViewPanel.tsx",
+        "src/renderer/components/MainViewTabs.tsx",
+        "src/renderer/components/PullRequestPanel.tsx",
+        "src/renderer/components/automations/inbox/RunStrip.tsx",
+        "src/renderer/lib/surfaces.ts",
+        "src/renderer/stores/appStore.ts",
+        "src/renderer/stores/pullRequestStore.ts",
+        "src/renderer/stores/threadPanels.ts",
+        "src/renderer/utils/chatLinks.ts",
+        "src/shared/types.ts",
+        "tests/appStoreWorkspace.test.ts",
+        "tests/renderer/chatGitHubPullRequestLinks.test.ts",
+        "tests/renderer/panelMenuLoading.test.ts",
+        "tests/renderer/sideChatsPanel.test.ts"
+      ],
+      "claimedAt": "2026-12-03T19:06:17.390Z",
+      "expiresAt": "2026-12-03T21:06:17.390Z"
+    },
+    {
       "task": "wake-launch-saved-ask-and-turn-tools",
       "session": "Animatrix-193333",
       "machine": "Animatrix",
