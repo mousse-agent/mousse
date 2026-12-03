@@ -142,6 +142,7 @@ function BotRowMenuAt({ at, onClose }: { at: BotMenuAt; onClose(): void }) {
     muted: Boolean(marks?.muted),
     hidden: Boolean(marks?.hidden),
     checklistHidden,
+    hasChecklist: Boolean(bot.tasks?.length),
     ...(bot.lives?.offline ? { offlineComputer: bot.lives.name } : {}),
     setup: botSetupTarget(bot)
   }

@@ -272,8 +272,8 @@ export class BotChatProjection {
     launched?(botId: string): BotLaunchedThread[]
     /** The bot's background commands running now. */
     watchers?(botId: string): BotWatcherItem[]
-    /** The checklist kept on these threads (its chat's, then its work's), in that order; never throws. */
-    tasks?(threadIds: string[]): BotTaskItem[]
+    /** The checklist from the bot's open items, oldest first; never throws. */
+    tasks?(botId: string, now: number): BotTaskItem[]
   }) {}
 
   private get store(): BotStore {
@@ -721,9 +721,8 @@ export class BotChatProjection {
     // Threads it started that still work keep it busy: it manages them. Those that ended are listed, never counted.
     const threads = this.launchedOf(definition.id)
     const watchers = this.options.watchers?.(definition.id) ?? []
-    // Its checklist: what its chat keeps, then what its work keeps while that work goes on.
-    const taskThreads = [registry?.homeThreadId, ...workRows.map((row) => row.threadId)].filter((id): id is string => Boolean(id))
-    const tasks = taskThreads.length ? this.options.tasks?.(taskThreads) ?? [] : []
+    // Its checklist: open items kept in bot memory (`asks_save`, `item_save`).
+    const tasks = this.tasksOf(definition.id, now)
     const managing = threads.filter(launchedActive)
     const state = botState({ paused, ...(error ? { error } : {}), openAsks: asks.length + waitingOn.length + Number(Boolean(approval)) + (live + managing.length === 0 ? chatQuestions.length : 0), liveActivations: live + managing.length })
     // Working, but every running activation waits for the internet.
@@ -768,6 +767,15 @@ export class BotChatProjection {
       ...(threads.length ? { threads } : {}),
       ...(watchers.length ? { watchers } : {}),
       ...(tasks.length ? { tasks } : {})
+    }
+  }
+
+  /** `tasks`, never failing the summary: a lookup that throws reads as no checklist. */
+  private tasksOf(botId: string, now: number): BotTaskItem[] {
+    try {
+      return this.options.tasks?.(botId, now) ?? []
+    } catch {
+      return []
     }
   }
 

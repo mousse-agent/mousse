@@ -312,12 +312,6 @@ export const BOT_QUICK_ACTIONS_PERMISSION = 'quick_actions'
 /** The quick-action tools of a main turn. */
 export const BOT_QUICK_ACTION_TOOLS: readonly string[] = ['create_quick_action']
 
-/**
- * The task list of the turn's own thread (`task_create`, `task_list`, `task_update`): a checklist the agent keeps for
- * itself. It acts on nothing else, so like memory it is always on and never grantable, in every turn but a consult.
- */
-export const BOT_TASK_TOOLS: readonly string[] = ['task_create', 'task_list', 'task_update']
-
 /** Every thread tool a bot can hold, all under "use your threads". */
 export const BOT_THREAD_TOOLS: readonly string[] = [...BOT_THREAD_READ_TOOLS, ...BOT_THREAD_ACT_TOOLS]
 
@@ -379,7 +373,7 @@ export function isBotDefaultSwitch(id: string): boolean {
 /**
  * Every Mousse app tool a bot's turn can ever be offered (what `compileBotThread` may add to a turn): the grantable
  * tools, each group permission's tools in place of the permission, the skill tools, consult, the front desk's work and reminder
- * tools, the task list, and `make_image` with an Images row. A bot's thread lists only these, so its runtime never shows the model a tool no bot can hold.
+ * tools, and `make_image` with an Images row. A bot's thread lists only these, so its runtime never shows the model a tool no bot can hold.
  */
 const BOT_OFFERABLE_APP_TOOLS: ReadonlySet<string> = new Set([
   'schedule_done',
@@ -394,7 +388,6 @@ const BOT_OFFERABLE_APP_TOOLS: ReadonlySet<string> = new Set([
   ...BOT_SCHEDULE_ACT_TOOLS,
   ...BOT_SECRET_TOOLS,
   ...BOT_QUICK_ACTION_TOOLS,
-  ...BOT_TASK_TOOLS,
   ...BOT_WORK_TOOLS,
   BOT_OWNER_NAME_TOOL,
   BOT_CHAT_ATTACHMENT_TOOL,
@@ -438,15 +431,13 @@ const GROUPED_TOOLS: ReadonlyMap<string, string> = new Map([
   ...[...BOT_COMPUTER_TOOLS, BOT_COMPUTER_REQUEST_TOOL].map((tool) => [tool, BOT_COMPUTER_PERMISSION] as const)
 ])
 
-const TASK_TOOL_SET: ReadonlySet<string> = new Set(BOT_TASK_TOOLS)
-
 /**
  * Whether a bot's thread lists `name` only while the turn holds it: the tools of a group (the owner's threads, the
- * computer, the profiler, themes, scheduled jobs, secrets, quick actions), the task list and `automation_enable`. A turn holds them only
+ * computer, the profiler, themes, scheduled jobs, secrets, quick actions) and `automation_enable`. A turn holds them only
  * where `compileBotThread` gave them (never a consult; a subagent only what a thread's subagent may use).
  */
 export function isBotTurnHeldTool(name: string): boolean {
-  return THREAD_TOOL_NAMES.has(name) || PROFILER_TOOL_SET.has(name) || THEME_TOOL_SET.has(name) || GROUPED_TOOLS.has(name) || TASK_TOOL_SET.has(name) || name === BOT_AUTOMATION_ENABLE_TOOL
+  return THREAD_TOOL_NAMES.has(name) || PROFILER_TOOL_SET.has(name) || THEME_TOOL_SET.has(name) || GROUPED_TOOLS.has(name) || name === BOT_AUTOMATION_ENABLE_TOOL
 }
 
 /**
