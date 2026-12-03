@@ -113,9 +113,8 @@ export function managedAuthReading(status: ChatGptStatus, subject: string | unde
 export function managedCodexUsage(signedIn: boolean, reported: { snapshot: RateLimitSnapshot; at: number } | undefined, nowMs: number, options: { live?: boolean } = {}): RuntimeUsage {
   const link = { manageUrl: CHATGPT_USAGE_URL }
   if (!signedIn) return { status: 'unavailable', windows: [], message: 'Sign in with ChatGPT to see limits.', ...link }
-  if (!reported) return { status: 'unavailable', windows: [], message: 'Limits show after the next turn.', ...link }
-  const windows = reportedUsageWindows(reported.snapshot, nowMs)
-  if (!windows.length) return { status: 'unavailable', windows: [], message: 'No limits reported for this plan.', ...link }
+  const windows = reportedUsageWindows(reported?.snapshot, nowMs)
+  if (!reported || !windows.length) return { status: 'unavailable', windows: [], message: 'For current limits, open ChatGPT Usage.', ...link }
   const plan = snapshotPlan(reported.snapshot)
   const resets = snapshotResets(reported.snapshot)
   return { status: 'available', windows, ...(plan ? { plan } : {}), ...(resets ? { resets } : {}), ...(options.live ? {} : { readAt: new Date(reported.at).toISOString() }), ...link }
