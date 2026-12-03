@@ -2,6 +2,7 @@
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { AgentOrigin } from '../../src/shared/types'
 import { mousseToUIMessages } from '../../src/renderer/chat/adapters/mousseToUI'
 import { UserMessage } from '../../src/renderer/chat/components/agent-elements/user-message'
 import { TranscriptThread } from '../../src/renderer/chat/components/agent-elements/thread-images'
@@ -24,8 +25,8 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-function show(content: string, threadId: string | null = null): void {
-  const [message] = mousseToUIMessages([{ id: 'u1', role: 'user', content, timestamp: new Date().toISOString() }])
+function show(content: string, threadId: string | null = null, origin?: AgentOrigin): void {
+  const [message] = mousseToUIMessages([{ id: 'u1', role: 'user', content, timestamp: new Date().toISOString(), origin }])
   act(() => root.render(createElement(TranscriptThread.Provider, { value: threadId },
     createElement(UserMessage, { message: message! }))))
 }
@@ -86,12 +87,41 @@ describe('a video path in the transcript', () => {
     const player = dialog.querySelector('video')!
     expect(player.getAttribute('src')).toBe(playerUrl)
     expect(player.controls).toBe(true)
-    expect(openMediaUrl).toHaveBeenLastCalledWith(path, undefined, threadId, folder)
+    expect(openMediaUrl).toHaveBeenLastCalledWith(path, undefined, threadId, folder, false, false)
 
     act(() => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })))
     expect(document.querySelector('[role="dialog"]')).toBeNull()
     expect(document.activeElement).toBe(tile)
     expect(releaseMediaUrl).toHaveBeenCalledWith(playerUrl)
+  })
+
+  it.each([
+    { content: '/tmp/first.mp4 /tmp/second.mp4', filenames: ['first.mp4', 'second.mp4'] },
+    { content: 'C:\\My Videos\\final take.mp4', filenames: ['final take.mp4'] }
+  ])('shows a thumbnail for each pasted path in $content', ({ content, filenames }) => {
+    show(content)
+    const videos = host.querySelector('[aria-label="Attached videos"]')!
+    expect([...videos.querySelectorAll('button')].map((button) => button.title)).toEqual(filenames)
+  })
+
+  it('reads a pasted absolute path within the thread scope until the person opens it', async () => {
+    const openMediaUrl = vi.fn().mockRejectedValue(new Error('File is outside the workspace'))
+    vi.stubGlobal('mousse', { fs: { openMediaUrl } })
+    await act(async () => show('C:\\Recordings\\clip.mp4', 'current-thread'))
+    expect(openMediaUrl).toHaveBeenCalledExactlyOnceWith('C:\\Recordings\\clip.mp4', undefined, 'current-thread', undefined, false, true)
+    await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="Preview clip.mp4"]')!.click())
+    expect(openMediaUrl).toHaveBeenCalledWith('clip.mp4', undefined, 'current-thread', 'C:\\Recordings', false, false)
+  })
+
+  it('waits for a click before reading paths from an agent message', async () => {
+    const openMediaUrl = vi.fn().mockRejectedValue(new Error('Unavailable'))
+    vi.stubGlobal('mousse', { fs: { openMediaUrl } })
+    await act(async () => show('C:\\Recordings\\clip.mp4', 'current-thread', {
+      kind: 'agent', threadId: 'sender', runId: 'run:sender', hops: 1
+    }))
+    expect(openMediaUrl).not.toHaveBeenCalled()
+    await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="Preview clip.mp4"]')!.click())
+    expect(openMediaUrl).toHaveBeenCalledWith('clip.mp4', undefined, 'current-thread', 'C:\\Recordings', false, false)
   })
 
   it('can open the file in the Files panel if the video is unavailable', async () => {

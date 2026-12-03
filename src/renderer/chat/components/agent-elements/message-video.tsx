@@ -14,57 +14,67 @@ export type MessageVideoSource = { path: string; filename: string };
 
 const VIDEO_PATHS = /\[[^\]\n]+\]\(\s*(<[^>\n]+>|[^)\n]+)\)|`([^`\n]+)`|(?:^|[\s(])((?:[a-z]:[\\/]|[/\\]|[.\w-]+[\\/])[^\s"'`<>()]+)/gi;
 
+function videoSource(candidate: string): MessageVideoSource | undefined {
+  const link = classifyLink(candidate.trim().replace(/^<|>$/g, "").replace(/[.,!?]+$/, ""));
+  if ((link.kind === "file" || link.kind === "relative-file") && viewKindForPath(link.path) === "video") {
+    return { path: link.path, filename: fileNameOf(link.path) };
+  }
+}
+
 /** Videos named as files in a prompt, including a path pasted without an attachment. */
 export function promptVideos(text: string): MessageVideoSource[] {
   const paths = new Map<string, MessageVideoSource>();
-  const add = (candidate: string) => {
-    const link = classifyLink(candidate.trim().replace(/^<|>$/g, "").replace(/[.,!?]+$/, ""));
-    if ((link.kind !== "file" && link.kind !== "relative-file") || viewKindForPath(link.path) !== "video") return false;
-    paths.set(link.path, { path: link.path, filename: fileNameOf(link.path) });
-    return true;
-  };
   for (const line of text.split(/\r?\n/)) {
     const value = line.trim();
-    // An absolute path on its own line may have spaces in its folder or filename.
-    if ((isAbsolutePath(value) || !/\s/.test(value)) && add(value)) continue;
-    for (const [, markdown, code, bare] of line.matchAll(VIDEO_PATHS)) add(markdown ?? code ?? bare!);
+    const listed = [...value.matchAll(VIDEO_PATHS)]
+      .map(([, markdown, code, bare]) => videoSource(markdown ?? code ?? bare!))
+      .filter((video) => video !== undefined);
+    // Only treat the line as one path with spaces when it doesn't list several videos.
+    const single = listed.length <= 1 && (isAbsolutePath(value) || !/\s/.test(value)) ? videoSource(value) : undefined;
+    for (const video of single ? [single] : listed) paths.set(video.path, video);
   }
   return [...paths.values()];
 }
 
+type VideoThumbnailScope = "workspace" | "file";
+
 /** Keeps a streaming handle only while its thumbnail or player needs it. */
-function useVideoStream(path: string | null, threadId: string | null) {
-  const [result, setResult] = useState<{ path: string; threadId: string | null; url: string | null }>();
+function useVideoStream(path: string | null, threadId: string | null, thumbnailScope?: VideoThumbnailScope) {
+  const [result, setResult] = useState<{ path: string; threadId: string | null; thumbnailScope?: VideoThumbnailScope; url: string | null }>();
   useEffect(() => {
     if (!path) return;
     const fs = window.mousse?.fs;
     if (!fs?.openMediaUrl) return;
-    // A path on another computer can only be read within that thread's workspace.
-    const target = isQualifiedId(threadId) ? { path } : fileLocation(path);
+    // Pasted paths can only request an automatic thumbnail inside the thread's folder.
+    // Opening a local video or attaching it explicitly can also read from its own folder.
+    const target = isQualifiedId(threadId) || thumbnailScope === "workspace" ? { path } : fileLocation(path);
     let cancelled = false;
     let url: string | undefined;
     const release = (handle: string) => { void fs.releaseMediaUrl(handle).catch(() => {}); };
-    void fs.openMediaUrl(target.path, undefined, threadId, target.root).then((media) => {
+    void fs.openMediaUrl(target.path, undefined, threadId, target.root, false, Boolean(thumbnailScope)).then((media) => {
       if (cancelled) release(media.url);
       else {
         url = media.url;
-        setResult({ path, threadId, url });
+        setResult({ path, threadId, thumbnailScope, url });
       }
     }, () => {
-      if (!cancelled) setResult({ path, threadId, url: null });
+      if (!cancelled) setResult({ path, threadId, thumbnailScope, url: null });
     });
     return () => {
       cancelled = true;
       if (url) release(url);
     };
-  }, [path, threadId]);
+  }, [path, threadId, thumbnailScope]);
   if (!path || typeof window === "undefined" || !window.mousse?.fs?.openMediaUrl) return null;
-  return result && result.path === path && result.threadId === threadId ? result.url : undefined;
+  return result && result.path === path && result.threadId === threadId && result.thumbnailScope === thumbnailScope
+    ? result.url
+    : undefined;
 }
 
-export function MessageVideoTile({ video, threadId, onOpen, onDragStart }: {
+export function MessageVideoTile({ video, threadId, thumbnailScope, onOpen, onDragStart }: {
   video: MessageVideoSource;
   threadId: string | null;
+  thumbnailScope?: VideoThumbnailScope;
   onOpen: () => void;
   onDragStart?: DragEventHandler<HTMLButtonElement>;
 }) {
@@ -73,7 +83,8 @@ export function MessageVideoTile({ video, threadId, onOpen, onDragStart }: {
   const [frameReady, setFrameReady] = useState(false);
   const [finished, setFinished] = useState(false);
   const canvas = useRef<HTMLCanvasElement>(null);
-  const url = useVideoStream(near && !finished ? video.path : null, threadId);
+  const scope = thumbnailScope && isQualifiedId(threadId) ? "workspace" : thumbnailScope;
+  const url = useVideoStream(near && !finished && scope ? video.path : null, threadId, scope);
 
   const keepFrame = ({ currentTarget }: SyntheticEvent<HTMLVideoElement>) => {
     const context = canvas.current?.getContext("2d");

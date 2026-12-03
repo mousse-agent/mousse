@@ -459,17 +459,21 @@ export const UserMessage = memo(function UserMessage({
       )}
       {videos.size > 0 && (
         <div className="chat-user-image-carousel" role="region" aria-label="Attached videos">
-          {[...videos.values()].map((video) => (
-            <MessageVideoTile
-              key={JSON.stringify([threadId, video.path])}
-              video={video}
-              threadId={threadId}
-              onOpen={() => setVideoPath(video.path)}
-              onDragStart={files.some(({ path }) => path === video.path)
-                ? (event) => dragFile(event, video.path, video.filename)
-                : undefined}
-            />
-          ))}
+          {[...videos.values()].map((video) => {
+            const attached = files.some(({ path }) => path === video.path);
+            const opened = selectedVideo?.path === video.path;
+            const thumbnailScope = opened || (attached && !agent) ? "file" : agent ? undefined : "workspace";
+            return (
+              <MessageVideoTile
+                key={JSON.stringify([threadId, video.path])}
+                video={video}
+                threadId={threadId}
+                thumbnailScope={thumbnailScope}
+                onOpen={() => setVideoPath(video.path)}
+                onDragStart={attached ? (event) => dragFile(event, video.path, video.filename) : undefined}
+              />
+            );
+          })}
         </div>
       )}
       {selectedVideo && (
