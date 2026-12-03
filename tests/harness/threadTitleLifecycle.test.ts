@@ -428,7 +428,7 @@ describe('naming a thread', () => {
 
   it('names an image-only send right away when the title model supports vision, and passes images on refine and Regenerate', async () => {
     const h = setup({
-      answers: ['Fix modal header overlap', 'Fix modal header overlap on mobile', 'Fix modal header overlap on mobile'],
+      answers: ['Fix modal header overlap', 'Fix modal header overlap on mobile', 'Modal header overlap on mobile'],
       supportsImages: () => true
     })
     h.orch.nameThreadOnFirstSend('t1', '', [SCREENSHOT])
@@ -442,7 +442,7 @@ describe('naming a thread', () => {
     expect(h.thread()).toMatchObject({ name: 'Fix modal header overlap on mobile', titleSource: 'final' })
     expect(h.requests()[1]!.images).toEqual([SCREENSHOT])
 
-    expect(await h.orch.generateThreadTitle(h.messages, 't1')).toBe('Fix modal header overlap on mobile')
+    expect(await h.orch.generateThreadTitle(h.messages, 't1')).toBe('Modal header overlap on mobile')
     expect(h.requests()[2]!.images).toEqual([SCREENSHOT])
   })
 
@@ -450,7 +450,7 @@ describe('naming a thread', () => {
     const gif: ChatImageAttachment = { name: 'anim.gif', mimeType: 'image/gif', data: 'R0lGODlhAQABAAAAACw=' }
     const attachments = [gif, gif, SCREENSHOT]
     const h = setup({
-      answers: ['Fix modal header overlap', 'Fix modal header overlap on mobile', 'Fix modal header overlap on mobile'],
+      answers: ['Fix modal header overlap', 'Fix modal header overlap on mobile', 'Modal header overlap on mobile'],
       supportsImages: (_id, _model, images) => !images?.length || images.some((image) => image.mimeType !== 'image/gif')
     })
     h.orch.nameThreadOnFirstSend('t1', '', attachments)
@@ -463,7 +463,7 @@ describe('naming a thread', () => {
     await h.settle()
     expect(h.requests()[1]!.images).toEqual(attachments)
 
-    expect(await h.orch.generateThreadTitle(h.messages, 't1')).toBe('Fix modal header overlap on mobile')
+    expect(await h.orch.generateThreadTitle(h.messages, 't1')).toBe('Modal header overlap on mobile')
     expect(h.requests()[2]!.images).toEqual(attachments)
   })
 
@@ -540,7 +540,7 @@ describe('naming a thread', () => {
       answers: [
         'Thread bot messaging and tool discovery',
         'Bot thread and info panel alignment',
-        'Bot thread and info panel alignment'
+        'Align bot thread and info headers'
       ],
       supportsImages: () => true
     })
@@ -559,13 +559,15 @@ describe('naming a thread', () => {
     await h.settle()
     expect(h.requests()[1]!.images).toBeUndefined()
     expect(h.requests()[1]!.system).toContain('1. Read the user messages first.')
-    expect(h.requests()[1]!.system).toContain('contradicted')
+    expect(h.requests()[1]!.system).toContain('Keep Current title unchanged')
     expect(h.requests()[1]!.prompt).toContain('Current title: Thread bot messaging and tool discovery')
     expect(h.thread()).toMatchObject({ name: 'Bot thread and info panel alignment', titleSource: 'final' })
 
-    expect(await h.orch.generateThreadTitle(h.messages, 't1')).toBe('Bot thread and info panel alignment')
+    expect(await h.orch.generateThreadTitle(h.messages, 't1')).toBe('Align bot thread and info headers')
     expect(h.requests()[2]!.images).toBeUndefined()
     expect(h.requests()[2]!.system).toContain('1. Read the user messages first.')
+    expect(h.requests()[2]!.system).toContain('different phrasing or angle')
+    expect(h.requests()[2]!.prompt).toContain('Current title: Bot thread and info panel alignment')
   })
 })
 
@@ -914,6 +916,63 @@ describe('Automatic naming', () => {
     expect(await off.orch.generateThreadTitle(messages, 't1')).toBe('Codex provider on Mac Mini stopped')
   })
 
+  it.each([
+    ['exact repeat', 'Fix the OAuth loop'],
+    ['capitalization only', 'fix the oauth loop'],
+    ['spacing only', 'Fix  the  OAuth   loop'],
+    ['punctuation only', 'Fix: the OAuth, loop!']
+  ] as const)('Regenerate retries once when the model returns a %s, then accepts a different phrasing', async (_kind, repeated) => {
+    const h = setup({ name: 'Fix the OAuth loop', answers: [repeated, 'Resolve OAuth callback loop'] })
+    const messages = [user('Please fix the OAuth loop'), assistant('The state parameter is lost.')]
+    expect(await h.orch.generateThreadTitle(messages, 't1')).toBe('Resolve OAuth callback loop')
+    expect(h.oneShot).toHaveBeenCalledTimes(2)
+    expect(h.requests()[0]!.prompt).toContain('Current title: Fix the OAuth loop')
+    expect(h.requests()[0]!.prompt).toContain('different phrasing or angle')
+    expect(h.requests()[1]!.prompt).toContain('previous attempt repeated Current title')
+  })
+
+  it('Regenerate preserves the current title and reports title_unchanged when both attempts repeat or the retry fails', async () => {
+    const messages = [user('Please fix the OAuth loop'), assistant('The state parameter is lost.')]
+
+    const repeatedTwice = setup({
+      name: 'OAuth redirect state',
+      answers: ['oauth redirect state', 'OAuth: redirect-state!']
+    })
+    await expect(repeatedTwice.orch.generateThreadTitle(messages, 't1')).rejects.toMatchObject({
+      code: 'title_unchanged',
+      message: 'No different title was generated. Kept the current title.'
+    })
+    expect(repeatedTwice.oneShot).toHaveBeenCalledTimes(2)
+    expect(repeatedTwice.thread().name).toBe('OAuth redirect state')
+
+    const retryFailed = setup({
+      name: 'OAuth redirect state',
+      answers: ['OAuth redirect state', new Error('offline')]
+    })
+    await expect(retryFailed.orch.generateThreadTitle(messages, 't1')).rejects.toMatchObject({
+      code: 'title_unchanged'
+    })
+    expect(retryFailed.oneShot).toHaveBeenCalledTimes(2)
+    expect(retryFailed.thread().name).toBe('OAuth redirect state')
+
+    const offSameHeuristic = setup({ name: 'Fix the OAuth loop', providers: connected(), mode: 'off' })
+    await expect(offSameHeuristic.orch.generateThreadTitle(messages, 't1')).rejects.toMatchObject({
+      code: 'title_unchanged'
+    })
+    expect(offSameHeuristic.oneShot).not.toHaveBeenCalled()
+  })
+
+  it('post-turn refinement still keeps an accurate current title unchanged without retrying', async () => {
+    const h = setup({ answers: ['OAuth callback loop', 'OAuth callback loop'] })
+    h.orch.nameThreadOnFirstSend('t1', 'Please fix the OAuth loop', 0)
+    await h.settle()
+    expect(h.thread()).toMatchObject({ name: 'OAuth callback loop', titleSource: 'auto' })
+    await finishTurn(h, 'Please fix the OAuth loop', 'The state parameter is lost.')
+    expect(h.oneShot).toHaveBeenCalledTimes(2)
+    expect(h.requests()[1]!.system).toContain('Keep Current title unchanged')
+    expect(h.thread()).toMatchObject({ name: 'OAuth callback loop', titleSource: 'final' })
+  })
+
   it('Regenerate on a cold daemon waits for provider probes to settle before asking Automatic', async () => {
     let releaseProbe!: () => void
     const h = setup({ providers: { snapshots: [unchecked(ready.claude())] }, answers: ['Codex 429 on Mac mini'] })
@@ -939,7 +998,8 @@ describe('Automatic naming', () => {
     expect(h.thread()).toMatchObject({ name: 'Fix the OAuth loop', titleSource: 'final' })
     await finishTurn(h)
     expect(await h.orch.askBranchName({ threadId: 't1', system: 'x', prompt: 'y' })).toBeUndefined()
-    expect(await h.orch.generateThreadTitle([user('Please fix the OAuth loop')], 't1')).toBe('Fix the OAuth loop')
+    expect(await h.orch.generateThreadTitle([user('Please fix the OAuth loop')])).toBe('Fix the OAuth loop')
+    await expect(h.orch.generateThreadTitle([user('Please fix the OAuth loop')], 't1')).rejects.toMatchObject({ code: 'title_unchanged' })
     expect(h.oneShot).not.toHaveBeenCalled()
   })
 

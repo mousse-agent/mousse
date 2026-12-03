@@ -29,6 +29,9 @@ import { useShownBotThread } from '../lib/botThread'
 import { draftedThreadIds, draftedThreadsKey, unsentChatTitle, withUnsentChats } from '../lib/sidebarDrafts'
 import { dropPendingThreadRows, isPendingRowId, pruneRowKeys, servedPendingRows, usePendingThreadRows, withPendingRows } from '../lib/pendingThreadRows'
 import { runWithToast } from '../lib/actionToast'
+import { readableError } from '../lib/errorText'
+import { errorCodeOf } from '../lib/threadSetup'
+import { showToast } from './ui/Toast'
 import { copyThreadReference } from '../lib/threadReference'
 import { PillTabs, type PillTab } from './ui/PillTabs'
 import { ChatsSidebar } from './chats/ChatsSidebar'
@@ -1644,22 +1647,35 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
     void setArchived(target.id, !target.archived)
   }
 
-  const handleRegenerateTitle = async () => {
-    if (!contextMenu || contextMenu.target.type !== 'thread') return
-    const threadId = contextMenu.target.id
-    closeContextMenu()
+  const regenerateThreadTitle = async (threadId: string) => {
+    const pending = titleRegenerations.current
     await runWithToast('regenerate the title', async () => {
-      const pending = titleRegenerations.current
       if (pending.has(threadId)) return
       pending.add(threadId)
       setRegeneratingTitleIds(new Set(pending))
       try {
         await window.mousse.threads.regenerateTitle(threadId)
+      } catch (error) {
+        if (errorCodeOf(error) === 'title_unchanged') {
+          showToast({
+            message: readableError(error, 'No different title was generated. Kept the current title.'),
+            action: { label: 'Retry', run: () => void regenerateThreadTitle(threadId) }
+          })
+          return
+        }
+        throw error
       } finally {
         pending.delete(threadId)
         setRegeneratingTitleIds(new Set(pending))
       }
     }, { retry: true })
+  }
+
+  const handleRegenerateTitle = () => {
+    if (!contextMenu || contextMenu.target.type !== 'thread') return
+    const threadId = contextMenu.target.id
+    closeContextMenu()
+    void regenerateThreadTitle(threadId)
   }
 
   const handleNewProjectThread = () => {
