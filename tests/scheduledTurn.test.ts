@@ -1584,8 +1584,7 @@ describe('scheduled jobs run as turns', () => {
 
       w.jobs.updateJob(job.id, { expiresAt: new Date(Date.now() - 1000).toISOString() })
       await w.tick()
-      expect(w.jobs.getJob(job.id)).toMatchObject({ state: 'completed', nextRunAt: null, lastError: expect.stringContaining('ends after 7 days') })
-      expect(w.jobs.getJob(job.id)?.state).toBe('completed')
+      expect(w.jobs.getJob(job.id)).toMatchObject({ state: 'completed', nextRunAt: null, lastError: 'Ended, as planned.' })
       expect(pi.turns).toHaveLength(1)
     })
 
