@@ -185,19 +185,6 @@
       "expiresAt": "2026-12-03T13:13:24.524Z"
     },
     {
-      "task": "review-turn-fast-forwards",
-      "session": "LAPTOP-HIEROJK7-e30d1f",
-      "machine": "LAPTOP-HIEROJK7",
-      "branch": "review-turn-fast-forwards",
-      "paths": [
-        "src/mms/actions/reviewRange.ts",
-        "src/mms/protocol/handlers.ts",
-        "tests/reviewProtocol.test.ts"
-      ],
-      "claimedAt": "2026-12-03T17:19:17.335Z",
-      "expiresAt": "2026-12-03T19:19:17.335Z"
-    },
-    {
       "task": "thread-message-reply",
       "session": "Animatrix-3a885a",
       "machine": "Animatrix",
