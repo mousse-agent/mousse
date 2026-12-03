@@ -65,6 +65,20 @@
       "expiresAt": "2026-12-02T21:31:20.694Z"
     },
     {
+      "task": "improve-thread-title-generation",
+      "session": "Animatrix-3105de",
+      "machine": "Animatrix",
+      "branch": "improve-thread-title-generation",
+      "paths": [
+        "src/shared/threadTitleText.ts",
+        "src/mms/orchestrator/OrchestratorService.ts",
+        "tests/shared/threadTitleText.test.ts",
+        "tests/harness/threadTitleLifecycle.test.ts"
+      ],
+      "claimedAt": "2026-12-03T08:13:03.360Z",
+      "expiresAt": "2026-12-03T10:13:03.360Z"
+    },
+    {
       "task": "keep-composer-shield-visible",
       "session": "Animatrix-bdee52",
       "machine": "Animatrix",
