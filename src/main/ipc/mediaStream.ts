@@ -62,6 +62,7 @@ export interface MediaStreamEntry {
 
 interface StoredMediaStream extends MediaStreamEntry {
   token: string
+  thumbnail: boolean
 }
 
 function tokenFromUrl(urlOrToken: string): string | null {
@@ -78,7 +79,7 @@ function tokenFromUrl(urlOrToken: string): string | null {
 }
 
 /**
- * Holds opaque streaming tokens for media files opened in the Files panel.
+ * Holds opaque streaming tokens for video players and thumbnails.
  *
  * Each token points to a daemon-validated `files.readAsset` reader bound to one window and profile,
  * so the renderer never names raw filesystem paths to the protocol handler and isolated browser /
@@ -89,13 +90,16 @@ export class MediaStreamRegistry {
 
   constructor(private readonly chunkBytes = MEDIA_STREAM_CHUNK_BYTES) {}
 
-  register(entry: MediaStreamEntry): { token: string; url: string } {
+  register(entry: MediaStreamEntry, thumbnail = false): { token: string; url: string } {
     const token = randomUUID()
     if (this.handles.size >= MAX_MEDIA_HANDLES) {
-      const oldest = this.handles.keys().next().value
+      // Automatic thumbnails cannot take a slot from a video the person opened.
+      if (thumbnail) throw new Error('Too many video previews are open')
+      const oldest = [...this.handles.values()].find((handle) => handle.thumbnail)?.token
+        ?? this.handles.keys().next().value
       if (oldest) this.handles.delete(oldest)
     }
-    this.handles.set(token, { ...entry, token })
+    this.handles.set(token, { ...entry, token, thumbnail })
     return { token, url: `${MOUSSE_MEDIA_SCHEME}://asset/${token}` }
   }
 

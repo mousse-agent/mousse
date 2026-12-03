@@ -1,9 +1,11 @@
-import { Fragment, memo, useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
+import { Fragment, memo, useCallback, useContext, useEffect, useRef, useState, type CSSProperties } from "react";
 import type { UIMessage } from "ai";
 import { useRevealFoldOnFind, useTallEnoughToFold } from "./message-fold";
 import { cn } from "./utils/cn";
 import { FileAttachment } from "./input/file-attachment";
 import { ImageLightbox } from "./image-lightbox";
+import { MessageVideoModal, MessageVideoTile, promptVideos, type MessageVideoSource } from "./message-video";
+import { TranscriptThread } from "./thread-images";
 import { useImageGallery } from "./image-gallery";
 import { userMessageImages, userMessageImageTiles } from "./image-sources";
 import { imageDragItem, startDragOut } from "../../../lib/fileDragOut";
@@ -11,6 +13,7 @@ import { ChatReferencePill, REFERENCE_ICONS, openChatReference, referenceTitle }
 import { findSentChips, sentChipName, type SentChipSpan } from "../../../../shared/inlineAttachments";
 import { parseChatReference, type ChatReference } from "../../../../shared/chatReferences";
 import { openFileInPanel, openLinkedThread, routeLink } from "../../../utils/chatLinks";
+import { viewKindForPath } from "../../../utils/fileEditor";
 import { parseThreadLink, threadLink } from "../../../../shared/threadLink";
 import { parseQualifiedId } from "../../../../shared/threadRef";
 import { LinkLabel, threadLinkLabel } from "./link-label-view";
@@ -247,6 +250,7 @@ function sentChipResolver(
   files: Array<{ filename: string; path?: string }>,
   references: ChatReference[],
   openImage: (index: number) => void,
+  openFile: (path: string) => void,
 ): SentChipResolver {
   const same = (a: string | undefined, b: string) => a !== undefined && sentChipName(a) === b;
   return (chip) => {
@@ -257,7 +261,7 @@ function sentChipResolver(
         : images.findIndex((image) => same(image.name, chip.name));
       if (chip.kind === "image" && imageIndex >= 0) return { icon: "image", title: images[imageIndex]!.name ?? chip.name, open: () => openImage(imageIndex) };
       const file = files.find((entry) => same(entry.filename, chip.name));
-      if (file) return { icon: "file", title: file.path ?? file.filename, open: file.path ? () => openFileInPanel({ path: file.path! }) : undefined };
+      if (file) return { icon: "file", title: file.path ?? file.filename, open: file.path ? () => openFile(file.path!) : undefined };
       if (imageIndex >= 0) return { icon: "image", title: images[imageIndex]!.name ?? chip.name, open: () => openImage(imageIndex) };
     }
     const kind = chip.kind === "image" ? null : chip.kind;
@@ -340,6 +344,9 @@ export const UserMessage = memo(function UserMessage({
   enableImagePreview = true,
 }: UserMessageProps) {
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
+  const [videoPath, setVideoPath] = useState<string | null>(null);
+  const transcriptThreadId = useContext(TranscriptThread);
+  const threadId = useAppStore((state) => transcriptThreadId ?? state.activeThreadId);
   const gallery = useImageGallery();
   const [expanded, setExpanded] = useState(false);
   const textRef = useRef<HTMLParagraphElement>(null);
@@ -367,6 +374,12 @@ export const UserMessage = memo(function UserMessage({
     const file = getFileFromPart(part);
     if (file) files.push(file);
   }
+  const videos = new Map<string, MessageVideoSource>(promptVideos(text).map((video) => [video.path, video]));
+  for (const { path, filename } of files) {
+    if (path && viewKindForPath(path) === "video") videos.set(path, { path, filename });
+  }
+  const otherFiles = files.filter(({ path }) => !path || !videos.has(path));
+  const selectedVideo = videoPath ? videos.get(videoPath) : undefined;
 
   if (!text && images.length === 0 && files.length === 0 && references.length === 0) return null;
 
@@ -377,7 +390,16 @@ export const UserMessage = memo(function UserMessage({
   const lightboxImages = userMessageImages(message);
   // In a conversation its one preview steps through all of the conversation's images; alone, through this prompt's.
   const openImage = (i: number) => (gallery ? gallery.open(lightboxImages[i]!) : setLightboxIndex(i));
-  const chipResolver = sentChipResolver(images, files, references, openImage);
+  const openFile = (path: string) => {
+    if (videos.has(path)) setVideoPath(path);
+    else openFileInPanel({ path, threadId: threadId ?? undefined });
+  };
+  const chipResolver = sentChipResolver(images, files, references, openImage, openFile);
+  const dragFile = (event: React.DragEvent, path: string, name: string) => {
+    const started = startDragOut(event, { name, threadId, item: { kind: "attachment", path, name } });
+    // A thread on another computer: the chip has nothing to drag.
+    if (!started) event.preventDefault();
+  };
 
   return (
     <div className={cn("flex flex-col items-end gap-1", className)}>
@@ -435,14 +457,41 @@ export const UserMessage = memo(function UserMessage({
           initialIndex={lightboxIndex ?? 0}
         />
       )}
+      {videos.size > 0 && (
+        <div className="chat-user-image-carousel" role="region" aria-label="Attached videos">
+          {[...videos.values()].map((video) => {
+            const attached = files.some(({ path }) => path === video.path);
+            const opened = selectedVideo?.path === video.path;
+            const thumbnailScope = opened ? "file" : agent ? undefined : "workspace";
+            return (
+              <MessageVideoTile
+                key={JSON.stringify([threadId, video.path])}
+                video={video}
+                threadId={threadId}
+                thumbnailScope={thumbnailScope}
+                onOpen={() => setVideoPath(video.path)}
+                onDragStart={attached ? (event) => dragFile(event, video.path, video.filename) : undefined}
+              />
+            );
+          })}
+        </div>
+      )}
+      {selectedVideo && (
+        <MessageVideoModal
+          key={JSON.stringify([threadId, selectedVideo.path])}
+          video={selectedVideo}
+          threadId={threadId}
+          onClose={() => setVideoPath(null)}
+        />
+      )}
       {references.length > 0 && (
         <div className="flex flex-wrap justify-end gap-2">
           {references.map((reference) => <ChatReferencePill key={reference.id} reference={reference} />)}
         </div>
       )}
-      {files.length > 0 && (
+      {otherFiles.length > 0 && (
         <div className="flex flex-col items-end gap-2">
-          {files.map((file, i) => (
+          {otherFiles.map((file, i) => (
             <FileAttachment
               key={`${file.filename}-${i}`}
               id={`${file.filename}-${i}`}
@@ -450,16 +499,8 @@ export const UserMessage = memo(function UserMessage({
               size={file.size}
               isImage={file.isImage}
               title={file.path}
-              onOpen={file.path ? () => openFileInPanel({ path: file.path! }) : undefined}
-              onDragStart={file.path ? (event) => {
-                const started = startDragOut(event, {
-                  name: file.filename,
-                  threadId: useAppStore.getState().activeThreadId,
-                  item: { kind: "attachment", path: file.path!, name: file.filename },
-                });
-                // A thread on another computer: the chip has nothing to drag.
-                if (!started) event.preventDefault();
-              } : undefined}
+              onOpen={file.path ? () => openFile(file.path!) : undefined}
+              onDragStart={file.path ? (event) => dragFile(event, file.path!, file.filename) : undefined}
             />
           ))}
         </div>
