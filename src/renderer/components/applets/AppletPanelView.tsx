@@ -108,7 +108,7 @@ export function AppletPanelView({ tab, tabs, conversation }: { tab: AppletTab; t
       {!available && <p className="mousse-applet-error" role="status">Open this applet from its thread.</p>}
       {available && <AppletAwayNote conversation={conversation} readOnly={applet.readOnly} error={error} />}
       {available && error && (
-        <AppletError error={error} onRepair={away ? undefined : () => requestAppletRepair(profileId, threadId, reference, error, conversation)} />
+        <AppletError error={error} onRepair={away || applet.retryLoad ? undefined : () => requestAppletRepair(profileId, threadId, reference, error, conversation)} />
       )}
       {sourceOpen ? (
         <div className="mousse-applet-source scrollbar-ultra-thin">

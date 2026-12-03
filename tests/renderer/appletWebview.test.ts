@@ -3,9 +3,12 @@ import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AppletCard } from '../../src/renderer/components/applets/AppletCard'
+import { useComputersStore } from '../../src/renderer/lib/computers'
 import { useAppStore } from '../../src/renderer/stores/appStore'
 import type { AppletReference } from '../../src/shared/applets'
 import type { AppletUiEvent } from '../../src/shared/appletRuntime'
+import { newId } from '../../src/shared/net'
+import { qualifyId } from '../../src/shared/threadRef'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -15,6 +18,9 @@ import type { AppletUiEvent } from '../../src/shared/appletRuntime'
  * wheel turn the page could not use reaches the conversation's own listeners.
  */
 const reference: AppletReference = { appletId: 'applet-1', revisionId: 'rev-1', sourceHash: 'hash-1', title: 'Totals', description: 'A short applet' }
+const node = newId('node')
+const remoteThread = qualifyId(node, 'thread-1')
+const offline = { code: 'computer_offline', message: 'ANIMATRIX is offline.', details: { node, name: 'ANIMATRIX' } }
 
 let app: HTMLElement
 let scroller: HTMLElement
@@ -25,6 +31,7 @@ let observers: Array<{ callback: IntersectionObserverCallback; options?: Interse
 let api: Record<string, ReturnType<typeof vi.fn>>
 let mints = 0
 const initialStore = useAppStore.getState()
+const initialComputers = useComputersStore.getState()
 
 const emit = (event: Omit<AppletUiEvent, 'runtimeId'>, runtimeId = `runtime-${mints}`) =>
   act(async () => { for (const listener of [...listeners]) listener({ runtimeId, ...event }) })
@@ -32,6 +39,7 @@ const emit = (event: Omit<AppletUiEvent, 'runtimeId'>, runtimeId = `runtime-${mi
 const near = (value: boolean) =>
   act(async () => { for (const { callback } of observers) callback([{ isIntersecting: value } as IntersectionObserverEntry], {} as IntersectionObserver) })
 const webview = () => app.querySelector('webview') as HTMLElement | null
+const setOnline = (online: boolean) => useComputersStore.setState({ byNode: { [node]: { node, name: 'ANIMATRIX', online } } })
 const flush = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)) })
 
 beforeEach(() => {
@@ -73,6 +81,7 @@ afterEach(async () => {
   await act(async () => root.unmount())
   app.remove()
   useAppStore.setState(initialStore, true)
+  useComputersStore.setState(initialComputers, true)
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
 })
@@ -148,7 +157,55 @@ describe('an applet card', () => {
     await emit({ type: 'error', message: 'The applet stopped responding and was stopped.' })
     expect(webview()).toBeNull()
     expect(app.querySelector('[role="alert"]')?.textContent).toContain('stopped responding')
+    expect(app.querySelector('[role="alert"] button')?.textContent).toContain('Ask the assistant to fix this')
     expect(api.unmount).toHaveBeenCalledWith({ runtimeId: 'runtime-1' })
+  })
+
+  it('retries a failed remote load from the card even when the computer is already shown as online', async () => {
+    useAppStore.setState({ activeThreadId: remoteThread })
+    setOnline(true)
+    api.mount.mockRejectedValueOnce(offline)
+    await renderCard()
+    await near(true)
+    const alert = app.querySelector('[role="alert"]')
+    expect(alert?.textContent).toContain("Couldn't reach ANIMATRIX to load this applet.")
+    const retry = alert?.querySelector('button')
+    expect(retry?.textContent).toBe('Retry')
+    await act(async () => retry!.click())
+    expect(webview()?.getAttribute('src')).toBe('mousse-applet://runtime/1')
+    expect(api.mount).toHaveBeenLastCalledWith(expect.objectContaining({ threadId: remoteThread }))
+    expect(app.querySelector('[role="alert"]')).toBeNull()
+  })
+
+  it('loads the applet when its computer reconnects and keeps a page that already loaded', async () => {
+    useAppStore.setState({ activeThreadId: remoteThread })
+    setOnline(false)
+    api.mount.mockRejectedValueOnce(offline)
+    await renderCard()
+    await near(true)
+    expect(webview()).toBeNull()
+    await act(async () => setOnline(true))
+    const drawn = webview()
+    expect(drawn).not.toBeNull()
+    expect(app.querySelector('[role="alert"]')).toBeNull()
+    await act(async () => setOnline(false))
+    await act(async () => setOnline(true))
+    expect(webview()).toBe(drawn)
+    expect(api.mount).toHaveBeenCalledTimes(2)
+  })
+
+  it('recovers if the computer reconnects before the failed load finishes', async () => {
+    useAppStore.setState({ activeThreadId: remoteThread })
+    setOnline(false)
+    const pending = Promise.withResolvers<never>()
+    api.mount.mockReturnValueOnce(pending.promise)
+    await renderCard()
+    await near(true)
+    await act(async () => setOnline(true))
+    await act(async () => pending.reject(offline))
+    expect(webview()).not.toBeNull()
+    expect(app.querySelector('[role="alert"]')).toBeNull()
+    expect(api.mount).toHaveBeenCalledTimes(2)
   })
 
   it('ignores what another applet reported', async () => {
