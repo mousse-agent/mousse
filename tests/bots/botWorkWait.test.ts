@@ -742,21 +742,29 @@ describe('a pull request wait past its deadline is read once more before the wor
     expect(f.store.dispatches(workId)).toHaveLength(2)
   })
 
-  it('parking while the deadline read is under way: the work resumes once, with what that read showed', async () => {
+  it.each(['before parking', 'at parking'] as const)('resumes once with the deadline read started %s', async (startRead) => {
     const setAt = f.clock.now
     let answer: ((read: { state: 'merged'; title: string; mergedAt: string }) => void) | undefined
     f.host.pullRequestState = async () => ({ state: 'open', title: 'Release' })
     const { workId, turn } = await work()
     const set = await waitOnPr(workId)
-    // The deadline comes while the turn that set the wait still runs: its last read starts and waits on GitHub.
+    // The deadline arrives while the turn still runs. The reminder timer leaves it for parking, and the event reader
+    // can already have a read under way from upkeep.
     f.host.pullRequestState = () => new Promise((resolve) => { answer = resolve })
     f.clock.now = setAt + 60 * 60_000 + 1_000
     await f.bots.deliverDueReminders()
+    expect(answer).toBeUndefined()
+    const checking = startRead === 'before parking' ? f.bots.checkWakeEvents() : undefined
+    if (checking) {
+      await flush()
+      expect(answer).toBeTypeOf('function')
+    }
+    await finish(f, turn.payload, 'completed', { text: '' })
     await flush()
     expect(answer).toBeTypeOf('function')
-    await finish(f, turn.payload, 'completed', { text: '' })
     expect(f.store.reminder(set.wakeId)?.status).toBe('waiting')
     answer!({ state: 'merged', title: 'Release', mergedAt: new Date(setAt + 50 * 60_000).toISOString() })
+    await checking
     await flush()
     f.clock.now += 2 * 60_000
     await f.bots.deliverDueReminders()

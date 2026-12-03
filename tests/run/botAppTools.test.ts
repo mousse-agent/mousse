@@ -7,6 +7,7 @@ import { describe, expect, it } from 'vitest'
 import { createBotActivitySink } from '../../src/mms/bots/activity/BotActivitySink'
 import type { BotModelChange, BotToolHost } from '../../src/mms/bots/seams'
 import type { BotProfileFacts } from '../../src/mms/bots/profile'
+import { watcherMatchProblem } from '../../src/mms/bots/watchers'
 import { createAppToolRegistry } from '../../src/mms/run/mcp/appTools'
 import { botTools, USE_MODEL_REFUSED, workNoteAnswer, type BotAppToolDeps } from '../../src/mms/run/mcp/appTools/bots'
 import { SILENT_REPLY, WATCH_REQUEST_REPLAYED } from '../../src/shared/bots/personal/wakes'
@@ -70,6 +71,8 @@ function fakeBots(lane: BotLane = 'chat', options: { owner?: string; changes?: b
     },
     watchers: {
       start: (_botId, from, input) => {
+        const problem = input.match ? watcherMatchProblem(input.match) : undefined
+        if (problem) throw new Error(problem)
         // A retry under the key of a call already made starts nothing (the engine's receipt).
         const first = watched.findIndex((entry) => entry.input.requestKey === input.requestKey)
         if (input.requestKey && first >= 0) return { watcherId: `rem_w${first + 1}`, until: '2026-11-08T10:00:00.000Z', replayed: true }
@@ -599,7 +602,7 @@ describe('background commands', () => {
   it.each([
     ['no command', { brief: 'x' }, 'command'],
     ['no brief', { command: 'make' }, 'brief'],
-    ['a match the engine refuses', { command: 'make', brief: 'x', match: '(a+)+' }, 'repeats itself']
+    ['a match the engine refuses', { command: 'make', brief: 'x', match: 'x(?=y)' }, 'not a regular expression supported by RE2']
   ])('watch_start refuses %s', async (_name, args, words) => {
     const bots = fakeBots()
     expect(await bots.call('watch_start', args)).toMatchObject({ isError: true, text: expect.stringContaining(words) })
