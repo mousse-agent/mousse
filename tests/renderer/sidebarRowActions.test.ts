@@ -386,7 +386,8 @@ describe('the row menu', () => {
   it('opens on a project row from its "…" button, with Remove project', () => {
     show([thread('a', 'Fix tests')])
     click(host.querySelector('[aria-label="More actions for Mousse"]')!)
-    expect(menuLabels()).toEqual(['New thread', 'New thread from a pull request', 'Copy path', 'Pin', 'Rename', 'Project settings', 'Change icon…', 'Git', 'Remove project'])
+    expect(menuLabels()).toEqual(['New thread', 'Pin', 'Copy path', 'Git', 'Rename', 'Project settings', 'Remove project'])
+    expect(menu()?.querySelectorAll('[role="separator"]')).toHaveLength(3)
   })
 
   it('Copy reference puts the thread\'s link on the clipboard and closes the menu', async () => {

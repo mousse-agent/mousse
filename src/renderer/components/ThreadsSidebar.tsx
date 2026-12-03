@@ -55,7 +55,7 @@ import {
   ThreadsTabMenu,
   UnsentChatMenu
 } from './ThreadsContextMenu'
-import { defaultEditor, loadLastEditorId, openLabel, splitEditors } from './sideCard/openInEditor'
+import { openLabel, splitEditors } from './sideCard/openInEditor'
 import { loadEditors, useEditorsStore } from '../stores/editorsStore'
 
 import { StartFromPullRequestDialog } from './StartFromPullRequestDialog'
@@ -66,7 +66,6 @@ import { UNKNOWN_COMPUTER_NAME, offlineLabel, threadComputerState, useComputers 
 import { groupComputers, groupOnSeveralComputers, groupProjects, type ProjectGroup } from '../lib/projectGroups'
 import { projectHueColor, projectHues } from '../lib/projectHues'
 import { ProjectIcon } from './ProjectIcon'
-import { projectIconMenuActions } from '../lib/projectIconActions'
 import { projectTooltip, thisHomeFolder } from '../lib/projectTooltip'
 import { CheckoutPickerDialog, ProjectSettingsDialog } from './ProjectSettingsDialog'
 import { useThreadProjectColors } from '../lib/threadProjectColorsSetting'
@@ -1010,7 +1009,6 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
 
   // The filter row's (ThreadFilterBar): Show, a bot, a project, a computer, Archived and what is typed; the Projects
   // tab's unticked projects. Show and the unticked projects are this profile's.
-  const profileId = useAppStore((s) => s.profileId)
   // Before the window's profile is known the list is the warm start's (showWarmView): shown as it was, not acted on.
   const warmOnly = useAppStore((s) => !s.profileReady && s.warmView !== null)
   // The filter saved on this computer for the profile shown, the warm start's one included.
@@ -1684,21 +1682,18 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
     void runWithToast('trust Git settings', () => window.mousse.projects.trustGitSettings(projectId), { retry: true })
   }
 
-  /** The apps a project of this computer opens in: the editor last chosen (or the first found) and the file manager. */
-  const projectOpeners = (target: ThreadsContextMenuTarget): { openInEditor?: ProjectOpener; reveal?: ProjectOpener } => {
+  const projectFileManager = (target: ThreadsContextMenuTarget): ProjectOpener | undefined => {
     const path = target.path
-    if (target.type !== 'project' || target.node || !path || !editors) return {}
-    const { editors: apps, files } = splitEditors(editors)
-    const opener = (editor: (typeof editors)[number] | null | undefined): ProjectOpener | undefined => editor
-      ? {
-          label: openLabel(editor),
-          onSelect: () => {
-            closeContextMenu()
-            void runWithToast('open the folder', () => window.mousse.editors.open(editor.id, path))
-          }
-        }
-      : undefined
-    return { openInEditor: opener(defaultEditor(apps, loadLastEditorId(profileId))), reveal: opener(files[0]) }
+    if (target.type !== 'project' || target.node || !path || !editors) return
+    const [fileManager] = splitEditors(editors).files
+    if (!fileManager) return
+    return {
+      label: openLabel(fileManager),
+      onSelect: () => {
+        closeContextMenu()
+        void runWithToast('open the folder', () => window.mousse.editors.open(fileManager.id, path))
+      }
+    }
   }
 
   const handleCopyPath = () => {
@@ -1713,9 +1708,6 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
     closeContextMenu()
     void runWithToast('copy the reference', () => copyThreadReference(id, node))
   }
-  const projectIconActions = (target: ThreadsContextMenuTarget) =>
-    projectIconMenuActions(target.type === 'project' ? projects.find((project) => project.id === target.id) : undefined, closeContextMenu)
-
   const handleRename = () => {
     if (!contextMenu) return
     const { target, inNeedsMe, returnFocus } = contextMenu
@@ -2514,13 +2506,12 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
           onTrustGitSettings={handleTrustGitSettings}
           onNewThread={handleNewProjectThread}
           onNewThreadFromPullRequest={handleNewThreadFromPullRequest}
-          {...projectOpeners(contextMenu.target)}
+          reveal={projectFileManager(contextMenu.target)}
           onCopyPath={contextMenu.target.path ? handleCopyPath : undefined}
           onCopyReference={contextMenu.target.type === 'thread' ? handleCopyReference : undefined}
 
           onSetExpiry={(ms) => void handleSetExpiry(ms)}
           onDeleteAllArchived={archivedThreads.length > 0 ? handleDeleteAllArchived : undefined}
-          {...projectIconActions(contextMenu.target)}
           onHideBotThreads={contextMenu.target.type === 'project' && botThreadsOfProject(contextMenu.target.id).length > 0 ? handleHideProjectBotThreads : undefined}
           onHideThread={contextMenu.target.type === 'thread' && shownBotThreads.some((thread) => thread.id === contextMenu.target.id) ? handleHideThread : undefined}
 

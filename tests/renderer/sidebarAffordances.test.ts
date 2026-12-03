@@ -130,13 +130,15 @@ describe('starting work', () => {
     expect(host.querySelector('[role="tree"]')).toBeNull()
   })
 
-  it('gives each project one "New thread" button and moves the pull request start into its menu', () => {
+  it('gives each project one "New thread" button and offers the pull request start under Git', () => {
     show([thread('a', 'Fix tests')])
     click(byLabel('New thread in Mousse')!)
     expect(actions.createAndSelectProjectThread).toHaveBeenCalledWith('p1')
     expect(byLabel('New thread from a pull request')).toBeNull()
 
     click(byLabel('More actions for Mousse')!)
+    expect(menuItem('New thread from a pull request')).toBeUndefined()
+    click(menuItem('Git'))
     click(menuItem('New thread from a pull request'))
     expect(document.querySelector('[data-testid="pr-dialog"]')?.textContent).toBe('Mousse')
   })
