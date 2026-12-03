@@ -303,7 +303,7 @@ export interface ScheduledJob {
   lastError?: string
   pausedAt?: string
   pausedReason?: string
-  /** A pause with an end: the scheduler resumes the job at this time. Absent: paused until a person resumes it. */
+  /** A pause with an end: the scheduler resumes the job at this time. Absent: paused until resumed. */
   resumeAt?: string
   threadId?: string
   projectId?: string
@@ -403,12 +403,8 @@ export interface AutomationDraftState {
 
 /** Profile settings of the scheduler that people choose on the Scheduled page. */
 export interface ScheduledSettings {
-  /** Active jobs agents may have in the profile at once (1 to 100; 10 unless a person changes it). */
-  agentJobMaxActive: number
-  /** The fewest minutes between runs of a job an agent creates or changes (1 to 1440; 15 unless changed). */
+  /** The fewest minutes between runs of a job an agent creates or changes (1 to 1440; 1 unless changed). */
   agentJobMinIntervalMinutes: number
-  /** Days a job an agent creates lasts unless a person extends it (1 to 365; 7 unless changed). */
-  agentJobLifetimeDays: number
 }
 
 /** A change to the scheduler's settings: only the named ones change. */

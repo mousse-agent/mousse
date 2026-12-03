@@ -6,16 +6,7 @@ import {
 } from '../../../shared/agentJobLimits'
 import type { ScheduledSettings, ScheduledSettingsUpdate } from '../../../shared/types'
 
-/** Each limit reads as a sentence: "At most [10] active", "At least [15] minutes apart", "End after [7] days". */
 const FIELDS: ReadonlyArray<{ key: AgentJobLimitKey; label: string; unit: string; name: string; help: string; anchor: string }> = [
-  {
-    key: 'maxActive',
-    label: 'At most',
-    unit: 'active',
-    name: 'Most active automations',
-    anchor: 'agents-automations-active',
-    help: 'How many active automations agents may have in this profile at once. Lowering it never pauses or deletes one that exists: it only refuses new ones until there is room.'
-  },
   {
     key: 'minIntervalMinutes',
     label: 'At least',
@@ -23,14 +14,6 @@ const FIELDS: ReadonlyArray<{ key: AgentJobLimitKey; label: string; unit: string
     name: 'Fewest minutes between runs',
     anchor: 'agents-automations-interval',
     help: 'The fewest minutes between runs of an automation an agent adds or changes. It applies to the next add or change; existing ones keep their schedule.'
-  },
-  {
-    key: 'lifetimeDays',
-    label: 'End after',
-    unit: 'days',
-    name: 'Days before an automation ends',
-    anchor: 'agents-automations-lifetime',
-    help: 'How long an automation an agent adds lasts unless you extend it. It applies to ones added or extended from now on; an existing end date does not change.'
   }
 ]
 

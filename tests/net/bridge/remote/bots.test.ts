@@ -43,7 +43,7 @@ import { BotDeviceAccessStore } from '../../../../src/mms/bots/definitions/BotDe
 import { BOT_FULL_TRUST_PERMISSION } from '../../../../src/shared/bots/personal/manifest'
 import type { BotLevel } from '../../../../src/shared/net/local'
 import { BOT_SETUP_REFUSALS, type BotSetupRefusal } from '../../../../src/mms/bots/setupRefusals'
-import { MAX_BOT_CUSTOM_SLOT_DESCRIPTION, MAX_BOT_CUSTOM_SLOTS, MAX_BOT_SCHEDULES } from '../../../../src/shared/bots/personal/definition'
+import { MAX_BOT_CUSTOM_SLOT_DESCRIPTION, MAX_BOT_CUSTOM_SLOTS } from '../../../../src/shared/bots/personal/definition'
 
 const at = '2026-11-07T09:00:00.000Z'
 const BOT = 'bot-0123456789ab'
@@ -1329,7 +1329,6 @@ describe('files and About from another device', () => {
       ['bots.schedules.add', every(400 * 24 * 60), 'schedule_invalid'],
       ['bots.schedules.add', { botId, when: { kind: 'cron', expr: '61 * * * *' }, prompt: 'Check the servers.' }, 'schedule_invalid'],
       ['bots.schedules.add', every(90, { model: 'no-such-model' }), 'model_unavailable'],
-      ['bots.schedules.add', every(90), 'schedule_limit', () => { vi.spyOn(f.bots, 'schedulesOf').mockReturnValue(many(MAX_BOT_SCHEDULES, () => ({}) as never)) }]
     ]
     const runs = f.bots.service.get(botId).runs.length
     for (const [name, params, reason, arrange] of cases) {

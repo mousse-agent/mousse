@@ -21,7 +21,7 @@ import { botTools } from '../../src/mms/run/mcp/appTools/bots'
 import type { MousseTool, ToolCallContext } from '../../src/mms/run/mcp/appTools/types'
 import { questionAsksOf } from '../../src/shared/bots/personal/questions'
 import { BOT_THREADS_READ_ONLY_TURN_NOTE } from '../../src/mms/bots/instructions'
-import { MAX_BOT_EXCHANGE_MESSAGES, MAX_BOT_MESSAGE_CHARS, botMessageFrom } from '../../src/shared/bots/personal/botMessages'
+import { MAX_BOT_EXCHANGE_MESSAGES, botMessageFrom } from '../../src/shared/bots/personal/botMessages'
 import { rollUpChips } from '../../src/shared/bots/personal/chips'
 import { atExchangeLimit, botFixture, chatOf, createBot, finish, flush, PI, start, type BotFixture } from './botFixture'
 
@@ -177,8 +177,10 @@ describe('who may send', () => {
     await flush()
     const run = await start(f, scheduled.activationId)
     expect(run.prepared.authority.appTools.has('bot_send')).toBe(true)
-    expect((await tool('bot_send', run.prepared, run.payload.threadId, { bot: 'Alpha', message: 'The nightly check found the login page down.' })).isError).toBeFalsy()
+    const message = 'x'.repeat(16_000)
+    expect((await tool('bot_send', run.prepared, run.payload.threadId, { bot: 'Alpha', message })).isError).toBeFalsy()
     expect(messageRows(alpha)).toHaveLength(1)
+    expect(messageRows(alpha)[0].text).toContain(message)
   })
 
   it('a run started by hand is not offered them, and a send from it is refused', async () => {
@@ -201,7 +203,7 @@ describe('a message that can\'t go', () => {
     ['itself, by id', () => ({ to: plusy }), /no other bot named/],
     ['a paused bot', () => ({ to: 'Alpha' }), /Alpha is paused, so it reads no messages now\. Nothing was sent/, () => f.bots.pauseBot(alpha)],
     ['an empty message', () => ({ to: 'Alpha', message: '  ' }), /needs content/],
-    ['a message that is too long', () => ({ to: 'Alpha', message: 'x'.repeat(MAX_BOT_MESSAGE_CHARS + 1) }), /at most 2000 characters/]
+    ['a message that is too long', () => ({ to: 'Alpha', message: 'x'.repeat(16_001) }), /at most 16000 characters/]
   ]
   it.each(ROWS)('%s', async (_name, input, why, before) => {
     const turn = await chat(plusy, 'Tell them.', 'm1')

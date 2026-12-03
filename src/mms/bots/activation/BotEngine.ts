@@ -89,7 +89,6 @@ import {
   ENDED_ACTIVATION_STATUSES,
   MAX_BOT_CUSTOM_SLOTS,
   MAX_BOT_DESCRIPTION_CHARS,
-  MAX_BOT_SCHEDULES,
   MAX_QUEUED_ACTIVATIONS,
   UNREADABLE_DEVICE,
   deviceToSave,
@@ -685,9 +684,6 @@ export function botAskedText(title: string, then: string): string {
 }
 /** The stuck error after the journal could not be written (bot-context.md §4). */
 export const BOT_JOURNAL_ERROR: BotError = { text: 'I can\'t save my work. Free some disk space.', action: { kind: 'retry', label: 'Try again' } }
-/** Failed runs in a row that pause a bot's schedules. */
-export const BOT_FAILURE_PAUSE_STREAK = 3
-
 /** Work and reminders (docs/plans/bot-always-free.md). */
 const MAX_WORK_TITLE_CHARS = 80
 const MAX_REMINDER_TEXT_CHARS = 2_000
@@ -2444,7 +2440,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * One occurrence of a bot's schedule, handed over by the shared scheduler (`ScheduledJobService`), which owns the
    * schedule's time and moves it on. In one transaction this inserts the occurrence's run activation, keyed
    * `sched:<botId>:<scheduleId>:<occurrenceAt>`, so a repeated hand-over (after a crash) inserts nothing. It never piles
-   * up copies: while the bot is paused (by its owner, after three failed runs, or by a usage limit), or the same
+   * up copies: while the bot is paused (by its owner or by a usage limit), or the same
    * schedule's previous run still waits in the queue, runs, waits at a wall or waits for the internet, the occurrence is
    * skipped and says why. Other runs and the owner's work never skip it: they run beside it. An open ask is not a skip:
    * asks don't block. Before the startup pass nothing is inserted and the occurrence stays due.
@@ -2462,7 +2458,6 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const registry = this.store.registry(botId)
     if (!registry || registry.deletedAt) return { kind: 'skipped', reason: 'bot_deleted' }
     if (input.say !== undefined) {
-      if (input.ownerAsked === false) return { kind: 'skipped', reason: 'say_owner_required' }
       const occurrenceKey = input.occurrenceKey ?? occurrenceAt
       const existing = this.findScheduledOccurrence({ botId, scheduleId, occurrenceKey })
       if (existing && 'messageId' in existing) return { kind: 'said', messageId: existing.messageId }
@@ -3798,22 +3793,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     this.journalInTx({ botId: row.botId, kind: 'run_end', lane: 'run', activationId: row.id, sourceKey: `act:${row.id}:end`, who: 'mousse', text: reason ?? 'done', json: { v: 1, reason: reason ?? 'done' } })
   }
 
-  /**
-   * One more failed run in a row; at three the bot's schedules pause, with one notice. A usage
-   * limit, a stop or a chat failure never counts.
-   */
+  /** Keep the streak for run reporting. Each failed activation already has its own error row. */
   private countFailure(row: BotActivationRow): void {
-    // Three failed schedules pause the schedules; work the chat started fails on its own, in its report.
-    if (row.trigger.kind === 'work') return
-    const paused = this.recorded(row, () => {
-      const streak = this.store.bumpFailureStreak(row.botId)
-      const registry = this.store.registry(row.botId)
-      if (streak < BOT_FAILURE_PAUSE_STREAK || registry?.pausedReason) return false
-      this.store.setPaused(row.botId, 'failures')
-      this.chat.post({ botId: row.botId, author: 'bot', kind: 'notice', text: 'I\'ve paused my schedules after three failed runs. Resume when it\'s fixed.', activationId: row.id, lane: 'run', id: `bm_${row.id}_paused` })
-      return true
-    }) ?? false
-    if (paused) this.changed({ botId: row.botId })
+    if (row.trigger.kind !== 'work') this.recorded(row, () => this.store.bumpFailureStreak(row.botId))
   }
 
   /**
@@ -10240,7 +10222,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const stuck: BotStoredError | undefined = code === 'policy_unenforceable'
       ? { code, error: { text: why ? `I can't run on the providers set up here: ${why}` : 'I can\'t run on the providers set up here.', action: { kind: 'open_providers', label: 'Open providers' } } }
       : undefined
-    // Nobody waits on a run to continue it: it ends failed, and counts toward the failure pause.
+    // Nobody waits on a run to continue it: it ends with a failure reported for that run.
     if (row.lane === 'run') {
       this.failActivation(row, code, stuck)
       return { code, refused: reason }
@@ -14970,8 +14952,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   }
 
   /**
-   * A schedule (§5.5): an automation whose Who is the bot, in the shared store. At least a minute apart, and at most
-   * `MAX_BOT_SCHEDULES` per bot (a ceiling only a runaway reaches). The bot adds its own with `bot_schedule_add`, the owner from the Automations page; it needs no approval
+   * A schedule (§5.5): an automation whose Who is the bot, in the shared store. At least a minute apart.
+   * The bot adds its own with `bot_schedule_add`, the owner from the Automations page; it needs no approval
    * (schedules are not permissions) and changes no revision. `device`: the other device it is added for (from there, or
    * by the bot in a turn held to it); its runs are held to that device (`ScheduledJobBot.device`).
    */

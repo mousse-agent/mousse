@@ -327,6 +327,7 @@ describe('the draft tool in an ordinary chat', () => {
       update: (id, patch) => scheduler.updateJob(id, patch),
       remove: (id) => scheduler.deleteJob(id),
       pause: (id, reason, until) => scheduler.pauseJob(id, reason, until),
+      resume: (id) => scheduler.resumeJob(id),
       projects: () => [{ id: 'p1', name: 'mousse' }],
       thread: (id) => threads.get(id),
       personCeiling: () => 'accept_edits',

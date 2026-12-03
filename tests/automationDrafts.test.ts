@@ -4,8 +4,9 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { MousseConfigStore } from '../src/mms/config/MousseConfigStore'
 import { ScheduledJobStore } from '../src/mms/scheduled/ScheduledJobStore'
+import { BotScheduleBook } from '../src/mms/scheduled/botJobs'
 import { ScheduledJobService } from '../src/mms/scheduled/ScheduledJobService'
-import { AGENT_EDIT_PAUSE, AutomationDrafts, cliNameOf, REQUEST_URL_PROBLEM, type AutomationDraftsDeps } from '../src/mms/automations/AutomationDrafts'
+import { AutomationDrafts, cliNameOf, REQUEST_URL_PROBLEM, type AutomationDraftsDeps } from '../src/mms/automations/AutomationDrafts'
 import { buildAutomationIndex } from '../src/mms/automations/AutomationIndex'
 import { automationManagerWorkspace } from '../src/mms/automations/automationManager'
 import { automationTools, type AutomationToolHost } from '../src/mms/run/mcp/appTools/automations'
@@ -35,6 +36,7 @@ function setup(options: { ceiling?: PermissionMode } = {}) {
   const prompts: string[] = []
   const service = new ScheduledJobService({ runIsolated: async (prompt) => { prompts.push(prompt); return { text: 'Done.', silent: false } } }, store)
   ;(service as unknown as { stopped: boolean }).stopped = false
+  const book = new BotScheduleBook({ jobs: service, label: () => 'Every minute' })
   const threads = new Map<string, Thread>([
     ['t-pr', { id: 't-pr', name: 'Fix checkout', projectId: 'p1', pullRequest: { number: 712 } } as Thread],
     ['t-bot', { id: 't-bot', name: 'Bot chat', projectId: 'p1', pullRequest: { number: 9 }, botOwned: true } as Thread]
@@ -48,6 +50,8 @@ function setup(options: { ceiling?: PermissionMode } = {}) {
     update: (id, patch) => service.updateJob(id, patch),
     remove: (id) => service.deleteJob(id),
     pause: (id, reason, until) => service.pauseJob(id, reason, until),
+    resume: (id) => service.resumeJob(id),
+    updateBotSchedule: (job, patch, device) => book.update(job, patch, { device }),
     projects: () => [{ id: 'p1', name: 'mousse' }],
     thread: (id) => threads.get(id),
     botExists: (id) => id === 'bot_1',
@@ -256,70 +260,65 @@ describe('automation drafts', () => {
     expect(drafts.list().find((entry) => entry.id === reuse.draftId)).toMatchObject({ draft: false, result: { thread: 'reuse', tellMe: 'needs_you' } })
   })
 
-  it('changes and pauses an automation for "Change it…", never raising its May', () => {
+  it('updates the clock of a live automation under its existing grant', () => {
     const { drafts, service } = setup({ ceiling: 'auto' })
     const { draftId } = drafts.save({ ...PR_CHECK, project: 'p1', permissionMode: 'accept_edits' }, {})
-    drafts.turnOn(draftId)
-    const manager = { threadId: 'manager' }
-    const changed = drafts.update({ id: draftId, trigger: { kind: 'time', schedule: { kind: 'cron', expr: '0 8 * * 1' } }, permissionMode: 'full' }, manager)
-    expect(changed.trigger).toEqual({ kind: 'time', schedule: { kind: 'cron', expr: '0 8 * * 1' } })
-    expect(changed.permissionMode).toBe('accept_edits')
-    expect(() => drafts.update({ id: draftId, project: 'elsewhere' }, manager)).toThrow(/no project "elsewhere"/)
-    // The new clock holds it until the person resumes it; the manager's pause keeps that hold as it is.
-    expect(drafts.pause({ id: draftId }, manager)).toMatchObject({ paused: true })
-    expect(service.getJob(draftId)).toMatchObject({ enabled: false, pausedReason: AGENT_EDIT_PAUSE })
-    expect(service.getJob(draftId)!.resumeAt).toBeUndefined()
+    const before = drafts.turnOn(draftId)
+    const editor = { threadId: 'manager' }
+    const trigger = { kind: 'time', schedule: { kind: 'interval', minutes: 1 } }
+    expect(drafts.update({ id: draftId, trigger, permissionMode: 'full' }, editor)).toMatchObject({
+      trigger, enabled: true, paused: false, permissionMode: 'accept_edits'
+    })
+    expect(service.getJob(draftId)?.nextRunAt).not.toBe(before.nextRunAt)
+    expect(() => drafts.update({ id: draftId, project: 'elsewhere' }, editor)).toThrow(/no project "elsewhere"/)
+    expect(service.getJob(draftId)?.enabled).toBe(true)
   })
 
-  it('holds an agent’s change until the person resumes it, also on one paused until a time, or a change of context', () => {
+  it('drops a queued PR event when a live edit replaces the trigger', () => {
+    const { drafts, service, store } = setup()
+    const trigger = { kind: 'thread_event', threadId: 't-pr', events: ['review'] }
+    const { draftId } = drafts.save({ ...PR_CHECK, project: 'p1', trigger }, {})
+    drafts.turnOn(draftId)
+    expect(store.queueThreadEvent(draftId, ['review'])).toBe('started')
+    expect(drafts.update({ id: draftId, trigger: { kind: 'cli' } }, { threadId: 'manager' })).toMatchObject({ enabled: true, paused: false })
+    expect(store.claimDueJobs()).toEqual([])
+    expect(service.getJob(draftId)?.pendingEvent).toBeUndefined()
+  })
+
+  it('keeps a timed pause when the prompt or context changes, then resumes on time', () => {
     const { drafts, service, store } = setup()
     const meta = new Map<string, { originThreadId?: string; context?: string }>()
     ;(drafts as unknown as { deps: AutomationDraftsDeps }).deps.meta = { get: (id) => meta.get(id), set: (id, value) => { meta.set(id, value) }, move: () => {} }
     const { draftId } = drafts.save({ ...PR_CHECK, project: 'p1', context: 'PR #712' }, {})
     drafts.turnOn(draftId)
-    const manager = { threadId: 'manager' }
-    // Paused by the person until tomorrow: an agent's change takes the end away, so it never restarts on its own.
-    const tomorrow = new Date(Date.now() + 86_400_000).toISOString()
-    service.pauseJob(draftId, 'Away', tomorrow)
-    drafts.update({ id: draftId, prompt: 'Review open PRs, merge the green ones.' }, manager)
-    expect(service.getJob(draftId)).toMatchObject({ enabled: false, state: 'paused', pausedReason: AGENT_EDIT_PAUSE })
-    expect(service.getJob(draftId)!.resumeAt).toBeUndefined()
-    expect(store.claimDueJobs(new Date(Date.now() + 2 * 86_400_000))).toEqual([])
-    expect(service.getJob(draftId)!.enabled).toBe(false)
-    // The context every run's first message carries is part of what it does: changing only that holds it too.
-    service.resumeJob(draftId)
-    expect(drafts.update({ id: draftId, context: 'PR #712, and merge it' }, manager)).toMatchObject({ paused: true, context: 'PR #712, and merge it' })
-    expect(service.getJob(draftId)).toMatchObject({ enabled: false, pausedReason: AGENT_EDIT_PAUSE })
-    // The same context again changes nothing a run does.
-    service.resumeJob(draftId)
-    drafts.update({ id: draftId, context: 'PR #712, and merge it' }, manager)
-    expect(service.getJob(draftId)).toMatchObject({ enabled: true })
+    const editor = { threadId: 'manager' }
+    const tomorrow = new Date(Date.now() + 86_400_000)
+    expect(drafts.pause({ id: draftId, reason: 'Away', until: tomorrow.toISOString() }, editor)).toMatchObject({ paused: true, resumeAt: tomorrow.toISOString() })
+    expect(drafts.update({ id: draftId, prompt: 'Review open PRs.', context: 'PR #713' }, editor)).toMatchObject({ context: 'PR #713', paused: true, resumeAt: tomorrow.toISOString() })
+    expect(store.claimDueJobs(new Date(tomorrow.getTime() - 1))).toEqual([])
+    expect(service.getJob(draftId)).toMatchObject({ enabled: false, pausedReason: 'Away' })
+    store.claimDueJobs(tomorrow)
+    expect(service.getJob(draftId)).toMatchObject({ enabled: true, resumeAt: undefined })
+    expect(drafts.update({ id: draftId, context: 'PR #714' }, editor)).toMatchObject({ context: 'PR #714', enabled: true, paused: false })
   })
 
-  it('never lets an agent end or shorten a pause: no until, and a pause already there stays', () => {
+  it('lets an assigned bot edit, pause and resume its schedule, within its grant', () => {
     const { drafts, service } = setup()
-    const { draftId } = drafts.save({ ...PR_CHECK, project: 'p1' }, {})
-    drafts.turnOn(draftId)
-    const other = drafts.save({ ...PR_CHECK, name: 'Nightly build', project: 'p1' }, {}).draftId
-    drafts.turnOn(other)
-    const manager = { threadId: 'manager' }
-    const soon = new Date(Date.now() + 60_000).toISOString()
-    // Held after an agent's change: a pause with an end would restart it in a minute. Refused, and the hold stays.
-    drafts.update({ id: draftId, prompt: 'Review open PRs, merge the green ones.' }, manager)
-    expect(() => drafts.pause({ id: draftId, until: soon }, manager)).toThrow(/Only the person pauses an automation until a time/)
-    expect(drafts.pause({ id: draftId, reason: 'Quiet week' }, manager)).toMatchObject({ paused: true })
-    expect(service.getJob(draftId)).toMatchObject({ enabled: false, pausedReason: AGENT_EDIT_PAUSE })
-    expect(service.getJob(draftId)!.resumeAt).toBeUndefined()
-    // Paused by the person until tomorrow: the manager's pause only takes the end away, keeping the person's reason.
-    const tomorrow = new Date(Date.now() + 86_400_000).toISOString()
-    service.resumeJob(draftId)
-    service.pauseJob(draftId, 'Away', tomorrow)
-    drafts.pause({ id: draftId }, manager)
-    expect(service.getJob(draftId)).toMatchObject({ enabled: false, pausedReason: 'Away' })
-    expect(service.getJob(draftId)!.resumeAt).toBeUndefined()
-    // Any other automation pauses too, until the person resumes it.
-    expect(drafts.pause({ id: other, reason: 'Quiet week' }, { threadId: 'manager' })).toMatchObject({ paused: true })
-    expect(service.getJob(other)).toMatchObject({ enabled: false, pausedReason: 'Quiet week' })
+    drafts.nextWho({}, { kind: 'bot', botId: 'bot_1' })
+    const { draftId } = drafts.save(PR_CHECK, {})
+    const job = drafts.turnOn(draftId)
+    const editor = { botId: 'bot_1', device: { limit: 'ask' as const, node: 'phone' } }
+    const other = { botId: 'bot_2' }
+    const id = job.id
+    expect(drafts.list(editor.botId)).toContainEqual(expect.objectContaining({ id }))
+    expect(() => drafts.update({ id, prompt: 'Other work' }, other)).toThrow(/own/)
+    expect(() => drafts.update({ id, project: 'p1' }, editor)).toThrow(/grant/)
+    expect(() => drafts.pause({ id }, other)).toThrow(/own/)
+    expect(drafts.update({ id, prompt: 'Review draft PRs.' }, editor)).toMatchObject({ prompt: 'Review draft PRs.', enabled: true, paused: false })
+    expect(drafts.pause({ id, until: new Date(Date.now() + 60_000).toISOString() }, editor)).toMatchObject({ paused: true, resumeAt: expect.any(String) })
+    expect(() => drafts.update({ id, enabled: true }, other)).toThrow(/own/)
+    expect(drafts.update({ id, enabled: true }, editor)).toMatchObject({ enabled: true, paused: false })
+    expect(service.getJob(id)).toMatchObject({ resumeAt: undefined, bot: { device: editor.device } })
   })
 
   it('never leaves both the draft and the bot\'s schedule when Turn on cannot remove the draft', () => {
@@ -340,19 +339,6 @@ describe('automation drafts', () => {
     expect(saved.problems).toContain('There is no thread t-bot.')
   })
 
-  it('pauses an automation an agent changed what it does, when or where, until the person resumes it', () => {
-    const { drafts, service } = setup()
-    const { draftId } = drafts.save({ ...PR_CHECK, project: 'p1' }, {})
-    drafts.turnOn(draftId)
-    const manager = { threadId: 'manager' }
-    // A new name changes nothing a run does: it keeps running.
-    drafts.update({ id: draftId, name: 'PR sweep' }, { threadId: 'manager' })
-    expect(service.getJob(draftId)).toMatchObject({ name: 'PR sweep', enabled: true, state: 'scheduled' })
-    const changed = drafts.update({ id: draftId, prompt: 'Review open PRs, skip drafts.' }, manager)
-    expect(changed).toMatchObject({ paused: true, enabled: false })
-    expect(service.getJob(draftId)).toMatchObject({ prompt: 'Review open PRs, skip drafts.', pausedReason: 'Changed by an agent. Check it, then resume it.' })
-  })
-
   it('lets any agent\'s thread change any draft or automation, whoever started its turn; a bot only its own drafts', () => {
     const { drafts, service } = setup()
     const mine = drafts.save({ ...PR_CHECK, project: 'p1' }, { managerThreadId: 'manager' }).draftId
@@ -360,15 +346,12 @@ describe('automation drafts', () => {
     drafts.turnOn(persons)
     const botDraft = drafts.save({ ...PR_CHECK, name: 'Bot idea', project: 'p1' }, { botId: 'bot_1' }).draftId
     expect(drafts.update({ id: mine, name: 'PR check weekly' }, { threadId: 'manager' }).name).toBe('PR check weekly')
-    // The person's automation, from an ordinary chat's agent: changed, and held until the person resumes it.
-    expect(drafts.update({ id: persons, prompt: 'Check the nightly build.' }, { threadId: 'chat-1' })).toMatchObject({ prompt: 'Check the nightly build.', paused: true })
-    service.resumeJob(persons)
-    // A bot: its own draft only; never a person's automation or the manager's draft, and it pauses none of them.
+    expect(drafts.update({ id: persons, prompt: 'Check the nightly build.' }, { threadId: 'chat-1' })).toMatchObject({ prompt: 'Check the nightly build.', enabled: true, paused: false })
     const bot = { botId: 'bot_1' }
     expect(drafts.update({ id: botDraft, name: 'Bot idea 2' }, bot).name).toBe('Bot idea 2')
-    expect(() => drafts.update({ id: persons, prompt: 'x' }, bot)).toThrow(/only the drafts it wrote/)
-    expect(() => drafts.update({ id: mine, prompt: 'x' }, bot)).toThrow(/only the drafts it wrote/)
-    expect(() => drafts.pause({ id: persons }, bot)).toThrow(/pauses only its own schedules/)
+    expect(() => drafts.update({ id: persons, prompt: 'x' }, bot)).toThrow(/own drafts and schedules/)
+    expect(() => drafts.update({ id: mine, prompt: 'x' }, bot)).toThrow(/own drafts and schedules/)
+    expect(() => drafts.pause({ id: persons }, bot)).toThrow(/own drafts and schedules/)
     expect(service.getJob(persons)).toMatchObject({ enabled: true, prompt: 'Check the nightly build.' })
   })
 
@@ -420,10 +403,11 @@ describe('the automation tools', () => {
     const persons = drafts.save({ ...PR_CHECK, name: 'Nightly build', project: 'p1' }, {}).draftId
     drafts.turnOn(persons)
     expect((await named('automation_update').handler({ id: persons, prompt: 'Run the full suite.' }, ctx('chat-1'))).isError).toBeFalsy()
-    expect(service.getJob(persons)).toMatchObject({ prompt: 'Run the full suite.', enabled: false })
-    service.resumeJob(persons)
+    expect(service.getJob(persons)).toMatchObject({ prompt: 'Run the full suite.', enabled: true, permissionCeiling: 'accept_edits' })
     expect((await named('automation_pause').handler({ id: persons }, ctx('chat-1'))).isError).toBeFalsy()
     expect(service.getJob(persons)).toMatchObject({ enabled: false })
+    expect((await named('automation_update').handler({ id: persons, enabled: true }, ctx('chat-1'))).isError).toBeFalsy()
+    expect(service.getJob(persons)).toMatchObject({ enabled: true })
     // The manager's draft, turned on from the chat: no wider than the chat's own mode.
     const managers = drafts.save({ ...PR_CHECK, name: 'Manager', project: 'p1', permissionMode: 'full' }, { managerThreadId: 'manager' }).draftId
     const on = JSON.parse((await named('automation_enable').handler({ draftId: managers }, ctx('chat-1'))).text) as { enabled: boolean }
@@ -431,7 +415,33 @@ describe('the automation tools', () => {
     expect(service.getJob(managers)).toMatchObject({ enabled: true, permissionCeiling: 'accept_edits', permissionMode: 'accept_edits' })
   })
 
-  it('let a bot turn on only the drafts it wrote, or write one and turn it on at once, and keep a draft with problems a draft', async () => {
+  it.each([
+    ['moves the resume time', 1, 2, false],
+    ['clears the resume time', 1, undefined, false],
+    ['keeps an identical timed pause', 1, 1, true],
+    ['keeps a repeated indefinite pause', undefined, undefined, true]
+  ] as const)('%s when pausing an already paused automation', async (_name, oldDays, newDays, unchanged) => {
+    const { drafts, service } = setup()
+    const { draftId } = drafts.save({ ...PR_CHECK, project: 'p1' }, {})
+    drafts.turnOn(draftId)
+    const now = Date.now()
+    const dateIn = (days: number | undefined) => days === undefined ? undefined : new Date(now + days * 86_400_000).toISOString()
+    const pausedAt = new Date(now - 60_000).toISOString()
+    service.pauseJob(draftId, 'Away', dateIn(oldDays))
+    service.updateJob(draftId, { pausedAt })
+
+    const tools: AutomationToolHost = { drafts, isManagerThread: (id) => id === 'manager', botOf: () => undefined }
+    const pause = automationTools({ automations: () => tools } as unknown as AppToolHost).find((tool) => tool.name === 'automation_pause')!
+    const until = dateIn(newDays)
+    const result = await pause.handler({ id: draftId, ...(until ? { until } : {}) }, ctx('manager'))
+    expect(result.isError).toBeFalsy()
+    const saved = service.getJob(draftId)!
+    expect(saved).toMatchObject({ enabled: false, state: 'paused', pausedReason: 'Away' })
+    expect(saved.resumeAt).toBe(until)
+    if (unchanged) expect(saved.pausedAt).toBe(pausedAt)
+  })
+
+  it('let a bot turn on own drafts and schedules, or write one and turn it on at once, and keep a draft with problems a draft', async () => {
     const { drafts, service } = setup()
     const tools: AutomationToolHost = { drafts, isManagerThread: (id) => id === 'manager', botOf: (id) => (id === 'bot-thread' ? 'bot_1' : id === 'bot2-thread' ? 'bot_2' : undefined) }
     const enable = automationTools({ automations: () => tools } as unknown as AppToolHost).find((tool) => tool.name === 'automation_enable')!
@@ -477,7 +487,7 @@ describe('the tool list', () => {
     const { registry } = createAppToolRegistry({ host, engine: { delegations: { getLineage: () => undefined } } as never })
     const names = (threadId: string) => registry.listForThread(threadId, 'manage').map((tool) => tool.name)
     expect(names('t1')).not.toContain('schedule_list')
-    host.schedules = { jobLimits: () => ({ maxActive: 10, minIntervalMinutes: 15, lifetimeDays: 7 }) } as AppToolHost['schedules']
+    host.schedules = { jobLimits: () => ({ minIntervalMinutes: 1 }) } as AppToolHost['schedules']
     expect(names('t1')).toEqual(expect.arrayContaining(['schedule_list', 'schedule_create', 'schedule_update', 'schedule_pause', 'schedule_run']))
     expect(names('t1')).not.toContain('automation_draft_save')
     expect(names('manager')).toEqual(expect.arrayContaining(['automation_draft_save', 'automation_ask', 'automation_list', 'automation_update', 'automation_pause']))

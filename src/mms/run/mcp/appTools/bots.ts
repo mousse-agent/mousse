@@ -2,7 +2,7 @@ import { pageSetting } from '../../../bots/pageChecks'
 import { guardPackText, MEMORY_SECRET_MARKER } from '../../../bots/memory/guard'
 import { createHash } from 'node:crypto'
 import { Type, type Tool } from '@earendil-works/pi-ai'
-import { BOT_DEPTHS, BOT_WORK_LEVELS, MAX_BOT_DESCRIPTION_CHARS, MAX_BOT_NAME_CHARS, MAX_BOT_SCHEDULES, type BotDepth, type BotLane, type BotModelPick, type BotModelSlotKey, type BotModelSlots, type BotSchedule, type BotWorkLevel } from '../../../../shared/bots/personal/definition'
+import { BOT_DEPTHS, BOT_WORK_LEVELS, MAX_BOT_DESCRIPTION_CHARS, MAX_BOT_NAME_CHARS, type BotDepth, type BotLane, type BotModelPick, type BotModelSlotKey, type BotModelSlots, type BotSchedule, type BotWorkLevel } from '../../../../shared/bots/personal/definition'
 import { entriesOf, modelsNamedBy, namedOn, ownerNamesModel, pickReasonText, pickSourceOf, plainLabel, workLevelOf, type BotModelRows, type NamedModel } from '../../../../shared/bots/personal/modelSlots'
 import type { BotModelOption, BotWorkChoices } from '../../../../shared/bots/personal/methods'
 import { BOT_CARD_TOOL, BOT_IMAGE_TOOL, BOT_MCP_LIST_TOOL, BOT_OWNER_NAME_TOOL, BOT_PROFILE_TOOL, BOT_QUESTION_ANSWER_TOOL, BOT_QUESTION_TOOL, BOT_QUESTION_WITHDRAW_TOOL } from '../../../../shared/bots/personal/manifest'
@@ -160,7 +160,7 @@ export const BOT_TOOLS: Tool[] = [
       when: WHEN,
       onlyIfChanged: Type.Optional(Type.Object({ url: Type.String({ description: 'The public http or https page to check, without credentials. Redirects are not followed.' }), contains: Type.Optional(Type.String({ maxLength: 200, description: 'Optional plain text to match case-insensitively; compare a 4,000-character window around its first match. Missing text compares as empty.' })) })),
       prompt: Type.Optional(Type.String({ description: 'What to do on each run, in your own words. Give prompt or say. If it has an end condition, state it here.' })),
-      say: Type.Optional(Type.String({ maxLength: 500, description: 'A fixed line to say with no model run, in place of prompt. say is only available in a turn your owner’s message or tap started.' })),
+      say: Type.Optional(Type.String({ maxLength: 500, description: 'A fixed line to say with no model run, in place of prompt. Use it for a task your owner authorized, including standing work.' })),
       until: Type.Optional(Type.String({ description: 'A local date (through that day) or date and time on this computer, such as 2026-11-21 or 2026-11-21T18:00.' }))
     })
   },
@@ -828,7 +828,6 @@ export function botTools(deps?: () => BotAppToolDeps | undefined): MousseTool[] 
         const call = botCall(deps, ctx)
         if (isOutcome(call)) return call
         if (call.lane !== 'chat') return error(OWNER_ONLY)
-        if (args.say !== undefined && call.memoryLane !== 'chat') return error('Only a turn your owner’s message or tap started can set a fixed line. Use prompt instead of say here.')
         if (args.onlyIfChanged) {
           if (args.say !== undefined) return error('onlyIfChanged cannot be combined with say.')
           try { pageSetting(args.onlyIfChanged as import('../../../bots/pageChecks').PageSetting) } catch (cause) { return error(cause instanceof Error ? cause.message : String(cause)) }
@@ -837,8 +836,6 @@ export function botTools(deps?: () => BotAppToolDeps | undefined): MousseTool[] 
         try { prompt = schedulePrompt(args as { prompt?: string; say?: string }) } catch (failure) { return error(failure instanceof Error ? failure.message : String(failure)) }
         const problem = botScheduleProblem(args.when, prompt)
         if (problem) return error(problem)
-        if (call.deps.host.schedules.list(call.botId).length >= MAX_BOT_SCHEDULES)
-          return error(`You already have ${MAX_BOT_SCHEDULES} schedules, a ceiling only a runaway reaches: nothing was added. Check for schedules you added by mistake (bot_schedule_list) and tell your owner.`)
         const when = args.when as BotSchedule['when']
         try {
           const added = call.deps.host.schedules.add(call.botId, { when: when.kind === 'interval' ? { kind: 'interval', minutes: when.minutes } : { kind: 'cron', expr: when.expr.trim() }, ...(args.say !== undefined ? { say: args.say as string } : { prompt }), ...(args.until !== undefined ? { until: args.until as string } : {}), ...(args.onlyIfChanged ? { onlyIfChanged: args.onlyIfChanged as import('../../../bots/pageChecks').PageSetting } : {}) }, call.activationId)

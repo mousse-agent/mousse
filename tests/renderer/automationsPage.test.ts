@@ -201,7 +201,7 @@ function api(index: AutomationIndex, jobs: ScheduledJob[]) {
       resume: vi.fn(async () => null),
       run: vi.fn(async () => null),
       extend: vi.fn(async () => null),
-      settings: { get: vi.fn(async () => ({ agentJobMaxActive: 10, agentJobMinIntervalMinutes: 15, agentJobLifetimeDays: 7 })) },
+      settings: { get: vi.fn(async () => ({ agentJobMinIntervalMinutes: 1 })) },
       webhook: { enable: vi.fn(), rotate: vi.fn(), disable: vi.fn(), deliveries: vi.fn(async () => ({ deliveries: [], url: '' })) }
     },
     personalBots: { onChanged: vi.fn(() => () => undefined) },
@@ -439,11 +439,14 @@ describe('Edit details, from the inbox', () => {
     expect($('[data-testid="request-row"]')).not.toBeNull()
   })
 
-  it('a said line always tells and shows its end on the Automations page', async () => {
-    const stored = job({ id: 'b--s', name: 'Pills', prompt: 'Say exactly: Take your pills', schedule: { kind: 'interval', minutes: 60 }, threadId: 'bot-schedule:b', bot: { botId: 'b', scheduleId: 's', createdBy: 'bot', say: 'Take your pills' }, expiresAt: '2030-11-21T23:59:59.999Z' })
+  it.each([
+    [true, 'Always, like a reminder'],
+    [false, 'With other bot notifications']
+  ])('shows notification timing and the end for a fixed line (owner asked: %s)', async (ownerAsked, notification) => {
+    const stored = job({ id: 'b--s', name: 'Pills', prompt: 'Say exactly: Take your pills', schedule: { kind: 'interval', minutes: 60 }, threadId: 'bot-schedule:b', bot: { botId: 'b', scheduleId: 's', createdBy: 'bot', say: 'Take your pills', ownerAsked }, expiresAt: '2030-11-21T23:59:59.999Z' })
     await mount([item({ key: 'job:b--s', name: 'Pills', who: { kind: 'bot', name: 'Pip', look: { colour: 'teal', accessory: 'none' } }, mayIsGrant: true, link: { kind: 'job', jobId: 'b--s', botId: 'b' } })], [stored])
     await openForm('job:b--s')
-    expect(document.body.textContent).toContain('Always, like a reminder')
+    expect(document.body.textContent).toContain(notification)
     expect($('[aria-labelledby$="tell-label"]')).toBeNull()
     expect($('[data-testid="automation-bot-end"]')?.textContent).toContain('Ends')
   })

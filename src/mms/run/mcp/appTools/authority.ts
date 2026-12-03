@@ -99,7 +99,7 @@ const WRITE_CAPABILITY: Readonly<Record<ToolAccess, string>> = {
  * this computer, or change how Mousse looks. Every other tool stays as open to it as to any run.
  */
 export const WEBHOOK_ROOTED_REFUSED: ReadonlySet<string> = new Set([
-  'schedule_create', 'schedule_update', 'schedule_run', 'automation_enable', 'computer_use_request', 'theme_set', 'create_quick_action'
+  'schedule_create', 'schedule_update', 'schedule_run', 'automation_enable', 'automation_update', 'computer_use_request', 'theme_set', 'create_quick_action'
 ])
 
 /** The refusal of a `WEBHOOK_ROOTED_REFUSED` tool in a run a webhook's tree holds. */
