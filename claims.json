@@ -27,6 +27,19 @@
       "expiresAt": "2026-12-03T12:25:18.147Z"
     },
     {
+      "task": "file-link-context-menu",
+      "session": "Animatrix-f281f5",
+      "machine": "Animatrix",
+      "branch": "file-link-context-menu",
+      "paths": [
+        "src/renderer/components/FileLinkMenu.tsx",
+        "src/renderer/chat/components/agent-elements/markdown.tsx",
+        "src/renderer/components/FilesPanel.tsx"
+      ],
+      "claimedAt": "2026-12-03T19:41:55.504Z",
+      "expiresAt": "2026-12-03T21:41:55.504Z"
+    },
+    {
       "task": "files-3d-preview",
       "session": "Animatrix-017b04",
       "machine": "Animatrix",
