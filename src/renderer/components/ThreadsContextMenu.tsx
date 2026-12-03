@@ -407,6 +407,8 @@ export interface BotRowMenuTarget {
   muted: boolean
   hidden: boolean
   checklistHidden: boolean
+  /** Whether the bot currently has checklist items (`Boolean(bot.tasks?.length)`). */
+  hasChecklist?: boolean
   /** The bot's computer, when it is another one and offline now: what needs it is greyed out and says so. */
   offlineComputer?: string
   /**
@@ -446,7 +448,7 @@ export function BotRowMenu({ x, y, target, onClose, onAction }: { x: number; y: 
         : item('unread', <Mail />, 'Mark as unread')}
       {item('mute', target.muted ? <Bell /> : <BellOff />, target.muted ? 'Unmute notifications' : 'Mute notifications')}
       {item('hide', target.hidden ? <Eye /> : <EyeOff />, target.hidden ? 'Unhide' : 'Hide', { title: target.hidden ? undefined : 'Filter → Show hidden brings it back' })}
-      {item('checklist', target.checklistHidden ? <Eye /> : <EyeOff />, target.checklistHidden ? 'Show checklist' : 'Hide checklist')}
+      {(target.hasChecklist || target.checklistHidden) && item('checklist', target.checklistHidden ? <Eye /> : <EyeOff />, target.checklistHidden ? 'Show checklist' : 'Hide checklist')}
       {setup && (
         <>
           <Separator />

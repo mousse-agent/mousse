@@ -163,7 +163,7 @@ describe('one Bots list', () => {
   it('with Full bot access there, its row menu sets it up from here', async () => {
     await show([local, remote({ lives: { ...LAPTOP, level: 'full' } })])
     const items = await rowMenu()
-    expect(items.map((item) => item.textContent)).toEqual(['Pin', 'Mark as unread', 'Mute notifications', 'Hide', 'Hide checklist', ...SETUP])
+    expect(items.map((item) => item.textContent)).toEqual(['Pin', 'Mark as unread', 'Mute notifications', 'Hide', ...SETUP])
     expect(greyed(items)).toEqual([])
     expect(items.find((item) => item.textContent === 'Make private')!.title).toBe('Only Laptop and this computer reach it. Change it in About.')
     await click(items.find((item) => item.textContent === 'Pause'))
@@ -226,7 +226,7 @@ describe('the chat of a bot of another computer', () => {
     expect(button('Resume', host.querySelector('.bot-paused-line')!)).toBeUndefined()
     await click(button('Bot menu'))
     const items = [...host.querySelectorAll<HTMLElement>('.bot-menu [role="menuitem"]')]
-    expect(items.map((item) => item.textContent)).toEqual(['About this bot', 'Find in chat', 'Hide checklist', 'Rename', 'Change look', 'Resume', 'Move to another computer…', 'Make private', 'Delete bot'])
+    expect(items.map((item) => item.textContent)).toEqual(['About this bot', 'Find in chat', 'Rename', 'Change look', 'Resume', 'Move to another computer…', 'Make private', 'Delete bot'])
     expect(items.filter((item) => item.getAttribute('aria-disabled') === 'true').map((item) => [item.textContent, item.title])).toEqual(
       ['About this bot', 'Rename', 'Change look', 'Resume', 'Move to another computer…', 'Make private', 'Delete bot'].map((label) => [label, 'Needs Full bot access on Laptop']))
     await click(items.find((item) => item.textContent === 'Rename'))

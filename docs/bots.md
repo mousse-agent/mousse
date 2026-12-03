@@ -746,9 +746,9 @@ Every bot has `secret_request` without asking, `secret_fetch` in its chat and it
 
 Every bot has `create_quick_action` without asking: a button in the owner's Actions list that sends a message or runs a command when they press it. A thread's agent asks first unless its permission mode allows edits, as for any edit; a bot adds it without asking, with the same checks. Main turns only. It is no longer a permission; a grant that still lists `quick_actions` loads unchanged and gives nothing more.
 
-## Its task list
+## Its checklist
 
-`task_create`, `task_list` and `task_update` keep a checklist on the turn's own thread, as a thread's agent does. They act on nothing else, so like memory they are always on and never grantable, in main turns and subagents (`BOT_TASK_TOOLS`), never a consult.
+A bot's checklist (`BotSummary.tasks`) is built from its open items in `BotMemoryStore` (`asks_save` and `item_save` / `item_list`), rather than the thread task queue tools (`task_create`, `task_list`, `task_update`, which are for regular threads only).
 
 ## What a bot does differently from a thread
 

@@ -23,7 +23,13 @@ const FOLD_TIMING: KeyframeAnimationOptions = {
 function isFoldTransition(animation: Animation): boolean {
   const property = (animation as Animation & { transitionProperty?: string })
     .transitionProperty;
-  return typeof property === "string" && property.endsWith("height");
+  // The input folds its height; the background-work row also folds its padding and border.
+  return (
+    typeof property === "string" &&
+    (property.endsWith("height") ||
+      property.startsWith("padding") ||
+      property === "border-bottom-width")
+  );
 }
 
 /**

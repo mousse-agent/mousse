@@ -181,11 +181,11 @@ describe('the Bots section', () => {
     await show([summary('m', { name: 'Mousse', builtIn: 'mousse' })], [], false)
     await act(async () => { button('Message Mousse')!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 40, clientY: 60 })) })
     expect([...document.querySelectorAll('[role="menu"][aria-label="Mousse menu"] [role="menuitem"]')].map((item) => item.textContent))
-      .toEqual(['Pin', 'Mark as unread', 'Mute notifications', 'Hide', 'Hide checklist', 'About this bot', 'Rename', 'Change look', 'Pause'])
+      .toEqual(['Pin', 'Mark as unread', 'Mute notifications', 'Hide', 'About this bot', 'Rename', 'Change look', 'Pause'])
   })
 
-  it('a right-click on a bot opens its menu, which hides its checklist and shows it again', async () => {
-    await show([summary('a', { name: 'Inbox helper' })], [], false)
+  it('a right-click on a bot opens its menu, hides its checklist when it has items, and omits Hide checklist when empty', async () => {
+    await show([summary('a', { name: 'Inbox helper', tasks: [{ id: 'i1', text: 'Sort mail', status: 'pending' }] })], [], false)
     const menuItems = () => [...document.querySelectorAll('[role="menu"][aria-label="Inbox helper menu"] [role="menuitem"]')].map((item) => item.textContent)
     const rightClick = async () => { await act(async () => { button('Message Inbox helper')!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 40, clientY: 60 })) }) }
     try {
@@ -196,6 +196,15 @@ describe('the Bots section', () => {
       expect(JSON.parse(localStorage.getItem('mousse-bot-checklist-hidden')!)).toEqual(['a'])
       await rightClick()
       expect(menuItems()).toContain('Show checklist')
+
+      // Even when items clear while hidden, Show checklist stays offered; once unhidden without items, Hide checklist is gone.
+      fake.bots = [summary('a', { name: 'Inbox helper' })]
+      await act(async () => { fake.emit.changed('a') })
+      await rightClick()
+      expect(menuItems()).toContain('Show checklist')
+      await click([...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((item) => item.textContent === 'Show checklist'))
+      await rightClick()
+      expect(menuItems()).toEqual(['Pin', 'Mark as unread', 'Mute notifications', 'Hide', 'About this bot', 'Rename', 'Change look', 'Pause', 'Delete bot'])
     } finally {
       setBotChecklistHidden('a', false)
     }

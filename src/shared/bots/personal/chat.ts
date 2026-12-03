@@ -276,8 +276,8 @@ export interface BotSummary {
   /** Background commands it runs now (`watch_start`), oldest first: the chat's Background work, each with Stop. Absent from older services and while none runs. */
   watchers?: BotWatcherItem[]
   /**
-   * Its checklist (`task_create`, `task_update`): the tasks of its chat's thread, then of the threads its work runs in now,
-   * oldest first and at most `BOT_TASKS_SHOWN`. Absent from older services and while it keeps none.
+   * Its checklist from its open items (`asks_save`, `item_save`), oldest first and at most `BOT_TASKS_SHOWN`. Absent
+   * from older services and while it keeps no open item.
    */
   tasks?: BotTaskItem[]
   /**
@@ -305,11 +305,13 @@ export interface BotSummary {
 /** How many of a bot's tasks its summary carries. */
 export const BOT_TASKS_SHOWN = 50
 
-/** One line of a bot's checklist: its words, how far it is, and the bot's last short note on it. */
+/** One line of a bot's checklist: its words, how far it is, optional item stage, and the bot's last short note on it. */
 export interface BotTaskItem {
   id: string
   text: string
   status: import('../../types').TaskStatus
+  /** The open-item stage (`todo`, `investigating`, `building`, `in_dev`, `approved`, `waiting`, `done`, `dropped`). Absent from older services. */
+  stage?: import('./items').BotItemState
   /** The bot's latest short progress or failure note. */
   note?: string
 }

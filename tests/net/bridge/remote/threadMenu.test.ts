@@ -168,6 +168,40 @@ describe('the thread menu from a phone', () => {
     expect(mms.threads.getThread(thread.id)?.name).toBe('Fix the login page')
   })
 
+  it('preserves the current title and returns a clear message when both regeneration attempts repeat it', async () => {
+    const { mms, api } = await profile()
+    const thread = mms.threads.createThread('OAuth redirect state')
+    mms.threads.updateThreadMeta(thread.id, { titleSource: 'auto' })
+    mms.threads.mutateThreadData(thread.id, () => ({
+      messages: [
+        { id: 'm1', role: 'user', content: 'Please fix the OAuth loop', timestamp: '2026-12-01T14:57:48.000Z' },
+        { id: 'm2', role: 'assistant', content: 'The state parameter is lost.', timestamp: '2026-12-01T14:57:50.000Z' }
+      ]
+    }))
+    mms.settings.set({
+      title: {
+        ...mms.settings.get().title,
+        llmProvider: 'claude-subscription',
+        model: 'haiku',
+        instanceId: 'claude'
+      }
+    })
+    const oneShot = vi
+      .spyOn(mms.orchestrator['harness'], 'oneShot')
+      .mockResolvedValueOnce({ text: 'oauth redirect state' })
+      .mockResolvedValueOnce({ text: 'OAuth: redirect-state!' })
+
+    expect(await call(api, 'threads.regenerateTitle', { threadId: thread.id })).toEqual({
+      ok: false,
+      error: 'No different title was generated. Kept the current title.'
+    })
+    expect(oneShot).toHaveBeenCalledTimes(2)
+    expect(mms.threads.getThread(thread.id)).toMatchObject({
+      name: 'OAuth redirect state',
+      titleSource: 'auto'
+    })
+  })
+
   it('regenerates a remote thread that started with "hi" from its substantive turns and refuses an unknown thread', async () => {
     const { mms, api } = await profile()
     mms.settings.set({ title: { ...mms.settings.get().title, mode: 'off', llmProvider: '', model: '' } })

@@ -7,6 +7,8 @@ export interface TodoEntry {
   id: string
   text: string
   status: TodoStatus
+  /** Optional stage label overriding the default status label (e.g. a bot item's stage). */
+  label?: string
   /** A short note on it (a bot's last progress line). */
   note?: string
 }
