@@ -110,6 +110,27 @@
       ],
       "claimedAt": "2026-12-03T06:37:30.648Z",
       "expiresAt": "2026-12-03T08:37:30.648Z"
+    },
+    {
+      "task": "thread-tool-discovery-and-bot-reach",
+      "session": "Animatrix-99cd83",
+      "machine": "Animatrix",
+      "branch": "thread-tool-discovery-and-bot-reach",
+      "paths": [
+        "src/mms/run/mcp/instructions.ts",
+        "src/mms/run/mcp/appTools/thread.ts",
+        "src/mms/run/mcp/appTools/taggedBots.ts",
+        "src/mms/run/mcp/appTools/index.ts",
+        "src/mms/run/mcp/appTools/addressedCall.ts",
+        "src/mms/bots/seams.ts",
+        "docs/bots.md",
+        "docs/plans/tool-api.md",
+        "tests/run/threadSendTaggedBot.test.ts",
+        "tests/run/delegationGuidance.test.ts",
+        "tests/run/mcpRelayTurnStart.test.ts"
+      ],
+      "claimedAt": "2026-12-03T07:04:09.389Z",
+      "expiresAt": "2026-12-03T09:04:09.389Z"
     }
   ]
 }
