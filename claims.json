@@ -111,6 +111,24 @@
       "expiresAt": "2026-12-03T12:30:33.181Z"
     },
     {
+      "task": "remove-schedule-automation-limits",
+      "session": "Animatrix-ee738e",
+      "machine": "Animatrix",
+      "branch": "remove-schedule-automation-limits",
+      "paths": [
+        "src/shared/agentJobLimits.ts",
+        "src/mms/scheduled",
+        "src/mms/run/mcp/appTools/schedules.ts",
+        "src/mms/run/mcp/appTools/automations.ts",
+        "src/mms/automations/AutomationDrafts.ts",
+        "src/mms/bots/activation/BotEngine.ts",
+        "src/mms/bots/chat/BotChatService.ts",
+        "src/mms/orchestrator/OrchestratorService.ts"
+      ],
+      "claimedAt": "2026-12-03T10:30:42.672Z",
+      "expiresAt": "2026-12-03T12:30:42.672Z"
+    },
+    {
       "task": "remove-wake-watch-monitor-limits",
       "session": "Animatrix-dd42ce",
       "machine": "Animatrix",
