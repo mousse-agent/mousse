@@ -35,6 +35,8 @@ import { EditorSshSettings } from '../devices/EditorSshSettings'
 import { UndoSetupDialog, UpdateRemoteDialog } from '../devices/SshRecordDialogs'
 import { RemoteUpdateDialog } from '../devices/RemoteUpdateDialog'
 import { WorkHereRow } from '../devices/WorkHereRow'
+import { DeviceNickname, saveDeviceNickname } from './DeviceNickname'
+import { readSelfNickname } from '../../lib/deviceNicknames'
 import { errorText } from '../devices/useDaemonCall'
 import type { RowMenuItem } from '../integrations/RowMenu'
 import { MousseIdAccount } from '../MousseIdAccount'
@@ -144,6 +146,9 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
   const v1On = legacyOn(v1)
   const v1Ready = v1On && !!v1?.self && v1?.keystore === 'unlocked'
   const { devices: nodes } = useComputers(!!status?.on || v1Ready)
+  const selfName = useAppStore((state) => state.appInfo?.deviceName)
+  const realSelfName = useAppStore((state) => state.appInfo?.realDeviceName)
+  const selfNickname = useAppStore((state) => state.selfNickname)
   const current = useUpdateStore((s) => s.currentVersion) || undefined
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -695,6 +700,7 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
     return {
       node: device.node,
       name: device.name,
+      ...(device.realName ? { realName: device.realName } : {}),
       idTip: `Id ${device.shortId}`,
       icon: device.deviceKind === 'phone' ? <Smartphone size={16} /> : <Laptop size={16} />,
       direction: directionOf(sides),
@@ -780,6 +786,7 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
     return {
       node: device.node,
       name: device.name,
+      ...(device.realName ? { realName: device.realName } : {}),
       icon: device.kind === 'phone' ? <Smartphone size={16} /> : <Laptop size={16} />,
       direction: directionOf(sides),
       status: state.warn
@@ -1013,7 +1020,12 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
   const engineWorkHere = status?.workOnThreads !== undefined
   const workHere = engineWorkHere ? status?.workOnThreads : v1Ready ? v1?.workOnThreads : undefined
   const unlock = !!v1?.self && locked
-  const thisComputer = workHere !== undefined || unlock
+  // A name for a device, this computer included (`self`), shown on this computer only; every list here reads it again.
+  const rename = async (node: string, name: string | undefined) => {
+    await saveDeviceNickname(node, name)
+    read()
+    await Promise.allSettled([refreshComputers(), reloadLegacy(), readSelfNickname()])
+  }
 
   // Reach: the old networking's ways in and relays, only where they are on or set today.
   const oldWays = legacyAddonsOn(legacy) || legacy.records.tailscale?.action === 'serve'
@@ -1119,7 +1131,7 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
         )}
         {notices.length > 0 && <SettingsGroup className="devices-group engine-group">{notices}</SettingsGroup>}
         {entries.length > 0 ? (
-          <DevicesPane entries={entries} selected={selected} onSelect={setSelected} busy={busy} />
+          <DevicesPane entries={entries} selected={selected} onSelect={setSelected} busy={busy} onRename={rename} />
         ) : (
           switchOn && <p className="settings-muted devices-note">No devices yet.</p>
         )}
@@ -1133,29 +1145,39 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
       {/* Invitations stay open after their dialog closes: each with Copy, Revoke and its Allow. */}
       {status && <ActiveInvites status={status} onChanged={read} />}
 
-      {thisComputer && (
-        <SettingsGroup
-          title="This computer"
-          icon={Monitor}
-          className="devices-group"
-        >
-          {workHere !== undefined && (
-            <WorkHereRow
-              anchor="devices-inbound"
-              on={workHere}
-              busy={busy}
-              onChange={(next) =>
-                void action(engineWorkHere ? 'netEngine.workOnThreads' : 'bridge.workOnThreads', {
-                  enabled: next
-                })
-              }
+      <SettingsGroup
+        title="This computer"
+        icon={Monitor}
+        className="devices-group"
+      >
+        <SettingsRow
+          anchor="devices-this-name"
+          title="Name"
+          control={
+            <DeviceNickname
+              name={selfName ?? 'This computer'}
+              realName={selfNickname ? realSelfName : undefined}
+              disabled={busy}
+              onSave={(name) => rename('self', name)}
             />
-          )}
-          {unlock && (
-            <LegacyUnlockRow busy={busy} onUnlock={(passphrase) => void action('net.unlock', { passphrase })} />
-          )}
-        </SettingsGroup>
-      )}
+          }
+        />
+        {workHere !== undefined && (
+          <WorkHereRow
+            anchor="devices-inbound"
+            on={workHere}
+            busy={busy}
+            onChange={(next) =>
+              void action(engineWorkHere ? 'netEngine.workOnThreads' : 'bridge.workOnThreads', {
+                enabled: next
+              })
+            }
+          />
+        )}
+        {unlock && (
+          <LegacyUnlockRow busy={busy} onUnlock={(passphrase) => void action('net.unlock', { passphrase })} />
+        )}
+      </SettingsGroup>
 
       {status && (
         <EnginePlusGroup status={status} read={read} />

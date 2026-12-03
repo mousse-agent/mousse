@@ -511,7 +511,7 @@ export class BridgeProfileService {
       policy: rt.policy,
       audit: rt.audit,
       clock: this.clock,
-      name: (node) => deviceLabelOf(rt.identity, node),
+      name: (node) => deviceLabelOf(rt.identity, node, (other) => this.peers.nicknameOf(other)),
       // Read again when a person answers: a device that was revoked, or lost Works on threads, is not allowed here.
       stillAsking: async (node) => {
         const view = (await this.peers.nodes()) as {
@@ -552,7 +552,7 @@ export class BridgeProfileService {
           channel: 'protocol:event',
           data: {
             type: 'ui.notify',
-            data: { kind: 'remote-editor', device: deviceNameOf(rt.identity, node) }
+            data: { kind: 'remote-editor', device: this.peers.nicknameOf(node) ?? deviceNameOf(rt.identity, node) }
           }
         })
       )

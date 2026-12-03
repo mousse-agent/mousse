@@ -23,6 +23,7 @@ import type { MmsProfileServices } from '../../MmsProfileServices'
 import { DomainRpcError } from '../../protocol/domainRegistry'
 import type { NodePolicy, NodePolicyChange } from '../../net/store/nodePolicy'
 import type { PeerRow } from '../peers'
+import { withRealName } from '../deviceNicknames'
 
 /** What the host reads and changes: the same owner functions this computer's own Devices page calls. */
 export interface DevicesHostPorts {
@@ -291,11 +292,12 @@ export function devicesHostPorts(
       return false
     }
   }
-  const engineDevices = (): NetEngineDevice[] => (engineOn() ? services.netEngine.status().devices : [])
+  // Another computer reads these: each device under its own name, never a nickname given on this computer.
+  const engineDevices = (): NetEngineDevice[] => (engineOn() ? services.netEngine.status().devices.map(withRealName) : [])
   return {
     policy,
     workOnThreads: () => services.net.nodePolicyConfig().workOnThreads !== false,
-    rows: async () => (await services.peers.nodes()).nodes,
+    rows: async () => (await services.peers.nodes()).nodes.map(withRealName),
     engineDevices,
     isComputer: (node) => {
       try {

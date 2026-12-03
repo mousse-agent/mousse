@@ -510,6 +510,8 @@ export const BRIDGE_HELP = `Usage:
   mousse-cli bridge nodes
   mousse-cli bridge revoke <node-id>
   mousse-cli bridge rename <node-id> <name>
+  mousse-cli bridge nickname <node-id>|self <name>|--clear
+  mousse-cli bridge nicknames
   mousse-cli bridge block <node-id>
   mousse-cli bridge unblock <node-id>
   mousse-cli bridge connect <node-id>
@@ -552,6 +554,10 @@ connected here gets nothing from it, and two computers open no session until eac
 other. Disconnect ends the device's streams and editor connections here; what it started runs on.
 caps settings is "works on threads"; it is refused for a device not known to be a computer.
 revoke and rename require the nod_ identifier shown by bridge nodes.
+nickname gives a device a name on this computer only (self is this computer): this computer's
+windows and CLI show it in place of the device's own name, which stays the same on the list and on
+your other computers. It works on any computer. --clear goes back to the device's own name.
+nicknames lists the names given here.
 An invite without --caps is for another computer: read, chat, write and settings
 ("works on threads"). Name --caps read,chat,write for a device that should not.
 bridge nodes also reports each device's version, the route in use, every known

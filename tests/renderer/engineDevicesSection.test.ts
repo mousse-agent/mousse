@@ -1726,3 +1726,80 @@ describe('the other direction of a one-way pairing', () => {
     expect(d.called('netEngine.access.answer').at(-1)).toEqual({ node: 'n1', request: 'r2', yes: false })
   })
 })
+
+describe('Settings → Devices, a name on this computer only', () => {
+  /** The daemon keeps the nicknames and lists each device under its nickname, its own name beside it. */
+  function withNicknames(devices: NetEngineDevice[]) {
+    const names: { self?: string; nodes: Record<string, string> } = { nodes: {} }
+    const listed = () =>
+      devices.map((item) => (names.nodes[item.node] ? { ...item, name: names.nodes[item.node]!, realName: item.name } : item))
+    const d = daemon(
+      { devices: listed() },
+      {
+        'bridge.nickname': ({ node, name }: { node: string; name: string | null }) => {
+          if (node === 'self') names.self = name ?? undefined
+          else if (name) names.nodes[node] = name
+          else delete names.nodes[node]
+          d.state.status = { ...d.state.status, devices: listed() }
+          return names
+        },
+        'bridge.nicknames': () => names
+      }
+    )
+    return d
+  }
+  const press = async (input: HTMLInputElement, key: string) => {
+    await act(async () => {
+      input.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }))
+    })
+    await flush()
+  }
+  const field = () => host.querySelector<HTMLInputElement>('input.device-nickname-input')!
+
+  it('renames a device from its detail, shows the new name in the list, and goes back to its own name', async () => {
+    const d = withNicknames([device({ node: 'n1' })])
+    await mount()
+    await choose('Studio')
+    await click(button('Rename Studio on this computer'))
+    await type(field(), 'Render box')
+    await press(field(), 'Enter')
+    expect(d.called('bridge.nickname')).toEqual([{ node: 'n1', name: 'Render box' }])
+    expect(rowText('n1')).toContain('Render box')
+    expect(field()).toBeNull()
+
+    await click(button('Use its own name, Studio'))
+    expect(d.called('bridge.nickname').at(-1)).toEqual({ node: 'n1', name: null })
+    expect(rowText('n1')).toContain('Studio')
+    expect(button('Use its own name, Studio')).toBeUndefined()
+  })
+
+  it('cancels with Escape, saving nothing', async () => {
+    const d = withNicknames([device({ node: 'n1' })])
+    await mount()
+    await choose('Studio')
+    await click(button('Rename Studio on this computer'))
+    await type(field(), 'Render box')
+    await press(field(), 'Escape')
+    expect(d.called('bridge.nickname')).toEqual([])
+    expect(rowText('n1')).toContain('Studio')
+  })
+
+  it('renames this computer, which the whole window then calls by that name, and an empty name goes back', async () => {
+    useAppStore.setState({ appInfo: null, selfNickname: undefined })
+    useAppStore.getState().setAppInfo({ platform: 'win32', repoRoot: '', llmProvider: 'x', deviceName: 'DESK-PC' })
+    const d = withNicknames([])
+    await mount()
+    await click(button('Rename DESK-PC on this computer'))
+    await type(field(), 'Home PC')
+    await click(button('Save name'))
+    expect(d.called('bridge.nickname')).toEqual([{ node: 'self', name: 'Home PC' }])
+    expect(useAppStore.getState().appInfo?.deviceName).toBe('Home PC')
+    expect(useAppStore.getState().appInfo?.realDeviceName).toBe('DESK-PC')
+
+    await click(button('Rename Home PC on this computer'))
+    await type(field(), '  ')
+    await click(button('Save name'))
+    expect(d.called('bridge.nickname').at(-1)).toEqual({ node: 'self', name: null })
+    expect(useAppStore.getState().appInfo?.deviceName).toBe('DESK-PC')
+  })
+})
