@@ -65,19 +65,6 @@
       "expiresAt": "2026-12-02T21:31:20.694Z"
     },
     {
-      "task": "fix/engine-remote-usage-history",
-      "session": "Animatrix-bd691e",
-      "machine": "Animatrix",
-      "branch": "new-thread-project-checkout",
-      "paths": [
-        "src/shared/bridge/routed.ts",
-        "src/shared/net/accessClasses.ts",
-        "src/mms/bridge/hub/engine.ts"
-      ],
-      "claimedAt": "2026-12-03T07:24:36.463Z",
-      "expiresAt": "2026-12-03T09:24:36.463Z"
-    },
-    {
       "task": "keep-composer-shield-visible",
       "session": "Animatrix-bdee52",
       "machine": "Animatrix",
