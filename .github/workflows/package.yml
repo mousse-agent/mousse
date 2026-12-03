@@ -400,6 +400,9 @@ jobs:
           key: voice-engine-${{ runner.os }}-${{ runner.arch }}-rust-1.96.0-${{ hashFiles('native/voice-engine/Cargo.lock', 'native/voice-engine/Cargo.toml', 'native/voice-engine/build.rs', 'native/voice-engine/src/**') }}
           restore-keys: voice-engine-${{ runner.os }}-${{ runner.arch }}-rust-1.96.0-
       - run: npm run dist:mac -- "--$ARCH"
+        env:
+          # The Intel runner's default Node heap is too small for the packaging typecheck.
+          NODE_OPTIONS: --max-old-space-size=4096
       - name: Check the signature and that the bundled CLI reports the version
         run: |
           app=$(echo release/mac*/Mousse.app)

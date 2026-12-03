@@ -549,7 +549,9 @@ export function AutomationDetail({
         </FormRow>
 
         <FormRow label="Tell me" labelId={id('tell-label')}>
-          {job.bot?.say !== undefined ? <span className="automation-form-value">Always, like a reminder</span> : <Select<TellMe>
+          {job.bot?.say !== undefined ? (
+            <span className="automation-form-value">{job.bot.ownerAsked === false ? 'With other bot notifications' : 'Always, like a reminder'}</span>
+          ) : <Select<TellMe>
             id={id('tell')}
             ariaLabelledBy={id('tell-label')}
             className="automation-field-select"

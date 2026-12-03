@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { BOT_WORK_ONLY_TOOLS, BOT_WORK_TOOLS } from '../../src/shared/bots/personal/manifest'
 import { BOT_TURN_WINDOW_MS } from '../../src/shared/bots/personal/definition'
 import { rollUpChips } from '../../src/shared/bots/personal/chips'
-import { BOT_FAILURE_PAUSE_STREAK, BOT_JOURNAL_ERROR, BotEngine, roomText, sayOnce } from '../../src/mms/bots/activation/BotEngine'
+import { BOT_JOURNAL_ERROR, BotEngine, roomText, sayOnce } from '../../src/mms/bots/activation/BotEngine'
 import { reminderLabel, reminderTime } from '../../src/mms/run/mcp/appTools/bots'
 import { BotMemoryStore } from '../../src/mms/bots/memory/BotMemoryStore'
 import { botManifestDigest } from '../../src/mms/bots/grants/compile'
@@ -108,7 +108,7 @@ describe('the chat is the front desk', () => {
   })
 
   it("work that fails doesn't pause the bot's schedules", async () => {
-    for (let i = 0; i < BOT_FAILURE_PAUSE_STREAK + 1; i += 1) {
+    for (let i = 0; i < 4; i += 1) {
       const turn = await chat(`Job ${i}`, `m${i}`)
       const { workId } = await f.bots.tools.work.start(botId, turn.activation.id, { title: `Job ${i}`, brief: 'Fail.', key: `k${i}` })
       await finish(f, turn.payload, 'completed', { text: 'On it.' })
@@ -300,11 +300,12 @@ describe('reminders', () => {
     expect(f.store.reminder(one.reminderId)).toMatchObject({ status: 'cancelled' })
   })
 
-  it('refuses a time that has passed or is too far, and a reminder with no text', async () => {
+  it('accepts reminders years away, and refuses past times and empty text', async () => {
     const turn = await chat('Remind me', 'm1')
     const add = (dueAt: number, text = 'x') => () => f.bots.tools.reminders.add(botId, turn.activation.id, { dueAt: new Date(dueAt).toISOString(), text })
     expect(add(f.clock.now - 10 * 60_000)).toThrow('has passed')
-    expect(add(f.clock.now + 400 * 24 * 60 * 60_000)).toThrow('a year ahead')
+    const future = f.clock.now + 800 * 24 * 60 * 60_000
+    expect(add(future)()).toMatchObject({ dueAt: new Date(future).toISOString() })
     expect(add(f.clock.now + 60_000, '  ')).toThrow('needs its text')
   })
 

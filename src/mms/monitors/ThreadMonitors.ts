@@ -8,8 +8,6 @@ import type { MonitorEnd, MonitorEventPayload, MonitorKind } from '../run/types'
 export {
   MONITOR_BATCH_MAX_MS,
   MONITOR_BATCH_MS,
-  MONITOR_CHATTY_EVENTS_PER_MINUTE,
-  MONITOR_CHATTY_NOTICES_PER_MINUTE,
   MONITOR_CONNECT_TIMEOUT_MS,
   MONITOR_EVENT_CHARS,
   MONITOR_EXIT_DRAIN_MS,
@@ -29,7 +27,7 @@ export {
  * - a `keep_working` hold: nothing runs, the thread only shows as Working until it ends.
  *
  * Each one keeps its thread Working while it runs, and its end always reaches the agent as a notice: the script exited
- * or the socket closed (with the code), it could not start, its time ran out, it printed too much, the agent stopped
+ * or the socket closed (with the code), it could not start, its time ran out, the agent stopped
  * it, its thread was stopped, or the daemon restarted (told on the next start, from a small record kept per profile).
  * A hold ends quietly unless its time runs out. Notices go to the thread's inbox (`post`), the path agents' notes take.
  * Every limit is named; nothing caps how many run at once. The processes, sockets, batches and output are the shared

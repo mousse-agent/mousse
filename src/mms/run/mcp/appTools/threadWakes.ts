@@ -1,4 +1,4 @@
-import { DEFAULT_EVENT_WAKE_HOURS, MAX_EVENT_WAKE_HOURS, MAX_SAME_WAKES, pullRequestOf } from '../../../../shared/bots/personal/wakes'
+import { DEFAULT_EVENT_WAKE_HOURS, pullRequestOf } from '../../../../shared/bots/personal/wakes'
 import { ThreadWakeError, type ThreadWakes } from '../../../wakes/ThreadWakes'
 import { reminderLabel, reminderTime } from './bots'
 import type { AppToolHost } from './host'
@@ -24,7 +24,7 @@ const WAKE_SCHEMA = {
     thread: { type: 'string', description: 'Wake when this other thread finishes its turn: its id.' },
     pr: { type: 'string', description: 'Wait on this pull request: "owner/repo#12" or its link. Its repository must be one of the person\'s projects in Mousse.' },
     on: { type: 'string', enum: [...ON], description: 'With pr only: merged (default), reported checks settled (including approval waits), or a new submitted review or new/edited PR comment from others beyond what was seen when this wake was set.' },
-    hours: { type: 'number', description: `With thread or pr: how many hours to wait for it before you wake anyway (default ${DEFAULT_EVENT_WAKE_HOURS}, at most ${MAX_EVENT_WAKE_HOURS}).` }
+    hours: { type: 'number', description: `With thread or pr: how many hours to wait for it before you wake anyway (default ${DEFAULT_EVENT_WAKE_HOURS}).` }
   },
   required: ['brief']
 }
@@ -49,8 +49,8 @@ export function threadWakeTools(host: AppToolHost): MousseTool[] {
         'Use it whenever you wait on something that outlasts this turn (a pull request\'s checks or review, a nightly build, a thread you started) instead of a polling script, a monitor that would time out, or a promise to look later. It is kept across restarts of Mousse and the computer sleeping.',
         'brief is what you will do then, standing on its own: you see it with what happened, in a notice (<mousse_notice kind="thread_wake">). An idle thread starts a turn with it, a running turn reads it as a note, and it waits while the thread waits on the person\'s answer. It grants nothing: that turn runs in the thread\'s permission mode, as no person started it.',
         'Checks settle when none are queued or running; checks waiting for approval are reported too. Checks describe only the rollup GitHub currently reports, which may omit required checks or briefly show the previous head after a push: read the framed head commit before acting. Review wakes fire on new submitted reviews (by anyone, including the person\'s own account: do not post a review to trigger your own wake) and on new or edited PR comments from others (including review bots that edit a summary comment, skipping review-triggered acknowledgement replies).',
-        `A wake on a thread or pull request gives up after hours (default ${DEFAULT_EVENT_WAKE_HOURS}, at most ${MAX_EVENT_WAKE_HOURS}) or when the pull request is closed or the thread archived or deleted, and you still wake once and are told why.`,
-        `There is no count of wake-ups in a row; only a loop is refused: the same brief, waiting on the same thing, set more than ${MAX_SAME_WAKES} times before the person writes again.`,
+        `A wake on a thread or pull request gives up after hours (default ${DEFAULT_EVENT_WAKE_HOURS}) or when the pull request is closed or the thread archived or deleted, and you still wake once and are told why.`,
+        `A duplicate pending wake is refused. You can set the same wake again after it fires or is cancelled.`,
         'List and cancel yours with reminder_list and reminder_cancel. The person sees them with the thread\'s background work, and stopping or archiving the thread cancels them.',
         'End your turn after setting it, and tell the person in a few words what you will follow up on.'
       ].join(' '),

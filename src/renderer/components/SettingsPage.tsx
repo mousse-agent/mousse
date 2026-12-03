@@ -2,7 +2,7 @@ import { findListedModel } from '../../shared/modelChoice'
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { applyAcrylicIntensity, persistLinuxAcrylicIntensity } from '../lib/acrylicIntensity'
 import { applyFrostedComposer, createFrostedComposerSaver } from '../lib/frostedComposer'
-import { Activity, ArrowLeft, Bot, FlaskConical, GitBranch, Keyboard, Laptop, MessagesSquare, Monitor, Palette, PictureInPicture, Plug, Server, Settings, Sparkles, VolumeHigh } from '../lib/icons'
+import { Activity, ArrowLeft, Bot, FlaskConical, GitBranch, Keyboard, Laptop, MessagesSquare, Monitor, Network, Palette, PictureInPicture, Plug, Server, Settings, Sparkles, VolumeHigh } from '../lib/icons'
 import { SettingsPageTitle } from './settings/SettingsRow'
 import { ChatWallpaper } from './ChatWallpaper'
 import { SettingsSearch } from './settings/SettingsSearch'
@@ -21,6 +21,7 @@ import { onProviderListingsChanged } from '../lib/providerSnapshots'
 import { ProvidersSettings } from './providers/ProvidersSettings'
 import { SpeechSettings } from '../speech/SpeechSettings'
 import { DevicesSettings } from './netEngine/DevicesSettings'
+import { ThisComputerSection } from './netEngine/ThisComputerSection'
 import { ActivitySection } from './ActivitySection'
 import { accountSection, takePendingSettingsAnchor, takePendingSettingsSection } from '../lib/settingsNavigation'
 import { mousseIdAvailable, useMousseIdAvailable, useMousseIdStore } from '../stores/mousseIdStore'
@@ -53,11 +54,12 @@ const SETTINGS_SECTIONS = [
   { id: 'agents', label: 'Agents', icon: Bot, hue: 1, group: 'Agents', keywords: ['main agent', 'orchestrator', 'model', 'title', 'subagent', 'cli', 'headless', 'claude code', 'codex', 'context', 'compaction', 'tokens', 'agent access', 'answer approvals', 'bot', 'experimental', 'worktree', 'subagent worktree'] },
   { id: 'integrations', label: 'Skills & MCP', icon: Sparkles, hue: 6, group: 'Agents', keywords: ['skills', 'mcp', 'integrations', 'tools', 'web search', 'exa', 'parallel', 'servers', 'skill defaults'] },
   { id: 'computer', label: 'Computer use', icon: Monitor, hue: 3, group: 'Agents', keywords: ['computer use', 'cua', 'cua driver', 'desktop', 'apps', 'screen', 'click', 'automation'] },
-  { id: 'source-control', label: 'Source control', icon: GitBranch, hue: 4, group: 'This computer', keywords: ['github', 'gh', 'git', 'clone', 'repository', 'repositories', 'account', 'sign in', 'login'] },
-  { id: 'connections', label: 'Devices', icon: Laptop, hue: 2, group: 'This computer', keywords: ['devices', 'network', 'pair', 'remote', 'invitation', 'ssh'] },
-  { id: 'storage', label: 'Storage', icon: Server, hue: 0, group: 'This computer', keywords: ['delete', 'retention', 'disk', 'worktree', 'usage', 'cleanup', 'browser', 'space'] },
-  { id: 'activity', label: 'Activity', icon: Activity, hue: 5, group: 'This computer', keywords: ['heatmap', 'lines', 'tokens', 'history'] },
-  { id: 'labs', label: 'Labs', icon: FlaskConical, hue: 3, group: 'This computer', keywords: ['experimental', 'profiler', 'memory', 'ram', 'cpu', 'diagnostics', 'heap', 'leak'] }
+  { id: 'connections', label: 'Devices', icon: Laptop, hue: 2, group: 'Connections', keywords: ['devices', 'network', 'pair', 'remote', 'invitation', 'ssh'] },
+  { id: 'this-computer', label: 'This computer', icon: Network, hue: 6, group: 'Connections', keywords: ['who can connect', 'inbound', 'reach', 'work here', 'sharing', 'permissions', 'tailscale', 'tunnel', 'relay', 'port forward'] },
+  { id: 'source-control', label: 'Source control', icon: GitBranch, hue: 4, group: 'System', keywords: ['github', 'gh', 'git', 'clone', 'repository', 'repositories', 'account', 'sign in', 'login'] },
+  { id: 'storage', label: 'Storage', icon: Server, hue: 0, group: 'System', keywords: ['delete', 'retention', 'disk', 'worktree', 'usage', 'cleanup', 'browser', 'space'] },
+  { id: 'activity', label: 'Activity', icon: Activity, hue: 5, group: 'System', keywords: ['heatmap', 'lines', 'tokens', 'history'] },
+  { id: 'labs', label: 'Labs', icon: FlaskConical, hue: 3, group: 'System', keywords: ['experimental', 'profiler', 'memory', 'ram', 'cpu', 'diagnostics', 'heap', 'leak'] }
 ] as const satisfies ReadonlyArray<{ id: SettingsSectionId; label: string; icon: unknown; hue: number; group: string; keywords: readonly string[] }>
 
 const VISIBLE_SETTINGS_SECTIONS = SETTINGS_SECTIONS
@@ -585,6 +587,12 @@ function ProfileSettingsPage({ profileId }: { profileId: string }) {
           {activeSection === 'connections' && (
           <section id="connections" className="settings-section">
             <DevicesSettings />
+          </section>
+          )}
+
+          {activeSection === 'this-computer' && (
+          <section id="this-computer" className="settings-section">
+            <ThisComputerSection />
           </section>
           )}
         </div>

@@ -247,16 +247,17 @@ describe('what a question never does', () => {
     expect(f.store.activationQuestions(turn.activation.id)[0]?.status).toBe('withdrawn')
   })
 
-  it('asks up to four questions in one call, each its own bubble under the reply; a fifth is refused', async () => {
+  it('shows ten questions from one call as separate bubbles and refuses eleven', async () => {
     const turn = await chatTurn('Plan my move', 'c1')
-    const four = ['Which flat?', 'Which day?', 'Which movers?', 'Keep the sofa?'].map((question) => ({ question, yesNo: true }))
-    expect(await tool('question_ask', turn.prepared, turn.payload.threadId, { questions: [...four, { question: 'And the cat?', yesNo: true }] })).toEqual({ text: expect.stringContaining('at most 4 questions'), isError: true })
+    const questions = Array.from({ length: 10 }, (_, index) => ({ question: `Pack box ${index + 1}?`, yesNo: true }))
+    expect(await tool('question_ask', turn.prepared, turn.payload.threadId, { questions: [...questions, { question: 'And the cat?', yesNo: true }] })).toEqual({ text: expect.stringContaining('at most 10 questions'), isError: true })
     expect(f.store.activationQuestions(turn.activation.id)).toEqual([])
-    const asked = JSON.parse((await tool('question_ask', turn.prepared, turn.payload.threadId, { questions: four })).text)
-    expect(asked).toEqual({ asked: true, questionIds: [expect.stringMatching(/^q_/), expect.stringMatching(/^q_/), expect.stringMatching(/^q_/), expect.stringMatching(/^q_/)], note: QUESTION_ASKED_TEXT })
+    const asked = JSON.parse((await tool('question_ask', turn.prepared, turn.payload.threadId, { questions })).text)
+    expect(asked.asked).toBe(true)
+    expect(asked.questionIds).toHaveLength(10)
     await finish(f, turn.payload, 'completed', { text: 'A few things first.' })
     const bubbles = chatOf(f, botId).filter((message) => message.question && message.activationId === turn.activation.id)
-    expect(bubbles.map((message) => [message.question!.questionId, message.text.split('\n')[0]])).toEqual(four.map((entry, index) => [asked.questionIds[index], entry.question]))
+    expect(bubbles.map((message) => [message.question!.questionId, message.text.split('\n')[0]])).toEqual(questions.map((entry, index) => [asked.questionIds[index], entry.question]))
     // Each is answered on its own: a tap on one leaves the others' buttons answering them.
     await tap(asked.questionIds[1], 'Yes')
     expect(f.store.question(asked.questionIds[1])?.status).toBe('answered')

@@ -59,12 +59,8 @@ export interface ScheduledConfigSection {
   jobs: ScheduledJobDefinition[]
   /** The loopback listener for job webhooks; off until a job's webhook is enabled. */
   webhooks?: { enabled: boolean; port: number }
-  /** Active jobs agents may have in the profile at once (1 to 100; unset reads as 10). Only a person sets it. */
-  agentJobMaxActive?: number
-  /** The fewest minutes between runs of a job an agent creates or changes (1 to 1440; unset reads as 15). Only a person sets it. */
+  /** The fewest minutes between runs of a job an agent creates or changes (1 to 1440; unset reads as 1). Only a person sets it. */
   agentJobMinIntervalMinutes?: number
-  /** Days a job an agent creates lasts unless a person extends it (1 to 365; unset reads as 7). Only a person sets it. */
-  agentJobLifetimeDays?: number
 }
 
 /** Static job fields stored in mousse.conf (runtime state lives under ~/.mousse/scheduled/). */

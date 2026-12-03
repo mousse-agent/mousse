@@ -282,7 +282,7 @@ export function jobNoticeLabel(job: Pick<BotJob, 'title' | 'state'>): string {
 /** The key of the chat turn a thread's message to the bot starts (`message_parent`): `threadmsg:<thread id>:<request>`. */
 export const THREAD_MESSAGE_KEY_PREFIX = 'threadmsg:'
 /** Most characters of one message a thread sends its parent (`message_parent`): what it must know now, not a report. */
-export const PARENT_MESSAGE_MAX_CHARS = 2_000
+export const PARENT_MESSAGE_MAX_CHARS = 16_000
 
 /**
  * The text the chat turn a thread's message starts begins with (`message_parent`, sent while the thread works): who sent

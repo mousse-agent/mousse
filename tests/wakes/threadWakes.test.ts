@@ -1,13 +1,12 @@
 /**
  * A thread agent's wake-ups (`ThreadWakes`): kept in a file so a restart keeps them, fired into the thread's inbox at
- * their time or when what they wait for happens, with the bots' limits (the loop guard, give-up hours). The decisions on
+ * their time or when what they wait for happens, with the bots' pending duplicate check and event deadlines. The decisions on
  * a pull request's or thread's state are the bots' own, tested in botWakeSources; here is what the service adds.
  */
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { MAX_SAME_WAKES } from '../../src/shared/bots/personal/wakes'
 import type { WakePullRequestState, WakeThreadState } from '../../src/mms/bots/wakeSources'
 import type { ThreadWakePayload } from '../../src/mms/run/types'
 import { PR_WAKE_READ_MS } from '../../src/mms/bots/wakeSources'
@@ -27,7 +26,6 @@ function harness(options: { dir?: string; now?: number } = {}) {
   const timers: Array<{ callback: () => void; ms: number; cleared: boolean }> = []
   const threads = new Map<string, WakeThreadState>()
   const existing = new Set(['t1', 't2', 'other'])
-  const personWrote = new Map<string, string>()
   let pr: PrRead = { state: 'open', title: 'Add wakes', headSha: 'abcdef1234', checkRuns: [{ name: 'build', state: 'pending' }] }
   let prReads = 0
   let failPosts = false
@@ -43,7 +41,6 @@ function harness(options: { dir?: string; now?: number } = {}) {
       prReads += 1
       return pr
     },
-    personLastWroteAt: (threadId) => personWrote.get(threadId),
     threadExists: (threadId) => existing.has(threadId),
     now: () => clock.now,
     setTimer: (callback, ms) => {
@@ -67,7 +64,7 @@ function harness(options: { dir?: string; now?: number } = {}) {
     await settle()
   }
   return {
-    dir, file, clock, posts, changed, timers, threads, existing, personWrote, wakes, armed, advance,
+    dir, file, clock, posts, changed, timers, threads, existing, wakes, armed, advance,
     setPr: (next: PrRead) => { pr = next },
     prReads: () => prReads,
     failPosts: (fail: boolean) => { failPosts = fail },
@@ -157,11 +154,10 @@ describe('thread wake-ups', () => {
     const refused = (input: Parameters<ThreadWakes['add']>[1], thread = 't1') => h.wakes.add(thread, input).then(() => 'set', (error: Error) => error.message)
     expect(await refused({ brief: '  ', dueAt: new Date(T0 + MINUTE).toISOString() })).toMatch(/needs a brief/)
     expect(await refused({ brief: 'x', dueAt: new Date(T0 - 5 * MINUTE).toISOString() })).toMatch(/has passed/)
-    expect(await refused({ brief: 'x', dueAt: new Date(T0 + 8 * 24 * 60 * MINUTE).toISOString() })).toMatch(/at most 7 days ahead/)
     expect(await refused({ brief: 'x', event: { kind: 'thread', threadId: 't1' } })).toMatch(/That is this thread/)
     h.threads.set('t2', { state: 'running' })
-    expect(await refused({ brief: 'x', event: { kind: 'thread', threadId: 't2' }, hours: 0 })).toMatch(/more than 0, at most 168/)
-    expect(await refused({ brief: 'x', event: { kind: 'thread', threadId: 't2' }, hours: 169 })).toMatch(/more than 0, at most 168/)
+    expect(await refused({ brief: 'x', event: { kind: 'thread', threadId: 't2' }, hours: 0 })).toMatch(/positive/)
+    expect(await refused({ brief: 'x', event: { kind: 'thread', threadId: 't2' }, hours: Number.MAX_VALUE })).toMatch(/valid date/)
     h.threads.set('t2', { state: 'unreachable' })
     expect(await refused({ brief: 'x', event: { kind: 'thread', threadId: 't2' } })).toBe('Thread t2 is not available to you.')
     h.setPr({ none: true })
@@ -169,28 +165,37 @@ describe('thread wake-ups', () => {
     expect(h.wakes.list('t1')).toEqual([])
   })
 
-  it('refuses only a loop: the same wake set more than the limit since the person last wrote', async () => {
-    const h = make()
-    const at = new Date(T0 + 10 * MINUTE).toISOString()
-    for (let i = 0; i < MAX_SAME_WAKES; i++) await h.wakes.add('t1', { brief: 'Check CI', dueAt: at })
-    await expect(h.wakes.add('t1', { brief: 'Check CI', dueAt: at })).rejects.toThrow(/that is a loop/)
-    // A different brief, or another thread, is not the same wake.
-    await h.wakes.add('t1', { brief: 'Check CI: the flaky test was re-run', dueAt: at })
-    await h.wakes.add('t2', { brief: 'Check CI', dueAt: at })
-    // Once the person writes, the count starts again.
-    h.clock.now += MINUTE
-    h.personWrote.set('t1', new Date(h.clock.now).toISOString())
-    h.clock.now += MINUTE
-    await h.wakes.add('t1', { brief: 'Check CI', dueAt: at })
-  })
-
-  it('says how many wakes in a row ran without the person', async () => {
+  it('refuses a duplicate pending wake and accepts the same wake after cancellation or delivery', async () => {
     const h = make()
     h.wakes.start()
-    await h.wakes.add('t1', { brief: 'First', dueAt: new Date(T0 + MINUTE).toISOString() })
-    await h.wakes.add('t1', { brief: 'Second', dueAt: new Date(T0 + MINUTE).toISOString() })
-    await h.advance(MINUTE)
-    expect(h.posts.map((post) => post.payload.text.match(/wake-up (\d+) in a row without the person/)?.[1])).toEqual(['1', '2'])
+    const input = { brief: 'Check CI', event: { kind: 'pr' as const, repo: 'acme/app', number: 12, on: 'checks' as const } }
+    for (let i = 0; i < 5; i++) {
+      const scheduled = await h.wakes.add('t1', input)
+      h.clock.now += 1
+      await expect(h.wakes.add('t1', input)).rejects.toThrow('already pending')
+      expect(h.wakes.cancel('t1', scheduled.wakeId)).toBe(true)
+    }
+    await h.wakes.add('t1', input)
+    const longer = await h.wakes.add('t1', { ...input, hours: 48 })
+    expect(h.wakes.cancel('t1', longer.wakeId)).toBe(true)
+    await h.wakes.add('t2', input)
+    await h.wakes.add('t1', { ...input, event: { ...input.event, on: 'merged' } })
+    h.setPr({ state: 'open', headSha: 'abc', checkRuns: [{ name: 'build', state: 'passing' }] })
+    await h.advance(PR_WAKE_READ_MS)
+    expect(h.posts.map((post) => post.threadId)).toEqual(['t1', 't2'])
+    await expect(h.wakes.add('t1', input)).resolves.toHaveProperty('wakeId')
+  })
+
+  it('keeps time and event waits more than two years ahead', async () => {
+    const h = make()
+    h.threads.set('t2', { state: 'running' })
+    h.wakes.start()
+    const hours = 24 * 800
+    const dueAt = new Date(T0 + hours * 60 * MINUTE).toISOString()
+    await expect(h.wakes.add('t1', { brief: 'Check then', dueAt })).resolves.toMatchObject({ dueAt })
+    await expect(h.wakes.add('t1', { brief: 'Check work', event: { kind: 'thread', threadId: 't2' }, hours })).resolves.toMatchObject({ dueAt })
+    expect(h.wakes.list('t1')).toHaveLength(2)
+    expect(h.armed()?.ms).toBe(THREAD_WAKE_TICK_MS)
   })
 
   it('a wake on a pull request\'s checks fires once they settle, reading it at most every two minutes', async () => {

@@ -21,7 +21,7 @@ import {
 
 /** How long a watcher runs unless the bot says otherwise, and the most it may. */
 export const DEFAULT_WATCHER_MINUTES = 60
-export const MAX_WATCHER_MINUTES = 6 * 60
+export const MAX_WATCHER_MINUTES = 7 * 24 * 60
 /** Most characters of the command and the match. */
 export { MAX_WATCHER_COMMAND_CHARS } from '../../shared/bots/personal/wakes'
 export const MAX_WATCHER_MATCH_CHARS = MAX_MATCH_CHARS

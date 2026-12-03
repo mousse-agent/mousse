@@ -142,7 +142,6 @@ describe('a thread\'s agent archives its own thread when its turn ends', () => {
       post: () => undefined,
       threadState: () => { throw new Error('no wake here waits on a thread') },
       pullRequestState: async () => ({ none: true }),
-      personLastWroteAt: () => undefined,
       threadExists: (threadId) => Boolean(d.store.getThread(threadId))
     })
     d.orch.setThreadWakes(wakes)

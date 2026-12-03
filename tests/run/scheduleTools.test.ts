@@ -2,8 +2,7 @@
  * `schedule_list`, `schedule_create`, `schedule_update`, `schedule_pause`, `schedule_run` and `schedule_delete` through the registry's
  * central check (docs/run-engine/SPEC.md §15.1), over a real scheduled-job store: that an agent sees and changes every job of
  * the profile across the private line only as other thread tools do, what a job records of its creator, that an agent can
- * never raise a job's ceiling above its own mode or push its end past the lifetime, the total cap, the lifetime and the
- * cadence floor, Run now's refusals, and that every change is recorded.
+ * never raise a job's ceiling above its own mode, how expiry and the cadence floor work, Run now's refusals, and that every change is recorded.
  */
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -11,7 +10,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { MousseConfigStore } from '../../src/mms/config/MousseConfigStore'
 import type { AgentScheduleHost, McpCallRequest } from '../../src/mms/run/mcp/appTools'
-import { AGENT_JOB_LIMIT_DEFAULTS } from '../../src/mms/scheduled/agentJobLimits'
+import { AGENT_JOB_LIMIT_DEFAULTS } from '../../src/shared/agentJobLimits'
 import { ScheduledJobStore } from '../../src/mms/scheduled/ScheduledJobStore'
 import type { PermissionMode } from '../../src/shared/permissionMode'
 import type { ScheduledJob, Thread } from '../../src/shared/types'
@@ -22,8 +21,6 @@ const NOW = '2026-10-27T00:00:00.000Z'
 const DAY = 24 * 60 * 60 * 1000
 const thread = (id: string, patch: Partial<Thread> = {}): Thread => ({ id, name: `Thread ${id}`, createdAt: NOW, updatedAt: NOW, startedAt: NOW, projectId: 'p1', ...patch }) as Thread
 const TOOLS = ['schedule_create', 'schedule_delete', 'schedule_list', 'schedule_pause', 'schedule_run', 'schedule_update']
-/** What the profile allows until a person changes it. */
-const { maxActive: MAX_ACTIVE, minIntervalMinutes: MIN_INTERVAL, lifetimeDays: LIFETIME_DAYS } = AGENT_JOB_LIMIT_DEFAULTS
 const CREATE = { name: 'Nightly report', prompt: 'Write the nightly report', schedule: { kind: 'interval', minutes: 30 } }
 
 describe('the schedule tools (SPEC §15.1)', () => {
@@ -185,7 +182,7 @@ describe('the schedule tools (SPEC §15.1)', () => {
 
     it('survives a reload with its creator, key, limits and end', async () => {
       const { create, stored, callerRun } = await world()
-      const job = await create()
+      const job = await create({ expiresAt: new Date(Date.now() + 30 * DAY).toISOString() })
       const reloaded = new ScheduledJobStore(MousseConfigStore.load(home!))
       expect(reloaded.getJob(job.id)).toMatchObject({ createdBy: { threadId: 'caller', runId: callerRun.runId }, permissionCeiling: 'full', expiresAt: stored(job.id).expiresAt })
       expect(stored(job.id).createdBy?.requestId).toMatch(/^schedule_create:caller:/)
@@ -227,13 +224,7 @@ describe('the schedule tools (SPEC §15.1)', () => {
     })
 
     it.each([
-      ['an interval of one minute', { schedule: { kind: 'interval', minutes: 1 } }, new RegExp(`less than ${MIN_INTERVAL} minutes`)],
-      ['an interval of fourteen minutes', { schedule: { kind: 'interval', minutes: 14 } }, new RegExp(`less than ${MIN_INTERVAL} minutes`)],
-      ['every minute in cron', { schedule: { kind: 'cron', expr: '* * * * *' } }, /fixed list of minutes/],
-      ['a cron step in the minute field', { schedule: { kind: 'cron', expr: '*/15 * * * *' } }, /fixed list of minutes/],
-      ['a cron range in the minute field', { schedule: { kind: 'cron', expr: '0-30 * * * *' } }, /fixed list of minutes/],
-      ['cron minutes closer than the floor', { schedule: { kind: 'cron', expr: '0,10 * * * *' } }, new RegExp(`at least ${MIN_INTERVAL} apart`)],
-      ['cron minutes that wrap closer than the floor', { schedule: { kind: 'cron', expr: '5,55 * * * *' } }, new RegExp(`at least ${MIN_INTERVAL} apart`)],
+      ['an interval under one minute', { schedule: { kind: 'interval', minutes: 0 } }, /at least 1|positive integer|between 1/],
       ['a cron minute past 59', { schedule: { kind: 'cron', expr: '75 * * * *' } }, /cron field is invalid/],
       ['a cron expression with six fields', { schedule: { kind: 'cron', expr: '0 0 9 * * *' } }, /five fields/]
     ])('refuses %s', async (_name, extra, message) => {
@@ -244,7 +235,8 @@ describe('the schedule tools (SPEC §15.1)', () => {
     })
 
     it.each([
-      ['an interval at the floor', { kind: 'interval', minutes: MIN_INTERVAL }],
+      ['a one-minute interval', { kind: 'interval', minutes: 1 }],
+      ['a cron every minute', { kind: 'cron', expr: '* * * * *' }],
       ['a daily cron', { kind: 'cron', expr: '0 9 * * 1-5' }],
       ['a list of minutes at the floor', { kind: 'cron', expr: '0,15,30,45 * * * *' }],
       ['a manual job', { kind: 'manual' }],
@@ -287,69 +279,41 @@ describe('the schedule tools (SPEC §15.1)', () => {
     })
   })
 
-  describe('bounds on cost and lifetime', () => {
-    it('a job ends after the default lifetime unless a person extends it', async () => {
-      const { create, stored } = await world()
-      const before = Date.now()
-      const job = await create()
-      const ends = Date.parse(stored(job.id).expiresAt!)
-      expect(ends).toBeGreaterThanOrEqual(before + LIFETIME_DAYS * DAY)
-      expect(ends).toBeLessThanOrEqual(Date.now() + LIFETIME_DAYS * DAY)
-    })
-
-    it('an agent may give a job an earlier end, never one past the lifetime, and never removes it', async () => {
+  describe('expiry and retries', () => {
+    it('creates and resumes more than ten schedules without setting an expiry', async () => {
       const { call, create, stored, jobs } = await world()
-      const soon = new Date(Date.now() + DAY).toISOString()
-      const job = await create({ expiresAt: soon })
-      expect(stored(job.id).expiresAt).toBe(soon)
-      expect(await call('schedule_create', { ...CREATE, name: 'Too long', expiresAt: new Date(Date.now() + (LIFETIME_DAYS + 1) * DAY).toISOString() })).toMatchObject({ isError: true, text: expect.stringContaining('only a person extends') })
-      expect(jobs.listJobs()).toHaveLength(1)
-      // A change may bring it forward, never push it back past the end it has, or remove it.
-      const sooner = new Date(Date.now() + DAY / 2).toISOString()
-      expect((await call('schedule_update', { jobId: job.id, expiresAt: sooner })).isError).toBeUndefined()
-      expect(stored(job.id).expiresAt).toBe(sooner)
-      expect(await call('schedule_update', { jobId: job.id, expiresAt: soon })).toMatchObject({ isError: true, text: expect.stringContaining('only a person extends') })
-      expect(await call('schedule_update', { jobId: job.id, expiresAt: null })).toMatchObject({ isError: true })
+      const paused = await create({ name: 'Paused' })
+      await call('schedule_pause', { jobId: paused.id })
+      for (let index = 0; index < 11; index += 1) {
+        const job = await create({ name: `Job ${index}` })
+        expect(stored(job.id).expiresAt).toBeUndefined()
+      }
+      expect((await call('schedule_update', { jobId: paused.id, enabled: true })).isError).toBeUndefined()
+      expect(jobs.listJobs().filter((job) => job.enabled)).toHaveLength(12)
+    })
+
+    it('accepts a distant expiry, extends an expired recurring schedule, and clears its end', async () => {
+      const { call, create, stored, jobs } = await world()
+      const later = new Date(Date.now() + 30 * DAY).toISOString()
+      const job = await create({ expiresAt: later })
+      expect(stored(job.id).expiresAt).toBe(later)
+      jobs.claimDueJobs(new Date(Date.parse(later) + DAY))
+      expect(stored(job.id).state).toBe('completed')
+      // Use a date in the past to model the same completed job after the clock has passed its end.
+      jobs.updateJob(job.id, { expiresAt: new Date(Date.now() - DAY).toISOString() })
+      expect((await call('schedule_update', { jobId: job.id, expiresAt: later })).isError).toBeUndefined()
+      expect(stored(job.id)).toMatchObject({ state: 'scheduled', expiresAt: later, nextRunAt: expect.any(String) })
       expect(await call('schedule_update', { jobId: job.id, expiresAt: new Date(Date.now() - DAY).toISOString() })).toMatchObject({ isError: true, text: expect.stringContaining('future') })
-      expect(stored(job.id).expiresAt).toBe(sooner)
+      expect((await call('schedule_update', { jobId: job.id, expiresAt: null })).isError).toBeUndefined()
+      expect(stored(job.id).expiresAt).toBeUndefined()
     })
 
-    it('refuses the eleventh active job of the profile, however many runs, threads and restarts made them', async () => {
-      const { call, create, otherJob, jobs } = await world()
-      // Jobs other threads' agents made count too; a person's do not.
-      for (let made = 0; made < 4; made += 1) otherJob({ name: `Other ${made}` })
-      jobs.createJob({ name: 'A person\'s', prompt: 'x', schedule: { kind: 'manual' } })
-      for (let made = 0; made < MAX_ACTIVE - 4; made += 1) await create({ name: `Mine ${made}` })
-      const refused = await call('schedule_create', { ...CREATE, name: 'One too many' })
-      expect(refused).toMatchObject({ isError: true, text: expect.stringContaining(`the limit is ${MAX_ACTIVE}`) })
-      expect(jobs.listJobs().filter((job) => job.createdBy)).toHaveLength(MAX_ACTIVE)
-      // A restart (a new store over the same files) and a new run change nothing: the count is the saved jobs.
-      const reopened = new ScheduledJobStore(MousseConfigStore.load(home!))
-      expect(reopened.listJobs().filter((job) => job.createdBy)).toHaveLength(MAX_ACTIVE)
-      expect((await call('schedule_create', { ...CREATE, name: 'Still too many' })).isError).toBe(true)
-    })
-
-    it('paused and ended jobs do not count, so pausing one makes room, and resuming one needs room', async () => {
-      const { call, create, jobs } = await world()
-      const ids: string[] = []
-      for (let made = 0; made < MAX_ACTIVE; made += 1) ids.push((await create({ name: `Job ${made}` })).id)
-      expect((await call('schedule_create', { ...CREATE, name: 'Over' })).isError).toBe(true)
-      await call('schedule_pause', { jobId: ids[0] })
-      jobs.updateJob(ids[1], { state: 'completed', nextRunAt: null })
-      expect((await call('schedule_create', { ...CREATE, name: 'Room 1' })).isError).toBeUndefined()
-      expect((await call('schedule_create', { ...CREATE, name: 'Room 2' })).isError).toBeUndefined()
-      expect((await call('schedule_create', { ...CREATE, name: 'Over again' })).isError).toBe(true)
-      expect(await call('schedule_update', { jobId: ids[0], enabled: true })).toMatchObject({ isError: true, text: expect.stringContaining(`the limit is ${MAX_ACTIVE}`) })
-    })
-
-    it('a retry with the same clientRequestId returns the first job, makes no other, even at the cap', async () => {
-      const { call, create, jobs, result } = await world()
-      const first = (await result(call('schedule_create', { ...CREATE, clientRequestId: 'req-1' }))).job
-      for (let made = 1; made < MAX_ACTIVE; made += 1) await create({ name: `Job ${made}` })
-      expect((await call('schedule_create', { ...CREATE, name: 'Over' })).isError).toBe(true)
-      const retry = await result(call('schedule_create', { ...CREATE, clientRequestId: 'req-1' }))
-      expect(retry).toMatchObject({ replayed: true, job: { id: first.id } })
-      expect(jobs.listJobs()).toHaveLength(MAX_ACTIVE)
+    it('a retry with the same clientRequestId returns the first job and makes no other', async () => {
+      const { call, jobs, result } = await world()
+      const request = { ...CREATE, clientRequestId: 'req-1' }
+      const first = (await result(call('schedule_create', request))).job
+      expect(await result(call('schedule_create', request))).toMatchObject({ replayed: true, job: { id: first.id } })
+      expect(jobs.listJobs()).toHaveLength(1)
     })
 
     it('a key is the caller thread\'s own: another thread\'s same key makes its own job', async () => {
@@ -375,22 +339,6 @@ describe('the schedule tools (SPEC §15.1)', () => {
     const toolOf = (registry: Awaited<ReturnType<typeof world>>['registry'], name: string) => registry.listForThread('caller').find((tool) => tool.name === name)!
     const scheduleOf = (tool: { inputSchema: unknown }) => (tool.inputSchema as { properties: { schedule: { properties: { minutes: { minimum: number } }; description: string } } }).properties.schedule
 
-    it('enforces a changed number of active jobs at the next create, without a restart', async () => {
-      const { call, create, state, jobs } = await world()
-      state.jobLimits.maxActive = 2
-      await create({ name: 'One' })
-      await create({ name: 'Two' })
-      expect(await call('schedule_create', { ...CREATE, name: 'Three' })).toMatchObject({ isError: true, text: expect.stringContaining('the limit is 2') })
-      state.jobLimits.maxActive = 3
-      expect((await call('schedule_create', { ...CREATE, name: 'Three' })).isError).toBeUndefined()
-      // A lower limit leaves the jobs that exist alone (none paused or removed) and only refuses the next one.
-      state.jobLimits.maxActive = 1
-      expect(jobs.listJobs()).toHaveLength(3)
-      expect(jobs.listJobs().every((job) => job.enabled && job.state !== 'paused')).toBe(true)
-      expect(await call('schedule_create', { ...CREATE, name: 'Four' })).toMatchObject({ isError: true, text: expect.stringContaining('the limit is 1') })
-      expect(jobs.listJobs()).toHaveLength(3)
-    })
-
     it('enforces a changed shortest interval on creates and on schedule changes, and the tool text follows it', async () => {
       const { call, create, state, registry, stored } = await world()
       state.jobLimits.minIntervalMinutes = 60
@@ -415,31 +363,6 @@ describe('the schedule tools (SPEC §15.1)', () => {
       expect(await call('schedule_create', { ...CREATE, schedule: { kind: 'cron', expr: '0 8,9 * * *' } })).toMatchObject({ isError: true, text: expect.stringContaining('every 60') })
       expect((await call('schedule_create', { ...CREATE, schedule: { kind: 'cron', expr: '0 */2 * * *' } })).isError).toBeUndefined()
       expect((await call('schedule_create', { ...CREATE, schedule: { kind: 'cron', expr: '30 9 * * 1-5' } })).isError).toBeUndefined()
-    })
-
-    it('gives a new job the changed lifetime, and leaves the end of a job that exists alone', async () => {
-      const { create, state, stored, jobs } = await world()
-      const first = await create({ name: 'Before' })
-      const firstEnds = stored(first.id).expiresAt
-      state.jobLimits.lifetimeDays = 30
-      const before = Date.now()
-      const second = await create({ name: 'After' })
-      const ends = Date.parse(stored(second.id).expiresAt!)
-      expect(ends).toBeGreaterThanOrEqual(before + 30 * DAY)
-      expect(ends).toBeLessThanOrEqual(Date.now() + 30 * DAY)
-      expect(stored(first.id).expiresAt).toBe(firstEnds)
-      expect(jobs.getJob(first.id)!.expiresAt).toBe(firstEnds)
-    })
-
-    it('the description of schedule_create states the limits as they are now', async () => {
-      const { registry, state } = await world()
-      const text = () => toolOf(registry, 'schedule_create').description
-      expect(text()).toContain(`${MAX_ACTIVE} active jobs`)
-      expect(text()).toContain(`${LIFETIME_DAYS} days after it is made`)
-      state.jobLimits = { maxActive: 3, minIntervalMinutes: 90, lifetimeDays: 14 }
-      expect(text()).toContain('3 active jobs')
-      expect(text()).toContain('14 days after it is made')
-      expect(text()).toContain('an interval under 90 minutes')
     })
 
     it('an agent cannot change them: no tool takes them, and a call that names one is refused and changes nothing', async () => {
@@ -512,7 +435,7 @@ describe('the schedule tools (SPEC §15.1)', () => {
       await call('schedule_pause', { jobId: job.id, reason: 'not needed' })
       jobs.updateJob(job.id, { runHistory: [1, 2, 3, 4].map((n) => ({ runAt: `2026-10-27T0${n}:00:00.000Z`, status: 'ok' as const, output: 'long output' })) })
       const { jobs: listed } = await result(call('schedule_list'))
-      expect(listed[0]).toMatchObject({ createdByAgent: true, createdByYou: true, expiresAt: expect.any(String), pausedReason: 'Paused by an agent: not needed' })
+      expect(listed[0]).toMatchObject({ createdByAgent: true, createdByYou: true, pausedReason: 'Paused by an agent: not needed' })
       expect(listed[0].recentRuns.map((run: { runAt: string }) => run.runAt)).toEqual(['2026-10-27T04:00:00.000Z', '2026-10-27T03:00:00.000Z', '2026-10-27T02:00:00.000Z'])
       expect(JSON.stringify(listed)).not.toContain('long output')
     })
@@ -565,7 +488,7 @@ describe('the schedule tools (SPEC §15.1)', () => {
       const { call, create, recordAgentAction } = await world()
       const job = await create()
       recordAgentAction.mockClear()
-      await call('schedule_update', { jobId: job.id, schedule: { kind: 'interval', minutes: 1 } }).catch(() => undefined)
+      await call('schedule_update', { jobId: job.id, schedule: { kind: 'interval', minutes: 0 } }).catch(() => undefined)
       await call('schedule_update', { jobId: 'nope', name: 'x' }).catch(() => undefined)
       expect(recordAgentAction).not.toHaveBeenCalled()
     })
@@ -609,8 +532,8 @@ describe('the schedule tools (SPEC §15.1)', () => {
     })
 
     it.each([
-      ['a one-minute interval', { schedule: { kind: 'interval', minutes: 1 } }, /less than 15 minutes/],
-      ['every minute in cron', { schedule: { kind: 'cron', expr: '* * * * *' } }, /fixed list/],
+      ['an invalid interval', { schedule: { kind: 'interval', minutes: 0 } }, /at least 1|positive integer|between 1/],
+      ['invalid cron', { schedule: { kind: 'cron', expr: '75 * * * *' } }, /invalid/],
       ['an access cap', { accessCap: 'manage' }, /access/],
       ['a permission ceiling', { permissionCeiling: 'full' }, /set by Mousse/],
       ['a webhook trigger', { trigger: {} }, /webhook/],
