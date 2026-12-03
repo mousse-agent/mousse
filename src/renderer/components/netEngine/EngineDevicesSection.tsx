@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { ArrowUp, Laptop, Monitor, Plus, RefreshCw, Smartphone, Undo2, X } from '../../lib/icons'
+import { ArrowUp, Laptop, Plus, RefreshCw, Smartphone, Undo2, X } from '../../lib/icons'
 import type {
   NetEngineDevice,
   NetEngineRemoval,
@@ -26,7 +26,7 @@ import {
   type Device
 } from '../../lib/netDevices'
 import { phonesBlocked } from '../../lib/plusEnrollment'
-import { takePendingDevice } from '../../lib/settingsNavigation'
+import { openSettingsSection, takePendingDevice } from '../../lib/settingsNavigation'
 import { useAppStore } from '../../stores/appStore'
 import { useUpdateStore } from '../../stores/updateStore'
 import { useMousseIdAvailable, useMousseIdStore } from '../../stores/mousseIdStore'
@@ -34,7 +34,6 @@ import { DeviceLimitsDialog } from '../devices/DeviceLimitsDialog'
 import { EditorSshSettings } from '../devices/EditorSshSettings'
 import { UndoSetupDialog, UpdateRemoteDialog } from '../devices/SshRecordDialogs'
 import { RemoteUpdateDialog } from '../devices/RemoteUpdateDialog'
-import { WorkHereRow } from '../devices/WorkHereRow'
 import { errorText } from '../devices/useDaemonCall'
 import type { RowMenuItem } from '../integrations/RowMenu'
 import { MousseIdAccount } from '../MousseIdAccount'
@@ -47,7 +46,7 @@ import { DevicesPane, type PaneEntry, type PaneNeed, type PaneStatus } from './D
 import { AllowPrompt } from './AllowPrompt'
 import { EnginePlusGroup } from './EnginePlusGroup'
 import { ActiveInvites } from './ActiveInvites'
-import { LetDeviceInDialog, type LetDeviceInStart } from './LetDeviceInDialog'
+import { LetDeviceInDialog } from './LetDeviceInDialog'
 import { UseComputerDialog } from './UseComputerDialog'
 import { hasFeatures } from './ways'
 import { computerUpdateWay } from './computerUpdate'
@@ -83,11 +82,9 @@ import {
   LegacyUnlockRow,
   useLegacyNet
 } from './legacyRows'
-import { LegacyAddonRows, legacyAddonsOn, LegacyRelayRows, legacyRelaysSet, LegacyServeRow } from './LegacyRelayRows'
 import { takeOfferedPairLink, useOfferedPairLink } from './PairLinkHost'
 import { useEngineStatus } from './useEngineStatus'
 import { CodeEntry, PhoneBotSetup } from './SendLinkParts'
-import { ReachSection } from './ReachSection'
 import { RoutesPanel } from './RoutesPanel'
 import '../../styles/devices.css'
 import './engine.css'
@@ -133,8 +130,8 @@ const PLATFORM_WORDS: Readonly<Record<string, string>> = { darwin: 'macOS', win3
 
 /**
  * Settings → Devices (design §7): one Networking switch, the devices on the left and the chosen one on the right
- * (which way the pairing works, its Mousse, its routes and its access here), then what this computer shares and how
- * other computers reach it. A pairing both ways is one device. The old networking's devices (paired before the
+ * (which way the pairing works, its Mousse, its routes and its access here). What other devices may do here and how
+ * they reach this computer are on This computer (`ThisComputerSection`). A pairing both ways is one device. The old networking's devices (paired before the
  * engine, and phones) sit in the same list and open the same Access panel.
  */
 export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNode } = {}) {
@@ -149,12 +146,6 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
   const [error, setError] = useState('')
   // Which add dialog is open: `in`, Let a device in; `out`, Use another computer.
   const [adding, setAdding] = useState<EngineSide>()
-  // Where Let a device in opens when Reach this computer opened it: the tunnel's setup, or a link over it.
-  const [letInFrom, setLetInFrom] = useState<LetDeviceInStart>()
-  const letIn = (from: LetDeviceInStart) => {
-    setLetInFrom(from)
-    setAdding('in')
-  }
   // The device whose detail shows; the first one until one is chosen.
   const [selected, setSelected] = useState<string>()
   // A device asked for from elsewhere in the app, scrolled into view once its row is there.
@@ -314,7 +305,6 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
   const addDevice = async (side: EngineSide) => {
     if (notInBuild) return
     if (status && !status.enabled) await action('netEngine.enable', {})
-    setLetInFrom(undefined)
     setAdding(side)
   }
   const canUse = !notInBuild
@@ -857,8 +847,13 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
   const removals = status?.on ? removalGroups(status.removals) : []
   const removalAsks = status?.on ? (status.removalAsks ?? []) : []
 
+  // Older devices connect once this computer's passphrase is entered.
+  const unlock = !!v1?.self && locked
   // What waits on this owner and belongs to no device in the list, above it.
   const notices = [
+    unlock && (
+      <LegacyUnlockRow key="unlock" busy={busy} onUnlock={(passphrase) => void action('net.unlock', { passphrase })} />
+    ),
     status?.keyReplaced && (
       <SettingsRow
         key="key-replaced"
@@ -1009,17 +1004,6 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
     })
   ].filter(Boolean)
 
-  // This computer: what it shares with my other devices.
-  const engineWorkHere = status?.workOnThreads !== undefined
-  const workHere = engineWorkHere ? status?.workOnThreads : v1Ready ? v1?.workOnThreads : undefined
-  const unlock = !!v1?.self && locked
-  const thisComputer = workHere !== undefined || unlock
-
-  // Reach: the old networking's ways in and relays, only where they are on or set today.
-  const oldWays = legacyAddonsOn(legacy) || legacy.records.tailscale?.action === 'serve'
-  const relays = legacyRelaysSet(legacy)
-  const run = (method: PlatformRequestMethod, params: unknown) => action(method, params)
-
   const otherComputers = oldDevices.filter((device) => device.kind === 'computer').map((device) => device.name)
   const reconnectingNote = lapsed && (
     <SettingsRow
@@ -1133,50 +1117,8 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
       {/* Invitations stay open after their dialog closes: each with Copy, Revoke and its Allow. */}
       {status && <ActiveInvites status={status} onChanged={read} />}
 
-      {thisComputer && (
-        <SettingsGroup
-          title="This computer"
-          icon={Monitor}
-          className="devices-group"
-        >
-          {workHere !== undefined && (
-            <WorkHereRow
-              anchor="devices-inbound"
-              on={workHere}
-              busy={busy}
-              onChange={(next) =>
-                void action(engineWorkHere ? 'netEngine.workOnThreads' : 'bridge.workOnThreads', {
-                  enabled: next
-                })
-              }
-            />
-          )}
-          {unlock && (
-            <LegacyUnlockRow busy={busy} onUnlock={(passphrase) => void action('net.unlock', { passphrase })} />
-          )}
-        </SettingsGroup>
-      )}
-
       {status && (
         <EnginePlusGroup status={status} read={read} />
-      )}
-
-      {status && (
-        <ReachSection
-          status={status}
-          onChanged={read}
-          onSendLink={() => letIn({ kind: 'link', way: 'tunnel' })}
-          onCloudflareSetup={() => letIn({ kind: 'tunnel' })}
-          moreWays={
-            oldWays ? (
-              <>
-                <LegacyAddonRows net={legacy} busy={busy} run={run} />
-                <LegacyServeRow net={legacy} busy={busy} run={run} onError={setError} />
-              </>
-            ) : undefined
-          }
-          trailing={relays ? <LegacyRelayRows net={legacy} busy={busy} run={run} /> : undefined}
-        />
       )}
 
       <SettingsAdvanced>
@@ -1186,17 +1128,10 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
       {adding === 'in' && (
         <LetDeviceInDialog
           status={status}
-          initial={letInFrom}
           onSetUp={() => {
-            // Reach this computer holds the settings each way needs.
+            // Reach this computer, on This computer, holds the settings each way needs.
             setAdding(undefined)
-            window.setTimeout(
-              () =>
-                document
-                  .querySelector('[data-settings-anchor="devices-engine-reach"]')
-                  ?.scrollIntoView?.({ block: 'center' }),
-              0
-            )
+            openSettingsSection('this-computer', 'devices-engine-reach')
           }}
           onClose={() => setAdding(undefined)}
         />

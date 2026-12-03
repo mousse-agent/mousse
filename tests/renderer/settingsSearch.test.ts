@@ -57,6 +57,14 @@ describe('the settings search', () => {
     expect(searchSettings('', PAGES)).toEqual([])
   })
 
+  it('finds what reaches this computer on This computer, and pairing on Devices', () => {
+    const section = (title: string) => SETTINGS_SEARCH_INDEX.find((entry) => entry.title === title)?.section
+    expect(section('Let my other devices work here')).toBe('this-computer')
+    expect(section('Reach this computer')).toBe('this-computer')
+    expect(section('Let a device in')).toBe('connections')
+    expect(section('Your devices')).toBe('connections')
+  })
+
   it('finds the Agents groups, the automation limits and the read-only rows', () => {
     for (const title of ['Models', 'Context', 'Subagents', 'Automations']) {
       expect(searchSettings(title, PAGES).find((result) => result.section === 'agents')?.title, title).toBe(title)
