@@ -282,6 +282,24 @@ describe('thread wake-ups', () => {
     expect(h.wakes.list('t1')).toEqual([])
   })
 
+  it('a wake on a thread being done takes an idle thread still busy, ignores a run\'s end while it stays busy, and fires once it is not', async () => {
+    const h = make()
+    h.wakes.start()
+    h.threads.set('t2', { state: 'idle', title: 'Port the parser', lastRun: { status: 'completed' }, busy: false })
+    await expect(h.wakes.add('t1', { brief: 'Review it', event: { kind: 'thread', threadId: 't2', on: 'settled' } })).rejects.toThrow('is done now')
+    h.threads.set('t2', { state: 'idle', title: 'Port the parser', lastRun: { status: 'completed' }, busy: true })
+    const set = await h.wakes.add('t1', { brief: 'Review it', event: { kind: 'thread', threadId: 't2', on: 'settled' } })
+    expect(set.label).toBe('when "Port the parser" is done')
+    h.wakes.threadRunEnded('t2', { status: 'completed' })
+    await h.advance(THREAD_WAKE_TICK_MS)
+    expect(h.posts).toEqual([])
+    h.threads.set('t2', { state: 'idle', title: 'Port the parser', lastRun: { status: 'failed' }, busy: false })
+    h.wakes.threadRunEnded('t2')
+    await settle()
+    expect(h.posts.map((post) => post.payload.label)).toEqual(['Following up · "Port the parser" done'])
+    expect(h.posts[0]!.payload.text).toContain('thread t2 is done: its last turn ended (status: failed)')
+  })
+
   it('a wake on a thread\'s archive is refused on a thread already archived, and gives up when it is deleted', async () => {
     const h = make()
     h.wakes.start()

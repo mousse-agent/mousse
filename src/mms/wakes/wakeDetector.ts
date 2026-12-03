@@ -180,6 +180,8 @@ export class WakeDetector<W extends WaitingWake> {
    */
   private threadSeen(wake: W, event: Extract<BotWakeEvent, { kind: 'thread' }>, ended: WakeCheckOnly['ended']): WakeThreadState | undefined {
     const seen = this.deps.threadState(wake, event.threadId, event.runId)
+    // A wake on the thread being done or archived reads how it stands now: one run's end is not that.
+    if (event.on === 'settled' || event.on === 'archived') return seen
     if (ended && event.runId && ended.runId && ended.runId !== event.runId) return seen
     if (!ended || !seen || (seen.state !== 'running' && seen.state !== 'idle')) return seen
     return { state: 'idle', ...(seen.title ? { title: seen.title } : {}), lastRun: { status: ended.status, ...(ended.endedAt ? { endedAt: ended.endedAt } : {}) } }

@@ -26,7 +26,7 @@ import { WakeDetector, type WakeCheckOnly } from './wakeDetector'
 
 /**
  * A thread agent's wake-ups (`wake`): it carries on later in its own thread without the person writing, at a time, when
- * another thread finishes its turn or is archived, or when a pull request merges, its checks settle or it gets a review. The same tool,
+ * another thread is done, finishes its turn or is archived, or when a pull request merges, its checks settle or it gets a review. The same tool,
  * limits and decisions as a personal bot's wakes (`shared/bots/personal/wakes`, `bots/wakeSources`); only where they are
  * kept and how they are said differ:
  *

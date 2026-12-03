@@ -13,8 +13,11 @@ import { wakeCheckNames, wakeOnFits, type BotWakeEvent, type BotWakeFired } from
  * wires the reads; these only decide.
  */
 
-/** `runId`: the run it works on now, when running; a wake set then waits for that run's end. */
-export type WakeThreadState = { state: 'running' | 'idle' | 'archived' | 'deleted' | 'unreachable'; title?: string; runId?: string; lastRun?: { status: string; endedAt?: string } }
+/**
+ * `runId`: the run it works on now, when running; a wake set then waits for that run's end. `busy`, when running or idle
+ * and the reader can tell (`WakeThreadDeps.busy`): whether the thread is still busy, for a wake on its being done.
+ */
+export type WakeThreadState = { state: 'running' | 'idle' | 'archived' | 'deleted' | 'unreachable'; title?: string; runId?: string; lastRun?: { status: string; endedAt?: string }; busy?: boolean }
 
 export interface WakeThreadDeps {
   /** The thread's record; undefined when it is gone. */
@@ -34,6 +37,11 @@ export interface WakeThreadDeps {
   currentRun?(threadId: string): string | undefined
   /** One run of the thread, and whether it has ended; undefined when it is unknown. */
   run?(threadId: string, runId: string): { status: string; endedAt?: string | null; ended: boolean } | undefined
+  /**
+   * Whether the thread is still busy: a run live or queued, or anything it started or that waits to start its next turn
+   * (the rule a subagent's result waits on, `childBusy`), or a wake-up of its own still to come.
+   */
+  busy?(threadId: string): boolean
 }
 
 /**
@@ -47,15 +55,25 @@ export function wakeThreadState(deps: WakeThreadDeps, from: string, threadId: st
   if (!deps.reachable(from, threadId)) return { state: 'unreachable' }
   const title = thread.name?.trim() || undefined
   if (thread.archivedAt) return { state: 'archived', ...(title ? { title } : {}) }
+  const busy = deps.busy ? { busy: deps.busy(threadId) } : {}
   const awaited = runId ? deps.run?.(threadId, runId) : undefined
-  if (awaited?.ended) return { state: 'idle', ...(title ? { title } : {}), lastRun: { status: awaited.status, ...(awaited.endedAt ? { endedAt: awaited.endedAt } : {}) } }
-  if (awaited) return { state: 'running', ...(title ? { title } : {}), runId: runId! }
+  if (awaited?.ended) return { state: 'idle', ...(title ? { title } : {}), lastRun: { status: awaited.status, ...(awaited.endedAt ? { endedAt: awaited.endedAt } : {}) }, ...busy }
+  if (awaited) return { state: 'running', ...(title ? { title } : {}), runId: runId!, ...busy }
+  const last = () => {
+    const run = deps.lastRun(threadId)
+    return run ? { lastRun: { status: run.status, ...(run.endedAt ? { endedAt: run.endedAt } : {}) } } : {}
+  }
   if (deps.working(threadId)) {
     const current = deps.currentRun?.(threadId)
-    return { state: 'running', ...(title ? { title } : {}), ...(current ? { runId: current } : {}) }
+    // A turn still saving a run that ended, with nothing else to do, is done: its last run says how it ended.
+    return { state: 'running', ...(title ? { title } : {}), ...(current ? { runId: current } : {}), ...busy, ...(busy.busy === false ? last() : {}) }
   }
-  const last = deps.lastRun(threadId)
-  return { state: 'idle', ...(title ? { title } : {}), ...(last ? { lastRun: { status: last.status, ...(last.endedAt ? { endedAt: last.endedAt } : {}) } } : {}) }
+  return { state: 'idle', ...(title ? { title } : {}), ...last(), ...busy }
+}
+
+/** Whether a thread working or idle is done, for a wake on `settled`: not busy, or, read with no `busy`, idle. */
+function threadDone(seen: WakeThreadState): boolean {
+  return seen.busy === undefined ? seen.state === 'idle' : !seen.busy
 }
 
 /** Checks belong to headSha in the same host read; never reuse checks from an earlier head. */
@@ -128,18 +146,25 @@ export const PR_WAKE_READ_MS = 2 * 60_000
 type PullRequestWakeEvent = Extract<BotWakeEvent, { kind: 'pr' }>
 
 /**
- * A wake on a thread as it is kept, once the thread is one it may wait on and is working now (with its title); or why
- * not, in words for the agent. One for the archive (`on: 'archived'`) takes a thread working or idle, and waits for no
- * run. `clock` says a time as the agent reads it.
+ * A wake on a thread as it is kept, once the thread is one it may wait on (with its title); or why not, in words for
+ * the agent. By `on` (absent: `turn`, kept without `on`): `turn` needs the thread working now and waits for that run;
+ * `settled` needs it still busy (it may be idle with a monitor running); `archived` takes it working or idle. `clock`
+ * says a time as the agent reads it.
  */
 export function threadWakeEvent(event: Pick<ThreadWakeEvent, 'threadId' | 'on'>, seen: WakeThreadState | undefined, clock: (iso: string) => string): ThreadWakeEvent | { problem: string } {
   if (!seen) return { problem: 'Wake-ups on threads can\'t be set here.' }
-  if (!wakeOnFits(event.on, 'thread')) return { problem: 'With thread, on is archived, or left out to wake when its turn ends.' }
+  if (!wakeOnFits(event.on, 'thread')) return { problem: 'With thread, on is settled, turn or archived.' }
   if (seen.state === 'unreachable') return { problem: `Thread ${event.threadId} is not available to you.` }
   if (seen.state === 'archived' || seen.state === 'deleted') return { problem: `Thread ${event.threadId} is ${seen.state}.` }
-  if (event.on === 'archived') return { kind: 'thread', threadId: event.threadId, ...(seen.title ? { title: seen.title.slice(0, 120) } : {}), on: 'archived' }
-  if (seen.state === 'idle') return { problem: `Thread ${event.threadId} isn't working now${seen.lastRun ? `: its last turn ended ${seen.lastRun.status}${seen.lastRun.endedAt ? ` at ${clock(seen.lastRun.endedAt)}` : ''}` : ''}. Read it instead of waiting for it.` }
-  return { kind: 'thread', threadId: event.threadId, ...(seen.title ? { title: seen.title.slice(0, 120) } : {}), ...(seen.runId ? { runId: seen.runId } : {}) }
+  const title = seen.title ? { title: seen.title.slice(0, 120) } : {}
+  const ended = seen.lastRun ? `: its last turn ended ${seen.lastRun.status}${seen.lastRun.endedAt ? ` at ${clock(seen.lastRun.endedAt)}` : ''}` : ''
+  if (event.on === 'archived') return { kind: 'thread', threadId: event.threadId, ...title, on: 'archived' }
+  if (event.on === 'settled') {
+    if (threadDone(seen)) return { problem: `Thread ${event.threadId} is done now${ended}, and nothing it started still runs. Read it instead of waiting for it.` }
+    return { kind: 'thread', threadId: event.threadId, ...title, on: 'settled' }
+  }
+  if (seen.state === 'idle') return { problem: `Thread ${event.threadId} isn't working now${ended}. Read it instead of waiting for it.` }
+  return { kind: 'thread', threadId: event.threadId, ...title, ...(seen.runId ? { runId: seen.runId } : {}) }
 }
 
 type ReviewActivityItem =
@@ -208,15 +233,20 @@ export function pullRequestWakeEvent(event: Pick<PullRequestWakeEvent, 'repo' | 
 }
 
 /**
- * What happened to a wake's thread by now, or undefined while it still works (or can't be read now). A wake for the
- * archive (`on: 'archived'`) fires once the thread is archived; its turns ending leave it waiting.
+ * What happened to a wake's thread by now, or undefined while it still works (or can't be read now). A wake on
+ * `archived` fires once the thread is archived; one on `settled` once it is done or archived. Neither fires on a turn's
+ * end while the thread is still busy.
  */
 export function threadWakeOutcome(event: ThreadWakeEvent, seen: WakeThreadState | undefined): BotWakeFired | undefined {
   if (!seen) return undefined
   const title = seen.title ?? event.title
-  if (event.on === 'archived') {
-    if (seen.state === 'archived') return { kind: 'thread', threadId: event.threadId, status: 'archived', archived: true, ...(title ? { title: title.slice(0, 120) } : {}) }
-    if (seen.state === 'running' || seen.state === 'idle') return undefined
+  const named = title ? { title: title.slice(0, 120) } : {}
+  if (event.on === 'archived' || event.on === 'settled') {
+    if (seen.state === 'archived') return { kind: 'thread', threadId: event.threadId, status: 'archived', archived: true, ...named }
+    if (seen.state === 'running' || seen.state === 'idle') {
+      if (event.on === 'archived' || !threadDone(seen)) return undefined
+      return { kind: 'thread', threadId: event.threadId, status: seen.lastRun?.status ?? 'completed', settled: true, ...named }
+    }
   }
   if (seen.state === 'running') return undefined
   if (seen.state === 'unreachable') return { kind: 'ended', reason: 'unreachable' }

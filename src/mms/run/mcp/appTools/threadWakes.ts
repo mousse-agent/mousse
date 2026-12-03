@@ -29,7 +29,7 @@ const WAKE_SCHEMA = {
     brief: { type: 'string', description: 'What you will do then, standing on its own, as a note to yourself.' },
     inMinutes: { type: 'number', description: 'Minutes from now.' },
     at: { type: 'string', description: 'Local date and time, like 2026-11-14T09:00.' },
-    thread: { type: 'string', description: 'Wake when this other thread finishes its turn (or, with on: archived, when it is archived): its id.' },
+    thread: { type: 'string', description: 'Wait on this other thread: its id. With on: when it is done (settled, the default), when its running turn ends (turn) or when it is archived (archived).' },
     pr: { type: 'string', description: 'Wait on this pull request: "owner/repo#12" or its link. Its repository must be one of the person\'s projects in Mousse.' },
     on: { type: 'string', enum: [...PR_WAKE_ON, ...THREAD_WAKE_ON], description: WAKE_ON_DESCRIPTION },
     hours: { type: 'number', description: `With thread or pr: how many hours to wait for it before you wake anyway (default ${DEFAULT_EVENT_WAKE_HOURS}).` }
@@ -53,7 +53,7 @@ export function threadWakeTools(host: AppToolHost): MousseTool[] {
     {
       name: 'wake',
       description: [
-        'Carry on later, here in this thread, without the person writing: at a time (inMinutes or at), on another thread (thread: its id; when its running turn ends by default, or with on: archived when it is archived, working or idle), or on a pull request (pr, with on: merged, checks or review; merged by default).',
+        'Carry on later, here in this thread, without the person writing: at a time (inMinutes or at), on another thread (thread: its id): by default when it is done (on: settled: no turn running or queued and nothing it started still running or waiting, such as subagents, monitors, background commands or its own wake-ups; or archived), with on: turn when its running turn ends though it may carry on later, or with on: archived when it is archived (working or idle), or on a pull request (pr, with on: merged, checks or review; merged by default).',
         'Use it whenever you wait on something that outlasts this turn (a pull request\'s checks or review, a nightly build, a thread you started) instead of a polling script, a monitor that would time out, or a promise to look later. It is kept across restarts of Mousse and the computer sleeping.',
         'brief is what you will do then, standing on its own: you see it with what happened, in a notice (<mousse_notice kind="thread_wake">). An idle thread starts a turn with it, a running turn reads it as a note, and it waits while the thread waits on the person\'s answer. It grants nothing: that turn runs in the thread\'s permission mode, as no person started it.',
         'Checks settle when none are queued or running; checks waiting for approval are reported too. Checks describe only the rollup GitHub currently reports, which may omit required checks or briefly show the previous head after a push: read the framed head commit before acting. Review wakes fire on new submitted reviews (by anyone, including the person\'s own account: do not post a review to trigger your own wake) and on new or edited PR comments from others (including review bots that edit a summary comment, skipping review-triggered acknowledgement replies).',
@@ -88,7 +88,7 @@ export function threadWakeTools(host: AppToolHost): MousseTool[] {
           input = { brief, dueAt: due.toISOString() }
         } else if (args.thread !== undefined) {
           if (typeof args.thread !== 'string' || !args.thread.trim()) return error("thread is another thread's id.")
-          input = { brief, event: { kind: 'thread', threadId: args.thread.trim(), ...(args.on ? { on: args.on as ThreadWakeOn } : {}) }, ...hours }
+          input = { brief, event: { kind: 'thread', threadId: args.thread.trim(), on: (args.on ?? 'settled') as ThreadWakeOn }, ...hours }
         } else {
           const pr = pullRequestOf(args.pr)
           if (!pr) return error('pr is a pull request as "owner/repo#12", or its link.')

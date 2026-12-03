@@ -60,8 +60,11 @@ describe('thread wake tools', () => {
     expect(JSON.parse(set.text)).toMatchObject({ wakeId: 'wake-1', waitsFor: 'when acme/app#12 merges' })
     expect((await call('wake', { brief: 'Delete its branch', thread: ' thread-b ', on: 'archived' })).isError).toBeFalsy()
     expect(add).toHaveBeenLastCalledWith('thread-a', { brief: 'Delete its branch', event: { kind: 'thread', threadId: 'thread-b', on: 'archived' } })
+    expect((await call('wake', { brief: 'Read its last answer', thread: 'thread-b', on: 'turn' })).isError).toBeFalsy()
+    expect(add).toHaveBeenLastCalledWith('thread-a', { brief: 'Read its last answer', event: { kind: 'thread', threadId: 'thread-b', on: 'turn' } })
+    // Left out, a wake on a thread waits for it to be done.
     expect((await call('wake', { brief: 'Review it', thread: 'thread-b' })).isError).toBeFalsy()
-    expect(add).toHaveBeenLastCalledWith('thread-a', { brief: 'Review it', event: { kind: 'thread', threadId: 'thread-b' } })
+    expect(add).toHaveBeenLastCalledWith('thread-a', { brief: 'Review it', event: { kind: 'thread', threadId: 'thread-b', on: 'settled' } })
   })
 
   it('lists and cancels only the caller\'s thread\'s wake-ups', async () => {

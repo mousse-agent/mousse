@@ -146,3 +146,75 @@ describe('a wake on a thread whose run ends while its turn still holds the threa
       .toEqual([[set.wakeId, wakeFiredLabel({ kind: 'thread', threadId: worker.id, status: 'failed', title: 'Port the parser' })]])
   }, 60_000)
 })
+
+/**
+ * A wake on a thread being done (`on: 'settled'`, the tools' default), through the real profile: it fires when nothing of
+ * the thread is busy by the rule a subagent's result waits on (`childBusy`) and no wake-up of its own is to come, looked
+ * at when the thread's run ends, its background work changes, or it is archived.
+ */
+describe('a wake on a thread being done', () => {
+  const settle = async () => { for (let i = 0; i < 5; i++) await new Promise((resolve) => setImmediate(resolve)) }
+  const setUp = async () => {
+    const services = profile()
+    const watcher = services.threads.createThread('Reviewer')
+    const worker = services.threads.createThread('Port the parser')
+    const first = await running(services, worker.id, 'first')
+    services.threadWakes.start()
+    const set = await services.threadWakes.add(watcher.id, { brief: 'Review the parser port.', event: { kind: 'thread', threadId: worker.id, on: 'settled' } })
+    const fired = () => services.runEngine.inbox.listForThread(watcher.id).filter(isThreadWakeRow).map((row) => [(row.payload as ThreadWakePayload).wakeId, (row.payload as ThreadWakePayload).label])
+    return { services, watcher, worker, first, set, fired }
+  }
+
+  it('fires as the thread\'s run ends when nothing else of it is busy', async () => {
+    const { services, first, set, fired } = await setUp()
+    expect(set.label).toBe('when "Port the parser" is done')
+    services.runEngine.markTerminal(first, 'completed')
+    await settle()
+    expect(fired()).toEqual([[set.wakeId, 'Following up · "Port the parser" done']])
+  }, 60_000)
+
+  it('does not fire when the turn ends while a monitor runs, and fires once the monitor ends', async () => {
+    const { services, watcher, worker, first, set, fired } = await setUp()
+    const monitor = services.monitors.startMonitor({ threadId: worker.id, description: 'Watch the build', cwd: tmpdir(), command: `"${process.execPath}" -e "setInterval(() => {}, 1000)"` })
+    services.runEngine.markTerminal(first, 'completed')
+    await settle()
+    expect(fired()).toEqual([])
+    expect(services.threadWakes.list(watcher.id).map((wake) => wake.wakeId)).toEqual([set.wakeId])
+    // The agent stops it itself: no notice follows, and nothing else keeps the thread busy.
+    services.monitors.stop(worker.id, monitor.id)
+    await settle()
+    expect(fired()).toEqual([[set.wakeId, 'Following up · "Port the parser" done']])
+  }, 60_000)
+
+  it('waits while the thread\'s own wake-up is to come, and fires when it is cancelled', async () => {
+    const { services, worker, first, set, fired } = await setUp()
+    const own = await services.threadWakes.add(worker.id, { brief: 'Check the nightly.', dueAt: new Date(Date.now() + 60 * 60_000).toISOString() })
+    services.runEngine.markTerminal(first, 'completed')
+    await settle()
+    expect(fired()).toEqual([])
+    services.threadWakes.cancel(worker.id, own.wakeId)
+    await settle()
+    expect(fired()).toEqual([[set.wakeId, 'Following up · "Port the parser" done']])
+  }, 60_000)
+
+  it('a background command that ends by itself leaves its notice for the thread to answer: the wake waits for that', async () => {
+    const { services, watcher, worker, first, set, fired } = await setUp()
+    const command = services.monitors.startBackground({ threadId: worker.id, description: 'Build', cwd: tmpdir(), command: `"${process.execPath}" -e "0"` })
+    services.runEngine.markTerminal(first, 'completed')
+    for (let i = 0; i < 200 && services.monitors.list(worker.id).some((view) => view.id === command.id); i++) await new Promise((resolve) => setTimeout(resolve, 25))
+    expect(services.monitors.has(worker.id)).toBe(false)
+    await settle()
+    // Its end notice waits to start the thread's next turn, so the thread is not done yet.
+    expect(services.runEngine.inbox.listForThread(worker.id).some((row) => row.status === 'pending')).toBe(true)
+    expect(fired()).toEqual([])
+    expect(services.threadWakes.list(watcher.id).map((wake) => wake.wakeId)).toEqual([set.wakeId])
+  }, 60_000)
+
+  it('fires as soon as the thread is archived, saying so', async () => {
+    const { services, worker, set, fired } = await setUp()
+    services.monitors.keepWorking({ threadId: worker.id, reason: 'Waiting on the build' })
+    await services.orchestrator.archiveThread(worker.id, true)
+    await settle()
+    expect(fired()).toEqual([[set.wakeId, 'Following up · "Port the parser" archived']])
+  }, 60_000)
+})
