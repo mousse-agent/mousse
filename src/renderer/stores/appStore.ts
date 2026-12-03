@@ -106,6 +106,13 @@ function isWarmAppInfo(info: unknown): info is NonNullable<AppState['appInfo']> 
   return Boolean(value && typeof value.platform === 'string' && typeof value.repoRoot === 'string' && typeof value.llmProvider === 'string')
 }
 
+/** `info` with this computer's nickname as its `deviceName`, its own name kept as `realDeviceName`. */
+export function withSelfNickname(info: AppState['appInfo'], nickname: string | undefined): AppState['appInfo'] {
+  if (!info) return info
+  const real = info.realDeviceName ?? info.deviceName
+  return { ...info, ...(real !== undefined ? { realDeviceName: real } : {}), deviceName: nickname ?? real }
+}
+
 /** A warm start's transcript as last known: nothing in it shows as still being written. */
 export function settleWarmMessages(messages: readonly ChatMessage[]): ChatMessage[] {
   return messages.map((message) => {
@@ -428,7 +435,10 @@ export interface AppState {
   scheduledOpen: boolean
   /** @deprecated use turnStates[threadId]?.phase instead â€” kept for compat */
   loading: boolean
-  appInfo: { platform: string; repoRoot: string; llmProvider: string; deviceName?: string } | null
+  /** `deviceName` is the name this computer shows itself by: its nickname here (Settings → Devices), else `realDeviceName`. */
+  appInfo: { platform: string; repoRoot: string; llmProvider: string; deviceName?: string; realDeviceName?: string } | null
+  /** The name given this computer on itself (Settings → Devices); undefined for none. */
+  selfNickname: string | undefined
   /** Review and Git diffs ignore leading/trailing whitespace when highlighting. View only: counts stay total. */
   reviewIgnoreWhitespace: boolean
   setReviewIgnoreWhitespace: (ignore: boolean) => void
@@ -628,6 +638,7 @@ export interface AppState {
   setScheduledOpen: (open: boolean) => void
   setLoading: (loading: boolean) => void
   setAppInfo: (info: AppState['appInfo']) => void
+  setSelfNickname: (nickname: string | undefined) => void
   setThreadsSidebarOpen: (open: boolean) => void
   setMainAreaOpen: (open: boolean) => void
   openingComposerDraft: { token: symbol; previous: readonly (string | null)[] } | null
@@ -1031,7 +1042,7 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
       transcriptPending: false,
       // The rows' Done and Input badges and provider marks, as they were: the live ones then change only what changed.
       threadActivity: warmActivity(view.activity),
-      ...(isWarmAppInfo(view.appInfo) && !state.appInfo ? { appInfo: view.appInfo } : {})
+      ...(isWarmAppInfo(view.appInfo) && !state.appInfo ? { appInfo: withSelfNickname(view.appInfo, state.selfNickname) } : {})
     }
   }),
   holdWarmSend: (threadId) => set((state) => (state.warmView && !state.workspaceReady ? { warmSendThreadId: threadId } : state)),
@@ -1120,6 +1131,7 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
   scheduledOpen: false,
   loading: false,
   appInfo: null,
+  selfNickname: undefined,
   shortcuts: {},
   // Settings events repeat the same map; keep the old object so nothing re-resolves for no change.
   setShortcuts: (shortcuts) => set((s) => (JSON.stringify(s.shortcuts) === JSON.stringify(shortcuts) ? s : { shortcuts })),
@@ -1380,7 +1392,9 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
   setSettingsOpen: (settingsOpen) => set(settingsOpen ? { settingsOpen, scheduledOpen: false, usageOpen: false } : { settingsOpen }),
   setScheduledOpen: (scheduledOpen) => set(scheduledOpen ? { scheduledOpen, settingsOpen: false, usageOpen: false } : { scheduledOpen }),
   setLoading: (loading) => set({ loading }),
-  setAppInfo: (appInfo) => set({ appInfo }),
+  setAppInfo: (appInfo) => set((state) => ({ appInfo: withSelfNickname(appInfo, state.selfNickname) })),
+  setSelfNickname: (selfNickname) =>
+    set((state) => (state.selfNickname === selfNickname ? state : { selfNickname, appInfo: withSelfNickname(state.appInfo, selfNickname) })),
   setThreadsSidebarOpen: (threadsSidebarOpen) => set({ threadsSidebarOpen }),
   setMainAreaOpen: (mainAreaOpen) => set({ mainAreaOpen }),
   setSideCardOn: (sideCardOn) => set({ sideCardOn }),

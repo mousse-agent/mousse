@@ -1,10 +1,13 @@
 import { useState } from 'react'
-import { Users } from '../../lib/icons'
+import { Monitor, Users } from '../../lib/icons'
+import { readSelfNickname } from '../../lib/deviceNicknames'
+import { useAppStore } from '../../stores/appStore'
 import type { PlatformRequestMethod } from '../../../shared/platform'
 import { refreshComputers } from '../../lib/computers'
 import { WorkHereRow } from '../devices/WorkHereRow'
 import { errorText } from '../devices/useDaemonCall'
-import { SettingsGroup } from '../settings/SettingsRow'
+import { SettingsGroup, SettingsRow } from '../settings/SettingsRow'
+import { DeviceNickname, saveDeviceNickname } from './DeviceNickname'
 import { LetDeviceInDialog, type LetDeviceInStart } from './LetDeviceInDialog'
 import { legacyOn, useLegacyNet } from './legacyRows'
 import { LegacyAddonRows, legacyAddonsOn, LegacyRelayRows, legacyRelaysSet, LegacyServeRow } from './LegacyRelayRows'
@@ -35,6 +38,30 @@ export function ThisComputerSection() {
   const [error, setError] = useState('')
   // Let a device in, opened from a way in here: the tunnel's setup, or a link over it.
   const [letInFrom, setLetInFrom] = useState<LetDeviceInStart>()
+  // Its name in this computer's windows and CLI only (the name it gives other computers stays its own).
+  const selfName = useAppStore((state) => state.appInfo?.deviceName)
+  const realSelfName = useAppStore((state) => state.appInfo?.realDeviceName)
+  const selfNickname = useAppStore((state) => state.selfNickname)
+  const rename = async (name: string | undefined) => {
+    await saveDeviceNickname('self', name)
+    await Promise.allSettled([refreshComputers(), readSelfNickname()])
+  }
+  const nameGroup = (
+    <SettingsGroup title="Name" icon={Monitor} className="devices-group">
+      <SettingsRow
+        anchor="devices-this-name"
+        title="Shown on this computer as"
+        control={
+          <DeviceNickname
+            name={selfName ?? 'This computer'}
+            realName={selfNickname ? realSelfName : undefined}
+            disabled={busy}
+            onSave={rename}
+          />
+        }
+      />
+    </SettingsGroup>
+  )
 
   const action = async (method: PlatformRequestMethod, params: unknown): Promise<unknown> => {
     setBusy(true)
@@ -52,7 +79,7 @@ export function ThisComputerSection() {
     }
   }
 
-  if (!status && !v1) return null
+  if (!status && !v1) return nameGroup
   // Saved by the new networking while v1 is off, and by v1 while it is on.
   const engineWorkHere = status?.workOnThreads !== undefined
   const workHere = engineWorkHere ? status?.workOnThreads : v1Ready ? v1?.workOnThreads : undefined
@@ -66,6 +93,8 @@ export function ThisComputerSection() {
 
   return (
     <>
+      {nameGroup}
+
       {workHere !== undefined && (
         <SettingsGroup title="Who can connect" icon={Users} className="devices-group">
           <WorkHereRow

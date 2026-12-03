@@ -101,6 +101,29 @@ describe('network CLI validation', () => {
       params: { node: nodeId, name: 'Desk' }
     })
   })
+  it('maps bridge nickname to a name on this computer only, for a device or self, and --clear back to its own', () => {
+    expect(prepareNetCommand(args('bridge', 'nickname', [nodeId, 'Work desk']))).toEqual({
+      method: 'bridge.nickname',
+      params: { node: nodeId, name: 'Work desk' }
+    })
+    expect(prepareNetCommand(args('bridge', 'nickname', ['self', 'Home PC']))).toEqual({
+      method: 'bridge.nickname',
+      params: { node: 'self', name: 'Home PC' }
+    })
+    expect(prepareNetCommand(args('bridge', 'nickname', [nodeId], [['clear', true]]))).toEqual({
+      method: 'bridge.nickname',
+      params: { node: nodeId, name: null }
+    })
+    expect(prepareNetCommand(args('bridge', 'nicknames'))).toEqual({ method: 'bridge.nicknames', params: {} })
+    for (const bad of [
+      args('bridge', 'nickname', ['desk', 'Work desk']),
+      args('bridge', 'nickname', [nodeId]),
+      args('bridge', 'nickname', [nodeId, 'Work desk'], [['clear', true]]),
+      args('bridge', 'nickname', [nodeId, 'Work', 'desk']),
+      args('bridge', 'nickname', [nodeId], [['clear', 'yes']])
+    ])
+      expect(() => prepareNetCommand(bad)).toThrow()
+  })
   it('maps connect and disconnect to the daemon methods and refuses a missing or bad node', () => {
     expect(prepareNetCommand(args('bridge', 'connect', [nodeId]))).toEqual({
       method: 'bridge.connect',

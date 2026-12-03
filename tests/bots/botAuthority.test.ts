@@ -395,7 +395,7 @@ describe('the check points', () => {
   it('the registry refuses an ungranted app tool and skill, in plain words', () => {
     const bot = authorityFor()
     expect(botAppToolRefusal(bot, 'web_search', {})).toBeUndefined()
-    expect(botAppToolRefusal(bot, 'delegate_task', {})).toBe('This bot is not allowed to use delegate_task.')
+    expect(botAppToolRefusal(bot, 'delegate_task', {})).toBe('This bot is not allowed to use thread_create.')
     expect(botAppToolRefusal(bot, 'skill_load', { skill: 'release-notes' })).toBeUndefined()
     // Which skill loads is held by the turn's own skills (granted ids only), by id or by name.
     expect(botAppToolRefusal(bot, 'skill_load', { skill: 'Release Notes' })).toBeUndefined()

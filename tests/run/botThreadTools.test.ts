@@ -520,10 +520,10 @@ describe('a bot\'s thread tools ("use your threads")', () => {
     const fits = new Ajv({ strict: false }).compile(listed.inputSchema)
     for (const args of [{ kind: 'thread', projectId: 'p1', title: 'Quick check', firstMessage: 'Check.', model: 'opus' }, { projectId: 'p1', title: 'Quick check' }, { kind: 'subagent', title: 'Reader', brief: 'Read the logs', model: { instanceId: 'claude', model: 'opus' } }])
       expect(fits(args), JSON.stringify(fits.errors)).toBe(true)
-    // This chat turn's grant holds no work_start: the bot's own tool refuses it, and nothing falls back to a subagent.
+    // This chat turn's grant holds no work_start: the bot's own tool refuses it, in the form it is listed, and nothing falls back to a subagent.
     const refused = await text('thread_create', { kind: 'subagent', title: 'Reader', brief: 'Read the logs' })
     expect(refused.error).toBe(true)
-    expect(refused.text).toMatch(/work_start/)
+    expect(refused.text).toMatch(/thread_create with kind "subagent"/)
     expect(host.createThread).not.toHaveBeenCalled()
     // Its kind thread keeps hidden (#2003): a bot\'s thread is its own.
     expect(JSON.parse((await text('thread_create', { kind: 'thread', projectId: 'p1', title: 'Quick check', firstMessage: 'Check.', hidden: true })).text)).toMatchObject({ threadId: 'new-1' })

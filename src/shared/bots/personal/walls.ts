@@ -2,6 +2,7 @@ import type { BotAuthority, BotCheck, BotCheckDenied, NormalisedCall, WallReason
 import { neutralToolsOf, type NativeToolTable, type NeutralTool } from '../../harness/tools'
 import { BROWSER_AUTOMATION_TOOLS } from '../../browser/automation'
 import { BOT_SCHEDULE_ACT_TOOLS, BOT_THREAD_ACT_TOOLS, BOT_THREAD_READ_TOOLS } from './manifest'
+import { listedFormOf } from '../../toolAliases'
 
 /** Walls in plain words, and the built-in check a runtime's gate makes (PR 6 §4). Browser-safe. */
 
@@ -9,7 +10,8 @@ import { BOT_SCHEDULE_ACT_TOOLS, BOT_THREAD_ACT_TOOLS, BOT_THREAD_READ_TOOLS } f
 export function wallMessage(wall: WallReason): string {
   switch (wall.kind) {
     case 'waiting': return 'This bot is waiting for its owner, so it cannot use tools now.'
-    case 'tool': return `This bot is not allowed to use ${wall.tool}.`
+    // Named as the model's list names it (`listedFormOf`): a bot's old tool is one form of its thread tool.
+    case 'tool': return `This bot is not allowed to use ${listedFormOf(wall.tool)}.`
     // The owner can allow a folder (`permission_ask` with `files`); Git metadata and Mousse's protected places never.
     case 'path':
       if (wall.unavailable) return `${wall.path} is in ${wall.folder}, which is not on this computer now. Tell your owner; don't ask for it again.`
@@ -26,7 +28,7 @@ export function wallMessage(wall: WallReason): string {
         : `Give ${wall.path} as a full path, without ~ or variables.`
     case 'skill': return `This bot is not allowed to use the skill ${wall.skill}.`
     case 'mcp': return `This bot is not allowed to use the ${wall.serverName ?? 'MCP'} tool ${wall.tool}.`
-    case 'policy_unenforceable': return `This bot cannot use ${wall.tool} on this runtime.`
+    case 'policy_unenforceable': return `This bot cannot use ${listedFormOf(wall.tool)} on this runtime.`
     case 'revoked': return 'This bot\'s permissions were withdrawn, so it cannot use tools now.'
     case 'ended': return 'This bot\'s run has ended, so it cannot use tools now.'
     case 'escalated': return `Paused: waiting for the owner to allow: ${wall.permission}. End your turn now.`

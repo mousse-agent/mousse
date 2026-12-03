@@ -281,7 +281,7 @@ describe('the chat pack', () => {
     const plain = await provider(fx, { situation: () => busy }).packs.chatPreamble({ botId: 'ada', activationId: 'act-1' })
     const withSlots = provider(fx, { situation: () => ({ ...busy, slots }) }).packs
     const chatPack = await withSlots.chatPreamble({ botId: 'ada', activationId: 'act-2' })
-    expect(chatPack).toContain('Your owner\'s slots for work: iosdev (iOS apps, Swift, Xcode); docs. Start work whose job matches a slot\'s name or description with work_start\'s slot set to it')
+    expect(chatPack).toContain('Your owner\'s slots for work: iosdev (iOS apps, Swift, Xcode); docs. Start work whose job matches a slot\'s name or description with thread_create (kind "subagent") and its slot set to it')
     expect(plain).not.toContain('slots for work')
     expect(prefix(chatPack)).toBe(prefix(plain))
     expect(await withSlots.runPreamble({ botId: 'ada', activationId: 'act-3', input: 'Go' })).not.toContain('slots for work')

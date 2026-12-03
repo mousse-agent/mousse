@@ -67,6 +67,9 @@ export const NET_LOCAL_METHODS = [
   'bridge.nodes',
   'bridge.revoke',
   'bridge.rename',
+  // A name for a device on this computer only (never sent to another computer, never on the roster).
+  'bridge.nickname',
+  'bridge.nicknames',
   'bridge.setCaps',
   'bridge.setKind',
   'bridge.policy',

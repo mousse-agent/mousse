@@ -3768,18 +3768,20 @@ it('Send runs a chat card once, after newer messages and a restart, and its resu
 
 it("a held call's result turn keeps the threads rule and device limit of the turn that held it", async () => {
   const t = await setup(true, false, false, true)
-  // Another bot's message, from a device held to Ask: that turn only read the owner's threads.
+  // Another bot's message, from a device held to Ask: that turn acts on the owner's threads as a wake does
+  // (docs/plans/bot-turn-capabilities.md, rule 3), no wider than Ask.
   const { talk, action } = await chatHold(t, { key: 'botmsg:b1:m1', owner: { limit: 'ask' } })
-  expect(talk.prepared.authority.threadsReadOnly).toBe('not_owner')
+  expect(talk.prepared.authority.threadsReadOnly).toBeUndefined()
   await finish(f, talk.payload)
   await f.bots.actions.answer({ actionId: action.id, digest: action.args_digest, answer: 'send' })
   const [result] = resultTurns(t.botId)
-  expect(result!.trigger).toMatchObject({ owner: { limit: 'ask' }, threadsReadOnly: 'not_owner' })
-  expect(threadsReadOnlyOf(result!)).toBe('not_owner')
-  expect(f.bots.ownerTurn(result!.id)).toBeUndefined()
+  expect(result!.trigger).toMatchObject({ owner: { limit: 'ask' } })
+  expect(result!.trigger).not.toHaveProperty('threadsReadOnly')
+  expect(threadsReadOnlyOf(result!)).toBeUndefined()
+  expect(f.bots.ownerTurn(result!.id)).toEqual({ limit: 'ask' })
   await flush()
   const turn = await start(f, result!.id)
-  expect(turn.prepared.authority.threadsReadOnly).toBe('not_owner')
+  expect(turn.prepared.authority.threadsReadOnly).toBeUndefined()
 })
 
 it("Send from a phone on a call this computer's own turn held starts the result turn held to the phone's limit", async () => {

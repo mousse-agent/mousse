@@ -22,6 +22,8 @@ export interface DeviceRouteHealth {
 export interface Device {
   node: NodeId
   name: string
+  /** Its name on the roster or pairing, when a nickname given on this computer shows in `name` instead. */
+  realName?: string
   caps: NodeCapability[]
   keyEpoch: number
   expiresAt: number

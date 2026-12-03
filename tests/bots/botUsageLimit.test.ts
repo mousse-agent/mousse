@@ -180,7 +180,7 @@ describe('usage limits', () => {
     expect(f.store.get('SELECT provenance FROM bot_activations WHERE id = ?', retry.id)).toEqual({ provenance })
   })
 
-  it('a bot\'s message a limit stopped stays another bot\'s after Resume: it only reads the owner\'s threads', async () => {
+  it('a bot\'s message a limit stopped stays another bot\'s after Resume, and acts on the owner\'s threads as it could', async () => {
     const until = new Date(f.clock.now + 2 * HOUR).toISOString()
     const alpha = (await createBot(f, { name: 'Alpha', reply: 'Hello.' })).botId
     await f.bots.service.chatSend({ botId: alpha, text: 'Tell Penny.', clientRequestId: 'a1' })
@@ -198,8 +198,9 @@ describe('usage limits', () => {
     const retry = f.store.laneActivations(botId, 'chat', ['running'])[0]!
     expect(retry.id).not.toBe(turn.id)
     expect(retry.trigger).toMatchObject({ kind: 'manual', fromBot: { botId: alpha } })
-    expect(f.bots.ownerTurn(retry.id)).toBeUndefined()
-    expect((await runDispatch(f, retry.id, 1, { text: 'Logged.' })).authority.threadsReadOnly).toBe('not_owner')
+    // Another of the owner's bots' message acts on their threads as a wake does (docs/plans/bot-turn-capabilities.md, rule 3).
+    expect(f.bots.ownerTurn(retry.id)).toEqual({})
+    expect((await runDispatch(f, retry.id, 1, { text: 'Logged.' })).authority.threadsReadOnly).toBeUndefined()
   })
 
   it('Resume starts nothing when the newest chat turn was not stopped by a limit', async () => {

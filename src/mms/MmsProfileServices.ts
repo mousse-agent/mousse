@@ -151,6 +151,7 @@ import { NetService } from './net/NetService'
 import { mousseIdNetModule } from './net/plus'
 import { BridgeProfileService } from './bridge/BridgeProfileService'
 import { PeerDirectory } from './bridge/peers'
+import { DeviceNicknames } from './bridge/deviceNicknames'
 import { NetEngineService } from './netEngine/NetEngineService'
 import { loginStartQuestion } from './netEngine/loginStart'
 import { ChatNetworkBindingService } from './chats/network/ChatNetworkBindingService'
@@ -399,6 +400,8 @@ export class MmsProfileServices {
   readonly netEngine: NetEngineService
   /** The other computers Bridge reaches, over v1 (while on) and engine pairings. */
   readonly peers: PeerDirectory
+  /** The names given devices on this computer only (Settings → Devices). */
+  readonly deviceNicknames: DeviceNicknames
   private updateRolloutsInstance?: UpdateRollouts
   readonly chatNetwork: ChatNetworkBindingService
   private bridgeService?: BridgeProfileService
@@ -1724,7 +1727,9 @@ export class MmsProfileServices {
         }
       }
     })
+    this.deviceNicknames = new DeviceNicknames(this.homeDir)
     this.netEngine = new NetEngineService({
+      nickname: (node) => this.deviceNicknames.get(node),
       profileDir: this.homeDir,
       installationHome: shared.installationHome,
       profileId: this.profileId,
@@ -1765,7 +1770,17 @@ export class MmsProfileServices {
           }
         })
     })
-    this.peers = new PeerDirectory({ net: this.net, engine: () => this.netEngine })
+    this.peers = new PeerDirectory({ net: this.net, engine: () => this.netEngine, nicknames: this.deviceNicknames })
+    // A nickname given or cleared: the windows read their devices, computers and pickers again.
+    this.platform.onDispose(
+      this.deviceNicknames.onChange(() => {
+        this.peers.changed()
+        this.events.emit({
+          channel: 'protocol:event',
+          data: { type: 'ui.notify', data: { kind: 'net-engine', profileId: this.profileId } }
+        })
+      })
+    )
     this.platform.onDispose(
       onSettingsSaved(() => {
         const on = normalizeExperimentalSettings(this.settings.get().experimental).plusLegacy

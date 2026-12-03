@@ -7,6 +7,7 @@ import { deviceStateOf, type ComputerStatus, type ComputerStatusChange } from '.
 import type { Thread } from '../../shared/types'
 import { parseQualifiedId, qualifyId } from '../../shared/threadRef'
 import { useAppStore } from '../stores/appStore'
+import { followSelfNickname } from './deviceNicknames'
 import { lastSeenLabel, type Device } from './netDevices'
 import { profileBound, readWhenIdleAfterBinding } from './readAfterBinding'
 import { tellCutOff } from './versionNotices'
@@ -312,6 +313,7 @@ export function followComputerChanges(): void {
   if (following || typeof window === 'undefined' || !window.mousse) return
   following = true
   followComputerStatuses()
+  followSelfNickname()
   let last = 0
   let waiting: ReturnType<typeof setTimeout> | undefined
   // Nothing is read before the profile is bound; the first read after the binding catches up on changes before it.
