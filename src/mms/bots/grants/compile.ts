@@ -154,6 +154,11 @@ export interface CompileInput {
     /** Work (including a reminder's work) and a scheduled run may park on time or events (`BOT_TURN_KINDS`). */
     workWaiting?: boolean
     /**
+     * A run's main turn may hand a job to separate work (`work_start`) where its start allows (`BOT_TURN_KINDS`). The
+     * chat has it as its front desk.
+     */
+    workStart?: boolean
+    /**
      * A run's main turn sets reminders (`remind`) and, with `watcherStart`, starts background commands (`watch_start`),
      * detached: the run never waits for them. The chat has them as its front desk.
      */
@@ -295,6 +300,7 @@ export function compileBotThread(input: CompileInput): CompileResult {
     ...(own?.escalate ? ['permission_ask'] : []),
     ...(own?.consult ? ['consult'] : []),
     ...(own?.workWaiting ? ['work_wait'] : []),
+    ...(!own?.frontDesk && own?.workStart ? ['work_start'] : []),
     ...(own?.scheduled ? ['schedule_done'] : []),
     // Always on, like memory: the listing of the owner's MCP servers, so the bot can ask for the right one, and its own
     // profile, so it can say who it is and what it holds.

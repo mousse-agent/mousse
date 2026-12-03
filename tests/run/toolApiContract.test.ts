@@ -161,7 +161,7 @@ function chatTurn(provenance: BotActivationProvenance, memoryLane: BotLane, thre
   }
 }
 /**
- * A run: it hands out no work and changes no schedule. Δ #1360: every run sets reminders and starts background commands
+ * A run: it changes no schedule. Δ #1448: work and a scheduled run hand on separate work; a run started by hand does not. Δ #1360: every run sets reminders and starts background commands
  * (detached: the chat wakes when one ends); a scheduled run asks its owner, waits, lists and messages other bots
  * (`bot_list` too), as work does.
  */
@@ -169,11 +169,11 @@ function runTurn(provenance: 'work' | 'schedule' | 'manual'): Observed {
   const asks = provenance !== 'manual'
   return {
     provenance, memoryLane: 'run', threadsReadOnly: null,
-    held: asks ? ['bot_list', 'bot_schedule_add', 'bot_send', 'question_ask', 'question_withdraw', 'remind', 'subagent_start', 'watch_start', 'work_wait'] : ['bot_schedule_add', 'remind', 'subagent_start', 'watch_start'], subagents: true,
+    held: asks ? ['bot_list', 'bot_schedule_add', 'bot_send', 'question_ask', 'question_withdraw', 'remind', 'subagent_start', 'watch_start', 'work_start', 'work_wait'] : ['bot_schedule_add', 'remind', 'subagent_start', 'watch_start'], subagents: true,
     calls: {
       thread_change: 'ok',
       say: 'refused:failed', remind: 'ok', watch_start: 'ok', question_ask: asks ? 'ok' : 'refused:unavailable', question_withdraw: asks ? 'refused:failed' : 'refused:unavailable', question_answer: 'refused:unavailable',
-      bot_list: asks ? 'ok' : 'refused:unavailable', bot_send: asks ? 'ok' : 'refused:unavailable', work_start: 'refused:not_granted', subagent_start: 'ok', work_wait: asks ? 'ok' : 'refused:not_granted'
+      bot_list: asks ? 'ok' : 'refused:unavailable', bot_send: asks ? 'ok' : 'refused:unavailable', work_start: asks ? 'ok' : 'refused:not_granted', subagent_start: 'ok', work_wait: asks ? 'ok' : 'refused:not_granted'
     }
   }
 }
