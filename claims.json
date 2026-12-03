@@ -71,21 +71,6 @@
       "expiresAt": "2026-12-02T21:31:20.694Z"
     },
     {
-      "task": "issue-2202-bounded-attachment-transfer",
-      "session": "Animatrix-5fbf83",
-      "machine": "Animatrix",
-      "branch": "issue-2202-bounded-attachment-transfer",
-      "paths": [
-        "src/mms/bridge/routed/sendUpload.ts",
-        "src/mms/bridge/routed/staging.ts",
-        "src/mms/bridge/routed/RoutedClient.ts",
-        "tests/net/bridge/routed/sendUpload.test.ts",
-        "tests/net/bridge/routed/staging.test.ts"
-      ],
-      "claimedAt": "2026-12-03T17:20:25.309Z",
-      "expiresAt": "2026-12-03T19:20:25.309Z"
-    },
-    {
       "task": "keep-composer-shield-visible",
       "session": "Animatrix-bdee52",
       "machine": "Animatrix",
