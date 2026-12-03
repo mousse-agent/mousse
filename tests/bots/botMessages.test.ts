@@ -19,6 +19,8 @@ import { BotMemoryStore } from '../../src/mms/bots/memory/BotMemoryStore'
 import { createBotContextProvider } from '../../src/mms/bots/memory/contextPack'
 import { botTools } from '../../src/mms/run/mcp/appTools/bots'
 import type { MousseTool, ToolCallContext } from '../../src/mms/run/mcp/appTools/types'
+import { questionAsksOf } from '../../src/shared/bots/personal/questions'
+import { BOT_THREADS_READ_ONLY_TURN_NOTE } from '../../src/mms/bots/instructions'
 import { MAX_BOT_EXCHANGE_MESSAGES, MAX_BOT_MESSAGE_CHARS, botMessageFrom } from '../../src/shared/bots/personal/botMessages'
 import { rollUpChips } from '../../src/shared/bots/personal/chips'
 import { botFixture, chatOf, createBot, finish, flush, PI, start, type BotFixture } from './botFixture'
@@ -286,6 +288,20 @@ describe('bots can\'t loop on each other', () => {
     expect(await send(plusy, again.activation.id, 'Alpha', 'The login page returns a 500.')).toEqual({ to: 'Alpha' })
   })
 
+  it('a turn another bot\'s message started is told it may answer that bot, though it may not act on the owner\'s threads', async () => {
+    const first = await chat(plusy, 'Tell Alpha.', 'm1')
+    await send(plusy, first.activation.id, 'Alpha')
+    await finish(f, first.payload, 'completed', { text: 'Told Alpha.' })
+    const got = await messageTurn(alpha)
+    const told = `${got.prepared.preamble ?? ''}\n${got.prepared.prompt}`
+    expect(told).toContain('thread_send to bot:Plusy')
+    expect(told).not.toMatch(/thread_create, thread_send, thread_stop/)
+    // The note such a turn gets when the bot may act on threads says the same, so the bot never thinks the reply is blocked.
+    expect(BOT_THREADS_READ_ONLY_TURN_NOTE).toMatch(/Messaging another bot still works: answer a bot with thread_send to bot:<name>/)
+    expect(BOT_THREADS_READ_ONLY_TURN_NOTE).not.toMatch(/thread_create, thread_send, thread_stop/)
+    expect(await send(alpha, got.activation.id, 'Plusy', 'Noted, thanks.')).toEqual({ to: 'Plusy' })
+  })
+
   it('the same words an hour later are a new message (a daily report), not a loop', async () => {
     const turn = await chat(plusy, 'Tell Alpha.', 'm1')
     await send(plusy, turn.activation.id, 'Alpha', 'The nightly build passed.')
@@ -317,7 +333,7 @@ describe('bots can\'t loop on each other', () => {
     expect((await messageTurn(plusy)).activation.trigger).toMatchObject({ fromBot: { name: 'Alpha', chain: 2 } })
   })
 
-  it('a wake set in such a turn is the next in the same row, and a message its turn sends starts a new exchange', async () => {
+  it('a wake set in such a turn is the next in the same row, and its turn goes on with the exchange without adding to it', async () => {
     const first = await chat(plusy, 'Tell Alpha.', 'm1')
     await send(plusy, first.activation.id, 'Alpha')
     await finish(f, first.payload, 'completed', { text: 'Told Alpha.' })
@@ -331,7 +347,41 @@ describe('bots can\'t loop on each other', () => {
     const woke = f.store.listActivations(alpha).find((row) => row.idempotencyKey === `wake:${set.wakeId}`)!
     await start(f, woke.id)
     expect(await send(alpha, woke.id, 'Plusy', 'Still broken.')).toEqual({ to: 'Plusy' })
-    // Wakes never add to an exchange between bots: a bot that wakes itself for weeks still starts each one at one.
+    // The wake's turn is still step 1 of the exchange (Plusy's message), so answering from a wake is no way round the
+    // guard; the wake itself added nothing.
+    expect(f.store.reminder(set.wakeId)?.exchange).toBe(1)
+    expect((await messageTurn(plusy)).activation.trigger).toMatchObject({ fromBot: { name: 'Alpha', chain: 2 } })
+  })
+
+  it('the turn a question\'s default answer starts goes on with the exchange of the turn that asked', async () => {
+    const first = await chat(plusy, 'Tell Alpha.', 'm1')
+    await send(plusy, first.activation.id, 'Alpha')
+    await finish(f, first.payload, 'completed', { text: 'Told Alpha.' })
+    const got = await messageTurn(alpha)
+    const asks = questionAsksOf({ question: 'Which flat?', choices: ['Flat A', 'Flat B'], ifNoAnswer: 'default', default: 'Flat A', after: 30 })
+    if (!Array.isArray(asks)) throw new Error(asks.problem)
+    expect(f.bots.tools.questions!.ask(alpha, got.activation.id, asks)).toMatchObject({ asked: true })
+    await finish(f, got.payload, 'completed', { text: 'I asked.' })
+    f.clock.now += 31 * 60_000
+    await f.bots.deliverDueReminders()
+    await flush()
+    const defaulted = f.store.listActivations(alpha).find((row) => /^question:.+:default$/.test(row.idempotencyKey))!
+    await start(f, defaulted.id)
+    expect(await send(alpha, defaulted.id, 'Plusy', 'Went with Flat A.')).toEqual({ to: 'Plusy' })
+    expect((await messageTurn(plusy)).activation.trigger).toMatchObject({ fromBot: { name: 'Alpha', chain: 2 } })
+  })
+
+  it('a wake the owner\'s turn set starts no exchange: a bot that wakes itself for weeks starts each one at one', async () => {
+    const turn = await chat(alpha, 'Check the site every morning.', 'm1')
+    const set = await f.bots.tools.wakes!.add(alpha, turn.activation.id, { brief: 'Check the site.', dueAt: new Date(f.clock.now + 60_000).toISOString() }) as { wakeId: string }
+    expect(f.store.reminder(set.wakeId)?.exchange).toBe(0)
+    await finish(f, turn.payload, 'completed', { text: 'Will do.' })
+    f.clock.now += 60_000
+    await f.bots.deliverDueReminders()
+    await flush()
+    const woke = f.store.listActivations(alpha).find((row) => row.idempotencyKey === `wake:${set.wakeId}`)!
+    await start(f, woke.id)
+    expect(await send(alpha, woke.id, 'Plusy', 'The site is up.')).toEqual({ to: 'Plusy' })
     expect((await messageTurn(plusy)).activation.trigger).toMatchObject({ fromBot: { name: 'Alpha', chain: 1 } })
   })
 })

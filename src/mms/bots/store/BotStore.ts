@@ -662,6 +662,15 @@ ALTER TABLE bot_sandbox ADD COLUMN servers TEXT NOT NULL DEFAULT 'inside' CHECK(
     sql: `
 ALTER TABLE bot_sandbox ADD COLUMN allowances_json TEXT;
 `
+  },
+  {
+    // Which step of an exchange between bots the turn that set a wake was (`BotEngine.exchangeOf`): the wake's own turn
+    // goes on from there, adding nothing, so bots can't escape the ping-pong guard by answering from a wake. 0 (every
+    // older row): set from a turn no bot's message started.
+    version: 23,
+    sql: `
+ALTER TABLE bot_reminders ADD COLUMN exchange INTEGER NOT NULL DEFAULT 0;
+`
   }
 ]
 
@@ -913,6 +922,8 @@ export interface BotReminderRow {
   fired: BotWakeFired | null
   /** How many wakes in a row, with no owner's message between them, this one ends (1 for one the owner's turn set). */
   chain: number
+  /** Which step of an exchange between bots the turn that set it was (v23; 0 for none): its turn goes on from there. */
+  exchange: number
   /** The reminder this one was snoozed from (v10); null for none. */
   snoozedFrom?: string | null
   /** Whether the owner's message or tap started the turn that set it (v10); null preserves pre-v10 behavior. */
@@ -970,6 +981,7 @@ function reminderOf(row: Row): BotReminderRow {
     event: jsonOf<BotWakeEvent>(row.event_json),
     fired: jsonOf<BotWakeFired>(row.fired_json),
     chain: num(row.chain) ?? 0,
+    exchange: num(row.exchange) ?? 0,
     workId: str(row.work_id),
     snoozedFrom: str(row.snoozed_from),
     ownerSet: num(row.owner_set) === null ? null : num(row.owner_set) === 1,
@@ -3135,12 +3147,12 @@ export class BotStore {
 
   // -- Reminders (bot_reminders, v6): a bot's one-off times; repeating ones are schedules in the shared store --------
 
-  insertReminder(row: Omit<BotReminderRow, 'workId' | 'status' | 'deliveredAt' | 'messageId' | 'activationId' | 'wake' | 'event' | 'fired' | 'chain' | 'snoozedFrom' | 'ownerSet' | 'device'> & Partial<Pick<BotReminderRow, 'wake' | 'event' | 'chain' | 'ownerSet' | 'snoozedFrom' | 'workId' | 'device'>>): void {
+  insertReminder(row: Omit<BotReminderRow, 'workId' | 'status' | 'deliveredAt' | 'messageId' | 'activationId' | 'wake' | 'event' | 'fired' | 'chain' | 'exchange' | 'snoozedFrom' | 'ownerSet' | 'device'> & Partial<Pick<BotReminderRow, 'wake' | 'event' | 'chain' | 'exchange' | 'ownerSet' | 'snoozedFrom' | 'workId' | 'device'>>): void {
     const device = deviceToSave(row.device)
     this.run(
-      "INSERT INTO bot_reminders(id, bot_id, due_at, text, work_title, work_brief, reply_to, created_at, status, wake, event_json, chain, owner_set, snoozed_from, work_id, device_json) VALUES(?, ?, ?, ?, ?, ?, ?, ?, 'waiting', ?, ?, ?, ?, ?, ?, ?)",
+      "INSERT INTO bot_reminders(id, bot_id, due_at, text, work_title, work_brief, reply_to, created_at, status, wake, event_json, chain, exchange, owner_set, snoozed_from, work_id, device_json) VALUES(?, ?, ?, ?, ?, ?, ?, ?, 'waiting', ?, ?, ?, ?, ?, ?, ?, ?)",
       row.id, row.botId, row.dueAt, row.text, row.work?.title ?? null, row.work?.brief ?? null, row.replyTo, row.createdAt,
-      row.wake ? 1 : 0, row.event ? JSON.stringify(row.event) : null, row.chain ?? 0, row.ownerSet == null ? null : row.ownerSet ? 1 : 0, row.snoozedFrom ?? null, row.workId ?? null,
+      row.wake ? 1 : 0, row.event ? JSON.stringify(row.event) : null, row.chain ?? 0, row.exchange ?? 0, row.ownerSet == null ? null : row.ownerSet ? 1 : 0, row.snoozedFrom ?? null, row.workId ?? null,
       device ? JSON.stringify(device) : null
     )
   }

@@ -92,6 +92,9 @@ describe('a message past the limit waits for the owner', () => {
     expect(card(plusy)).toBeUndefined()
     // Continue started the exchange again, so the turn that was past the limit may go on.
     expect(await send(plusy, turn.activation.id, 'Alpha', 'Third: and the logout button.')).toEqual({ to: 'Alpha' })
+    // What Continue sent, and what the turn sent after it, each open a new exchange (chain 1), so Alpha may answer them.
+    const fromPlusy = f.store.listActivations(alpha).filter((row) => row.idempotencyKey.startsWith('botmsg:'))
+    expect(fromPlusy.map((row) => row.trigger)).toEqual([0, 1, 2].map(() => expect.objectContaining({ fromBot: expect.objectContaining({ chain: 1 }) })))
     // A second answer to the same card does nothing.
     await expect(answer(plusy, held.holdId, 'stop')).rejects.toMatchObject({ code: 'hold_settled' })
   })
@@ -124,18 +127,17 @@ describe('a message past the limit waits for the owner', () => {
     expect(received(alpha)).toEqual([expect.stringContaining('Signup fails.')])
   })
 
-  it('one held before the owner wrote again is another chain\'s: the same words after are a message of their own', async () => {
+  it('a hold never blocks the bot for good: a new exchange (the owner wrote) sends now, even the same words, while the old one waits', async () => {
     const turn = await plusyPastItsLimit()
     const first = (await send(plusy, turn.activation.id, 'Alpha', 'Signup fails.')).held!
     await finish(f, turn.payload, 'completed', { text: 'Held.' })
     await f.bots.service.chatSend({ botId: plusy, text: 'Tell Alpha again.', clientRequestId: 'o1' })
     const next = f.store.laneActivations(plusy, 'chat', ['running'])[0]!
     await start(f, next.id)
-    const again = await send(plusy, next.id, 'Alpha', 'Signup fails.')
-    expect(again.held?.holdId).toEqual(expect.any(String))
-    expect(again.held?.holdId).not.toBe(first.holdId)
-    expect(again.joined).toBeUndefined()
-    expect(card(plusy)).toMatchObject({ held: 2 })
+    expect(await send(plusy, next.id, 'Alpha', 'Signup fails.')).toEqual({ to: 'Alpha' })
+    expect(received(alpha)).toEqual([expect.stringContaining('Signup fails.')])
+    // The old exchange's message still waits for Continue or Stop.
+    expect(card(plusy)).toMatchObject({ holdId: first.holdId, held: 1 })
   })
 
   it('one held before holds knew their chain is never joined: the same words are still refused, so Continue sends one', async () => {
