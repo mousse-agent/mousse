@@ -395,7 +395,7 @@ function senderOf(message: BotChatMessage): string {
 }
 
 /** Another bot's name on its message: as it is called now, or as it was when it sent the message once it is gone. */
-const senderName = (from: BotMessageFrom, sender: BotSummary | undefined) => sender?.name ?? from.name
+const senderName = (from: Pick<BotMessageFrom, 'name'>, sender: BotSummary | undefined) => sender?.name ?? from.name
 
 /**
  * A bot's message as a messenger shows it in a one-to-one chat: a bubble on the left, with no face or name (the header
@@ -564,7 +564,7 @@ function SystemLine({ row }: { row: Extract<BotChatRow, { kind: 'system' }> }) {
 const namesLine = (names: readonly string[]) => (names.length > 2 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names.join(' and '))
 
 /**
- * The quiet line a run of messages from the owner's other bots folds behind (`botExchanges`): their faces and "Coxy
+ * The quiet line a run of messages from the owner's other bots or agent threads folds behind (`botExchanges`): their faces and "Coxy
  * sent 2 messages". It opens the run under it and folds it again; folding a run read past brings the line back into
  * view.
  */
@@ -572,9 +572,12 @@ function BotExchangeLine({ exchange, open, onToggle }: { exchange: BotExchange; 
   const bots = useBotsStore((s) => s.bots)
   const line = useRef<HTMLParagraphElement>(null)
   const senders = exchange.senders.map((from) => {
+    // A thread has no face: it is named by its title alone.
+    if (from.threadId) return { key: `thread:${from.threadId}`, name: from.name, look: undefined }
     const sender = bots.find((other) => (from.botId ? other.id === from.botId : other.name === from.name))
     return { key: from.botId ?? from.name, name: senderName(from, sender), look: sender?.look ?? DEFAULT_BOT_LOOK }
   })
+  const faces = senders.flatMap((sender) => (sender.look ? [{ key: sender.key, look: sender.look }] : []))
   const count = exchange.end - exchange.start
   const toggle = () => {
     onToggle(exchange.id)
@@ -589,7 +592,7 @@ function BotExchangeLine({ exchange, open, onToggle }: { exchange: BotExchange; 
   }
   return <p ref={line} className="bot-system-line bot-exchange-line">
     <button type="button" aria-expanded={open} onClick={toggle}>
-      <span className="bot-exchange-faces" aria-hidden>{senders.slice(0, 3).map((sender) => <BotFace key={sender.key} look={sender.look} state="idle" size={18} view="head" still />)}</span>
+      <span className="bot-exchange-faces" aria-hidden>{faces.slice(0, 3).map((sender) => <BotFace key={sender.key} look={sender.look} state="idle" size={18} view="head" still />)}</span>
       <span>{namesLine(senders.map((sender) => sender.name))} sent {count === 1 ? 'a message' : `${count} messages`}</span>
       <ChevronRight size={12} className="bot-exchange-chevron" aria-hidden />
     </button>

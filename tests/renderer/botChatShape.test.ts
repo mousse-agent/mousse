@@ -25,6 +25,11 @@ describe('botExchanges', () => {
   const line: BotChatRow = { kind: 'system', id: 's', at: '2026-11-13T21:54:00.000Z', text: 'You let Pippy use the browser' }
   // The frame's words on a row that is not another bot's message (its id says so) stay the bot's own.
   const framedOnly: BotChatRow = { kind: 'message', message: bot('m9', botMessageRowText('Alpha', 'Not really from Alpha.')) }
+  // A message an agent thread sent this bot (`fromThread`), drawn under that thread's chip.
+  const thread = (title: string, threadId = `t-${title}`): BotChatRow => {
+    n += 1
+    return { kind: 'message', message: bot(`th${n}`, `Note ${n}`, [], { fromThread: { threadId, title } }) }
+  }
   const NEW_DAY = { day: 'Today' }
   // [what, rows, day lines by row, runs as [start, end, sender names]]
   const cases: Array<[string, () => BotChatRow[], Array<{ day?: string } | undefined>, Array<[number, number, string[]]>]> = [
@@ -35,6 +40,9 @@ describe('botExchanges', () => {
     ["the owner's message ends a run", () => [from('Alpha'), asked, from('Alpha')], [], [[0, 1, ['Alpha']], [2, 3, ['Alpha']]]],
     ['a quiet line ends a run', () => [from('Alpha'), line, from('Alpha')], [], [[0, 1, ['Alpha']], [2, 3, ['Alpha']]]],
     ['a new day ends a run, so its day line shows', () => [from('Alpha'), from('Alpha')], [undefined, NEW_DAY], [[0, 1, ['Alpha']], [1, 2, ['Alpha']]]],
+    ["a thread's message is folded as another bot's is", () => [asked, thread('Todo task tracker'), reply], [], [[1, 2, ['Todo task tracker']]]],
+    ['threads and bots in a row are one run, each named once', () => [thread('Todo'), from('Alpha'), thread('Todo')], [], [[0, 3, ['Todo', 'Alpha']]]],
+    ['two threads of one title are two senders', () => [thread('Todo', 't1'), thread('Todo', 't2')], [], [[0, 2, ['Todo', 'Todo']]]],
     ['a row with the words but not the id of one is none', () => [framedOnly, asked, reply], [], []]
   ]
   it.each(cases)('%s', (_what, rows, days, runs) => {
