@@ -293,6 +293,8 @@ export interface NetEngineDevice {
   /** This computer's id for the pairing (what the picker and `bridge.policy` use). */
   node: string
   name: string
+  /** Its own name, when a nickname given on this computer shows in `name` instead. */
+  realName?: string
   /** The start of the other computer's endpoint id, to tell two computers of one name apart. */
   shortId: string
   state: NetEngineDeviceState

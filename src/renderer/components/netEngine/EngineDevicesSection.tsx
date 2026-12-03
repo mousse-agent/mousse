@@ -34,6 +34,7 @@ import { DeviceLimitsDialog } from '../devices/DeviceLimitsDialog'
 import { EditorSshSettings } from '../devices/EditorSshSettings'
 import { UndoSetupDialog, UpdateRemoteDialog } from '../devices/SshRecordDialogs'
 import { RemoteUpdateDialog } from '../devices/RemoteUpdateDialog'
+import { saveDeviceNickname } from './DeviceNickname'
 import { errorText } from '../devices/useDaemonCall'
 import type { RowMenuItem } from '../integrations/RowMenu'
 import { MousseIdAccount } from '../MousseIdAccount'
@@ -685,6 +686,7 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
     return {
       node: device.node,
       name: device.name,
+      ...(device.realName ? { realName: device.realName } : {}),
       idTip: `Id ${device.shortId}`,
       icon: device.deviceKind === 'phone' ? <Smartphone size={16} /> : <Laptop size={16} />,
       direction: directionOf(sides),
@@ -770,6 +772,7 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
     return {
       node: device.node,
       name: device.name,
+      ...(device.realName ? { realName: device.realName } : {}),
       icon: device.kind === 'phone' ? <Smartphone size={16} /> : <Laptop size={16} />,
       direction: directionOf(sides),
       status: state.warn
@@ -1004,6 +1007,13 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
     })
   ].filter(Boolean)
 
+  // A name for a device, shown on this computer only; every list here reads it again.
+  const rename = async (node: string, name: string | undefined) => {
+    await saveDeviceNickname(node, name)
+    read()
+    await Promise.allSettled([refreshComputers(), reloadLegacy()])
+  }
+
   const otherComputers = oldDevices.filter((device) => device.kind === 'computer').map((device) => device.name)
   const reconnectingNote = lapsed && (
     <SettingsRow
@@ -1103,7 +1113,7 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
         )}
         {notices.length > 0 && <SettingsGroup className="devices-group engine-group">{notices}</SettingsGroup>}
         {entries.length > 0 ? (
-          <DevicesPane entries={entries} selected={selected} onSelect={setSelected} busy={busy} />
+          <DevicesPane entries={entries} selected={selected} onSelect={setSelected} busy={busy} onRename={rename} />
         ) : (
           switchOn && <p className="settings-muted devices-note">No devices yet.</p>
         )}

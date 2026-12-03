@@ -12,6 +12,7 @@ import {
 } from '../../shared/net/editorProxy'
 import { isId, NODE_CAPABILITIES, NET_ERRORS, NetError, type NodeId } from '../../shared/net'
 import type { NodePolicyChange } from './store/nodePolicy'
+import type { DeviceNicknames } from '../bridge/deviceNicknames'
 import { isJoinVia } from '../../shared/net/via'
 import { validateUpdateThere, type UpdateThereParams } from '../updates/askUpdate'
 import { AppError } from '../../shared/errors'
@@ -28,7 +29,9 @@ export interface NetLocalService {
  * service. Without it both go to NetService, as before the engine.
  */
 export interface NetBridgeRoutes {
-  peers: { nodes(): Promise<unknown> }
+  peers: { nodes(): Promise<unknown>; nicknameKey?(node: NodeId | 'self'): NodeId | 'self' }
+  /** The names given devices on this computer only (`bridge.nickname`, `bridge.nicknames`). */
+  nicknames?: Pick<DeviceNicknames, 'set' | 'view'>
   engine: {
     isEngine(node: NodeId): boolean
     setPolicy(node: NodeId, change: NodePolicyChange): unknown
@@ -99,6 +102,8 @@ const keys: Record<NetLocalMethod, readonly string[]> = {
   'bridge.nodes': [],
   'bridge.revoke': ['node'],
   'bridge.rename': ['node', 'name'],
+  'bridge.nickname': ['node', 'name'],
+  'bridge.nicknames': [],
   'bridge.setCaps': ['node', 'caps'],
   'bridge.setKind': ['node', 'kind'],
   'bridge.policy': ['node', 'blocked', 'maxPermissionMode', 'terminal', 'editor', 'bots', 'agentReach', 'work'],
@@ -226,7 +231,9 @@ function validate(method: NetLocalMethod, value: unknown): Record<string, unknow
       Buffer.from(params.passphrase, 'utf8').toString('utf8') !== params.passphrase)
   )
     throw new DomainRpcError('invalid_params', 'Passphrase is outside its bounds')
+  // A nickname may be empty or null: that clears it.
   if (
+    method !== 'bridge.nickname' &&
     params.name !== undefined &&
     (typeof params.name !== 'string' || !params.name.trim() || Array.from(params.name).length > 256)
   )
@@ -349,6 +356,12 @@ function validate(method: NetLocalMethod, value: unknown): Record<string, unknow
     throw new DomainRpcError('invalid_params', 'A connect link is required')
   if (params.startOver !== undefined && typeof params.startOver !== 'boolean')
     throw new DomainRpcError('invalid_params', 'startOver must be boolean')
+  if (
+    method === 'bridge.nickname' &&
+    ((params.node !== 'self' && !isId('node', params.node)) ||
+      (params.name !== undefined && params.name !== null && (typeof params.name !== 'string' || params.name.length > 1024)))
+  )
+    throw new DomainRpcError('invalid_params', 'A node id (or self) and a name or nothing are required')
   if (method === 'bridge.rename' && params.name === undefined)
     throw new DomainRpcError('invalid_params', 'A node name is required')
   if (
@@ -530,6 +543,15 @@ export function registerNetMethods(
       async handle(_context, params, binding) {
         try {
           if (routes && method === 'bridge.nodes') return await (await routes(binding!.profileId)).peers.nodes()
+          if (method === 'bridge.nickname' || method === 'bridge.nicknames') {
+            const profile = routes && (await routes(binding!.profileId))
+            const nicknames = profile?.nicknames
+            if (!profile || !nicknames) throw new NetError('disabled')
+            if (method === 'bridge.nicknames') return nicknames.view()
+            const { node, name } = params as { node: NodeId | 'self'; name?: string | null }
+            // This computer's own id is kept as `self`, where every list looks for it.
+            return nicknames.set(profile.peers.nicknameKey?.(node) ?? node, name)
+          }
           if (routes && method === 'net.update.there') {
             const { engine } = await routes(binding!.profileId)
             const p = validateUpdateThere(params as Record<string, unknown>)

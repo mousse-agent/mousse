@@ -291,6 +291,8 @@ export class NetEngineService implements EngineDirectoryPort {
       setPhoneBotAccess?(node: NodeId, enabled: boolean): void
       /** The name this computer gives itself in `hello` and when it bootstraps an identity. */
       name?: () => string
+      /** The name given a pairing on this computer only (Settings → Devices), shown in its row instead of its own. */
+      nickname?: (node: NodeId) => string | undefined
       /** Something a window shows changed: the switch, the helper, a device's row or whether it is online. */
       onChanged?: () => void
       /** A computer's status changed (undefined: its pairing went away). */
@@ -1883,9 +1885,11 @@ export class NetEngineService implements EngineDirectoryPort {
         const identity = row.endpoint.toLowerCase()
         const refusal = this.refusals?.get(identity)
         const cutOff = needsUpdate(refusal, refusal !== undefined && this.told().get(identity) === refusal.since)
+        const nickname = this.options.nickname?.(node)
         return {
           node,
-          name: row.name,
+          name: nickname ?? row.name,
+          ...(nickname && nickname !== row.name ? { realName: row.name } : {}),
           shortId: row.endpoint.slice(0, 8),
           ...(row.state === 'key_replaced' ? { keyReplaced: true } : {}),
           ...(started.pairing.accepted(node) && !row.ssh?.removed ? {} : { notAccepted: true }),

@@ -97,6 +97,39 @@
   color: var(--text-primary);
 }
 
+/* A device's name with Rename (and, for a name given here, its own name back) beside it; editing, a field. */
+.device-nickname {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-4);
+  max-width: 100%;
+}
+
+.device-nickname.is-editing {
+  display: flex;
+  width: 100%;
+}
+
+.device-nickname-btn {
+  color: var(--text-secondary);
+}
+
+.device-nickname .device-nickname-input {
+  width: min(240px, 100%);
+  min-width: 0;
+  height: 28px;
+  padding: 0 var(--space-8);
+  font-size: var(--settings-fs-small);
+  font-weight: 400;
+}
+
+.device-nickname-error {
+  flex-basis: 100%;
+  font-size: var(--settings-fs-small);
+  font-weight: 400;
+}
+
 /* The detail's panels sit on its sections' cards as Providers' rows do: lined up with the card's edge, with no line
    between rows (nor above a panel's first row). */
 .engine-device-detail .settings-group-rows > .settings-item.indent {
