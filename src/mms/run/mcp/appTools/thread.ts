@@ -46,7 +46,7 @@ import {
 } from './types'
 import { refused, remoteRefusal as remoteRefused } from './refusal'
 import { OWNER_REPLY_SCHEMA } from './requestAnswer'
-import { ownerBotsFrom, reachableBotsOf, taggedBotPlace, type TaggedBot } from './taggedBots'
+import { isBotHere, ownerBotsFrom, reachableBotsOf, taggedBotPlace, type TaggedBot } from './taggedBots'
 import { rootedInWebhook, runEngineTreeFacts } from '../../../platform/browserTreeGrants'
 
 const THREAD_READ_DEFAULT_LIMIT = 200
@@ -1360,7 +1360,8 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
   const sendTaggedBot = async (args: Record<string, unknown>, ctx: ToolCallContext): Promise<ToolOutcome> => {
     if (ctx.turn.bot) throw new McpToolError('mousse_scope_denied', 'Message another bot with bot_send.')
     const botId = typeof args.bot === 'string' ? args.bot.trim() : ''
-    if (ownBotOf(host.threadMeta?.(ctx.caller.threadId))?.botId === botId)
+    // By where it lives, so a tag of the starter qualified with this computer's node is the starter too.
+    if (isBotHere(botId, ownBotOf(host.threadMeta?.(ctx.caller.threadId))?.botId, host.selfNode?.()))
       return refused('unavailable', 'This bot started this thread: message it with message_parent.', { data: { reason: 'own_bot' } })
     const listing = bots?.()?.host.bots
     const tagged = reachableBotsOf(host, engine, ctx.caller.threadId, ownerBotsFrom(listing && ((except) => listing.list(except))), host.selfNode?.()).find((bot) => bot.botId === botId)

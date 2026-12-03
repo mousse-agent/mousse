@@ -37,7 +37,7 @@ import { skillTools } from './skills'
 import { taskTools } from './tasks'
 import { terminalTools } from './terminals'
 import { botThreadReach, lineageRelation, threadTools } from './thread'
-import { ownerBotsFrom, reachableBotsOf } from './taggedBots'
+import { isBotHere, ownerBotsFrom, reachableBotsOf } from './taggedBots'
 import { threadCreateTool } from './threadCreate'
 import { shareWakeTools, threadWakeTools } from './threadWakes'
 import type { AppToolTurns } from './turns'
@@ -148,7 +148,7 @@ function threadAddresses(host: AppToolHost, engine: RunEngine, bots: (() => BotA
       if (reach === 'own') {
         const own = ownBotOf(host.threadMeta?.(callerThreadId))
         const reachable = reachableBotsOf(host, engine, callerThreadId, ownerBotsFrom(deps?.host.bots && ((except) => deps.host.bots!.list(except))), host.selfNode?.())
-          .filter((bot) => bot.botId !== own?.botId)
+          .filter((bot) => !isBotHere(bot.botId, own?.botId, host.selfNode?.()))
           .map(({ botId, name, computer }) => ({ botId, name, ...(computer ? { computer } : {}) }))
         return [...(own ? [{ botId: own.botId, name: own.name }] : []), ...reachable]
       }

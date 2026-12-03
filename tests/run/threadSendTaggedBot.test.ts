@@ -71,7 +71,7 @@ describe('thread_send to one of the owner\'s bots', () => {
           '    [@Indented](mousse://bot/b-indented)'
         ].join('\n'))
       ],
-      job: [said(oldRun, 'Copied: [@Old](mousse://bot/b-old)'), said(runs.job, 'Carry on.')],
+      job: [said(oldRun, 'Copied: [@Old](mousse://bot/b-old)'), said(runs.job, `Carry on, [@Pilot](mousse://bot/${SELF}:b1).`)],
       relay: [said(runs.relay, `Tell ${tags}.`, { origin: { kind: 'agent', threadId: 'desk' } as never })],
       sched: [said(runs.sched, `Tell ${tags}.`)],
       phone: [said(runs.phone, `Tell ${tags}.`)]
@@ -121,7 +121,8 @@ describe('thread_send to one of the owner\'s bots', () => {
     { name: 'an escaped tag', from: 'desk', address: 'bot:b-escaped', reason: 'unknown_address' },
     { name: 'a bot the owner doesn\'t have, tagged in copied history', from: 'job', address: 'bot:b-old', reason: 'unknown_address' },
     { name: 'an untagged bot from work a webhook started (a tag in its prompt counts for nothing)', from: 'sched', address: 'bot:b-alpha', reason: 'started_by_webhook' },
-    { name: 'the bot that started the thread', from: 'job', address: 'bot:b1', reason: 'own_bot' }
+    { name: 'the bot that started the thread', from: 'job', address: 'bot:b1', reason: 'own_bot' },
+    { name: 'the bot that started the thread, tagged with this computer\'s qualified id', from: 'job', address: `bot:${SELF}:b1`, reason: 'unknown_address' }
   ] as const)('$name is refused and nothing is sent', async ({ from, address, reason }) => {
     const { call, message } = await world()
     const refusal = await denied(call('thread_send', from, { thread: address, content: 'Hello.' }))

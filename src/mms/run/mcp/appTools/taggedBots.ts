@@ -99,6 +99,13 @@ export function reachableBotsOf(host: Pick<AppToolHost, 'threadMessages'>, engin
   return [...reach.values()]
 }
 
+/** Whether `botId` (plain, or qualified with any computer's node) names bot `ownId` of this computer. */
+export function isBotHere(botId: string, ownId: string | undefined, selfNode: string | undefined): boolean {
+  if (!ownId) return false
+  const place = taggedBotPlace(botId, selfNode)
+  return 'here' in place && place.here === ownId
+}
+
 /**
  * Where a tagged bot lives, from this computer: `here` with its id here (a plain id, or one qualified with this
  * computer's own node), else `elsewhere` with the computer's node and its id there.
