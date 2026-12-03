@@ -47,7 +47,7 @@ describe('a turn right after sending', () => {
     const html = render([user, thought('t1', 'Looking for the start script', 'input-available')], 'streaming')
     expect(text(html).split('Looking for the start script').length - 1).toBe(1)
     expect(html.split('data-turn-live').length - 1).toBe(1)
-    expect(html).toMatch(/class="turn-live-headline">Looking for the start script</)
+    expect(html).toMatch(/class="[^"]*\bturn-live-headline\b[^"]*"[^>]*>Looking for the start script</)
     expect(html).toMatch(/data-turn-progress="thinking"[\s\S]*Thinking…/)
   })
 })
@@ -83,7 +83,7 @@ describe('a tool call group', () => {
   it('is drawn only once its run ends: until then the live row is the run', () => {
     const html = render([user, ...startRun], 'streaming')
     // The run is the live row: its latest thought heads it, and no group line repeats it.
-    expect(html).toMatch(/class="turn-live-headline">The app is starting; watch the log</)
+    expect(html).toMatch(/class="[^"]*\bturn-live-headline\b[^"]*"[^>]*>The app is starting; watch the log</)
     expect(text(html).split('The app is starting; watch the log').length - 1).toBe(1)
     expect(text(html)).not.toContain('6 actions')
     expect(html).not.toContain('an-tool-chrome')

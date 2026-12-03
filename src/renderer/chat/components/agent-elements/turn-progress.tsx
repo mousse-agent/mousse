@@ -16,6 +16,7 @@ import { commandLabel } from "../../../../shared/agentActivity";
 import { useLiveThought } from "../../../stores/liveTextStore";
 import { ThinkingIcon } from "../../../lib/icons";
 import { ToolIcon } from "./tools/tool-icon";
+import { TextShimmer } from "./text-shimmer";
 import { useOffscreenPause } from "../../../lib/offscreenMotion";
 import { countRender } from "./render-counts";
 import "./turn-progress.css";
@@ -581,7 +582,7 @@ export function TurnProgressRow({
           <span className="turn-progress-icon" aria-hidden="true">
             <ThinkingIcon size={18} />
           </span>
-          <span className="turn-live-headline">{headline}</span>
+          <TextShimmer as="span" className="turn-live-headline">{headline}</TextShimmer>
         </div>
       )}
       {progress && (
