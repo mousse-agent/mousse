@@ -534,6 +534,39 @@ describe('naming a thread', () => {
     expect(textLocal.oneShot).not.toHaveBeenCalled()
     expect(textLocal.thread()).toMatchObject({ name: 'New Chat', titleSource: 'provisional' })
   })
+
+  it('uses the refinement prompt without re-attaching screenshots when a clear text request already has a reply', async () => {
+    const h = setup({
+      answers: [
+        'Thread bot messaging and tool discovery',
+        'Bot thread and info panel alignment',
+        'Bot thread and info panel alignment'
+      ],
+      supportsImages: () => true
+    })
+    const promptText = 'bot thread + info sidecard line alignment'
+    const replyText = 'I made the bot thread header 6px shorter so its bottom line sits level with the info panel header.'
+
+    h.orch.nameThreadOnFirstSend('t1', promptText, [SCREENSHOT])
+    await h.settle()
+    expect(h.requests()[0]!.images).toEqual([SCREENSHOT])
+    expect(h.requests()[0]!.system).toContain('Subject:')
+    expect(h.requests()[0]!.prompt).not.toMatch(/Title:\s*$/)
+    expect(h.thread()).toMatchObject({ name: 'Thread bot messaging and tool discovery', titleSource: 'auto' })
+
+    h.messages.push({ id: 'u1', role: 'user', content: promptText, images: [SCREENSHOT], timestamp: '' }, assistant(replyText))
+    h.orch.nameThreadAfterTurn('t1', true)
+    await h.settle()
+    expect(h.requests()[1]!.images).toBeUndefined()
+    expect(h.requests()[1]!.system).toContain('1. Read the user messages first.')
+    expect(h.requests()[1]!.system).toContain('contradicted')
+    expect(h.requests()[1]!.prompt).toContain('Current title: Thread bot messaging and tool discovery')
+    expect(h.thread()).toMatchObject({ name: 'Bot thread and info panel alignment', titleSource: 'final' })
+
+    expect(await h.orch.generateThreadTitle(h.messages, 't1')).toBe('Bot thread and info panel alignment')
+    expect(h.requests()[2]!.images).toBeUndefined()
+    expect(h.requests()[2]!.system).toContain('1. Read the user messages first.')
+  })
 })
 
 describe('the title and the branch are asked for apart', () => {

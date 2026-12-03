@@ -265,7 +265,7 @@ import { MirroredRun, NativeMirrorThreads } from './nativeMirrorThreads'
 import { nativeSessionEpoch, type CallAttribution } from '../run/nativeHelpers'
 import { isDefaultThreadName } from '../../shared/threadTitle'
 import { agentMessageWords } from '../../shared/agentMessageWords'
-import { buildTitlePrompt, cleanTitleText, fitTitle, hasNamingSignal, heuristicTitle, heuristicTitleFromContext, normalizeTitle, titleContextOf, titleImagesOf, titleSystemPrompt, type TitleContext } from '../../shared/threadTitleText'
+import { buildTitlePrompt, cleanTitleText, fitTitle, hasNamingSignal, heuristicTitle, heuristicTitleFromContext, normalizeTitle, shouldAttachTitleImages, titleContextOf, titleImagesOf, titleSystemPrompt, type TitleContext } from '../../shared/threadTitleText'
 import { resolveThreadTitleLinks } from './threadTitleLinks'
 import { validOneShotImages } from '../harness/oneShot/route'
 import {
@@ -13723,9 +13723,10 @@ export class OrchestratorService extends EventEmitter {
       ...(projectName ? { projectName } : {}),
       ...(linkedContext.length ? { linkedContext } : {})
     }
-    const candidateImages = validOneShotImages(options?.images)
+    const candidateImages = shouldAttachTitleImages(enriched) ? validOneShotImages(options?.images) : []
     const imagesOnly = candidateImages.length > 0 && !heuristicTitle(context.request) && !context.reply && !context.later?.length
-    const text = await this.titleModelText(titleSystemPrompt(this.settingsStore.get().title.prompt), buildTitlePrompt(enriched), {
+    const refine = Boolean(enriched.previousTitle || enriched.reply)
+    const text = await this.titleModelText(titleSystemPrompt(this.settingsStore.get().title.prompt, { refine }), buildTitlePrompt(enriched), {
       task: 'title',
       scope: threadId ? this.threadScope(threadId) : undefined,
       ...(threadId ? { threadId } : {}),
