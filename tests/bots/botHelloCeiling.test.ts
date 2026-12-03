@@ -49,6 +49,8 @@ import { disposeFixtures, memoryFixture } from './memory/memoryFixture'
 // 64,186 characters.
 // asks_save in the core set (it was a lookup away in the memory group), thread_create's No project and asks_save words,
 // and work's brief beside a thread's message bring the chat lane on Codex and Pi to about 64,874 characters.
+// Waiting on a thread until it is done, its turn or its archive (#2665) added about 630; saying it once, in wake's on,
+// rather than three times brings the chat lane on Codex and Pi back to about 64,980 characters.
 const CEILING = { codexPi: 65_000, claude: 26_700 } as const
 
 let fx: DelegationFixture | undefined
