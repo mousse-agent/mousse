@@ -206,13 +206,18 @@ function replyText(message: SettleTurnMessage): string {
 
 export type SettleTurnMessage = { id: string; role?: string; parts?: unknown[]; metadata?: unknown };
 
-/** The text of a turn's answer: its last reply row, the one a finished turn draws last. */
-export function turnAnswerText(messages: SettleTurnMessage[]): string {
+/** A turn's answer: its last reply row, the one a finished turn draws last, by id with its text. */
+export function turnAnswer(messages: SettleTurnMessage[]): { id: string; text: string } | undefined {
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const text = replyText(messages[index]!);
-    if (text) return text;
+    if (text) return { id: messages[index]!.id, text };
   }
-  return "";
+  return undefined;
+}
+
+/** The text of a turn's answer (`turnAnswer`). */
+export function turnAnswerText(messages: SettleTurnMessage[]): string {
+  return turnAnswer(messages)?.text ?? "";
 }
 
 /**

@@ -2501,6 +2501,89 @@ html[data-chat-width='full'] .chat {
   border-radius: 12px 12px 0 0;
 }
 
+/* The message the next one replies to (#1049): one line above the text box, tinted as the git card's next step. */
+.composer-reply {
+  padding: 8px 8px 0;
+}
+
+.composer-reply-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 3px 0 8px;
+  border-radius: var(--ui-row-radius);
+  background: rgba(var(--accent-rgb), 0.15);
+  color: var(--accent-hover, var(--accent));
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.composer-reply-bar:has(button.composer-reply-quote:hover) {
+  background: rgba(var(--accent-rgb), 0.2);
+}
+
+.composer-reply-bar:has(.composer-reply-quote:focus-visible) {
+  background-image: var(--ui-focus-layer);
+}
+
+.composer-reply-quote {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+
+button.composer-reply-quote {
+  cursor: pointer;
+}
+
+.composer-reply-quote:focus-visible {
+  outline: none;
+}
+
+.composer-reply-icon {
+  flex: none;
+}
+
+.composer-reply-text {
+  overflow: hidden;
+  min-width: 0;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.composer-reply-cancel {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: calc(var(--ui-row-radius) - 2px);
+  background: transparent;
+  color: currentColor;
+  cursor: pointer;
+}
+
+.composer-reply-cancel:hover {
+  background: color-mix(in srgb, currentColor 12%, transparent);
+}
+
+.composer-reply-cancel:focus-visible {
+  outline: none;
+  background-image: var(--ui-focus-layer);
+}
+
 /* What an attached image's preparation came to: one short line on a tinted background (details in its tooltip). */
 .composer-attachment-status {
   max-width: 100%;

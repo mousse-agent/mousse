@@ -29,6 +29,11 @@ export type TurnActions = {
   /** Forks the thread after the finished turn with this `turnId` and opens the fork. */
   forkFrom?: (turnId: string) => void;
   /**
+   * Reply: the message with this id (and these words) becomes the composer's reply, in place of any other, and the
+   * composer takes focus. Absent where nothing can be sent (a thread only watched).
+   */
+  reply?: (target: { messageId: string; text: string }) => void;
+  /**
    * Sends an edited version of the prompt with this message id (turn `turnId`): the conversation continues from
    * before that turn on a new branch, and the original stays a version to switch back to.
    */
