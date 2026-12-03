@@ -161,6 +161,8 @@ function rangedBytes(value: SendValue & { range: NonNullable<SendValue['range']>
     byteLength: value.size - from,
     async *chunks() {
       const mine = ++attempt
+      // A failure an earlier attempt left is not this one's.
+      delete failed.error
       for (let at = from; at < value.size; at += SEND_READ_BYTES)
         try {
           yield await value.range(at, Math.min(value.size, at + SEND_READ_BYTES))

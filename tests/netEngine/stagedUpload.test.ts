@@ -168,6 +168,33 @@ describe('a value sent with a message, on the bulk lane', () => {
     expect((await staging.resolve(caller, [stage], 'orchestrator.send')).get(stage)!.equals(bytes)).toBe(true)
   })
 
+  it('sends from a newer stream when the pending read of a refused one fails while it waits to open again', async () => {
+    // A long wait before the refused stream opens again, so the read fails inside it.
+    engineLimits().refusedStreamRetryFirstMs = 300
+    let refusals = 1
+    const { client, staging, caller, open } = pair(undefined, { refuse: () => refusals-- > 0 })
+    const bytes = Buffer.from(Array.from({ length: 2 * P + 5 }, (_, i) => (i * 7) % 251))
+    const { stage } = open(bytes)
+    let attempts = 0
+    let opened = 0
+    const source = {
+      byteLength: bytes.length,
+      async *chunks() {
+        attempts += 1
+        if (attempts === 1) {
+          await new Promise((resolve) => setTimeout(resolve, 50))
+          // Still the first attempt's wait: no second stream yet.
+          opened = attempts
+          throw new Error('the first attempt read a file that changed')
+        }
+        yield bytes
+      }
+    }
+    await expect(client.putStaged(stage, 0, source)).resolves.toBe(bytes.length)
+    expect({ opened, attempts }).toEqual({ opened: 1, attempts: 2 })
+    expect((await staging.resolve(caller, [stage], 'orchestrator.send')).get(stage)!.equals(bytes)).toBe(true)
+  })
+
   it('keeps waiting while the owner keeps saying it holds more, however long it takes in all', async () => {
     engineLimits().uploadIdleMs = 300
     // Each chunk arrives 60 ms after the one before and a save is said every second chunk: the whole value takes far

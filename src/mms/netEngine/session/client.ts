@@ -569,9 +569,9 @@ export class EngineClient implements BridgeClient {
           }
         })
         opened.send(header, parts)
-        // What follows on a stream since refused and opened again (or ended) no longer decides the exchange.
+        // What follows on a stream since refused (waiting to open again, or opened again) or ended no longer decides the exchange.
         void Promise.resolve(options.after?.(opened)).catch((error: unknown) => {
-          if (opened === channel) failed(error)
+          if (opened === channel && opened.isOpen()) failed(error)
         })
       }
       try {
