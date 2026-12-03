@@ -114,12 +114,16 @@ export function ThreadSideCard() {
   const columnWidth = chatColumnWidth(useChatWidth())
   const reservedWidth = !overlay && keepsRoom && threadWidth !== null ? sideCardReservedWidth(threadWidth, columnWidth) : 0
   useLayoutEffect(() => {
-    layerRef.current?.parentElement?.style.setProperty('--side-card-reserved', `${reservedWidth}px`)
-  }, [reservedWidth])
+    const pane = layerRef.current?.parentElement
+    if (!pane) return
+    pane.style.setProperty('--side-card-reserved', `${reservedWidth}px`)
+    pane.style.setProperty('--side-card-column-width', threadWidth !== null && reservedWidth > 0 ? `${threadWidth - reservedWidth}px` : '')
+  }, [reservedWidth, threadWidth])
   useLayoutEffect(() => {
     const pane = layerRef.current?.parentElement
     return () => {
       pane?.style.removeProperty('--side-card-reserved')
+      pane?.style.removeProperty('--side-card-column-width')
       pane?.removeAttribute('data-side-card-launch')
     }
   }, [])
