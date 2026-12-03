@@ -2594,7 +2594,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
         )}
         {/* Background work: a capsule just above the composer, in the stack so the transcript ends above it. */}
         {!newChat && activeThreadId && (
-          <BackgroundWorkRow key={activeThreadId} threadId={activeThreadId} work={backgroundWork} />
+          <BackgroundWorkRow key={activeThreadId} threadId={activeThreadId} subagents={threadSubagents} work={backgroundWork} onStopAll={() => void handleStop()} />
         )}
             <ChatComposer
               connecting={threadLoading || undefined}

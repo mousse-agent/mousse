@@ -16,8 +16,10 @@ import { codeHighlighter } from '../chat/components/agent-elements/code-highligh
 import { linePieces } from '../chat/components/agent-elements/code-colours'
 import { lineageModelLabel, lineageStatusLabel, lineageSubagentName, nativeSubagentLabel } from './sideCard/lineageLogic'
 import { subagentBadgeTone, subagentIconId, type SubagentBadgeTone } from './subagentStatus'
-import { SubagentAvatar } from './SubagentAvatar'
+import { SubagentAvatar, useThreadProviderId } from './SubagentAvatar'
 import { useNativeSubagents } from '../hooks/useNativeSubagents'
+import { useNativeSubagentViewStore } from '../stores/nativeSubagentViewStore'
+import { openSubagentThread } from '../lib/sideThreadActions'
 import { BackgroundWorkIsland } from './BackgroundWorkIsland'
 import './backgroundWorkRow.css'
 
@@ -349,24 +351,29 @@ export function BackgroundWorkRowView({ headline, lines, open, onToggle, onStopA
 }
 
 /**
- * The island above a thread's composer: the background work the daemon pushed (commands, monitors, holds, wake-ups and
- * the provider's own work); nothing while none runs. Subagents are left out, as the Nest lists them; while one of the
- * runtime's own agents runs, the provider's work is that agent, so it is left out too. Stop all stops what it lists.
+ * The island above a thread's composer, from its subagents (Mousse's and its runtime's own), and the background work
+ * the daemon pushed; nothing while none runs.
  */
-export function BackgroundWorkRow({ threadId, work }: {
+export function BackgroundWorkRow({ threadId, subagents, work, onStopAll }: {
   threadId: string
+  subagents: readonly SubagentSummary[]
   work: ThreadBackgroundWork | undefined
+  onStopAll: () => void
 }) {
   const [open, setOpen] = useState(false)
   const native = useNativeSubagents(threadId)
+  const inheritedProvider = useThreadProviderId(threadId)
+  const showNative = useNativeSubagentViewStore((state) => state.show)
   const runningNative = native.filter(isCardRunning).length
-  const counts = { ...stripCounts(work, 0, runningNative), subagents: 0 }
+  const counts = stripCounts(work, subagents.filter(isRunningSubagent).length, runningNative)
   const headline = backgroundHeadline(counts)
   const lines = headline
-    ? backgroundLines([], work, {
-        stopSubagent: () => undefined,
-        stopItem: (id) => void window.mousse.threads.stopBackground(threadId, id)
-      }, { native }).filter((line) => line.mark.kind !== 'avatar')
+    ? backgroundLines(subagents, work, {
+        stopSubagent: (childThreadId) => void window.mousse.orchestrator.abort(childThreadId),
+        stopItem: (id) => void window.mousse.threads.stopBackground(threadId, id),
+        openSubagent: (childThreadId) => void openSubagentThread(childThreadId),
+        openNative: (toolCallId) => showNative({ threadId, toolCallId })
+      }, { native, inheritedProvider })
     : []
   const timed = (line: BackgroundLine) => line.since !== undefined || line.due !== undefined
   // The clock runs only while a time shows: the open list's, the closed island's one line, or a countdown ring.
@@ -382,10 +389,7 @@ export function BackgroundWorkRow({ threadId, work }: {
       open={open}
       onToggle={() => setOpen((value) => !value)}
       onClose={() => setOpen(false)}
-      onStopAll={() => {
-        for (const line of lines) line.stop?.()
-        setOpen(false)
-      }}
+      onStopAll={onStopAll}
       now={now}
     />
   )

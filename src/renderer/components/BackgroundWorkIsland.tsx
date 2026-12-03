@@ -49,6 +49,37 @@ export function islandNote(line: BackgroundLine): string {
   return (line.mark.kind === 'avatar' || line.mark.kind === 'wake') && line.note ? line.note : line.kind
 }
 
+/** Most subagents the open list shows before a "N more subagents" line that shows the rest. */
+export const ISLAND_AGENTS_SHOWN = 3
+/** Most dots on the closed island; past them, "+N". */
+const MOST_DOTS = 5
+/** The key of the closed island's one turn for all the subagents. */
+export const SUBAGENTS_TURN = 'subagents'
+
+const isAgent = (line: BackgroundLine): boolean => line.mark.kind === 'avatar'
+const needsYou = (line: BackgroundLine): boolean => line.mark.kind === 'avatar' && line.mark.tone !== 'running'
+
+/** Subagents that need you first, then the rest in their order. */
+export function agentsNeedingYouFirst(agents: readonly BackgroundLine[]): BackgroundLine[] {
+  return [...agents].sort((a, b) => Number(needsYou(b)) - Number(needsYou(a)))
+}
+
+/** One turn of the closed island: a line, or all the subagents together. */
+export interface IslandTurn {
+  key: string
+  lines: BackgroundLine[]
+}
+
+/**
+ * What the closed island turns through: a turn per line, except two or more subagents, which take one turn together,
+ * so twenty subagents add one turn and one dot, not twenty.
+ */
+export function islandTurns(lines: readonly BackgroundLine[]): IslandTurn[] {
+  const agents = lines.filter(isAgent)
+  if (agents.length < 2) return lines.map((line) => ({ key: line.key, lines: [line] }))
+  return [{ key: SUBAGENTS_TURN, lines: agents }, ...lines.filter((line) => !isAgent(line)).map((line) => ({ key: line.key, lines: [line] }))]
+}
+
 const KIND_ICONS: Record<'command' | 'monitor' | 'waiting' | 'wake', ComponentType<{ size?: number; 'aria-hidden'?: boolean | 'true' }>> = {
   command: Terminal,
   monitor: Activity,
@@ -89,6 +120,20 @@ function WorkRing({ line, size, now, still = false }: { line: BackgroundLine; si
         {line.mark.kind === 'avatar' ? <ProviderIcon providerId={line.mark.providerId} size={icon} /> : Icon && <Icon size={icon} aria-hidden="true" />}
       </span>
     </span>
+  )
+}
+
+/** The closed island's turn for several subagents: a few of their logos, how many, and how many need you. */
+function SubagentsShown({ agents, now }: { agents: readonly BackgroundLine[]; now: number }) {
+  const waiting = agents.filter(needsYou).length
+  return (
+    <>
+      <span className="bgi-stack" aria-hidden="true">
+        {agentsNeedingYouFirst(agents).slice(0, 3).map((line) => <WorkRing key={line.key} line={line} size={22} now={now} still />)}
+      </span>
+      <span className="bgi-shown-title">{agents.length} subagents</span>
+      <span className="bgi-shown-note">{waiting ? `${waiting} ${waiting === 1 ? 'needs' : 'need'} you` : 'Working'}</span>
+    </>
   )
 }
 
@@ -152,26 +197,37 @@ interface BackgroundWorkIslandProps {
 
 /**
  * A capsule just above the composer while the thread waits on background work. Closed, it shows one line at a time
- * (its mark, its name and what it does) and moves on to the next every few seconds, with a dot per line; held still
- * while pointed at or focused, or when motion is off. Nothing spins while it is closed. Clicked, it grows into the
- * list: each line copies its command or stops it, and Stop all stops everything listed.
+ * (its mark, its name and what it does), several subagents as one, and moves on to the next every few seconds, with a
+ * dot per turn; held still while pointed at or focused, or when motion is off. Nothing spins while it is closed.
+ * Clicked, it grows into the list: a few subagents (those that need you first) and the rest behind "N more", then the
+ * other work; each line opens its subagent, copies its command or stops it, and Stop all stops everything, as the
+ * thread's Stop.
  */
 export function BackgroundWorkIsland({ headline, count, lines, firstKey, open, onToggle, onClose, onStopAll, now }: BackgroundWorkIslandProps) {
   const islandRef = useRef<HTMLDivElement>(null)
   const size = useRef<{ open: boolean; width: number; height: number } | null>(null)
   const [turn, setTurn] = useState(0)
   const [held, setHeld] = useState(false)
+  const [allAgents, setAllAgents] = useState(false)
   const moving = useMotionScale() > 0
-  const turns = !open && !held && moving && lines.length > 1
+  const turns = islandTurns(lines)
+  const turning = !open && !held && moving && turns.length > 1
 
   // A new report shows first again.
   useEffect(() => setTurn(0), [firstKey])
 
   useEffect(() => {
-    if (!turns) return
+    if (!turning) return
     const timer = window.setInterval(() => setTurn((value) => value + 1), ISLAND_TURN_MS)
     return () => window.clearInterval(timer)
-  }, [turns])
+  }, [turning])
+
+  // Opening or closing swaps the bar for the list (no pointer-leave reaches the old one), so it is no longer held;
+  // closing folds the subagents away again.
+  useEffect(() => {
+    setHeld(false)
+    if (!open) setAllAgents(false)
+  }, [open])
 
   // Opening and closing grow and shrink the capsule from its size before to its size now.
   useLayoutEffect(() => {
@@ -208,9 +264,13 @@ export function BackgroundWorkIsland({ headline, count, lines, firstKey, open, o
     }
   }, [open, onClose])
 
-  const start = Math.max(0, lines.findIndex((line) => line.key === firstKey))
-  const shown = lines[(start + turn) % lines.length]!
-  const time = lines.length === 1 ? lineTime(shown, now) : null
+  const start = Math.max(0, turns.findIndex((entry) => entry.lines.some((line) => line.key === firstKey)))
+  const shown = turns[(start + turn) % turns.length]!
+  const single = shown.lines.length === 1 ? shown.lines[0]! : null
+  const time = turns.length === 1 && single ? lineTime(single, now) : null
+  const agents = agentsNeedingYouFirst(lines.filter(isAgent))
+  const listedAgents = allAgents ? agents : agents.slice(0, ISLAND_AGENTS_SHOWN)
+  const moreAgents = agents.length - listedAgents.length
 
   return (
     <div className="bgi-slot">
@@ -228,7 +288,19 @@ export function BackgroundWorkIsland({ headline, count, lines, firstKey, open, o
               </button>
             </div>
             <ul className="bgi-list" aria-label="What runs in the background">
-              {lines.map((line) => <IslandLine key={line.key} line={line} now={now} />)}
+              {listedAgents.map((line) => <IslandLine key={line.key} line={line} now={now} />)}
+              {moreAgents > 0 && (
+                <li className="bgi-line">
+                  <button type="button" className="bgi-line-main" onClick={() => setAllAgents(true)}>
+                    <span className="bgi-more-mark" aria-hidden="true">+{moreAgents}</span>
+                    <span className="bgi-line-text">
+                      <span className="bgi-line-title">{moreAgents} more {moreAgents === 1 ? 'subagent' : 'subagents'}</span>
+                    </span>
+                    <ChevronDown size={14} className="bgi-line-go" aria-hidden="true" />
+                  </button>
+                </li>
+              )}
+              {lines.filter((line) => !isAgent(line)).map((line) => <IslandLine key={line.key} line={line} now={now} />)}
             </ul>
           </div>
         ) : (
@@ -245,15 +317,24 @@ export function BackgroundWorkIsland({ headline, count, lines, firstKey, open, o
             onBlur={() => setHeld(false)}
           >
             <span key={shown.key} className="bgi-shown">
-              <WorkRing line={shown} size={26} now={now} still />
-              <span className="bgi-shown-title">{shown.title}</span>
-              <span className="bgi-shown-note">{islandNote(shown)}</span>
+              {single ? (
+                <>
+                  <WorkRing line={single} size={26} now={now} still />
+                  <span className="bgi-shown-title">{single.title}</span>
+                  <span className="bgi-shown-note">{islandNote(single)}</span>
+                </>
+              ) : <SubagentsShown agents={shown.lines} now={now} />}
             </span>
-            {lines.length > 1 ? (
+            {turns.length > 1 ? (
               <span className="bgi-dots" aria-hidden="true">
-                {lines.map((line) => (
-                  <i key={line.key} data-tone={lineRing(line, now).tone} data-on={line.key === shown.key || undefined} />
+                {turns.slice(0, MOST_DOTS).map((entry) => (
+                  <i
+                    key={entry.key}
+                    data-tone={entry.lines.length > 1 ? (entry.lines.some(needsYou) ? 'attention' : 'agent') : lineRing(entry.lines[0]!, now).tone}
+                    data-on={entry.key === shown.key || undefined}
+                  />
                 ))}
+                {turns.length > MOST_DOTS && <span className="bgi-dots-more">+{turns.length - MOST_DOTS}</span>}
               </span>
             ) : time && <span className="bgi-time">{time}</span>}
           </button>

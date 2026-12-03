@@ -1,34 +1,46 @@
 /*
- * The island: a capsule just above a thread's composer while it waits on background work. It is lit as the composer
- * is (its fill, sheen, glint and specular edge come from the composer's rules in polish.css and specular.css), so the
- * two read as one surface in every theme. Each line has a ring in the colour of its kind: an arc goes round while it
- * works, a timed wake-up's ring empties as it nears.
+ * The island: a capsule tucked behind the top of a thread's composer while it waits on background work. It is lit as
+ * the composer is (its fill, sheen, glint and specular edge come from the composer's rules in polish.css and
+ * specular.css), so the two read as one surface in every theme. Each line has a ring in the colour of its kind: an arc
+ * goes round while it works (only in the open list), a timed wake-up's ring empties as it nears.
  */
 
-/* Holds the closed capsule's place in the composer stack, so the transcript ends above it and Go to latest sits
-   over it. The capsule grows upward from here, over the transcript, without moving anything. */
+/* Holds the part of the closed capsule that shows above the composer, so the transcript ends above it and Go to
+   latest sits over it. The capsule grows upward from here, over the transcript, without moving anything. */
 .bgi-slot {
   position: relative;
-  height: 40px;
-  margin-bottom: 10px;
+  height: 34px;
 }
 
+/* Its lower 12px sit behind the composer, which comes after it and so paints over it. */
 .bgi {
   --bgi-track: color-mix(in srgb, var(--text-primary) 13%, transparent);
   --bgi-mark: color-mix(in srgb, var(--text-primary) 6%, transparent);
+  --bgi-tuck: 12px;
   position: absolute;
-  bottom: 0;
+  bottom: calc(-1 * var(--bgi-tuck));
   left: 50%;
-  z-index: 5;
+  z-index: 0;
   width: 380px;
   max-width: 100%;
-  height: 40px;
+  height: calc(34px + var(--bgi-tuck));
   overflow: hidden;
   border: 1px solid var(--ui-line-strong);
   border-radius: 20px;
   color: var(--text-primary);
   box-shadow: var(--ui-raised-shadow);
   transform: translateX(-50%);
+  transition: transform calc(280ms * var(--ui-motion-scale, 1)) cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+/* Scrolled up to read (Go to latest shows), the closed capsule slides down behind the composer, out of sight. */
+.chat:has(.chat-jump:not([data-hidden])) .bgi:not([data-open]) {
+  visibility: hidden;
+  pointer-events: none;
+  transform: translate(-50%, 38px);
+  transition:
+    transform calc(200ms * var(--ui-motion-scale, 1)) ease-in,
+    visibility 0s calc(200ms * var(--ui-motion-scale, 1));
 }
 
 /* The shared specular edge (specular.css), kept very dim: the island sits just above where you type. */
@@ -49,7 +61,7 @@
   gap: 10px;
   width: 100%;
   height: 100%;
-  padding: 0 16px 0 6px;
+  padding: 0 16px var(--bgi-tuck) 6px;
   border: 0;
   background: transparent;
   color: inherit;
@@ -137,10 +149,54 @@
   box-shadow: 0 0 10px color-mix(in srgb, var(--bgi-tone) 65%, transparent);
 }
 
+.bgi-dots-more {
+  margin-left: 2px;
+  color: var(--ui-faint);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
 .bgi-time {
   flex: 0 0 auto;
   color: var(--text-secondary);
   font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Several subagents on the closed island: up to three logos, overlapping, each on the island's own fill. */
+.bgi-stack {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  padding-left: 2px;
+}
+
+.bgi-stack > .bgi-ring {
+  border-radius: 50%;
+  background: var(--ui-raised);
+  box-shadow: 0 0 0 2px var(--ui-raised);
+}
+
+.bgi-stack > .bgi-ring + .bgi-ring {
+  margin-left: -7px;
+}
+
+.bgi-stack > :nth-child(1) { z-index: 3; }
+.bgi-stack > :nth-child(2) { z-index: 2; }
+.bgi-stack > :nth-child(3) { z-index: 1; }
+
+/* "N more subagents": a count where a ring would be. */
+.bgi-more-mark {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  background: var(--bgi-mark);
+  color: var(--text-secondary);
+  font-size: 11px;
   font-variant-numeric: tabular-nums;
 }
 
@@ -209,7 +265,7 @@
   display: flex;
   flex-direction: column;
   gap: 2px;
-  padding: 8px;
+  padding: 8px 8px calc(8px + var(--bgi-tuck));
 }
 
 .bgi-head {

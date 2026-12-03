@@ -147,8 +147,8 @@ describe('the island', () => {
   const island = () => host.querySelector<HTMLButtonElement>('button[aria-expanded="false"]')
   const shown = () => island()!.textContent
   const lineOf = (title: string) => [...host.querySelectorAll('li')].find((li) => li.querySelector('.bgi-line-title')?.textContent === title)!
-  const render = async () => {
-    await act(async () => root.render(createElement(BackgroundWorkRow, { threadId: 't1', work: threadWork })))
+  const render = async (onStopAll: () => void = () => undefined, subagents: SubagentSummary[] = []) => {
+    await act(async () => root.render(createElement(BackgroundWorkRow, { threadId: 't1', subagents, work: threadWork, onStopAll })))
   }
 
   it('shows the work that reported last, by name and never what it printed, then the next line every few seconds', async () => {
@@ -176,8 +176,9 @@ describe('the island', () => {
     expect(shown()).toContain('review')
   })
 
-  it('opens into the list: each command in full with Copy, each line with its own Stop, and Stop all for what it lists', async () => {
-    await render()
+  it('opens into the list: each command in full with Copy, each line with its own Stop, and Stop all', async () => {
+    const onStopAll = vi.fn()
+    await render(onStopAll)
     act(() => { island()!.click() })
     expect(lineOf('Measure folder sizes').textContent).toContain('du -sh * | sort -h')
     expect(lineOf('CI for PR 12').textContent).toContain('gh pr checks 12 --watch')
@@ -189,12 +190,39 @@ describe('the island', () => {
     expect(writeText).toHaveBeenCalledWith('du -sh * | sort -h')
 
     act(() => { lineOf('CI for PR 12').querySelector<HTMLElement>('button[aria-label="Stop CI for PR 12"]')!.click() })
-    expect(stopBackground.mock.calls).toEqual([['t1', 'mon-1']])
-    // Stop all stops each thing listed, not the thread: its subagents and its turn carry on.
-    stopBackground.mockClear()
+    expect(stopBackground).toHaveBeenCalledWith('t1', 'mon-1')
     act(() => { [...host.querySelectorAll('button')].find((button) => button.textContent === 'Stop all')!.click() })
-    expect(stopBackground.mock.calls).toEqual([['t1', 'bg-1'], ['t1', 'mon-1'], ['t1', 'kw-1']])
-    expect((window as unknown as { mousse: { orchestrator: { abort: ReturnType<typeof vi.fn> } } }).mousse.orchestrator.abort).not.toHaveBeenCalled()
+    expect(onStopAll).toHaveBeenCalledTimes(1)
+  })
+
+  it('turns again after it was opened and closed while pointed at', async () => {
+    vi.useFakeTimers()
+    await render()
+    act(() => { island()!.dispatchEvent(pointer('pointerover')) })
+    act(() => { island()!.click() })
+    act(() => { host.querySelector<HTMLElement>('button[aria-label="Hide details"]')!.click() })
+    act(() => { vi.advanceTimersByTime(ISLAND_TURN_MS) })
+    expect(shown()).toContain('review')
+  })
+
+  it('takes several subagents as one turn, and lists three (those that need you first) with the rest behind "N more"', async () => {
+    vi.useFakeTimers()
+    await render(undefined, ['a', 'b', 'c', 'd', 'e'].map((id) => subagent(id, id === 'd' ? 'needs_input' : 'working')))
+    const seen = new Set<string>()
+    for (let turn = 0; turn < 6; turn++) {
+      seen.add(shown()!)
+      act(() => { vi.advanceTimersByTime(ISLAND_TURN_MS) })
+    }
+    // Four turns, not eight: the work's three lines and one for all five subagents.
+    expect(seen.size).toBe(4)
+    expect([...seen].find((text) => text.includes('5 subagents'))).toContain('1 needs you')
+    expect([...seen].some((text) => text.includes('Sub a'))).toBe(false)
+
+    act(() => { island()!.click() })
+    const titles = () => [...host.querySelectorAll('.bgi-line-title')].map((title) => title.textContent)
+    expect(titles()).toEqual(['Sub d', 'Sub a', 'Sub b', '2 more subagents', 'Measure folder sizes', 'CI for PR 12', 'review'])
+    act(() => { [...host.querySelectorAll('button')].find((button) => button.textContent?.includes('2 more subagents'))!.click() })
+    expect(titles()).toEqual(['Sub d', 'Sub a', 'Sub b', 'Sub c', 'Sub e', 'Measure folder sizes', 'CI for PR 12', 'review'])
   })
 
   it('closes on a click outside it or on Escape', async () => {
