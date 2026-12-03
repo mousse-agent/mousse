@@ -235,7 +235,7 @@ describe('the island', () => {
     expect(titles()).toEqual(['Sub a', 'Sub b', 'Sub c', 'Sub d', 'Sub e', 'Measure folder sizes', 'CI for PR 12', 'review'])
   })
 
-  it('holds on a question, its own or one asked deeper down, keeps it in view, and opens the thread that asks', async () => {
+  it('holds on a question, its own or one asked deeper down, and opens the thread that asks', async () => {
     vi.useFakeTimers()
     const subs = ['a', 'b', 'c', 'd'].map((id) => subagent(id, id === 'd' ? 'needs_input' : 'working'))
     // Sub a's own subagent asks too: the question reaches the island through Sub a.
@@ -245,7 +245,6 @@ describe('the island', () => {
     expect(shown()).toContain('Have questions')
     act(() => { vi.advanceTimersByTime(ISLAND_TURN_MS * 3) })
     expect(shown()).toContain('Have questions')
-    expect(host.querySelector('[aria-label="Background work"]')!.hasAttribute('data-asking')).toBe(true)
 
     act(() => { island()!.click() })
     expect(titles().slice(0, 2)).toEqual(['Sub a', 'Sub d'])

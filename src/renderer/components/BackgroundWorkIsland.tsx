@@ -292,7 +292,7 @@ export function BackgroundWorkIsland({ headline, count, lines, firstKey, open, o
 
   return (
     <div className="bgi-slot">
-      <div ref={islandRef} className="bgi" role="group" aria-label="Background work" data-open={open || undefined} data-asking={asking || undefined}>
+      <div ref={islandRef} className="bgi" role="group" aria-label="Background work" data-open={open || undefined}>
         {open ? (
           <div className="bgi-panel">
             <div className="bgi-head">
