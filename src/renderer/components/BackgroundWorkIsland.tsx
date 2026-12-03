@@ -1,0 +1,261 @@
+import { useEffect, useLayoutEffect, useRef, useState, type ComponentType } from 'react'
+import { Activity, Bell, ChevronDown, ChevronRight, Clock, Stop, Terminal, X } from '../lib/icons'
+import { ProviderIcon } from '../lib/providerIcons'
+import { motionOff, scaleMotionMs, useMotionScale } from '../lib/motion'
+import { formatElapsed } from '../chat/components/agent-elements/tools/subagent-card-logic'
+import { CopyIconButton } from '../chat/components/agent-elements/tools/copy-icon-button'
+import type { BackgroundLine } from './BackgroundWorkRow'
+import './backgroundWorkIsland.css'
+
+/** How long the closed island shows one line before the next. */
+export const ISLAND_TURN_MS = 4000
+
+/** What a line's ring is coloured by: a subagent (or one that needs you), a command, a monitor or hold, a wake-up. */
+export type RingTone = 'agent' | 'attention' | 'command' | 'monitor' | 'wake'
+
+/**
+ * How a line's ring draws: an arc going round while it works, the share of a timed wake-up's wait still to go, or a
+ * still ring (a subagent that needs you, a wake-up that waits for an event).
+ */
+export function lineRing(line: BackgroundLine, now: number): { tone: RingTone; spin: boolean; left?: number } {
+  const { mark } = line
+  if (mark.kind === 'avatar') return mark.tone === 'running' ? { tone: 'agent', spin: true } : { tone: 'attention', spin: false }
+  if (mark.kind === 'wake') {
+    if (!line.due) return { tone: 'wake', spin: false }
+    const left = (line.due.at - now) / (line.due.at - line.due.from)
+    return { tone: 'wake', spin: false, left: Math.min(1, Math.max(0, left)) }
+  }
+  return { tone: mark.kind === 'command' ? 'command' : 'monitor', spin: true }
+}
+
+/** "in 38m", "in 2h 05m": how long until a wake-up is due. */
+export function dueIn(ms: number): string {
+  const minutes = Math.max(0, Math.ceil(ms / 60_000))
+  if (minutes < 60) return `in ${minutes}m`
+  const hours = Math.floor(minutes / 60)
+  return hours < 48 ? `in ${hours}h ${String(minutes % 60).padStart(2, '0')}m` : `in ${Math.round(hours / 24)}d`
+}
+
+/** The time a line shows on its right: how long it has run, or how long until it wakes. */
+export function lineTime(line: BackgroundLine, now: number | undefined): string | null {
+  if (now === undefined) return null
+  if (line.since !== undefined) return formatElapsed(Math.max(0, now - line.since))
+  if (line.due) return dueIn(line.due.at - now)
+  return null
+}
+
+/** The words after a line's title on the closed island: a subagent's state or a wake-up's time, else its kind. */
+export function islandNote(line: BackgroundLine): string {
+  return (line.mark.kind === 'avatar' || line.mark.kind === 'wake') && line.note ? line.note : line.kind
+}
+
+const KIND_ICONS: Record<'command' | 'monitor' | 'waiting' | 'wake', ComponentType<{ size?: number; 'aria-hidden'?: boolean | 'true' }>> = {
+  command: Terminal,
+  monitor: Activity,
+  waiting: Clock,
+  wake: Bell
+}
+
+/** A line's mark in its ring: the subagent's provider logo, or an icon for its kind. */
+function WorkRing({ line, size, now }: { line: BackgroundLine; size: number; now: number }) {
+  const ring = lineRing(line, now)
+  const icon = Math.round(size * 0.46)
+  const Icon = line.mark.kind === 'avatar' ? null : KIND_ICONS[line.mark.kind]
+  return (
+    <span className="bgi-ring" data-tone={ring.tone} style={{ width: size, height: size }} aria-hidden="true">
+      <svg viewBox="0 0 100 100">
+        <circle className="bgi-ring-track" cx="50" cy="50" r="44" />
+        {ring.spin ? (
+          // `spin` keeps it turning with motion off, as the app's other spinners do: the work is still going.
+          <g className="bgi-ring-spin spin">
+            <circle className="bgi-ring-arc" cx="50" cy="50" r="44" pathLength={100} strokeDasharray="26 74" />
+          </g>
+        ) : (
+          <circle
+            className="bgi-ring-arc"
+            cx="50"
+            cy="50"
+            r="44"
+            pathLength={100}
+            strokeDasharray={`${((ring.left ?? 1) * 100).toFixed(1)} 100`}
+            transform="rotate(-90 50 50)"
+          />
+        )}
+      </svg>
+      <span className="bgi-ring-mark">
+        {line.mark.kind === 'avatar' ? <ProviderIcon providerId={line.mark.providerId} size={icon} /> : Icon && <Icon size={icon} aria-hidden="true" />}
+      </span>
+    </span>
+  )
+}
+
+/** One line of the open island: its ring, title, what it does or runs, its time, and on hover Copy, Stop or Open. */
+function IslandLine({ line, now }: { line: BackgroundLine; now: number }) {
+  const time = lineTime(line, now)
+  const body = (
+    <>
+      <WorkRing line={line} size={30} now={now} />
+      <span className="bgi-line-text">
+        <span className="bgi-line-heading">
+          <span className="bgi-line-title">{line.title}</span>
+          {line.detail && <span className="bgi-line-detail">{line.detail}</span>}
+        </span>
+        {line.command
+          ? <span className="bgi-line-command" title={line.command}>{line.command}</span>
+          : <span className="bgi-line-note">{line.note ?? line.kind}</span>}
+      </span>
+      {time && <span className="bgi-time">{time}</span>}
+    </>
+  )
+  return (
+    <li className="bgi-line" title={line.tooltip} data-actions={(line.command ? 1 : 0) + (line.stop ? 1 : 0) || undefined}>
+      {line.open ? (
+        <button type="button" className="bgi-line-main" aria-label={line.tooltip} onClick={line.open}>
+          {body}
+          <ChevronRight size={14} className="bgi-line-go" aria-hidden="true" />
+        </button>
+      ) : (
+        <span className="bgi-line-main">{body}</span>
+      )}
+      {(line.command || line.stop) && (
+        <span className="bgi-line-actions">
+          {line.command && <CopyIconButton text={line.command} label="Copy command" />}
+          {line.stop && (
+            <button type="button" className="bgi-icon-btn is-stop" aria-label={`Stop ${line.title}`} title={line.mark.kind === 'wake' ? 'Cancel' : 'Stop'} onClick={line.stop}>
+              <X size={13} aria-hidden="true" />
+            </button>
+          )}
+        </span>
+      )}
+    </li>
+  )
+}
+
+interface BackgroundWorkIslandProps {
+  /** "Waiting on 2 subagents and 1 command": what the closed island says to a screen reader and in its tooltip. */
+  headline: string
+  /** "3 running, 1 wake-up", heading the open list. */
+  count: string
+  lines: readonly BackgroundLine[]
+  /** The line shown first: the work that reported last. */
+  firstKey?: string
+  open: boolean
+  onToggle: () => void
+  onClose: () => void
+  onStopAll: () => void
+  /** Current time, for running times and countdowns. */
+  now: number
+}
+
+/**
+ * A dark capsule just above the composer while the thread waits on background work. Closed, it shows one line at a
+ * time (its ring, its name and what it does) and moves on to the next every few seconds, with a dot per line; held
+ * still while pointed at or focused, or when motion is off. Clicked, it grows into the list: each line opens its
+ * subagent, copies its command or stops it, and Stop all stops everything, as the thread's Stop.
+ */
+export function BackgroundWorkIsland({ headline, count, lines, firstKey, open, onToggle, onClose, onStopAll, now }: BackgroundWorkIslandProps) {
+  const islandRef = useRef<HTMLDivElement>(null)
+  const size = useRef<{ open: boolean; width: number; height: number } | null>(null)
+  const [turn, setTurn] = useState(0)
+  const [held, setHeld] = useState(false)
+  const moving = useMotionScale() > 0
+  const turns = !open && !held && moving && lines.length > 1
+
+  // A new report shows first again.
+  useEffect(() => setTurn(0), [firstKey])
+
+  useEffect(() => {
+    if (!turns) return
+    const timer = window.setInterval(() => setTurn((value) => value + 1), ISLAND_TURN_MS)
+    return () => window.clearInterval(timer)
+  }, [turns])
+
+  // Opening and closing grow and shrink the capsule from its size before to its size now.
+  useLayoutEffect(() => {
+    const island = islandRef.current
+    if (!island) return
+    const next = { open, width: island.offsetWidth, height: island.offsetHeight }
+    const before = size.current
+    size.current = next
+    if (!before || before.open === open || motionOff() || typeof island.animate !== 'function') return
+    island.animate(
+      [{ width: `${before.width}px`, height: `${before.height}px` }, { width: `${next.width}px`, height: `${next.height}px` }],
+      { duration: scaleMotionMs(480), easing: 'cubic-bezier(0.3, 1.25, 0.5, 1)' }
+    )
+    island.firstElementChild?.animate(
+      [{ opacity: 0, filter: 'blur(4px)' }, { opacity: 1, filter: 'blur(0)' }],
+      { duration: scaleMotionMs(300), delay: scaleMotionMs(90), easing: 'ease-out', fill: 'backwards' }
+    )
+  })
+
+  // Open, a click outside or Escape closes it.
+  useEffect(() => {
+    if (!open) return
+    const outside = (event: PointerEvent) => {
+      if (!islandRef.current?.contains(event.target as Node)) onClose()
+    }
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && islandRef.current?.contains(document.activeElement)) onClose()
+    }
+    document.addEventListener('pointerdown', outside, true)
+    document.addEventListener('keydown', escape)
+    return () => {
+      document.removeEventListener('pointerdown', outside, true)
+      document.removeEventListener('keydown', escape)
+    }
+  }, [open, onClose])
+
+  const start = Math.max(0, lines.findIndex((line) => line.key === firstKey))
+  const shown = lines[(start + turn) % lines.length]!
+  const time = lines.length === 1 ? lineTime(shown, now) : null
+
+  return (
+    <div className="bgi-slot">
+      <div ref={islandRef} className="bgi" role="group" aria-label="Background work" data-open={open || undefined}>
+        {open ? (
+          <div className="bgi-panel">
+            <div className="bgi-head">
+              <span className="bgi-count">{count}</span>
+              <button type="button" className="bgi-stop-all" title="Stop all background work" onClick={onStopAll}>
+                <Stop size={12} aria-hidden="true" />
+                Stop all
+              </button>
+              <button type="button" className="bgi-icon-btn" aria-label="Hide details" aria-expanded="true" title="Hide details" onClick={onToggle}>
+                <ChevronDown size={16} aria-hidden="true" />
+              </button>
+            </div>
+            <ul className="bgi-list" aria-label="What runs in the background">
+              {lines.map((line) => <IslandLine key={line.key} line={line} now={now} />)}
+            </ul>
+          </div>
+        ) : (
+          <button
+            type="button"
+            className="bgi-bar"
+            aria-expanded="false"
+            aria-label={`${headline}. Show details`}
+            title={headline}
+            onClick={onToggle}
+            onPointerEnter={() => setHeld(true)}
+            onPointerLeave={() => setHeld(false)}
+            onFocus={() => setHeld(true)}
+            onBlur={() => setHeld(false)}
+          >
+            <span key={shown.key} className="bgi-shown">
+              <WorkRing line={shown} size={26} now={now} />
+              <span className="bgi-shown-title">{shown.title}</span>
+              <span className="bgi-shown-note">{islandNote(shown)}</span>
+            </span>
+            {lines.length > 1 ? (
+              <span className="bgi-dots" aria-hidden="true">
+                {lines.map((line) => (
+                  <i key={line.key} data-tone={lineRing(line, now).tone} data-on={line.key === shown.key || undefined} />
+                ))}
+              </span>
+            ) : time && <span className="bgi-time">{time}</span>}
+          </button>
+        )}
+      </div>
+    </div>
+  )
+}

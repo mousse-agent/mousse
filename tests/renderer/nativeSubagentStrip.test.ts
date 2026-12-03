@@ -126,11 +126,12 @@ describe('the native subagent page', () => {
       createElement(TitleBarNav),
       createElement(BackgroundWorkRow, { threadId: 't1', subagents: [], work: providerWork(true), onStopAll: () => undefined }),
       createElement(NativeSubagentPage, { threadId: 't1' }))))
-    expect(host.textContent).toContain('Waiting on 1 subagent')
+    const island = () => host.querySelector('button.bgi-bar[aria-expanded="false"]')
+    expect(island()!.getAttribute('aria-label')).toContain('Waiting on 1 subagent')
     expect(pathNames()).toEqual(['acme-web', 'Fix the picker'])
-    // The closed row names the subagent too; its line is in the list Details opens.
-    expect(host.querySelector('.background-work-summary')!.textContent).toContain('Waiting on 1 subagent · picker code')
-    click(host.querySelector('.background-work-summary[aria-expanded="false"]'))
+    // The closed island shows the subagent by name; its line is in the list it opens.
+    expect(island()!.textContent).toContain('picker code')
+    click(island())
     click([...host.querySelectorAll('ul[aria-label="What runs in the background"] button')].find((button) => button.textContent?.includes('picker code')))
 
     const page = () => host.querySelector('section[aria-label="picker code, native subagent"]')

@@ -1,0 +1,422 @@
+/*
+ * The island: a dark capsule just above a thread's composer while it waits on background work. It is dark in every
+ * theme, like a status light, so its text and rings use their own light tokens. Each line has a ring in the colour of
+ * its kind: an arc goes round while it works, a timed wake-up's ring empties as it nears.
+ */
+
+/* Holds the closed capsule's place in the composer stack, so the transcript ends above it and Go to latest sits
+   over it. The capsule grows upward from here, over the transcript, without moving anything. */
+.bgi-slot {
+  position: relative;
+  height: 40px;
+  margin-bottom: 10px;
+}
+
+.bgi {
+  --bgi-surface: #08080a;
+  --bgi-text: #f4f4f6;
+  --bgi-text-2: rgba(244, 244, 246, 0.6);
+  --bgi-faint: rgba(244, 244, 246, 0.38);
+  --bgi-hover: rgba(255, 255, 255, 0.07);
+  --bgi-press: rgba(255, 255, 255, 0.11);
+  --bgi-track: rgba(255, 255, 255, 0.14);
+  --bgi-mark: rgba(255, 255, 255, 0.07);
+  position: absolute;
+  bottom: 0;
+  left: 50%;
+  z-index: 5;
+  width: 320px;
+  max-width: 100%;
+  height: 40px;
+  overflow: hidden;
+  border-radius: 20px;
+  background: var(--bgi-surface);
+  color: var(--bgi-text);
+  box-shadow:
+    0 18px 40px -12px rgba(0, 0, 0, 0.6),
+    0 3px 10px rgba(0, 0, 0, 0.28),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.07),
+    inset 0 1px 0 rgba(255, 255, 255, 0.1);
+  transform: translateX(-50%);
+}
+
+.bgi[data-open] {
+  width: 460px;
+  height: auto;
+  border-radius: 24px;
+}
+
+html[data-theme='high-contrast'] .bgi {
+  box-shadow: inset 0 0 0 1px var(--text-primary);
+}
+
+/* Closed: one button, the line shown now and a dot per line. */
+.bgi-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  height: 40px;
+  padding: 0 16px 0 7px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background var(--ui-dur) ease;
+}
+
+.bgi-bar:hover {
+  background: var(--bgi-hover);
+}
+
+.bgi-bar:active {
+  background: var(--bgi-press);
+}
+
+.bgi-bar:focus-visible,
+.bgi-icon-btn:focus-visible,
+.bgi-stop-all:focus-visible,
+.bgi-line-main:focus-visible {
+  outline: none;
+  background: var(--bgi-press);
+}
+
+.bgi-shown {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  animation: bgi-shown-in calc(420ms * var(--ui-motion-scale, 1)) cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+@keyframes bgi-shown-in {
+  from {
+    opacity: 0;
+    filter: blur(3px);
+    transform: translateY(45%);
+  }
+}
+
+.bgi-shown-title {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  font-size: 13px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bgi-shown-note {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--bgi-text-2);
+  font-size: 12.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* A dot per line in its ring's colour; the one shown is a lit bar. */
+.bgi-dots {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 4px;
+}
+
+.bgi-dots > i {
+  width: 6px;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--bgi-tone);
+  opacity: 0.5;
+  transition: width calc(340ms * var(--ui-motion-scale, 1)) cubic-bezier(0.3, 1.3, 0.5, 1), opacity var(--ui-dur) ease;
+}
+
+.bgi-dots > i[data-on] {
+  width: 16px;
+  opacity: 1;
+  box-shadow: 0 0 10px color-mix(in srgb, var(--bgi-tone) 65%, transparent);
+}
+
+.bgi-time {
+  flex: 0 0 auto;
+  color: var(--bgi-text-2);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Rings: the colour of the line's kind. */
+.bgi [data-tone='agent'] { --bgi-tone: var(--accent); }
+.bgi [data-tone='attention'] { --bgi-tone: var(--warning); }
+.bgi [data-tone='command'] { --bgi-tone: var(--success); }
+.bgi [data-tone='monitor'] { --bgi-tone: var(--hue-1); }
+.bgi [data-tone='wake'] { --bgi-tone: var(--hue-4); }
+
+.bgi-ring {
+  position: relative;
+  display: inline-grid;
+  flex: 0 0 auto;
+  place-items: center;
+}
+
+.bgi-ring > svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+.bgi-ring-track {
+  fill: var(--bgi-mark);
+  stroke: var(--bgi-track);
+  stroke-width: 7;
+}
+
+.bgi-ring-arc {
+  fill: none;
+  stroke: var(--bgi-tone);
+  stroke-width: 7;
+  stroke-linecap: round;
+  filter: drop-shadow(0 0 2.5px color-mix(in srgb, var(--bgi-tone) 55%, transparent));
+}
+
+.bgi-ring-spin {
+  transform-box: view-box;
+  transform-origin: 50% 50%;
+  animation: bgi-spin 1.15s linear infinite;
+}
+
+@keyframes bgi-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.bgi-ring-mark {
+  position: relative;
+  display: inline-flex;
+  color: var(--bgi-tone);
+}
+
+/* A provider logo keeps its own colours; a plain one takes the island's text. */
+.bgi-ring[data-tone='agent'] .bgi-ring-mark,
+.bgi-ring[data-tone='attention'] .bgi-ring-mark {
+  color: var(--bgi-text);
+}
+
+/* Open: the count, Stop all and Hide, then a line per thing that runs. */
+.bgi-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px;
+}
+
+.bgi-head {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 34px;
+  padding: 0 0 4px 12px;
+}
+
+.bgi-count {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 13.5px;
+  font-weight: 600;
+}
+
+.bgi-stop-all,
+.bgi-icon-btn {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--bgi-text-2);
+  font: inherit;
+  cursor: pointer;
+  transition: background var(--ui-dur) ease, color var(--ui-dur) ease;
+}
+
+.bgi-stop-all {
+  gap: 6px;
+  padding: 0 10px;
+  font-size: 12.5px;
+}
+
+.bgi-icon-btn {
+  width: 28px;
+}
+
+.bgi-icon-btn:hover {
+  background: var(--bgi-hover);
+  color: var(--bgi-text);
+}
+
+.bgi-stop-all:hover,
+.bgi-icon-btn.is-stop:hover {
+  background: color-mix(in srgb, var(--danger) 18%, transparent);
+  color: var(--danger);
+}
+
+.bgi-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  max-height: min(340px, 50vh);
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.bgi-line {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.bgi-line-main {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 11px;
+  min-width: 0;
+  min-height: 48px;
+  padding: 0 38px 0 8px;
+  border: 0;
+  border-radius: 12px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  transition: background var(--ui-dur) ease;
+}
+
+/* Room for the actions that show on hover: Copy and Stop take two buttons. */
+.bgi-line[data-actions='2'] > .bgi-line-main {
+  padding-right: 66px;
+}
+
+button.bgi-line-main {
+  cursor: pointer;
+}
+
+.bgi-line:hover > .bgi-line-main {
+  background: var(--bgi-hover);
+}
+
+button.bgi-line-main:active {
+  background: var(--bgi-press);
+}
+
+.bgi-line-text {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.bgi-line-heading {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  min-width: 0;
+}
+
+.bgi-line-title {
+  min-width: 0;
+  overflow: hidden;
+  font-size: 13px;
+  font-weight: 550;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bgi-line-detail {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--bgi-faint);
+  font-size: 11.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bgi-line-note,
+.bgi-line-command {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--bgi-text-2);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bgi-line-command {
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 11.5px;
+  font-variant-ligatures: none;
+}
+
+/* Opening a subagent: a chevron at rest, handing its place to Stop on hover. */
+.bgi-line-go {
+  position: absolute;
+  right: 14px;
+  color: var(--bgi-faint);
+  transition: opacity var(--ui-dur) ease;
+}
+
+.bgi-line-actions {
+  position: absolute;
+  right: 6px;
+  display: flex;
+  gap: 2px;
+  opacity: 0;
+  transition: opacity var(--ui-dur) ease;
+}
+
+.bgi-line:is(:hover, :focus-within) > .bgi-line-actions {
+  opacity: 1;
+}
+
+.bgi-line[data-actions]:is(:hover, :focus-within) .bgi-line-go {
+  opacity: 0;
+}
+
+.bgi-line-actions > button {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  color: var(--bgi-faint);
+}
+
+.bgi-line-actions > button:not(.is-stop):hover,
+.bgi-line-actions > button:not(.is-stop):focus-visible {
+  background: var(--bgi-hover);
+  color: var(--bgi-text);
+}
+
+@media (hover: none) {
+  .bgi-line-actions {
+    opacity: 1;
+  }
+
+  .bgi-line[data-actions] .bgi-line-go {
+    display: none;
+  }
+}

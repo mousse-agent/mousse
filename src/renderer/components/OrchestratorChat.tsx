@@ -2592,6 +2592,10 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
             onError={setSendError}
           />
         )}
+        {/* Background work: a capsule just above the composer, in the stack so the transcript ends above it. */}
+        {!newChat && activeThreadId && (
+          <BackgroundWorkRow key={activeThreadId} threadId={activeThreadId} subagents={threadSubagents} work={backgroundWork} onStopAll={() => void handleStop()} />
+        )}
             <ChatComposer
               connecting={threadLoading || undefined}
               disabled={workspacePending || !workspaceReady || isWatchOnlyThread(activeThread)}
@@ -2658,9 +2662,6 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
                 <RemoteSubagentNotice runsOn={activeThread?.runsOn} />
                 <NativeHelperNotice thread={activeThread} />
                 <SubagentComposerBanner threadId={activeThreadId} />
-                {!newChat && activeThreadId && (
-                  <BackgroundWorkRow key={activeThreadId} threadId={activeThreadId} subagents={threadSubagents} work={backgroundWork} onStopAll={() => void handleStop()} />
-                )}
               </>}
               searchMentions={searchMentions}
               mentionScope={mentionScope}

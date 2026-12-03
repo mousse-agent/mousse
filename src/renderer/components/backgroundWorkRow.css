@@ -1,6 +1,7 @@
 /*
- * Top of the composer: what the thread waits on in the background. Its subagents show as the provider circles and
- * status dots their chat cards use; everything else gets a small mark for its kind. Nothing on the closed row moves.
+ * Above a bot's composer: what it runs in the background (a thread shows the island, backgroundWorkIsland.css).
+ * Subagents show as the provider circles and status dots their chat cards use; everything else gets a small mark for
+ * its kind. Nothing on the closed row moves.
  */
 
 .background-work {
@@ -115,10 +116,6 @@
   color: var(--text-primary);
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.background-work-latest {
-  color: var(--text-secondary);
 }
 
 .background-work-toggle {
