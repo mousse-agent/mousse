@@ -50,17 +50,6 @@
       "expiresAt": "2026-12-03T11:57:26.863Z"
     },
     {
-      "task": "codex-request-usage-history",
-      "session": "Animatrix-071d03",
-      "machine": "Animatrix",
-      "branch": "codex-request-usage-history",
-      "paths": [
-        "src/mms/usageHistory/logParsers.ts"
-      ],
-      "claimedAt": "2026-12-02T07:57:28.463Z",
-      "expiresAt": "2026-12-02T09:57:28.463Z"
-    },
-    {
       "task": "fix-thread-title-naming",
       "session": "Animatrix-cd3453",
       "machine": "Animatrix",
@@ -102,6 +91,21 @@
       ],
       "claimedAt": "2026-12-03T06:03:19.941Z",
       "expiresAt": "2026-12-03T08:03:19.941Z"
+    },
+    {
+      "task": "raise-bot-ping-pong-limit",
+      "session": "Animatrix-51cc8e",
+      "machine": "Animatrix",
+      "branch": "raise-bot-ping-pong-limit",
+      "paths": [
+        "src/mms/bots/activation/BotEngine.ts",
+        "docs/bots.md",
+        "tests/bots/botMessages.test.ts",
+        "tests/bots/botHelloCeiling.test.ts",
+        "tests/known-failures.json"
+      ],
+      "claimedAt": "2026-12-03T09:59:49.674Z",
+      "expiresAt": "2026-12-03T11:59:49.674Z"
     }
   ]
 }
