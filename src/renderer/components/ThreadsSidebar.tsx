@@ -1298,14 +1298,25 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
 
   const openProject = () => useAppStore.getState().setNewProjectOpen(true)
 
-  const createProjectThread = (projectId: string) => runWithToast('start a thread', async () => {
-    const groupId = groupOf.get(projectId) ?? projectId
-    const group = groupById.get(groupId)
-    const checkout = group && newThreadCheckout(group, useAppStore.getState().threads)
-    if (group && !checkout) throw new Error('No checkout for this project is available.')
-    setExpandedProjects((prev) => new Set(prev).add(groupId))
-    await createAndSelectProjectThread(checkout?.id ?? projectId)
-  }, { retry: true })
+  const createProjectThread = (projectId: string) => {
+    // Retry keeps the checkout once an attempt has picked one.
+    let checkoutId: string | undefined
+    return runWithToast('start a thread', async () => {
+      const { projects, threads } = useAppStore.getState()
+      const { groups, groupOf } = groupProjects(projects)
+      const groupId = groupOf.get(checkoutId ?? projectId)
+      const group = groups.find((entry) => entry.id === groupId)
+      const checkout = checkoutId
+        ? group?.members.find((entry) => entry.id === checkoutId && !entry.offline && !entry.notShared)
+        : group && newThreadCheckout(group, threads)
+      if (!group || !checkout) throw new Error(checkoutId
+        ? 'The selected checkout is unavailable.'
+        : 'No checkout for this project is available.')
+      checkoutId = checkout.id
+      setExpandedProjects((prev) => new Set(prev).add(group.id))
+      await createAndSelectProjectThread(checkout.id)
+    }, { retry: true })
+  }
 
   // The Projects tree's rows in order, as the keyboard walks them: each group (the projects, then "No project"
   // when it has threads), and the shown threads of an open one.

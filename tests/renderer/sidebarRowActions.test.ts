@@ -515,6 +515,37 @@ describe('Project settings → Checkouts', () => {
     expect(document.querySelector('[role="dialog"]')).toBeNull()
   })
 
+  it('finds an available checkout on Retry after all checkouts were offline', async () => {
+    const checkout = project('p1', 'Mousse')
+    show([])
+    act(() => useAppStore.setState({ projects: [{ ...checkout, offline: true }] }))
+    click(host.querySelector('[aria-label="New thread in Mousse"]')!)
+    await flush()
+    expect(actions.createAndSelectProjectThread).not.toHaveBeenCalled()
+
+    act(() => useAppStore.setState({ projects: [checkout] }))
+    click(toastButton('retry'))
+    await flush()
+    expect(actions.createAndSelectProjectThread).toHaveBeenCalledWith(checkout.id)
+  })
+
+  it('retries the same checkout after a newer chat starts in another checkout', async () => {
+    const first = project('652b2863-7759-4529-ab46-8dba0579d866', 'Mousse')
+    const second = { ...project('a654fff4-0c08-4e30-afaf-98db0ac2964f', 'Mousse'), path: '/p/mousse-next', order: 1, checkoutOf: first.id }
+    actions.createAndSelectProjectThread.mockRejectedValueOnce(new Error('Could not open draft'))
+    show([])
+    act(() => useAppStore.setState({ projects: [first, second] }))
+    click(host.querySelector('[aria-label="New thread in Mousse"]')!)
+    await flush()
+    expect(actions.createAndSelectProjectThread).toHaveBeenCalledWith(first.id)
+
+    act(() => useAppStore.setState({ threads: [thread('newer', 'Work in another checkout', { projectId: second.id })] }))
+    click(toastButton('retry'))
+    await flush()
+    expect(actions.createAndSelectProjectThread).toHaveBeenLastCalledWith(first.id)
+    expect(actions.createAndSelectProjectThread).toHaveBeenCalledTimes(2)
+  })
+
   it('adds a checkout to the same Project Settings without changing the first folder', async () => {
     const first = project('652b2863-7759-4529-ab46-8dba0579d866', 'Mousse')
     const second = { ...project('a654fff4-0c08-4e30-afaf-98db0ac2964f', 'Mousse'), path: '/p/mousse-next', order: 1, checkoutOf: first.id }
