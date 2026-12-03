@@ -293,12 +293,45 @@
   color: var(--text-primary);
 }
 
-/* Open: the count, Stop all and Hide, then a line per thing that runs. */
+/* Open: the count, Stop all and Hide, then a line per thing that runs.
+   It all scrolls as one, and its edges fade as the transcript's do: the top once it is scrolled away from the top, the
+   bottom while more lies below. The fades follow the panel's own scroll (as .modal-body's in app.css); a panel that
+   fits has no scroll timeline, so neither is drawn. */
+@property --bgi-fade-top {
+  syntax: '<length>';
+  inherits: false;
+  initial-value: 0px;
+}
+
+@property --bgi-fade-bottom {
+  syntax: '<length>';
+  inherits: false;
+  initial-value: 0px;
+}
+
+@keyframes bgi-fade-top {
+  from { --bgi-fade-top: 0px; }
+  to { --bgi-fade-top: 24px; }
+}
+
+@keyframes bgi-fade-bottom {
+  from { --bgi-fade-bottom: 24px; }
+  to { --bgi-fade-bottom: 0px; }
+}
+
 .bgi-panel {
   display: flex;
   flex-direction: column;
   gap: 2px;
+  max-height: min(400px, 50vh);
   padding: 8px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-mask-image: linear-gradient(to bottom, transparent, #000 var(--bgi-fade-top), #000 calc(100% - var(--bgi-fade-bottom)), transparent);
+  mask-image: linear-gradient(to bottom, transparent, #000 var(--bgi-fade-top), #000 calc(100% - var(--bgi-fade-bottom)), transparent);
+  animation: bgi-fade-top linear both, bgi-fade-bottom linear both;
+  animation-timeline: scroll(self);
+  animation-range: 0px 24px, calc(100% - 24px) 100%;
 }
 
 .bgi-head {
@@ -357,11 +390,10 @@
 .bgi-list {
   display: flex;
   flex-direction: column;
+  flex: 0 0 auto;
   gap: 1px;
-  max-height: min(340px, 50vh);
   margin: 0;
   padding: 0;
-  overflow-y: auto;
   list-style: none;
 }
 
