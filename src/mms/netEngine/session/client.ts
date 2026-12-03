@@ -42,7 +42,16 @@ export type BridgeClient = Pick<
   | 'onEphemeral'
 > & {
   /** The bulk write of a value sent with a message; only an engine session has it (`EngineClient.putStaged`). */
-  putStaged?(stage: string, offset: number, bytes: Uint8Array, options?: { signal?: AbortSignal; onHeld?: (received: number) => void }): Promise<number>
+  putStaged?(stage: string, offset: number, bytes: Uint8Array | StagedBytes, options?: { signal?: AbortSignal; onHeld?: (received: number) => void }): Promise<number>
+}
+
+/**
+ * The bytes of a value from an offset to its end, read a bounded range at a time as the bulk lane takes them (a large
+ * file), so only one range is in memory. `byteLength` is how many bytes `chunks` yields in all.
+ */
+export interface StagedBytes {
+  byteLength: number
+  chunks(): AsyncIterable<Uint8Array>
 }
 
 export interface EngineClientPort {
@@ -295,7 +304,7 @@ export class EngineClient implements BridgeClient {
   async putStaged(
     stage: string,
     offset: number,
-    bytes: Uint8Array,
+    bytes: Uint8Array | StagedBytes,
     options: { signal?: AbortSignal; onHeld?: (received: number) => void } = {}
   ): Promise<number> {
     const reply = await this.exchange(
@@ -312,12 +321,23 @@ export class EngineClient implements BridgeClient {
         },
         after: async (channel) => {
           const chunk = engineLimits().blobChunkBytes
-          for (let at = 0; at < bytes.byteLength; at += chunk) {
-            channel.send({ t: 'bytes' }, [bytes.subarray(at, at + chunk)])
-            // A slow link holds the next chunk back here, not in memory.
-            await channel.drained()
+          let sent = 0
+          // Bytes in memory go as they are; bytes read a range at a time are read only as the link takes them.
+          // A stream refused while a read was pending is no longer this put's: a newer one sends instead.
+          for await (const read of bytes instanceof Uint8Array ? [bytes] : bytes.chunks()) {
             if (!channel.isOpen()) return
+            for (let at = 0; at < read.byteLength; at += chunk) {
+              const part = read.subarray(at, at + chunk)
+              sent += part.byteLength
+              if (sent > bytes.byteLength) throw new NetError('bad_request')
+              channel.send({ t: 'bytes' }, [part])
+              // A slow link holds the next chunk back here, not in memory.
+              await channel.drained()
+              if (!channel.isOpen()) return
+            }
           }
+          if (!channel.isOpen()) return
+          if (sent !== bytes.byteLength) throw new NetError('bad_request')
           channel.send({ t: 'commit' })
         }
       }
@@ -549,7 +569,10 @@ export class EngineClient implements BridgeClient {
           }
         })
         opened.send(header, parts)
-        void Promise.resolve(options.after?.(opened)).catch(failed)
+        // What follows on a stream since refused (waiting to open again, or opened again) or ended no longer decides the exchange.
+        void Promise.resolve(options.after?.(opened)).catch((error: unknown) => {
+          if (opened === channel && opened.isOpen()) failed(error)
+        })
       }
       try {
         open()

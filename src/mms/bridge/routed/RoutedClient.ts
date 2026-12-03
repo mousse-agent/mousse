@@ -435,7 +435,8 @@ export class RoutedClient {
       put: (stage, offset, bytes, onHeld, signal) => {
         const session = this.deps.session(node)
         if (session.putStaged) return session.putStaged(stage, offset, bytes, { signal, onHeld })
-        if (allowParts) return this.putSendParts(node, computer, stage, offset, bytes, onHeld, signal)
+        // Values read a range at a time go only on the bulk lane.
+        if (allowParts && bytes instanceof Uint8Array) return this.putSendParts(node, computer, stage, offset, bytes, onHeld, signal)
         throw computerOutdated(computer, method, ROUTED_STAGED_KEY)
       },
       reconnected: async (signal) => void (await this.reopened(node, computer, Date.now() + RECONNECT_WINDOW_MS, signal, false)),

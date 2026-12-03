@@ -164,6 +164,15 @@ export function sendItemId(caller: string, send: string, index: number, item: Se
   return `stg_${createHash('sha256').update(key).digest('hex').slice(0, 32)}`
 }
 
+/** The digest of a value of no bytes: one is held as soon as its send opens, with nothing to write. */
+const EMPTY_BLOB = `blb_${createHash('sha256').digest('hex')}`
+
+/** A send naming a value of no bytes under another digest is refused: no bytes could ever match it. */
+const emptyRefusal = (items: readonly SendItem[]): RoutedReply | undefined =>
+  items.some((item) => item.size === 0 && item.blob !== EMPTY_BLOB)
+    ? refusal('stage_corrupt', 'That value arrived damaged. Send it again.')
+    : undefined
+
 const manifestOf = (method: string, items: readonly SendItem[]): string =>
   createHash('sha256')
     .update(JSON.stringify({ method, items: items.map((item) => [item.size, item.blob]) }))
@@ -369,6 +378,8 @@ export class RoutedStaging {
     if (row && row.manifest !== manifest)
       return refusal('send_changed', 'That message was already started with other content. Send it again as a new message.')
     if (row?.state === 'accepted') return this.sendReply(row, ids, items)
+    const empty = emptyRefusal(items)
+    if (empty) return empty
     // What is held of each value now: a value that failed goes, and one that is gone is held again from its start.
     const held: Array<Parted | undefined> = ids.map((id) => {
       const entry = this.getParted(id)
@@ -421,6 +432,8 @@ export class RoutedStaging {
     if (row && row.manifest !== manifestOf(method, items))
       return refusal('send_changed', 'That message was already started with other content. Send it again as a new message.')
     if (row?.state === 'accepted') return undefined
+    const empty = emptyRefusal(items)
+    if (empty) return empty
     // A value that failed, or is gone, is held again from its start.
     const missing = items.filter((item, index) => {
       const entry = this.getParted(sendItemId(caller, send, index, item))
@@ -1110,7 +1123,8 @@ export class RoutedStaging {
       caller,
       blob: value.blob,
       size: value.size,
-      state: { kind: 'receiving', received: 0 },
+      // A value of no bytes is complete once its digest is checked (`emptyRefusal`, before it is created).
+      state: value.size === 0 && value.blob === EMPTY_BLOB ? { kind: 'complete' } : { kind: 'receiving', received: 0 },
       opens: 1,
       touched_at: now
     }
@@ -1118,7 +1132,7 @@ export class RoutedStaging {
       this.options.db.charge(1)
       this.options.db.database
         .prepare('INSERT INTO routed_stage_part VALUES(?,?,?,?,?,?,?,?,?)')
-        .run(entry.id, entry.caller, entry.blob, entry.size, 'receiving', 0, null, entry.opens, entry.touched_at)
+        .run(entry.id, entry.caller, entry.blob, entry.size, entry.state.kind, 0, null, entry.opens, entry.touched_at)
     })
     try {
       mkdirSync(this.options.folder, { recursive: true, mode: 0o700 })
