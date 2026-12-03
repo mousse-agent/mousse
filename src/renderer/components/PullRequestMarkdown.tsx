@@ -1,4 +1,4 @@
-import { memo, useState, type ReactNode } from 'react'
+import { createContext, memo, useContext, useState, type ReactNode } from 'react'
 import ReactMarkdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { inlineImageUrl, safeWebUrl } from './pullRequestPanelLogic'
@@ -35,10 +35,13 @@ function ExternalLink({ href, children }: { href?: string; children?: ReactNode 
 function CommentImage({ src, alt }: { src?: string | Blob; alt?: string }) {
   const [failed, setFailed] = useState(false)
   const url = typeof src === 'string' ? safeWebUrl(src) : null
-  const inline = typeof src === 'string' ? inlineImageUrl(src) : null
+  const proxies = useContext(ImageProxyContext)
+  const inline = typeof src === 'string' ? inlineImageUrl(src, proxies) : null
   const label = alt ? `Image: ${alt}` : 'Image'
   if (!url) return <span className="pr-panel-image-omitted">{label} (not shown)</span>
-  if (!inline || failed) return <ExternalLink href={url}>{label}</ExternalLink>
+  if (!inline || failed) {
+    return <span>{label} · {failed ? 'Preview unavailable' : 'External image not loaded'} · <ExternalLink href={url}>Open image in browser</ExternalLink></span>
+  }
   return (
     <a
       className="pr-panel-image"
@@ -53,6 +56,9 @@ function CommentImage({ src, alt }: { src?: string | Blob; alt?: string }) {
     </a>
   )
 }
+
+/** GitHub's proxy address for each outside image of the pull request shown (`PullRequestDetail.imageProxies`). */
+export const ImageProxyContext = createContext<Readonly<Record<string, string>> | undefined>(undefined)
 
 const components: Components = {
   a: ({ href, children }) => <ExternalLink href={href}>{children}</ExternalLink>,

@@ -76,12 +76,21 @@ export function htmlImagesToMarkdown(text: string): string {
 }
 
 /**
- * An image address the panel draws inline: GitHub's own attachment and image hosts over https only. Anything else
- * stays a link, so a comment can't make the app fetch from an arbitrary server.
+ * An image address the panel draws inline: GitHub's own attachment and image hosts over https only. An outside image
+ * is drawn through GitHub's proxy copy of it when `proxies` (original address -> camo address, from the host) has one.
+ * Anything else stays a link, so a comment can't make the app fetch from an arbitrary server.
  */
-export function inlineImageUrl(value: string | null | undefined): string | null {
+export function inlineImageUrl(value: string | null | undefined, proxies?: Readonly<Record<string, string>>): string | null {
   const safe = safeWebUrl(value)
   if (!safe) return null
+  const direct = githubImageUrl(safe)
+  if (direct || !proxies) return direct
+  const proxy = (value && Object.hasOwn(proxies, value) ? proxies[value] : undefined) ?? (Object.hasOwn(proxies, safe) ? proxies[safe] : undefined)
+  const proxied = proxy ? safeWebUrl(proxy) : null
+  return proxied && new URL(proxied).origin === 'https://camo.githubusercontent.com' ? proxied : null
+}
+
+function githubImageUrl(safe: string): string | null {
   const url = new URL(safe)
   if (url.protocol !== 'https:') return null
   const host = url.hostname.toLowerCase()

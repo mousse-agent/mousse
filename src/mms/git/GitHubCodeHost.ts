@@ -198,6 +198,7 @@ export interface PullRequestDetailMetadata {
   authorAssociation?: string
   commentEdits?: ReadonlyMap<string, string>
   reviewEdits?: ReadonlyMap<string, string>
+  imageProxies?: Readonly<Record<string, string>>
 }
 
 /** Returns the node ids of conversation comments in `gh pr view` JSON that GitHub marked as edited. */
@@ -277,6 +278,58 @@ export const PULL_REQUEST_VIEW_JQ = [
  * 2,000 characters, so a page of 100 stays far below the runner's 1 MiB output limit.
  */
 export const LINE_COMMENT_JQ = `[.[] | {id, path, line, start_line, side, created_at, updated_at, in_reply_to_id, html_url, author_association, user: {login: .user.login}, body: .body[:${LINE_COMMENT_BODY_CHARS}], body_truncated: (.body | length > ${LINE_COMMENT_BODY_CHARS})}]`
+
+/** Most outside images mapped to GitHub's image proxy for one pull request. */
+const IMAGE_PROXY_LIMIT = 300
+
+/**
+ * Reads the rendered HTML of the description, conversation comments, reviews and line comments through GraphQL.
+ * GitHub rewrites every outside image there to its own proxy (`camo.githubusercontent.com`), keeping the original
+ * address in `data-canonical-src`.
+ */
+export const IMAGE_PROXY_QUERY = `query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      bodyHTML
+      comments(last: 100) { nodes { bodyHTML } }
+      reviews(last: 100) { nodes { bodyHTML } }
+      reviewThreads(last: 100) { nodes { comments(last: 20) { nodes { bodyHTML } } } }
+    }
+  }
+}`
+
+/**
+ * Projects that HTML with gh's own `--jq` to `{src, camo}` pairs only, so the answer stays small whatever was written.
+ * Attribute values are still HTML-escaped here; `parseImageProxies` unescapes them.
+ */
+export const IMAGE_PROXY_JQ = `[.. | .bodyHTML? // empty | strings | scan("<img [^>]*>") | select(test("data-canonical-src=")) | {src: ([capture("data-canonical-src=\\"(?<v>[^\\"]*)\\"").v] | first), camo: ([capture(" src=\\"(?<v>https://camo[.]githubusercontent[.]com/[^\\"]*)\\"").v] | first)} | select(.src != null and .camo != null)] | unique_by(.src) | .[:${IMAGE_PROXY_LIMIT}]`
+
+function unescapeAttribute(value: string): string {
+  return value.replace(/&(amp|quot|#39|lt|gt);/g, (_, name: string) => ({ amp: '&', quot: '"', '#39': "'", lt: '<', gt: '>' })[name] ?? '')
+}
+
+/**
+ * Parses `IMAGE_PROXY_JQ` output into original address -> proxy address. Only https proxies on
+ * `camo.githubusercontent.com` are kept; anything unexpected is an empty map.
+ */
+export function parseImageProxies(stdout: string): Record<string, string> {
+  const proxies: Record<string, string> = {}
+  let parsed: unknown
+  try { parsed = JSON.parse(stdout) } catch { return proxies }
+  if (!Array.isArray(parsed)) return proxies
+  for (const entry of parsed.slice(0, IMAGE_PROXY_LIMIT)) {
+    if (!entry || typeof entry !== 'object') continue
+    const { src, camo } = entry as { src?: unknown; camo?: unknown }
+    if (typeof src !== 'string' || typeof camo !== 'string') continue
+    const original = unescapeAttribute(src)
+    const proxy = unescapeAttribute(camo)
+    try {
+      if (new URL(proxy).origin !== 'https://camo.githubusercontent.com') continue
+    } catch { continue }
+    if (original && !Object.hasOwn(proxies, original)) proxies[original] = proxy
+  }
+  return proxies
+}
 
 /** Why a pull request read failed; `message` is the host's own, with the folder, host and account added where they explain it. */
 export class PullRequestReadError extends Error {
@@ -520,7 +573,8 @@ export function parsePullRequestDetail(
     updatedAt: text(value.updatedAt),
     mergedAt: text(value.mergedAt) || null,
     closedAt: text(value.closedAt) || null,
-    mergeState: parseMergeState(value.mergeable, value.mergeStateStatus)
+    mergeState: parseMergeState(value.mergeable, value.mergeStateStatus),
+    imageProxies: { ...(meta.imageProxies ?? {}) }
   }
 }
 
@@ -996,9 +1050,10 @@ export class GitHubCodeHost implements CodeHost {
       ...(explicitRepo ? ['--repo', `${pullRequest.host}/${pullRequest.nameWithOwner}`] : []),
       '--json', PULL_REQUEST_DETAIL_FIELDS, '--jq', PULL_REQUEST_VIEW_JQ
     ]
-    const [{ stdout: view }, authorAssociation] = await Promise.all([
+    const [{ stdout: view }, authorAssociation, imageProxies] = await Promise.all([
       this.runExecutable('gh', viewArgs, execOptions),
-      this.readAuthorAssociation(cwd, pullRequest.host, pull)
+      this.readAuthorAssociation(cwd, pullRequest.host, pull),
+      this.readImageProxies(cwd, pullRequest)
     ])
     const editedConversationIds = editedConversationCommentIds(view)
     const commentEdits = editedConversationIds.size > 0
@@ -1024,9 +1079,32 @@ export class GitHubCodeHost implements CodeHost {
       if (lastCount < LINE_COMMENT_PAGE_SIZE) break
     }
     const truncated = pages.length === LINE_COMMENT_MAX_PAGES && lastCount === LINE_COMMENT_PAGE_SIZE
-    const detail = parsePullRequestDetail(pullRequest, view, pages, truncated, { authorAssociation, commentEdits })
+    const detail = parsePullRequestDetail(pullRequest, view, pages, truncated, { authorAssociation, commentEdits, imageProxies })
     if (!detail) throw new PullRequestReadError('GitHub CLI returned an unexpected pull request response.', 'error')
     return detail
+  }
+
+  /**
+   * GitHub's proxy address for each outside image in the pull request, so the panel can show it without contacting
+   * the image's own server. A failed read is an empty map: those images stay links and the pull request still opens.
+   */
+  private async readImageProxies(cwd: string | undefined, pullRequest: PullRequestIdentity): Promise<Record<string, string>> {
+    const [owner, name] = pullRequest.nameWithOwner.split('/')
+    try {
+      const { stdout } = await this.runExecutable(
+        'gh',
+        [
+          'api', 'graphql', '--hostname', pullRequest.host,
+          '-f', `query=${IMAGE_PROXY_QUERY}`, '-f', `owner=${owner}`, '-f', `name=${name}`, '-F', `number=${pullRequest.number}`,
+          '--jq', IMAGE_PROXY_JQ
+        ],
+        cwd ? { cwd } : {}
+      )
+      return parseImageProxies(stdout)
+    } catch (error) {
+      rethrowGitPolicyError(error)
+      return {}
+    }
   }
 
   /**

@@ -2,6 +2,8 @@ import { readFileSync } from 'node:fs'
 import { describe, expect, it, vi } from 'vitest'
 import type { ExecutableRunner } from '../src/mms/git/ghRunner'
 import {
+  IMAGE_PROXY_JQ,
+  parseImageProxies,
   CONVERSATION_COMMENT_EDITS_JQ,
   GitHubCodeHost,
   LINE_COMMENT_JQ,
@@ -207,6 +209,33 @@ describe('parsePullRequestDetail', () => {
     expect(parsePullRequestDetail(identity, '{"number":1}', [])).toBeNull()
     expect(parsePullRequestDetail(identity, fixture('pr-view'), ['{"message":"nope"}'])).toBeNull()
     expect(parseLineCommentPage('nope')).toBeNull()
+  })
+})
+
+describe('image proxies', () => {
+  it('keeps only camo addresses, unescaping the HTML attributes they were read from', () => {
+    expect(parseImageProxies(JSON.stringify([
+      { src: 'https://example.test/a.png?x=1&amp;y=2', camo: 'https://camo.githubusercontent.com/abc/def' },
+      { src: 'https://example.test/b.png', camo: 'https://evil.example.test/abc' },
+      { src: 'https://example.test/c.png', camo: 'http://camo.githubusercontent.com/abc' },
+      { src: 7, camo: 'https://camo.githubusercontent.com/x' }
+    ]))).toEqual({ 'https://example.test/a.png?x=1&y=2': 'https://camo.githubusercontent.com/abc/def' })
+    expect(parseImageProxies('nope')).toEqual({})
+    expect(parseImageProxies('{"a":1}')).toEqual({})
+  })
+
+  it('reads them from GitHub beside the view, and a failed read still opens the pull request', async () => {
+    const pairs = JSON.stringify([{ src: 'https://example.test/a.png', camo: 'https://camo.githubusercontent.com/abc' }])
+    const graphql = (answer: () => Promise<{ stdout: string; stderr: string }>) => runner({
+      page: async (_page, args) => (args[1] === 'graphql' ? answer() : ok('[]'))
+    })
+    const run = graphql(async () => ok(pairs))
+    const detail = await new GitHubCodeHost(run).getPullRequestDetail('/repo', 7)
+    expect(detail.imageProxies).toEqual({ 'https://example.test/a.png': 'https://camo.githubusercontent.com/abc' })
+    const call = run.mock.calls.find((c) => c[1][1] === 'graphql')!
+    expect(call[1]).toEqual(expect.arrayContaining(['--jq', IMAGE_PROXY_JQ, '-F', 'number=7']))
+    const failed = await new GitHubCodeHost(graphql(async () => { throw new Error('boom') })).getPullRequestDetail('/repo', 7)
+    expect(failed.imageProxies).toEqual({})
   })
 })
 
