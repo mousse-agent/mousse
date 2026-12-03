@@ -56,11 +56,17 @@
 }
 
 /* Closed: one button, the line shown now and a dot per line. */
+.bgi-closed {
+  display: flex;
+  height: 100%;
+}
+
 .bgi-bar {
   display: flex;
+  flex: 1 1 auto;
   align-items: center;
   gap: 10px;
-  width: 100%;
+  min-width: 0;
   height: 100%;
   padding: 0 16px var(--bgi-tuck) 6px;
   border: 0;
@@ -81,11 +87,38 @@
 }
 
 .bgi-bar:focus-visible,
+.bgi-expand:focus-visible,
 .bgi-icon-btn:focus-visible,
 .bgi-stop-all:focus-visible,
 .bgi-line-main:focus-visible {
   outline: none;
   background: var(--ui-pressed);
+}
+
+/* A question to answer: the pill opens it, with an arrow saying so; the arrow beside it opens the list. */
+.bgi-answer-go {
+  flex: 0 0 auto;
+  color: var(--text-secondary);
+}
+
+.bgi-expand {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 100%;
+  padding: 0 4px var(--bgi-tuck) 0;
+  border: 0;
+  background: transparent;
+  color: var(--ui-faint);
+  cursor: pointer;
+  transition: background var(--ui-dur) ease, color var(--ui-dur) ease;
+}
+
+.bgi-expand:hover {
+  background: var(--ui-hover);
+  color: var(--text-primary);
 }
 
 .bgi-shown {

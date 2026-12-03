@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ComponentType } from 'react'
-import { Activity, Bell, ChevronDown, ChevronRight, Clock, Stop, Terminal, X } from '../lib/icons'
+import { Activity, Bell, ChevronDown, ChevronRight, ChevronUp, Clock, Stop, Terminal, X } from '../lib/icons'
 import { ProviderIcon } from '../lib/providerIcons'
 import { motionOff, scaleMotionMs, useMotionScale } from '../lib/motion'
 import { formatElapsed } from '../chat/components/agent-elements/tools/subagent-card-logic'
@@ -210,7 +210,8 @@ interface BackgroundWorkIslandProps {
 /**
  * A capsule just above the composer while the thread waits on background work. Closed, it shows one line at a time
  * (its mark, its name and what it does), several subagents as one, and moves on to the next every few seconds, with a
- * dot per turn; held still while pointed at or focused, or when motion is off. Nothing spins while it is closed.
+ * dot per turn; held still while pointed at or focused, or when motion is off. Nothing spins while it is closed. A
+ * subagent's question takes the closed island over: it shows only that, and one click opens where it is answered.
  * Clicked, it grows into the list: a few subagents (those that need you first) and the rest behind "N more", then the
  * other work; each line opens its subagent, copies its command or stops it, and Stop all stops everything, as the
  * thread's Stop.
@@ -281,6 +282,9 @@ export function BackgroundWorkIsland({ headline, count, lines, firstKey, open, o
   const start = Math.max(0, turns.findIndex((entry) => entry.lines.some((line) => line.key === firstKey)))
   const shown = asking ? turns[0]! : turns[(start + turn) % turns.length]!
   const single = shown.lines.length === 1 ? shown.lines[0]! : null
+  // Something waits on you: the pill is about that alone. One question opens where it is answered in one click; the
+  // arrow beside it still opens the list. Several open the list, those first.
+  const answer = asking && single?.open ? single : null
   const time = turns.length === 1 && single ? lineTime(single, now) : null
   const agents = agentsNeedingYouFirst(lines.filter(isAgent))
   const listedAgents = allAgents ? agents : agents.slice(0, ISLAND_AGENTS_SHOWN)
@@ -318,13 +322,13 @@ export function BackgroundWorkIsland({ headline, count, lines, firstKey, open, o
             </ul>
           </div>
         ) : (
+          <div className="bgi-closed">
           <button
             type="button"
             className="bgi-bar"
-            aria-expanded="false"
-            aria-label={`${headline}. Show details`}
-            title={headline}
-            onClick={onToggle}
+            {...(answer ? { 'aria-label': `${answer.title}: ${islandNote(answer)}. Open it to answer` } : { 'aria-expanded': false, 'aria-label': `${headline}. Show details` })}
+            title={answer ? answer.tooltip : headline}
+            onClick={answer ? answer.open : onToggle}
             onPointerEnter={() => setHeld(true)}
             onPointerLeave={() => setHeld(false)}
             onFocus={() => setHeld(true)}
@@ -339,7 +343,7 @@ export function BackgroundWorkIsland({ headline, count, lines, firstKey, open, o
                 </>
               ) : <SubagentsShown agents={shown.lines} asking={shown.key === ASKING_TURN} now={now} />}
             </span>
-            {turns.length > 1 ? (
+            {answer ? <ChevronRight size={14} className="bgi-answer-go" aria-hidden="true" /> : asking ? null : turns.length > 1 ? (
               <span className="bgi-dots" aria-hidden="true">
                 {turns.slice(0, MOST_DOTS).map((entry) => (
                   <i
@@ -352,6 +356,12 @@ export function BackgroundWorkIsland({ headline, count, lines, firstKey, open, o
               </span>
             ) : time && <span className="bgi-time">{time}</span>}
           </button>
+          {answer && (
+            <button type="button" className="bgi-expand" aria-expanded="false" aria-label={`${headline}. Show details`} title="Show all background work" onClick={onToggle}>
+              <ChevronUp size={14} aria-hidden="true" />
+            </button>
+          )}
+          </div>
         )}
       </div>
     </div>

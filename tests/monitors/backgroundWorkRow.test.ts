@@ -256,6 +256,22 @@ describe('the island', () => {
     useAppStore.setState({ subagentsByParent: {} })
   })
 
+  it('with one question, is about that alone: the pill opens it in one click, and its arrow opens the list', async () => {
+    vi.mocked(openSubagentThread).mockClear()
+    const subs = [subagent('a', 'working'), subagent('d', 'needs_input')]
+    useAppStore.setState({ subagentsByParent: { t1: subs } })
+    await render(undefined, subs)
+    const pill = host.querySelector<HTMLElement>('button[aria-label^="Sub d: Has a question"]')!
+    expect(pill.textContent).not.toContain('CI for PR 12')
+    act(() => { pill.click() })
+    expect(openSubagentThread).toHaveBeenCalledWith('d')
+    expect(host.querySelector('ul[aria-label="What runs in the background"]')).toBeNull()
+
+    act(() => { island()!.click() })
+    expect(titles()[0]).toBe('Sub d')
+    useAppStore.setState({ subagentsByParent: {} })
+  })
+
   it('closes on a click outside it or on Escape', async () => {
     await render()
     act(() => { island()!.click() })
