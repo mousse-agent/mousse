@@ -7,8 +7,8 @@
  * - a retry of a held message: the same hold, never a second; Continue sends it once; a retry after that is that message
  * - a retry of a message the owner stopped: refused again, nothing held or sent
  * - one key, one message: two turns on their own threads never share one; a key never sends a second bot a message
- * - who reaches a bot: only by address (never a bot field); a turn without bot messaging is told so; a thread's agent is
- *   refused, and reads no bot nor sends
+ * - who reaches a bot: only by address (never a bot field); a turn without bot messaging is told so; a thread's agent
+ *   reaches one nobody tagged as a thread message, never as bot_send
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { defaultIntegrationActor } from '../../src/shared/integrations/actor'
@@ -184,22 +184,23 @@ describe('who reaches a bot', () => {
     expect(received(alpha)).toEqual([])
   })
 
-  it('a thread\'s agent is refused, and reads no bot nor sends', async () => {
-    const list = vi.spyOn(f.bots.tools.bots!, 'list')
+  it('a thread\'s agent reaches a bot nobody tagged by its name, as a thread message, never as bot_send', async () => {
     const send = vi.spyOn(f.bots.tools.bots!, 'send')
-    const host = fakeAppToolHost({ threadMeta: (id) => (id === 'agent' ? { id, name: 'Fix login', createdAt: '', updatedAt: '', startedAt: '', projectId: 'p1' } as never : undefined) })
+    const message = vi.spyOn(f.bots.tools.jobs!, 'message')
+    const host = fakeAppToolHost({ threadMeta: (id) => (id === 'agent' ? { id, name: 'Fix login', createdAt: '', updatedAt: '', startedAt: '', projectId: 'p1' } as never : undefined), runSentFrom: () => [] })
     const fx = delegationFixture()
     try {
       const run = await fx.runningRun('agent')
       const { registry, turns, request } = appToolRegistry(fx.engine, host.host, { bots: () => ({ host: f.bots.tools }) })
       turns.register(appTurn({ threadId: 'agent', runId: run.runId }))
       const outcome = await registry.call('thread_send', { thread: 'bot:Alpha', content: 'The login page returns a 500.' }, request({ threadId: 'agent', runId: run.runId, toolCallId: 'mcp:agent-1' }))
-      expect(refusalOf(outcome)).toMatchObject({ code: 'unknown_address' })
+      expect(refusalOf(outcome)).toBeUndefined()
+      expect(JSON.parse(outcome.text)).toMatchObject({ to: 'bot', bot: 'Alpha', botId: alpha })
     } finally {
       fx.dispose()
     }
-    expect(list).not.toHaveBeenCalled()
     expect(send).not.toHaveBeenCalled()
+    expect(message).toHaveBeenCalledWith(alpha, 'agent', expect.objectContaining({ message: 'The login page returns a 500.', tagged: true }))
     expect(received(alpha)).toEqual([])
   })
 })
