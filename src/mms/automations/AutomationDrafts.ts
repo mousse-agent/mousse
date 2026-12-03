@@ -542,6 +542,8 @@ export class AutomationDrafts {
         if (problems.length) fail(problems.join(' '))
         const threadId = reuseThread ? job.threadId ?? this.deps.reuseThread(job.id, next.name, next.projectId).id : next.threadId
         Object.assign(patch, next, { threadId, ...(reuseThread ? { createThread: undefined } : {}) })
+        // A queued PR event only authorizes the binding that received it.
+        if (JSON.stringify(next.trigger?.threadEvent) !== JSON.stringify(job.trigger?.threadEvent)) patch.pendingEvent = undefined
         const scheduleChanged = JSON.stringify(next.schedule) !== JSON.stringify(job.schedule)
         if (scheduleChanged && job.enabled && job.state !== 'paused' && job.state !== 'running') {
           patch.nextRunAt = computeNextRun(next.schedule)

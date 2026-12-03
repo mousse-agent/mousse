@@ -274,6 +274,17 @@ describe('automation drafts', () => {
     expect(service.getJob(draftId)?.enabled).toBe(true)
   })
 
+  it('drops a queued PR event when a live edit replaces the trigger', () => {
+    const { drafts, service, store } = setup()
+    const trigger = { kind: 'thread_event', threadId: 't-pr', events: ['review'] }
+    const { draftId } = drafts.save({ ...PR_CHECK, project: 'p1', trigger }, {})
+    drafts.turnOn(draftId)
+    expect(store.queueThreadEvent(draftId, ['review'])).toBe('started')
+    expect(drafts.update({ id: draftId, trigger: { kind: 'cli' } }, { threadId: 'manager' })).toMatchObject({ enabled: true, paused: false })
+    expect(store.claimDueJobs()).toEqual([])
+    expect(service.getJob(draftId)?.pendingEvent).toBeUndefined()
+  })
+
   it('keeps a timed pause when the prompt or context changes, then resumes on time', () => {
     const { drafts, service, store } = setup()
     const meta = new Map<string, { originThreadId?: string; context?: string }>()

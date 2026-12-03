@@ -1453,7 +1453,7 @@ export class ScheduledJobStore {
       if (claim.webhookOccurrenceId) job.pendingTrigger = { occurrenceId: claim.webhookOccurrenceId, receivedAt: now }
       // Pull request events go back to waiting, due at once: the rate limit already let them start.
       const events = threadEventsOfOccurrence(claim.occurrenceKey)
-      if (events?.length) job.pendingEvent = { kinds: events, firstAt: claim.claimedAt, dueAt: now }
+      if (events?.length && job.trigger?.threadEvent) job.pendingEvent = { kinds: events, firstAt: claim.claimedAt, dueAt: now }
       job.runClaim = undefined
       job.state = 'scheduled'
       job.waitingBehind = { threadId, since: job.waitingBehind?.threadId === threadId ? job.waitingBehind.since : now }
