@@ -32,7 +32,7 @@ describe('parseByteRange', () => {
 describe('MediaStreamRegistry', () => {
   const makePayload = (length: number) => Buffer.from(Array.from({ length }, (_, index) => index % 251))
 
-  const registerBuffer = (registry: MediaStreamRegistry, payload: Buffer, overrides?: { senderId?: number; profileId?: string; mtimeMs?: number; mimeType?: string }) => {
+  const registerBuffer = (registry: MediaStreamRegistry, payload: Buffer, overrides?: { senderId?: number; profileId?: string; mtimeMs?: number; mimeType?: string; thumbnail?: boolean }) => {
     const reads: Array<{ offset: number; length: number }> = []
     let current = payload
     let currentMtimeMs = overrides?.mtimeMs ?? 1_000
@@ -52,7 +52,7 @@ describe('MediaStreamRegistry', () => {
           data: slice.toString('base64')
         }
       }
-    })
+    }, overrides?.thumbnail)
     return {
       token,
       url,
@@ -157,6 +157,21 @@ describe('MediaStreamRegistry', () => {
     expect(registry.size).toBe(3)
     registry.releaseForSender(1)
     expect(registry.size).toBe(1)
+  })
+
+  it('keeps playing videos available when thumbnail reads reach capacity', async () => {
+    const registry = new MediaStreamRegistry(8)
+    const payload = makePayload(8)
+    const { url: playing } = registerBuffer(registry, payload)
+    const { url: thumbnail } = registerBuffer(registry, payload, { thumbnail: true })
+    for (let index = 0; index < 62; index++) registerBuffer(registry, payload)
+
+    expect(() => registerBuffer(registry, payload, { thumbnail: true })).toThrow()
+    const { url: opened } = registerBuffer(registry, payload)
+
+    expect((await registry.handleRequest(new Request(opened, { method: 'HEAD' }))).status).toBe(200)
+    expect((await registry.handleRequest(new Request(playing, { method: 'HEAD' }))).status).toBe(200)
+    expect((await registry.handleRequest(new Request(thumbnail, { method: 'HEAD' }))).status).toBe(404)
   })
 
   it('returns 200 with empty body for a 0-byte video file', async () => {

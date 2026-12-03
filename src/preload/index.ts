@@ -618,8 +618,8 @@ const api = {
     assetStamp: (filePath: string, projectId?: string, threadId?: string | null, root?: string): Promise<{ size: number; mtimeMs?: number }> =>
       invoke('fs:assetStamp', filePath, projectId, threadId, root),
     /** Opens a byte-range streaming URL (`mousse-media://`) for a video file without buffering it in memory. */
-    openMediaUrl: (filePath: string, projectId?: string, threadId?: string | null, root?: string, details?: boolean): Promise<FileMediaSource> =>
-      invoke('fs:openMediaUrl', filePath, projectId, threadId, root, details),
+    openMediaUrl: (filePath: string, projectId?: string, threadId?: string | null, root?: string, details?: boolean, thumbnail?: boolean): Promise<FileMediaSource> =>
+      invoke('fs:openMediaUrl', filePath, projectId, threadId, root, details, thumbnail),
     /** Releases a streaming URL returned by `openMediaUrl` when the preview closes or reloads. */
     releaseMediaUrl: (url: string): Promise<void> =>
       invoke('fs:releaseMediaUrl', url),

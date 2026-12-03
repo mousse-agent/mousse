@@ -3913,7 +3913,7 @@ export function registerGuiIpc(
     'fs:openMediaUrl',
     // Streams video files in byte ranges over `mousse-media://` via the daemon's `files.readAsset`,
     // avoiding whole-file IPC transfers and in-memory Blob buffering.
-    async (event, filePath: string, projectId?: string, threadId?: string | null, root?: string, details = false): Promise<FileMediaSource> => {
+    async (event, filePath: string, projectId?: string, threadId?: string | null, root?: string, details = false, thumbnail = false): Promise<FileMediaSource> => {
       const browsed = await browsedRoot(root)
       const scope = filesScope(projectId, threadId)
       const first = await guiMms.request<AssetPiece>('files.readAsset', {
@@ -3943,7 +3943,7 @@ export function registerGuiIpc(
         ...(typeof first.mtimeMs === 'number' ? { mtimeMs: first.mtimeMs } : {}),
         readPiece: (offset, length) =>
           guiMms.request<AssetPiece>('files.readAsset', { ...scope, ...browsed, path: filePath, offset, length })
-      })
+      }, thumbnail === true)
       return {
         url,
         mimeType: first.mimeType,
