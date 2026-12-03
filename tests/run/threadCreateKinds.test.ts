@@ -109,6 +109,23 @@ describe('thread_create kinds', () => {
     expect(delegateTask).toHaveBeenCalledTimes(1)
   })
 
+  it('explains that a time limit is for another computer and tells a local caller how to retry', async () => {
+    const { call, delegateTask, registry } = await setup()
+    const properties = (registry.get('thread_create')!.inputSchema as { properties: Record<string, { description?: string }> }).properties
+    expect(properties.maxMinutes?.description).toMatch(/only when you specify another computer/i)
+
+    const start = { kind: 'subagent', title: 'Log reader', message: 'Read the logs' }
+    const result = await call('thread_create', { ...start, maxMinutes: 10 })
+    expect(result.isError).toBe(true)
+    expect(result.text).toMatch(/remove maxMinutes and retry/i)
+    expect(delegateTask).not.toHaveBeenCalled()
+
+    expect((await call('thread_create', start)).isError).toBeUndefined()
+    expect(delegateTask).toHaveBeenLastCalledWith(expect.not.objectContaining({ maxMinutes: expect.anything() }), expect.anything())
+    expect((await call('thread_create', { ...start, computer: 'Mac', maxMinutes: 10 })).isError).toBeUndefined()
+    expect(delegateTask).toHaveBeenLastCalledWith(expect.objectContaining({ computer: 'Mac', maxMinutes: 10 }), expect.anything())
+  })
+
   it('an older call with no kind starts the thread it always did, its hidden one shown, under the same request key', async () => {
     const { call, createThread, delegateTask } = await setup()
     await call('thread_create', { projectId: 'home', title: 'Docs pass', firstMessage: 'Tidy the docs' })
