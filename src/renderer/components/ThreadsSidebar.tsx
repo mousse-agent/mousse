@@ -1053,7 +1053,13 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
   // Subagent threads sit under their parent, not beside it: the list holds the threads people started. A thread one of
   // the owner's bots keeps out of the sidebar (`Thread.hidden`, how a bot's threads start) is listed in its chat instead,
   // and under Archived once it is archived; the filter's Bot threads, All or a bot lists it here too.
-  const listedThreads = useMemo(() => visibleThreads(threads), [threads])
+  const workspaceDrafts = useAppStore((s) => s.composerWorkspaceDrafts)
+  const listedThreads = useMemo(() => visibleThreads(threads).map((thread) => {
+    // The composer can pick a different project or computer before the first send creates the conversation there.
+    const draft = workspaceDrafts[thread.id]
+    if (!draft || isThreadStarted(thread) || (draft.projectId === thread.projectId && draft.node === thread.node)) return thread
+    return { ...thread, projectId: draft.projectId, node: draft.node }
+  }), [threads, workspaceDrafts])
   // A thread archived or unarchived, by any means, leaves its list and arrives in its new place with motion: for a
   // moment its old row stays in the old list (`threadsForList`) while it fades and closes (archiveMotion.ts).
   const asideRef = useRef<HTMLElement>(null)
@@ -1176,7 +1182,7 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
   const otherThreads = treeThreads.filter((thread) => listGroupOf(thread.projectId) === OTHER_THREADS_ID)
   // The group in focus: the open thread's (a draft's project too), whose header stays bright while the other
   // groups dim (threads-sidebar.css). None for a Chats thread or with nothing open, and then nothing dims.
-  const focusedThread = threads.find((thread) => thread.id === (openSubagentParentId ?? activeThreadId))
+  const focusedThread = listedThreads.find((thread) => thread.id === (openSubagentParentId ?? activeThreadId))
   const activeGroupId = focusedThread && !agentThreadIds.has(focusedThread.id) && inFilter(focusedThread) ? listGroupOf(focusedThread.projectId) : undefined
   // The Threads tab dims its other cards only while the open thread has a card there.
   const feedHasActive = Boolean(focusedThread && feedRows.some((thread) => thread.id === focusedThread.id))
@@ -1365,7 +1371,7 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
         const folded = !!list && !list.classList.contains('expanded') &&
           (next ? next.hasAttribute('data-clipped') : !!list.nextElementSibling?.classList.contains('threads-sidebar-show-more'))
         if (!isProject && container && folded) {
-          setGroupShowAll(listGroupOf(threads.find((thread) => thread.id === id)?.projectId), true)
+          setGroupShowAll(listGroupOf(treeThreads.find((thread) => thread.id === id)?.projectId), true)
           focusRow(container.nextElementSibling?.querySelector<HTMLElement>('[role="treeitem"]') ?? undefined)
           break
         }
