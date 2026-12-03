@@ -10,6 +10,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { newId, type NodeId } from '../../src/shared/net'
 import { NetError } from '../../src/shared/net/errors'
+import { DomainRpcError } from '../../src/mms/protocol/domainRegistry'
 import { NetDatabase } from '../../src/mms/net/store/database'
 import { RoutedStaging } from '../../src/mms/bridge/routed/staging'
 import { EngineClient } from '../../src/mms/netEngine/session/client'
@@ -44,69 +45,63 @@ function pair(
     () => rmSync(dir, { recursive: true, force: true }),
     () => db.close()
   )
-  const stagingOf = () =>
-    new RoutedStaging({
-      db,
-      blobs: {} as never,
-      store: {} as never,
-      clock: { now: () => Date.now() },
-      readInput: () => new Uint8Array(),
-      folder: join(dir, 'staging'),
-      limits: { saveBytes: 2 * P, ...options.limits }
-    })
-  const connect = (staging: RoutedStaging) => {
-    const link = fakeLink({ ownerOnCaller: newId('node') as NodeId, callerOnOwner: caller, grant: '1', endpoint: 'e' })
-    const port: Partial<EngineHostPort> = {
-      caller: () => ({ node: caller, grant: '1' }),
-      revoked: () => new AbortController().signal,
-      now: () => Date.now(),
-      name: () => 'Owner',
-      ...(options.stagedWrite === false
-        ? {}
-        : {
-            stagedWrite: (who, request, events) => {
-              const write = staging.beginWrite(who.node, request.stage, request.offset, request.bytes, undefined, events)
-              return wrap ? wrap(write) : write
-            }
-          })
-    }
-    const inbound: EngineConnection = Object.create(link.inbound)
-    // `unread`: the owner never reads what comes (it stopped answering, the link with it still up).
-    if (options.unread) inbound.onStream = () => undefined
-    // `slowMs`: a slow link, each chunk reaching the owner that long after the one before.
-    const slowMs = options.slowMs
-    if (slowMs)
-      inbound.onStream = (listener) =>
-        link.inbound.onStream((stream) => {
-          let chain = Promise.resolve()
-          const later = (deliver: () => void, wait: number) => {
-            chain = chain.then(() => new Promise<void>((resolve) => setTimeout(resolve, wait))).then(deliver)
+  const stagingOf = () => new RoutedStaging({
+    db,
+    blobs: {} as never,
+    store: {} as never,
+    clock: { now: () => Date.now() },
+    readInput: () => new Uint8Array(),
+    folder: join(dir, 'staging'),
+    limits: { saveBytes: 2 * P, ...options.limits }
+  })
+  // The owner's staging; `restart` puts a new one over the same saved state and folder in its place.
+  let staging = stagingOf()
+  const link = fakeLink({ ownerOnCaller: newId('node') as NodeId, callerOnOwner: caller, grant: '1', endpoint: 'e' })
+  const port: Partial<EngineHostPort> = {
+    caller: () => ({ node: caller, grant: '1' }),
+    revoked: () => new AbortController().signal,
+    now: () => Date.now(),
+    name: () => 'Owner',
+    ...(options.stagedWrite === false
+      ? {}
+      : {
+          stagedWrite: (who, request, events) => {
+            const write = staging.beginWrite(who.node, request.stage, request.offset, request.bytes, undefined, events)
+            return wrap ? wrap(write) : write
           }
-          listener({
-            label: stream.label,
-            write: (bytes) => stream.write(bytes),
-            end: () => stream.end(),
-            reset: (reason) => stream.reset(reason),
-            onData: (deliver) => stream.onData((bytes) => later(() => deliver(bytes), slowMs)),
-            onEnd: (deliver) => stream.onEnd((reason) => later(() => deliver(reason), 0))
-          })
         })
-    new EngineHost(inbound, port as EngineHostPort)
-    return { client: new EngineClient(link.outbound, { store: {} as never, verify: () => undefined }), crossed: link.crossed }
   }
-  const staging = stagingOf()
-  const { client, crossed } = connect(staging)
+  const inbound: EngineConnection = Object.create(link.inbound)
+  // `unread`: the owner never reads what comes (it stopped answering, the link with it still up).
+  if (options.unread) inbound.onStream = () => undefined
+  // `slowMs`: a slow link, each chunk reaching the owner that long after the one before.
+  const slowMs = options.slowMs
+  if (slowMs)
+    inbound.onStream = (listener) =>
+      link.inbound.onStream((stream) => {
+        let chain = Promise.resolve()
+        const later = (deliver: () => void, wait: number) => {
+          chain = chain.then(() => new Promise<void>((resolve) => setTimeout(resolve, wait))).then(deliver)
+        }
+        listener({
+          label: stream.label,
+          write: (bytes) => stream.write(bytes),
+          end: () => stream.end(),
+          reset: (reason) => stream.reset(reason),
+          onData: (deliver) => stream.onData((bytes) => later(() => deliver(bytes), slowMs)),
+          onEnd: (deliver) => stream.onEnd((reason) => later(() => deliver(reason), 0))
+        })
+      })
+  new EngineHost(inbound, port as EngineHostPort)
+  const client = new EngineClient(link.outbound, { store: {} as never, verify: () => undefined })
   const open = (bytes: Buffer) => {
     const reply = staging.openSend({ send: `snd_${'a'.repeat(32)}`, method: 'orchestrator.send', items: [{ size: bytes.length, blob: digest(bytes) }] }, caller)
     if (!reply.ok) throw new Error(reply.error.code)
     return (reply.result as { items: Array<{ stage: string; received: number }> }).items[0]!
   }
-  /** The owner restarts: a new staging over the same saved state and folder, reached over a new link. */
-  const restart = () => {
-    const again = stagingOf()
-    return { staging: again, ...connect(again) }
-  }
-  return { client, staging, caller, open, crossed, restart }
+  /** The owner restarts: a new staging over the same saved state and folder takes the bulk lane's writes. */
+  const restart = () => (staging = stagingOf())
+  return { client, staging, caller, open, crossed: link.crossed, restart }
 }
 
 describe('a value sent with a message, on the bulk lane', () => {
@@ -248,7 +243,8 @@ describe('a file larger than one staged value may be, read a range at a time', (
     const before = reads.length
 
     // The owner restarts; the same send opened again goes on from what it saved.
-    const { staging, client } = first.restart()
+    const staging = first.restart()
+    const client = first.client
     const ledger = new Map<string, RoutedReply>()
     const resumed = { put: 0, held: [] as number[], digests: [] as string[], calls: 0 }
     const held = ((staging.openSend({ ...request, items: [{ size, blob: value.blob }] }, first.caller) as { result: { items: Array<{ received: number }> } }).result.items[0]!).received
@@ -274,4 +270,27 @@ describe('a file larger than one staged value may be, read a range at a time', (
     expect(replayed).toMatchObject({ put: 0, calls: 0 })
     expect(reads.length).toBe(after)
   }, 120_000)
+
+  it('ends with the error of the file itself, not a link error, when the file changes while its bytes go', async () => {
+    const { client, staging, caller } = pair()
+    const dir = mkdtempSync(join(tmpdir(), 'changed-file-'))
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }))
+    const path = join(dir, 'clip.mov')
+    const out = openSync(path, 'w')
+    writeSync(out, Buffer.alloc(3 * SEND_READ_BYTES, 5))
+    closeSync(out)
+    const changed = () => new DomainRpcError('bot_attachment_refused', 'clip.mov changed while it was sent.')
+    const value = await valueOfFile(path, changed)
+    const range = value.range!
+    // The file is cut short once its first range is on the lane.
+    const cutting = { ...value, range: async (start: number, end: number) => {
+      if (start > 0) rmSync(path)
+      return range(start, end)
+    } }
+    const seen = { put: 0, held: [] as number[], digests: [] as string[], calls: 0 }
+    await expect(sendWithValues([cutting], { send: `snd_${'c'.repeat(32)}`, method: 'orchestrator.send' }, sendOver(staging, client, caller, seen), new AbortController().signal)).rejects.toMatchObject({
+      code: 'bot_attachment_refused'
+    })
+    expect(seen).toMatchObject({ put: 1, calls: 0 })
+  })
 })

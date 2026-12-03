@@ -150,12 +150,21 @@ export async function valueOfFile(path: string, changed: () => Error): Promise<S
   }
 }
 
-/** The bytes of `value` from `from` to its end, read a bounded range at a time as the bulk lane takes them. */
-function rangedBytes(value: SendValue & { range: NonNullable<SendValue['range']> }, from: number): StagedBytes {
+/**
+ * The bytes of `value` from `from` to its end, read a bounded range at a time as the bulk lane takes them. A read that
+ * fails is kept in `failed`: the lane ends with its own error, and the send ends with this one (a file changed or gone).
+ */
+function rangedBytes(value: SendValue & { range: NonNullable<SendValue['range']> }, from: number, failed: { error?: unknown }): StagedBytes {
   return {
     byteLength: value.size - from,
     async *chunks() {
-      for (let at = from; at < value.size; at += SEND_READ_BYTES) yield await value.range(at, Math.min(value.size, at + SEND_READ_BYTES))
+      for (let at = from; at < value.size; at += SEND_READ_BYTES)
+        try {
+          yield await value.range(at, Math.min(value.size, at + SEND_READ_BYTES))
+        } catch (error) {
+          failed.error = error
+          throw error
+        }
     }
   }
 }
@@ -280,8 +289,9 @@ export async function sendWithValues(
         const from = now.held[index]!
         const value = values[index]!
         let bytes: Uint8Array | StagedBytes
+        const source: { error?: unknown } = {}
         try {
-          bytes = value.range ? rangedBytes(value as Parameters<typeof rangedBytes>[0], from) : (await bytesOf(index)).subarray(from)
+          bytes = value.range ? rangedBytes(value as Parameters<typeof rangedBytes>[0], from, source) : (await bytesOf(index)).subarray(from)
         } catch (error) {
           // The value is no longer what the send opened with: it ends, and the message does not go.
           step({ kind: 'refused', error })
@@ -293,6 +303,11 @@ export async function sendWithValues(
         } catch (error) {
           if (signal.aborted) {
             step(stopped(error))
+            continue
+          }
+          // A range of the value could not be read: the value is no longer what the send opened with, as above.
+          if (source.error !== undefined) {
+            step({ kind: 'refused', error: source.error })
             continue
           }
           const event = eventOfWriteError(error)
