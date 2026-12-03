@@ -93,6 +93,24 @@
       "expiresAt": "2026-12-03T11:59:49.674Z"
     },
     {
+      "task": "raise-message-limits-drop-repeat-block",
+      "session": "Animatrix-c96fb4",
+      "machine": "Animatrix",
+      "branch": "raise-message-limits-drop-repeat-block",
+      "paths": [
+        "src/shared/bots/personal/botMessages.ts",
+        "src/shared/bots/personal/jobs.ts",
+        "src/mms/bots/chat/BotChatService.ts",
+        "src/shared/bridge/routed.ts",
+        "src/shared/bots/personal/questions.ts",
+        "src/mms/run/mcp/appTools/thread.ts",
+        "src/mms/orchestrator/OrchestratorService.ts",
+        "src/mms/run/mcp/instructions.ts"
+      ],
+      "claimedAt": "2026-12-03T10:30:33.181Z",
+      "expiresAt": "2026-12-03T12:30:33.181Z"
+    },
+    {
       "task": "remove-wake-watch-monitor-limits",
       "session": "Animatrix-dd42ce",
       "machine": "Animatrix",
