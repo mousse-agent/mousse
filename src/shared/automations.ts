@@ -242,7 +242,7 @@ export interface AutomationItem {
   /** A pause that ends by itself. */
   pausedUntil?: string
   pausedReason?: string
-  /** Paused because its bot is paused (by its owner, three failed runs or a usage limit); Resume resumes the bot. */
+  /** Paused because its bot is paused (by its owner, a legacy failure pause or a usage limit); Resume resumes the bot. */
   pausedBy?: 'bot'
   /** The next run, in the owning computer's time zone. */
   next?: { at: string; timeZone: string }

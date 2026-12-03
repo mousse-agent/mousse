@@ -30,7 +30,7 @@ import { eventNouns, threadEventsOfOccurrence } from '../../shared/threadEvents'
 import { isWorkflowPrompt, jobPermissionRequest } from './jobPermission'
 
 /** Runs one tick starts at most; a catch-up after downtime follows over the next ticks instead of in one second. */
-const MAX_STARTS_PER_TICK = 3
+const MAX_STARTS_PER_TICK = 30
 /** How soon the next tick follows a tick that left due jobs behind. */
 const CATCH_UP_DELAY_MS = 10_000
 
@@ -138,7 +138,6 @@ const BOT_BUSY_SKIPS: ReadonlySet<string> = new Set(['previous_run_still_queued'
 const LASTING_BOT_SKIPS: Record<string, string | undefined> = {
   bots_unavailable: 'Bots could not be opened in this profile. Resume it once they are back.',
   bot_deleted: 'Its bot was deleted.',
-  say_owner_required: 'This fixed line is marked as not owner-set. Set its words again in Automations, then Resume, or use a prompt.'
 }
 
 export class ScheduledJobService extends EventEmitter {

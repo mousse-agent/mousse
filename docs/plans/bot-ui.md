@@ -239,7 +239,7 @@ The UI shows only these states:
 
 - **Errors** are one red line in the bot's message with one way out: "Gmail sign-in expired. **Sign in again**". The bot adds what it will do next ("I'll try again as soon as you sign in").
 - **Usage limits:** "Paused until 14:00 (your Claude usage limit)". The model is not named.
-- **Repeated failures:** after three failed runs, the bot pauses its schedules and says so once.
+- **Failures** appear on each run of the schedule.
 
 ### 4.10 Left out on purpose
 

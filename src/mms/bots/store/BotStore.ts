@@ -732,7 +732,7 @@ function chainHoldOf(row: Row): BotChainHold {
   return { holdId: String(row.hold_id), botId: String(row.bot_id), kind: row.kind === 'wake' ? 'wake' : 'message', payload: JSON.parse(String(row.payload_json)), status: String(row.status) as BotChainHoldStatus, createdAt: String(row.created_at) }
 }
 
-/** Why a bot's schedules are paused: the owner's Pause, three failed runs, or a usage limit until `pausedUntil`. */
+/** Why a bot's schedules are paused: the owner's Pause, a legacy failure pause, or a usage limit until `pausedUntil`. */
 export type BotPauseReason = 'owner' | 'failures' | 'usage_limit'
 
 /** The stuck error a bot shows, with what caused it (internal, never in a payload). */

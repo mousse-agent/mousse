@@ -586,15 +586,12 @@ export class MousseConfigStore {
   }
 
   /**
-   * The limits on jobs agents create as they are now (`scheduled.agentJobMaxActive` and its siblings), each at its
-   * default when unset or not a whole number in range. Cheap: read at every use, so a change needs no restart.
+   * The minimum cadence for agent-made jobs. Reading it at each call applies settings changes without a restart.
    */
   agentJobLimits(): AgentJobLimits {
     const section = this.conf.scheduled
     return {
-      maxActive: agentJobLimitOrDefault('maxActive', section.agentJobMaxActive),
       minIntervalMinutes: agentJobLimitOrDefault('minIntervalMinutes', section.agentJobMinIntervalMinutes),
-      lifetimeDays: agentJobLimitOrDefault('lifetimeDays', section.agentJobLifetimeDays)
     }
   }
 

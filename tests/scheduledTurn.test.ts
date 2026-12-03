@@ -16,7 +16,6 @@ import type { HarnessDriver } from '../src/mms/harness/driver'
 import { adapterDriver } from '../src/mms/run/testkit/harness'
 import { Reconciler } from '../src/mms/run/Reconciler'
 import { jobPermissionRequest } from '../src/mms/scheduled/jobPermission'
-import { AGENT_JOB_LIMIT_DEFAULTS, agentJobExpiry, isActiveAgentJob } from '../src/mms/scheduled/agentJobLimits'
 import { ScheduledJobService } from '../src/mms/scheduled/ScheduledJobService'
 import { SCHEDULED_SILENT_NOTICE } from '../src/mms/orchestrator/OrchestratorService'
 import { ScheduledJobStore } from '../src/mms/scheduled/ScheduledJobStore'
@@ -403,7 +402,7 @@ describe('scheduled jobs run as turns', () => {
       expect(pi.turns).toHaveLength(0)
     })
 
-    it('stops a new-worktree job at ten open per-run threads and says how to continue', async () => {
+    it('opens another worktree after ten per-run threads are already open', async () => {
       const pi = piAdapter(() => 'pi')
       const w = boot([pi])
       const project = projectOf(w)
@@ -413,9 +412,9 @@ describe('scheduled jobs run as turns', () => {
       await runNow(w, job)
       const record = await finished(w, job.id)
 
-      expect(record).toMatchObject({ status: 'error', error: expect.stringMatching(/10 open per-run worktree threads; archive or delete some, or bind the job to a thread/) })
-      expect(perRunThreads(w, job.id)).toHaveLength(10)
-      expect(pi.turns).toHaveLength(0)
+      expect(record.status).toBe('ok')
+      expect(perRunThreads(w, job.id)).toHaveLength(11)
+      expect(pi.turns).toHaveLength(1)
     })
 
     it('keeps running a job on the project\'s checkout past ten runs, archiving each finished run\'s thread', async () => {
@@ -451,7 +450,7 @@ describe('scheduled jobs run as turns', () => {
       expect(w.store.getThread(record.threadId!)?.archivedAt).toBeFalsy()
     })
 
-    it('archives a [SILENT] per-run thread, so it leaves the sidebar and stops counting toward the cap', async () => {
+    it('archives a [SILENT] per-run thread, so it leaves the sidebar', async () => {
       const pi = piAdapter(() => '[SILENT]')
       const w = boot([pi])
       const project = projectOf(w)
@@ -1542,13 +1541,13 @@ describe('scheduled jobs run as turns', () => {
       expect(pi.turns).toHaveLength(2)
     })
 
-    it('a job an agent made waits for the reset the same way: still active for the cap, still labelled, no error, and it runs again at the reset', async () => {
+    it('a job an agent made waits for the reset the same way: still labelled, no error, and it runs again at the reset', async () => {
       const open = { value: false }
       const pi = limited(2 * HOUR, open)
       const w = boot([pi])
       const project = projectOf(w)
       const creator = { threadId: w.store.createThread('Creator', project.id, project.path).id, runId: 'r1' }
-      const job = addJob(w, { projectId: project.id, schedule: { kind: 'interval', minutes: 10 }, createdBy: creator, expiresAt: agentJobExpiry(AGENT_JOB_LIMIT_DEFAULTS.lifetimeDays) })
+      const job = addJob(w, { projectId: project.id, schedule: { kind: 'interval', minutes: 10 }, createdBy: creator })
       makeDue(w, job)
 
       await w.tick()
@@ -1558,7 +1557,7 @@ describe('scheduled jobs run as turns', () => {
       const waiting = w.jobs.getJob(job.id)!
       expect(waiting).toMatchObject({ lastStatus: 'waiting', state: 'scheduled', enabled: true })
       expect(waiting.lastError).toBeUndefined()
-      expect(isActiveAgentJob(waiting)).toBe(true)
+      expect(waiting.enabled).toBe(true)
       expect(waiting.nextRunAt).toBe(record.usageLimitUntil)
       for (let index = 0; index < 3; index += 1) await w.tick()
       expect(pi.turns).toHaveLength(1)
@@ -1585,8 +1584,7 @@ describe('scheduled jobs run as turns', () => {
 
       w.jobs.updateJob(job.id, { expiresAt: new Date(Date.now() - 1000).toISOString() })
       await w.tick()
-      expect(w.jobs.getJob(job.id)).toMatchObject({ state: 'completed', nextRunAt: null, lastError: expect.stringContaining('ends after 7 days') })
-      expect(isActiveAgentJob(w.jobs.getJob(job.id)!)).toBe(false)
+      expect(w.jobs.getJob(job.id)).toMatchObject({ state: 'completed', nextRunAt: null, lastError: 'Ended, as planned.' })
       expect(pi.turns).toHaveLength(1)
     })
 

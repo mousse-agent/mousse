@@ -844,7 +844,6 @@ export const STARTUP_DRAIN_SPACING_MS = 250
 const SCHEDULED_NEVER_STARTED = 'Interrupted: never started'
 
 /** Open per-run threads one scheduled job may have; archive or delete some, or bind the job to a thread. */
-const MAX_OPEN_SCHEDULED_THREADS = 10
 /** What a scheduled run's agent is told about saying nothing new; hidden from the thread. */
 export const SCHEDULED_SILENT_NOTICE = '[Mousse] The next message comes from a scheduled automation that runs on its own. If this run finds nothing new to report, reply with exactly [SILENT] and nothing else.'
 
@@ -20614,13 +20613,6 @@ export class OrchestratorService extends EventEmitter {
     }
     if (existing) return { threadId: existing, created: false }
     if (ingress.threadId) throw new Error('Scheduled thread is unavailable')
-    // Only a new worktree per run is a resource that piles up; a run on the project's checkout archives its thread when it ends.
-    if (ingress.workspace?.kind === 'newWorktree') {
-      const open = store.listAllThreads().filter((thread) => thread.scheduledJobId === ingress.jobId && !thread.archivedAt).length
-      if (open >= MAX_OPEN_SCHEDULED_THREADS) {
-        throw new Error(`Job has ${MAX_OPEN_SCHEDULED_THREADS} open per-run worktree threads; archive or delete some, or bind the job to a thread.`)
-      }
-    }
     // The resolver runs a non-Git project on its own checkout; a job that asked for a new worktree must not.
     if (ingress.workspace?.kind === 'newWorktree' && projectPath) {
       let gitBacked = false

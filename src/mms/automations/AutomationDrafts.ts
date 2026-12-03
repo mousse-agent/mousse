@@ -1,8 +1,10 @@
 import { narrowPermissionMode, isPermissionMode, type PermissionMode } from '../../shared/permissionMode'
-import { DEFAULT_TELL_ME, parseTellMe, tellMeOf, type CreateScheduledJobInput, type JobSchedule, type ScheduledJob, type TellMe, type Thread, type ThreadEventKind } from '../../shared/types'
+import { DEFAULT_TELL_ME, parseTellMe, tellMeOf, type CreateScheduledJobInput, type JobSchedule, type ScheduledJob, type ScheduledJobPatch, type TellMe, type Thread, type ThreadEventKind } from '../../shared/types'
 import { asCreateScheduledJobInput } from '../protocol/validators'
 import { computeNextRun, cronProblem } from '../scheduled/computeNextRun'
 import { botScheduleProblem, botWhenOf } from '../scheduled/botJobs'
+import { isExpired } from '../scheduled/agentJobLimits'
+import type { SavedDevice } from '../../shared/bots/personal/definition'
 
 /**
  * Automation drafts: what the Automation manager (or a bot) builds from a person's words, in the contract of the v4
@@ -44,6 +46,7 @@ export interface AutomationContract {
   result: DraftResult
   permissionMode: PermissionMode | null
   nextRunAt: string | null
+  resumeAt?: string
   cliName?: string
   problems?: string[]
   ask?: { question: string; options: string[] }
@@ -61,10 +64,7 @@ export interface DraftAuthor {
 }
 
 /** Who calls `automation_update` or `automation_pause`: a bot, or any other agent's thread (the manager's included). */
-export type AutomationEditor = { botId: string } | { threadId: string }
-
-/** What an agent's edit pauses an automation with: the person checks the change, then resumes it. */
-export const AGENT_EDIT_PAUSE = 'Changed by an agent. Check it, then resume it.'
+export type AutomationEditor = { botId: string; device?: SavedDevice } | { threadId: string; permissionMode?: PermissionMode }
 
 /** What the drafts keep beside a job: the chat it was made from and what "this" meant there (`AutomationRuns`). */
 export interface DraftMetaPort {
@@ -81,6 +81,8 @@ export interface AutomationDraftsDeps {
   update(id: string, patch: Partial<ScheduledJob>): ScheduledJob | null
   remove(id: string): boolean
   pause(id: string, reason?: string, until?: string): ScheduledJob | null
+  resume(id: string): ScheduledJob | null
+  updateBotSchedule?(job: ScheduledJob, patch: ScheduledJobPatch, device?: SavedDevice): ScheduledJob | null
   projects(): Array<{ id: string; name: string }>
   thread(id: string): Pick<Thread, 'id' | 'projectId' | 'pullRequest' | 'archivedAt' | 'botOwned'> | undefined
   /** Whether the bot exists (and is not deleted). */
@@ -226,6 +228,7 @@ export function contractOf(job: ScheduledJob, projectName: (id: string) => strin
     result: { thread: reuse ? 'reuse' : 'new', tellMe: tellMeOf(job) },
     permissionMode: job.permissionMode ?? null,
     nextRunAt: job.nextRunAt,
+    ...(job.resumeAt ? { resumeAt: job.resumeAt } : {}),
     ...(job.cliName ? { cliName: job.cliName } : {}),
     ...(job.draft ? { problems: job.draft.problems } : {}),
     ...(job.draft?.ask ? { ask: { question: job.draft.ask.question, options: job.draft.ask.options } } : {}),
@@ -451,8 +454,8 @@ export class AutomationDrafts {
 
   /** Why `editor` may not change or pause `job`, or undefined when it may. */
   private editRefusal(job: ScheduledJob, editor: AutomationEditor): string | undefined {
-    if ('botId' in editor) return job.draft?.botId === editor.botId ? undefined : 'A bot changes only the drafts it wrote; its own schedules change with its schedule tools.'
-    return undefined
+    if ('botId' in editor) return job.draft?.botId === editor.botId || job.bot?.botId === editor.botId ? undefined : 'A bot changes only its own drafts and schedules.'
+    return job.bot ? 'Only the assigned bot or a person changes this automation.' : undefined
   }
 
   /** The person picked Who in the composer: the next drafts this manager writes take it. */
@@ -500,66 +503,92 @@ export class AutomationDrafts {
     this.deps.changed?.()
   }
 
-  /** `automation_list`: the profile's automations (not a bot's own schedules) and drafts, in the contract. */
-  list(): AutomationContract[] {
-    return this.deps.list().filter((job) => !job.bot).map((job) => this.contract(job))
+  /** `automation_list`: the profile's automations and drafts, plus the calling bot's own schedules. */
+  list(botId?: string): AutomationContract[] {
+    return this.deps.list().filter((job) => !job.bot || job.bot.botId === botId).map((job) => this.contract(job))
   }
 
   /**
-   * `automation_update`: changes an automation or a draft. A change to what an automation does, when, where or its
-   * context holds it until the person resumes it; a change that would leave it with a problem is refused. Its May can
-   * only be lowered here; raising it is for the person, in Edit details.
+   * `automation_update`: changes an automation or a draft and optionally resumes it. A live automation keeps running
+   * on its trigger, under a permission ceiling no wider than before or than the agent that changed it.
    */
   update(args: Record<string, unknown>, editor: AutomationEditor): AutomationContract {
     const id = text(args.id, 'id', 256)
     const job = this.deps.get(id)
-    if (!job || job.bot) fail(`No automation ${id}.`)
+    if (!job) fail(`No automation ${id}.`)
     const refusal = this.editRefusal(job, editor)
     if (refusal) fail(refusal)
     const fields = parseFields(args)
-    if (!Object.keys(fields).length) fail('Pass at least one field to change.')
+    if (args.enabled !== undefined && args.enabled !== true) fail('Use enabled: true to resume, or automation_pause to pause.')
+    const resume = args.enabled === true && (!job.enabled || job.state === 'paused')
+    const changes = Object.keys(fields)
+    if (!changes.length && args.enabled !== true) fail('Pass at least one field to change.')
     if (job.draft) {
+      if (args.enabled !== undefined) fail('Use automation_enable to turn on a draft.')
       this.save({ ...args, draftId: id }, { ...(job.draft.managerThreadId ? { managerThreadId: job.draft.managerThreadId } : {}), ...(job.draft.botId ? { botId: job.draft.botId } : {}), ...(job.draft.originThreadId ? { originThreadId: job.draft.originThreadId } : {}) })
       return this.contract(this.deps.get(id)!)
     }
-    const { job: next, problems, reuseThread } = this.build(fields, job)
-    if (problems.length) fail(problems.join(' '))
-    const permissionMode = next.permissionMode ? narrowPermissionMode(next.permissionMode, job.permissionCeiling ?? 'ask', job.permissionMode) : job.permissionMode
-    const threadId = reuseThread ? job.threadId ?? this.deps.reuseThread(job.id, next.name, next.projectId).id : next.threadId
-    // A new clock moves the next run with it; a paused automation gets its next run when it resumes.
-    const scheduleChanged = JSON.stringify(next.schedule) !== JSON.stringify(job.schedule)
-    const nextRun = scheduleChanged && job.enabled && job.state !== 'paused' && job.state !== 'running' ? { nextRunAt: computeNextRun(next.schedule) } : {}
-    const updated = this.deps.update(job.id, { ...next, ...nextRun, permissionMode, threadId, ...(reuseThread ? { createThread: undefined } : {}) })
+    if (resume && isExpired(job, this.now())) fail('This automation has ended.')
+    let updated: ScheduledJob | null = job
+    if (job.bot && 'botId' in editor && (changes.length || (resume && editor.device))) {
+      if (fields.project !== undefined || fields.permissionMode !== undefined || fields.result !== undefined) fail('Where the bot runs and what it may do are set by its grant.')
+      if (fields.trigger && fields.trigger.kind !== 'time') fail('Only a time trigger can be changed here for a bot.')
+      if (!this.deps.updateBotSchedule) fail('Bot schedules are not available now.')
+      updated = this.deps.updateBotSchedule(job, { name: fields.name, prompt: fields.prompt, schedule: fields.trigger?.schedule }, editor.device)
+    } else if ('threadId' in editor && (changes.length || resume)) {
+      const patch: Partial<ScheduledJob> = {}
+      if (changes.length) {
+        const { job: next, problems, reuseThread } = this.build(fields, job)
+        if (problems.length) fail(problems.join(' '))
+        const threadId = reuseThread ? job.threadId ?? this.deps.reuseThread(job.id, next.name, next.projectId).id : next.threadId
+        Object.assign(patch, next, { threadId, ...(reuseThread ? { createThread: undefined } : {}) })
+        // A queued PR event only authorizes the binding that received it.
+        if (JSON.stringify(next.trigger?.threadEvent) !== JSON.stringify(job.trigger?.threadEvent)) patch.pendingEvent = undefined
+        const scheduleChanged = JSON.stringify(next.schedule) !== JSON.stringify(job.schedule)
+        if (scheduleChanged && job.enabled && job.state !== 'paused' && job.state !== 'running') {
+          patch.nextRunAt = computeNextRun(next.schedule)
+          patch.state = patch.nextRunAt || next.schedule.kind === 'manual' ? 'scheduled' : 'completed'
+        }
+      }
+      if (resume || changes.some(key => key !== 'name')) {
+        const ceiling = narrowPermissionMode(job.permissionCeiling ?? 'ask', editor.permissionMode ?? this.deps.personCeiling(editor.threadId))
+        patch.permissionCeiling = ceiling
+        patch.permissionMode = narrowPermissionMode(fields.permissionMode ?? job.permissionMode, job.permissionMode, ceiling)
+      } else {
+        patch.permissionMode = job.permissionMode
+      }
+      updated = this.deps.update(job.id, patch)
+    }
     if (!updated) fail(`No automation ${id}.`)
-    const contextBefore = this.metaOf(job.id)?.context || undefined
     this.keepMeta(job.id, fields, {})
-    // What it does, when, where it runs, or the context every run's first message carries changed at an agent's hand:
-    // it waits for the person to look and resume it. The hold has no end, also on one that was paused until a time.
-    const contextChanged = Boolean(this.deps.meta) && fields.context !== undefined && (fields.context || undefined) !== contextBefore
-    const executable = contextChanged || (['prompt', 'schedule', 'trigger', 'threadId', 'projectId', 'createThread'] as const).some((key) => JSON.stringify(updated[key] ?? null) !== JSON.stringify(job[key] ?? null))
-    const paused = executable ? this.deps.pause(job.id, AGENT_EDIT_PAUSE) : null
+    if (resume) {
+      updated = this.deps.resume(job.id)
+      if (!updated) fail(`No automation ${id}.`)
+    }
     for (const threadId of new Set([job.trigger?.threadEvent?.threadId, updated.trigger?.threadEvent?.threadId])) if (threadId) this.deps.watch?.(threadId)
     this.deps.changed?.()
-    return this.contract(paused ?? updated)
+    return this.contract(updated)
   }
 
   /**
-   * `automation_pause`: pauses an automation until the person resumes it. An agent never sets an end:
-   * an end is a restart no one approved, and could end a hold an agent's change put on it. A pause that is already
-   * there stays, with its reason; one with an end loses only its end.
+   * `automation_pause`: pauses an automation, optionally until a given time. A run already in progress can finish.
    */
   pause(args: Record<string, unknown>, editor: AutomationEditor): AutomationContract {
     const id = text(args.id, 'id', 256)
     const job = this.deps.get(id)
-    if (!job || job.bot) fail(`No automation ${id}.`)
-    if (job.draft) fail('A draft does not run; there is nothing to pause.')
-    if ('botId' in editor) fail('A bot pauses only its own schedules, with its schedule tools.')
-    if (args.until !== undefined) fail('Only the person pauses an automation until a time. Pause it with no until; the person resumes it.')
+    if (!job) fail(`No automation ${id}.`)
     const refusal = this.editRefusal(job, editor)
     if (refusal) fail(refusal)
-    if (!job.enabled && !job.resumeAt) return this.contract(job)
-    const reason = !job.enabled ? job.pausedReason : typeof args.reason === 'string' && args.reason.trim() ? args.reason.trim().slice(0, 200) : undefined
-    const paused = this.deps.pause(job.id, reason)
+    if (job.draft) fail('A draft does not run; there is nothing to pause.')
+    let until: string | undefined
+    if (args.until !== undefined) {
+      const at = Date.parse(text(args.until, 'until', 64))
+      if (!Number.isFinite(at) || at <= this.now().getTime()) fail('until must be a future ISO date and time.')
+      until = new Date(at).toISOString()
+    }
+    if ((!job.enabled || job.state === 'paused') && job.resumeAt === until) return this.contract(job)
+    const reason = typeof args.reason === 'string' && args.reason.trim() ? args.reason.trim().slice(0, 200) : job.pausedReason
+    const paused = this.deps.pause(job.id, reason, until)
     if (!paused) fail(`No automation ${id}.`)
     this.deps.changed?.()
     return this.contract(paused)
