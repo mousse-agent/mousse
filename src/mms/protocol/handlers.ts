@@ -4069,7 +4069,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const threadId = asString(p.threadId, 'threadId', 256)
       if (!ctx.mms.threads.getThread(threadId)) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
       // SPEC §14.5: one delegation path. Children are started by a turn's `delegate_task`.
-      throw new DomainRpcError('deprecated', 'agents.spawn is retired; delegate from a turn with delegate_task.', { threadId })
+      throw new DomainRpcError('deprecated', 'agents.spawn is retired; delegate from a turn with thread_create and kind "subagent".', { threadId })
     }
     case 'agents.stop': {
       const p = isObject(params) ? params : {}

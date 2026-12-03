@@ -104,7 +104,7 @@ export const WEBHOOK_ROOTED_REFUSED: ReadonlySet<string> = new Set([
 
 /** The refusal of a `WEBHOOK_ROOTED_REFUSED` tool in a run a webhook's tree holds. */
 function webhookRootedRefusal(tool: MousseTool): ToolOutcome {
-  return refused('not_granted', `${tool.name} is not available here: this work was started by a webhook, whose payload comes from outside, so it cannot schedule work, turn automations on, use the computer or change how Mousse looks. Ask the user to do it.`, {
+  return refused('not_granted', `${canonicalToolName(tool.name)} is not available here: this work was started by a webhook, whose payload comes from outside, so it cannot schedule work, turn automations on, use the computer or change how Mousse looks. Ask the user to do it.`, {
     retry: 'never',
     data: { reason: 'started_by_webhook' }
   })
@@ -273,7 +273,7 @@ export function compileTool(tool: MousseTool, inputs: AuthorityInputs): Compiled
       if (!needs.asksFirst || turn.definition || (turn.bot && needs.botAnswers === 'grant')) return undefined
       const mode = inputs.permissionMode()
       if (mode === undefined)
-        throw new McpToolError('mousse_unreadable', `${tool.name} was not run: this run's permission mode could not be read, so whether it may run without asking is not known. Try again; if it keeps failing, the run's record is damaged.`)
+        throw new McpToolError('mousse_unreadable', `${canonicalToolName(tool.name)} was not run: this run's permission mode could not be read, so whether it may run without asking is not known. Try again; if it keeps failing, the run's record is damaged.`)
       const asks = needs.asksFirst(args, turn)
       if (asks === 'full' ? mode === 'full' : permissionModeAllows(mode, 'edit')) return undefined
       return { needs: asks, unattended: turn.approvals === 'never' }
@@ -314,14 +314,14 @@ function centralScope(tool: MousseTool, needs: ToolNeeds, args: Record<string, u
   const intent = tool.messageIntent?.(args)
   const family = intent ? familyMessageScope(tool, intent, args, caller, targets?.family ? (actor, threadId) => targets.family!(actor, threadId) : undefined) : undefined
   if (family && intent === 'work' && family !== 'descendant' && inputs.readOnly)
-    throw new McpToolError('mousse_read_only', `${tool.name} with work changes what another thread does; a read-only subagent sends work only to its own subagents. Send a note instead (intent "note").`, { lacks: 'threads.write', fix: READ_ONLY_FIX })
+    throw new McpToolError('mousse_read_only', `${canonicalToolName(tool.name)} with work changes what another thread does; a read-only subagent sends work only to its own subagents. Send a note instead (intent "note").`, { lacks: 'threads.write', fix: READ_ONLY_FIX })
   if (family) return family
   if (needs.readOnlyLacks && inputs.readOnly)
-    throw new McpToolError('mousse_read_only', `${tool.name} can change threads or the workspace; a read-only subagent cannot call it.`, { lacks: needs.browser?.(args) ?? needs.readOnlyLacks, fix: READ_ONLY_FIX })
+    throw new McpToolError('mousse_read_only', `${canonicalToolName(tool.name)} can change threads or the workspace; a read-only subagent cannot call it.`, { lacks: needs.browser?.(args) ?? needs.readOnlyLacks, fix: READ_ONLY_FIX })
   // Scope before any approval: a call refused for naming another thread must not prompt the user first.
   if (needs.access === 'writesThreads' || needs.access === 'editsWorkspace') callerThreadOnly(args, caller)
   if (needs.browser?.(args) === 'browser.act' && inputs.turn.modeFacts.readOnly)
-    throw new McpToolError('mousse_read_only', `${tool.name} acts in the browser; this turn's mode only reads pages.`, { lacks: 'browser.act', fix: READ_ONLY_MODE_FIX })
+    throw new McpToolError('mousse_read_only', `${canonicalToolName(tool.name)} acts in the browser; this turn's mode only reads pages.`, { lacks: 'browser.act', fix: READ_ONLY_MODE_FIX })
   return needs.access === 'readsOthers' || needs.access === 'managesOthers' ? othersScope(tool, needs, args, caller, targets) : undefined
 }
 
@@ -351,7 +351,7 @@ function othersScope(tool: MousseTool, needs: ToolNeeds, args: Record<string, un
   }
   if (target.threadId === undefined) {
     // A listing; the handler filters what it returns.
-    if (!policy) throw new McpToolError('mousse_scope_denied', `${tool.name} is not available here.`)
+    if (!policy) throw new McpToolError('mousse_scope_denied', `${canonicalToolName(tool.name)} is not available here.`)
     return 'manage'
   }
   let relation: ThreadRelation | null = null
@@ -382,7 +382,7 @@ function othersScope(tool: MousseTool, needs: ToolNeeds, args: Record<string, un
  */
 function botThreadScope(tool: MousseTool, needs: ToolNeeds, args: Record<string, unknown>, caller: McpCaller, policy: ToolAccessPolicy | undefined): ToolScope {
   const target = tool.target ? tool.target(args, caller) : { threadId: args.threadId as string | undefined }
-  if (!policy?.botReach) throw new McpToolError('mousse_scope_denied', `${tool.name} is not available here.`)
+  if (!policy?.botReach) throw new McpToolError('mousse_scope_denied', `${canonicalToolName(tool.name)} is not available here.`)
   if (!target || (target.threadId === undefined && target.projectId === undefined)) return 'manage'
   if (target.threadId !== undefined && (typeof target.threadId !== 'string' || !target.threadId))
     throw new McpToolError('mousse_scope_denied', 'threadId must be a non-empty string.')
@@ -391,7 +391,7 @@ function botThreadScope(tool: MousseTool, needs: ToolNeeds, args: Record<string,
     // A tool that changes nothing outside the caller's own state reaches the subagents below the owner's threads too (#1365).
     reach = policy.botReach(caller, target, { read: needs.effect === 'none' || needs.effect === 'own', botWork: tool.name === 'thread_send' || tool.name === 'thread_stop' })
   } catch {
-    reach = { refused: target.threadId ? `Thread ${target.threadId} is not available to you.` : `${tool.name} is not available for this project.` }
+    reach = { refused: target.threadId ? `Thread ${target.threadId} is not available to you.` : `${canonicalToolName(tool.name)} is not available for this project.` }
   }
   if ('refused' in reach) throw new McpToolError('mousse_scope_denied', reach.refused)
   return reach.scope

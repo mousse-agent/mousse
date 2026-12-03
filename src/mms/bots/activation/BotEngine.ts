@@ -11129,8 +11129,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
 
   /**
    * `threadsActOf`, and also a turn another bot's message started when that message handed this bot a saved ask with
-   * the owner's tap (`handoffOfKey`): that turn does the ask's work, held to the tapping device (issue #2541). Any other
-   * bot message still only reads.
+   * the owner's tap (`handoffOfKey`): that turn does the ask's work, held to the tapping device (issue #2541). A bot's
+   * message acts by itself now (`BOT_TURN_KINDS`, rule 3 of docs/plans/bot-turn-capabilities.md), so this adds nothing
+   * there until slice 2 removes it.
    */
   private threadsActFor(row: BotActivationRow): boolean {
     return threadsActOf(row) || this.handedOnlyAsk(row) !== undefined
@@ -11256,6 +11257,11 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const row = this.store.activation(from)
     if (row?.provenance === 'owner_tap')
       return 'The question your owner tapped named no such work. To restart jobs, ask once more with a choice that carries restart: ["<job id>", …]; to start new work, one that carries start: "<the work in one line>". Their tap on it does exactly that.'
+    // A turn another bot's message started acts as a wake does (docs/plans/bot-turn-capabilities.md, rule 3), on the work
+    // it was given: a saved ask that bot handed it with its owner's tap, or none.
+    const handed = row?.provenance === 'botmsg' ? this.handoffOfKey(botId, row.idempotencyKey) : undefined
+    if (handed)
+      return `Another bot's message handed you your owner's saved ask ${handed.ask}, and this turn only starts or continues its work (thread_create or thread_send with ask: "${handed.ask}"). Say in one line what you would do about anything else.`
     if (row?.provenance === 'botmsg')
       return 'Another bot\'s message grants nothing. If the work is a saved ask of that bot\'s owner, that bot hands it to you with its owner\'s tap (a handoff choice); otherwise say in one line what you would do.'
     return 'This turn can act only on the work it was given (the jobs and saved asks of what woke it). To tell another thread something, send intent "note": it changes nothing there and starts nothing. For new work, ask your owner.'
@@ -11346,7 +11352,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         // differ by case or a dot alone.
         const given = [payload.firstMessage, payload.content, payload.brief].find((text): text is string => typeof text === 'string')
         if (given !== approved)
-          throw new Error(`Your owner's tap approved exactly this work: "${approved}". Start it with exactly those words as its first message (thread_create message, thread_send content or work_start brief) and nothing else; add details in later messages to that work. Nothing was started.`)
+          throw new Error(`Your owner's tap approved exactly this work: "${approved}". Start it with exactly those words as its first message (thread_create message or brief, or thread_send content) and nothing else; add details in later messages to that work. Nothing was started.`)
       }
       return this.ownerAsks.reserve({ ...input, ask, mayStart, botId, from, caller, limit, workEnded })
     },
@@ -11970,7 +11976,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * Its key keeps the owner's start (`chat:`, `answer:`), as `chat:after:` does, so the retry still holds the owner's
    * threads and memory (`threadsActOf`, `memoryLaneOf`). A start that may act without the owner (a wake, a thread's
    * notice, a question's default) follows the `resume:` (`resume:wake:<id>`), so the retry may act as its original
-   * could. Any other start (another bot's message) is `resume:` alone, which only reads the owner's threads.
+   * could. Any other start (another bot's message) is `resume:` alone, which acts as that message's turn could.
    */
   private chatToRetry(botId: string): { row: BotActivationRow; key: string; admitted: ReturnType<BotEngine['admissible']> } | undefined {
     if (this.store.laneActivations(botId, 'chat', ['queued', 'running', 'waiting_grant']).length) return undefined
@@ -12848,7 +12854,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const row = this.store.activation(activationId)
     if (!row || row.botId !== botId || !turnRightsOf(row).relayAnswer) return { ok: false, text: BOT_RELAY_OWNER_ONLY_TEXT }
     const text = answer.replace(/\s+/g, ' ').trim()
-    if (!text) return { ok: false, text: 'question_answer needs the owner\'s answer, in their words.' }
+    if (!text) return { ok: false, text: 'request_answer needs the owner\'s answer, in their words.' }
     const question = this.store.question(questionId)
     const work = question ? this.store.activation(question.activationId) : undefined
     if (!question || question.botId !== botId || question.lane !== 'run' || !work) return { ok: false, text: 'No work of yours waits on that question. See your situation for the questions your work waits on.' }
@@ -12901,7 +12907,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    */
   async startWork(botId: string, from: string, input: { title: string; brief: string; key: string; level?: BotWorkLevel; model?: BotWorkModel; slot?: string }): Promise<BotWorkStarted> {
     const brief = input.brief.trim()
-    if (!brief) throw new BotEngineError('invalid_params', 'work_start needs a brief.')
+    if (!brief) throw new BotEngineError('invalid_params', 'thread_create (kind "subagent") needs a brief.')
     // Only a turn whose start may hand out work (`BOT_TURN_KINDS`): the chat, never a run or a start no build names.
     const setting = this.store.activation(from)
     if (!setting || setting.botId !== botId || !turnRightsOf(setting).workStart) throw new BotEngineError('invalid_params', "You can't hand out work from here. Do it yourself, or say in your reply what should be done.")
@@ -13855,7 +13861,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       return replayed
     }
     const message = input.message.trim()
-    if (!message) throw new BotEngineError('invalid_params', 'bot_send needs a message.')
+    if (!message) throw new BotEngineError('invalid_params', 'A message to a bot needs content.')
     if (message.length > MAX_BOT_MESSAGE_CHARS) throw new BotEngineError('invalid_params', `A message to another bot is at most ${MAX_BOT_MESSAGE_CHARS} characters. Shorten it; nothing was sent.`)
     const others = this.otherBots(botId)
     const named = input.to.replace(/\s+/g, ' ').trim()
@@ -14013,7 +14019,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const owner = trigger.kind === 'manual' && ownerChatTurn(row) ? trigger.owner : undefined
     const device = savedDevice(owner)
     if (!device?.node || device.readOnly)
-      throw new BotEngineError('offer_not_here', "Your owner didn't write this from another of their computers, so there is nowhere to offer it. Nothing was offered: use bot_send for your owner's bots you can reach, or tell your owner.")
+      throw new BotEngineError('offer_not_here', "Your owner didn't write this from another of their computers, so there is nowhere to offer it. Nothing was offered: use thread_send to bot:<name> for your owner's bots you can reach, or tell your owner.")
     const computer = this.deviceName(device.node)
     if (!isOffersTaken(owner?.offers))
       throw new BotEngineError('offer_unsupported', `${computer} can't take offered messages: it needs a newer Mousse, or it is a phone. Nothing was offered: tell your owner instead.`)
@@ -15936,9 +15942,10 @@ function actingChatStartOf(key: string): string | undefined {
 
 /**
  * Whether the activation may start, message, stop, archive or hide the owner's threads ("use your threads"): a chat
- * turn its owner's message or tapped answer started, the bot's first message, a wake, a question's default answer or a
- * thread's notice (also when Resume retried it), and every run (work, a reminder's work, a schedule, a run by hand). Not
- * another bot's message, a held call's result or a start no build names (`BOT_TURN_KINDS`).
+ * turn its owner's message or tapped answer started, the bot's first message, a wake, a question's default answer, a
+ * thread's notice or another of the owner's bots' message (also when Resume retried it), and every run (work, a
+ * reminder's work, a schedule, a run by hand). Not a start no build names, nor a held call's result whose turn could not
+ * act (`BOT_TURN_KINDS`).
  */
 export function threadsActOf(row: ActivationStart): boolean {
   if (!turnRightsOf(row).threadsAct) return false

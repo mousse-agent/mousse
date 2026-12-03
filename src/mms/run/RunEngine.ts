@@ -1630,7 +1630,7 @@ un_time_limits). */
   /** A bot's subagent starts its own subagents through its bot's port only (`requestBotDelegation`), never as a thread does. */
   private refuseBotThreadDelegation(parentThreadId: string): void {
     if (this.delegations.botChildOf(parentThreadId))
-      reject('bot_subagent_nesting', "A bot's subagent starts its own subagents with subagent_start, not this tool.")
+      reject('bot_subagent_nesting', "A bot's subagent starts its own subagents with thread_create and kind \"subagent\".")
   }
 
   /**

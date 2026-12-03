@@ -124,7 +124,7 @@ const questionFields = {
       handoff: Type.Optional(Type.Object({
         ask: Type.String({ description: 'One of your saved asks (ask_…) that is still yours and has no work started.' }),
         to: Type.String({ description: 'The name of the bot on this computer to hand it to.' })
-      }, { description: 'Chat only: your owner\'s tap on this choice hands that saved ask to that bot: the tap\'s turn sends it with bot_send (handoff: the ask), and that bot does its work. Mousse shows the ask and the bot on the choice.' })),
+      }, { description: 'Chat only: your owner\'s tap on this choice hands that saved ask to that bot: the tap\'s turn sends it with thread_send to bot:<name> (handoff: the ask), and that bot does its work. Mousse shows the ask and the bot on the choice.' })),
       start: Type.Optional(Type.String({ description: 'Chat only: one line of new work your owner\'s tap on this choice approves. That turn saves exactly this line with asks_save and starts it; Mousse shows it on the choice. Not for work another bot asked of you: that bot hands its saved ask on instead.' }))
     })
   ]), { description: `${MIN_QUESTION_CHOICES} to ${MAX_QUESTION_CHOICES} answers to tap, each different.` })),
@@ -412,7 +412,7 @@ export const BOT_TOOLS: Tool[] = [
   },
   {
     name: BOT_LIST_TOOL,
-    description: "Your owner's other bots: each one's name, what it does, and whether it is paused; a bot on another of their computers says which (computer), and offline while that computer is. computers lists their other computers whose bots you can't message now, with why. Look here when your owner names another of their bots (\"tell Alpha\"), or tags one in their message: [@Alpha](mousse://bot/…) means exactly their bot of that name, the name bot_send takes. Also look here before you send one a message.",
+    description: "Your owner's other bots: each one's name, what it does, and whether it is paused; a bot on another of their computers says which (computer), and offline while that computer is. computers lists their other computers whose bots you can't message now, with why. Look here when your owner names another of their bots (\"tell Alpha\"), or tags one in their message: [@Alpha](mousse://bot/…) means exactly their bot of that name, the name thread_send takes as bot:<name>. Also look here before you send one a message.",
     parameters: Type.Object({})
   },
   {
@@ -687,7 +687,7 @@ export function workNoteAnswer(outcome: 'now' | 'after_compaction' | 'step_end' 
       case 'ended': return `${Job} had already finished, so this update was not used. ${notAdded}`
       case 'held': return `${Job} stopped part-way and can't go on as it is, so this update was not used. ${notAdded}`
       case 'approval': return `${Job} waits for the owner's Send or Not now on its held action, so this update was not added. ${notAdded}`
-      case 'question': return `${Job} waits for the owner's answer to the question you asked them and takes nothing else until then, so this update was not added. It is not their answer: never pass it on with question_answer. ${notAdded}`
+      case 'question': return `${Job} waits for the owner's answer to the question you asked them and takes nothing else until then, so this update was not added. It is not their answer: never pass it on with request_answer. ${notAdded}`
       case 'waiting': return `${Job} carries on by itself when its time or event comes, so this update was not added. ${notAdded}`
     }
   }
@@ -705,7 +705,7 @@ export function workNoteAnswer(outcome: 'now' | 'after_compaction' | 'step_end' 
     case 'waiting': return `${job} carries on by itself when its time or event comes; stop it if it is no longer needed.`
     case 'held': return `You stopped part-way on ${job} and it can't go on as it is, so this can't be used there. Tell them so as yourself, and offer to stop it and start again with this.`
     case 'approval': return `${job} waits for Send or Not now on its held action. This note was not added. Tell the owner their answer is needed there first.`
-    case 'question': return `${job.charAt(0).toUpperCase()}${job.slice(1)} waits for the owner's answer to the question you asked them, and takes nothing else until then, so this was not added. If their words answer that question, pass them on with question_answer (its id is in your situation). Otherwise tell them, as yourself, that you need their answer to it first.`
+    case 'question': return `${job.charAt(0).toUpperCase()}${job.slice(1)} waits for the owner's answer to the question you asked them, and takes nothing else until then, so this was not added. If their words answer that question, pass them on with request_answer (requestId: its id, in your situation; answer: their words). Otherwise tell them, as yourself, that you need their answer to it first.`
   }
 }
 
@@ -1551,7 +1551,7 @@ export function botTools(deps?: () => BotAppToolDeps | undefined): MousseTool[] 
           // Through `thread_send` the address gave the bot's id (`bot`) and the message is `content`; called directly, the
           // bot is named and the message is `message`.
           const message = args.content ?? args.message
-          if (typeof args.bot !== 'string' || !args.bot.trim() || typeof message !== 'string' || !message.trim()) return error("bot_send needs the bot's name and a message.")
+          if (typeof args.bot !== 'string' || !args.bot.trim() || typeof message !== 'string' || !message.trim()) return error('A message to a bot needs thread "bot:<name>" and content.')
           try {
             // The call's key (its clientRequestId): a retry, under either name, is the same message (`sendBotMessage`).
             const handoff = typeof args.handoff === 'string' ? args.handoff : undefined
@@ -1613,7 +1613,7 @@ export function botTools(deps?: () => BotAppToolDeps | undefined): MousseTool[] 
           const call = botCall(deps, ctx)
           if (isOutcome(call)) return call
           if (call.lane !== 'chat' || !call.deps.host.questions) return error(ANSWER_CHAT_ONLY)
-          if (typeof args.questionId !== 'string' || !args.questionId || typeof args.answer !== 'string' || !args.answer.trim()) return error('question_answer needs the question\'s id and the owner\'s answer.')
+          if (typeof args.questionId !== 'string' || !args.questionId || typeof args.answer !== 'string' || !args.answer.trim()) return error('request_answer needs the question\'s id (requestId) and the owner\'s answer (answer).')
           const relayed = call.deps.host.questions.relay(call.botId, call.activationId, args.questionId, args.answer, ctx.toolCallId)
           if (!relayed.ok) return error(relayed.text)
           return json({ ok: true, ...(relayed.replayed ? { replayed: true } : {}), note: `"${relayed.title}" carries on with their answer. Tell the owner in a few words, as yourself, that you're on it again ("Got it, carrying on with the flats").` })

@@ -166,13 +166,14 @@ describe('thread addresses', () => {
     expect(list).not.toHaveBeenCalled()
   })
 
-  it('which bots bot: may name follows the turn: a bot turn needs bot_send, and a bot\'s subagent names none', () => {
+  it('which bots bot: may name follows the turn: a bot turn needs bot_send, its work\'s subagent too', () => {
     const bot = (tools: string[], role = 'activation') => appTurn({ threadId: 't', runId: 'r', bot: { appTools: new Set(tools), role } as never }) as never
     expect(botReachOf(appTurn({ threadId: 't', runId: 'r' }) as never)).toBe('own')
     expect(botReachOf(bot(['bot_send']))).toBe('others')
     expect(botReachOf(bot(['bot_list']))).toBe('none')
     expect(botReachOf(bot([]))).toBe('none')
-    expect(botReachOf(bot(['bot_send'], 'subagent'))).toBe('none')
+    expect(botReachOf(bot(['bot_send'], 'subagent'))).toBe('others')
+    expect(botReachOf(bot([], 'subagent'))).toBe('none')
   })
 
   it('a cancelled fan-out sends nothing more: the targets it did not reach are not_sent', async () => {

@@ -120,7 +120,7 @@ const SHOWING_GUIDANCE = [
 const BOTS_GUIDANCE = [
   "bot_list names your owner's other bots and says what each does; thread_send with thread \"bot:<name>\" tells one of them something (content), in its own chat, where your owner reads it too. Use it when your owner asks you to tell another bot something (\"if it's a bug, tell Alpha\"), or when what you found belongs to that bot's job. Write the message so it stands on its own: the other bot has none of your chat or memory. Then tell your owner in a few words that you told it.",
   // Offered messages (issue #2490): a bot on the computer the owner writes from, which this computer can't reach.
-  'For an unlisted bot on the computer your owner wrote from, use bot_offer once per update. Write facts the bot can understand without this chat. Never give it orders or try another route through bot_send, a relay, or a thread.',
+  'For an unlisted bot on the computer your owner wrote from, use bot_offer once per update. Write facts the bot can understand without this chat. Never give it orders or try another route through thread_send to bot:<name>, a relay, or a thread.',
   'Tell your owner what you offered. Say it arrived only when that computer confirms delivery, and use the recipient it reports. If an offer expired or was left for Send, offer it again only if your owner asks.',
   'Only if your owner wants messages to go without clicking Send, you may mention "Allow for this chat" once. Never ask them to turn it on.'
 ].join('\n')

@@ -199,17 +199,17 @@ export async function dispatchDelegationTool(host: DelegationToolHost, toolCall:
     }
     case 'continue_subagent':
       return host.continueSubagent({
-        subagent: requireString(args, 'subagent', 'continue_subagent requires a subagent: its title, childThreadId or delegationId'),
-        prompt: requireString(args, 'prompt', 'continue_subagent requires a prompt')
+        subagent: requireString(args, 'subagent', 'thread_send needs subagent: its title, childThreadId or delegationId'),
+        prompt: requireString(args, 'prompt', 'thread_send needs content')
       }, call)
     case 'answer_subagent': {
       const answers = args.answers
       if (!answers || typeof answers !== 'object' || Array.isArray(answers) ||
         Object.values(answers).some((value) => typeof value !== 'string' && !(Array.isArray(value) && value.every((item) => typeof item === 'string'))))
-        throw new Error('answer_subagent requires answers: an object mapping each question id to an option id, an array of option ids, or text')
+        throw new Error('request_answer needs answers: an object mapping each question id to an option id, an array of option ids, or text')
       return host.answerSubagent({
-        subagent: requireString(args, 'subagent', 'answer_subagent requires a subagent: its title, childThreadId or delegationId'),
-        requestId: requireString(args, 'requestId', 'answer_subagent requires the requestId of the question'),
+        subagent: requireString(args, 'subagent', 'request_answer needs the subagent: its title, childThreadId or delegationId'),
+        requestId: requireString(args, 'requestId', 'request_answer needs the requestId of the question'),
         answers: answers as Record<string, string | string[]>
       }, call)
     }

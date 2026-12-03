@@ -1,5 +1,6 @@
 import { ADDRESSED_TOOLS, addressReceiptKey, botReachSends, type AddressResolution, type AddressTarget, type BotReach, type FamilyMember, type ResolvedAddress, type ResolveOptions } from '../../addressing'
 import { fitPage, makeCursor, pageEnd, readCursor } from './paging'
+import { namesBot } from '../../../../shared/toolAliases'
 import { refused } from './refusal'
 import type { JsonSchema, ToolOutcome } from './types'
 
@@ -108,6 +109,11 @@ export function addressedArgs(call: AddressedCall): AddressedArgs {
   // is what that resolving gives the call, never an argument.
   if (tool === 'thread_send' && args.bot !== undefined)
     return { refused: refused('invalid_arguments', 'Name the bot as thread "bot:<name>", not with bot.') }
+  // On a bot's turn a `bot:` address is always a message to that bot. With a note's arguments it would read as a note to
+  // the bot's own work (`work_note`), and the bot named would get nothing: refused, never guessed. A thread's agent
+  // (`own`) has no work of that kind, so its note to a bot is that message.
+  if (tool === 'thread_send' && call.bots !== 'own' && namesBot(args.thread) && (args.intent === 'note' || args.runId !== undefined))
+    return { refused: refused('invalid_arguments', 'thread "bot:<name>" sends that bot a message: leave out intent "note" and runId. To add a note to a piece of your work, leave out thread and give its runId with intent "note".') }
   const key = addresses && toolCallId ? addressReceiptKey(callerThreadId, tool, toolCallId) : undefined
   const earlier = key ? addresses!.recorded(key) : undefined
   if (args.thread === undefined) {
@@ -146,7 +152,9 @@ export function addressedArgs(call: AddressedCall): AddressedArgs {
     // handler checks that tag again before anything is sent); the bot that started the thread is told to use message_parent.
     if (tool === 'thread_send' && call.bots === 'own') return { args: { ...rest, bot: target.botId }, resolved }
     if (call.bots === 'own') return { refused: refused('unavailable', `${resolved.address} names a bot, and ${tool} does not reach bots: send a bot the person tagged a message with thread_send.`) }
-    return { refused: refused('unavailable', `${resolved.address} names a bot, and ${tool} does not reach bots yet: use bot_send to message another bot.`) }
+    // A bot's turn that may not message bots (`botReachOf`): told so, never pointed at a tool it doesn't hold.
+    if (tool === 'thread_send') return { refused: refused('unavailable', "You can't message your owner's other bots from here. Say in your report what you would have told them.") }
+    return { refused: refused('unavailable', `${resolved.address} names a bot, and ${tool} does not reach bots.`) }
   }
   return { args: { ...rest, threadId: target.threadId }, resolved }
 }
