@@ -284,4 +284,67 @@ describe('thread wake-ups', () => {
     expect(h.posts).toEqual([])
     expect(h.stored().wakes).toEqual([])
   })
+
+  it('fires a review wake when a bot edits a pre-existing summary comment and ignores its review-triggered ack', async () => {
+    const h = make()
+    const summaryCreatedAt = new Date(T0 - 2 * MINUTE).toISOString()
+    const triggerCreatedAt = new Date(T0 - MINUTE).toISOString()
+    h.setPr({
+      state: 'open',
+      title: 'Compact offline list',
+      viewer: 'owner',
+      reviews: [],
+      comments: [
+        { id: 'c_summary', author: 'coderabbitai', body: 'Walkthrough in progress', createdAt: summaryCreatedAt, path: null },
+        { id: 'c_trigger', author: 'owner', body: '@coderabbitai review', createdAt: triggerCreatedAt, path: null }
+      ]
+    })
+    h.wakes.start()
+    await h.wakes.add('t1', { brief: 'Read CodeRabbit review', event: { kind: 'pr', repo: 'acme/app', number: 2603, on: 'review' }, hours: 1 })
+
+    // CodeRabbit posts a review-triggered acknowledgement: must not wake yet.
+    h.setPr({
+      state: 'open',
+      title: 'Compact offline list',
+      viewer: 'owner',
+      reviews: [],
+      comments: [
+        { id: 'c_summary', author: 'coderabbitai', body: 'Walkthrough in progress', createdAt: summaryCreatedAt, path: null },
+        { id: 'c_trigger', author: 'owner', body: '@coderabbitai review', createdAt: triggerCreatedAt, path: null },
+        {
+          id: 'c_ack',
+          author: 'coderabbitai',
+          body: '<!-- This is an auto-generated reply by CodeRabbit -->\n<details><summary>✅ Actions performed</summary>\n\nReview triggered.\n</details>',
+          createdAt: new Date(T0 + MINUTE).toISOString(),
+          path: null
+        }
+      ]
+    })
+    await h.advance(PR_WAKE_READ_MS)
+    expect(h.posts).toEqual([])
+
+    // CodeRabbit edits its pre-existing summary comment with the finished review: wakes once.
+    h.setPr({
+      state: 'open',
+      title: 'Compact offline list',
+      viewer: 'owner',
+      reviews: [],
+      comments: [
+        {
+          id: 'c_summary',
+          author: 'coderabbitai',
+          body: 'No actionable comments were generated.',
+          createdAt: summaryCreatedAt,
+          editedAt: new Date(T0 + PR_WAKE_READ_MS + MINUTE).toISOString(),
+          path: null
+        },
+        { id: 'c_trigger', author: 'owner', body: '@coderabbitai review', createdAt: triggerCreatedAt, path: null }
+      ]
+    })
+    await h.advance(PR_WAKE_READ_MS)
+    expect(h.posts).toHaveLength(1)
+    expect(h.posts[0]!.payload.label).toBe('Following up · acme/app#2603 · comment updated')
+    expect(h.posts[0]!.payload.text).toContain('pull request acme/app#2603 has an updated comment.')
+    expect(h.posts[0]!.payload.text).toContain('coderabbitai')
+  })
 })

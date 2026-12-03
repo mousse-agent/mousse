@@ -2099,7 +2099,13 @@ export class MmsProfileServices {
     return pullRequestStateOf({
       folders: () => this.projects.listProjects().map((project) => project.path),
       repository: async (folder) => (await this.gitService.codeHost.repositoryIdentity(folder)).nameWithOwner,
-      pullRequest: (folder, n, read) => this.gitService.codeHost.getPullRequestDetail(folder, n, { lineComments: false, ...(read ? { notBefore: read.notBefore } : {}) })
+      pullRequest: async (folder, n, read) => {
+        const [detail, viewer] = await Promise.all([
+          this.gitService.codeHost.getPullRequestDetail(folder, n, { lineComments: false, ...(read ? { notBefore: read.notBefore } : {}) }),
+          this.gitService.codeHost.viewerLogin(folder).catch(() => null)
+        ])
+        return { ...detail, viewer }
+      }
     }, repo, number, fresh)
   }
 

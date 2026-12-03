@@ -780,12 +780,14 @@ describe('PullRequestWatchService', () => {
       await h.tick()
       const ids = h.sidecar().state.deliveredIds
       expect(new Set(ids).size).toBe(ids.length)
-      expect(ids).toHaveLength(650)
+      // 650 created comments plus the later edit of comment 1 that pushed comment 501 across the page boundary.
+      expect(ids).toHaveLength(651)
       expect(ids).toContain('501')
+      expect(ids.some((id) => id.startsWith('1@'))).toBe(true)
       expect(h.notices.filter((notice) => notice.text.includes('comment 501'))).toHaveLength(1)
     })
 
-    it('catches an old comment edited today as nothing and an A/B ordering case once: created 09:01, edited 09:03, seen after 500 created 09:02', async () => {
+    it('reports an old comment edited after the watch started and an A/B ordering case once: created 09:01, edited 09:03, seen after 500 created 09:02', async () => {
       h = setup()
       await h.watch()
       h.gh.lines = [
@@ -797,10 +799,47 @@ describe('PullRequestWatchService', () => {
       await h.tick()
       await h.tick()
       const ids = h.sidecar().state.deliveredIds
-      expect(ids).toHaveLength(501)
-      expect(ids).not.toContain('5000')
-      expect(h.notices.filter((notice) => notice.text.includes('ancient but edited'))).toHaveLength(0)
-      expect(h.notices.filter((notice) => /> @maria on src\/a\.ts:3 — A$/m.test(notice.text))).toHaveLength(1)
+      expect(ids).toHaveLength(502)
+      expect(ids).toContain(`5000@${stamp(T0 + 30_000)}`)
+      expect(h.notices.filter((notice) => notice.text.includes('ancient but edited'))).toHaveLength(1)
+      expect(h.notices.filter((notice) => /> @maria on src\/a\.ts:3 \(edited\) — A$/m.test(notice.text))).toHaveLength(1)
+    })
+
+    it('reports a pre-existing conversation comment edited after the watch started and skips CodeRabbit review-triggered acks', async () => {
+      h = setup()
+      h.gh.conversation = [
+        { id: 'IC_summary', login: 'coderabbitai', association: 'NONE', body: 'Walkthrough in progress', createdAt: stamp(T0 - 60_000) }
+      ]
+      await h.watch()
+      expect(h.notices).toHaveLength(0)
+
+      // CodeRabbit posts a review-triggered ack: ignored.
+      h.gh.conversation.push({
+        id: 'IC_ack',
+        login: 'coderabbitai',
+        association: 'NONE',
+        body: '<!-- This is an auto-generated reply by CodeRabbit -->\n<details><summary>✅ Actions performed</summary>\n\nReview triggered.\n</details>',
+        createdAt: stamp(T0 + 10_000)
+      })
+      h.advance(60_000)
+      await h.tick()
+      expect(h.notices).toHaveLength(0)
+
+      // CodeRabbit edits its pre-existing summary comment with the finished review: reported once with the edit timestamp.
+      const editedAt = stamp(T0 + 90_000)
+      h.gh.conversation[0] = { ...h.gh.conversation[0], body: 'No actionable comments were generated.', editedAt }
+      const updatedEvents: Array<{ remarks?: Array<{ kind: string; author: string; at: number }> }> = []
+      h.service.on('updated', (event) => updatedEvents.push(event))
+      h.advance(120_000)
+      await h.tick()
+      expect(h.notices).toHaveLength(1)
+      expect(h.notices[0].text).toContain('@coderabbitai (edited) — No actionable comments were generated.')
+      expect(updatedEvents[0]?.remarks).toEqual([{ kind: 'comment', author: 'coderabbitai', at: Date.parse(editedAt) }])
+
+      // Unchanged on the next tick: not reported again.
+      h.advance(60_000)
+      await h.tick()
+      expect(h.notices).toHaveLength(1)
     })
   })
 

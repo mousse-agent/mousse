@@ -205,11 +205,25 @@ describe('checks', () => {
   })
 })
 
-describe('remarks are new by creation time and id, never by order', () => {
-  it('ignores a comment created before the watch that comes back edited', () => {
+describe('remarks are new by activity time and delivery key, never by order', () => {
+  it('ignores a comment created before the watch when it has no edit timestamp after the cutoff', () => {
     const state = baselined()
-    const old = comment('1', { createdAt: T(-3600), edited: true })
-    expect(evaluate(state, detail(), [old]).changes).toEqual([])
+    expect(evaluate(state, detail(), [comment('1', { createdAt: T(-3600), edited: true })]).changes).toEqual([])
+    expect(evaluate(state, detail(), [comment('1', { createdAt: T(-3600), edited: true, editedAt: T(-1800) })]).changes).toEqual([])
+  })
+
+  it('reports a pre-existing comment edited after the watch began, once per edit timestamp', () => {
+    let state = baselined(detail({ comments: [comment('C1', { path: null, line: null, author: 'coderabbitai', createdAt: T(-3600), body: 'in progress' })] }))
+    const edited = comment('C1', { path: null, line: null, author: 'coderabbitai', createdAt: T(-3600), edited: true, editedAt: T(30), body: 'No actionable findings.' })
+    const first = evaluate(state, detail({ comments: [edited] }))
+    expect(changeIds(first.changes)).toEqual([`C1@${T(30)}`])
+    expect(first.changes[0]).toMatchObject({ kind: 'comment', edited: true })
+    expect(formatPullRequestNotice(first.changes, detail())).toContain('@coderabbitai (edited) — No actionable findings.')
+    state = completeDelivery(prepareDeliveries(first.next, [{ idPrefix: 'p', text: 't', ids: changeIds(first.changes) }], START).next, 'p:0')
+    expect(evaluate(state, detail({ comments: [edited] })).changes).toEqual([])
+    const secondEdit = { ...edited, editedAt: T(90), body: 'Found one issue.' }
+    const second = evaluate(state, detail({ comments: [secondEdit] }))
+    expect(changeIds(second.changes)).toEqual([`C1@${T(90)}`])
   })
 
   it('reports a comment first seen late and out of creation order, once', () => {
@@ -218,18 +232,39 @@ describe('remarks are new by creation time and id, never by order', () => {
     expect(changeIds(first.changes)).toEqual(['2'])
     state = completeDelivery(prepareDeliveries(first.next, [{ idPrefix: 'p', text: 't', ids: changeIds(first.changes) }], START).next, 'p:0')
     // Created at 09:01, edited at 09:03 and seen after the one created at 09:02: still new, still once.
-    const late = comment('1', { createdAt: T(60), edited: true })
+    const late = comment('1', { createdAt: T(60), edited: true, editedAt: T(180) })
     const second = evaluate(state, detail(), [comment('3', { createdAt: T(120) }), late])
-    expect(changeIds(second.changes).sort()).toEqual(['1', '3'])
+    expect(changeIds(second.changes).sort()).toEqual([`1@${T(180)}`, '3'])
     const done = completeDelivery(prepareDeliveries(second.next, [{ idPrefix: 'p', text: 't', ids: changeIds(second.changes) }], START).next, 'p:1')
     expect(evaluate(done, detail(), [late, comment('3', { createdAt: T(120) })]).changes).toEqual([])
   })
 
-  it('reports nothing again for a delivered comment that was edited', () => {
+  it('reports a delivered comment again when edited with a newer editedAt, and ignores legacy edited flags without editedAt', () => {
     const state = baselined()
     const delivered = evaluate(state, detail(), [comment('2')])
     const sealed = completeDelivery(prepareDeliveries(delivered.next, [{ idPrefix: 'p', text: 't', ids: ['2'] }], START).next, 'p:0')
     expect(evaluate(sealed, detail(), [comment('2', { edited: true })]).changes).toEqual([])
+    const edited = evaluate(sealed, detail(), [comment('2', { edited: true, editedAt: T(60), body: 'updated' })])
+    expect(changeIds(edited.changes)).toEqual([`2@${T(60)}`])
+  })
+
+  it('reports a pre-existing review edited after the watch began', () => {
+    const state = baselined(detail({ reviews: [review('R1', { submittedAt: T(-600), body: 'initial' })] }))
+    const updated = evaluate(state, detail({ reviews: [review('R1', { submittedAt: T(-600), edited: true, editedAt: T(45), body: 'updated review' })] }))
+    expect(changeIds(updated.changes)).toEqual([`R1@${T(45)}`])
+    expect(formatPullRequestNotice(updated.changes, detail())).toContain('@maria requested changes (edited): updated review')
+  })
+
+  it('skips CodeRabbit review-triggered acknowledgements but reports if edited to real review text', () => {
+    const state = baselined()
+    const ackBody = '<!-- This is an auto-generated reply by CodeRabbit -->\n<details><summary>✅ Actions performed</summary>\n\nReview triggered.\n</details>'
+    const ack = comment('C_ack', { path: null, line: null, author: 'coderabbitai', createdAt: T(15), body: ackBody })
+    const first = evaluate(state, detail({ comments: [ack] }))
+    expect(first.changes).toEqual([])
+    expect(first.next.deliveredIds).toContain('C_ack')
+    const real = { ...ack, edited: true, editedAt: T(90), body: '<!-- This is an auto-generated reply by CodeRabbit -->\nAction not completed: already reviewed.' }
+    const second = evaluate(first.next, detail({ comments: [real] }))
+    expect(changeIds(second.changes)).toEqual([`C_ack@${T(90)}`])
   })
 
   it('counts a prepared delivery as delivered before the sink has it', () => {

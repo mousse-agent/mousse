@@ -124,6 +124,8 @@ export interface PullRequestReview {
   submittedAt: string | null
   /** The author changed the review after posting it. */
   edited: boolean
+  /** When the review body was last edited, by the host's clock; absent when never edited or unknown. */
+  editedAt?: string | null
   url: string
 }
 
@@ -137,6 +139,8 @@ export interface PullRequestComment {
   bodyTruncated: boolean
   createdAt: string
   edited: boolean
+  /** When the comment body was last edited, by the host's clock; absent when never edited or unknown. */
+  editedAt?: string | null
   url: string
   path: string | null
   /** Null for a conversation comment, and for a line comment whose line is no longer in the diff. */
@@ -467,4 +471,36 @@ export function threadPullRequestsOf(thread: { pullRequest?: ThreadPullRequestLi
   const link = thread.pullRequest
   if (!link || list.some((entry) => sameUrl(entry.url, link.url))) return list
   return [...list, summaryOfLink(link)]
+}
+
+/**
+ * Returns `editedAt` when it is a valid timestamp strictly after `createdOrSubmittedAt` (or when the base timestamp is
+ * missing/invalid); null otherwise.
+ */
+export function remarkEditedAfter(createdOrSubmittedAt: string | null | undefined, editedAt?: string | null): string | null {
+  if (!editedAt) return null
+  const editMs = Date.parse(editedAt)
+  if (!Number.isFinite(editMs)) return null
+  const baseMs = createdOrSubmittedAt ? Date.parse(createdOrSubmittedAt) : Number.NaN
+  return !Number.isFinite(baseMs) || editMs > baseMs ? editedAt : null
+}
+
+/** The timestamp of a remark's latest activity: its edit time when edited after creation/submission, else its creation/submission time. */
+export function remarkActivityTime(createdOrSubmittedAt: string | null | undefined, editedAt?: string | null): string | null {
+  const edited = remarkEditedAfter(createdOrSubmittedAt, editedAt)
+  if (edited) return edited
+  return createdOrSubmittedAt && Number.isFinite(Date.parse(createdOrSubmittedAt)) ? createdOrSubmittedAt : null
+}
+
+/**
+ * True for a review bot's auto-generated "review triggered" acknowledgement comment (such as CodeRabbit's placeholder
+ * reply before the actual review finishes), so watches and review wake-ups wait for the real review instead of waking early.
+ */
+export function isReviewAcknowledgement(comment: { author: string; body: string }): boolean {
+  return (
+    comment.author.toLowerCase().replace(/\[bot\]$/, '') === 'coderabbitai' &&
+    /<!-- This is an auto-generated reply by CodeRabbit -->[\s\S]*?<summary>[^\p{L}<]*Actions? performed<\/summary>\s*(?:<dl>\s*<dd>\s*<br>\s*)?(?:Full review|Review) triggered\./u.test(
+      comment.body.slice(0, 1_000)
+    )
+  )
 }

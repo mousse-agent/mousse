@@ -1,4 +1,4 @@
-import type { UserAction } from './gitPolicy'
+import { rethrowGitPolicyError, type UserAction } from './gitPolicy'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -188,8 +188,63 @@ export function classifyPullRequestFailure(message: string): 'none' | 'not-githu
 }
 
 /**
+ * Projects a page of issue (conversation) comments to just their node id and timestamps, so edited
+ * conversation comments can be matched back to `gh pr view --json comments` without transferring bodies.
+ */
+export const CONVERSATION_COMMENT_EDITS_JQ = '[.[] | {id: .node_id, created_at, updated_at}]'
+const CONVERSATION_EDIT_MAX_PAGES = 5
+
+export interface PullRequestDetailMetadata {
+  authorAssociation?: string
+  commentEdits?: ReadonlyMap<string, string>
+  reviewEdits?: ReadonlyMap<string, string>
+}
+
+/** Returns the node ids of conversation comments in `gh pr view` JSON that GitHub marked as edited. */
+function editedConversationCommentIds(viewJson: string): Set<string> {
+  const ids = new Set<string>()
+  try {
+    const parsed = JSON.parse(viewJson) as { comments?: unknown }
+    if (!Array.isArray(parsed?.comments)) return ids
+    for (const entry of parsed.comments) {
+      if (!entry || typeof entry !== 'object') continue
+      const item = entry as Record<string, unknown>
+      const id = text(item.id)
+      if (id && item.includesCreatedEdit === true) ids.add(id)
+    }
+  } catch {
+    return ids
+  }
+  return ids
+}
+
+/** Parses one page of `CONVERSATION_COMMENT_EDITS_JQ` output; null when it is not a list. */
+export function parseConversationCommentEditsPage(stdout: string): Array<{ id: string; editedAt: string | null }> | null {
+  let data: unknown
+  try {
+    data = JSON.parse(stdout)
+  } catch {
+    return null
+  }
+  if (!Array.isArray(data)) return null
+  const entries: Array<{ id: string; editedAt: string | null }> = []
+  for (const entry of data) {
+    if (!entry || typeof entry !== 'object') continue
+    const item = entry as Record<string, unknown>
+    const id = text(item.id)
+    if (!id) continue
+    const created = text(item.created_at)
+    const updated = text(item.updated_at)
+    const edited = Boolean(created && updated && Number.isFinite(Date.parse(created)) && Number.isFinite(Date.parse(updated)) && Date.parse(updated) > Date.parse(created))
+    entries.push({ id, editedAt: edited ? updated : null })
+  }
+  return entries
+}
+
+/**
  * What `gh pr view` reads for a pull request in full. The author's association is not among them: gh 2.98 and later
- * refuse `authorAssociation` there ("Unknown JSON field"), so it is read from the REST API beside the view.
+ * refuse `authorAssociation` there ("Unknown JSON field"), so it is read from the REST API beside the view. Edit
+ * timestamps for edited conversation comments are also read from the REST issue-comments endpoint when needed.
  */
 const PULL_REQUEST_DETAIL_FIELDS = [
   'number', 'title', 'url', 'state', 'isDraft', 'body', 'author', 'baseRefName', 'headRefName', 'headRefOid',
@@ -312,13 +367,14 @@ function reviewVerdict(value: unknown): PullRequestReviewVerdict {
   return 'commented'
 }
 
-function parseReviews(value: unknown, pullRequestUrl: string): PullRequestReview[] {
+function parseReviews(value: unknown, pullRequestUrl: string, edits?: ReadonlyMap<string, string>): PullRequestReview[] {
   const reviews: PullRequestReview[] = []
   for (const entry of Array.isArray(value) ? value : []) {
     if (!entry || typeof entry !== 'object') continue
     const item = entry as Record<string, unknown>
     const id = text(item.id)
     if (!id) continue
+    const editedAt = edits?.get(id) ?? (text(item.lastEditedAt) || null)
     reviews.push({
       id,
       author: login(item.author),
@@ -327,20 +383,22 @@ function parseReviews(value: unknown, pullRequestUrl: string): PullRequestReview
       body: text(item.body),
       bodyTruncated: item.bodyTruncated === true,
       submittedAt: text(item.submittedAt) || null,
-      edited: item.includesCreatedEdit === true,
+      edited: item.includesCreatedEdit === true || Boolean(editedAt),
+      ...(editedAt ? { editedAt } : {}),
       url: text(item.url) || pullRequestUrl
     })
   }
   return reviews
 }
 
-function parseConversationComments(value: unknown, pullRequestUrl: string): PullRequestComment[] {
+function parseConversationComments(value: unknown, pullRequestUrl: string, edits?: ReadonlyMap<string, string>): PullRequestComment[] {
   const comments: PullRequestComment[] = []
   for (const entry of Array.isArray(value) ? value : []) {
     if (!entry || typeof entry !== 'object') continue
     const item = entry as Record<string, unknown>
     const id = text(item.id)
     if (!id) continue
+    const editedAt = edits?.get(id) ?? (text(item.lastEditedAt) || null)
     comments.push({
       id,
       author: login(item.author),
@@ -348,7 +406,8 @@ function parseConversationComments(value: unknown, pullRequestUrl: string): Pull
       body: text(item.body),
       bodyTruncated: item.bodyTruncated === true,
       createdAt: text(item.createdAt),
-      edited: item.includesCreatedEdit === true,
+      edited: item.includesCreatedEdit === true || Boolean(editedAt),
+      ...(editedAt ? { editedAt } : {}),
       url: text(item.url) || pullRequestUrl,
       path: null,
       line: null,
@@ -381,6 +440,7 @@ export function parseLineCommentPage(stdout: string, pullRequestUrl = ''): PullR
     if (!rawId) continue
     const created = text(item.created_at)
     const updated = text(item.updated_at)
+    const edited = Boolean(created && updated && Date.parse(updated) > Date.parse(created))
     const parent = typeof item.in_reply_to_id === 'number' || typeof item.in_reply_to_id === 'string' ? String(item.in_reply_to_id) : null
     comments.push({
       id: rawId,
@@ -389,7 +449,8 @@ export function parseLineCommentPage(stdout: string, pullRequestUrl = ''): PullR
       body: text(item.body),
       bodyTruncated: item.body_truncated === true,
       createdAt: created,
-      edited: Boolean(created && updated && Date.parse(updated) > Date.parse(created)),
+      edited,
+      ...(edited ? { editedAt: updated } : {}),
       url: text(item.html_url) || pullRequestUrl,
       path: text(item.path) || null,
       line: numberOrNull(item.line),
@@ -418,11 +479,12 @@ export function parsePullRequestDetail(
   viewJson: string,
   commentPages: readonly string[],
   commentsTruncated = false,
-  authorAssociation?: string
+  metadata?: string | PullRequestDetailMetadata
 ): PullRequestDetail | null {
   const info = parsePullRequestJson(viewJson)
   if (!info) return null
   const value = JSON.parse(viewJson) as Record<string, unknown>
+  const meta: PullRequestDetailMetadata = typeof metadata === 'string' ? { authorAssociation: metadata } : (metadata ?? {})
   const line: PullRequestComment[] = []
   for (const page of commentPages) {
     const parsed = parseLineCommentPage(page, info.url)
@@ -431,7 +493,7 @@ export function parsePullRequestDetail(
   }
   // Pages come newest first; display is oldest first, with conversation comments in between by their time.
   line.reverse()
-  const comments = [...parseConversationComments(value.comments, info.url), ...line]
+  const comments = [...parseConversationComments(value.comments, info.url, meta.commentEdits), ...line]
     .map((comment, index) => {
       const at = Date.parse(comment.createdAt)
       return { comment, index, at: Number.isNaN(at) ? Infinity : at }
@@ -445,13 +507,13 @@ export function parsePullRequestDetail(
     identity,
     body: text(value.body),
     author: login(value.author),
-    authorAssociation: authorAssociation || text(value.authorAssociation) || 'NONE',
+    authorAssociation: meta.authorAssociation || text(value.authorAssociation) || 'NONE',
     headSha: text(value.headRefOid),
     headRepository: repositoryOf(value.headRepositoryOwner, value.headRepository),
     baseRepository: identity.nameWithOwner,
     isCrossRepository: value.isCrossRepository === true,
     reviewDecision: parseReviewDecision(value.reviewDecision),
-    reviews: parseReviews(value.reviews, info.url),
+    reviews: parseReviews(value.reviews, info.url, meta.reviewEdits),
     comments,
     commentsTruncated,
     checkRuns: parseCheckRuns(value.statusCheckRollup),
@@ -934,10 +996,14 @@ export class GitHubCodeHost implements CodeHost {
       ...(explicitRepo ? ['--repo', `${pullRequest.host}/${pullRequest.nameWithOwner}`] : []),
       '--json', PULL_REQUEST_DETAIL_FIELDS, '--jq', PULL_REQUEST_VIEW_JQ
     ]
-    const [{ stdout: view }, association] = await Promise.all([
+    const [{ stdout: view }, authorAssociation] = await Promise.all([
       this.runExecutable('gh', viewArgs, execOptions),
       this.readAuthorAssociation(cwd, pullRequest.host, pull)
     ])
+    const editedConversationIds = editedConversationCommentIds(view)
+    const commentEdits = editedConversationIds.size > 0
+      ? await this.readConversationCommentEdits(cwd, pullRequest, editedConversationIds)
+      : new Map<string, string>()
     const endpoint = `${pull}/comments`
     const pages: string[] = []
     let lastCount = 0
@@ -958,7 +1024,7 @@ export class GitHubCodeHost implements CodeHost {
       if (lastCount < LINE_COMMENT_PAGE_SIZE) break
     }
     const truncated = pages.length === LINE_COMMENT_MAX_PAGES && lastCount === LINE_COMMENT_PAGE_SIZE
-    const detail = parsePullRequestDetail(pullRequest, view, pages, truncated, association)
+    const detail = parsePullRequestDetail(pullRequest, view, pages, truncated, { authorAssociation, commentEdits })
     if (!detail) throw new PullRequestReadError('GitHub CLI returned an unexpected pull request response.', 'error')
     return detail
   }
@@ -973,9 +1039,50 @@ export class GitHubCodeHost implements CodeHost {
       const { stdout } = await this.runExecutable('gh', ['api', '--hostname', host, pull, '--jq', '.author_association'], cwd ? { cwd } : {})
       const association = stdout.trim().toUpperCase()
       return /^[A-Z_]{1,40}$/.test(association) ? association : UNCHECKED_ASSOCIATION
-    } catch {
+    } catch (error) {
+      rethrowGitPolicyError(error)
       return UNCHECKED_ASSOCIATION
     }
+  }
+
+  /**
+   * Reads `updated_at` timestamps for edited conversation comments through the REST issue-comments endpoint (pure GET),
+   * since `gh pr view --json comments` only exposes `includesCreatedEdit` and omits edit times. Stops as soon as every
+   * edited id has been matched or a page comes back short; a failure leaves edit times absent so the PR still opens.
+   */
+  private async readConversationCommentEdits(
+    cwd: string | undefined,
+    pullRequest: PullRequestIdentity,
+    wantedIds: ReadonlySet<string>
+  ): Promise<Map<string, string>> {
+    const edits = new Map<string, string>()
+    const [owner, repository] = pullRequest.nameWithOwner.split('/')
+    const endpoint = `repos/${encodeURIComponent(owner)}/${encodeURIComponent(repository)}/issues/${pullRequest.number}/comments`
+    const execOptions = cwd ? { cwd } : {}
+    const remaining = new Set(wantedIds)
+    try {
+      for (let page = 1; page <= CONVERSATION_EDIT_MAX_PAGES && remaining.size > 0; page++) {
+        const { stdout } = await this.runExecutable(
+          'gh',
+          [
+            'api', '--hostname', pullRequest.host,
+            `${endpoint}?per_page=${LINE_COMMENT_PAGE_SIZE}&page=${page}`,
+            '--jq', CONVERSATION_COMMENT_EDITS_JQ
+          ],
+          execOptions
+        )
+        const parsed = parseConversationCommentEditsPage(stdout)
+        if (!parsed) break
+        for (const entry of parsed) {
+          if (entry.editedAt) edits.set(entry.id, entry.editedAt)
+          remaining.delete(entry.id)
+        }
+        if (parsed.length < LINE_COMMENT_PAGE_SIZE) break
+      }
+    } catch (error) {
+      rethrowGitPolicyError(error)
+    }
+    return edits
   }
 
   /** A failed detail read with the host's own message, plus where and as whom it failed when that explains it. */
