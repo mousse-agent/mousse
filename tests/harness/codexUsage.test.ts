@@ -125,10 +125,11 @@ describe('a ChatGPT subscription shows the limits Codex reported on its last tur
     expect(reportedUsageWindows(reported.snapshot, now + 2 * 3_600_000)[1]).toMatchObject({ remainingPercent: 82 })
   })
 
-  it('signed out, no turn yet, or a plan with no windows: one short line and the link', () => {
+  it('prompts for sign-in when signed out and points to ChatGPT Usage when limits are missing', () => {
     expect(managedCodexUsage(false, reported, now)).toEqual({ status: 'unavailable', windows: [], message: 'Sign in with ChatGPT to see limits.', manageUrl: CHATGPT_USAGE_URL })
-    expect(managedCodexUsage(true, undefined, now)).toEqual({ status: 'unavailable', windows: [], message: 'Limits show after the next turn.', manageUrl: CHATGPT_USAGE_URL })
-    expect(managedCodexUsage(true, { snapshot: { primary: null, secondary: null }, at: now }, now)).toMatchObject({ status: 'unavailable', message: 'No limits reported for this plan.' })
+    const fallback = { status: 'unavailable', windows: [], message: 'For current limits, open ChatGPT Usage.', manageUrl: CHATGPT_USAGE_URL }
+    expect(managedCodexUsage(true, undefined, now)).toEqual(fallback)
+    expect(managedCodexUsage(true, { snapshot: { primary: null, secondary: null }, at: now }, now)).toEqual(fallback)
   })
 })
 

@@ -210,14 +210,14 @@ describe('managed Codex: launch', () => {
     expect(server.methods()).not.toContain('account/read')
   })
 
-  it('before any turn has reported limits it says so beside the ChatGPT link, and starts nothing and contacts nothing to say so', async () => {
+  it('points to ChatGPT Usage before any turn reports limits, without starting or contacting anything', async () => {
     const { runtime, auth, server } = setup()
     await signIn(issuer, auth, alice)
     const requests = issuer.modelRequests.length
     expect(await runtime.usage!(new AbortController().signal)).toEqual({
       status: 'unavailable',
       windows: [],
-      message: 'Limits show after the next turn.',
+      message: 'For current limits, open ChatGPT Usage.',
       manageUrl: CHATGPT_USAGE_URL
     })
     expect(server.launches).toHaveLength(0)
@@ -244,11 +244,11 @@ describe('managed Codex: launch', () => {
     expect(rateLimits).not.toHaveBeenCalled()
   })
 
-  it('without a matching Codex CLI it still says limits come after the next turn', async () => {
+  it('points to ChatGPT Usage instead of reading limits from another CLI account', async () => {
     const userCodex = { status: async () => ({}) as never, account: () => ({ subject: 'chatgpt:other@example.com' }), rateLimits: vi.fn() }
     const { runtime, auth } = setup(undefined, {}, { userCodex: () => userCodex })
     await signIn(issuer, auth, alice)
-    expect(await runtime.usage!(new AbortController().signal)).toMatchObject({ status: 'unavailable', message: 'Limits show after the next turn.' })
+    expect(await runtime.usage!(new AbortController().signal)).toMatchObject({ status: 'unavailable', message: 'For current limits, open ChatGPT Usage.', manageUrl: CHATGPT_USAGE_URL })
     expect(userCodex.rateLimits).not.toHaveBeenCalled()
   })
 
