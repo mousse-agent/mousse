@@ -196,8 +196,9 @@ describe('Reply in a thread', () => {
     await openThread()
     await act(async () => replyOn('answer')!.click())
     await act(async () => bar()!.querySelector<HTMLButtonElement>('button.composer-reply-quote')!.click())
-    await settle(20)
-    expect(host.querySelector('[data-message-id="a-1"]')?.classList.contains('is-located')).toBe(true)
+    // The transcript centres the message over animation frames before it highlights it, so wait for the highlight
+    // rather than a count of timer ticks (which pass much faster than frames on Linux).
+    await vi.waitFor(() => expect(host.querySelector('[data-message-id="a-1"]')?.classList.contains('is-located')).toBe(true))
   })
 })
 
