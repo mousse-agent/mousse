@@ -200,7 +200,7 @@ export async function dispatchDelegationTool(host: DelegationToolHost, toolCall:
     case 'continue_subagent':
       return host.continueSubagent({
         subagent: requireString(args, 'subagent', 'thread_send needs subagent: its title, childThreadId or delegationId'),
-        prompt: requireString(args, 'prompt', 'thread_send needs content')
+        prompt: requireString(args, 'prompt', 'thread_send needs content (prompt): the follow-up to send')
       }, call)
     case 'answer_subagent': {
       const answers = args.answers
