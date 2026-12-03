@@ -78,9 +78,19 @@ jobs:
       # and ninja and links libcap's archive in (scripts/build-sandbox-helpers.mjs).
       - name: Install the helpers' build libraries, GCC 14 and xvfb
         run: |
-          sudo add-apt-repository --yes ppa:ubuntu-toolchain-r/test
-          sudo apt-get update
-          sudo apt-get install --yes --no-install-recommends libdbus-1-dev pkg-config xvfb xauth gcc-14 g++-14 meson ninja-build libcap-dev
+          # Ubuntu's mirrors and the toolchain PPA fail now and then (a 503, a mirror mid-sync).
+          # Try each apt step a few times before failing the job.
+          retry() {
+            for attempt in 1 2 3 4; do
+              "$@" && return 0
+              [ "$attempt" = 4 ] && return 1
+              echo "::warning::$1 $2 failed (attempt $attempt of 4); retrying in $((attempt * 30))s"
+              sleep $((attempt * 30))
+            done
+          }
+          retry sudo add-apt-repository --yes ppa:ubuntu-toolchain-r/test
+          retry sudo apt-get update
+          retry sudo apt-get install --yes --no-install-recommends libdbus-1-dev pkg-config xvfb xauth gcc-14 g++-14 meson ninja-build libcap-dev
       - run: npm ci
       - run: npm version "$VERSION" --no-git-tag-version --allow-same-version
       # Nightlies get their own icon so they are easy to tell apart from stable.
