@@ -1,6 +1,7 @@
 import type { BackgroundScheduledJob } from '../../../shared/backgroundWork'
 import { describeSchedule, relativeWhen } from '../../../shared/scheduleLabel'
 import { useBackgroundWork } from '../../hooks/useBackgroundWork'
+import { useNewDay } from '../../hooks/useNewDay'
 import { useAppStore } from '../../stores/appStore'
 import { openAutomationRuns } from '../automations/inbox/inboxStore'
 import { SideCardSection, type SideCardSectionContext } from './SideCardSection'
@@ -59,6 +60,8 @@ export function ScheduledJobsSection({ threadId }: SideCardSectionContext) {
   const work = useBackgroundWork(threadId)
   const remote = useAppStore((state) => Boolean(threadId && state.threads.find((thread) => thread.id === threadId)?.node))
   const jobs = work?.jobs ?? []
+  // "tomorrow 9:00" becomes "9:00" at midnight.
+  useNewDay(jobs.length > 0)
   if (jobs.length === 0) return null
   return (
     <SideCardSection title="Scheduled jobs" threadId={threadId}>

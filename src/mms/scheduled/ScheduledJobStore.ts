@@ -1147,7 +1147,7 @@ export class ScheduledJobStore {
    * Atomically claim due jobs for execution. Each claimed job receives a durable
    * runClaim (pid + process instance + token). Live running claims are never stolen.
    */
-  claimDueJobs(now = new Date(), options: { limit?: number; skipJobIds?: ReadonlySet<string>; downtime?: SchedulerDowntime } = {}): ScheduledJob[] {
+  claimDueJobs(now = new Date(), options: { limit?: number; skipJobIds?: ReadonlySet<string>; downtime?: SchedulerDowntime; onSaved?: () => void } = {}): ScheduledJob[] {
     return withFileLock(join(this.homeDir, 'scheduled', '.jobs.lock'), () => {
       // Reconcile dead running owners before taking new claims (same lock section).
       this.reconcileStaleRunningJobsUnlocked(now)
@@ -1226,6 +1226,8 @@ export class ScheduledJobStore {
 
       if (dirty) {
         this.saveJobs(jobs)
+        // Something changed with or without a claim (a job ended at its time, a timed pause ended): the caller says so.
+        options.onSaved?.()
       }
       // A released occurrence whose run produced nothing (never started, removed) leaves an empty per-run thread.
       for (const { jobId, threadId, runId } of released) this.notifyOrphanedThread(jobId, { threadId, runId })

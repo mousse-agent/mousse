@@ -82,6 +82,29 @@ describe('a thread\'s scheduled jobs in its background work', () => {
     expect(told).toEqual([thread.id])
     expect(services.orchestrator.backgroundWork(thread.id).jobs).toBeUndefined()
   })
+
+  it('go when the scheduler ends one at its time, with nothing else changing, and the thread is told', async () => {
+    const services = profile()
+    const thread = services.threads.createThread('Planner')
+    const told: string[] = []
+    services.orchestrator.on('background-work', ({ threadId }: { threadId: string }) => told.push(threadId))
+    const ends = new Date(Date.now() + 60 * 60_000)
+    services.scheduled.createJob({
+      name: 'Watch the beta',
+      prompt: 'Check the beta channel.',
+      schedule: { kind: 'interval', minutes: 24 * 60 },
+      createdBy: { threadId: thread.id },
+      expiresAt: ends.toISOString()
+    })
+    expect(services.orchestrator.backgroundWork(thread.id).jobs).toHaveLength(1)
+
+    told.length = 0
+    // The next tick after its end: the job ends without a run, as the only change.
+    services.scheduled.setClock(() => new Date(ends.getTime() + 60_000))
+    await services.scheduled.tickNow()
+    expect(told).toContain(thread.id)
+    expect(services.orchestrator.backgroundWork(thread.id).jobs).toBeUndefined()
+  })
 })
 
 describe('which jobs a thread lists', () => {
@@ -106,9 +129,15 @@ describe('which jobs a thread lists', () => {
     ['a bot\'s schedule', job('j', { bot: { botId: 'b1', scheduleId: 's1' } as ScheduledJob['bot'] })],
     ['a draft', job('j', { draft: { draftId: 'd1' } as ScheduledJob['draft'], enabled: false })],
     ['a job that ended', job('j', { state: 'completed', nextRunAt: null })],
-    ['a job whose time is up', job('j', { expiresAt: '2026-12-04T09:00:00.000Z' })]
+    ['a job whose time is up', job('j', { expiresAt: '2026-12-04T09:00:00.000Z' })],
+    ['a job since bound to a private thread, from a shared one', job('j', { threadId: 'private-1' })]
   ])('leaves out %s', (_name, left) => {
-    expect(scheduledJobsByThread([left], now).get('t1')).toBeUndefined()
+    expect(scheduledJobsByThread([left], now, (id) => id.startsWith('private')).get('t1')).toBeUndefined()
+  })
+
+  it('keeps a job bound to a private thread in the private thread that made it', () => {
+    const made = job('j', { threadId: 'private-2', createdBy: { threadId: 'private-1' } })
+    expect(scheduledJobsByThread([made], now, (id) => id.startsWith('private')).get('private-1')).toHaveLength(1)
   })
 
   it('lists due ones soonest first, then those run only when started, then paused or turned-off ones, each on one line', () => {

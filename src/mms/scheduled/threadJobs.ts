@@ -8,13 +8,15 @@ const NAME_CHARS = 120
 /**
  * The scheduled jobs each thread's agent made (`createdBy.threadId`), as its background work lists them: those still on
  * or paused, soonest first and paused ones last. A bot's schedules, drafts, and jobs that ended (a spent repeat, a time
- * up) are left out.
+ * up) are left out. So is a job since bound to a private thread (`isPrivate`) when its maker is not: a shared thread's
+ * picture reaches the person's other devices, which never see a private thread's work.
  */
-export function scheduledJobsByThread(jobs: readonly ScheduledJob[], now: Date = new Date()): Map<string, BackgroundScheduledJob[]> {
+export function scheduledJobsByThread(jobs: readonly ScheduledJob[], now: Date = new Date(), isPrivate: (threadId: string) => boolean = () => false): Map<string, BackgroundScheduledJob[]> {
   const byThread = new Map<string, BackgroundScheduledJob[]>()
   for (const job of jobs) {
     const threadId = job.createdBy?.threadId
     if (!threadId || job.bot || job.draft || job.state === 'completed' || isExpired(job, now)) continue
+    if (job.threadId && job.threadId !== threadId && isPrivate(job.threadId) && !isPrivate(threadId)) continue
     const paused = !job.enabled || job.state === 'paused'
     const name = oneLine(job.name) || oneLine(job.prompt) || 'Scheduled job'
     const entry: BackgroundScheduledJob = { id: job.id, name, schedule: job.schedule, nextRunAt: paused ? null : job.nextRunAt, ...(paused ? { paused: true as const } : {}) }

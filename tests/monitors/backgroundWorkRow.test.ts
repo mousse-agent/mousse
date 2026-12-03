@@ -233,6 +233,16 @@ describe('the island', () => {
     expect(stopBackground).not.toHaveBeenCalled()
   })
 
+  it('moves the next run of a job said as "tomorrow" on to today at midnight', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] })
+    vi.setSystemTime(new Date(2026, 11, 4, 23, 59, 30))
+    const onlyJob = { ...work([]), jobs: [job('job-1', { name: 'Check the nightly', schedule: { kind: 'interval', minutes: 1440 }, nextRunAt: new Date(2026, 11, 5, 9, 0).toISOString() })] }
+    await act(async () => root.render(createElement(BackgroundWorkRow, { threadId: 't1', subagents: [], work: onlyJob, onStopAll: () => undefined })))
+    expect(shown()).toContain('next tomorrow')
+    act(() => { vi.advanceTimersByTime(60_000) })
+    expect(shown()).not.toContain('tomorrow')
+  })
+
   it('with only scheduled jobs, shows them without Stop all: the thread\'s Stop would not end them', async () => {
     const onlyJobs = { ...work([]), jobs: [job('job-1', { name: 'Check the nightly', paused: true })] }
     await act(async () => root.render(createElement(BackgroundWorkRow, { threadId: 't1', subagents: [], work: onlyJobs, onStopAll: () => undefined })))

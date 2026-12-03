@@ -23,6 +23,7 @@ import { useNativeSubagents } from '../hooks/useNativeSubagents'
 import { useNativeSubagentViewStore } from '../stores/nativeSubagentViewStore'
 import { openSubagentThread } from '../lib/sideThreadActions'
 import { useSubagents } from '../hooks/useSubagents'
+import { useNewDay } from '../hooks/useNewDay'
 import { samePlainData, useAppStore } from '../stores/appStore'
 import { BANNER_MAX_DEPTH, collectNeedingInput, type NeedingInput } from './subagentBannerLogic'
 import { BackgroundWorkIsland } from './BackgroundWorkIsland'
@@ -470,6 +471,8 @@ export function BackgroundWorkRow({ threadId, subagents, work, onStopAll, openJo
   const timed = (line: BackgroundLine) => line.since !== undefined || line.due !== undefined
   // The clock runs only while a time shows: the open list's, the closed island's one line, or a countdown ring.
   const now = useBackgroundWorkNow(open ? lines.some(timed) : (lines.length === 1 && timed(lines[0]!)) || lines.some((line) => line.due))
+  // A job's next run is said relative to today ("next tomorrow 9:00"): it moves on at midnight.
+  useNewDay(Boolean(work?.jobs?.length))
   if (!headline || !lines.length) return null
   const first = firstLineKey(lines, work)
   return (

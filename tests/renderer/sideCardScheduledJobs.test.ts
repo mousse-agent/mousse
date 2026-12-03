@@ -70,6 +70,21 @@ describe('the side card\'s Scheduled jobs', () => {
     expect(useAppStore.getState().scheduledOpen).toBe(true)
   })
 
+  it('moves a next run said as "tomorrow" on to today at midnight', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    try {
+      vi.setSystemTime(new Date(2026, 11, 4, 23, 59, 30))
+      pictures.t1 = work('t1', [{ id: 'job-1', name: 'Check the nightly build', schedule: { kind: 'interval', minutes: 1440 }, nextRunAt: new Date(2026, 11, 5, 9, 0).toISOString() }])
+      useAppStore.setState({ threads: [thread('t1')] })
+      await render('t1')
+      expect(host.querySelector('.lineage-status')!.textContent).toMatch(/^tomorrow /)
+      await act(async () => { vi.advanceTimersByTime(60_000) })
+      expect(host.querySelector('.lineage-status')!.textContent).not.toMatch(/tomorrow/)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('shows nothing for a thread that made none', async () => {
     useAppStore.setState({ threads: [thread('t2')] })
     await render('t2')

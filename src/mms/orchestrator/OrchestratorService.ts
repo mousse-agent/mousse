@@ -2234,7 +2234,7 @@ export class OrchestratorService extends EventEmitter {
    * job files.
    */
   setScheduledJobList(jobs: readonly ScheduledJob[]): void {
-    const next = scheduledJobsByThread(jobs)
+    const next = scheduledJobsByThread(jobs, new Date(), (threadId) => this.isLocalOnly(threadId))
     const before = this.jobsByThread
     this.jobsByThread = next
     for (const threadId of new Set([...before.keys(), ...next.keys()])) {
