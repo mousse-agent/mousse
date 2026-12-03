@@ -2329,7 +2329,9 @@ it.each(['stop', 'complete', 'purge'] as const)('R2-7 action cursors stay out of
   const a = f.bots.actions.forWork(t.workId)!
   await f.bots.actions.answer({ actionId: a.id, digest: a.args_digest, answer: 'not_now' }); await flush()
   const keys = [`cursor:action-note:${t.workId}`, `cursor:action-owner:${t.workId}`]
-  expect(f.store.all('SELECT key FROM bot_memory_state WHERE key IN (?, ?)', ...keys)).toHaveLength(2)
+  expect(f.store.all('SELECT key FROM bot_memory_state WHERE key IN (?, ?)', ...keys)).toEqual([{ key: keys[0] }])
+  // Profiles upgraded from before repeat wake limits were removed can still have this cursor.
+  f.store.run('INSERT INTO bot_memory_state(bot_id, key, value) VALUES (?, ?, ?)', t.botId, keys[1], '1')
   const memory = new BotMemoryStore({ db: f.store.db })
   const exported = await createBotMemoryAdmin({ store: memory }).export(t.botId, f.base)
   const text = exported.files.map(file => readFileSync(file, 'utf8')).join(' ')
