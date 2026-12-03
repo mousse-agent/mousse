@@ -105,6 +105,7 @@ export function AppTooltip() {
 
   useEffect(() => {
     let overTip = false
+    let selectingPointer: number | null = null
 
     const clearTimer = () => {
       if (timerRef.current) {
@@ -124,6 +125,7 @@ export function AppTooltip() {
 
     const clearTip = () => {
       overTip = false
+      selectingPointer = null
       setText(null)
       setAnchor(null)
       setPlace(null)
@@ -212,7 +214,9 @@ export function AppTooltip() {
 
     const onOver = (event: PointerEvent) => {
       overTip = event.target instanceof Node && !!tipRef.current?.contains(event.target)
-      if (overTip) {
+      // The pointer might have been released outside the window.
+      if (selectingPointer === event.pointerId && !(event.buttons & 1)) selectingPointer = null
+      if (overTip || selectingPointer !== null) {
         clearTimer()
         return
       }
@@ -236,11 +240,28 @@ export function AppTooltip() {
 
     const onOut = (event: PointerEvent) => {
       // Within the window the next pointerover decides whether to keep the tooltip.
-      if (!event.relatedTarget && liftedRef.current.length) hide()
+      if (event.relatedTarget || !liftedRef.current.length) return
+      overTip = false
+      if (selectingPointer === null) hide()
     }
 
     const onPointerDown = (event: PointerEvent) => {
-      if (!(event.target instanceof Node && tipRef.current?.contains(event.target))) dismiss()
+      if (event.target instanceof Node && tipRef.current?.contains(event.target)) {
+        if (event.button === 0) {
+          selectingPointer = event.pointerId
+          clearTimer()
+        }
+      } else dismiss()
+    }
+
+    const onPointerUp = (event: PointerEvent) => {
+      if (selectingPointer !== event.pointerId) return
+      selectingPointer = null
+      onOver(event)
+    }
+
+    const onPointerCancel = (event: PointerEvent) => {
+      if (selectingPointer === event.pointerId) hide()
     }
 
     const onKeyDown = (event: KeyboardEvent) => {
@@ -248,6 +269,7 @@ export function AppTooltip() {
     }
 
     const onBlur = () => {
+      selectingPointer = null
       // A screenshot tool or the system context menu can temporarily take focus.
       if (!overTip) hide()
     }
@@ -282,6 +304,8 @@ export function AppTooltip() {
     document.addEventListener('pointerover', onOver)
     document.addEventListener('pointerout', onOut)
     document.addEventListener('pointerdown', onPointerDown, true)
+    document.addEventListener('pointerup', onPointerUp, true)
+    document.addEventListener('pointercancel', onPointerCancel, true)
     document.addEventListener('keydown', onKeyDown, true)
     window.addEventListener('scroll', onScroll, true)
     window.addEventListener('blur', onBlur)
@@ -291,6 +315,8 @@ export function AppTooltip() {
       document.removeEventListener('pointerover', onOver)
       document.removeEventListener('pointerout', onOut)
       document.removeEventListener('pointerdown', onPointerDown, true)
+      document.removeEventListener('pointerup', onPointerUp, true)
+      document.removeEventListener('pointercancel', onPointerCancel, true)
       document.removeEventListener('keydown', onKeyDown, true)
       window.removeEventListener('scroll', onScroll, true)
       window.removeEventListener('blur', onBlur)

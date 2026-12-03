@@ -29,9 +29,9 @@ afterEach(() => {
 })
 
 const fire = (target: EventTarget, type: string) => act(() => { target.dispatchEvent(new Event(type, { bubbles: true })) })
-const move = (from: Element, to: Element) => act(() => {
-  from.dispatchEvent(new PointerEvent('pointerout', { bubbles: true, relatedTarget: to }))
-  to.dispatchEvent(new PointerEvent('pointerover', { bubbles: true, relatedTarget: from }))
+const move = (from: Element, to: Element, buttons = 0) => act(() => {
+  from.dispatchEvent(new PointerEvent('pointerout', { bubbles: true, relatedTarget: to, buttons }))
+  to.dispatchEvent(new PointerEvent('pointerover', { bubbles: true, relatedTarget: from, buttons }))
 })
 const wait = (ms = 500) => act(() => { vi.advanceTimersByTime(ms) })
 const tooltip = () => document.querySelector('[role="tooltip"]')?.textContent ?? null
@@ -103,6 +103,22 @@ describe('the app tooltip', () => {
     move(send, document.querySelector('[role="tooltip"]')!)
     act(() => { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })) })
     expect(tooltip()).toBeNull()
+  })
+
+  it.each([false, true])('keeps the tooltip open during a drag outside (release inside: %s)', (releaseInside) => {
+    hoverSend()
+    const bubble = document.querySelector('[role="tooltip"]')!
+    move(send, bubble)
+    act(() => { bubble.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, buttons: 1 })) })
+    move(bubble, titleBar, 1)
+    wait()
+    expect(tooltip()).toBe('Send')
+
+    if (releaseInside) move(titleBar, bubble, 1)
+    const releaseTarget = releaseInside ? bubble : titleBar
+    act(() => { releaseTarget.dispatchEvent(new PointerEvent('pointerup', { bubbles: true })) })
+    wait()
+    expect(tooltip()).toBe(releaseInside ? 'Send' : null)
   })
 
   it('closes when its element is removed', async () => {
