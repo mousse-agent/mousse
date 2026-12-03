@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 /**
- * A new chat set to run on another computer, in a project only that computer has: the computer menu lists this computer
- * and that one, and offers Add to machine, which adds the project to this computer too. Mounted over a stubbed bridge.
+ * A new chat set to run on another computer, in a project only that computer has: the computer menu lists that computer
+ * (not this one, which lacks the project) and offers Add to machine, which can add the project to this computer too.
+ * Mounted over a stubbed bridge.
  */
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -125,7 +126,7 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-it("offers Add to machine for another computer's project this computer lacks, with this computer first", async () => {
+it("offers Add to machine for another computer's project this computer lacks, leaving this computer out of Run on but first to add it to", async () => {
   const { useAppStore } = await import('../../src/renderer/stores/appStore')
   const { useComputersStore } = await import('../../src/renderer/lib/computers')
   const draft = { id: 'draft-1', name: 'New thread', createdAt: now, updatedAt: now, order: 0 } as unknown as Thread
@@ -145,7 +146,7 @@ it("offers Add to machine for another computer's project this computer lacks, wi
   await act(async () => button('Run on')!.click())
   await settle(3)
   const items = [...document.querySelectorAll('[role="menu"][aria-label="Run on"] button')].map((item) => item.textContent)
-  expect(items).toEqual(['Laptop', 'ANIMATRIX', 'Add to machine'])
+  expect(items).toEqual(['ANIMATRIX', 'Add to machine'])
   await act(async () => button('Add to machine')!.click())
   await settle()
   const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!
