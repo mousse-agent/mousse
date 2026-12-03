@@ -138,10 +138,10 @@ import { ArchiveKeptNotice } from '../chat/components/ArchiveKeptNotice'
 import { CommandInfoNotice, GoalNotice } from '../chat/components/GoalNotice'
 import { composerThreadActions } from '../lib/composerThreadActions'
 import { addPendingThreadRow, afterNextPaint, claimPendingThreadRow, dropPendingThreadRows, holdNewChat, isPendingRowId, pendingThreadRow, typedAfterSend, type PendingThreadRow } from '../lib/pendingThreadRows'
-import { type ComposerWorkspace, composerWorkspaceFor, isComposerWorkspaceLocked, workspaceOnOtherComputer, isNewEmptyThread, isOtherComputersThread, isWorkspacePending, newThreadWorktree, rememberedChoiceOf, withoutPicks, workspaceWithExpiry, workspaceWithPrivate } from '../lib/newThread'
+import { type ComposerWorkspace, composerWorkspaceFor, isComposerWorkspaceLocked, workspaceOnOtherComputer, isNewEmptyThread, isOtherComputersThread, isWorkspacePending, newThreadWorktree, rememberedChoiceOf, withoutPicks, workspaceWithExpiry, workspaceWithProject, workspaceWithPrivate } from '../lib/newThread'
 import { AddRemoteProjectDialog, ComposerProjectPicker, ComposerThreadSettings, type ComposerDeviceProps } from './ComposerWorkspaceToolbar'
 import { addTargets, draftProjectPlaces, HERE } from '../lib/addToMachine'
-import { withProjectReplyOrigin } from '../lib/projectGroups'
+import { groupProjects, newThreadCheckout, withProjectReplyOrigin } from '../lib/projectGroups'
 import { AddToMachineDialog } from './AddToMachineDialog'
 import { extractChatReferences, type ChatReference } from '../../shared/chatReferences'
 import { resolveChatReference, resolveChatReferences } from '../utils/chatLinks'
@@ -2217,6 +2217,18 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     [projects, workspace.node]
   )
 
+  const toolbarGroups = useMemo(() => groupProjects(toolbarProjects), [toolbarProjects])
+  const selectedGroup = toolbarGroups.groups.find((group) => group.id === toolbarGroups.groupOf.get(workspace.projectId ?? ''))
+  const availableCheckouts = selectedGroup?.members.filter((checkout) => !checkout.offline && !checkout.notShared)
+
+  const pickToolbarProject = (next: ComposerWorkspace) => {
+    const group = toolbarGroups.groups.find((entry) => entry.id === next.projectId)
+    const checkout = group && newThreadCheckout(group, pane.getState().threads)
+    pickDraftProject(checkout && checkout.id !== next.projectId
+      ? workspaceWithProject(workspace, checkout.id, toolbarProjects)
+      : next)
+  }
+
   /** Sets the new chat's draft; a project picked on this computer is remembered for the next new thread. */
   const pickDraftProject = (next: ComposerWorkspace) => {
     setComposerWorkspaceDraft(activeThreadId, next)
@@ -2236,7 +2248,16 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   const selectRunOnDevice = (node: NodeId | undefined) => {
     if (node === workspace.node) return
     setSendError(null)
-    setComposerWorkspaceDraft(activeThreadId, workspaceOnDevice(workspace, projects, node))
+    const next = workspaceOnDevice(workspace, projects, node)
+    if (!node || !next.projectId) {
+      setComposerWorkspaceDraft(activeThreadId, next)
+      return
+    }
+    const destination = groupProjects(projects.filter((project) => project.node === node))
+    const groupId = destination.groupOf.get(next.projectId)
+    const group = destination.groups.find((entry) => entry.id === groupId)
+    const checkout = group && newThreadCheckout(group, pane.getState().threads)
+    setComposerWorkspaceDraft(activeThreadId, checkout ? { ...next, projectId: checkout.id } : next)
   }
 
   // The computer menu follows the draft's project. Add to machine can put it on a computer that does not have it yet.
@@ -2587,7 +2608,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
             workspace={workspace}
             disabled={workspaceLocked}
             device={composerDevice}
-            onChange={pickDraftProject}
+            onChange={pickToolbarProject}
             onOpenProject={openProjectForDraft}
             onError={setSendError}
           />
@@ -2674,7 +2695,8 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
             workspace={workspace}
             disabled={workspaceLocked}
             device={composerDevice}
-            onChange={(next) => setComposerWorkspaceDraft(activeThreadId, next)}
+            checkouts={availableCheckouts?.some((checkout) => checkout.id === workspace.projectId) ? availableCheckouts : undefined}
+            onChange={pickDraftProject}
             onPrivateChange={(localOnly) =>
               setComposerWorkspaceDraft(activeThreadId, workspaceWithPrivate(workspace, localOnly, projects.filter((entry) => !entry.node), privateDefaultMs))}
             onExpiryChange={(ms, stopsRun) => setComposerWorkspaceDraft(activeThreadId, workspaceWithExpiry(workspace, ms, stopsRun))}
