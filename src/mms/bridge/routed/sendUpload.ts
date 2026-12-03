@@ -155,14 +155,17 @@ export async function valueOfFile(path: string, changed: () => Error): Promise<S
  * fails is kept in `failed`: the lane ends with its own error, and the send ends with this one (a file changed or gone).
  */
 function rangedBytes(value: SendValue & { range: NonNullable<SendValue['range']> }, from: number, failed: { error?: unknown }): StagedBytes {
+  // Each attempt of the put reads afresh; only the latest one's failure is the send's (an earlier stream was refused).
+  let attempt = 0
   return {
     byteLength: value.size - from,
     async *chunks() {
+      const mine = ++attempt
       for (let at = from; at < value.size; at += SEND_READ_BYTES)
         try {
           yield await value.range(at, Math.min(value.size, at + SEND_READ_BYTES))
         } catch (error) {
-          failed.error = error
+          if (mine === attempt) failed.error = error
           throw error
         }
     }

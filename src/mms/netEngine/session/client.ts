@@ -323,7 +323,9 @@ export class EngineClient implements BridgeClient {
           const chunk = engineLimits().blobChunkBytes
           let sent = 0
           // Bytes in memory go as they are; bytes read a range at a time are read only as the link takes them.
-          for await (const read of bytes instanceof Uint8Array ? [bytes] : bytes.chunks())
+          // A stream refused while a read was pending is no longer this put's: a newer one sends instead.
+          for await (const read of bytes instanceof Uint8Array ? [bytes] : bytes.chunks()) {
+            if (!channel.isOpen()) return
             for (let at = 0; at < read.byteLength; at += chunk) {
               const part = read.subarray(at, at + chunk)
               sent += part.byteLength
@@ -333,6 +335,8 @@ export class EngineClient implements BridgeClient {
               await channel.drained()
               if (!channel.isOpen()) return
             }
+          }
+          if (!channel.isOpen()) return
           if (sent !== bytes.byteLength) throw new NetError('bad_request')
           channel.send({ t: 'commit' })
         }
@@ -565,7 +569,10 @@ export class EngineClient implements BridgeClient {
           }
         })
         opened.send(header, parts)
-        void Promise.resolve(options.after?.(opened)).catch(failed)
+        // What follows on a stream since refused and opened again (or ended) no longer decides the exchange.
+        void Promise.resolve(options.after?.(opened)).catch((error: unknown) => {
+          if (opened === channel) failed(error)
+        })
       }
       try {
         open()

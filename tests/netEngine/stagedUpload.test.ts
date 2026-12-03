@@ -34,7 +34,7 @@ const digest = (bytes: Uint8Array) => `blb_${createHash('sha256').update(bytes).
 /** A caller and an owner over an in-memory link; the owner's sends are held by a real `RoutedStaging`. */
 function pair(
   wrap?: (write: StagedWrite) => StagedWrite,
-  options: { stagedWrite?: boolean; unread?: boolean; slowMs?: number; limits?: { item?: number; caller?: number; total?: number; saveBytes?: number } } = {}
+  options: { stagedWrite?: boolean; unread?: boolean; slowMs?: number; refuse?: () => boolean; limits?: { item?: number; caller?: number; total?: number; saveBytes?: number } } = {}
 ) {
   // One chunk a part, so the saves fall where the test says.
   engineLimits().blobChunkBytes = P
@@ -72,6 +72,9 @@ function pair(
         })
   }
   const inbound: EngineConnection = Object.create(link.inbound)
+  // `refuse`: the owner refuses a stream before reading it, as a full connection does.
+  const refuse = options.refuse
+  if (refuse) inbound.onStream = (listener) => link.inbound.onStream((stream) => (refuse() ? stream.reset('refused_stream') : listener(stream)))
   // `unread`: the owner never reads what comes (it stopped answering, the link with it still up).
   if (options.unread) inbound.onStream = () => undefined
   // `slowMs`: a slow link, each chunk reaching the owner that long after the one before.
@@ -131,6 +134,38 @@ describe('a value sent with a message, on the bulk lane', () => {
     expect(error).toMatchObject({ code: 'conflict', details: { reason: 'stage_offset' } })
     expect(open(bytes).received).toBe(2 * P)
     await expect(client.putStaged(stage, 2 * P, bytes.subarray(2 * P))).resolves.toBe(bytes.length)
+  })
+
+  it.each(['an empty chunk', 'a failed read'])('sends from a newer stream once the pending read of a refused one settles with %s, which ends nothing', async (settles) => {
+    let refusals = 1
+    const { client, staging, caller, open } = pair(undefined, { refuse: () => refusals-- > 0 })
+    const bytes = Buffer.from(Array.from({ length: 3 * P + 7 }, (_, i) => (i * 11) % 251))
+    const { stage } = open(bytes)
+    // The first attempt's read waits until the second attempt starts; then it settles, with bytes or with an error.
+    let second!: () => void
+    const reopened = new Promise<void>((resolve) => (second = resolve))
+    let attempts = 0
+    const source = {
+      byteLength: bytes.length,
+      async *chunks() {
+        attempts += 1
+        if (attempts === 1) {
+          await reopened
+          await new Promise((resolve) => setTimeout(resolve, 20))
+          if (settles === 'a failed read') throw new Error('the first attempt read a file that changed')
+          yield new Uint8Array(0)
+          yield bytes.subarray(0, P)
+          throw new Error('the first attempt read a file that changed')
+        }
+        second()
+        await new Promise((resolve) => setTimeout(resolve, 60))
+        yield bytes.subarray(0, 2 * P)
+        yield bytes.subarray(2 * P)
+      }
+    }
+    await expect(client.putStaged(stage, 0, source)).resolves.toBe(bytes.length)
+    expect(attempts).toBe(2)
+    expect((await staging.resolve(caller, [stage], 'orchestrator.send')).get(stage)!.equals(bytes)).toBe(true)
   })
 
   it('keeps waiting while the owner keeps saying it holds more, however long it takes in all', async () => {
