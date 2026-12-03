@@ -56,6 +56,18 @@
       "expiresAt": "2026-12-03T14:31:41.386Z"
     },
     {
+      "task": "fix-stuck-update-issue",
+      "session": "LAPTOP-HIEROJK7-a5b18c",
+      "machine": "LAPTOP-HIEROJK7",
+      "branch": "fix-stuck-update-issue",
+      "paths": [
+        "src/main/browser/AttachedBrowserHost.ts",
+        "tests/platformAttachedBrowserHost.test.ts"
+      ],
+      "claimedAt": "2026-12-03T16:20:12.374Z",
+      "expiresAt": "2026-12-03T18:20:12.374Z"
+    },
+    {
       "task": "fix-thread-title-naming",
       "session": "Animatrix-cd3453",
       "machine": "Animatrix",
