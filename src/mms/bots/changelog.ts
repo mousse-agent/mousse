@@ -283,6 +283,12 @@ export const BOT_CHANGELOG: readonly BotChangelogEntry[] = [
     id: 52,
     date: '2026-12-03',
     text: "A turn another of your owner's bots' message started acts on your owner's threads as a wake does, on the work it was given: it is no longer read-only. A subagent of your work can message your owner's other bots (thread_send to bot:<name>) as the work can. Older notes that say otherwise are out of date."
+  },
+  {
+    id: 53,
+    date: '2026-12-03',
+    text: 'bot_schedule_add takes say in any turn, not only one your owner’s message or tap started: use it for a task your owner authorized, including standing work.',
+    gone: [/say is only available in a turn your owner/i, /only a turn your owner’s message or tap started can set a fixed line/i]
   }
 ]
 
