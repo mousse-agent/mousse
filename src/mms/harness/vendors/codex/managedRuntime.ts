@@ -194,6 +194,23 @@ const MODEL_RETRY_MS = 60_000
  * credential change stops them all, a revision a reconfiguration replaced included.
  */
 const revisions = new Map<string, Set<CodexProviderService>>()
+/** In-flight direct one-shot controllers per managed entry (across revisions), aborted on sign-out, account switch, or stop. */
+const directOneShotControllers = new Map<string, Set<AbortController>>()
+
+function trackDirectOneShot(key: string, controller: AbortController): () => void {
+  let set = directOneShotControllers.get(key)
+  if (!set) directOneShotControllers.set(key, (set = new Set()))
+  set.add(controller)
+  return () => {
+    const current = directOneShotControllers.get(key)
+    current?.delete(controller)
+    if (current && !current.size) directOneShotControllers.delete(key)
+  }
+}
+
+function abortDirectOneShots(key: string, reason: string): void {
+  for (const controller of directOneShotControllers.get(key) ?? []) controller.abort(new Error(reason))
+}
 
 function trackRevision(key: string, service: CodexProviderService): void {
   let set = revisions.get(key)
@@ -207,8 +224,9 @@ function untrackRevision(key: string, service: CodexProviderService): void {
   if (set && !set.size) revisions.delete(key)
 }
 
-/** Stops every revision's app-servers and awaits their exit; rejects when any of them could not be stopped. */
+/** Stops every revision's app-servers and direct one-shots and awaits exit; rejects when any process could not be stopped. */
 async function stopEveryRevision(key: string): Promise<void> {
+  abortDirectOneShots(key, 'account_changed')
   const results = await Promise.allSettled([...(revisions.get(key) ?? [])].map((service) => service.stopAll('account_changed')))
   const failed = results.find((result): result is PromiseRejectedResult => result.status === 'rejected')
   if (failed) throw failed.reason
@@ -335,6 +353,7 @@ export function createManagedCodexRuntime(context: DriverContext, deps: ManagedC
   })
   const codex = service
   trackRevision(servicesKey, codex)
+  const ownDirectOneShots = new Set<AbortController>()
   clearModelsOnChange = () => {
     signedIn = undefined
     discovery = {}
@@ -489,25 +508,35 @@ export function createManagedCodexRuntime(context: DriverContext, deps: ManagedC
         const modelId = known?.id ?? (baseId === 'default' ? undefined : baseId)
         if (!modelId)
           throw harnessAppError({ code: 'model_unavailable', message: `Codex does not list ${baseId}. Refresh models or choose another title model in Settings → Agents.` })
-        const access = await auth.access(undefined, signal)
-        const directImages = known?.images ? wire.images : undefined
-        const defaultEffort = (spec.task === 'title' || spec.task === 'branch_name')
-          ? lowestReasoningLevel(known?.efforts)
-          : known?.defaultEffort
-        const result = await runCodexResponsesOneShot({
-          model: modelId,
-          effort: effort ?? defaultEffort,
-          token: access.accessToken,
-          baseUrl: deps.baseUrl ?? CHATGPT_API_BASE_URL,
-          system: wire.system,
-          prompt: wire.prompt,
-          ...(directImages?.length ? { images: directImages } : {}),
-          events
-        }, signal, deps.responsesStream)
-        return result.text
+        const controller = new AbortController()
+        ownDirectOneShots.add(controller)
+        const untrack = trackDirectOneShot(servicesKey, controller)
+        const combined = AbortSignal.any([signal, controller.signal])
+        try {
+          const access = await auth.access(undefined, combined)
+          const directImages = known?.images ? wire.images : undefined
+          const defaultEffort = (spec.task === 'title' || spec.task === 'branch_name')
+            ? lowestReasoningLevel(known?.efforts)
+            : known?.defaultEffort
+          const result = await runCodexResponsesOneShot({
+            model: modelId,
+            effort: effort ?? defaultEffort,
+            token: access.accessToken,
+            baseUrl: deps.baseUrl ?? CHATGPT_API_BASE_URL,
+            system: wire.system,
+            prompt: wire.prompt,
+            ...(directImages?.length ? { images: directImages } : {}),
+            events
+          }, combined, deps.responsesStream)
+          return result.text
+        } finally {
+          ownDirectOneShots.delete(controller)
+          untrack()
+        }
       }
     },
     stop: () => {
+      for (const controller of ownDirectOneShots) controller.abort(new Error('Codex provider is stopped'))
       // The gateway stops a runtime once its turns end, the newest one included (removal, shutdown).
       // It stays tracked until its last process has exited: a credential change meanwhile still
       // stops and awaits it before anything is revoked.

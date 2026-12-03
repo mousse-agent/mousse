@@ -107,8 +107,10 @@ export function SettingsModelPicker({
     setOpen(false)
     buttonRef.current?.focus()
   }
-  const choose = (nextProviderId: string, nextModelId: string, nextInstanceId?: string) =>
+  const choose = (nextProviderId: string, nextModelId: string, nextInstanceId?: string) => {
     onSelect(nextProviderId, pickedSelection(nextModelId), nextInstanceId)
+    if (!selectEffort) close()
+  }
 
   const footerEnd = clear ? (
     <button type="button" className={`model-picker-clear${clearActive ? ' selected' : ''}`} title={clear.title} aria-pressed={clearActive}

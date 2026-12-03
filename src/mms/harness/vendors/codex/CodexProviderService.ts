@@ -2712,21 +2712,28 @@ export class CodexProviderService {
         const route = this.agreedRoute()!
         const read = routeTable(route, readCodexConfig(this.codexHome()))
         if (!read.ok) throw harnessAppError({ code: 'signed_out', message: read.message })
+        this.secrets.add(read.table.key)
         const known = baseId === 'default' ? cachedModels[0] : cachedModels.find((model) => model.id === baseId)
         const modelId = known?.id ?? (baseId === 'default' ? undefined : baseId)
         if (!modelId)
           throw harnessAppError({ code: 'model_unavailable', message: `Codex does not list ${baseId}. Refresh models or choose another title model in Settings → Agents.` })
         const directImages = known?.images ? wire.images : undefined
-        return await runCodexResponsesOneShot({
-          model: modelId,
-          effort: effort ?? namingEffortFromOption(spec, known) ?? known?.defaultEffort,
-          token: read.table.key,
-          baseUrl: read.table.baseUrl,
-          system: wire.system,
-          prompt: wire.prompt,
-          ...(directImages?.length ? { images: directImages } : {}),
-          events
-        }, signal, this.dependencies.responsesStream)
+        const controller = new AbortController()
+        this.controllers.add(controller)
+        try {
+          return await runCodexResponsesOneShot({
+            model: modelId,
+            effort: effort ?? namingEffortFromOption(spec, known) ?? known?.defaultEffort,
+            token: read.table.key,
+            baseUrl: read.table.baseUrl,
+            system: wire.system,
+            prompt: wire.prompt,
+            ...(directImages?.length ? { images: directImages } : {}),
+            events
+          }, AbortSignal.any([signal, controller.signal]), this.dependencies.responsesStream)
+        } finally {
+          this.controllers.delete(controller)
+        }
       }
       if (!this.signedInAsChecked()) throw harnessAppError({ code: 'signed_out', message: this.signInMessage() })
       const reserved = new Set<string>()

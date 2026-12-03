@@ -539,4 +539,25 @@ describe('managed Codex: direct one-shot', () => {
     expect(requests[0]!.options).toMatchObject({ maxRetries: 0, cacheRetention: 'none', reasoningEffort: 'low' })
     expect(typeof requests[0]!.options.apiKey).toBe('string')
   })
+
+  it('aborts an in-flight managed direct one-shot when signing out', async () => {
+    issuer.onModels = () => ({ status: 200, body: { models: [{ slug: 'gpt-6.2-sol', display_name: 'GPT-6.2-Sol', visibility: 'list', multi_agent_version: 'v2' }] } })
+    let seenSignal: AbortSignal | undefined
+    const responsesStream = vi.fn((_model: unknown, _context: unknown, options: { signal: AbortSignal }) => {
+      seenSignal = options.signal
+      return createAssistantMessageEventStream()
+    }) as unknown as CodexResponsesStream
+    const { runtime, auth } = setup(undefined, {}, { responsesStream })
+    await signIn(issuer, auth, alice)
+    await runtime.refreshModels!()
+    const pending = runtime.oneShotTransport!({ model: 'gpt-6.2-sol', task: 'title' }).send(
+      { model: 'gpt-6.2-sol', system: 'Name the chat.', prompt: 'Fix build' },
+      { activity: () => {}, text: () => {}, tool: () => {}, launching: () => {}, sending: () => {} },
+      new AbortController().signal
+    ).then(() => undefined, (error) => error)
+    await vi.waitFor(() => expect(seenSignal).toBeDefined())
+    await runtime.signOut!()
+    expect(await pending).toBeInstanceOf(Error)
+    expect(seenSignal!.aborted).toBe(true)
+  })
 })

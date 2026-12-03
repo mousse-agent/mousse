@@ -1689,6 +1689,37 @@ describe('CodexProviderService options (managed Codex)', () => {
         ].join('\n'))
         await expect(send(reloaded, { model: 'gpt-6.2-sol', task: 'title', system: 's', prompt: 'p' })).rejects.toMatchObject({ code: 'signed_out' })
         expect(requests).toHaveLength(2)
+
+        // stopAll() cancels an in-flight custom-route direct one-shot.
+        writeFileSync(join(routeHome, 'config.toml'), [
+          'model_provider = "cliproxy"',
+          '[model_providers.cliproxy]',
+          'name = "CLIProxy"',
+          `base_url = "${baseUrl}"`,
+          'wire_api = "responses"',
+          `experimental_bearer_token = "${token}"`
+        ].join('\n'))
+        let seenSignal: AbortSignal | undefined
+        const stalled = new CodexProviderService(home, questions, {
+          launch: server.launch,
+          responsesStream: vi.fn((_model: unknown, _context: unknown, options: { signal: AbortSignal }) => {
+            seenSignal = options.signal
+            return createAssistantMessageEventStream()
+          }) as unknown as CodexResponsesStream,
+          fetch: vi.fn(async () => new Response(JSON.stringify({ data: [] }), { status: 200 })) as unknown as typeof fetch
+        }, {
+          dir: join(home, 'providers', 'codex-route'),
+          env: () => ({ CODEX_HOME: routeHome }),
+          launch: () => ({ binaryPath: binary }),
+          signedOut: () => signedOut,
+          modelRoute: () => route
+        })
+        services.push(stalled)
+        const pending = send(stalled, { model: 'gpt-6.2-sol', task: 'title', system: 's', prompt: 'p' }).then(() => undefined, (error) => error)
+        await vi.waitFor(() => expect(seenSignal).toBeDefined())
+        await stalled.stopAll('The model provider changed.')
+        expect(await pending).toBeInstanceOf(Error)
+        expect(seenSignal!.aborted).toBe(true)
         } finally {
           rmSync(routeHome, { recursive: true, force: true })
         }

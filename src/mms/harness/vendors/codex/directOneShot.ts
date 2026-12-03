@@ -73,8 +73,8 @@ export async function runCodexDirectOneShot(
     baseUrl: request.baseUrl ?? CHATGPT_CODEX_BASE_URL,
     input: images.length ? ['text', 'image'] : ['text'],
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-    // No reasoning field unless an effort is named: the backend then uses the model's own default.
-    reasoning: false,
+    // Only set `reasoning` when `none` is requested so `openai-codex-responses` sends `{ effort: "none" }` without `summary`.
+    reasoning: request.effort === 'none',
     contextWindow: 0,
     maxTokens: 0
   }
@@ -87,7 +87,7 @@ export async function runCodexDirectOneShot(
     transport: 'sse',
     maxRetries: 0,
     cacheRetention: 'none',
-    ...(request.effort ? { reasoningEffort: request.effort as never } : {})
+    ...(request.effort && request.effort !== 'none' ? { reasoningEffort: request.effort as never } : {})
   })
   return consumeCodexOneShotStream(stream, events, signal)
 }
