@@ -71,7 +71,7 @@ function hello(lane: 'chat' | 'run', catalogue: 'search' | 'use_tool') {
     nativeNames: (tools) => ({ ok: true, names: [...tools] }), remaining: { deadlineMs: 60_000 },
     botTools: {
       workWaiting: lane === 'run', escalate: true, consult: false, memory: true, scheduled: false, frontDesk: lane === 'chat', watcherStart: lane === 'chat',
-      threads: 'all', profiler: true, themes: true, owner: true, tasks: true, images: true, applets: true, subagents: lane === 'run', questions: true, cards: true, bots: true, catalogue
+      threads: 'all', profiler: true, themes: true, owner: true, images: true, applets: true, subagents: lane === 'run', questions: true, cards: true, bots: true, catalogue
     }
   })
   if (!compiled.ok) throw new Error(compiled.error.message)

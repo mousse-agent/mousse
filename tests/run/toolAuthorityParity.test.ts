@@ -81,13 +81,13 @@ const BROWSER = { mode: 'structured', vision: false, execution: { threadId: THRE
 
 const CHAT_BOT_TOOLS: CompileInput['botTools'] = {
   workWaiting: false, escalate: true, consult: false, memory: true, scheduled: false, frontDesk: true, watcherStart: true, threads: 'all', profiler: true,
-  themes: true, owner: true, tasks: true, images: false, applets: true, subagents: false, questions: true, cards: true, bots: true
+  themes: true, owner: true, images: false, applets: true, subagents: false, questions: true, cards: true, bots: true
 }
 const JOB_BOT_TOOLS: CompileInput['botTools'] = {
   workWaiting: false, escalate: true, consult: false, memory: true, scheduled: true, frontDesk: false, watcherStart: false, threads: 'all', profiler: true,
-  themes: true, owner: true, tasks: true, images: false, applets: true, subagents: true, questions: false, cards: true, bots: false
+  themes: true, owner: true, images: false, applets: true, subagents: true, questions: false, cards: true, bots: false
 }
-const SUBAGENT_BOT_TOOLS: CompileInput['botTools'] = { escalate: false, consult: false, subagent: true, threads: 'all', profiler: true, tasks: true }
+const SUBAGENT_BOT_TOOLS: CompileInput['botTools'] = { escalate: false, consult: false, subagent: true, threads: 'all', profiler: true }
 
 const KINDS: Record<string, () => TurnKind> = {
   'person, Ask': () => ({ turn: {}, permissionMode: 'ask' }),

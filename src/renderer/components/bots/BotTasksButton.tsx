@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { BotTaskItem } from '../../../shared/bots/personal/chat'
+import type { BotItemState } from '../../../shared/bots/personal/items'
 import { RowTodo } from '../../lib/icons'
 import { scaleMotionMs } from '../../lib/motion'
 import { todoProgress, todoStatus, type TodoEntry } from '../../lib/todoList'
@@ -12,9 +13,29 @@ const CLOSE_MS = 120
 /** How long hiding or showing the checklist takes at Normal speed; keep in step with botTasks.css. */
 const REVEAL_MS = 200
 
-/** A bot's checklist (`task_create`, `task_update`) as to-do rows. */
+const ITEM_STAGE_LABEL: Record<BotItemState, string> = {
+  todo: 'To do',
+  investigating: 'Investigating',
+  building: 'Building',
+  in_dev: 'In dev',
+  approved: 'Approved',
+  waiting: 'Waiting',
+  done: 'Done',
+  dropped: 'Dropped'
+}
+
+/** A bot's checklist (open items, or `task_create` from older services) as to-do rows. */
 export function botTaskEntries(tasks: readonly BotTaskItem[] | undefined): TodoEntry[] {
-  return (tasks ?? []).map((task) => ({ id: task.id, text: task.text, status: todoStatus(task.status), ...(task.note ? { note: task.note } : {}) }))
+  return (tasks ?? []).map((task) => {
+    const label = task.stage && Object.prototype.hasOwnProperty.call(ITEM_STAGE_LABEL, task.stage) ? ITEM_STAGE_LABEL[task.stage] : undefined
+    return {
+      id: task.id,
+      text: task.text,
+      status: todoStatus(task.status),
+      ...(label ? { label } : {}),
+      ...(task.note ? { note: task.note } : {})
+    }
+  })
 }
 
 /**
