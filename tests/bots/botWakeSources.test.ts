@@ -1,10 +1,13 @@
 /**
  * What a bot's wakes read from the rest of Mousse: a thread as it stands (gone, out of sight, archived, working, idle),
- * a pull request through the owner's project of that repository, and how a bot names a pull request.
+ * a pull request through the owner's project of that repository, and how a bot names a pull request. A wake on a thread
+ * is decided here for bots and threads alike: on its turn's end, or on its archive.
  */
 import { describe, expect, it } from 'vitest'
-import { pullRequestStateOf, pullRequestWakeEvent, pullRequestWakeHappened, wakeThreadState, type WakePullRequestState, type WakeThreadDeps } from '../../src/mms/bots/wakeSources'
-import { pullRequestOf, wakeFiredLabel, wakeInput } from '../../src/shared/bots/personal/wakes'
+import { pullRequestStateOf, pullRequestWakeEvent, pullRequestWakeHappened, threadWakeEvent, threadWakeOutcome, wakeThreadState, type WakePullRequestState, type WakeThreadDeps, type WakeThreadState } from '../../src/mms/bots/wakeSources'
+import { pendingWakeKey, pullRequestOf, wakeEventLabel, wakeFiredLabel, wakeInput, type BotWakeEvent, type BotWakeFired } from '../../src/shared/bots/personal/wakes'
+
+type ThreadWakeEvent = Extract<BotWakeEvent, { kind: 'thread' }>
 
 describe('a thread as a wake sees it', () => {
   const deps = (over: Partial<WakeThreadDeps> = {}): WakeThreadDeps => ({
@@ -174,5 +177,71 @@ describe('review wakes detect edited reviews and PR comments while skipping own 
 
     const reviewFired = { kind: 'pr' as const, repo: 'acme/app', number: 2603, state: 'review' as const, reviewState: 'changes_requested' as const, reviewer: 'kim', edited: true }
     expect(wakeFiredLabel(reviewFired)).toBe('Following up · acme/app#2603 · review updated: changes requested')
+  })
+})
+
+describe('a wake on a thread: its turn\'s end, or its archive (on: archived)', () => {
+  const clock = () => '10:00'
+  const seen: Record<string, WakeThreadState> = {
+    running: { state: 'running', title: 'Fix login', runId: 'r1' },
+    idle: { state: 'idle', title: 'Fix login', lastRun: { status: 'completed' } },
+    archived: { state: 'archived', title: 'Fix login' },
+    deleted: { state: 'deleted' },
+    unreachable: { state: 'unreachable' }
+  }
+
+  // Setting it: the thread as it stands then. An archive wake takes a working or idle thread and waits for no run.
+  it.each<[string, 'archived' | undefined, ThreadWakeEvent | string]>([
+    ['running', undefined, { kind: 'thread', threadId: 't1', title: 'Fix login', runId: 'r1' }],
+    ['idle', undefined, "isn't working now"],
+    ['archived', undefined, 'is archived'],
+    ['deleted', undefined, 'is deleted'],
+    ['unreachable', undefined, 'not available to you'],
+    ['running', 'archived', { kind: 'thread', threadId: 't1', title: 'Fix login', on: 'archived' }],
+    ['idle', 'archived', { kind: 'thread', threadId: 't1', title: 'Fix login', on: 'archived' }],
+    ['archived', 'archived', 'is archived'],
+    ['deleted', 'archived', 'is deleted'],
+    ['unreachable', 'archived', 'not available to you']
+  ])('set on a %s thread, on: %s', (state, on, expected) => {
+    const event = threadWakeEvent({ threadId: 't1', ...(on ? { on } : {}) }, seen[state], clock)
+    if (typeof expected === 'string') expect(event).toEqual({ problem: expect.stringContaining(expected) })
+    else expect(event).toEqual(expected)
+  })
+
+  it('refuses an on that is not for a thread', () => {
+    expect(threadWakeEvent({ threadId: 't1', on: 'merged' as never }, seen.running, clock)).toEqual({ problem: expect.stringContaining('on is archived') })
+  })
+
+  // What it waits for, by how the thread stands when looked at: an archive wake ignores its turns ending.
+  const turnWake: ThreadWakeEvent = { kind: 'thread', threadId: 't1', title: 'Fix login', runId: 'r1' }
+  const archiveWake: ThreadWakeEvent = { kind: 'thread', threadId: 't1', title: 'Fix login', on: 'archived' }
+  it.each<[string, ThreadWakeEvent, BotWakeFired | undefined]>([
+    ['running', turnWake, undefined],
+    ['idle', turnWake, { kind: 'thread', threadId: 't1', status: 'completed', title: 'Fix login' }],
+    ['archived', turnWake, { kind: 'ended', reason: 'thread_archived' }],
+    ['deleted', turnWake, { kind: 'ended', reason: 'thread_deleted' }],
+    ['unreachable', turnWake, { kind: 'ended', reason: 'unreachable' }],
+    ['running', archiveWake, undefined],
+    ['idle', archiveWake, undefined],
+    ['archived', archiveWake, { kind: 'thread', threadId: 't1', status: 'archived', archived: true, title: 'Fix login' }],
+    ['deleted', archiveWake, { kind: 'ended', reason: 'thread_deleted' }],
+    ['unreachable', archiveWake, { kind: 'ended', reason: 'unreachable' }]
+  ])('a %s thread, waiting for %o', (state, event, expected) => {
+    expect(threadWakeOutcome(event, seen[state])).toEqual(expected)
+  })
+
+  it('says it waits for the archive, and that it was archived', () => {
+    expect(wakeEventLabel(archiveWake)).toBe('when "Fix login" is archived')
+    expect(wakeEventLabel(turnWake)).toBe('when "Fix login" finishes')
+    const fired = threadWakeOutcome(archiveWake, seen.archived)!
+    expect(wakeFiredLabel(fired)).toBe('Following up · "Fix login" archived')
+    const text = wakeInput({ thread: true, brief: 'Clean up its branch', setAt: '2026-12-03T10:00:00Z', event: archiveWake, fired, clock })
+    expect(text).toContain('thread t1 was archived.')
+    expect(text).not.toContain('finished its turn')
+  })
+
+  it('a wake on the archive and one on the turn\'s end of the same thread are not duplicates', () => {
+    const setAt = '2026-12-03T10:00:00.000Z', dueAt = '2026-12-04T10:00:00.000Z'
+    expect(pendingWakeKey('Check it', archiveWake, dueAt, setAt)).not.toBe(pendingWakeKey('Check it', { ...archiveWake, on: undefined }, dueAt, setAt))
   })
 })

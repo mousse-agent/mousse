@@ -75,6 +75,29 @@ describe('a wake on a thread whose run ends while its turn still holds the threa
     expect(bots).toHaveBeenCalledWith(worker.id, expect.objectContaining({ status: 'failed' }))
   }, 60_000)
 
+  it('a wake on the thread\'s archive sleeps through its run ending and fires the moment the thread is archived', async () => {
+    const services = profile()
+    const watcher = services.threads.createThread('Reviewer')
+    const worker = services.threads.createThread('Port the parser')
+    const first = await running(services, worker.id, 'first')
+    services.threadWakes.start()
+    const set = await services.threadWakes.add(watcher.id, { brief: 'Delete the parser port branch.', event: { kind: 'thread', threadId: worker.id, on: 'archived' } })
+    const settle = async () => { for (let i = 0; i < 5; i++) await new Promise((resolve) => setImmediate(resolve)) }
+    const wakeRows = () => services.runEngine.inbox.listForThread(watcher.id).filter(isThreadWakeRow)
+
+    services.runEngine.markTerminal(first, 'completed')
+    await settle()
+    expect(wakeRows()).toEqual([])
+    expect(services.threadWakes.list(watcher.id).map((wake) => wake.waitsFor)).toEqual(['when "Port the parser" is archived'])
+
+    // No tick runs here: the archive itself looks at the wake.
+    await services.orchestrator.archiveThread(worker.id, true)
+    await settle()
+    expect(wakeRows().map((row) => [(row.payload as ThreadWakePayload).wakeId, (row.payload as ThreadWakePayload).label]))
+      .toEqual([[set.wakeId, 'Following up · "Port the parser" archived']])
+    expect(services.threadWakes.list(watcher.id)).toEqual([])
+  }, 60_000)
+
   it('waits for the run that worked when it was set: a queued message taken back does not wake it, and that run\'s end does', async () => {
     const services = profile()
     const watcher = services.threads.createThread('Reviewer')

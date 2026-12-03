@@ -15,7 +15,7 @@ import { botScheduleProblem, schedulePrompt } from '../../../scheduled/botJobs'
 import { BOT_LIST_TOOL, BOT_SEND_TOOL, MAX_BOT_EXCHANGE_MESSAGES, MAX_BOT_MESSAGE_CHARS } from '../../../../shared/bots/personal/botMessages'
 import { BOT_OFFER_TOOL, MAX_OFFER_CHARS, MAX_OFFER_TO_CHARS } from '../../../../shared/bots/personal/offers'
 import { BOT_SERVER_ASK_SCHEMA_TEXT } from '../../../../shared/bots/personal/localServers'
-import { DEFAULT_EVENT_WAKE_HOURS, pullRequestOf, SILENT_REPLY, WATCH_REQUEST_REPLAYED } from '../../../../shared/bots/personal/wakes'
+import { DEFAULT_EVENT_WAKE_HOURS, PR_WAKE_ON, pullRequestOf, SILENT_REPLY, THREAD_WAKE_ON, WAKE_ON_DESCRIPTION, WAKE_ON_PROBLEM, wakeOnFits, WATCH_REQUEST_REPLAYED, type PullRequestWakeOn, type ThreadWakeOn } from '../../../../shared/bots/personal/wakes'
 import { DEFAULT_WATCHER_MINUTES, MAX_WATCHER_MINUTES } from '../../../bots/watchers'
 import { TERMINAL_READ_DEFAULT_LINES, TERMINAL_READ_MAX_LINES, terminalPage } from '../../../terminals/terminalText'
 import type { BotActivityContext, BotActivitySink, BotToolHost, BotWorkModel } from '../../../bots/seams'
@@ -316,28 +316,28 @@ export const BOT_TOOLS: Tool[] = [
   },
   {
     name: 'work_wait',
-    description: 'Wait in this work for a time (inMinutes or at), a thread going idle, or a pull request merge, checks or review, then carry on here with what you have seen. why says what to do then. End your turn after setting it. Chat uses wake; runs started by hand and subagents cannot wait.',
+    description: 'Wait in this work for a time (inMinutes or at), a thread going idle or being archived (on: archived), or a pull request merge, checks or review, then carry on here with what you have seen. why says what to do then. End your turn after setting it. Chat uses wake; runs started by hand and subagents cannot wait.',
     parameters: Type.Object({
       why: Type.String({ description: 'What you will do then, standing on its own, as a note to yourself.' }),
       inMinutes: Type.Optional(Type.Number({ description: 'Minutes from now.' })),
       at: Type.Optional(Type.String({ description: 'Local date and time, like 2026-11-14T09:00.' })),
-      thread: Type.Optional(Type.String({ description: 'Wake when this thread finishes its turn: its id, from thread_list. Needs "use your threads".' })),
+      thread: Type.Optional(Type.String({ description: 'Wake when this thread finishes its turn (or, with on: archived, when it is archived): its id, from thread_list. Needs "use your threads".' })),
       pr: Type.Optional(Type.String({ description: "Wait on this pull request: \"owner/repo#12\" or its link. Its repository must be one of your owner's projects in Mousse." })),
-      on: Type.Optional(Type.Union([Type.Literal('merged'), Type.Literal('checks'), Type.Literal('review')], { description: 'With pr only: merged (default), reported checks settled (including approval waits), or a new submitted review or new/edited PR comment from others beyond what was seen when this wake was set.' })),
+      on: Type.Optional(Type.Union([...PR_WAKE_ON, ...THREAD_WAKE_ON].map((on) => Type.Literal(on)), { description: WAKE_ON_DESCRIPTION })),
       hours: Type.Optional(Type.Number({ description: `With thread or pr: how many hours to wait for it before you wake anyway (default ${DEFAULT_EVENT_WAKE_HOURS}).` }))
     })
   },
   {
     name: 'wake',
-    description: `Wake yourself up later to carry on, here in this chat, without your owner writing: at a time (inMinutes or at), when a thread finishes its turn (thread: its id), or on a pull request (pr, with on: merged, checks or review; merged by default). Use PR wakes for checks and reviews instead of a background command. Checks settle when none are queued or running; checks waiting for approval are reported too. Review wakes fire on new submitted reviews (by anyone, including your owner's account: do not post a review to trigger your own wake) and on new or edited PR comments from others (including review bots that edit a summary comment, skipping review-triggered acknowledgement replies). Checks describe only the rollup GitHub currently reports, which may omit required checks or briefly show the previous head after a push; read the framed head commit before acting. Use it whenever you are waiting on something (a pull request, a nightly build, a thread you started) instead of checking on a schedule or promising to look later. brief is what you will do then, standing on its own: you see it with what happened. A wake on a thread or pull request gives up after hours (default ${DEFAULT_EVENT_WAKE_HOURS}) or when the pull request is closed or the thread archived or deleted, and you still wake once and are told why. A duplicate pending wake is refused. You can set the same wake again after it fires or is cancelled. Your wake-ups are listed and cancelled with reminder_list and reminder_cancel. Tell your owner in a few words what you'll follow up on.`,
+    description: `Wake yourself up later to carry on, here in this chat, without your owner writing: at a time (inMinutes or at), on a thread (thread: its id; when its running turn ends by default, or with on: archived when it is archived, working or idle), or on a pull request (pr, with on: merged, checks or review; merged by default). Use PR wakes for checks and reviews instead of a background command. Checks settle when none are queued or running; checks waiting for approval are reported too. Review wakes fire on new submitted reviews (by anyone, including your owner's account: do not post a review to trigger your own wake) and on new or edited PR comments from others (including review bots that edit a summary comment, skipping review-triggered acknowledgement replies). Checks describe only the rollup GitHub currently reports, which may omit required checks or briefly show the previous head after a push; read the framed head commit before acting. Use it whenever you are waiting on something (a pull request, a nightly build, a thread you started) instead of checking on a schedule or promising to look later. brief is what you will do then, standing on its own: you see it with what happened. A wake on a thread or pull request gives up after hours (default ${DEFAULT_EVENT_WAKE_HOURS}) or when the pull request is closed or the thread deleted (or archived, for a wake on its turn), and you still wake once and are told why. A duplicate pending wake is refused. You can set the same wake again after it fires or is cancelled. Your wake-ups are listed and cancelled with reminder_list and reminder_cancel. Tell your owner in a few words what you'll follow up on.`,
     parameters: Type.Object({
       brief: Type.String({ description: 'What you will do then, standing on its own, as a note to yourself.' }),
       ask: Type.Optional(Type.String({ description: 'The saved ask this wake will continue.' })),
       inMinutes: Type.Optional(Type.Number({ description: 'Minutes from now.' })),
       at: Type.Optional(Type.String({ description: 'Local date and time, like 2026-11-14T09:00.' })),
-      thread: Type.Optional(Type.String({ description: 'Wake when this thread finishes its turn: its id, from thread_list. Needs "use your threads".' })),
+      thread: Type.Optional(Type.String({ description: 'Wake when this thread finishes its turn (or, with on: archived, when it is archived): its id, from thread_list. Needs "use your threads".' })),
       pr: Type.Optional(Type.String({ description: "Wait on this pull request: \"owner/repo#12\" or its link. Its repository must be one of your owner's projects in Mousse." })),
-      on: Type.Optional(Type.Union([Type.Literal('merged'), Type.Literal('checks'), Type.Literal('review')], { description: 'With pr only: merged (default), reported checks settled (including approval waits), or a new submitted review or new/edited PR comment from others beyond what was seen when this wake was set.' })),
+      on: Type.Optional(Type.Union([...PR_WAKE_ON, ...THREAD_WAKE_ON].map((on) => Type.Literal(on)), { description: WAKE_ON_DESCRIPTION })),
       hours: Type.Optional(Type.Number({ description: `With thread or pr: how many hours to wait for it before you wake anyway (default ${DEFAULT_EVENT_WAKE_HOURS}).` }))
     })
   },
@@ -1211,7 +1211,7 @@ export function botTools(deps?: () => BotAppToolDeps | undefined): MousseTool[] 
         const timed = args.inMinutes !== undefined || args.at !== undefined
         if ([timed, args.thread !== undefined, args.pr !== undefined].filter(Boolean).length !== 1)
           return error('Give one of: inMinutes or at (a time), thread (a thread id) or pr (a pull request).')
-        if (args.on !== undefined && (args.pr === undefined || !['merged', 'checks', 'review'].includes(String(args.on)))) return error('on needs pr and is merged, checks or review.')
+        if (!wakeOnFits(args.on, timed ? 'time' : args.thread !== undefined ? 'thread' : 'pr')) return error(WAKE_ON_PROBLEM)
         const hours = typeof args.hours === 'number' ? { hours: args.hours } : {}
         let input: Parameters<NonNullable<BotToolHost['wakes']>['add']>[2]
         if (timed) {
@@ -1222,11 +1222,11 @@ export function botTools(deps?: () => BotAppToolDeps | undefined): MousseTool[] 
           if (typeof args.thread !== 'string' || !args.thread.trim()) return error("thread is a thread's id, from thread_list.")
           // The owner's threads are theirs to share: a bot waits on one only while it may read them.
           if (!ctx.turn.bot?.appTools?.has('thread_wait')) return error('Waiting for a thread needs "use your threads": ask for it with permission_ask (the tool threads).')
-          input = { brief, event: { kind: 'thread', threadId: args.thread.trim() }, ...hours }
+          input = { brief, event: { kind: 'thread', threadId: args.thread.trim(), ...(args.on ? { on: args.on as ThreadWakeOn } : {}) }, ...hours }
         } else {
           const pr = pullRequestOf(args.pr)
           if (!pr) return error('pr is a pull request as "owner/repo#12", or its link.')
-          input = { brief, event: { kind: 'pr', ...pr, ...(args.on ? { on: args.on as 'merged' | 'checks' | 'review' } : {}) }, ...hours }
+          input = { brief, event: { kind: 'pr', ...pr, ...(args.on ? { on: args.on as PullRequestWakeOn } : {}) }, ...hours }
         }
         try {
           const added = await wakes.wait!(call.botId, call.activationId, input)
@@ -1253,7 +1253,7 @@ export function botTools(deps?: () => BotAppToolDeps | undefined): MousseTool[] 
         const timed = args.inMinutes !== undefined || args.at !== undefined
         if ([timed, args.thread !== undefined, args.pr !== undefined].filter(Boolean).length !== 1)
           return error('Give one of: inMinutes or at (a time), thread (a thread id) or pr (a pull request).')
-        if (args.on !== undefined && (args.pr === undefined || !['merged', 'checks', 'review'].includes(String(args.on)))) return error('on needs pr and is merged, checks or review.')
+        if (!wakeOnFits(args.on, timed ? 'time' : args.thread !== undefined ? 'thread' : 'pr')) return error(WAKE_ON_PROBLEM)
         const hours = typeof args.hours === 'number' ? { hours: args.hours } : {}
         let input: Parameters<NonNullable<BotToolHost['wakes']>['add']>[2]
         if (timed) {
@@ -1264,11 +1264,11 @@ export function botTools(deps?: () => BotAppToolDeps | undefined): MousseTool[] 
           if (typeof args.thread !== 'string' || !args.thread.trim()) return error("thread is a thread's id, from thread_list.")
           // The owner's threads are theirs to share: a bot waits on one only while it may read them.
           if (!ctx.turn.bot?.appTools?.has('thread_wait')) return error('Waiting for a thread needs "use your threads": ask for it with permission_ask (the tool threads).')
-          input = { brief, event: { kind: 'thread', threadId: args.thread.trim() }, ...hours }
+          input = { brief, event: { kind: 'thread', threadId: args.thread.trim(), ...(args.on ? { on: args.on as ThreadWakeOn } : {}) }, ...hours }
         } else {
           const pr = pullRequestOf(args.pr)
           if (!pr) return error('pr is a pull request as "owner/repo#12", or its link.')
-          input = { brief, event: { kind: 'pr', ...pr, ...(args.on ? { on: args.on as 'merged' | 'checks' | 'review' } : {}) }, ...hours }
+          input = { brief, event: { kind: 'pr', ...pr, ...(args.on ? { on: args.on as PullRequestWakeOn } : {}) }, ...hours }
         }
         try {
           const added = await wakes.add(call.botId, call.activationId, {

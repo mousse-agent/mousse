@@ -9,13 +9,16 @@ import { notice, quoted, type NoticePart } from '../../mousseContext'
  */
 
 /**
- * What a wake waits for, besides a time: a thread's run finishing, a pull request merging, or a background command the
- * bot started (`watch_start`) ending, printing a line that matches, or reaching its time limit.
+ * What a wake waits for, besides a time: a thread's run finishing or the thread being archived, a pull request merging, or
+ * a background command the bot started (`watch_start`) ending, printing a line that matches, or reaching its time limit.
  */
 export type BotWakeEvent =
-  /** `runId`: the run that worked when the wake was set, whose end it waits for (absent on older wakes: any run's end). */
-  | { kind: 'thread'; threadId: string; title?: string; runId?: string }
-  | { kind: 'pr'; repo: string; number: number; on?: 'merged' | 'checks' | 'review'; reviewAfter?: { at: string | null; ids: string[] } }
+  /**
+   * `runId`: the run that worked when the wake was set, whose end it waits for (absent on older wakes: any run's end).
+   * `on: 'archived'`: it waits for the thread to be archived instead, whatever its turns do (no `runId`).
+   */
+  | { kind: 'thread'; threadId: string; title?: string; runId?: string; on?: ThreadWakeOn }
+  | { kind: 'pr'; repo: string; number: number; on?: PullRequestWakeOn; reviewAfter?: { at: string | null; ids: string[] } }
   /**
    * `held`: Mousse's runner keeps it for the owner's card because the sandbox can't start, so it has not started.
    * `allowed`: the owner let it run outside the sandbox from that card, once or from now on, and it started at `startedAt`.
@@ -23,12 +26,34 @@ export type BotWakeEvent =
    */
   | { kind: 'watcher'; title: string; command: string; startedBy?: string; resultMessageId?: string; match?: string; minutes: number; held?: true; allowed?: 'once' | 'kept' | 'kept_direct'; startedAt?: string }
 
+/** What a wake on a pull request waits for (`on`); merged when left out. */
+export const PR_WAKE_ON = ['merged', 'checks', 'review'] as const
+export type PullRequestWakeOn = (typeof PR_WAKE_ON)[number]
+/** What a wake on a thread waits for besides its turn's end (`on`), which it waits for when left out. */
+export const THREAD_WAKE_ON = ['archived'] as const
+export type ThreadWakeOn = (typeof THREAD_WAKE_ON)[number]
+
+/** Whether `on`, as a tool was given it, fits a wake on a pull request (`pr`) or a thread (`thread`); none fits a time. */
+export function wakeOnFits(on: unknown, target: 'pr' | 'thread' | 'time'): boolean {
+  if (on === undefined) return true
+  if (target === 'pr') return (PR_WAKE_ON as readonly unknown[]).includes(on)
+  if (target === 'thread') return (THREAD_WAKE_ON as readonly unknown[]).includes(on)
+  return false
+}
+
+/** The refusal for an `on` that doesn't fit (`wakeOnFits`). */
+export const WAKE_ON_PROBLEM = 'on goes with pr (merged, checks or review) or with thread (archived).'
+
+/** The `on` parameter of the wake tools, said once for the thread's and the bot's. */
+export const WAKE_ON_DESCRIPTION = 'With pr: merged (default), reported checks settled (including approval waits), or review: a new submitted review or new/edited PR comment from others beyond what was seen when this wake was set. With thread: archived, to wake when that thread is archived instead of when its turn ends (the default); it may be working or idle.'
+
 export const MAX_WATCHER_COMMAND_CHARS = 2_000
 export const WATCHER_TAIL_CHARS = 1_500
 
 /** What happened: the event, with its fixed fields, or why it ended without it. */
 export type BotWakeFired =
-  | { kind: 'thread'; threadId: string; status: string; title?: string }
+  /** `archived`: the thread was archived (a wake with `on: 'archived'`); `status` is then `archived`. */
+  | { kind: 'thread'; threadId: string; status: string; title?: string; archived?: true }
   | { kind: 'pr'; repo: string; number: number; state: 'merged'; title?: string }
   | { kind: 'pr'; repo: string; number: number; state: 'checks'; passed: number; failed: number; failedNames: string[]; waiting?: number; waitingNames?: string[]; headSha?: string; title?: string }
   | { kind: 'pr'; repo: string; number: number; state: 'review'; reviewState: 'approved' | 'changes_requested' | 'commented'; reviewer: string; edited?: boolean; comment?: boolean; title?: string }
@@ -84,7 +109,8 @@ export function pendingWakeKey(brief: string, event: BotWakeEvent | null, dueAt:
   if (!event) return JSON.stringify([words, 'time', dueAt])
   const waitMs = Date.parse(dueAt) - Date.parse(setAt)
   switch (event.kind) {
-    case 'thread': return JSON.stringify([words, event.kind, event.threadId, event.runId, waitMs])
+    // A wake for the archive and one for the turn's end on the same thread are different wakes.
+    case 'thread': return JSON.stringify([words, event.kind, event.threadId, event.runId, waitMs, ...(event.on ? [event.on] : [])])
     case 'pr': return JSON.stringify([words, event.kind, event.repo.toLowerCase(), event.number, event.on ?? 'merged', waitMs])
     case 'watcher': return JSON.stringify([words, event.kind, event.command, event.match, event.minutes])
   }
@@ -117,7 +143,7 @@ export function pullRequestOf(given: unknown): { repo: string; number: number } 
 export function wakeEventLabel(event: BotWakeEvent): string {
   if (event.kind === 'pr') return event.on === 'checks' ? `when ${event.repo}#${event.number}'s checks finish` : event.on === 'review' ? `when ${event.repo}#${event.number} is reviewed` : `when ${event.repo}#${event.number} merges`
   if (event.kind === 'watcher') return `when "${event.title}" ends`
-  return `when ${event.title ? `"${event.title}"` : `thread ${event.threadId}`} finishes`
+  return `when ${event.title ? `"${event.title}"` : `thread ${event.threadId}`} ${event.on === 'archived' ? 'is archived' : 'finishes'}`
 }
 
 const END_WORDS: Record<BotWakeEndReason, string> = {
@@ -186,7 +212,7 @@ export function wakeFiredLabel(fired: BotWakeFired | null): string {
     }
     return `Following up · ${pr} merged`
   }
-  if (fired.kind === 'thread') return `Following up · ${fired.title ? `"${fired.title}"` : 'thread'} ${fired.status === 'completed' ? 'finished' : fired.status}`
+  if (fired.kind === 'thread') return `Following up · ${fired.title ? `"${fired.title}"` : 'thread'} ${fired.archived ? 'archived' : fired.status === 'completed' ? 'finished' : fired.status}`
   if (fired.kind === 'watcher') return `Following up · "${fired.title}" ${watcherHow(fired)}`
   return `Following up · ${wakeEndWords(fired.reason)}`
 }
@@ -261,7 +287,7 @@ export function wakeInput(input: { brief: string; setAt: string; event: BotWakeE
     parts.push(`${what} you set at ${set}: pull request ${fired.repo}#${fired.number} merged.`)
     if (fired.title) parts.push(quoted('pull request title', fired.title))
   } else if (fired?.kind === 'thread') {
-    parts.push(`${what} you set at ${set}: thread ${fired.threadId} finished its turn (status: ${fired.status}).`)
+    parts.push(fired.archived ? `${what} you set at ${set}: thread ${fired.threadId} was archived.` : `${what} you set at ${set}: thread ${fired.threadId} finished its turn (status: ${fired.status}).`)
     if (fired.title) parts.push(quoted('thread title', fired.title))
   } else if (fired?.kind === 'watcher') {
     const watcher = input.event.kind === 'watcher' ? input.event : undefined

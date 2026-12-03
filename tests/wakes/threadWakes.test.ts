@@ -257,6 +257,43 @@ describe('thread wake-ups', () => {
     expect(h.posts[1]!.payload.text).toContain("ended without it: it didn't happen in time.")
   })
 
+  it('a wake on a thread\'s archive is set on an idle thread, sleeps through its turns ending, and fires when it is archived', async () => {
+    const h = make()
+    h.wakes.start()
+    h.threads.set('t2', { state: 'idle', title: 'Port the parser', lastRun: { status: 'completed' } })
+    const set = await h.wakes.add('t1', { brief: 'Delete its branch', event: { kind: 'thread', threadId: 't2', on: 'archived' } })
+    expect(set.label).toBe('when "Port the parser" is archived')
+    // The same brief on the same thread's turn is another wake, not a duplicate.
+    h.threads.set('t2', { state: 'running', title: 'Port the parser' })
+    await h.wakes.add('t1', { brief: 'Delete its branch', event: { kind: 'thread', threadId: 't2' } })
+    h.threads.set('t2', { state: 'idle', title: 'Port the parser', lastRun: { status: 'completed' } })
+    h.wakes.threadRunEnded('t2', { status: 'completed' })
+    await settle()
+    expect(h.posts.map((post) => post.payload.label)).toEqual(['Following up · "Port the parser" finished'])
+    await h.advance(THREAD_WAKE_TICK_MS)
+    expect(h.posts).toHaveLength(1)
+    expect(h.wakes.list('t1').map((wake) => wake.waitsFor)).toEqual(['when "Port the parser" is archived'])
+
+    h.threads.set('t2', { state: 'archived', title: 'Port the parser' })
+    h.wakes.threadRunEnded('t2')
+    await settle()
+    expect(h.posts.map((post) => post.payload.label)).toEqual(['Following up · "Port the parser" finished', 'Following up · "Port the parser" archived'])
+    expect(h.posts[1]!.payload.text).toContain('thread t2 was archived.')
+    expect(h.wakes.list('t1')).toEqual([])
+  })
+
+  it('a wake on a thread\'s archive is refused on a thread already archived, and gives up when it is deleted', async () => {
+    const h = make()
+    h.wakes.start()
+    h.threads.set('t2', { state: 'archived' })
+    await expect(h.wakes.add('t1', { brief: 'A', event: { kind: 'thread', threadId: 't2', on: 'archived' } })).rejects.toThrow('is archived')
+    h.threads.set('t2', { state: 'idle' })
+    await h.wakes.add('t1', { brief: 'A', event: { kind: 'thread', threadId: 't2', on: 'archived' } })
+    h.threads.set('t2', { state: 'deleted' })
+    await h.advance(THREAD_WAKE_TICK_MS)
+    expect(h.posts[0]!.payload.text).toContain('ended without it: the thread was deleted.')
+  })
+
   it('cancel removes one wake; a Stop cancels all of a thread\'s and, when told, tells its agent quietly once', async () => {
     const h = make()
     h.wakes.start()

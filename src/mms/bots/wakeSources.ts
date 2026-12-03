@@ -5,7 +5,7 @@ import {
   type PullRequestComment,
   type PullRequestReview
 } from '../../shared/pullRequests'
-import { wakeCheckNames, type BotWakeEvent, type BotWakeFired } from '../../shared/bots/personal/wakes'
+import { wakeCheckNames, wakeOnFits, type BotWakeEvent, type BotWakeFired } from '../../shared/bots/personal/wakes'
 
 /**
  * What a bot's wakes wait on, read from the rest of Mousse (`BotEngineHost.wakeThread`, `pullRequestState`): a thread of
@@ -129,12 +129,15 @@ type PullRequestWakeEvent = Extract<BotWakeEvent, { kind: 'pr' }>
 
 /**
  * A wake on a thread as it is kept, once the thread is one it may wait on and is working now (with its title); or why
- * not, in words for the agent. `clock` says a time as the agent reads it.
+ * not, in words for the agent. One for the archive (`on: 'archived'`) takes a thread working or idle, and waits for no
+ * run. `clock` says a time as the agent reads it.
  */
-export function threadWakeEvent(event: Pick<ThreadWakeEvent, 'threadId'>, seen: WakeThreadState | undefined, clock: (iso: string) => string): ThreadWakeEvent | { problem: string } {
+export function threadWakeEvent(event: Pick<ThreadWakeEvent, 'threadId' | 'on'>, seen: WakeThreadState | undefined, clock: (iso: string) => string): ThreadWakeEvent | { problem: string } {
   if (!seen) return { problem: 'Wake-ups on threads can\'t be set here.' }
+  if (!wakeOnFits(event.on, 'thread')) return { problem: 'With thread, on is archived, or left out to wake when its turn ends.' }
   if (seen.state === 'unreachable') return { problem: `Thread ${event.threadId} is not available to you.` }
   if (seen.state === 'archived' || seen.state === 'deleted') return { problem: `Thread ${event.threadId} is ${seen.state}.` }
+  if (event.on === 'archived') return { kind: 'thread', threadId: event.threadId, ...(seen.title ? { title: seen.title.slice(0, 120) } : {}), on: 'archived' }
   if (seen.state === 'idle') return { problem: `Thread ${event.threadId} isn't working now${seen.lastRun ? `: its last turn ended ${seen.lastRun.status}${seen.lastRun.endedAt ? ` at ${clock(seen.lastRun.endedAt)}` : ''}` : ''}. Read it instead of waiting for it.` }
   return { kind: 'thread', threadId: event.threadId, ...(seen.title ? { title: seen.title.slice(0, 120) } : {}), ...(seen.runId ? { runId: seen.runId } : {}) }
 }
@@ -192,7 +195,7 @@ function reviewActivityItems(read: WakePullRequestState): ReviewActivityItem[] {
  * this computer's clock says.
  */
 export function pullRequestWakeEvent(event: Pick<PullRequestWakeEvent, 'repo' | 'number' | 'on'>, read: WakePullRequestState | { none: true } | { problem: string }, whose: string): PullRequestWakeEvent | { problem: string } {
-  if (event.on !== undefined && !['merged', 'checks', 'review'].includes(event.on)) return { problem: 'on is merged, checks or review.' }
+  if (!wakeOnFits(event.on, 'pr')) return { problem: 'on is merged, checks or review.' }
   if ('none' in read) return { problem: `${event.repo} is not one of ${whose} projects in Mousse, so its pull requests can't be watched.` }
   if ('problem' in read) return { problem: `${event.repo}#${event.number} couldn't be read: ${read.problem}` }
   if (read.state === 'merged') return { problem: `${event.repo}#${event.number} is merged already.` }
@@ -204,13 +207,21 @@ export function pullRequestWakeEvent(event: Pick<PullRequestWakeEvent, 'repo' | 
   return { kind: 'pr', repo: event.repo, number: event.number, ...(event.on ? { on: event.on } : {}), ...(event.on === 'review' ? { reviewAfter } : {}) }
 }
 
-/** What happened to a wake's thread by now, or undefined while it still works (or can't be read now). */
+/**
+ * What happened to a wake's thread by now, or undefined while it still works (or can't be read now). A wake for the
+ * archive (`on: 'archived'`) fires once the thread is archived; its turns ending leave it waiting.
+ */
 export function threadWakeOutcome(event: ThreadWakeEvent, seen: WakeThreadState | undefined): BotWakeFired | undefined {
-  if (!seen || seen.state === 'running') return undefined
+  if (!seen) return undefined
+  const title = seen.title ?? event.title
+  if (event.on === 'archived') {
+    if (seen.state === 'archived') return { kind: 'thread', threadId: event.threadId, status: 'archived', archived: true, ...(title ? { title: title.slice(0, 120) } : {}) }
+    if (seen.state === 'running' || seen.state === 'idle') return undefined
+  }
+  if (seen.state === 'running') return undefined
   if (seen.state === 'unreachable') return { kind: 'ended', reason: 'unreachable' }
   if (seen.state === 'archived') return { kind: 'ended', reason: 'thread_archived' }
   if (seen.state === 'deleted') return { kind: 'ended', reason: 'thread_deleted' }
-  const title = seen.title ?? event.title
   return { kind: 'thread', threadId: event.threadId, status: seen.lastRun?.status ?? 'completed', ...(title ? { title: title.slice(0, 120) } : {}) }
 }
 

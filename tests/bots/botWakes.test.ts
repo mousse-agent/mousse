@@ -152,6 +152,26 @@ describe('a wake on an event', () => {
     expect(prepared.prompt).toContain('Read what it changed and sum it up.')
   })
 
+  it('on a thread\'s archive: set on an idle thread, sleeps through its runs ending, fires when it is archived', async () => {
+    const turn = await chat('Tell me when the login thread is archived', 'm1')
+    thread = { state: 'idle', title: 'Fix login', lastRun: { status: 'completed' } }
+    const set = await wake(turn.activation.id, { brief: 'Tidy up after it.', event: { kind: 'thread', threadId: 't1', on: 'archived' } })
+    await finish(f, turn.payload, 'completed', { text: 'I\'ll tell you.' })
+    expect(set.label).toBe('when "Fix login" is archived')
+    f.bots.threadRunEnded('t1', { status: 'completed' })
+    await flush()
+    await fireDue()
+    expect(wakeTurn(set.wakeId)).toBeUndefined()
+    thread = { state: 'archived', title: 'Fix login' }
+    f.bots.threadRunEnded('t1')
+    await flush()
+    await fireDue()
+    const row = wakeTurn(set.wakeId)!
+    expect(labelOf(set.wakeId)).toBe('Following up · "Fix login" archived')
+    const { prepared } = await start(f, row.id)
+    expect(prepared.prompt).toContain('thread t1 was archived.')
+  })
+
   it('on a pull request: fires when it merges, reading it at most every two minutes', async () => {
     const turn = await chat('Tell me when #12 merges', 'm1')
     const set = await wake(turn.activation.id, { brief: 'Tell them it shipped.', event: { kind: 'pr', repo: 'acme/app', number: 12 } })

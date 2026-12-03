@@ -8,7 +8,9 @@ import {
   wakeFiredLabel,
   wakeInput,
   type BotWakeEvent,
-  type BotWakeFired
+  type BotWakeFired,
+  type PullRequestWakeOn,
+  type ThreadWakeOn
 } from '../../shared/bots/personal/wakes'
 import { notice } from '../../shared/mousseContext'
 import { atomicWriteJsonSync } from '../data/AtomicFs'
@@ -24,7 +26,7 @@ import { WakeDetector, type WakeCheckOnly } from './wakeDetector'
 
 /**
  * A thread agent's wake-ups (`wake`): it carries on later in its own thread without the person writing, at a time, when
- * another thread finishes its turn, or when a pull request merges, its checks settle or it gets a review. The same tool,
+ * another thread finishes its turn or is archived, or when a pull request merges, its checks settle or it gets a review. The same tool,
  * limits and decisions as a personal bot's wakes (`shared/bots/personal/wakes`, `bots/wakeSources`); only where they are
  * kept and how they are said differ:
  *
@@ -141,7 +143,7 @@ export class ThreadWakes {
    * `wake`: thread `threadId`'s agent carries on later, at `dueAt` or once `event` happens (giving up after `hours`).
    * Throws `ThreadWakeError`, in words for the agent, when it can't be set.
    */
-  async add(threadId: string, input: { brief: string; dueAt?: string; event?: { kind: 'thread'; threadId: string } | { kind: 'pr'; repo: string; number: number; on?: 'merged' | 'checks' | 'review' }; hours?: number }): Promise<{ wakeId: string; dueAt: string; label: string }> {
+  async add(threadId: string, input: { brief: string; dueAt?: string; event?: { kind: 'thread'; threadId: string; on?: ThreadWakeOn } | { kind: 'pr'; repo: string; number: number; on?: PullRequestWakeOn }; hours?: number }): Promise<{ wakeId: string; dueAt: string; label: string }> {
     const brief = input.brief.trim()
     if (!brief) throw new ThreadWakeError('A wake-up needs a brief: what you will do then.')
     if (brief.length > MAX_WAKE_BRIEF_CHARS) throw new ThreadWakeError(`Keep the brief to ${MAX_WAKE_BRIEF_CHARS.toLocaleString('en-US')} characters: say what to do more briefly, then try again.`)
