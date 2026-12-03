@@ -810,7 +810,7 @@ export class BotChatService {
    * message (`BotEngine.threadMessage` with `tagged`), named by that computer's node and the thread's id there, held to
    * that computer's limit (`from`). Answered once the turn is queued; a retry under the same id is `replayed`.
    */
-  async threadMessageAccept(input: { botId: string; thread: { node: string; threadId: string; title: string }; message: string; messageId: string; from: BotOwnerTurn }): Promise<{ replayed?: true }> {
+  async threadMessageAccept(input: { botId: string; thread: { node: string; threadId: string; title: string }; message: string; messageId: string; from: BotOwnerTurn & { checkedWriters?: readonly string[] } }): Promise<{ replayed?: true }> {
     const sent = await this.engine.threadMessage(input.botId, qualifyId(input.thread.node, input.thread.threadId), {
       message: input.message, title: input.thread.title, requestKey: input.messageId, tagged: true, device: input.from
     })
@@ -1148,17 +1148,21 @@ export class BotChatService {
    * owner's threads only (`BotEngine.ownerTurn`).
    */
   async withdrawQueued(lost: (botId: string, node: string) => boolean): Promise<number> {
-    let withdrawn = 0
+    const cancellations: Promise<boolean>[] = []
     for (const botId of this.engine.botIds())
       for (const row of this.store.laneActivations(botId, 'chat', ['queued'])) {
-        const node = row.trigger.kind === 'manual' && memoryLaneOf(row) === 'chat' ? row.trigger.owner?.node : undefined
-        if (!node || !lost(botId, node)) continue
-        await this.engine.stop(row.id)
-        if (this.store.activation(row.id)?.status !== 'cancelled') continue
-        this.engine.chat.post({ botId, author: 'bot', kind: 'notice', text: NOT_DELIVERED_TEXT, activationId: row.id, lane: 'chat', id: `bm_${row.id}_withdrawn` })
-        withdrawn += 1
+        if (row.trigger.kind !== 'manual') continue
+        const ownerNode = memoryLaneOf(row) === 'chat' ? row.trigger.owner?.node : undefined
+        const nodes = row.trigger.threadMessageNodes ?? (ownerNode ? [ownerNode] : [])
+        if (!nodes.some((node) => lost(botId, node))) continue
+        // stop cancels synchronously before it yields. Cancel every affected row before the first stop pumps the lane.
+        cancellations.push(this.engine.stop(row.id).then(() => {
+          if (this.store.activation(row.id)?.status !== 'cancelled') return false
+          this.engine.chat.post({ botId, author: 'bot', kind: 'notice', text: NOT_DELIVERED_TEXT, activationId: row.id, lane: 'chat', id: `bm_${row.id}_withdrawn` })
+          return true
+        }))
       }
-    return withdrawn
+    return (await Promise.all(cancellations)).filter(Boolean).length
   }
 
   /** `bots.chat.stop`: the chat lane's activation stops. */

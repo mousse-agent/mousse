@@ -2300,7 +2300,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * Why the bot cannot run is returned, not thrown, so the message is still kept; `startQueuedChat`
    * starts the activation after the commit.
    */
-  queueChatInTx(botId: string, key: string, input: string, activationId: string, owner?: BotOwnerTurn, options?: { fromBot?: BotMessageSender; fromThread?: BotThreadSender; fast?: boolean; spoken?: true; issued?: BotIssuedFor; workReply?: { workId: string; dispatch: number } }): BotEngineError | undefined {
+  queueChatInTx(botId: string, key: string, input: string, activationId: string, owner?: BotOwnerTurn, options?: { fromBot?: BotMessageSender; fromThread?: BotThreadSender; threadMessageNodes?: readonly string[]; fast?: boolean; spoken?: true; issued?: BotIssuedFor; workReply?: { workId: string; dispatch: number } }): BotEngineError | undefined {
     if (this.store.activationByKey(key)) return undefined
     let admitted: ReturnType<BotEngine['admissible']>
     try {
@@ -2318,6 +2318,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       ...(saved ? { owner: saved } : {}),
       ...(options?.fromBot ? { fromBot: options.fromBot } : {}),
       ...(options?.fromThread ? { fromThread: options.fromThread } : {}),
+      ...(options?.threadMessageNodes?.length ? { threadMessageNodes: options.threadMessageNodes } : {}),
       ...(options?.fast ? { fast: true } : {}),
       ...(options?.spoken ? { spoken: true } : {}),
       ...(options?.issued ? { issued: options.issued } : {}),
@@ -11572,7 +11573,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * that can't run now; or
    * `MAX_BOT_MESSAGES_UNANSWERED_BY_OWNER` of its messages since the owner last wrote, with no person in between.
    */
-  async threadMessage(botId: string, threadId: string, input: { message: string; title: string; requestKey: string; tagged?: true; device?: BotOwnerTurn; from?: readonly string[] }): Promise<{ bot: string; replayed: boolean }> {
+  async threadMessage(botId: string, threadId: string, input: { message: string; title: string; requestKey: string; tagged?: true; device?: BotOwnerTurn & { checkedWriters?: readonly string[] }; from?: readonly string[] }): Promise<{ bot: string; replayed: boolean }> {
     const registry = this.store.registry(botId)
     if (!registry || registry.deletedAt) throw new BotEngineError('bot_not_found', `${input.tagged ? 'That bot is gone' : 'The bot that started this thread was deleted'}, so nothing was sent. Ask the user with question_ask if you need an answer.`)
     let name = 'The bot'
@@ -11587,6 +11588,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     // A tag a person on another computer sent (`from`): each such computer must reach the bot here as any call of theirs
     // must, and the turn is held to the narrowest of their limits.
     const fromDevice = input.from?.length ? this.taggedFromDevice(botId, name, input.from) : undefined
+    const threadMessageNodes = new Set([...(input.from ?? []), ...(input.device?.checkedWriters ?? [])])
+    if (input.device?.node) threadMessageNodes.add(input.device.node)
     const rowPrefix = `${WAKE_LINE_PREFIX}threadmsg_${threadId}_`
     const sent = this.store.chatRowsAfter(botId, rowPrefix, this.store.ownerLastWroteSeq(botId))
     if (sent >= MAX_BOT_MESSAGES_UNANSWERED_BY_OWNER)
@@ -11598,7 +11601,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       const job = device ? undefined : this.store.latestJobOn(botId, threadId)
       const fromThread = { threadId, title: jobLine(input.title, 200) }
       const messageInput = threadMessageInput({ threadId, title: input.title, message: input.message, ...(input.tagged ? { tagged: true as const } : {}) })
-      const error = this.queueChatInTx(botId, key, messageInput, activationId, device ?? (job ? this.jobDevice(job) : undefined), { fromThread })
+      const error = this.queueChatInTx(botId, key, messageInput, activationId, device ?? (job ? this.jobDevice(job) : undefined), {
+        fromThread, threadMessageNodes: [...threadMessageNodes].sort()
+      })
       // Keep the same id prefix for the flood guard. Older notice rows still stay out of sight.
       if (!error) this.chat.post({ id: `${rowPrefix}${activationId}`, botId, author: 'bot', kind: 'text', text: input.message.trim(), external: true, quiet: true, lane: 'chat' })
       return error
@@ -15896,12 +15901,12 @@ export function memoryLaneOf(row: ActivationStart): BotLane {
 }
 
 /**
- * The device a queued notice is held to, as one key (`BotEngine.noticeBatchInTx`): its node, limit and whether it only
- * reads (`savedDevice`); empty for none. Notices batch together only with the same key.
+ * Notices batch together only when their device limits and the devices required for delivery match.
  */
 function noticeDeviceKey(row: Pick<BotActivationRow, 'trigger'>): string {
   const device = row.trigger.kind === 'manual' ? savedDevice(row.trigger.owner) : undefined
-  return device ? JSON.stringify([device.node ?? null, device.limit, device.readOnly === true]) : ''
+  const threadMessageNodes = row.trigger.kind === 'manual' ? row.trigger.threadMessageNodes : undefined
+  return device ? JSON.stringify([device.node ?? null, device.limit, device.readOnly === true, threadMessageNodes]) : ''
 }
 
 
