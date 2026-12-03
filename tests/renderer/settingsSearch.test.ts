@@ -61,9 +61,7 @@ describe('the settings search', () => {
     for (const title of ['Models', 'Context', 'Subagents', 'Automations']) {
       expect(searchSettings(title, PAGES).find((result) => result.section === 'agents')?.title, title).toBe(title)
     }
-    expect(searchSettings('at most', PAGES)[0]).toEqual({ title: 'At most', section: 'agents', anchor: 'agents-automations-active' })
     expect(searchSettings('minutes apart', PAGES)[0]).toMatchObject({ title: 'At least', anchor: 'agents-automations-interval' })
-    expect(searchSettings('end after', PAGES)[0]).toMatchObject({ title: 'End after', anchor: 'agents-automations-lifetime' })
     expect(searchSettings('cache time', PAGES)[0]).toMatchObject({ title: 'Cache time', anchor: 'agents-cache-time' })
     // Old titles still find the renamed rows.
     expect(searchSettings('own worktree', PAGES)[0]).toMatchObject({ title: 'Worktree per subagent' })
@@ -87,7 +85,7 @@ describe('the settings search', () => {
     const root = createRoot(host)
     document.body.append(host)
     act(() => root.render(createElement(AgentsSettings, { settings: getDefaultSettings(), options: { themes: [], accentColors: [], llmProviders: [], agentTypes: [] }, projects: [], updateSettings: async () => {} })))
-    for (const anchor of ['agents-automations-active', 'agents-automations-interval', 'agents-automations-lifetime', 'agents-automations', 'agents-subagents']) {
+    for (const anchor of ['agents-automations-interval', 'agents-automations', 'agents-subagents']) {
       expect(revealSettingsAnchor(host, anchor), anchor).toBe(true)
     }
     act(() => root.unmount())

@@ -3,7 +3,7 @@ import { permissionAboveCeiling, permissionsAfterEdit } from '../../../scheduled
 import type { JobSchedule, ScheduledJob } from '../../../../shared/types'
 import { AGENT_JOB_LIMIT_DEFAULTS, type AgentJobLimits } from '../../../../shared/agentJobLimits'
 import { isLocalOnlyThread } from '../../../../shared/threadLineage'
-import { agentJobExpiry, isActiveAgentJob, isExpired } from '../../../scheduled/agentJobLimits'
+import { isExpired } from '../../../scheduled/agentJobLimits'
 import { runNowRefusal } from '../../../scheduled/runNowRefusal'
 import { cronProblem, minCronGapMinutes } from '../../../scheduled/computeNextRun'
 import { asCreateScheduledJobInput, asScheduledJobPatch } from '../../../protocol/validators'
@@ -27,7 +27,7 @@ export const SCHEDULE_DELETE_RECEIPT = 'schedule_delete'
 function scheduleSchema(minMinutes: number) {
   return {
     type: 'object',
-    description: `When the job runs. kind "interval": minutes (at least ${minMinutes}). kind "cron": expr with exactly five fields whose minute field is a fixed list such as "0" or "15,45", with runs at least ${minMinutes} minutes apart. kind "once": runAt, an ISO date. kind "manual": no clock; schedule_run starts it.`,
+    description: `When the job runs. kind "interval": minutes (at least ${minMinutes}). kind "cron": expr with exactly five fields with runs at least ${minMinutes} minutes apart. kind "once": runAt, an ISO date. kind "manual": no clock; schedule_run starts it.`,
     properties: {
       kind: { type: 'string', enum: ['once', 'interval', 'cron', 'manual'] },
       minutes: { type: 'integer', minimum: minMinutes },
@@ -94,8 +94,8 @@ function refuseForbidden(args: Record<string, unknown>): void {
 
 /**
  * The cadence rules for jobs an agent makes: nothing more often than every `minMinutes` (the profile's
- * `scheduled.agentJobMinIntervalMinutes` as it is now). A cron expression has exactly five fields and a fixed list of
- * minutes that far apart (`*` and steps in the minute field would fire every minute); above an hour, the hours it
+ * `scheduled.agentJobMinIntervalMinutes` as it is now). A cron expression has exactly five fields and uses a fixed
+ * list of minutes that far apart when the minimum is above a minute. Above an hour, the hours it
  * names must keep its runs that far apart too.
  */
 export function scheduleRefusal(schedule: JobSchedule, minMinutes: number): string | undefined {
@@ -104,6 +104,7 @@ export function scheduleRefusal(schedule: JobSchedule, minMinutes: number): stri
   if (schedule.kind !== 'cron') return undefined
   const fields = (schedule.expr ?? '').trim().split(/\s+/).filter(Boolean)
   if (fields.length !== 5) return 'A cron expression needs exactly five fields: minute hour day-of-month month day-of-week.'
+  if (minMinutes === 1) return cronProblem(schedule.expr ?? '')
   if (!/^\d{1,2}(,\d{1,2})*$/.test(fields[0])) return 'The minute field of a cron expression must be a fixed list of minutes such as "0" or "15,45"; "*", ranges and steps are not allowed.'
   const minutes = [...new Set(fields[0].split(',').map(Number))].sort((a, b) => a - b)
   if (minutes.some((minute) => minute > 59)) return 'The minute field of a cron expression must be between 0 and 59.'
@@ -120,23 +121,12 @@ export function scheduleRefusal(schedule: JobSchedule, minMinutes: number): stri
   return undefined
 }
 
-/**
- * When an agent's job ends, as the agent asked (`expiresAt`): a time to come, never later than the end it may give. A new
- * job ends at most the profile's lifetime from now; a job that already has an end may be brought forward, never pushed
- * back (only a person extends a job past its lifetime); a job without an end (a person's, or one a person kept) may be
- * given one. Undefined when the call does not name it.
- */
-function expiryOf(value: unknown, latest: string | undefined, lifetimeDays: number): string | undefined {
-  if (value === undefined) return undefined
-  if (value === null) {
-    if (latest === undefined) return undefined
-    throw new Error('A job\'s end cannot be removed by an agent: only a person keeps a job past its lifetime.')
-  }
+/** The optional end of a job. Null clears an existing end. */
+function expiryOf(value: unknown): string | null | undefined {
+  if (value === undefined || value === null) return value
   const at = typeof value === 'string' ? Date.parse(value) : NaN
   if (!Number.isFinite(at)) throw new Error('expiresAt must be an ISO date and time.')
   if (at <= Date.now()) throw new Error('expiresAt must be in the future.')
-  if (latest !== undefined && at > Date.parse(latest))
-    throw new Error(`expiresAt can be at most ${latest}: a job made by an agent lasts ${lifetimeDays} ${lifetimeDays === 1 ? 'day' : 'days'}, and only a person extends it.`)
   return new Date(at).toISOString()
 }
 
@@ -158,10 +148,8 @@ function permissionFieldsAfterAgentEdit(job: ScheduledJob, editor: PermissionMod
  * personal bot sees and changes only the jobs it made ("schedule work in your threads"). A job an agent creates is made
  * at once. It runs no wider than the agent that made or last changed it (its ceiling is that agent's permission mode,
  * recorded on the job, and a change never raises it), cannot be started by input from outside (no webhook or pull
- * request trigger), ends after the profile's lifetime for such jobs unless a person extends it, and counts against a
- * profile-wide cap. The three limits are settings only a person changes (`schedules.jobLimits`, read at every use, so the
- * tool text and checks follow a change at once; no tool writes them). Offered over MCP only, like the other tools that
- * act on the profile.
+ * request trigger), and has an end only when one is set. A person sets the minimum cadence, which the tools read at
+ * each call. Offered over MCP only.
  */
 /** A private thread's job runs only in a private thread, never in new threads that are shared. */
 const PRIVATE_JOB_REFUSAL = 'This is a private thread: a job that makes a new thread for each run would share that thread with the user\'s other devices. Give threadId (a private thread) so the job runs there.'
@@ -306,16 +294,7 @@ export function scheduleTools(host: AppToolHost, engine: RunEngine): MousseTool[
     }))
   })
 
-  /** The profile-wide cap on active agent-made jobs, counted from the saved jobs so a restart does not reset it. */
-  const assertRoomForAnotherJob = (): void => {
-    const active = schedules.list().filter(isActiveAgentJob).length
-    const { maxActive } = limitsNow()
-    if (active >= maxActive)
-      throw new Error(`The profile already has ${active} active jobs made by agents (the limit is ${maxActive}). Pause one with schedule_pause, wait for one to end, or ask the user.`)
-  }
-  /** Resumes a paused job; one an agent made counts against the cap again, so it needs room. */
   const resume = (job: ScheduledJob): ScheduledJob => {
-    if (job.createdBy && !isActiveAgentJob(job)) assertRoomForAnotherJob()
     const resumed = schedules.resume(job.id)
     if (!resumed) throw new Error(`Job ${job.id} no longer exists.`)
     return resumed
@@ -352,12 +331,12 @@ export function scheduleTools(host: AppToolHost, engine: RunEngine): MousseTool[
       // Read at every listing: the tool is built once, and a person may change the limits at any time.
       get description() {
         const limits = limitsNow()
-        return `Create a scheduled job that runs a prompt later or on a cadence, as a turn in a thread; it is made at once and outlives this run. It runs no wider than you do: permissionMode may be at most your own mode. Leave threadId out for a new thread per run (in projectId, else your thread's project), or bind it to any thread. You may pick a model (selection), a saved agent (agent), a workspace (an existing worktree too), a prompt that starts with "/" (a workflow), a number of runs (repeat) and an earlier end (expiresAt). Not allowed: a webhook or pull request trigger, an interval under ${limits.minIntervalMinutes} minutes. The profile allows ${limits.maxActive} active jobs made by agents in all, and a job ends ${limits.lifetimeDays} days after it is made unless a person extends it. A person sets these limits; you cannot change them. The job is labelled as made by an agent and each change you make is recorded in your thread. Use schedule_run to start it at once.`
+        return `Create a scheduled job that runs a prompt later or on a cadence, as a turn in a thread; it is made at once and outlives this run. It runs no wider than you do: permissionMode may be at most your own mode. Leave threadId out for a new thread per run (in projectId, else your thread's project), or bind it to any thread. You may pick a model (selection), a saved agent (agent), a workspace (an existing worktree too), a prompt that starts with "/" (a workflow), a number of runs (repeat) and an optional end (expiresAt). Not allowed: a webhook or pull request trigger, an interval under ${limits.minIntervalMinutes} minutes. A person sets the minimum interval. Set expiresAt if the job should end at a specific time. The job is labelled as made by an agent and each change you make is recorded in your thread. Use schedule_run to start it at once.`
       },
       // A personal bot ("schedule work in your threads"): its owner allowed its jobs once, and it names where they run.
       get botDescription() {
         const limits = limitsNow()
-        return `Create a scheduled job for your owner that runs a prompt later or on a cadence, as Mousse's Scheduled jobs do: a turn in one of your owner's threads (threadId) or a new thread per run in one of their projects (projectId). Use it when your owner asks for work in their threads on a schedule; for something only you do at a time, use bot_schedule_add. Your owner allowed this, so nothing asks first. Its runs work in Full access (or no wider than the device your owner wrote from). Not allowed: a webhook or pull request trigger, an interval under ${limits.minIntervalMinutes} minutes. The profile allows ${limits.maxActive} active jobs made by agents in all, and a job ends ${limits.lifetimeDays} days after it is made unless your owner extends it. You see and change only the jobs you made. Use schedule_run to start it at once.`
+        return `Create a scheduled job for your owner that runs a prompt later or on a cadence, as Mousse's Scheduled jobs do: a turn in one of your owner's threads (threadId) or a new thread per run in one of their projects (projectId). Use it when your owner asks for work in their threads on a schedule; for something only you do at a time, use bot_schedule_add. Your owner allowed this, so nothing asks first. Its runs work in Full access (or no wider than the device your owner wrote from). Not allowed: a webhook or pull request trigger, an interval under ${limits.minIntervalMinutes} minutes. Set expiresAt if the job should end at a specific time. You see and change only the jobs you made. Use schedule_run to start it at once.`
       },
       get botInputSchema() {
         const schema = this.inputSchema as { properties: Record<string, unknown> }
@@ -385,7 +364,7 @@ export function scheduleTools(host: AppToolHost, engine: RunEngine): MousseTool[
             projectId: { type: 'string', description: 'For a new thread per run: this project (thread_list\'s projects) instead of your thread\'s.' },
             createThread: { type: 'boolean', description: 'With threadId: true makes a new thread per run in that thread\'s project instead of running in it.' },
             repeat: { type: 'object', properties: { times: { type: 'integer', minimum: 1 } }, description: 'Stop after this many runs.' },
-            expiresAt: { type: 'string', description: `When the job ends, an ISO date and time; at most ${limitsNow().lifetimeDays} days from now (the default).` },
+            expiresAt: { type: 'string', description: 'An optional end, as an ISO date and time.' },
             clientRequestId: CLIENT_REQUEST_ID_SCHEMA
           },
           required: ['name', 'prompt', 'schedule']
@@ -404,8 +383,7 @@ export function scheduleTools(host: AppToolHost, engine: RunEngine): MousseTool[
         const gone = removal(`created:${requestKey}`)
         if (gone) return json({ job: gone.job, replayed: true, removed: true, note: 'This call already made this job, and it was removed since; nothing was made. Use a new clientRequestId to make a new one.' })
         const limits = limitsNow()
-        const maxEnd = agentJobExpiry(limits.lifetimeDays)
-        const expiresAt = expiryOf(args.expiresAt, maxEnd, limits.lifetimeDays) ?? maxEnd
+        const expiresAt = expiryOf(args.expiresAt) ?? undefined
         const input = asCreateScheduledJobInput(without(args, 'clientRequestId', 'expiresAt'))
         const refusal = scheduleRefusal(input.schedule, limits.minIntervalMinutes)
         if (refusal) throw new Error(refusal)
@@ -441,8 +419,6 @@ export function scheduleTools(host: AppToolHost, engine: RunEngine): MousseTool[
           permissionCeiling: held.permissionCeiling,
           ...(held.heldTo ? { heldTo: held.heldTo } : {})
         }
-        // Counted from the saved jobs, right before the job is saved, with nothing awaited in between.
-        assertRoomForAnotherJob()
         const created = schedules.create({ ...job, expiresAt })
         record(ctx, 'scheduled_job_created', created, `created scheduled job "${created.name}" (${created.id})`)
         return json({ job: summary(created, ctx) })
@@ -452,8 +428,8 @@ export function scheduleTools(host: AppToolHost, engine: RunEngine): MousseTool[
       ...common,
       name: 'schedule_update',
       description:
-        'Change any scheduled job of the profile (schedule_list), a person\'s too. Pass jobId and only the fields to change; null clears model, saved agent, workspace, thread, project, permission mode or repeat back to the default. enabled: true resumes a paused job, false pauses it. The rules of schedule_create hold: a change can raise the job\'s permission mode up to your own, never its ceiling, and never wider than yours; expiresAt may bring its end forward, never past the end it has (only a person extends a job).',
-      botDescription: 'Change a scheduled job you made. Pass jobId and only the fields to change; null clears model, workspace or thread back to the default. enabled: true resumes it, false pauses it. Its runs never get wider access than your owner gave you; only your owner extends a job past its end.',
+        'Change any scheduled job of the profile (schedule_list), a person\'s too. Pass jobId and only the fields to change; null clears model, saved agent, workspace, thread, project, permission mode or repeat back to the default. enabled: true resumes a paused job, false pauses it. The rules of schedule_create hold: a change can raise the job\'s permission mode up to your own, never its ceiling, and never wider than yours. Use expiresAt to set or move the end, or null to clear it.',
+      botDescription: 'Change a scheduled job you made. Pass jobId and only the fields to change; null clears model, workspace or thread back to the default. enabled: true resumes it, false pauses it. Its runs never get wider access than your owner gave you. Use expiresAt to set or move the end, or null to clear it.',
       get inputSchema() {
         return {
           type: 'object',
@@ -471,7 +447,7 @@ export function scheduleTools(host: AppToolHost, engine: RunEngine): MousseTool[
             projectId: { type: ['string', 'null'], description: 'The project of a new thread per run.' },
             createThread: { type: 'boolean' },
             repeat: { type: ['object', 'null'], properties: { times: { type: 'integer', minimum: 1 } } },
-            expiresAt: { type: 'string', description: 'An earlier end, as an ISO date and time.' }
+            expiresAt: { type: ['string', 'null'], description: 'An end as an ISO date and time, or null to clear it.' }
           },
           required: ['jobId']
         }
@@ -480,7 +456,7 @@ export function scheduleTools(host: AppToolHost, engine: RunEngine): MousseTool[
       handler: (args, ctx) => {
         refuseForbidden(args)
         const job = findChangeable(requiredId(args, 'jobId'), ctx)
-        const expiresAt = expiryOf(args.expiresAt, job.expiresAt, limitsNow().lifetimeDays)
+        const expiresAt = expiryOf(args.expiresAt)
         const { enabled, ...patch } = asScheduledJobPatch(without(args, 'jobId', 'expiresAt'))
         if (Object.keys(patch).length === 0 && enabled === undefined && expiresAt === undefined) throw new Error('Pass at least one field to change.')
         if (patch.schedule) {
@@ -508,7 +484,7 @@ export function scheduleTools(host: AppToolHost, engine: RunEngine): MousseTool[
         const touchesOptions = ['selection', 'workspace', 'threadId', 'projectId'].some((key) => (patch as Record<string, unknown>)[key] !== undefined)
         const checked = touchesOptions ? schedules.validate(merged) : {}
         if (checked.threadId && checked.threadId !== threadAfter) checkTarget(checked.threadId, ctx)
-        const executable = Object.keys(patch).some((key) => key !== 'name')
+        const executable = expiresAt !== undefined || Object.keys(patch).some((key) => key !== 'name')
         const held = executable ? schedules.limits(ctx.caller) : undefined
         const changes: Partial<ScheduledJob> = {
           ...(patch.name !== undefined ? { name: patch.name } : {}),
@@ -522,7 +498,7 @@ export function scheduleTools(host: AppToolHost, engine: RunEngine): MousseTool[
           ...(patch.workspace !== undefined ? { workspace: patch.workspace ?? undefined } : {}),
           ...(patch.tellMe !== undefined ? { tellMe: patch.tellMe } : {}),
           ...(patch.repeat === null ? { repeat: undefined } : patch.repeat !== undefined ? { repeat: { times: patch.repeat.times, completed: job.repeat?.completed ?? 0 } } : {}),
-          ...(expiresAt !== undefined ? { expiresAt } : {}),
+          ...(expiresAt !== undefined ? { expiresAt: expiresAt ?? undefined } : {}),
           // Whatever mode the job could run in before, its ceiling is now no wider than this caller's: the narrower of what
           // it had and what this caller holds. A mode the caller chose is kept when it is no wider than that.
           ...(held ? permissionFieldsAfterAgentEdit(job, held.permissionCeiling, patch.permissionMode) : {})
@@ -573,7 +549,7 @@ export function scheduleTools(host: AppToolHost, engine: RunEngine): MousseTool[
       handler: (args, ctx) => {
         let job = findChangeable(requiredId(args, 'jobId'), ctx)
         // A finished job (a one-time job that ran, a job that ran out of runs or time) is not brought back.
-        if (job.state === 'completed' || isExpired(job)) return { text: `Job ${job.name} has ended; only a person extends or recreates it.`, isError: true }
+        if (job.state === 'completed' || isExpired(job)) return { text: `Job ${job.name} has ended. Update expiresAt if it expired, or create a new job.`, isError: true }
         if (!job.enabled || job.state === 'paused') job = resume(job)
         const refusal = runNowRefusal(job)
         if (refusal) return { text: refusal, isError: true }

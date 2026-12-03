@@ -335,9 +335,6 @@ export interface BotSchedule {
   prompt: string
 }
 
-/** Most schedules one bot may have: a ceiling no owner reaches, there only to stop a bot that adds them in a loop. */
-export const MAX_BOT_SCHEDULES = 1000
-
 /**
  * What started an activation: the Bots tab or a schedule occurrence. Activations saved by older
  * builds may carry other kinds (the removed Channels feature); they are read like these, by `input`.

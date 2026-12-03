@@ -1,7 +1,7 @@
 import { describe, expect, it, beforeEach, afterEach, vi } from 'vitest'
 import { computeNextRun, isSilentOutput, minCronGapMinutes } from '../src/mms/scheduled/computeNextRun'
 import { botScheduleProblem, scheduleProblem } from '../src/mms/scheduled/botJobs'
-import { AGENT_JOB_LIMIT_DEFAULTS } from '../src/mms/scheduled/agentJobLimits'
+import { AGENT_JOB_LIMIT_DEFAULTS } from '../src/shared/agentJobLimits'
 import { asJobSchedule } from '../src/mms/protocol/validators'
 import { scheduleRefusal } from '../src/mms/run/mcp/appTools/schedules'
 import { ScheduledJobStore, type ScheduledRunProbe, type ScheduledRunView } from '../src/mms/scheduled/ScheduledJobStore'
@@ -137,45 +137,21 @@ describe('ScheduledJobStore', () => {
     })
   })
 
-  it('has the limits on jobs agents create at their defaults, keeps a person\'s choice, and reads it without a restart', () => {
+  it('defaults agent schedules to one minute and keeps a person’s higher minimum', () => {
     const config = MousseConfigStore.load(tempHome)
-    expect(config.agentJobLimits()).toEqual({ maxActive: 10, minIntervalMinutes: 15, lifetimeDays: 7 })
-    config.updateScheduledSection({ agentJobMaxActive: 3, agentJobMinIntervalMinutes: 60 })
-    expect(config.agentJobLimits()).toEqual({ maxActive: 3, minIntervalMinutes: 60, lifetimeDays: 7 })
-    expect(MousseConfigStore.load(tempHome).agentJobLimits()).toEqual({ maxActive: 3, minIntervalMinutes: 60, lifetimeDays: 7 })
-    // The ends of each range are allowed; other changes to the section leave the values alone.
-    config.updateScheduledSection({ agentJobMaxActive: 100, agentJobMinIntervalMinutes: 1440, agentJobLifetimeDays: 365 })
-    config.updateScheduledSection({ enabled: true })
-    expect(MousseConfigStore.load(tempHome).agentJobLimits()).toEqual({ maxActive: 100, minIntervalMinutes: 1440, lifetimeDays: 365 })
-    config.updateScheduledSection({ agentJobMaxActive: 1, agentJobMinIntervalMinutes: 1, agentJobLifetimeDays: 1 })
-    expect(config.agentJobLimits()).toEqual({ maxActive: 1, minIntervalMinutes: 1, lifetimeDays: 1 })
-  })
-
-  it.each([
-    ['agentJobMaxActive', [0, 101, 1.5, -1, Number.NaN, '5', null]],
-    ['agentJobMinIntervalMinutes', [0, 1441, 14.5, -15, Number.POSITIVE_INFINITY, '15']],
-    ['agentJobLifetimeDays', [0, 366, 0.5, -7, '7']]
-  ] as const)('refuses a value of %s that is not a whole number in range, and keeps what was saved', (key, bad) => {
-    const config = MousseConfigStore.load(tempHome)
-    config.updateScheduledSection({ agentJobMaxActive: 4, agentJobMinIntervalMinutes: 20, agentJobLifetimeDays: 9 })
-    for (const value of bad) {
-      expect(() => config.updateScheduledSection({ [key]: value } as never), String(value)).toThrow(/whole number from/)
-    }
-    // One bad value in a change saves none of it.
-    expect(() => config.updateScheduledSection({ agentJobMaxActive: 5, [key]: 0 } as never)).toThrow()
-    expect(config.agentJobLimits()).toEqual({ maxActive: 4, minIntervalMinutes: 20, lifetimeDays: 9 })
-    expect(MousseConfigStore.load(tempHome).agentJobLimits()).toEqual({ maxActive: 4, minIntervalMinutes: 20, lifetimeDays: 9 })
-  })
-
-  it('reads a value that is not a whole number in range as the default, so a hand-edited file never disables a limit', () => {
-    const config = MousseConfigStore.load(tempHome)
-    config.updateScheduledSection({ agentJobMaxActive: 4 })
-    config.set('scheduled.agentJobMaxActive', 100000)
+    expect(config.agentJobLimits().minIntervalMinutes).toBe(1)
+    config.updateScheduledSection({ agentJobMinIntervalMinutes: 60 })
+    expect(config.agentJobLimits().minIntervalMinutes).toBe(60)
+    expect(MousseConfigStore.load(tempHome).agentJobLimits().minIntervalMinutes).toBe(60)
     config.set('scheduled.agentJobMinIntervalMinutes', 'often')
-    config.set('scheduled.agentJobLifetimeDays', 0)
-    expect(config.agentJobLimits()).toEqual({ maxActive: 10, minIntervalMinutes: 15, lifetimeDays: 7 })
-    config.save()
-    expect(MousseConfigStore.load(tempHome).agentJobLimits()).toEqual({ maxActive: 10, minIntervalMinutes: 15, lifetimeDays: 7 })
+    expect(config.agentJobLimits().minIntervalMinutes).toBe(1)
+  })
+
+  it.each([0, 1441, 14.5, -15, Number.POSITIVE_INFINITY, '15'])('refuses an invalid cadence setting (%s)', (value) => {
+    const config = MousseConfigStore.load(tempHome)
+    config.updateScheduledSection({ agentJobMinIntervalMinutes: 20 })
+    expect(() => config.updateScheduledSection({ agentJobMinIntervalMinutes: value } as never)).toThrow(/whole number from/)
+    expect(config.agentJobLimits().minIntervalMinutes).toBe(20)
   })
 
   it('finds the fewest minutes between runs of a cron expression, hours and days included', () => {
@@ -1231,18 +1207,18 @@ describe('ScheduledJobService concurrency and occurrences', () => {
     expect(store.getJob(job.id)).toMatchObject({ state: 'scheduled', enabled: true })
   })
 
-  it('starts a few overdue jobs per tick, not all of them at once, and never claims a job it is already running', async () => {
-    const jobs = ['a', 'b', 'c', 'd', 'e'].map((name) => due(name))
+  it('starts thirty overdue jobs per tick and leaves the rest for the next tick', async () => {
+    const jobs = Array.from({ length: 31 }, (_, index) => due(`Job ${index}`))
     const release = deferred<void>()
     const started: string[] = []
     const service = serviceOf({ runIsolated: async (prompt) => { started.push(prompt); await release.promise; return { text: prompt, silent: false, transcriptWritten: true } } })
     service.start()
-    await vi.waitFor(() => expect(started).toHaveLength(3))
-    expect(jobs.filter((job) => store.getJob(job.id)?.state === 'scheduled')).toHaveLength(2)
+    await vi.waitFor(() => expect(started).toHaveLength(30))
+    expect(jobs.filter((job) => store.getJob(job.id)?.state === 'scheduled')).toHaveLength(1)
 
     await (service as any).tick()
-    await vi.waitFor(() => expect(started).toHaveLength(5))
-    expect(new Set(started).size).toBe(5)
+    await vi.waitFor(() => expect(started).toHaveLength(31))
+    expect(new Set(started).size).toBe(31)
     release.resolve()
     await vi.waitFor(() => expect(jobs.every((job) => store.getJob(job.id)?.lastStatus === 'ok')).toBe(true))
   })
@@ -1281,7 +1257,6 @@ describe('ScheduledJobService concurrency and occurrences', () => {
   })
 
   it('labels every run record of an agent-created job as the agent\'s, whichever way the run ends, and no record of a person\'s', async () => {
-    // Three jobs: a tick starts at most three.
     const mine = due('Agent made ok', { createdBy: { threadId: 'agent-thread', runId: 'r1' } })
     const slash = due('Agent made slash', { prompt: '/workflow run ship', createdBy: { threadId: 'agent-thread', runId: 'r1' } })
     const person = due('Person made')
@@ -1331,23 +1306,16 @@ describe('ScheduledJobService concurrency and occurrences', () => {
       serviceOf({ runIsolated: runner }).start()
       await vi.waitFor(() => expect(store.getJob(live.id)?.lastStatus).toBe('ok'))
       expect(runner).toHaveBeenCalledTimes(1)
-      expect(store.getJob(ended.id)).toMatchObject({ state: 'completed', nextRunAt: null, lastError: expect.stringContaining('ends after 7 days') })
+      expect(store.getJob(ended.id)).toMatchObject({ state: 'completed', nextRunAt: null, lastError: 'Ended, as planned.' })
       expect(store.getJob(ended.id)?.runHistory).toEqual([])
     })
 
-    it('says the lifetime that is set now, and extends by it when no days are named', () => {
-      config.updateScheduledSection({ agentJobLifetimeDays: 30 })
-      const ended = due('Ended', { createdBy: { threadId: 'agent-thread' }, expiresAt: new Date(Date.now() - 1000).toISOString() })
-      store.claimDueJobs()
-      expect(store.getJob(ended.id)).toMatchObject({ state: 'completed', lastError: expect.stringContaining('ends after 30 days') })
+    it('adds seven days when a person explicitly extends without naming days', () => {
+      const job = due('With an end', { createdBy: { threadId: 'agent-thread' }, expiresAt: new Date(Date.now() + 60_000).toISOString() })
       const before = Date.now()
-      const extended = store.extendJob(ended.id)
-      expect(Date.parse(extended!.expiresAt!)).toBeGreaterThanOrEqual(before + 30 * 24 * 3_600_000)
-      expect(Date.parse(extended!.expiresAt!)).toBeLessThanOrEqual(Date.now() + 30 * 24 * 3_600_000)
-      // Days named by the caller still win, and a shorter lifetime applies at once.
-      config.updateScheduledSection({ agentJobLifetimeDays: 1 })
-      expect(Date.parse(store.extendJob(ended.id, 3)!.expiresAt!)).toBeGreaterThan(Date.now() + 2 * 24 * 3_600_000)
-      expect(Date.parse(store.extendJob(ended.id)!.expiresAt!)).toBeLessThan(Date.now() + 2 * 24 * 3_600_000)
+      const extended = store.extendJob(job.id)!
+      expect(Date.parse(extended.expiresAt!)).toBeGreaterThanOrEqual(before + 7 * 24 * 3_600_000)
+      expect(Date.parse(extended.expiresAt!)).toBeLessThanOrEqual(Date.now() + 7 * 24 * 3_600_000)
     })
 
     it('a person extends it: a recurring job starts again, a finished one-time job stays finished', () => {
