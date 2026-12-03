@@ -36,13 +36,14 @@ export function AppletName({ title, description, onOpen }: { title: string; desc
   )
 }
 
-/** An applet error with a way to ask the assistant to repair it (none while the bot that made it is away). */
-export function AppletError({ error, onRepair }: { error: string; onRepair?: () => void }) {
+/** An applet error with the action that can recover it. */
+export function AppletError({ error, onRepair, onRetry }: { error: string; onRepair?: () => void; onRetry?: () => void }) {
+  const action = onRetry ?? onRepair
   return (
     <p className="mousse-applet-error" role="alert">
       {error}
-      {onRepair && <Button size="sm" type="button" onClick={onRepair}>
-        Ask the assistant to fix this
+      {action && <Button size="sm" type="button" onClick={action}>
+        {onRetry ? 'Retry' : 'Ask the assistant to fix this'}
       </Button>}
     </p>
   )
@@ -108,7 +109,11 @@ export const AppletCard = memo(function AppletCard({ reference, conversation, on
       <AppletName title={reference.title} description={reference.description} onOpen={openInPanel} />
       <AppletAwayNote conversation={conversation} readOnly={applet.readOnly} error={error} />
       {error && threadId && (
-        <AppletError error={error} onRepair={away ? undefined : () => requestAppletRepair(profileId, threadId, reference, error, conversation)} />
+        <AppletError
+          error={error}
+          onRetry={applet.retryLoad}
+          onRepair={away ? undefined : () => requestAppletRepair(profileId, threadId, reference, error, conversation)}
+        />
       )}
       <div
         ref={preview}

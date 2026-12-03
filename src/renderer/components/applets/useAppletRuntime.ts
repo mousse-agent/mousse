@@ -3,7 +3,10 @@ import type { AppletReference } from '../../../shared/applets'
 import { readAppletAppearance, subscribeAppletAppearance } from './appearance'
 import { appletHeightKey, rememberAppletHeight, rememberedAppletHeight } from './appletHeights'
 import type { AppletUiEvent } from '../../../shared/appletRuntime'
+import { computerFailureKind } from '../../../shared/bridge/computerErrors'
+import { parseQualifiedId } from '../../../shared/threadRef'
 import type { AppletConversation } from './appletActions'
+import { useComputersStore } from '../../lib/computers'
 import { errorMessage } from '../../lib/errorText'
 
 /**
@@ -51,10 +54,11 @@ export function useAppletRuntime(preview: RefObject<HTMLDivElement | null>, opti
   const botId = bot?.botId
   const messageId = bot?.messageId
   const botOffline = Boolean(bot?.offline)
+  const threadNode = !botId && threadId ? parseQualifiedId(threadId)?.node : undefined
   const runtime = useRef<string | null>(null)
   const webview = useRef<HTMLWebViewElement | null>(null)
   const [src, setSrc] = useState<string | null>(null)
-  const [error, setError] = useState<string | null>(null)
+  const [failure, setFailure] = useState<{ message: string; retry?: () => void } | null>(null)
   const [ready, setReady] = useState(false)
   // Shown from the copy kept here while the bot's computer is away: what changes in it is not saved.
   const [readOnly, setReadOnly] = useState(false)
@@ -66,7 +70,7 @@ export function useAppletRuntime(preview: RefObject<HTMLDivElement | null>, opti
 
   useEffect(() => {
     setConversationInput(null)
-    setError(null)
+    setFailure(null)
   }, [profileId, threadId, reference.revisionId])
 
   useEffect(() => {
@@ -78,6 +82,7 @@ export function useAppletRuntime(preview: RefObject<HTMLDivElement | null>, opti
     let disposed = false
     let mounting = false
     let failed = false
+    let canRetryLoad = false
     let intersecting = false
     // On screen, not just near it: only a card out of sight may lose its page to a newer applet.
     let onScreen = false
@@ -88,6 +93,7 @@ export function useAppletRuntime(preview: RefObject<HTMLDivElement | null>, opti
     setReady(false)
     setSrc(null)
     setReadOnly(false)
+    setFailure(null)
     const drop = () => {
       runtime.current = null
       setSrc(null)
@@ -110,10 +116,19 @@ export function useAppletRuntime(preview: RefObject<HTMLDivElement | null>, opti
       slotWaiters.delete(retry)
       void start()
     }
+    const retryLoad = () => {
+      if (disposed || !canRetryLoad) return
+      failed = false
+      canRetryLoad = false
+      setFailure(null)
+      void start()
+    }
+    const computerOnline = () => !!threadNode && useComputersStore.getState().byNode[threadNode]?.online === true
     const start = async () => {
       if (disposed || failed || mounting || runtime.current || !intersecting) return
       mounting = true
       slotWaiters.delete(retry)
+      const wasOnline = computerOnline()
       let busy = false
       try {
         const result = await api.mount({
@@ -143,14 +158,28 @@ export function useAppletRuntime(preview: RefObject<HTMLDivElement | null>, opti
       } catch (cause) {
         if (!disposed) {
           failed = true
-          setError(errorMessage(cause) ?? 'Unable to open applet.')
+          const kind = computerFailureKind(cause)
+          canRetryLoad = kind === 'offline' || kind === 'connecting' || kind === 'busy' || kind === 'no_answer'
+          let message = errorMessage(cause) ?? 'Unable to open applet.'
+          if (kind === 'offline') {
+            const name = (cause as { details?: { name?: unknown } }).details?.name
+            message = typeof name === 'string'
+              ? `Couldn't reach ${name} to load this applet.`
+              : "Couldn't reach the applet's computer."
+          }
+          setFailure({ message, ...(canRetryLoad ? { retry: retryLoad } : {}) })
         }
       } finally {
         mounting = false
       }
+      // The connection may have come back while the failed request was still in flight.
+      if (!wasOnline && computerOnline()) retryLoad()
       // The card may have come back while a released page was still being replaced.
       if (!busy && !disposed && !runtime.current && intersecting) void start()
     }
+    const unsubscribeComputer = threadNode ? useComputersStore.subscribe((state, previous) => {
+      if (state.byNode[threadNode]?.online && !previous.byNode[threadNode]?.online) retryLoad()
+    }) : undefined
     const intersection = new IntersectionObserver(
       (entries) => {
         intersecting = entries.some((entry) => entry.isIntersecting)
@@ -183,7 +212,7 @@ export function useAppletRuntime(preview: RefObject<HTMLDivElement | null>, opti
       }
       if (event.type === 'error') {
         failed = true
-        setError(event.message || 'Applet stopped.')
+        setFailure({ message: event.message || 'Applet stopped.' })
         remove()
         return
       }
@@ -216,6 +245,7 @@ export function useAppletRuntime(preview: RefObject<HTMLDivElement | null>, opti
       sight.disconnect()
       unsubscribe()
       unsubscribeAppearance()
+      unsubscribeComputer?.()
       clearTimeout(resizeTimer)
       const id = runtime.current
       runtime.current = null
@@ -227,6 +257,7 @@ export function useAppletRuntime(preview: RefObject<HTMLDivElement | null>, opti
   }, [
     host,
     threadId,
+    threadNode,
     profileId,
     reference.appletId,
     reference.revisionId,
@@ -238,5 +269,10 @@ export function useAppletRuntime(preview: RefObject<HTMLDivElement | null>, opti
     botOffline
   ])
 
-  return { runtime, webview, src, ready, error, setError, height, conversationInput, setConversationInput, readOnly }
+  return {
+    runtime, webview, src, ready, height, conversationInput, setConversationInput, readOnly,
+    error: failure?.message ?? null,
+    retryLoad: failure?.retry,
+    setError: (message: string | null) => setFailure(message ? { message } : null)
+  }
 }
