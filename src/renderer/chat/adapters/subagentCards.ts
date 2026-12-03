@@ -88,6 +88,8 @@ export interface SubagentCardModel {
   /** This is the subagent's latest task, so its state is the subagent's current one. */
   latest: boolean
   waitingOn: SubagentWaitingOn[]
+  /** The subagent waits for a wake-up it set (`SubagentSummary.wakeSet`). */
+  wakeSet?: true
   /**
    * The task is certain: the call's own result named it, its title named a subagent's first task, or an
    * old row was joined by order. A provisional match (a lone follow-up taking the only candidate) is not.
@@ -227,6 +229,7 @@ function modelOf(call: SubagentCall, entry: TaskEntry, exact: boolean): Subagent
     continued: task.continued,
     latest,
     waitingOn: latest ? subagent.waitingOn : [],
+    ...(latest && subagent.wakeSet ? { wakeSet: true as const } : {}),
     exact,
     createdAt: timeOf(task.createdAt),
     completedAt: timeOf(task.completedAt),

@@ -27,6 +27,8 @@ export interface SubagentViewSources {
    * stand-ins that stay `queued`, so what it does comes from there.
    */
   remote?: (threadId: string) => RemoteSubagentOverlay | undefined
+  /** The thread's agent has a wake-up still to come (`ThreadWakes.has`). */
+  hasWake?: (threadId: string) => boolean
 }
 
 /**
@@ -180,7 +182,7 @@ function summarize(
   const first = delegations[0]
   const latest = delegations[delegations.length - 1]
   const latestTask = tasks[tasks.length - 1]
-  const state: SubagentState =
+  let state: SubagentState =
     activity !== 'idle'
       ? activity
       : latestTask.outcome === 'running'
@@ -188,6 +190,9 @@ function summarize(
         : latestTask.outcome === 'waiting_for_subagents'
           ? 'waiting'
           : latestTask.outcome
+  // An idle child whose task finished but that set a wake-up still has work coming: it waits, not finished.
+  const wakeSet = activity === 'idle' && state === 'done' && sources.hasWake?.(childThreadId) === true
+  if (wakeSet) state = 'waiting'
   const waiting = state === 'waiting' || tasks.some((task) => task.outcome === 'waiting_for_subagents')
   const stamps = [latest.completedAt ?? latest.createdAt, ...runs.slice(0, 1).map((run) => run.completedAt ?? run.startedAt ?? run.requestedAt)]
   return {
@@ -204,6 +209,7 @@ function summarize(
     createdAt: first.createdAt,
     updatedAt: stamps.reduce((a, b) => (a > b ? a : b)),
     waitingOn: waiting ? waitingOn(sources, childThreadId, visited) : [],
+    ...(wakeSet ? { wakeSet: true as const } : {}),
     tasks,
     ...(remote
       ? {

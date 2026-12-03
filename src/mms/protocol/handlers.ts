@@ -4052,7 +4052,8 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         thread: (id: string) => ctx.mms.threads.getThread(id),
         hasPendingQuestion: (id: string) => ctx.mms.questions.listPendingForThread(id).length > 0,
         // A remote subagent's computer, and what it does there: a question waiting there reads as needing input, not queued.
-        remote: (id: string) => ctx.mms.orchestrator.remoteSubagentOverlay(id)
+        remote: (id: string) => ctx.mms.orchestrator.remoteSubagentOverlay(id),
+        hasWake: (id: string) => ctx.mms.orchestrator.hasThreadWake(id)
       }
       // Subagents whose thread is gone come apart from `subagents`, so a client that does not know them lists only
       // live ones; the transcript still draws their cards from them.
