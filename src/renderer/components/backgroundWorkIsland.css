@@ -239,6 +239,7 @@
 .bgi [data-tone='command'] { --bgi-tone: var(--success); }
 .bgi [data-tone='monitor'] { --bgi-tone: var(--hue-1); }
 .bgi [data-tone='wake'] { --bgi-tone: var(--hue-4); }
+.bgi [data-tone='schedule'] { --bgi-tone: var(--text-secondary); }
 
 .bgi-ring {
   position: relative;

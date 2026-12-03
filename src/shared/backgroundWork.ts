@@ -1,8 +1,10 @@
+import type { JobSchedule } from './types'
+
 /**
  * What a thread runs in the background besides its subagents (issue #1605): its agent's monitors, background commands
  * and `keep_working` holds, and whether its provider still runs background work of its own (Claude's background agents
  * and shells). The daemon pushes it (`thread.backgroundWork`) whenever it changes; the composer's status row joins it
- * with the thread's running subagents.
+ * with the thread's running subagents, and lists the scheduled jobs the thread's agent made.
  */
 
 /** What a thread agent started in the background (`monitor_start`, `background_run`, `keep_working`). */
@@ -41,6 +43,21 @@ export interface BackgroundWorkItem {
   waitsFor?: string
 }
 
+/**
+ * A scheduled job the thread's agent made (`schedule_create`). It outlives the thread by design: it is shown with the
+ * thread's background work, but nothing waits on it, it never makes the thread busy and it never holds an archive.
+ */
+export interface BackgroundScheduledJob {
+  id: string
+  /** Its name, on one line (its prompt when it has none). */
+  name: string
+  schedule: JobSchedule
+  /** When it runs next; null when nothing is due (it runs only when started, or it is paused). */
+  nextRunAt: string | null
+  /** Paused or turned off: it does not run until resumed. */
+  paused?: true
+}
+
 export interface ThreadBackgroundWork {
   threadId: string
   /** Oldest first. */
@@ -56,6 +73,28 @@ export interface ThreadBackgroundWork {
    * Absent from older versions.
    */
   busy?: boolean
+  /**
+   * The scheduled jobs the thread's agent made that are still on or paused, soonest first. A field of its own rather
+   * than items, so versions that do not know them ignore them instead of counting them as running work. Absent when
+   * there are none, and from older versions.
+   */
+  jobs?: BackgroundScheduledJob[]
+}
+
+/**
+ * The thread's work that runs or is set to come, which the thread's Stop ends: its items, its provider's work. Its
+ * scheduled jobs are not: they outlive the thread.
+ */
+export function hasStoppableWork(work: ThreadBackgroundWork | undefined): boolean {
+  return Boolean(work && (work.items.some((item) => KNOWN_KINDS.has(item.kind)) || work.providerWork))
+}
+
+/** The kinds this version lists; an item of a kind a newer version added is left out rather than shown as something else. */
+const KNOWN_KINDS: ReadonlySet<string> = new Set<BackgroundItemKind>(['command', 'url', 'background', 'keep_working', 'wake'])
+
+/** Whether this version knows how to show an item. */
+export function isKnownItem(item: BackgroundWorkItem): boolean {
+  return KNOWN_KINDS.has(item.kind)
 }
 
 /** The id `threads.stopBackground` takes for the provider's own background work. */
@@ -68,23 +107,26 @@ export interface BackgroundCounts {
   monitors: number
   /** Wake-ups still to come: counted on their own, since nothing of them runs. */
   wakes: number
+  /** Scheduled jobs the thread's agent made: counted on their own too, never as running work. */
+  jobs: number
 }
 
 export function backgroundCounts(work: ThreadBackgroundWork | undefined, runningSubagents: number): BackgroundCounts {
-  const items = work?.items ?? []
+  const items = (work?.items ?? []).filter(isKnownItem)
   return {
     subagents: runningSubagents,
     commands: items.filter((item) => item.kind === 'background').length + (work?.providerWork ? 1 : 0),
     monitors: items.filter((item) => item.kind !== 'background' && item.kind !== 'wake').length,
-    wakes: items.filter((item) => item.kind === 'wake').length
+    wakes: items.filter((item) => item.kind === 'wake').length,
+    jobs: work?.jobs?.length ?? 0
   }
 }
 
 const plural = (count: number, one: string, many: string): string => `${count} ${count === 1 ? one : many}`
 
 /**
- * "Waiting on 2 subagents, 1 command and 3 monitors", naming only what runs, then the wake-ups set ("1 wake-up set");
- * empty when there is nothing.
+ * "Waiting on 2 subagents, 1 command and 3 monitors", naming only what runs, then the wake-ups set and the scheduled
+ * jobs ("1 wake-up set · 1 scheduled job"); empty when there is nothing.
  */
 export function backgroundHeadline(counts: BackgroundCounts): string {
   const parts = [
@@ -92,8 +134,11 @@ export function backgroundHeadline(counts: BackgroundCounts): string {
     counts.commands ? plural(counts.commands, 'command', 'commands') : '',
     counts.monitors ? plural(counts.monitors, 'monitor', 'monitors') : ''
   ].filter(Boolean)
-  const wakes = counts.wakes ? `${plural(counts.wakes, 'wake-up', 'wake-ups')} set` : ''
-  if (!parts.length) return wakes
+  const after = [
+    counts.wakes ? `${plural(counts.wakes, 'wake-up', 'wake-ups')} set` : '',
+    counts.jobs ? plural(counts.jobs, 'scheduled job', 'scheduled jobs') : ''
+  ].filter(Boolean)
+  if (!parts.length) return after.join(' · ')
   const list = parts.length === 1 ? parts[0] : `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}`
-  return `Waiting on ${list}${wakes ? ` · ${wakes}` : ''}`
+  return [`Waiting on ${list}`, ...after].join(' · ')
 }

@@ -1214,7 +1214,7 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
   backgroundWorkByThread: {},
   setBackgroundWork: (work) => {
     set((s) => {
-      const empty = work.items.length === 0 && !work.providerWork
+      const empty = work.items.length === 0 && !work.providerWork && !work.jobs?.length
       const held = s.backgroundWorkByThread[work.threadId]
       if (empty && !held) return s
       if (!empty && held && samePlainData(held, work)) return s

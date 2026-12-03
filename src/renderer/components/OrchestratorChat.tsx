@@ -75,6 +75,8 @@ import { findSubagentEntry, isSubagentStartingOptimistically } from './subagentS
 import { useSubagents } from '../hooks/useSubagents'
 import { useBackgroundWork } from '../hooks/useBackgroundWork'
 import { BackgroundWorkRow } from './BackgroundWorkRow'
+import { hasStoppableWork } from '../../shared/backgroundWork'
+import { openAutomationRuns } from './automations/inbox/inboxStore'
 import { NativeSubagentPage } from './NativeSubagentPage'
 import { isRunningSubagent, isWorkingSubagent } from '../../shared/subagents'
 import { stopAllSubagents } from './sideCard/lineageLogic'
@@ -1526,7 +1528,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   const handleStop = useCallback(async () => {
     // A thread whose own turn has ended but that waits for its subagents only: Stop stops them, as Lineage's Stop all.
     // With background work as well, the thread's Stop ends all of it, its subagents included.
-    if (activeThreadId && !turnStoppable && !turnActive && !loading && subagentsRunning && !backgroundWork) {
+    if (activeThreadId && !turnStoppable && !turnActive && !loading && subagentsRunning && !hasStoppableWork(backgroundWork)) {
       await stopAllSubagents({ stopAll: window.mousse.subagents.stopAll, abort: window.mousse.orchestrator.abort }, activeThreadId, threadSubagents)
       return
     }
@@ -2655,7 +2657,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
         )}
         {/* Background work: a capsule floating just above the composer; it takes no room in the stack. */}
         {!newChat && activeThreadId && (
-          <BackgroundWorkRow key={activeThreadId} threadId={activeThreadId} subagents={threadSubagents} work={backgroundWork} onStopAll={() => void handleStop()} />
+          <BackgroundWorkRow key={activeThreadId} threadId={activeThreadId} subagents={threadSubagents} work={backgroundWork} onStopAll={() => void handleStop()} {...(remoteNode ? {} : { openJob: openAutomationRuns })} />
         )}
             <ChatComposer
               connecting={threadLoading || undefined}
