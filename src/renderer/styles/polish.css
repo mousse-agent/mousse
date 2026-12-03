@@ -208,11 +208,6 @@ html[data-theme='blacksphere-plus'] {
   --ui-aura-strength: 0.16;
 }
 
-/* The composer's / list sits inside the composer, which lifts --ui-raised; --ui-menu-fill keeps the popover fill. */
-html .composer-command-suggestions {
-  background: var(--ui-menu-fill);
-}
-
 /* Solarized text is dim: an accent tint either vanishes or drops the selected
    label under 4.5:1, so selection lifts the page neutrally. */
 html[data-theme='solarized-dark'] {
@@ -1004,7 +999,7 @@ html .composer-command-suggestion.selected::before {
 /* The composer's pickers: a lit menu surface (sheen and the specular top edge, no border) and a neutral raised
    selection; the shared specular ring and glint above light it. */
 html .composer-command-suggestions {
-  background-color: var(--ui-raised);
+  background-color: var(--ui-menu-fill);
   background-image: var(--ui-sheen);
   background-repeat: no-repeat;
   box-shadow: inset 0 1px 0 var(--specular-top), inset 0 0 0 1px var(--specular-end), var(--ui-menu-drop);
