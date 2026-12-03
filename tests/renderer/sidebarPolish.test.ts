@@ -290,7 +290,15 @@ describe('the project menu', () => {
     // The parent's arrows skip the closed submenu.
     key(menuItem('Git'), { key: 'ArrowDown' })
     expect(document.activeElement?.textContent).toBe('Remove project')
+  })
 
+  it('runs "Trust this repository\'s Git settings" for the project, from the Git submenu opened by pointer', async () => {
+    const trustGitSettings = vi.fn(async () => ({ filters: [] }))
+    ;(window as unknown as { mousse: Record<string, unknown> }).mousse = new Proxy({ projects: { trustGitSettings } } as Record<string, unknown>, {
+      get: (target, name: string) => target[name] ?? (preload() as Record<string, unknown>)[name]
+    })
+    show([])
+    openMenu()
     act(() => { menuItem('Git').parentElement!.dispatchEvent(new MouseEvent('mouseover', { bubbles: true, relatedTarget: document.body })) })
     click(menuItem('Trust this repository\'s Git settings'))
     await flush()
