@@ -91,26 +91,6 @@
       ],
       "claimedAt": "2026-12-03T06:03:19.941Z",
       "expiresAt": "2026-12-03T08:03:19.941Z"
-    },
-    {
-      "task": "pr-watch-agent-tools",
-      "session": "Animatrix-6a3abd",
-      "machine": "Animatrix",
-      "branch": "pr-watch-agent-tools",
-      "paths": [
-        "src/shared/pullRequests.ts",
-        "src/mms/git/pullRequestWatch.ts",
-        "src/mms/git/PullRequestWatchService.ts",
-        "src/mms/MmsProfileServices.ts",
-        "src/mms/orchestrator/OrchestratorService.ts",
-        "src/mms/run/mcp/appTools/pullRequestWatch.ts",
-        "src/mms/run/mcp/appTools/host.ts",
-        "src/mms/run/mcp/appTools/index.ts",
-        "src/mms/run/mcp/instructions.ts",
-        "src/renderer/chat/components/agent-elements/tools/mousse-tools.ts"
-      ],
-      "claimedAt": "2026-12-03T07:04:41.038Z",
-      "expiresAt": "2026-12-03T09:04:41.038Z"
     }
   ]
 }
