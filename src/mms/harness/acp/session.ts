@@ -655,6 +655,8 @@ export interface AcpChatInput {
   onSession?: (sessionId: string) => void
   /** Token usage summed across the prompts of this turn, when the agent reports `PromptResponse.usage`. */
   onUsage?: (usage: AcpTurnUsage) => void
+  /** Context window occupancy from `session/update`, independent of the prompt's token usage. */
+  onContextWindow?: (sample: { used: number; size: number }) => void
 }
 
 /** What the core learned about the agent and its sessions, for runtime facts. */
@@ -1830,7 +1832,7 @@ export class AcpSessions {
       }, silenceMs)
       silenceTimer.unref?.()
     }
-    const onUpdate = (update: unknown) => {
+    const onUpdate = (update: unknown, sessionId?: string) => {
       watchSilence()
       noteCommands(current, update)
       if (!update || typeof update !== 'object') return
@@ -1851,6 +1853,16 @@ export class AcpSessions {
         }
       }
       if (event.sessionUpdate === 'usage_update') {
+        // Opening, replaying, and setting the model can also send updates. Only take a sample
+        // while this session is answering the active turn.
+        if (input.onContextWindow && prompting && sessionId && sessionId === current.sessionId &&
+            this.sessions.get(input.threadId) === current && !current.connection.signal.aborted && !input.signal?.aborted) {
+          const { used, size } = update as { used?: unknown; size?: unknown }
+          if (typeof used === 'number' && Number.isSafeInteger(used) && used >= 0 &&
+              typeof size === 'number' && Number.isSafeInteger(size) && size > 0) {
+            input.onContextWindow({ used, size })
+          }
+        }
         for (const sub of launchedSubagents.values()) {
           if (sub.sawTextInStep) {
             sub.textResponses += 1
@@ -2079,8 +2091,8 @@ export class AcpSessions {
       }
       active = current
       active.onUpdate = claimedContinuation
-        ? (update) => {
-            onUpdate(update)
+        ? (update, sessionId) => {
+            onUpdate(update, sessionId)
             if (claimedContinuation && !claimedContinuation.settled) this.trackContinuationUpdate(active!, claimedContinuation, update)
           }
         : onUpdate
@@ -2229,7 +2241,7 @@ export class AcpSessions {
         input.onProviderTurn?.()
         active.activity = watchSilence
         watchSilence()
-        for (const buffered of claimedContinuation.buffer.splice(0)) onUpdate(buffered.update)
+        for (const buffered of claimedContinuation.buffer.splice(0)) onUpdate(buffered.update, buffered.sessionId)
         this.wakeAttachWaiters(claimedContinuation)
         // Re-check settle conditions in case a request or buffered update arrived before attach.
         this.maybeRearmContinuation(active)

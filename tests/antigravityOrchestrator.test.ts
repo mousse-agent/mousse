@@ -289,3 +289,92 @@ it('replies in a No Project Antigravity thread started from another computer', a
     rmSync(home, { recursive: true, force: true })
   }
 })
+
+it('shows Antigravity’s live context window and ignores samples from other sessions or runs', async () => {
+  const home = mkdtempSync(join(realpathSync(tmpdir()), 'mousse-agy-context-'))
+  const workspace = join(home, 'workspace')
+  mkdirSync(workspace)
+  const settingsDir = join(home, 'providers', 'antigravity')
+  mkdirSync(settingsDir, { recursive: true })
+  writeFileSync(join(settingsDir, 'settings.json'), JSON.stringify({
+    nativeSignedIn: true, models: [{ id: 'gemini-3-pro', label: 'Gemini 3 Pro' }]
+  }))
+
+  const firstSampleSent = Promise.withResolvers<void>()
+  const finishFirst = Promise.withResolvers<void>()
+  const nextPromptStarted = Promise.withResolvers<void>()
+  const finishNext = Promise.withResolvers<void>()
+  let promptCount = 0
+  const sessionId = 'agy-context-session'
+  const agent = inProcessAgent((app) => {
+    app.onRequest(methods.agent.initialize, () => ({ protocolVersion: PROTOCOL_VERSION, agentCapabilities: {}, authMethods: [] }))
+      .onRequest(methods.agent.session.new, () => ({
+        sessionId,
+        configOptions: [{ id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: 'gemini-3-pro', options: [{ value: 'gemini-3-pro', name: 'Gemini 3 Pro' }] }]
+      }))
+      .onRequest(methods.agent.session.setConfigOption, () => ({ configOptions: [] }))
+      .onRequest(methods.agent.session.prompt, async ({ client, params }) => {
+        const notify = (update: Record<string, unknown>, id = params.sessionId) =>
+          client.notify(methods.client.session.update, { sessionId: id, update } as never)
+        if (++promptCount === 1) {
+          // Observed on agy 1.5.22. This sample arrives separately from PromptResponse.usage.
+          await notify({ sessionUpdate: 'usage_update', used: 10_406, size: 1_048_576 })
+          firstSampleSent.resolve()
+          await finishFirst.promise
+          await notify({ sessionUpdate: 'usage_update', used: 900_000, size: 1_048_576 }, 'older-agy-session')
+          await notify({ sessionUpdate: 'usage_update', used: 500, size: 0 })
+        } else {
+          nextPromptStarted.resolve()
+          await finishNext.promise
+        }
+        await notify({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'OK' } })
+        return { stopReason: 'end_turn', usage: { inputTokens: 50, outputTokens: 5, totalTokens: 55 } }
+      })
+  })
+  const service = new AntigravityProviderService(home, home, new UserQuestionService(), undefined, {
+    connect: agent.connect, findUserAgy: () => process.execPath
+  })
+  const d = phase6Daemon(home, [], { drivers: [antigravityDriver({ builtIn: () => service })] })
+  d.settings.provider = { ...d.settings.provider, llmProvider: 'antigravity', instanceId: 'antigravity', model: 'gemini-3-pro' }
+  const pending: Promise<unknown>[] = []
+  try {
+    const project = d.projects.openProject(workspace)
+    const thread = d.store.createThread('Antigravity context', project.id, workspace)
+    const usage = () => d.orch.getContextUsage({ draftInput: 'An unsent draft', mode: 'agent' }, thread.id)
+    const send = (content: string) => {
+      const turn = d.orch.send({ content, mode: 'agent' }, false, { threadId: thread.id })
+      pending.push(turn)
+      return turn
+    }
+
+    expect(await usage()).toMatchObject({ used: 0, limit: 0 })
+    const first = send('Hello')
+    await Promise.race([firstSampleSent.promise, first])
+    await vi.waitFor(async () => {
+      expect(await usage()).toMatchObject({ used: 10_406, limit: 1_048_576, percent: 1, source: 'measured' })
+    })
+    finishFirst.resolve()
+    await first
+    expect(await usage()).toMatchObject({ used: 10_406, limit: 1_048_576, source: 'measured' })
+    expect(d.orch.getMessages(thread.id).find((message) => message.role === 'assistant')?.responseMetadata?.tokensUsed).toBe(55)
+
+    d.orch.setThreadModelOverride(thread.id, { instanceId: 'antigravity', llmProvider: 'antigravity', model: 'other-model' })
+    expect(await usage()).toMatchObject({ used: 0, limit: 0, modelName: 'other-model' })
+    d.orch.setThreadModelOverride(thread.id, undefined)
+
+    const next = send('Again')
+    await Promise.race([nextPromptStarted.promise, next])
+    expect(promptCount).toBe(2)
+    expect(await usage()).toMatchObject({ used: 0, limit: 0 })
+    finishNext.resolve()
+    await next
+    expect(await usage()).toMatchObject({ used: 0, limit: 0 })
+  } finally {
+    finishFirst.resolve()
+    finishNext.resolve()
+    await Promise.allSettled(pending)
+    service.stop()
+    await d.stop()
+    rmSync(home, { recursive: true, force: true })
+  }
+})
