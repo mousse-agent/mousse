@@ -913,7 +913,7 @@ function agentSenderKey(agent: AgentActor | AgentOrigin): string {
  * The agent behind a message, with where its words sit in the text the thread stores and its title then
  * (`AgentOrigin.body`, `title`), once the labelled text is built (`agentLetter`).
  */
-type AgentSender = AgentActor & Pick<AgentOrigin, 'body' | 'title' | 'bot'>
+type AgentSender = AgentActor & Pick<AgentOrigin, 'body' | 'title' | 'bot' | 'asOwner'>
 
 interface AgentSendOptions {
   clientRequestId: string
@@ -989,12 +989,22 @@ function agentOriginOf(agent: AgentSender | AgentOrigin): AgentOrigin {
     ...(agent.hops !== undefined ? { hops: agent.hops } : {}),
     ...(agent.chain ? { chain: agent.chain } : {}),
     ...(agent.body ? { body: { head: agent.body.head, tail: agent.body.tail } } : {}),
-    ...(bot ? { bot: { id: bot.id, name: bot.name, ...(bot.look ? { look: lookFields(bot.look) } : {}) } } : {})
+    ...(bot ? { bot: { id: bot.id, name: bot.name, ...(bot.look ? { look: lookFields(bot.look) } : {}) } } : {}),
+    ...(bot && agent.asOwner ? { asOwner: true as const } : {})
   }
   if ('remote' in agent && agent.remote)
     return { kind: 'agent', from: { node: agent.remote.node, thread: agent.threadId, run: agent.runId, title: agent.remote.title }, ...extra }
   if ('from' in agent && agent.from) return { kind: 'agent', from: { ...agent.from }, ...extra }
   return { kind: 'agent', threadId: agent.threadId ?? '', runId: agent.runId ?? '', ...extra, ...(agent.title ? { title: agent.title } : {}) }
+}
+
+/**
+ * A steer that reaches the model as a person's does (it may cut in at the turn's next step): a person's, or a personal
+ * bot's to a thread it started or that works for its owner's saved ask (`AgentOrigin.asOwner`). Another agent's steer,
+ * and one an agent promoted, wait for the turn's next step.
+ */
+function steersAsPerson(entry: SteerEntry): boolean {
+  return (!entry.origin || entry.origin.asOwner === true) && !entry.byAgent
 }
 
 /** The longest sender title an agent's message keeps (`AgentOrigin.title`). */
@@ -4709,6 +4719,11 @@ export class OrchestratorService extends EventEmitter {
        */
       onlyLaunched?: readonly string[]
       launchedSince?: string
+      /**
+       * A personal bot's own Stop: what that bot queued on the thread is not held for the person, and runs after the
+       * stopped turn (`releaseOwnQueuedAfterStop`). What anyone else queued stays held.
+       */
+      releaseQueuedOfBot?: string
     } = {}
   ): Promise<StopThreadOutcome> {
     // A native helper's mirror has no Mousse run: a person's or an agent's Stop goes to the runtime for that one helper.
@@ -4804,6 +4819,7 @@ export class OrchestratorService extends EventEmitter {
         this.showStopped(threadId, stoppedBy)
       }
       this.removeStoppedQueueEntries(result, opts.clearQueue === true, opts.actor !== undefined)
+      if (opts.releaseQueuedOfBot) this.releaseOwnQueuedAfterStop(threadId, opts.releaseQueuedOfBot)
     }
     // A replayed Stop reaches the provider only for threads that have no work newer than the Stop: a process
     // that a later run started (and its helpers) is not the one this Stop was for.
@@ -7254,7 +7270,7 @@ export class OrchestratorService extends EventEmitter {
       const waiting = [...subtree].some((id) => this.questions.listPendingForThread(id).length > 0) || engine.approvals.listPending().some((row) => subtree.has(row.threadId))
       if (waiting) return { status: 'rejected', reason: 'questions_pending' }
     }
-    const result = await this.stopThread(threadId, 'agent', { runId, clientRequestId: options.clientRequestId, requesterThreadId: options.actor.threadId, actor: options.actor })
+    const result = await this.stopThread(threadId, 'agent', { runId, clientRequestId: options.clientRequestId, requesterThreadId: options.actor.threadId, actor: options.actor, ...(bot ? { releaseQueuedOfBot: bot.botId } : {}) })
     return this.agentRunCommandResult(engine, threadId, runId, result)
   }
 
@@ -7695,12 +7711,16 @@ export class OrchestratorService extends EventEmitter {
       throw new DomainRpcError('device_limit', `The thread runs in ${describePermissionMode(this.storedPermissionMode(threadId))}, more than the device your owner wrote from may run (${describePermissionMode(bot.limit)}).`)
   }
 
-  private async steerRunAsAgent(threadId: string, runId: string, text: string, options: { clientRequestId: string; actor: AgentActor }): Promise<AgentRunCommandResult> {
+  private async steerRunAsAgent(threadId: string, runId: string, text: string, options: { clientRequestId: string; actor: AgentActor; asOwner?: true; joinOnly?: true }): Promise<AgentRunCommandResult> {
     const engine = this.requireRunEngine()
     const bot = options.actor.remote ? undefined : this.botSenderOf(options.actor, 'thread_send')
     // A steer settles what waits on the owner there (a question, an approval): a bot leaves those to them, with the same
     // words as a message it may not send.
     if (bot && this.awaitsAnswer(threadId)) return { status: 'rejected', reason: 'questions_pending' }
+    // Only into the turn itself: a run whose answer is already complete would take the text as the thread's next turn
+    // instead, so it is refused and the caller sends it as a message (a retry of an accepted steer still replays).
+    if (options.joinOnly && this.turnInputClosed(threadId, runId) && !engine.store.getReceipt(options.clientRequestId))
+      return { status: 'rejected', reason: 'run_input_closed' }
     let sender: AgentActor
     let step: string | undefined
     try {
@@ -7715,6 +7735,8 @@ export class OrchestratorService extends EventEmitter {
     // sender's mode travels with the steer wherever it ends up (SPEC §15.1).
     const callerMode = bot ? bot.limit ?? 'full' : this.senderMode(sender)
     const letter = bot ? this.botLetter(sender, bot, text) : this.agentLetter(sender, text)
+    // A bot steering a thread it started, or one working for its owner's saved ask, steers as the owner's Steer does.
+    if (bot && options.asOwner) letter.sender = { ...letter.sender, asOwner: true }
     const result = await this.steerRun(runId, letter.content, options.clientRequestId, threadId, letter.sender, callerMode, undefined, sender.remote ? { sentFrom: { node: sender.remote.node } } : undefined)
     if (step && result.status === 'rejected') engine.chains.release(step)
     if (result.status === 'rejected' && result.reason === 'ceiling_exceeded') return { status: 'ceiling_exceeded', callerMode, targetMode: this.runPermissionMode(runId) }
@@ -15265,6 +15287,43 @@ export class OrchestratorService extends EventEmitter {
   }
 
   /**
+   * A personal bot stopped the thread's turn: the messages that bot queued there are not held for the person. They go
+   * first, in the order they were queued, and run once the stopped turn has ended, as a message a person sends after
+   * their own Stop does; that turn then lifts the hold on the rest, as any turn that starts does. Messages anyone else
+   * queued stay held until then. Each is marked as waiting for the thread to be free (`waitsForLease`), so a restart
+   * before it runs still runs it first, as startup does for a message that waited for the lease, while the rest stays
+   * held. Best effort: a queue that cannot be saved stays held.
+   */
+  private releaseOwnQueuedAfterStop(threadId: string, botId: string): void {
+    const session = this.boundSession.threadId === threadId ? this.boundSession : this.sessions.get(threadId)
+    if (!session || session.deleted || threadId === '__unbound__') return
+    const own = (item: QueuedMessage): boolean => item.state === 'pending' && item.intent === 'normal' && !item.internal
+      && item.origin?.kind === 'agent' && !item.origin.from && item.origin.bot?.id === botId
+    let released = false
+    const release = (items: QueuedMessage[]): QueuedMessage[] => {
+      const pending = listPendingQueue(items).filter((entry) => !entry.internal).map((entry) => entry.id)
+      const first = listPendingQueue(items).filter(own).map((entry) => entry.id)
+      if (first.length === 0) return items
+      released = true
+      return reorderQueuedMessages(items, [...first, ...pending.filter((id) => !first.includes(id))]).map((item) => {
+        if (!first.includes(item.id)) return item
+        const { heldAfterStop: _held, ...rest } = item
+        return { ...rest, waitsForLease: true as const }
+      })
+    }
+    try {
+      session.queue = this.threadStore ? mutateDurableQueue(this.threadStore, threadId, release) : release(session.queue)
+    } catch (error) {
+      console.warn('the messages a bot queued could not be released after its Stop; they wait with the rest', { threadId, error: error instanceof Error ? error.message : String(error) })
+      return
+    }
+    if (!released) return
+    this.emitQueueUpdated(threadId, session.queue)
+    if (session.isTurnRunning() || session.turnAdmitted) session.drainAfterSettle = true
+    else this.scheduleQueueDrain(session)
+  }
+
+  /**
    * A turn of the thread starts: the queue goes on after it, as it does after any turn that ends, so the hold a Stop
    * saved on its items is lifted.
    */
@@ -17870,7 +17929,7 @@ export class OrchestratorService extends EventEmitter {
         pendingEntries = entries.map(({ entry }) => entry)
         if (entries.length === 0) return undefined
         return {
-          person: entries.some(({ entry }) => !entry.origin && !entry.byAgent && !notices.has(entry.text.trim())),
+          person: entries.some(({ entry }) => steersAsPerson(entry) && !notices.has(entry.text.trim())),
           keys: entries.map(({ key }) => key),
           itemIds: [...new Set(entries.flatMap(({ entry }) => (entry.itemId ? [entry.itemId] : [])))]
         }
@@ -18125,7 +18184,7 @@ export class OrchestratorService extends EventEmitter {
         returnedAhead = 0
         // A person's message must reach the model now; subagent results and an agent's steer may wait for its next step.
         const notices = new Set((own?.carried ?? []).map((entry) => entry.text.trim()))
-        const cut = entries.some((steer) => !steer.origin && !steer.byAgent && !notices.has(steer.text.trim()))
+        const cut = entries.some((steer) => steersAsPerson(steer) && !notices.has(steer.text.trim()))
         // A held batch goes in here: its Steer block moves after what the agent wrote while it waited (since the last poll).
         if (hold.holdGeneration !== undefined) this.keepHeldEchoesLast(session, entries)
         // The hold is over; the same steers handed back resume it in the same generation.

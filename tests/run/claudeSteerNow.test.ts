@@ -25,6 +25,9 @@ const later = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 /** Another agent's thread, steering this one: its steer still waits for a running tool. */
 const AGENT = { kind: 'agent' as const, threadId: 'other-thread', runId: 'other-run' }
 
+/** The owner's bot, steering a thread it started (`AgentOrigin.asOwner`): its steer goes in as the owner's would. */
+const BOT_AS_OWNER = { kind: 'agent' as const, threadId: 'bot-chat', runId: 'bot-run', bot: { id: 'b1', name: 'alpha' }, asOwner: true as const }
+
 /** What Claude Code sends when an interrupt ends a running command: the call's error result, then the aborted turn's result. */
 const interruptedCommand = (process: FakeClaudeProcess, callId: string, prompt: string): void => {
   process.emit(
@@ -129,6 +132,15 @@ describe('a person\'s steer on Claude Code goes in now', () => {
     expect(w.claude.interrupts).toBe(0)
     await later(250)
     expect(w.claude.inputs).toHaveLength(2)
+  })
+
+  it('a bot\'s steer to a thread it started goes in as the owner\'s: pushed while a command runs, and the command stopped', async () => {
+    const w = await running()
+    w.claude.emit(toolStart('bash-1', 'Bash', w.prompt), toolUse('bash-1', 'Bash', { command: 'sleep 30' }))
+    await later(30)
+    expect(w.d.orch.steerThread(w.thread.id, 'from the bot that started it', undefined, undefined, BOT_AS_OWNER, 'full')).toBe(true)
+    await waitFor(() => w.claude.inputs.length === 2 && w.claude.interrupts === 1, 'the steer pushed and the command stopped')
+    expect(w.pushed()).toEqual([expect.stringContaining('from the bot that started it')])
   })
 
   it('a steer while the model writes and no tool is open is pushed at once', async () => {

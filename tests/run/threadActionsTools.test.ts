@@ -4,7 +4,7 @@
  * cap, idempotency across a replaced caller run, and `thread_wait` over a real Run Engine.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { Thread } from '../../src/shared/types'
+import type { QueuedMessage, Thread } from '../../src/shared/types'
 import type { AgentRunCommandResult, AgentSendResult, McpCallRequest } from '../../src/mms/run/mcp/appTools'
 import { AGENT_MESSAGE_END, agentMessage, agentMessageText } from '../../src/mms/run/mcp/appTools/agentMessage'
 import { agentMessageWords } from '../../src/shared/agentMessageWords'
@@ -283,6 +283,17 @@ describe('tools that act on other threads (SPEC §15.1)', () => {
       const error = await denied(call('thread_steer', { threadId: 'target', runId: targetRun.runId, text: 'x' }))
       expect(error).toMatchObject({ code: 'mousse_conflict', details: { conflict: 'run_paused', expectedRunId: targetRun.runId } })
       expect(error!.message).toMatch(/paused by a usage limit.*thread_stop/)
+    })
+
+    it('a Stop\'s result lists the queued messages it left held, with their first words, and how they are sent; none, nothing', async () => {
+      const queued = (id: string, content: string, heldAfterStop?: true): QueuedMessage => ({ id, threadId: 'target', content, enqueuedAt: '2026-12-05T00:00:00.000Z', order: 0, intent: 'normal', state: 'pending', ...(heldAfterStop ? { heldAfterStop } : {}) })
+      let items: QueuedMessage[] = [queued('q-held', 'Check the   signup\npage too.', true), queued('q-free', 'Not held.')]
+      const { call, targetRun } = await world({ queueSnapshot: () => ({ items, claimed: [], revision: 'rev-1', open: true }) })
+      const stopped = JSON.parse((await call('thread_stop', { threadId: 'target', runId: targetRun.runId })).text)
+      expect(stopped.held).toMatchObject({ count: 1, items: [{ id: 'q-held', preview: 'Check the signup page too.' }] })
+      expect(stopped.held.note).toMatch(/until a person sends it or the thread runs a turn again/)
+      items = [queued('q-free', 'Not held.')]
+      expect(JSON.parse((await call('thread_stop', { threadId: 'target', runId: targetRun.runId }, { toolCallId: 'mcp:stop-2' })).text)).not.toHaveProperty('held')
     })
 
     it('a steer into a run under a looser permission mode than the caller\'s is a conflict with both modes', async () => {
