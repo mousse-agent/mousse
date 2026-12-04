@@ -3,6 +3,7 @@ import { Activity, Bell, ChevronDown, ChevronRight, Clock, Repeat, Stop, Termina
 import { isRunningSubagent, type SubagentSummary } from '../../shared/subagents'
 import {
   PROVIDER_BACKGROUND_ID,
+  providerTaskStopId,
   backgroundCounts,
   backgroundHeadline,
   isKnownItem,
@@ -59,6 +60,8 @@ export interface BackgroundLine {
   since?: number
   /** A wake-up due at a time: when it was set and when it is due (ms), for its countdown. */
   due?: { from: number; at: number }
+  /** Nothing of it runs any more; the thread still waits for its result to be read (its `note` says so). */
+  finished?: true
   /** A subagent that asks a question, or has one asked below it: it waits on you. */
   asks?: true
   /** Opens its own view: a subagent's thread, a native subagent's page. */
@@ -212,8 +215,10 @@ function shownProviderTasks(work: ThreadBackgroundWork | undefined, nativeListed
 /**
  * The provider's own background work: a line for each task it names, titled with its description. A provider that names
  * none gets one line for all of it, left out while a native subagent is listed, since that agent is what it was. The
- * provider's work is stopped as a whole (its process ends, with any native subagent it runs), so a task's line has its
- * own Stop only when it is the only task and no native subagent is listed; Stop all covers the rest.
+ * A task that finished says so, and has no Stop: only its agent reading its result is left. One the provider can stop
+ * on its own (Claude) has its own Stop. Otherwise the provider's work stops only as a whole (its process ends, with any
+ * native subagent it runs), so a task's line has a Stop only when it is the only task and no native subagent is
+ * listed; Stop all covers the rest.
  */
 function providerLines(work: ThreadBackgroundWork | undefined, nativeListed: boolean, actions: BackgroundLineActions): BackgroundLine[] {
   if (!work?.providerWork) return []
@@ -235,13 +240,21 @@ function providerLines(work: ThreadBackgroundWork | undefined, nativeListed: boo
     // A kind a newer version (on another computer) added reads as a plain task.
     const words = PROVIDER_TASK_WORDS[task.kind] ?? PROVIDER_TASK_WORDS.other
     const description = typeof task.description === 'string' ? task.description.replace(/\s+/g, ' ').trim() : ''
+    const stop = task.ended
+      ? undefined
+      : task.stoppable
+        ? () => actions.stopItem(providerTaskStopId(task.id))
+        : alone
+          ? () => actions.stopItem(PROVIDER_BACKGROUND_ID)
+          : undefined
     return {
-      key: `${PROVIDER_BACKGROUND_ID}:${task.id}`,
+      key: providerTaskStopId(task.id),
       title: description || words.untitled,
       kind: words.kind,
       mark: { kind: 'command' },
-      tooltip: words.tooltip,
-      ...(alone ? { stop: () => actions.stopItem(PROVIDER_BACKGROUND_ID) } : {})
+      tooltip: task.ended ? `${words.tooltip}. It finished; the agent has not read its result yet` : words.tooltip,
+      ...(task.ended ? { note: 'Finished, not read yet', finished: true as const } : {}),
+      ...(stop ? { stop } : {})
     }
   })
 }

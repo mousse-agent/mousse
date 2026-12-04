@@ -576,6 +576,11 @@ export interface ProviderAdapter {
    */
   stopThread?(threadId: string): Promise<'stopped' | 'not_active'>
   /**
+   * Stops one background task the runtime runs for `threadId` (one it names in `LiveProcessHost.backgroundTasks` as
+   * stoppable), leaving its process and other work running. Only adapters whose runtime can stop one task have it (Claude).
+   */
+  stopBackgroundTask?(threadId: string, taskId: string): Promise<'stopped' | 'not_active'>
+  /**
    * Stops one helper the runtime started on its own inside a run of `hostThreadId` (its mirror thread's Stop), by the
    * runtime's agent id, and nothing else. Only adapters whose runtime can stop a single helper have it (Codex).
    */

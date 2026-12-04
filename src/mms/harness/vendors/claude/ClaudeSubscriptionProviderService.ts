@@ -2826,6 +2826,13 @@ export class ClaudeSubscriptionProviderService {
     return true
   }
 
+  /** Stops one background task of the thread's process, leaving the process and its other work running. */
+  async stopBackgroundTask(threadId: string, taskId: string): Promise<'stopped' | 'not_active'> {
+    const live = this.live.get(threadId)
+    if (!live || live.dead) return 'not_active'
+    return (await live.stopTask(taskId)) ? 'stopped' : 'not_active'
+  }
+
   stopThread(threadId: string): 'stopped' | 'not_active' {
     this.liveCommits.delete(threadId)
     const live = this.live.get(threadId)

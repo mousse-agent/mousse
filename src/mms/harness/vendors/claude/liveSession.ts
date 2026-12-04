@@ -222,6 +222,8 @@ const DISCARDED = Symbol('discarded')
  */
 export class BackgroundObligations {
   private readonly tasks = new Map<string, BackgroundTask>()
+  /** The tasks Claude's latest roster names (REPLACE semantics), less those whose notification came since: still running. */
+  private readonly running = new Set<string>()
   private readonly consumers = new Map<string, unknown>()
   /**
    * `CARRIED` tasks whose wake may never come: a cut-off wake was assigned them, and Claude may have handed
@@ -258,14 +260,32 @@ export class BackgroundObligations {
     return this.tasks.get(taskId)?.description
   }
 
-  /** Every task, oldest first, as the app lists it. */
+  /**
+   * Every task, oldest first, as the app lists it. One Claude no longer lists, or whose notification came, has
+   * finished (`ended`): it stays an obligation until its result is read.
+   */
   list(): ProviderBackgroundTask[] {
-    return [...this.tasks].map(([id, task]) => ({ id, kind: providerTaskKind(task.type), description: task.description ?? '' }))
+    return [...this.tasks].map(([id, task]) => ({
+      id,
+      kind: providerTaskKind(task.type),
+      description: task.description ?? '',
+      ...(this.running.has(id) ? {} : { ended: true as const })
+    }))
   }
 
-  /** The roster after a change. Adds the tasks it names; never removes one. Returns whether the set grew. */
+  /** The task finished: its notification came, whatever the roster said last. */
+  ended(taskId: string): void {
+    this.running.delete(taskId)
+  }
+
+  /**
+   * The roster after a change. Adds the tasks it names; never removes one, but one it no longer names has finished
+   * (`list`). Returns whether the set grew.
+   */
   observeRoster(tasks: ReadonlyArray<{ task_id: string; task_type?: string; description?: string; ambient?: boolean }>): boolean {
     let grew = false
+    this.running.clear()
+    for (const task of tasks) if (!task.ambient) this.running.add(task.task_id)
     for (const task of tasks) {
       if (task.ambient || this.tasks.has(task.task_id)) continue
       this.tasks.set(task.task_id, { description: task.description, type: task.task_type })
@@ -1755,11 +1775,15 @@ export class LiveSession<Turn = unknown> {
         ambient?: boolean
       }>
       if (this.obligations.observeRoster(tasks)) this.backgroundChanged()
+      // A task the roster no longer names has finished: its line says so.
+      else this.reportTasks(this.currentTasks())
       return
     }
     if (frame.subtype === 'task_notification' && typeof frame.task_id === 'string') {
       if (typeof frame.tool_use_id === 'string') this.reportTaskEnd(frame.tool_use_id, frame.task_id, frame)
+      this.obligations.ended(frame.task_id)
       this.routeNotification(frame.task_id, typeof frame.summary === 'string' ? frame.summary : '', typeof frame.status === 'string' ? frame.status : '')
+      this.reportTasks(this.currentTasks())
     }
     // A task's start and end name the call that spawned it: the run that owns the frames shows them on its row.
     // With no owner the frame is dropped (the call's row was closed when its turn settled).
@@ -2192,7 +2216,7 @@ export class LiveSession<Turn = unknown> {
       this.reportedBackground = active
       this.hooks.backgroundWork(active)
     }
-    this.reportTasks(this.obligations.list())
+    this.reportTasks(this.currentTasks())
     if (active && !this.capTimer) {
       this.capTimer = setTimeout(() => this.onCap(), this.timings.maxPinMs)
       this.capTimer.unref?.()
@@ -2216,6 +2240,30 @@ export class LiveSession<Turn = unknown> {
   private touch(): void {
     this.lastUsed = Date.now()
     if (!this.busy) this.armIdle()
+  }
+
+  /** The obligations' tasks; those still running can be stopped one by one when this Claude Code can (`stopTask`). */
+  private currentTasks(): ProviderBackgroundTask[] {
+    const tasks = this.obligations.list()
+    if (typeof this.stopTaskOf() !== 'function') return tasks
+    return tasks.map((task) => (task.ended ? task : { ...task, stoppable: true as const }))
+  }
+
+  private stopTaskOf(): ((taskId: string) => Promise<void>) | undefined {
+    const stopTask = (this.query as { stopTask?: unknown } | undefined)?.stopTask
+    return typeof stopTask === 'function' ? (stopTask as (taskId: string) => Promise<void>).bind(this.query) : undefined
+  }
+
+  /**
+   * The person stops one background task from the app, leaving the process and its other work running. Claude reports
+   * it `stopped` (`routeNotification`), which ends its obligation. False when it is not a running task of this
+   * process, or this Claude Code cannot stop one task.
+   */
+  async stopTask(taskId: string): Promise<boolean> {
+    const stopTask = this.stopTaskOf()
+    if (this.dead || !stopTask || !this.currentTasks().some((task) => task.id === taskId && task.stoppable)) return false
+    await stopTask(taskId)
+    return true
   }
 
   /** Tells the owner the tasks when they differ from what it was last told. */

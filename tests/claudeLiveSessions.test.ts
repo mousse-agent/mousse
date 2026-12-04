@@ -850,8 +850,8 @@ describe('background work', () => {
     await f.turn()
     // The ambient watcher is not work; the rest are named as Claude described them.
     expect(f.host.backgroundTasks).toHaveBeenLastCalledWith('thread', [
-      { id: 'bash-1', kind: 'shell', description: 'task bash-1' },
-      { id: 'agent-1', kind: 'agent', description: 'task agent-1' }
+      { id: 'bash-1', kind: 'shell', description: 'task bash-1', stoppable: true },
+      { id: 'agent-1', kind: 'agent', description: 'task agent-1', stoppable: true }
     ])
     f.cli.reply = (message, process) => {
       process.emit(notification('bash-1'), notification('agent-1'))
@@ -863,11 +863,52 @@ describe('background work', () => {
   it('reports no background task once the process ends with tasks still listed', async () => {
     const f = fixture()
     await withHelper(f)
-    expect(f.host.backgroundTasks).toHaveBeenLastCalledWith('thread', [{ id: 'bash-1', kind: 'shell', description: 'task bash-1' }])
+    expect(f.host.backgroundTasks).toHaveBeenLastCalledWith('thread', [{ id: 'bash-1', kind: 'shell', description: 'task bash-1', stoppable: true }])
     expect(f.service.stopThread('thread')).toBe('stopped')
     await vi.waitFor(() => expect(f.host.backgroundTasks).toHaveBeenLastCalledWith('thread', []))
   })
 
+  it('a task Claude no longer lists, or that reported, shows as finished until its result is read, with no Stop', async () => {
+    const f = fixture()
+    f.cli.reply = (message, process) => {
+      process.emit(roster({ id: 'bash-1' }, { id: 'bash-2' }))
+      process.answer(String(message.uuid), 'started them')
+    }
+    await f.turn()
+    // bash-1 left the roster: it finished, and its notification is still on its way.
+    f.cli.last.emit(roster({ id: 'bash-2' }))
+    await vi.waitFor(() => expect(f.host.backgroundTasks).toHaveBeenLastCalledWith('thread', [
+      { id: 'bash-1', kind: 'shell', description: 'task bash-1', ended: true },
+      { id: 'bash-2', kind: 'shell', description: 'task bash-2', stoppable: true }
+    ]))
+    // bash-2 reported before any roster said so: finished too.
+    f.cli.last.emit(notification('bash-2'))
+    await vi.waitFor(() => expect(f.host.backgroundTasks.mock.lastCall?.[1].find((task) => task.id === 'bash-2')).toMatchObject({ ended: true }))
+    expect(f.host.backgroundTasks.mock.lastCall?.[1].every((task) => !task.stoppable)).toBe(true)
+    expect(f.service.hasBackgroundWork('thread')).toBe(true)
+  })
+
+  it('stops one background task by Claude\'s own stop, leaving the process and the other task running', async () => {
+    const f = fixture()
+    f.cli.reply = (message, process) => {
+      process.emit(roster({ id: 'bash-1' }, { id: 'bash-2' }))
+      process.answer(String(message.uuid), 'started them')
+    }
+    await f.turn()
+    const process = f.cli.last
+    expect(await f.service.stopBackgroundTask('thread', 'bash-1')).toBe('stopped')
+    expect(process.stoppedTasks).toEqual(['bash-1'])
+    // Claude reports it stopped: it is no longer owed; the other task and the process go on.
+    process.emit(notification('bash-1', 'stopped'), roster({ id: 'bash-2' }))
+    await vi.waitFor(() => expect(f.host.backgroundTasks).toHaveBeenLastCalledWith('thread', [{ id: 'bash-2', kind: 'shell', description: 'task bash-2', stoppable: true }]))
+    expect(f.service.hasLiveProcess('thread')).toBe(true)
+    expect(f.cli.processes).toHaveLength(1)
+    // A task it does not run, or one already gone, is not stopped.
+    expect(await f.service.stopBackgroundTask('thread', 'bash-1')).toBe('not_active')
+    expect(await f.service.stopBackgroundTask('thread', 'nope')).toBe('not_active')
+    expect(await f.service.stopBackgroundTask('other-thread', 'bash-2')).toBe('not_active')
+    expect(process.stoppedTasks).toEqual(['bash-1'])
+  })
   it('an empty roster before the notification does not end the obligation', async () => {
     const f = fixture()
     await withHelper(f)

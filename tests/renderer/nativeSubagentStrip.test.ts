@@ -13,7 +13,8 @@ import { TitleBarNav } from '../../src/renderer/components/TitleBarNav'
 import { setThreadPathInTitleBar } from '../../src/renderer/lib/threadPathSetting'
 import { useAppStore } from '../../src/renderer/stores/appStore'
 import { useNativeSubagentViewStore } from '../../src/renderer/stores/nativeSubagentViewStore'
-import { PROVIDER_BACKGROUND_ID, backgroundHeadline, type ProviderBackgroundTask, type ThreadBackgroundWork } from '../../src/shared/backgroundWork'
+import { PROVIDER_BACKGROUND_ID, backgroundHeadline, providerTaskStopId, type ProviderBackgroundTask, type ThreadBackgroundWork } from '../../src/shared/backgroundWork'
+import { islandNote, lineRing } from '../../src/renderer/components/BackgroundWorkIsland'
 import type { SubagentCardModel } from '../../src/renderer/chat/adapters/subagentCards'
 import type { AgentActivityItem } from '../../src/shared/agentActivity'
 import type { ChatMessage, Project, Thread } from '../../src/shared/types'
@@ -114,6 +115,25 @@ describe('the provider background tasks, by name', () => {
     // Stopping it would end the native subagent too.
     const withNative = backgroundLines([], named([shell('b1')]), actions, { native: [nativeCard('n1', 'working')], inheritedProvider: 'claude' })
     expect(withNative.find((line) => line.title === 'run b1')!.stop).toBeUndefined()
+  })
+
+  it('a task the provider can stop on its own has its own Stop, whatever else runs', () => {
+    const stopItem = vi.fn()
+    const stoppable = (id: string): ProviderBackgroundTask => ({ ...shell(id), stoppable: true })
+    const lines = backgroundLines([], named([stoppable('b1'), stoppable('b2')]), { ...actions, stopItem }, { native: [nativeCard('n1', 'working')], inheritedProvider: 'claude' })
+    lines.find((line) => line.title === 'run b2')!.stop!()
+    expect(stopItem).toHaveBeenCalledExactlyOnceWith(providerTaskStopId('b2'))
+    expect(lines.find((line) => line.title === 'run b1')!.stop).toBeDefined()
+  })
+
+  it('a finished task says it waits to be read, stops spinning, and has no Stop', () => {
+    const [line] = backgroundLines([], named([{ ...shell('b1'), ended: true }]), actions)
+    expect(line!.note).toBe('Finished, not read yet')
+    expect(islandNote(line!)).toBe('Finished, not read yet')
+    expect(lineRing(line!, Date.now()).spin).toBe(false)
+    expect(line!.stop).toBeUndefined()
+    // Still owed: the thread waits for it, so it still counts.
+    expect(backgroundHeadline(stripCounts(named([{ ...shell('b1'), ended: true }]), 0, 0))).toBe('Waiting on 1 command')
   })
 
   it('the island above the composer lists each task by its description', async () => {
