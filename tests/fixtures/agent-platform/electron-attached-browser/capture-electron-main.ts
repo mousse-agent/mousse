@@ -57,7 +57,18 @@ async function startSite(): Promise<{ origin: string; close: () => Promise<void>
   }
 }
 
-/** Whether a JPEG shows one flat color at three points, within JPEG's error. */
+/** The colors the fixture paints, one per picture, at least 115 apart (RGB distance) from each other and from black and white. */
+const PALETTE: ReadonlyArray<readonly [number, number, number]> = [[220, 30, 40], [30, 170, 60], [40, 70, 220], [230, 160, 20], [150, 40, 200], [20, 180, 190]]
+/** What a stale or blank picture would show instead: any palette color, or a black or white frame. */
+const CANDIDATES: ReadonlyArray<readonly [number, number, number]> = [...PALETTE, [0, 0, 0], [255, 255, 255]]
+/**
+ * How far a sample may sit from the painted color. A wide-gamut macOS display converts the guest's sRGB colors (up to
+ * about 54 seen, e.g. 20,180,190 read as 71,167,181) on top of JPEG's error; still well short of the palette's spacing.
+ */
+const MAX_DISTANCE = 64
+const distance = (a: readonly number[], b: readonly number[]) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2])
+
+/** Whether a JPEG shows the painted color at three points: each sample is nearest that color of all candidates, and close to it. */
 function shows(bytes: Uint8Array, rgb: readonly [number, number, number]): { ok: boolean; sample: number[]; width: number; height: number } {
   const image = nativeImage.createFromBuffer(Buffer.from(bytes))
   const { width, height } = image.getSize()
@@ -67,7 +78,11 @@ function shows(bytes: Uint8Array, rgb: readonly [number, number, number]): { ok:
     return [bitmap[index + 2], bitmap[index + 1], bitmap[index]]
   }
   const points = [at(0.5, 0.5), at(0.2, 0.8), at(0.8, 0.2)]
-  return { ok: width > 0 && points.every((point) => point.every((value, k) => Math.abs(value - rgb[k]) <= 16)), sample: points[0], width, height }
+  const matches = (point: number[]) => {
+    const own = distance(point, rgb)
+    return own <= MAX_DISTANCE && CANDIDATES.every((other) => other === rgb || distance(point, other) > own)
+  }
+  return { ok: width > 0 && points.every(matches), sample: points[0], width, height }
 }
 
 async function main(): Promise<void> {
@@ -134,7 +149,7 @@ async function main(): Promise<void> {
   const throttledBefore = guest.getBackgroundThrottling()
   const windowThrottledBefore = owner.getBackgroundThrottling()
 
-  const colors: Array<readonly [number, number, number]> = [[220, 30, 40], [30, 170, 60], [40, 70, 220], [230, 160, 20], [150, 40, 200], [20, 180, 190]]
+  const colors = PALETTE
   let colorIndex = 0
   /** Paints a color no earlier picture had, then takes one picture: a stale frame would show the previous color. */
   async function freshCapture(watch: GuestCaptureWatch, label: string, attemptsAllowed = 1) {
