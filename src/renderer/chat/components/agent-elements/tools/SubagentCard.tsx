@@ -242,7 +242,7 @@ export function NativeSubagentCardView({ card, now, nestedTools, chatStatus, inh
           {task && (
             <div className="subagent-card-full">
               <strong>Assigned task</strong>
-              <p className="whitespace-pre-wrap">{task}</p>
+              <Markdown content={task} />
             </div>
           )}
           {noActivity && <p className="subagent-card-full">No subagent activity reported</p>}

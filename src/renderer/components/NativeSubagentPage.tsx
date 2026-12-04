@@ -157,7 +157,7 @@ export function NativeSubagentPageView({ card, task, calls, chatStatus, inherite
           {task && (
             <section className="native-subagent-section">
               <h3 className="native-subagent-label">Task</h3>
-              <p className="native-subagent-task">{task}</p>
+              <Markdown className="native-subagent-task" content={task} />
             </section>
           )}
           <section className="native-subagent-section" aria-live="polite">

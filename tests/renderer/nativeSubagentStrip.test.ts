@@ -39,7 +39,7 @@ const row = (id: string, seconds: number, activity: Partial<AgentActivityItem> &
   }) as ChatMessage
 
 const explore = (id: string, description: string, status: 'running' | 'done' = 'running') =>
-  row(id, 1, { kind: 'subagent', agentType: 'Explore', description, status, prompt: `Find ${description}`, ...(status === 'done' ? { summary: 'Found it', endedAt: at(9) } : {}) } as never)
+  row(id, 1, { kind: 'subagent', agentType: 'Explore', description, status, prompt: `Find **${description}**`, ...(status === 'done' ? { summary: 'Found it', endedAt: at(9) } : {}) } as never)
 const call = (id: string, seconds: number, parentId: string, status: 'running' | 'done' = 'done') =>
   row(id, seconds, { kind: 'command', toolName: 'Bash', command: `rg ${id}`, output: 'ok', parentId, status } as never)
 
@@ -137,6 +137,7 @@ describe('the native subagent page', () => {
     const page = () => host.querySelector('section[aria-label="picker code, native subagent"]')
     expect(page()).not.toBeNull()
     expect(page()!.textContent).toContain('Find picker code')
+    expect(page()!.querySelector('strong')?.textContent).toBe('picker code')
     // Its own calls at every depth, not another agent's.
     expect(page()!.textContent).toContain('rg c1')
     expect(page()!.textContent).toContain('rg c2')
