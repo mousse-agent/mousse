@@ -157,6 +157,8 @@ export interface RoutedOwnerOptions {
    * held in `staging` (`sends`). `reaches` says whether the other computer reaches that bot now (default yes).
    */
   bots?: { reaches?: () => boolean }
+  /** The threads' browsers the `browser.view.*` rows reach (`RemoteThreadBrowsers`). */
+  threadBrowsers?: ConstructorParameters<typeof OwnerRoutes>[0]['threadBrowsers']
   /** What the owner's terminals are told about the devices: whether one is connected, its name, a first terminal. */
   terminals?: {
     connected?: (node: NodeId) => boolean
@@ -226,6 +228,7 @@ export async function routedOwner(options: RoutedOwnerOptions = {}) {
     audit,
     clock,
     track: (work) => work,
+    ...(options.threadBrowsers ? { threadBrowsers: options.threadBrowsers } : {}),
     ...(options.terminals
       ? {
           connected: options.terminals.connected,

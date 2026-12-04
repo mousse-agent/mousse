@@ -122,13 +122,15 @@ export class FrameAssembler<T> {
 export const VIEW_MAX_IN_FLIGHT = 6
 /** A picture the viewer has not said it received after this long no longer holds a place (the link is slow). */
 export const VIEW_ACK_TIMEOUT_MS = 2_000
+/** While the link is slow, one picture in this many goes beside another, to learn whether it is fast again. */
+export const VIEW_PROBE_EVERY = 8
 /** How long the shortest round trip is remembered for: a route that changed is learned again after it. */
 const MIN_RTT_WINDOW_MS = 10_000
 /** The fewest round trips kept for the shortest one, whatever their age. */
 const MIN_RTT_SAMPLES = 64
 
 export interface FramePacerOptions {
-  /** The view's rate: a link that takes longer than half a picture's interval to carry one is slow. */
+  /** The view's rate: a picture that waits more than half its interval behind another means the link is slow. */
   fps: number
   maxInFlight?: number
   ackTimeoutMs?: number
@@ -138,25 +140,33 @@ export interface FramePacerOptions {
 /**
  * How many pictures of one view may be on their way at once, from the viewer's word that each arrived (`ack`).
  *
- * Every picture's round trip is measured from its send to its ack. The shortest recent one is the link's own delay; what
- * a picture takes beyond it is the time the link needed to carry it and the pictures before it. While that stays under
- * half a picture's interval, the link carries the view's rate: as many pictures go without waiting for each other's
- * acks as the round trip holds at that rate, and one more (at least 2, at most `maxInFlight`), so a long round trip no
- * longer caps the rate at one picture per trip. Once it grows past that, the link is slow: one picture at a time, and
- * the producer's latest-wins slot keeps only the newest waiting. It goes back to several once a picture takes under a
- * quarter of the interval again.
+ * Each picture's round trip is measured from its send to its ack, and the shortest recent one is the link's own delay
+ * (with a picture's own transfer in it). A picture sent while another was still on its way shows the link: what its
+ * trip takes beyond the shortest is the time it waited behind the others.
  *
- * Bounded: at most `maxInFlight` pictures are remembered, and one never acked frees its place after `ackTimeoutMs`
- * (counted as slow).
+ * - While such pictures hardly wait (under a quarter of a picture's interval), one more may go at once, up to what the
+ *   round trip holds at the view's rate and one more (at most `maxInFlight`): a long round trip no longer caps the rate
+ *   at one picture per trip.
+ * - Once they wait over half an interval, the link carries less than that: one fewer goes, down to one. A link too
+ *   slow for two keeps one on its way, so none waits in the link, and the producer's latest-wins slot keeps only the
+ *   newest. Then one picture in `VIEW_PROBE_EVERY` goes beside another, to learn whether it is fast again.
+ *
+ * The first picture goes alone and the second beside it, so the link is learned at once. Bounded: at most
+ * `maxInFlight` pictures are remembered, and one never acked frees its place after `ackTimeoutMs` (back to one).
  */
 export class FramePacer {
-  private readonly inFlight = new Map<number, { at: number; timer: ReturnType<typeof setTimeout> }>()
+  private readonly inFlight = new Map<number, { at: number; timer: ReturnType<typeof setTimeout>; beside: boolean }>()
   private readonly samples: Array<{ at: number; rtt: number }> = []
   private readonly waiters: Array<() => void> = []
   private interval: number
   private minRtt = 0
-  private excess?: number
-  private slow = true
+  private excess = 0
+  /** How many may be on their way, as the link has shown it carries them. */
+  private limit = 1
+  /** A picture may go beside the one on its way, to learn whether a slow link is fast again. */
+  private probing = false
+  /** Pictures acked alone since the last probe. */
+  private alone = VIEW_PROBE_EVERY - 1
   private closed = false
 
   constructor(private readonly options: FramePacerOptions) {
@@ -168,10 +178,20 @@ export class FramePacer {
     this.interval = 1_000 / Math.max(1, fps)
   }
 
-  /** How many pictures may be on their way now. The first goes alone, so the link is measured before more follow. */
+  /** How many pictures may be on their way now. */
   get window(): number {
-    if (this.slow) return 1
+    if (this.probing) return 2
+    return Math.min(this.limit, this.target())
+  }
+
+  /** As many as the round trip holds at the view's rate, and one more: at least 2, at most `maxInFlight`. */
+  private target(): number {
     return Math.min(this.options.maxInFlight ?? VIEW_MAX_IN_FLIGHT, Math.max(2, Math.ceil(this.minRtt / this.interval) + 1))
+  }
+
+  /** Whether the link reads as slow now (one picture at a time). */
+  get slowLink(): boolean {
+    return this.limit === 1
   }
 
   /** Pictures sent and not acked yet. */
@@ -185,12 +205,13 @@ export class FramePacer {
     const timer = setTimeout(() => {
       if (!this.inFlight.delete(n)) return
       // Never heard of: the link is too slow (or the picture was lost with its stream).
-      this.excess = Math.max(this.excess ?? 0, this.interval)
-      this.slow = true
+      this.limit = 1
+      this.probing = false
+      this.alone = 0
       this.wake()
     }, this.options.ackTimeoutMs ?? VIEW_ACK_TIMEOUT_MS)
     timer.unref?.()
-    this.inFlight.set(n, { at: this.now(), timer })
+    this.inFlight.set(n, { at: this.now(), timer, beside: this.inFlight.size > 0 })
   }
 
   /** The viewer received picture `n`; an ack of a picture not waiting (late, or never sent) changes nothing. */
@@ -204,12 +225,27 @@ export class FramePacer {
     this.samples.push({ at: now, rtt })
     while (this.samples.length > MIN_RTT_SAMPLES && now - this.samples[0]!.at > MIN_RTT_WINDOW_MS) this.samples.shift()
     if (this.samples.length > MIN_RTT_SAMPLES * 4) this.samples.splice(0, this.samples.length - MIN_RTT_SAMPLES * 4)
-    const minRtt = Math.min(...this.samples.map((sample) => sample.rtt))
-    this.minRtt = minRtt
-    const excess = rtt - minRtt
-    this.excess = this.excess === undefined ? excess : this.excess * 0.7 + excess * 0.3
-    if (this.excess > this.interval / 2) this.slow = true
-    else if (this.excess < this.interval / 4) this.slow = false
+    this.minRtt = Math.min(...this.samples.map((sample) => sample.rtt))
+    if (sent.beside) {
+      const waited = rtt - this.minRtt
+      if (this.probing) {
+        // The probe: two at once only if it hardly waited.
+        this.probing = false
+        this.alone = 0
+        if (waited < this.interval / 4) {
+          this.limit = 2
+          this.excess = waited
+        }
+      } else {
+        this.excess = this.excess * 0.6 + waited * 0.4
+        if (waited > this.interval / 2 && this.excess > this.interval / 2) {
+          this.limit = Math.max(1, this.limit - 1)
+          // The next change needs its own evidence.
+          this.excess = this.interval / 4
+          this.alone = 0
+        } else if (waited < this.interval / 4 && this.excess < this.interval / 4) this.limit = Math.min(this.target(), this.limit + 1)
+      }
+    } else if (this.limit === 1 && !this.probing && ++this.alone >= VIEW_PROBE_EVERY) this.probing = true
     this.wake()
   }
 

@@ -157,7 +157,7 @@ describe('a thread agent\'s browser watched from another computer', () => {
     await viewer.watch(window, ownerNode, THREAD, { watchId: 'w1', width: 960, fps: 15, viewId: 'view-1' })
     // The routed rows: a hold and its numbered input, both bound to the device, never to one view's stream.
     await expect(host.hold(caller, THREAD, 'view-1', { op: 'take', platform: 'other' })).resolves.toMatchObject({ hold: { id: 'hold_1' } })
-    await host.send(caller, THREAD, 'view-1', 'hold_1', [{ seq: 1, input: { kind: 'text', text: 'hi' } }, { seq: 2, input: { kind: 'text', text: '!' } }])
+    await host.send(caller, THREAD, 'view-1', 'hold_1', [{ seq: 1, input: { kind: 'type', text: 'hi' } }, { seq: 2, input: { kind: 'type', text: '!' } }])
     const device = `remote:${caller.node}`
     expect(owner.holds).toEqual([`${THREAD} take ${device}`])
     expect(owner.sent).toEqual([`${THREAD} hold_1 1,2 ${device}`])

@@ -62,11 +62,11 @@ describe('the browser of a thread on another computer', () => {
     const { routed, call } = router({ 'browser.view.get': 1 })
     await routed.dispatch(window, 'browser.view.get', { threadId: qualifyId(NODE, 't1'), viewId: 'view-1' })
     await routed.dispatch(window, 'browser.view.hold', { threadId: qualifyId(NODE, 't1'), viewId: 'view-1', request: { op: 'take', platform: 'other' } })
-    await routed.dispatch(window, 'browser.view.send', { threadId: qualifyId(NODE, 't1'), viewId: 'view-1', holdId: 'hold_1', inputs: [{ seq: 1, input: { kind: 'text', text: 'hi' } }] })
+    await routed.dispatch(window, 'browser.view.send', { threadId: qualifyId(NODE, 't1'), viewId: 'view-1', holdId: 'hold_1', inputs: [{ seq: 1, input: { kind: 'type', text: 'hi' } }] })
     expect(call.mock.calls.map(([node, method, params]) => [node, method, params])).toEqual([
       [NODE, 'browser.view.get', { threadId: 't1', viewId: 'view-1' }],
       [NODE, 'browser.view.hold', { threadId: 't1', viewId: 'view-1', request: { op: 'take', platform: 'other' } }],
-      [NODE, 'browser.view.send', { threadId: 't1', viewId: 'view-1', holdId: 'hold_1', inputs: [{ seq: 1, input: { kind: 'text', text: 'hi' } }] }]
+      [NODE, 'browser.view.send', { threadId: 't1', viewId: 'view-1', holdId: 'hold_1', inputs: [{ seq: 1, input: { kind: 'type', text: 'hi' } }] }]
     ])
   })
 })

@@ -32,7 +32,7 @@ import type { BrowserFileChooser, BrowserPageDialog, BrowserPictureHits, Browser
  */
 
 export const SCREENCAST_MAX_HEIGHT = 2160
-/** The screencast's JPEG quality: text stays readable in motion, at about a third more bytes than 60. */
+/** The screencast's JPEG quality: text stays readable in motion, at about a sixth more bytes than 60. */
 const CAST_QUALITY = 70
 /** The quality of the picture taken once the page is still, or of a tab behind. */
 const STILL_QUALITY = 90
