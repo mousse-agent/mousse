@@ -31,6 +31,8 @@ export interface RemoteSessionsElectron {
 
 /** Chromium's error for a proxy that does not answer (`net::ERR_PROXY_CONNECTION_FAILED`). */
 const PROXY_CONNECTION_FAILED = -130
+/** The guard's cancel (`net::ERR_BLOCKED_BY_CLIENT`). */
+const BLOCKED_BY_CLIENT = -20
 /** A session asks for its proxy again after a failure at most this often. */
 const REFRESH_INTERVAL_MS = 3_000
 
@@ -133,11 +135,14 @@ export class RemoteBrowserSessions {
 
   /**
    * A page of `partition` failed to load. When its proxy did not answer (the daemon restarted, or networking was
-   * turned off and on), the session asks for the proxy again and loads the page once it has it.
+   * turned off and on), the session asks for the proxy again and loads the page once it has it. So does a page the
+   * guard held while the session has no proxy yet, because the first ask failed (the service was starting).
    */
   loadFailed(partition: string, contentsId: number, errorCode: number, url: string, isMainFrame: boolean): void {
     const entry = this.sessions.get(partition)
-    if (!entry || errorCode !== PROXY_CONNECTION_FAILED || !isMainFrame) return
+    if (!entry || !isMainFrame) return
+    const heldByGuard = errorCode === BLOCKED_BY_CLIENT && !entry.access
+    if (errorCode !== PROXY_CONNECTION_FAILED && !heldByGuard) return
     const now = Date.now()
     if (now - entry.lastRefresh < REFRESH_INTERVAL_MS) return
     entry.lastRefresh = now
