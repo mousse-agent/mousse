@@ -69,6 +69,11 @@ export interface EngineHostPort {
   callMethod?(id: RpcId, caller: EngineCaller): string | undefined
   /** A `mousse.botview` stream from a caller this connection serves: one live view of a bot's browser. */
   botview?(connection: EngineConnection, stream: EngineStream): void
+  /**
+   * A `mousse.view` stream from a caller this connection serves: one shared view. It resets the stream itself when this
+   * computer does not serve views to that caller; without this port every view stream is refused (`not_supported`).
+   */
+  view?(connection: EngineConnection, stream: EngineStream): void
   /** The caller said its name in `hello` (`<computer> (<profile>)`, or empty) and its app's session features. */
   calledBy?(caller: EngineCaller, name: string, features: string[], deviceKind?: 'phone'): void
   isPhone?(caller: EngineCaller): boolean
@@ -141,9 +146,9 @@ export class EngineHost {
   }
 
   private accept(stream: EngineStream): void {
-    if (stream.label === 'mousse.tunnel' || stream.label === 'mousse.botview') {
+    if (stream.label === 'mousse.tunnel' || stream.label === 'mousse.botview' || stream.label === 'mousse.view') {
       // The tunnels and the browser views read their own stream; the caller is checked here first, and each one's own
-      // refusal as it opens (the editor's; the bot level and the bot's Devices).
+      // refusal as it opens (the editor's; the bot level and the bot's Devices; a shared view's owner).
       try {
         if (this.closed) throw new NetError('peer_offline')
         this.port.caller(this.connection)
@@ -151,7 +156,8 @@ export class EngineHost {
         stream.reset('forbidden')
         return
       }
-      const serve = stream.label === 'mousse.tunnel' ? this.port.tunnel : this.port.botview
+      const serve =
+        stream.label === 'mousse.tunnel' ? this.port.tunnel : stream.label === 'mousse.botview' ? this.port.botview : this.port.view
       if (serve) serve(this.connection, stream)
       else stream.reset('not_supported')
       return
@@ -273,6 +279,7 @@ export class EngineHost {
       case 'mousse.sub':
       case 'mousse.botsub':
       case 'mousse.botview':
+      case 'mousse.view':
         return
       case 'mousse.blob':
         if (!first || h.t !== 'get') throw new NetError('bad_request')

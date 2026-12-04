@@ -65,7 +65,7 @@ import { deviceStateOf } from '../../shared/netEngine/computerStatus'
 import type { BridgeClient, EngineClient } from './session/client'
 import type { UpdateThereParams } from '../updates/askUpdate'
 import { reachForEditor, updateThereGated, type StatusGate } from './gatedCalls'
-import type { EngineConnection, EngineStream } from './session/transport'
+import { VIEW_FEATURE, type EngineConnection, type EngineStream } from './session/transport'
 import { AppChannel, helperCode, type AppPipe } from './helper/appChannel'
 import { EngineHelper } from './helper/connections'
 import { LanFront, readFront } from './helper/front'
@@ -217,6 +217,11 @@ export class NetEngineService implements EngineDirectoryPort {
   private own?: { issuedAt: number; expiresAt: number }
   /** The helper this profile's connections run through, while one runs. */
   private helper?: EngineHelper
+  /**
+   * What serves the shared views other computers open here (`mousse.view`), once `serveViews` set it. Without it this
+   * app never says `view-stream`, opens no view stream and refuses every one opened to it.
+   */
+  private viewOwner?: (caller: NodeId, stream: EngineStream) => void
   /** Runs the helper process, once `startHelper` asked for it. */
   private supervisor?: HelperSupervisor
   /** Why this profile's networking could not start, or turned itself off, until it starts again. */
@@ -2181,6 +2186,14 @@ export class NetEngineService implements EngineDirectoryPort {
           if (!views) return stream.reset('not_supported')
           views.accept(this.callerOf(connection).node, stream)
         },
+        // A shared view only while this app says `view-stream` and the caller said it in its own hello here.
+        view: (connection, stream) => {
+          const owner = this.viewOwner
+          const caller = this.callerOf(connection).node
+          if (!owner || !this.speaksViews() || pairing.callerSays(caller, VIEW_FEATURE) !== true)
+            return stream.reset('not_supported')
+          owner(caller, stream)
+        },
         calledBy: (caller, name, features, deviceKind) => {
           const knownPhone = this.phoneBotChoice(caller.node)
           pairing.heard(caller.node, features, deviceKind)
@@ -2188,7 +2201,7 @@ export class NetEngineService implements EngineDirectoryPort {
           if (deviceKind === 'phone' && !knownPhone) this.options.bridge()?.peers.changed()
         },
         isPhone: (caller) => this.phoneBotChoice(caller.node) !== undefined,
-        features: () => access.features(),
+        features: () => this.sessionFeatures(access),
         access: {
           open: (caller, connection, channel) => access.opened(caller.node, connection, channel),
           message: (caller, _channel, header) => access.receive(caller.node, header)
@@ -2199,7 +2212,7 @@ export class NetEngineService implements EngineDirectoryPort {
           return bridge().threads.store
         },
         verify: (stream, _record, _snapshot, client) => this.verifyIngest(stream, client),
-        features: () => access.features()
+        features: () => this.sessionFeatures(access)
       },
       hooks: {
         // The bridge hears of the computer coming and going from its status (`tellBridge`), not from here.
@@ -3008,6 +3021,51 @@ export class NetEngineService implements EngineDirectoryPort {
     if (!started || !started.peers.serving(node) || this.phoneBotChoice(node)) throw new NetError('peer_offline')
     if (this.cutOff(node)) throw new NetError('incompatible_peer')
     return started.sessions.client(node).connection.open('mousse.botview')
+  }
+
+  /**
+   * One shared view of `node`'s (`mousse.view`), always bulk, in stream places and credit of its own. Opened only once
+   * both apps said `view-stream` in the hello of the connection in use: else `incompatible_peer` (`needs_update`, `where`
+   * says which computer), while `peer_offline` stays for no connection.
+   */
+  openView(node: NodeId): EngineStream {
+    const started = this.started
+    if (!started || !started.peers.serving(node)) throw new NetError('peer_offline')
+    this.refuseCutOff(node)
+    // Its hello answered: what the other app said is this connection's.
+    const client = started.sessions.client(node)
+    const name = started.peers.get(node)?.name ?? 'The other computer'
+    if (!this.speaksViews())
+      throw new NetError('incompatible_peer', `Update Mousse here to view ${name}.`, {
+        details: { reason: 'needs_update', where: 'here' }
+      })
+    if (started.sessions.says(node, VIEW_FEATURE) !== true)
+      throw new NetError('incompatible_peer', `${name} needs a Mousse update to share its view.`, {
+        details: { reason: 'needs_update', where: 'there' }
+      })
+    return client.connection.open('mousse.view')
+  }
+
+  /**
+   * Sets what serves the shared views other computers open here (`mousse.view`); the function it returns takes it away.
+   * Each hello says `view-stream` from then on (with a helper that carries it); a connection whose hello was said
+   * before keeps what it said until it is made again. Once taken away, every new view stream is refused.
+   */
+  serveViews(owner: (caller: NodeId, stream: EngineStream) => void): () => void {
+    this.viewOwner = owner
+    return () => {
+      if (this.viewOwner === owner) this.viewOwner = undefined
+    }
+  }
+
+  /** Whether this app says `view-stream`: its helper carries `mousse.view` and something here serves views. */
+  private speaksViews(): boolean {
+    return this.viewOwner !== undefined && this.helper?.has('view-stream') === true
+  }
+
+  /** The session features this app says in each hello, both ways (`SESSION_FEATURES` and what is said beside them). */
+  private sessionFeatures(access: EngineAccess): string[] {
+    return [...access.features(), ...(this.speaksViews() ? [VIEW_FEATURE] : [])]
   }
   client(node: NodeId): BridgeClient {
     const started = this.started

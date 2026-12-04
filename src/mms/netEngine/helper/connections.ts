@@ -8,6 +8,7 @@ import {
   GRANT_ROLE,
   isBotLabel,
   isControlLabel,
+  isViewLabel,
   type EngineConnection,
   type EngineRoute,
   type EngineLabel,
@@ -17,11 +18,12 @@ import type { AppChannel, HandleSink, StreamClass } from './appChannel'
 import { ENGINE_FEATURES, type EngineFeature } from '../../../shared/netEngine/local'
 
 /**
- * The class a stream travels in (§3.2): bulk for blobs, staged writes, the large reads and a bot's browser pictures
- * (which the helper counts as bulk whatever it is told), else interactive.
+ * The class a stream travels in (§3.2): bulk for blobs, staged writes, the large reads, a bot's browser pictures and a
+ * shared view's (which the helper counts as bulk whatever it is told), else interactive.
  */
 export function classOf(label: EngineLabel, method?: string): StreamClass {
-  if (label === 'mousse.blob' || label === 'mousse.put' || label === 'mousse.botview') return 'bulk'
+  if (label === 'mousse.blob' || label === 'mousse.put' || label === 'mousse.botview' || label === 'mousse.view')
+    return 'bulk'
   if (label === 'mousse.rpc' && method && LARGE.has(method)) return 'bulk'
   return 'interactive'
 }
@@ -200,7 +202,10 @@ class HelperStream implements EngineStream {
   }
 }
 
-/** The places of one pool of a connection: the thread labels', the bot labels' (`isBotLabel`) or the control labels' (`isControlLabel`). */
+/**
+ * The places of one pool of a connection: the thread labels', the bot labels' (`isBotLabel`), the control labels'
+ * (`isControlLabel`) or the view labels' (`isViewLabel`).
+ */
 class SlotPool {
   live = 0
   readonly started = new Set<HelperStream>()
@@ -216,14 +221,16 @@ class SlotPool {
  * together, so a both-ways connection and its reverse view share one slot pool). The bot labels have places of their
  * own (`botStreamsPerConnection`), as the helper keeps them: a bot open never waits behind thread opens, and a thread
  * stream never takes a bot place. So does `mousse.hello` (`controlStreamsPerConnection`): it stays open as long as the
- * connection, and never holds one of the places calls need.
+ * connection, and never holds one of the places calls need. And so does `mousse.view` (`viewStreamsPerConnection`): a
+ * shared view never waits behind calls or bots, and they never wait behind it.
  */
 class ConnectionSlots {
   private readonly app = new SlotPool(() => engineLimits().appStreamsPerConnection)
   private readonly bot = new SlotPool(() => engineLimits().botStreamsPerConnection)
   private readonly control = new SlotPool(() => engineLimits().controlStreamsPerConnection)
+  private readonly view = new SlotPool(() => engineLimits().viewStreamsPerConnection)
   private pool(label: EngineLabel): SlotPool {
-    return isBotLabel(label) ? this.bot : isControlLabel(label) ? this.control : this.app
+    return isBotLabel(label) ? this.bot : isControlLabel(label) ? this.control : isViewLabel(label) ? this.view : this.app
   }
 
   hasRoom(label: EngineLabel): boolean {
@@ -257,7 +264,7 @@ class ConnectionSlots {
     next?.start()
   }
   clearWaitingFor(streams: Set<HelperStream>): void {
-    for (const pool of [this.app, this.bot, this.control])
+    for (const pool of [this.app, this.bot, this.control, this.view])
       for (let i = pool.waiting.length - 1; i >= 0; i -= 1) {
         if (streams.has(pool.waiting[i]!.stream)) pool.waiting.splice(i, 1)
       }

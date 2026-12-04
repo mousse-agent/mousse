@@ -94,6 +94,11 @@ export interface EngineLimits {
    */
   controlStreamsPerConnection: number
   /**
+   * View streams (`mousse.view`) one connection may have open, counted apart from the thread, bot and control places,
+   * so a shared view never queues behind calls nor takes their places. At most the helper's own view places (8).
+   */
+  viewStreamsPerConnection: number
+  /**
    * Bytes one stream may have queued for the helper before its producer waits (a blob sender, a replay or a
    * snapshot waits between chunks or pages until the queue is below this).
    */
@@ -294,6 +299,7 @@ export const ENGINE_LIMIT_DEFAULTS: Readonly<EngineLimits> = Object.freeze({
   refusedStreamWaitMs: 2_000,
   botStreamsPerConnection: 16,
   controlStreamsPerConnection: 4,
+  viewStreamsPerConnection: 8,
   appStreamQueueBytes: 1024 * 1024,
   appStreamQueueMaxBytes: 16 * 1024 * 1024,
   appControlQueueBytes: 4 * 1024 * 1024,
@@ -381,6 +387,7 @@ export const ENGINE_LIMIT_VARIABLES: Readonly<Record<keyof EngineLimits, string>
   refusedStreamWaitMs: 'MOUSSE_NET_ENGINE_REFUSED_STREAM_WAIT_MS',
   botStreamsPerConnection: 'MOUSSE_NET_ENGINE_BOT_STREAMS_PER_CONNECTION',
   controlStreamsPerConnection: 'MOUSSE_NET_ENGINE_CONTROL_STREAMS_PER_CONNECTION',
+  viewStreamsPerConnection: 'MOUSSE_NET_ENGINE_VIEW_STREAMS_PER_CONNECTION',
   appStreamQueueBytes: 'MOUSSE_NET_ENGINE_APP_STREAM_QUEUE_BYTES',
   appStreamQueueMaxBytes: 'MOUSSE_NET_ENGINE_APP_STREAM_QUEUE_MAX_BYTES',
   appControlQueueBytes: 'MOUSSE_NET_ENGINE_APP_CONTROL_QUEUE_BYTES',
@@ -441,8 +448,9 @@ export const ENGINE_LIMIT_VARIABLES: Readonly<Record<keyof EngineLimits, string>
 const TIGHTEN_ONLY: ReadonlySet<keyof EngineLimits> = new Set([
   // The helper opens 16 bot streams per connection by default: more here would only wait there.
   'botStreamsPerConnection',
-  // Likewise its 4 control places.
+  // Likewise its 4 control places, and its 8 view places.
   'controlStreamsPerConnection',
+  'viewStreamsPerConnection',
   'sshRemoteRequestMaxBytes',
   'sshRemoteReadMs',
   'tunnelCloseLingerMs',

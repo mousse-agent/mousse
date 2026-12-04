@@ -718,6 +718,35 @@ describe('the helper, as the app sees it', () => {
     channel.close()
   })
 
+  it('gives shared views places of their own, as bulk: they never wait behind calls, and bots never wait behind them', () => {
+    const { appStreamsPerConnection: cap, botStreamsPerConnection: botCap, viewStreamsPerConnection: viewCap } = engineLimits()
+    const p = pipe()
+    const channel = new AppChannel(p.app)
+    let outbound!: EngineConnection
+    new EngineHelper(channel, {
+      peers: { byIdentity: () => ({ node: 'node' as NodeId, grant: '1', endpoint: 'ab' }) },
+      attach: async (connection) => void (outbound = connection),
+      name: () => 'Desk'
+    })
+    const opens = (label: string) =>
+      p.written
+        .filter((frame) => frame.type === FRAME_JSON)
+        .map((frame) => JSON.parse(frame.body.toString('utf8')) as { op: string; label?: string; class?: string })
+        .filter((message) => message.op === 'stream.open' && message.label === label)
+    p.push(jsonFrame({ ev: 'conn.up', conn: 1, identity: 'ab', dir: 'out' }))
+    // Every thread place taken, and one more thread open waiting.
+    for (let i = 0; i <= cap; i += 1) outbound.open('mousse.rpc')
+    // The views still go out at once, as bulk, until their own places are taken; one more waits for one of them.
+    for (let i = 0; i <= viewCap; i += 1) outbound.open('mousse.view')
+    expect(opens('mousse.view').map((open) => open.class)).toEqual(Array(viewCap).fill('bulk'))
+    // A bot's places are its own still.
+    for (let i = 0; i < botCap; i += 1) outbound.open('mousse.botsub')
+    expect(opens('mousse.botsub')).toHaveLength(botCap)
+    expect(opens('mousse.rpc')).toHaveLength(cap)
+    expect(opens('mousse.view')).toHaveLength(viewCap)
+    channel.close()
+  })
+
   it('resets a closed subscription stream after linger if an older peer never sends FIN on unsubscribe', async () => {
     vi.useFakeTimers()
     try {

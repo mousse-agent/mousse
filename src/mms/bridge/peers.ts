@@ -74,6 +74,11 @@ export interface EngineDirectoryPort {
   onComputerStatus?(listener: (node: NodeId) => void): () => void
   /** Opens one live view of a bot's browser there (`mousse.botview`); throws `peer_offline` when not connected. */
   openBotView?(node: NodeId): EngineStream
+  /**
+   * Opens one shared view there (`mousse.view`) once both apps said `view-stream`; throws `peer_offline` when not
+   * connected and `incompatible_peer` (`needs_update`) when either computer cannot carry it.
+   */
+  openView?(node: NodeId): EngineStream
   online(node: NodeId): boolean
   bind(stream: StreamId, node: NodeId): void
   verifyStream(stream: StreamId): void
@@ -285,6 +290,25 @@ export class PeerDirectory {
     if (!engine?.isEngine(node) || !engine.openBotView) throw new NetError('incompatible_peer')
     if (!engine.on()) throw new NetError('peer_offline')
     return engine.openBotView(node)
+  }
+
+  /**
+   * One shared view on `node` (`mousse.view`): an engine pairing's alone, and only once both apps said `view-stream`.
+   * `incompatible_peer` for a pairing of the older transport (`legacy_pairing`), which has no such stream, or for a
+   * computer either side of which cannot carry it (`needs_update`); `peer_offline` only when it is not connected.
+   */
+  openView(node: NodeId): EngineStream {
+    const engine = this.options.engine()
+    if (!engine?.isEngine(node))
+      throw new NetError('incompatible_peer', `Pair with ${this.name(node)} again to see its views.`, {
+        details: { reason: 'legacy_pairing' }
+      })
+    if (!engine.openView)
+      throw new NetError('incompatible_peer', 'Update Mousse here to see views.', {
+        details: { reason: 'needs_update', where: 'here' }
+      })
+    if (!engine.on()) throw new NetError('peer_offline')
+    return engine.openView(node)
   }
 
   /** A client for calls to `node`; `peer_offline` when none is open. */

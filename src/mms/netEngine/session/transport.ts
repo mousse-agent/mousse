@@ -15,13 +15,20 @@ export const ENGINE_LABELS = [
   // calls, and the pictures of a bot's live browser view. Threads never ride on these, nor bots on the thread labels.
   'mousse.botsub',
   'mousse.botrpc',
-  'mousse.botview'
+  'mousse.botview',
+  // A shared view's pictures, always bulk, in stream places and credit of its own (mousse-net `VIEW_LABELS`). Only a
+  // helper that lists `view-stream` carries it, so it is opened only once both apps said `VIEW_FEATURE`.
+  'mousse.view'
 ] as const
 export type EngineLabel = (typeof ENGINE_LABELS)[number]
 
 /** The labels that take the bot places of a connection (mousse-net `BOT_LABELS`), apart from the thread ones. */
 export const BOT_ENGINE_LABELS: ReadonlySet<EngineLabel> = new Set(['mousse.botsub', 'mousse.botrpc', 'mousse.botview'])
 export const isBotLabel = (label: EngineLabel): boolean => BOT_ENGINE_LABELS.has(label)
+
+/** The labels that take the view places of a connection (mousse-net `VIEW_LABELS`), apart from the thread and bot ones. */
+export const VIEW_ENGINE_LABELS: ReadonlySet<EngineLabel> = new Set(['mousse.view'])
+export const isViewLabel = (label: EngineLabel): boolean => VIEW_ENGINE_LABELS.has(label)
 
 /**
  * The labels that take the control places of a connection (mousse-net `CONTROL_LABELS`), apart from the thread and bot
@@ -42,6 +49,13 @@ export const SESSION_FEATURES = ['one-way'] as const
  * one long-lived `mousse.hello` stream the calling side opens with `access.open`).
  */
 export const ACCESS_FEATURE = 'access-ask'
+
+/**
+ * Said beside `SESSION_FEATURES` only while this computer's helper carries `mousse.view` (its own `view-stream`) and
+ * this app serves views. A view stream is opened only to a computer whose app said it in this connection's hello, and
+ * served only to a caller that said it; anything else is refused before a byte of it is read.
+ */
+export const VIEW_FEATURE = 'view-stream'
 
 /**
  * One stream of a connection, as the helper hands it to the app: ordered bytes each way, a FIN, or a reset.

@@ -208,6 +208,8 @@ export class FakeNetwork {
    * `host-attempts-reset-on-reconnect`.
    */
   readonly defects = new Set<string>()
+  /** Each `mousse.view` the receiving helper refused for want of `view-stream`, by the identities at either end. */
+  readonly refusedViews: Array<{ from: string; to: string }> = []
   /** Decides each message that crosses; `drop` loses it on the way. */
   tap?: (message: Crossed) => 'drop' | void
   /**
@@ -221,6 +223,15 @@ export class FakeNetwork {
    * answered at any minor, as the helper this app ships with takes roles; a test of a helper without roles drops it.
    */
   features: string[] = ['grant-roles']
+  /**
+   * One helper's own list in place of `features`, by its identity: a computer on an older or newer helper than the
+   * rest. Read at each `hello`, so a helper started again after a change lists the new one.
+   */
+  readonly featuresOf = new Map<string, string[]>()
+  /** What the helper of `identity` lists in its 1.2 `hello`. */
+  featuresAt(identity: string): string[] {
+    return this.featuresOf.get(identity) ?? this.features
+  }
   /**
    * With `version-refusals`: each helper's last refusal for version per device (`version_refusal` on its
    * `peers.list` and `grants.list` rows), by the helper's identity, then the device's.
@@ -593,6 +604,12 @@ export class FakeNetwork {
     theirs.other = mine
     conn.ends.add(mine)
     conn.ends.add(theirs)
+    // A helper without `view-stream` passes no `mousse.view` (wire REFUSED_STREAM), and the connection stays.
+    if (label === 'mousse.view' && !(this.minor >= 2 && this.featuresAt(to.identity).includes('view-stream'))) {
+      this.refusedViews.push({ from: from.identity, to: to.identity })
+      setImmediate(() => this.reset(theirs, 'refused'))
+      return mine
+    }
     if (conn.a === to) {
       // The dialled side calls its dialler: served under the dialler's own live grant for it, else refused.
       const grant = this.grants.get(to.identity)?.get(from.identity)
@@ -789,7 +806,7 @@ export class FakeHelper {
   private readonly probes = new Map<string, () => void>()
   /** It speaks 1.2 and lists `feature` in its hello. */
   private lists(feature: string): boolean {
-    return (this.network.minor >= 2 || feature === 'grant-roles') && this.network.features.includes(feature)
+    return (this.network.minor >= 2 || feature === 'grant-roles') && this.network.featuresAt(this.identity).includes(feature)
   }
   /** A list row's `version_refusal` for `identity`, with `version-refusals`. */
   private versionRefusal(identity: string): Record<string, unknown> {
@@ -1548,7 +1565,7 @@ export class FakeHelper {
                 }
               : {}),
             ...(minor >= 2
-              ? { features: [...this.network.features] }
+              ? { features: [...this.network.featuresAt(this.identity)] }
               : this.lists('grant-roles')
                 ? { features: ['grant-roles'] }
                 : {}),

@@ -513,7 +513,9 @@ export const ENGINE_FEATURES = [
   // The app's service owns every LAN-facing socket and mDNS; the helper listens on loopback only (`serve --front`).
   'front',
   // An in-person link pairs with its host's short device id confirmed (`join {arrival: "link", confirmed}`).
-  'confirmed-link'
+  'confirmed-link',
+  // It passes `mousse.view` streams, with places and credit of their own, always bulk; one without it refuses them.
+  'view-stream'
 ] as const
 export type EngineFeature = (typeof ENGINE_FEATURES)[number]
 
