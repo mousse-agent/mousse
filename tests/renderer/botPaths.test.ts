@@ -37,11 +37,20 @@ describe('linkBotPaths', () => {
     ['paths beside a link still link', `${FILES}\\a.md [b](<${FILES}\\b.md>) \`${FILES}\\c.md\``, `${link(`${FILES}\\a.md`)} [b](<${FILES}\\b.md>) ${link(`${FILES}\\c.md`)}`],
     ['a link inside a code span stays code, and a path code span after it links', 'Use `[foo](bar)` and `C:\\My notes\\plan.md`', `Use \`[foo](bar)\` and ${link('C:\\My notes\\plan.md')}`],
     ['an apostrophe in a link target stays as written', '[plan.md]( C:\\Users\\O\'Connor\\plan.md) and C:\\work\\b.md', `[plan.md]( C:\\Users\\O'Connor\\plan.md) and ${link('C:\\work\\b.md')}`],
+    ['an unmatched backtick in a link’s text is text', '[Get C:/work/report.md `draft](https://example.com)', '[Get C:/work/report.md `draft](https://example.com)'],
+    ['an escaped bracket in a link target is part of it', '[Get C:/work/report.md](/tmp/open\\(draft.md)', '[Get C:/work/report.md](/tmp/open\\(draft.md)'],
     ['brackets that are not a link do not stop links', `[note] ${FILES}\\a.md`, `[note] ${link(`${FILES}\\a.md`)}`],
     ['a list item keeps its marker', `- ${FILES}\\a.png`, `- ${link(`${FILES}\\a.png`)}`]
   ]
   it.each(rows)('%s', (_what, written, read) => {
     expect(linkBotPaths(written)).toBe(read)
+  })
+
+  it('reads a line of many unclosed brackets in linear time, still linking its path', () => {
+    const line = `${'['.repeat(20_000)} /tmp/report.md`
+    const started = performance.now()
+    expect(linkBotPaths(line)).toBe(`${'['.repeat(20_000)} ${link('/tmp/report.md')}`)
+    expect(performance.now() - started).toBeLessThan(500)
   })
 
   it('the link holds the whole path, which a code span may hold with spaces', () => {

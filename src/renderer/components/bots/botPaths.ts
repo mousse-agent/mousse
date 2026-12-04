@@ -75,31 +75,46 @@ function linkProse(prose: string): string {
   })
 }
 
-/** Where the Markdown link or image whose `[` is at `open` ends, past its `)`; -1 when none starts there. */
-function linkEnd(line: string, open: number): number {
-  let depth = 0
-  let at = open
-  for (; at < line.length; at += 1) {
+/** Where the code span opening with the backtick run at `at` ends (past its closing run), or -1 when it never closes. */
+function codeSpanEnd(line: string, at: number): { run: number; end: number } {
+  let run = 1
+  while (line[at + run] === '`') run += 1
+  const close = line.indexOf('`'.repeat(run), at + run)
+  return { run, end: close < 0 ? -1 : close + run }
+}
+
+/**
+ * Each `[`'s matching `]` on the line, found in one pass so a line of many unclosed brackets stays linear. A closed
+ * code span is passed whole (a bracket in it does not count); an unmatched backtick is plain text.
+ */
+function labelCloses(line: string): Map<number, number> {
+  const closes = new Map<number, number>()
+  const open: number[] = []
+  for (let at = 0; at < line.length; at += 1) {
     const char = line[at]
     if (char === '\\') { at += 1; continue }
     if (char === '`') {
-      // A code span in the text is passed whole: a bracket in it does not count.
-      let run = 1
-      while (line[at + run] === '`') run += 1
-      const close = line.indexOf('`'.repeat(run), at + run)
-      if (close < 0) return -1
-      at = close + run - 1
+      const span = codeSpanEnd(line, at)
+      at = (span.end < 0 ? at + span.run : span.end) - 1
       continue
     }
-    if (char === '[') depth += 1
-    else if (char === ']' && (depth -= 1) === 0) break
+    if (char === '[') open.push(at)
+    else if (char === ']' && open.length) closes.set(open.pop()!, at)
   }
+  return closes
+}
+
+/** Where the Markdown link or image whose `[` is at `open` ends, past its `)`; -1 when none starts there. */
+function linkEnd(line: string, open: number, closes: Map<number, number>): number {
+  let at = closes.get(open) ?? line.length
   if (at >= line.length || line[at + 1] !== '(') return -1
   // The destination, `<…>` or with balanced parentheses, then an optional title, then `)`.
   let parens = 0
   let angled = false
   for (at += 2; at < line.length; at += 1) {
     const char = line[at]
+    // An escaped character (`\(`, `\)`, `\>`) counts for nothing.
+    if (char === '\\') { at += 1; continue }
     if (angled) { if (char === '>') angled = false; continue }
     if (char === '<') angled = true
     // A title opens after a space (`"A"`, `'A'`); a quote inside a path (`O'Connor`) is part of the path.
@@ -118,19 +133,18 @@ function linkEnd(line: string, open: number): number {
 function linkLine(line: string): string {
   let out = ''
   let from = 0
+  const closes = labelCloses(line)
   for (let at = 0; at < line.length; at += 1) {
     const char = line[at]
     if (char === '\\') { at += 1; continue }
     if (char === '`') {
       // A code span is passed whole (`linkSpans` reads it): a link written inside it is code.
-      let run = 1
-      while (line[at + run] === '`') run += 1
-      const close = line.indexOf('`'.repeat(run), at + run)
-      at = (close < 0 ? at + run : close + run) - 1
+      const span = codeSpanEnd(line, at)
+      at = (span.end < 0 ? at + span.run : span.end) - 1
       continue
     }
-    if (char !== '[') continue
-    const end = linkEnd(line, at)
+    if (char !== '[' || !closes.has(at)) continue
+    const end = linkEnd(line, at, closes)
     if (end < 0) continue
     const start = at > 0 && line[at - 1] === '!' ? at - 1 : at
     out += linkSpans(line.slice(from, start)) + line.slice(start, end)
