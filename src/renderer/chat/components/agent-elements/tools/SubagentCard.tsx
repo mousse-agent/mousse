@@ -9,7 +9,7 @@ import { SubagentAvatar } from "../../../../components/SubagentAvatar";
 import { Collapse } from "../../../../components/ui/Collapse";
 import { subagentBadgeTone, subagentIconId } from "../../../../components/subagentStatus";
 import { getToolStatus } from "../utils/format-tool";
-import { Markdown } from "../markdown";
+import { Markdown, markdownWithPlainThreadLinks } from "../markdown";
 import { GenericTool } from "./generic-tool";
 import { toolRegistry } from "./tool-registry";
 import { useInheritedProvider, useSubagentCard, useSubagentCards } from "./subagent-cards-context";
@@ -242,7 +242,7 @@ export function NativeSubagentCardView({ card, now, nestedTools, chatStatus, inh
           {task && (
             <div className="subagent-card-full">
               <strong>Assigned task</strong>
-              <p className="whitespace-pre-wrap">{task}</p>
+              <Markdown content={task} components={markdownWithPlainThreadLinks} />
             </div>
           )}
           {noActivity && <p className="subagent-card-full">No subagent activity reported</p>}
