@@ -114,7 +114,8 @@ describe('jumpToMessage', () => {
     // The older jump hopped to 2,270 and is scrolling on; a row centred there needs no scroll of its own.
     const here = chat.row(2_500)
     await jumpToMessage(chat.element, here)
-    expect(chat.instant).toEqual([2_270])
+    // Stopped, then held again a frame later (Chromium can move it once more after the first stop).
+    expect(chat.instant).toEqual([2_270, 2_270])
     expect(here.classList.contains(SHOWN_CLASS)).toBe(true)
     chat.element.dispatchEvent(new Event('scrollend'))
     await older
@@ -128,6 +129,7 @@ describe('jumpToMessage', () => {
     // Already centred: nothing to scroll, so it lights at once.
     await jumpToMessage(chat.element, target)
     expect(target.classList.contains(SHOWN_CLASS)).toBe(true)
+    expect(chat.instant).toEqual([])
     vi.advanceTimersByTime(SHOWN_MS)
     expect(target.classList.contains(SHOWN_CLASS)).toBe(false)
     expect(chat.element.classList.contains(LOCATING_CLASS)).toBe(false)

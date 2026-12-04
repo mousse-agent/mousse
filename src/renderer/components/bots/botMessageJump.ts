@@ -68,6 +68,8 @@ const nextFrame = () => new Promise<void>((resolve) => { requestAnimationFrame((
 const jumps = new WeakMap<HTMLElement, number>()
 /** The message lit per transcript, and the timer that puts it out. */
 const lit = new WeakMap<HTMLElement, { element: HTMLElement; timer: number }>()
+/** The jump whose smooth scroll is still running, per transcript. */
+const scrolling = new WeakMap<HTMLElement, number>()
 let jumpCount = 0
 
 /** Puts out the message lit in `lane`, and the dimming with it. */
@@ -109,12 +111,20 @@ export async function jumpToMessage(lane: HTMLElement, element: HTMLElement): Pr
         target = centredTop(lane, element)
       }
       const settled = scrollSettled(lane)
+      scrolling.set(lane, jump)
       lane.scrollTo({ top: target, behavior: 'smooth' })
       await settled
+      if (scrolling.get(lane) === jump) scrolling.delete(lane)
     }
-  } else if (typeof lane.scrollTo === 'function') {
-    // Already in place: stops an older jump's smooth scroll, which would carry this message away.
-    lane.scrollTo({ top: lane.scrollTop, behavior: 'instant' })
+  } else if (scrolling.has(lane)) {
+    // Already in place while an older jump still scrolls: stop that scroll, which would carry this message away.
+    // Chromium can still move the transcript a frame after the first stop, so it is held again on the next frame.
+    scrolling.delete(lane)
+    const here = lane.scrollTop
+    lane.scrollTo({ top: here, behavior: 'instant' })
+    await nextFrame()
+    if (jumps.get(lane) !== jump) return
+    lane.scrollTo({ top: here, behavior: 'instant' })
   }
   if (jumps.get(lane) !== jump || !element.isConnected) return
   light(lane, element)
