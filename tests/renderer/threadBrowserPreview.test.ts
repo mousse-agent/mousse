@@ -8,6 +8,7 @@ import { act, createElement, useRef } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ThreadBrowserLayer, ThreadBrowserPreview } from '../../src/renderer/components/browser/ThreadBrowserView'
+import { MainViewTabs } from '../../src/renderer/components/MainViewTabs'
 import { surfaceTabItems } from '../../src/renderer/lib/surfaces'
 import { useAppStore } from '../../src/renderer/stores/appStore'
 import { setThreadBrowserTransport, useThreadBrowserStore } from '../../src/renderer/stores/threadBrowserStore'
@@ -122,6 +123,7 @@ describe('the agent\'s browser previewed over a thread\'s chat', () => {
     // The chat with its preview, and the Browser panel's layer where the agent's browser opens.
     await act(async () => root.render(createElement('div', null,
       createElement(Chat, { threadId: REMOTE, remote: true }),
+      createElement(MainViewTabs),
       createElement(ThreadBrowserLayer, { threadId: REMOTE }))))
     await settle()
     await act(async () => button("Expand The agent's browser")!.click())
@@ -140,5 +142,17 @@ describe('the agent\'s browser previewed over a thread\'s chat', () => {
     await act(async () => useAppStore.getState().setActiveBrowserTab(REMOTE, first))
     await settle()
     expect(host.querySelector('.thread-browser-layer')).toBeNull()
+    // The agent's view again, from the tab just left: no tab of the person's looks shown under it, and clicking that
+    // same tab shows its page.
+    await act(async () => useThreadBrowserStore.getState().openPane(REMOTE))
+    await settle()
+    expect(host.querySelector('.thread-browser-layer')).not.toBeNull()
+    expect(host.querySelector('.main-view-tab.is-browser.active')).toBeNull()
+    const tabs = [...host.querySelectorAll<HTMLButtonElement>('.main-view-tab.is-browser .main-view-tab-select')]
+    expect(tabs).toHaveLength(2)
+    await act(async () => tabs[0]!.click())
+    await settle()
+    expect(host.querySelector('.thread-browser-layer')).toBeNull()
+    expect(host.querySelectorAll('.main-view-tab.is-browser.active')).toHaveLength(1)
   })
 })
