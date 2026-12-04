@@ -197,6 +197,15 @@ describe('a wake on an event', () => {
     }
   })
 
+  it('on a thread on another computer, from a turn that ended while the thread was read there: nothing is set', async () => {
+    const turn = await chat('Tell me when the build on the Mac mini ends', 'm1')
+    f.host.remoteWakeThread = async () => {
+      await finish(f, turn.payload, 'completed', { text: 'Done.' })
+      return { state: 'running', runId: 'r9' }
+    }
+    await expect(wake(turn.activation.id, { brief: 'Read what it built.', event: { kind: 'thread', threadId: 'nod_7xwp4dj8cje2ccefp29rcjnxs4:t1', on: 'turn' } })).rejects.toThrow(/has ended/)
+    expect(f.store.waitingEventWakes()).toEqual([])
+  })
   it('on the archive of a thread on another computer: refused, as its archive there is not seen from here', async () => {
     f.host.remoteWakeThread = async () => ({ state: 'idle' })
     const turn = await chat('Tell me when the build on the Mac mini is archived', 'm1')

@@ -275,6 +275,17 @@ describe('a bot uses what a thread\'s agent can', () => {
       expect((send.mock.calls[0] as unknown as [unknown, unknown, Record<string, unknown>])[2]).not.toHaveProperty('notify')
     })
 
+    it('notify on a message queued behind the turn running there waits for that thread to be done, not for that turn', async () => {
+      const node = 'nod_7xwp4dj8cje2ccefp29rcjnxs4'
+      const remoteThreads = {
+        reach: vi.fn(() => ({ ok: true as const, node, remoteThreadId: 't1', computer: 'Mac mini', threadId: `${node}:t1` })),
+        send: vi.fn(async () => ({ status: 'sent' as const, runId: 'r10', queued: true, replayed: false }))
+      } as unknown as RemoteThreadsHost
+      const add = vi.fn(async () => ({ wakeId: 'rem_2', dueAt: NOW, label: 'when it is done' }))
+      const { call } = await world({ host: { remoteThreads }, botHost: { wakes: { add } } })
+      expect(await call('thread_send', { threadId: `${node}:t1`, content: 'Then build the docs.', notify: true, clientRequestId: 'n2' })).toMatchObject({ error: false })
+      expect(add).toHaveBeenCalledWith('b1', 'act-1', expect.objectContaining({ event: { kind: 'thread', threadId: `${node}:t1`, on: 'settled' } }))
+    })
     it('starts a thread on another computer in the repository of a project it names, or in no project there', async () => {      const createRemoteThread = vi.fn(async () => ({ status: 'launched' as const, threadId: 'n2:t9', computer: 'Mac mini', title: 'Build', replayed: false, firstMessage: 'sent' as const }))
       const { call } = await world({ host: { createRemoteThread: createRemoteThread as never } })
       const last = () => (createRemoteThread.mock.calls.at(-1) as unknown as [Record<string, unknown>])[0]

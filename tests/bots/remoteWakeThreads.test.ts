@@ -55,6 +55,23 @@ describe('a bot wake on a thread on another computer', () => {
     threads.stop()
   })
 
+  it('a late answer that an earlier run ended never makes a newer run, seen running since, look finished', async () => {
+    let late!: (reply: RunWaitReply) => void
+    const { threads, requests } = follower([
+      { status: 'timeout', run: { runId: 'r9', status: 'running' } },
+      () => new Promise<RunWaitReply>((resolve) => { late = resolve }),
+      // A second wake reads the thread again: r10 runs now.
+      { status: 'timeout', run: { runId: 'r10', status: 'running' } }
+    ])
+    await threads.prime('nod_7xwp4dj8cje2ccefp29rcjnxs4:t1')
+    await until(() => requests.length === 2)
+    await threads.prime('nod_7xwp4dj8cje2ccefp29rcjnxs4:t1')
+    late({ status: 'finished', run: { runId: 'r9', status: 'completed' } })
+    await until(() => requests.length >= 4)
+    expect(threads.state('nod_7xwp4dj8cje2ccefp29rcjnxs4:t1', 'r10')).toMatchObject({ state: 'running', runId: 'r10' })
+    expect(threads.state('nod_7xwp4dj8cje2ccefp29rcjnxs4:t1', 'r9')).toMatchObject({ state: 'idle', lastRun: { status: 'completed' } })
+    threads.stop()
+  })
   it('a computer that refuses this one makes the thread unreachable, with its reason, and is never followed', async () => {
     const { threads } = follower([refusal('outside_agent_reach', 'The wait was refused: the person on Mac mini does not let this computer\'s agents change any thread there.')])
     expect(await threads.prime('nod_7xwp4dj8cje2ccefp29rcjnxs4:t1')).toMatchObject({ state: 'unreachable', problem: expect.stringContaining('Mac mini') })

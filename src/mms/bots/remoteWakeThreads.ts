@@ -145,7 +145,9 @@ export class RemoteWakeThreads {
       if (reply.run?.runId) endedRuns.set(reply.run.runId, lastRun)
       if (reply.continuedFrom) endedRuns.set(reply.continuedFrom, lastRun)
       // A message waiting in its queue, or a run preparing, keeps the thread busy: it is not done yet.
-      state = { state: 'idle', ...named, lastRun, busy: reply.pending !== undefined }
+      // A late answer about an earlier run never makes a newer one, seen running since, look finished.
+      const newer = prior?.state.state === 'running' && prior.state.runId !== undefined && reply.run?.runId !== undefined && reply.run.runId !== prior.state.runId && reply.continuedFrom !== prior.state.runId
+      state = newer ? prior!.state : { state: 'idle', ...named, lastRun, busy: reply.pending !== undefined }
     } else if (reply.status === 'idle') {
       state = { state: 'idle', ...named, ...(prior?.state.lastRun ? { lastRun: prior.state.lastRun } : {}), busy: false }
     } else {

@@ -1219,14 +1219,14 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
    * thread finishes. Its brief names the thread and the first line of what the bot sent. A wake that can't be set (the
    * thread already finished or already has the same wake) says why, and the message stays sent.
    */
-  const botNotify = async (threadId: string, title: string | undefined, sent: string, ctx: ToolCallContext): Promise<{ notify: { wakeId: string; next: string } | { set: false; why: string } }> => {
+  const botNotify = async (threadId: string, title: string | undefined, sent: string, ctx: ToolCallContext, on?: 'settled'): Promise<{ notify: { wakeId: string; next: string } | { set: false; why: string } }> => {
     const deps = bots?.()
     const activation = deps?.host.activationOf(ctx.caller.threadId)
     if (!deps?.host.wakes || !activation) return { notify: { set: false, why: 'Wake-ups are not available here: use thread_wait when you need the result.' } }
     const said = oneLine(sent.trim().split(/\r?\n/).find((line) => line.trim()) ?? '', 160)
     const brief = `Thread ${title ? `"${oneLine(title, 120)}"` : threadId} finished the work you sent it${said ? ` ("${said}")` : ''}. Read its result (thread_read) and tell your owner what it did.`
     try {
-      const wake = await deps.host.wakes.add(activation.botId, activation.activationId, { brief, event: { kind: 'thread', threadId } })
+      const wake = await deps.host.wakes.add(activation.botId, activation.activationId, { brief, event: { kind: 'thread', threadId, ...(on ? { on } : {}) } })
       return { notify: { wakeId: wake.wakeId, next: BOT_NOTIFY_NEXT } }
     } catch (error) {
       return { notify: { set: false, why: error instanceof Error ? error.message : String(error) } }
@@ -1834,7 +1834,9 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
     const { status: _status, ...rest } = sent
     // Watched there: Mousse follows that computer's run with reads and tells this thread when it settles.
     const watched = !notify || !sent.runId ? {} : ctx.turn.bot
-      ? (sent.replayed ? {} : await botNotify(target.threadId, target.record?.title, args.content, ctx))
+      // Queued behind the turn running there: the wake waits for the thread to be done, so that turn's end is not taken
+      // for the end of this message's work.
+      ? (sent.replayed ? {} : await botNotify(target.threadId, target.record?.title, args.content, ctx, sent.queued ? 'settled' : undefined))
       : watchSent(target.remoteThreadId, requestKey, actor, sent.runId, ctx, { node: target.node })
     return json({ threadId: target.threadId, computer: target.computer, ...rest, delivery: deliveryOf(sent), ...watched,
       ...(saved ? { ask: saved.launch.ask, attempt: requestKey } : {}) })
