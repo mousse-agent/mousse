@@ -49,10 +49,16 @@ export interface BrowserTreeRun {
   sentByAgent?: boolean
   /** `RunOutcome.agentChain`: the chain of agent messages it belongs to (`chain:<run that started it>`). */
   agentChain?: string
+  /** A person sent it from another of the user's computers (`run.sent_from`): not from this computer's window. */
+  fromAnotherComputer?: true
 }
 
-/** What a grant's root was: it decides the tree's backend (`gui` alone gives the in-app browser). */
-export type BrowserGrantRoot = 'gui' | 'cli' | 'schedule' | 'remote' | 'agent'
+/**
+ * What a grant's root was: it decides the tree's backend (`gui` alone gives the in-app browser). `computer` is a person's
+ * send from another of the user's computers: a person's run, but that person cannot see this computer's window, so it
+ * gets the managed browser, which their computer can watch and use.
+ */
+export type BrowserGrantRoot = 'gui' | 'cli' | 'schedule' | 'remote' | 'agent' | 'computer'
 
 /** What the grants read of the run engine. */
 export interface BrowserTreeFacts {
@@ -72,8 +78,8 @@ export interface BrowserTreeGrant {
   /** The thread of the run that rooted the grant. */
   readonly rootThreadId: string
   /**
-   * How the tree's roots were started: any `gui` run gives it the in-app browser; every other root (the command line, a
-   * schedule, the owner's phone, an agent's message) the profile's managed one.
+   * How the tree's roots were started: a `gui` run gives it the in-app browser; every other root (the command line, a
+   * schedule, the owner's phone, another of their computers, an agent's message) the profile's managed one.
    */
   readonly rootSource: BrowserGrantRoot
   /** The runs it covers. */
@@ -92,6 +98,8 @@ export interface BrowserTreeTurn {
   threadId: string
   runId?: string
   source?: string
+  /** A person sent the turn from another of the user's computers (the routed send's `sentFrom`). */
+  fromAnotherComputer?: boolean
 }
 
 /** Runs of ended grants remembered so a late run does not re-root them; the oldest are forgotten past this. */
@@ -112,7 +120,7 @@ export class BrowserTreeGrants {
   admit(turn: BrowserTreeTurn): BrowserTreeGrant | undefined {
     this.sweep()
     const source = turn.source ?? ''
-    if (PERSON_ROOT_SOURCES.has(source)) return this.root(turn.threadId, source as 'gui' | 'cli', turn.runId)
+    if (PERSON_ROOT_SOURCES.has(source)) return this.root(turn.threadId, personRoot(source as 'gui' | 'cli', turn.fromAnotherComputer), turn.runId)
     if (!turn.runId || !this.facts) return undefined
     const own = this.rootOf(turn.runId)
     if (own) return this.root(turn.threadId, own, turn.runId)
@@ -142,7 +150,7 @@ export class BrowserTreeGrants {
     if (!run) return undefined
     // An agent's message is checked first: whatever its source, it roots only if its chain began with a root here.
     if (run.sentByAgent) return this.chainStartsHere(runId, run) ? 'agent' : undefined
-    if (run.source === 'gui' || run.source === 'cli') return run.source
+    if (run.source === 'gui' || run.source === 'cli') return personRoot(run.source, run.fromAnotherComputer)
     if (run.source === 'remote') return run.sentByOwner === true ? 'remote' : undefined
     if (run.source === 'schedule') return scheduledReceiptIsWebhook(run.clientRequestId) ? undefined : 'schedule'
     return undefined
@@ -182,8 +190,9 @@ export class BrowserTreeGrants {
     }
     // A person's run at the window gives the tree the in-app browser, even when it joins a tree a command-line run
     // rooted (a command-line run on the same thread, or one that just ended and still counts as live because
-    // this run keeps the thread busy).
-    if (source === 'gui') grant.rootSource = 'gui'
+    // this run keeps the thread busy). A person's send from another computer gives it the managed one back: the
+    // browser follows the person who wrote last, so they can always watch it.
+    if (source === 'gui' || source === 'computer') grant.rootSource = source
     if (runId) grant.runs.add(runId)
     return grant
   }
@@ -315,6 +324,11 @@ function safe<T>(read: () => T): T | undefined {
 }
 
 /** The facts of a profile's run engine. */
+/** A person's run roots as `computer` when it came from another computer, else as where it was sent (`gui`, `cli`). */
+function personRoot(source: 'gui' | 'cli', fromAnotherComputer: boolean | undefined): BrowserGrantRoot {
+  return fromAnotherComputer ? 'computer' : source
+}
+
 export function runEngineTreeFacts(engine: RunEngine): BrowserTreeFacts {
   return {
     run: (runId) => {
@@ -328,7 +342,8 @@ export function runEngineTreeFacts(engine: RunEngine): BrowserTreeFacts {
         ...(run.outcome?.continuationOf ? { continuationOf: run.outcome.continuationOf } : {}),
         ...(run.outcome?.sentByOwner ? { sentByOwner: true } : {}),
         ...(run.outcome?.sentByAgent ? { sentByAgent: true } : {}),
-        ...(run.outcome?.agentChain ? { agentChain: run.outcome.agentChain } : {})
+        ...(run.outcome?.agentChain ? { agentChain: run.outcome.agentChain } : {}),
+        ...(run.source === 'gui' && sentFromAnotherComputer(engine, run.threadId, runId) ? { fromAnotherComputer: true as const } : {})
       }
     },
     parentRunOf: (childRunId) => engine.delegations.getByChildRun(childRunId)?.parentRunId,
@@ -345,5 +360,16 @@ export function runEngineTreeFacts(engine: RunEngine): BrowserTreeFacts {
       })
     },
     threadBusy: (threadId) => engine.store.hasNonTerminalRun(threadId)
+  }
+}
+
+/** Whether the authenticated routed send recorded another computer for the run (`run.sent_from`); false when unreadable. */
+function sentFromAnotherComputer(engine: RunEngine, threadId: string, runId: string): boolean {
+  try {
+    return engine.store.db
+      .statement("SELECT 1 AS found FROM thread_events WHERE thread_id = ? AND run_id = ? AND type = 'run.sent_from' LIMIT 1")
+      .get(threadId, runId) !== undefined
+  } catch {
+    return false
   }
 }

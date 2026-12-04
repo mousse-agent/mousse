@@ -8,6 +8,7 @@ import { act, createElement, useRef } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ThreadBrowserPreview } from '../../src/renderer/components/browser/ThreadBrowserView'
+import { surfaceTabItems } from '../../src/renderer/lib/surfaces'
 import { useAppStore } from '../../src/renderer/stores/appStore'
 import { setThreadBrowserTransport, useThreadBrowserStore } from '../../src/renderer/stores/threadBrowserStore'
 import type { ThreadBrowserView } from '../../src/shared/browser/threadView'
@@ -73,6 +74,8 @@ const watches = () => calls.filter((call) => call.method === 'browser.view.watch
 
 describe('the agent\'s browser previewed over a thread\'s chat', () => {
   it('shows a thread on another computer\'s browser live, small, without asking its page for an icon, and Expand opens it in the Browser panel', async () => {
+    // The panel shows Browser, but its last tab was closed: it shows its picker.
+    useAppStore.setState({ activeThreadId: REMOTE, mainView: 'browser', mainAreaOpen: true, openedSurfaceKinds: ['browser'], browserTabs: [] })
     await act(async () => root.render(createElement(Chat, { threadId: REMOTE, remote: true })))
     await settle()
     // It sits over the transcript, above the composer (the chat ends at 640 px, its composer starts at 552).
@@ -87,6 +90,9 @@ describe('the agent\'s browser previewed over a thread\'s chat', () => {
     await act(async () => button('Expand The agent\'s browser')!.click())
     expect(useThreadBrowserStore.getState().pane).toBe(REMOTE)
     expect(useAppStore.getState()).toMatchObject({ mainView: 'browser', mainAreaOpen: true })
+    // The Browser view has a tab, so the panel shows it (with the agent's browser over it), not its empty picker.
+    const app = useAppStore.getState()
+    expect(surfaceTabItems({ opened: app.openedSurfaceKinds, terminals: [], documents: [], browsers: app.browserTabs.filter((tab) => tab.ownerThreadId === REMOTE) }).map((item) => item.view)).toContain('browser')
     await settle()
     // The Browser panel shows it now: the preview steps aside.
     expect(host.querySelector('.browser-preview')).toBeNull()

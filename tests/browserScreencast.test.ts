@@ -115,6 +115,34 @@ describe('the pictures of a watched tab', () => {
     captures.dispose()
   })
 
+  it('a picture Chromium paints in another shape than the page is never shown stretched: a still at the page’s shape is', async () => {
+    /** The start of a JPEG of this size, as Chromium's pictures begin (its frame header names its size). */
+    const jpeg = (width: number, height: number) => Buffer.from([0xff, 0xd8, 0xff, 0xc0, 0x00, 0x11, 0x08, height >> 8, height & 255, width >> 8, width & 255, 0x03, 0x01, 0x22, 0x00, 0x02, 0x11, 0x01, 0x03, 0x11, 0x01]).toString('base64')
+    const page = { width: 484, height: 815, scale: 1.25, seq: 0 }
+    const { cdp, paint, count } = fakeCdp({ layout: () => page })
+    const captures = new ViewerCaptures(cdp, { behind: () => false, document: () => 'doc_a', page: () => page })
+    const state = await join(captures, TAB_A, 'w1', { maxWidth: 605 })
+    // Its first still makes the page's shape known.
+    let seen: ViewerUpdate = await after(ask(captures, TAB_A, 'w1', state, { maxWidth: 605 }), SETTLE_MS + 100)
+    for (let i = 0; !seen.picture?.sharp && i < 20; i += 1) seen = await after(ask(captures, TAB_A, 'w1', seen, { maxWidth: 605, waitMs: 100 }), 150)
+    expect(seen.picture).toMatchObject({ sharp: true, viewport: { width: 484, height: 815 } })
+    await vi.advanceTimersByTimeAsync(1_000)
+    // The page's own shape: shown as it comes.
+    const right = jpeg(605, 1019)
+    let update = ask(captures, TAB_A, 'w1', seen, { maxWidth: 605, waitMs: 100 })
+    paint('cdp-a', right)
+    seen = await after(update, 150)
+    expect(seen.picture).toMatchObject({ data: `${right}@70`, sharp: false })
+    // Wider than the page: not shown, and a still at the page's shape comes instead.
+    const shots = count('Page.captureScreenshot')
+    update = ask(captures, TAB_A, 'w1', seen, { maxWidth: 605, waitMs: 1_000 })
+    paint('cdp-a', jpeg(1008, 1019))
+    const next = await after(update, 1_000)
+    expect(next.picture).toMatchObject({ sharp: true, viewport: { width: 484, height: 815 }, width: 605, height: 1019 })
+    expect(count('Page.captureScreenshot')).toBeGreaterThan(shots)
+    captures.dispose()
+  })
+
   it('captures nothing while nobody watches', async () => {
     const { cdp, sent } = fakeCdp()
     const captures = new ViewerCaptures(cdp, { behind: () => false })

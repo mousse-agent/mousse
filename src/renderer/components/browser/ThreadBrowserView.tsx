@@ -3,7 +3,7 @@ import { Globe } from '../../lib/icons'
 import type { ThreadBrowserView as View } from '../../../shared/browser/threadView'
 import { WATCHED_BROWSER_PREVIEW } from '../../../shared/browser/watched'
 import { threadBrowserKit, useThreadBrowser, useThreadBrowserStore, useThreadBrowserStream, useThreadBrowserWatch } from '../../stores/threadBrowserStore'
-import { useAppStore } from '../../stores/appStore'
+import { openSurface } from '../../lib/surfaces'
 import { BrowserPreview } from './BrowserPreview'
 import { WatchedBrowserPane, watchedBrowserStatus, type WatchedBrowserFullScreen, type WatchedBrowserHolding } from './WatchedBrowserPane'
 import './threadBrowser.css'
@@ -142,8 +142,9 @@ export function ThreadBrowserPreview({ threadId, remote, area, composer }: {
       status={status} dismissed={eligible && dismissed} positionKey={PREVIEW_POSITION_KEY}
       onExpand={() => {
         useThreadBrowserStore.getState().openPane(threadId)
-        const app = useAppStore.getState()
-        if (app.mainView !== 'browser' || !app.mainAreaOpen || !app.openedSurfaceKinds.includes('browser')) app.openSurfaceKind('browser')
+        // As the panel's own Browser choice opens it: a Browser view with no tab of its own is an empty panel (its
+        // picker), which would hide the agent's browser shown over its tabs.
+        openSurface('browser')
       }}
       onDismiss={() => {
         dismissedPreviews.add(threadId)

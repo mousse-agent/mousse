@@ -654,12 +654,18 @@ export class ViewerCaptures {
       ack()
       return
     }
-    // A picture in another shape than the page is laid out in (painted the moment the screen took a new pixel ratio,
-    // before the page was laid out at its size again): not shown, it would be stretched. The size is read again, in
-    // case it changed. The shape, not the size: a pinch zoom shrinks the visible part, not its shape.
-    if (capture.shapeUnsure && !shapeFits(jpegPixels(event.data), capture.viewport)) {
+    // A picture in another shape than the page is laid out in: not shown, it would be stretched. The size is read
+    // again, in case it changed. Just after a resize that is a picture painted the moment the screen took a new pixel
+    // ratio, before the page was laid out at its size again. Once the page's shape is known, Chromium can still paint
+    // in another one (a screen whose real pixel ratio is not the page's): a still, taken at the page's own shape,
+    // shows it instead. The shape, not the size: a pinch zoom shrinks the visible part, not its shape.
+    if (!shapeFits(jpegPixels(event.data), capture.viewport)) {
       ack()
       this.resized(sessionId)
+      if (!capture.shapeUnsure) {
+        if (capture.settling) capture.stillAgain = true
+        else this.settleWith(capture, () => this.takeStill(capture))
+      }
       return
     }
     // The same picture again (a paint that changed nothing visible): nothing to send.
