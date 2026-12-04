@@ -35,6 +35,8 @@ describe('linkBotPaths', () => {
     ['an image with an angle-bracketed target stays as written', `![shot](<${FILES}\\shot.png>)`, `![shot](<${FILES}\\shot.png>)`],
     ['a link with parentheses and a title stays as written', `[a](C:/x/(1)/a.md "A") and ${FILES}\\b.md`, `[a](C:/x/(1)/a.md "A") and ${link(`${FILES}\\b.md`)}`],
     ['paths beside a link still link', `${FILES}\\a.md [b](<${FILES}\\b.md>) \`${FILES}\\c.md\``, `${link(`${FILES}\\a.md`)} [b](<${FILES}\\b.md>) ${link(`${FILES}\\c.md`)}`],
+    ['a link inside a code span stays code, and a path code span after it links', 'Use `[foo](bar)` and `C:\\My notes\\plan.md`', `Use \`[foo](bar)\` and ${link('C:\\My notes\\plan.md')}`],
+    ['an apostrophe in a link target stays as written', '[plan.md]( C:\\Users\\O\'Connor\\plan.md) and C:\\work\\b.md', `[plan.md]( C:\\Users\\O'Connor\\plan.md) and ${link('C:\\work\\b.md')}`],
     ['brackets that are not a link do not stop links', `[note] ${FILES}\\a.md`, `[note] ${link(`${FILES}\\a.md`)}`],
     ['a list item keeps its marker', `- ${FILES}\\a.png`, `- ${link(`${FILES}\\a.png`)}`]
   ]

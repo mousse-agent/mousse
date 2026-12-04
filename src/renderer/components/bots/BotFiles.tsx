@@ -90,7 +90,8 @@ function linkedPath(href: string | undefined): string | undefined {
   if (!href) return undefined
   const restored = restoreMousseHref(href)
   const file = parseMousseFileLink(restored)
-  if (file) return file.path
+  // A short path is read against the bot's files folder (`BotLink`), never opened as written.
+  if (file) return isAbsolutePath(file.path) ? file.path : undefined
   const route = classifyLink(restored)
   return route.kind === 'relative-file' && isAbsolutePath(route.path) ? route.path : undefined
 }

@@ -31,10 +31,11 @@ describe('BotLink file links', () => {
   it('opens a short path from the bot’s files folder', () => {
     expect(titles(link('skill.zip'))).toEqual([`${FOLDER}\\skill.zip`])
     expect(titles(link('notes/plan.md'))).toEqual([`${FOLDER}\\notes\\plan.md`])
+    expect(titles(link('mousse-file://open?path=notes%2Fplan.md'))).toEqual([`${FOLDER}\\notes\\plan.md`])
   })
 
   it('is plain text, never a link out of the chat, when the path leaves the folder or there is no folder', () => {
-    for (const html of [link('../secret.txt'), render(createElement(BotLink, { href: 'skill.zip' }, 'the file'), null)]) {
+    for (const html of [link('../secret.txt'), link('mousse-file://open?path=..%2Fsecret.txt'),render(createElement(BotLink, { href: 'skill.zip' }, 'the file'), null)]) {
       expect(html).not.toContain('<a')
       expect(html).not.toContain('bot-path-open')
       expect(html).toContain('the file')

@@ -102,9 +102,11 @@ function linkEnd(line: string, open: number): number {
     const char = line[at]
     if (angled) { if (char === '>') angled = false; continue }
     if (char === '<') angled = true
-    else if (char === '"' || char === "'") {
-      const close = line.indexOf(char, at + 1)
-      if (close < 0) return -1
+    // A title opens after a space (`"A"`, `'A'`); a quote inside a path (`O'Connor`) is part of the path.
+    else if ((char === '"' || char === "'") && /\s/.test(line[at - 1] ?? '')) {
+      let close = at + 1
+      while (close < line.length && line[close] !== char) close += line[close] === '\\' ? 2 : 1
+      if (close >= line.length) return -1
       at = close
     } else if (char === '(') parens += 1
     else if (char === ')' && (parens -= 1) < 0) return at + 1
@@ -116,8 +118,18 @@ function linkEnd(line: string, open: number): number {
 function linkLine(line: string): string {
   let out = ''
   let from = 0
-  for (let at = line.indexOf('['); at >= 0; at = line.indexOf('[', at + 1)) {
-    if (at > 0 && line[at - 1] === '\\') continue
+  for (let at = 0; at < line.length; at += 1) {
+    const char = line[at]
+    if (char === '\\') { at += 1; continue }
+    if (char === '`') {
+      // A code span is passed whole (`linkSpans` reads it): a link written inside it is code.
+      let run = 1
+      while (line[at + run] === '`') run += 1
+      const close = line.indexOf('`'.repeat(run), at + run)
+      at = (close < 0 ? at + run : close + run) - 1
+      continue
+    }
+    if (char !== '[') continue
     const end = linkEnd(line, at)
     if (end < 0) continue
     const start = at > 0 && line[at - 1] === '!' ? at - 1 : at
