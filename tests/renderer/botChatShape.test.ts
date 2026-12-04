@@ -5,7 +5,7 @@
 import { describe, expect, it } from 'vitest'
 import type { BotChatMessage, BotChip, BotLaunchedThread, BotWorkItem } from '../../src/shared/bots/personal/chat'
 import { botMessageRowId, botMessageRowText } from '../../src/shared/bots/personal/botMessages'
-import { botDoingLine, botExchanges, botRowLine, chatRows, launchedGroups, launchedLook, presenceOf, stickerOf, threadSenderOf, workSignalsOf, type BotChatRow } from '../../src/renderer/components/bots/botChatShape'
+import { botDoingLine, botExchanges, botRowLine, chatRows, launchedGroups, launchedLook, presenceOf, stickerOf, threadSenderOf, workBubbleLine, workBubbleShown, workSignalsOf, type BotChatRow } from '../../src/renderer/components/bots/botChatShape'
 
 const started = (title: string, text = 'started'): BotChip => ({ icon: 'think', text, highlight: title })
 const noted: BotChip = { icon: 'think', text: 'passed on your note' }
@@ -96,7 +96,7 @@ describe('workSignalsOf', () => {
 })
 
 describe('chatRows', () => {
-  it('puts a line and a 👍 on the message a start answers, and keeps every reply with words as a message', () => {
+  it('puts a 👍 on the message a start answers, with no "started" line (the work\'s live bubble stands for it), and keeps every reply with words as a message', () => {
     const { rows, marks } = chatRows([
       owner('o1', 'run some command pls'),
       bot('b1', 'On it.', [started('System check')], { replyTo: { id: 'o1', author: 'owner', text: 'run some command pls' } }),
@@ -104,7 +104,7 @@ describe('chatRows', () => {
       bot('b2', 'Got it.', [{ ...noted, title: 'For SSD search' }]),
       bot('b3', '', [started('A', 'will start'), started('B', 'will start')])
     ], 'alpha')
-    expect(rows.map((row) => (row.kind === 'message' ? row.message.id : row.text))).toEqual(['o1', 'alpha started System check', 'b1', 'o2', 'b2', 'alpha will start A and B'])
+    expect(rows.map((row) => (row.kind === 'message' ? row.message.id : row.text))).toEqual(['o1', 'b1', 'o2', 'b2'])
     // The reply's words never move onto the mark.
     expect(marks.get('o1')).toEqual({ reaction: '👍' })
     // The later start with no reply-to lands on the owner's last message, beside its receipt.
@@ -123,6 +123,38 @@ describe('chatRows', () => {
   })
 })
 
+describe('a work\'s live bubble', () => {
+  const work = (patch: Partial<BotWorkItem> = {}): BotWorkItem => ({ id: 'w1', title: 'Signups in last 14 days', status: 'running', startedAt: '2026-12-04T10:00:00.000Z', forOwner: true, ...patch })
+  const chip = { icon: 'search' as const, text: 'searched the web', highlight: 'revenuecat pricing' }
+
+  it('shows for work the owner asked for while it goes on, never for work waiting for a time or an event', () => {
+    const rows: Array<[string, BotWorkItem, boolean]> = [
+      ['running', work(), true],
+      ['waiting its turn', work({ status: 'queued' }), true],
+      ['waiting on the owner\'s answer', work({ status: 'paused', waitsFor: 'answer' }), true],
+      ['waiting for internet', work({ status: 'waiting_for_internet' }), true],
+      ['waiting for a pull request', work({ status: 'paused', wait: { dueAt: '2026-12-05T10:00:00.000Z', event: null } }), false],
+      ['started by a wake-up, not the owner', work({ forOwner: undefined }), false],
+      ['a scheduled run', work({ forOwner: undefined, scheduled: true }), false]
+    ]
+    expect(rows.map(([what, item]) => [what, workBubbleShown(item)])).toEqual(rows.map(([what, , shown]) => [what, shown]))
+  })
+
+  it('says one line of what the work does now: its own words, else its step, else its title; or why it waits', () => {
+    const rows: Array<[string, BotWorkItem, BotChip | undefined, string | undefined, { text: string; waiting?: true }]> = [
+      ['its own words win', work(), chip, 'Comparing the two counts', { text: 'Comparing the two counts' }],
+      ['its live step in plain words', work(), chip, undefined, { text: 'Searched the web · revenuecat pricing' }],
+      ['nothing yet: its title', work(), undefined, '  ', { text: 'Working on Signups in last 14 days' }],
+      ['waiting on the owner', work({ status: 'paused', waitsFor: 'answer' }), chip, 'x', { text: 'Waiting on your answer', waiting: true }],
+      ['waiting on a held action', work({ status: 'paused', waitsFor: 'answer', detail: 'Send the report email' }), undefined, undefined, { text: 'Waiting on you · Send the report email', waiting: true }],
+      ['waiting its turn', work({ status: 'queued' }), undefined, undefined, { text: 'Starting soon', waiting: true }],
+      ['waiting for internet', work({ status: 'waiting_for_internet' }), undefined, undefined, { text: 'Waiting for internet', waiting: true }],
+      ['held', work({ status: 'paused' }), undefined, undefined, { text: 'Held for now', waiting: true }]
+    ]
+    expect(rows.map(([what, item, step, status]) => [what, workBubbleLine(item, step, status)])).toEqual(rows.map(([what, , , , line]) => [what, line]))
+  })
+})
+
 describe('presence and sticker', () => {
   const item = (id: string, title: string, status: BotWorkItem['status'], startedAt: string): BotWorkItem => ({ id, title, status, startedAt })
   const one = [item('w1', 'System check', 'running', '2026-11-13T21:50:00.000Z')]
@@ -132,8 +164,10 @@ describe('presence and sticker', () => {
     ['free', 'idle', [], false, false, 'free', undefined],
     ['typing', 'working', [], true, false, 'typing…', 'typing'],
     ['typing wins over work', 'working', one, true, false, 'typing…', 'typing'],
-    ['one task alone, never +0', 'working', one, false, false, 'System check', 'working'],
-    ['the longest-running task, then +1', 'working', two, false, false, 'System check +1', 'working'],
+    ['one task alone, never +0', 'working', one, false, false, 'working · System check', 'working'],
+    ['the longest-running task, then +1', 'working', two, false, false, 'working · System check +1', 'working'],
+    ['work waiting on the owner says so', 'working', [{ ...one[0]!, status: 'paused', waitsFor: 'answer' }], false, false, 'waiting on you · System check', 'working'],
+    ['work waiting its turn is starting', 'working', [{ ...one[0]!, status: 'queued' }], false, false, 'starting · System check', 'working'],
     ['waiting for internet', 'working', [], false, true, 'waiting for internet', undefined],
     ['paused', 'paused', one, false, false, 'paused', 'paused']
   ]
@@ -149,7 +183,7 @@ describe('presence and sticker', () => {
     const rows: Array<[string, BotWorkItem[], BotLaunchedThread[], string, string | undefined]> = [
       ['one thread alone names it', [], threads.slice(0, 1), 'Managing Dictation mock-ups', 'working'],
       ['several threads are counted', [], threads, 'Managing 2 threads', 'working'],
-      ['work leads, threads add to +N', one, threads, 'System check +2', 'working'],
+      ['work leads, threads add to +N', one, threads, 'working · System check +2', 'working'],
       ['none left: free', [], [], 'free', undefined],
       ['threads that ended or sit idle: free', [], [thread('t3', 'A', 'done'), thread('t4', 'B', 'failed'), thread('t5', 'C', 'stopped'), thread('t6', 'D', 'idle')], 'free', undefined],
       ['waiting on the owner still counts', [], [thread('t2', 'Typing dots shimmer', 'needs_input'), thread('t3', 'A', 'done')], 'Managing Typing dots shimmer', 'working'],
@@ -167,7 +201,7 @@ describe('presence and sticker', () => {
     const watcher = (id: string, title: string) => ({ id, title, command: 'make', startedAt: '2026-11-13T21:40:00.000Z', until: '2026-11-13T22:40:00.000Z' })
     const thread: BotLaunchedThread = { threadId: 't1', title: 'Dictation mock-ups', status: 'running', startedAt: '2026-11-13T21:40:00.000Z', updatedAt: '2026-11-13T21:40:00.000Z' }
     const rows: Array<[string, BotWorkItem[], BotLaunchedThread[], ReturnType<typeof watcher>[], string, string]> = [
-      ['work leads', one, [], [watcher('w1', 'Nightly')], 'System check +1', 'busy'],
+      ['work leads', one, [], [watcher('w1', 'Nightly')], 'working · System check +1', 'busy'],
       ['a thread leads', [], [thread], [watcher('w1', 'Nightly')], 'Managing Dictation mock-ups +1', 'busy'],
       ['one alone names it', [], [], [watcher('w1', 'Nightly')], 'Waiting on Nightly', 'free'],
       ['several alone are counted', [], [], [watcher('w1', 'Nightly'), watcher('w2', 'Tests')], 'Waiting on 2 things', 'free']
