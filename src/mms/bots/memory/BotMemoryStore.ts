@@ -6,8 +6,8 @@ import type { ProfileDatabase } from '../../run/db/ProfileDatabase'
 import type { BotLane } from '../../../shared/bots/personal/definition'
 import {
   BOT_CHAT_TURN_END_KEY,
-  BOT_MEMORY_CAPS,
   BOT_JOURNAL_KINDS,
+  BOT_MEMORY_CAPS,
   BOT_MEMORY_READ_PAGE_TOKENS,
   BOT_MEMORY_SEARCH_LIMIT,
   MAX_BOT_JOURNAL_TOOL_TEXT_BYTES,

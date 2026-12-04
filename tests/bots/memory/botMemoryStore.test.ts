@@ -37,7 +37,7 @@ describe('memory entries', () => {
     expect(store.save('ada', { lane: 'chat', kind: 'note', text: 'x y z', replaces: 'm9' })).toEqual({ error: 'refused', reason: 'There is no memory entry m9.' })
   })
 
-  /** Fills notes to their 1,400 estimated tokens (m1–m14), which leaves owner entries their own 600. */
+  /** Fills notes to their 1,400 estimated tokens (m1–m14). */
   const fillNotes = (store: BotMemoryStore) => {
     for (let n = 1; n <= 14; n++) ok(store.save('ada', { lane: 'chat', kind: 'note', text: `Note ${String(n).padStart(2, '0')}: ${'c'.repeat(390)}` }))
   }
@@ -45,20 +45,20 @@ describe('memory entries', () => {
   it('a save over its cap fails with the current list; superseded and expired entries do not count', () => {
     const fx = memoryFixture()
     const { store } = fx
-    fillNotes(store)
     const text = (n: number) => `Owner fact number ${n}: ${'a'.repeat(370)}`
     for (let n = 1; n <= 6; n++) ok(store.save('ada', { lane: 'chat', kind: 'owner', text: text(n) }))
     const over = store.save('ada', { lane: 'chat', kind: 'owner', text: text(7) })
     expect(over).toMatchObject({ error: 'over_cap', gauge: 'owner 588/600', needed: 86 })
     expect((over as { core: unknown[] }).core).toHaveLength(6)
-    expect(store.save('ada', { lane: 'chat', kind: 'note', text: 'Short note.' })).toMatchObject({ error: 'over_cap', gauge: 'notes 1,400/1,400' })
+    // Notes have their own cap: an owner list that is full does not stop a note.
+    ok(store.save('ada', { lane: 'chat', kind: 'note', text: 'Short note.' }))
     // A replacement does not count the entry it replaces.
-    expect(ok(store.save('ada', { lane: 'chat', kind: 'owner', text: text(8), replaces: 'm15' })).ref).toBe('m15v2')
+    expect(ok(store.save('ada', { lane: 'chat', kind: 'owner', text: text(8), replaces: 'm1' })).ref).toBe('m1v2')
     // An entry that expired leaves room.
-    ok(store.save('ada', { lane: 'chat', kind: 'owner', text: `On leave until 9 Nov 2026. ${'b'.repeat(30)}`, replaces: 'm16', expiresAt: '2026-11-09' }))
+    ok(store.save('ada', { lane: 'chat', kind: 'owner', text: `On leave until 9 Nov 2026. ${'b'.repeat(30)}`, replaces: 'm2', expiresAt: '2026-11-09' }))
     later(fx, 3 * DAY)
-    expect(store.list('ada').entries.find((entry) => entry.id === 'm16')?.status).toBe('expired')
-    expect(store.active('ada').some((entry) => entry.id === 'm16')).toBe(false)
+    expect(store.list('ada').entries.find((entry) => entry.id === 'm2')?.status).toBe('expired')
+    expect(store.active('ada').some((entry) => entry.id === 'm2')).toBe(false)
     ok(store.save('ada', { lane: 'chat', kind: 'owner', text: text(9) }))
   })
 
