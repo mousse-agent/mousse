@@ -597,7 +597,25 @@ html[data-theme='light'] .chat-user-bubble {
   font-style: normal;
 }
 
-/* Tables: no frame or header fill; a hairline under each row; the first and last columns flush. */
+/* Tables: no frame or header fill; a hairline between rows; the first and last columns flush. A table fits the
+   reply's width while its columns can wrap; a column holding long text keeps a readable width (an-md-td-long), and
+   past that the table scrolls sideways. The edge with more to see fades out through a mask (MarkdownTable sets
+   data-more-left/right), so the fade works over any background: a bubble, a wallpaper, a see-through window. */
+.an-markdown .an-md-table-wrap[data-more-right] {
+  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 32px), transparent);
+  mask-image: linear-gradient(to right, #000 calc(100% - 32px), transparent);
+}
+
+.an-markdown .an-md-table-wrap[data-more-left] {
+  -webkit-mask-image: linear-gradient(to left, #000 calc(100% - 32px), transparent);
+  mask-image: linear-gradient(to left, #000 calc(100% - 32px), transparent);
+}
+
+.an-markdown .an-md-table-wrap[data-more-left][data-more-right] {
+  -webkit-mask-image: linear-gradient(to right, transparent, #000 32px, #000 calc(100% - 32px), transparent);
+  mask-image: linear-gradient(to right, transparent, #000 32px, #000 calc(100% - 32px), transparent);
+}
+
 .an-markdown .an-md-table {
   width: 100%;
   border-collapse: collapse;
@@ -613,10 +631,25 @@ html[data-theme='light'] .chat-user-bubble {
   text-wrap: pretty;
 }
 
+.an-markdown .an-md-td-long {
+  min-width: 12rem;
+}
+
+.an-markdown tbody > tr:last-child > .an-md-td {
+  border-bottom: 0;
+}
+
+/* Column names are quieter and smaller than the cells, and stay on one line. */
 .an-markdown .an-md-th {
-  padding-block: 9px;
-  color: var(--an-foreground);
+  padding-block: 8px;
+  color: var(--an-foreground-muted);
+  font-size: 12px;
   font-weight: 600;
+  white-space: nowrap;
+}
+
+.an-markdown .an-md-td:first-child {
+  font-weight: 500;
 }
 
 .an-markdown :is(.an-md-th, .an-md-td):first-child {

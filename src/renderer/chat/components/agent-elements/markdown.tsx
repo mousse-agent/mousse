@@ -540,24 +540,58 @@ const markdownComponents: Components = {
   img: (props) => <MessageImage {...props} />,
   // A table has no frame or header fill: a hairline under each row, the first and last columns
   // flush with the prose.
-  table: ({ children, ...props }) => (
-    <div className="an-md-table-wrap overflow-x-auto">
-      <table className="an-md-table" {...props}>
-        {children}
-      </table>
-    </div>
-  ),
+  table: ({ children, ...props }) => <MarkdownTable {...props}>{children}</MarkdownTable>,
   th: ({ children, ...props }) => (
     <th className="an-md-th" {...props}>
       {children}
     </th>
   ),
   td: ({ children, ...props }) => (
-    <td className="an-md-td" {...props}>
+    <td className={textLength(children) > LONG_CELL_CHARS ? "an-md-td an-md-td-long" : "an-md-td"} {...props}>
       {children}
     </td>
   ),
 };
+
+/** A cell with more text than this keeps a readable width (an-md-td-long) instead of shrinking to a few words. */
+const LONG_CELL_CHARS = 40;
+
+function textLength(node: ReactNode): number {
+  if (typeof node === "string" || typeof node === "number") return String(node).length;
+  if (Array.isArray(node)) return node.reduce((sum: number, child: ReactNode) => sum + textLength(child), 0);
+  if (isValidElement<{ children?: ReactNode }>(node)) return textLength(node.props.children);
+  return 0;
+}
+
+/** Scrolls sideways when its columns can't fit, and marks which edge has more to see so that edge fades out. */
+function MarkdownTable({ children, ...props }: ComponentProps<"table">) {
+  const wrap = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const box = wrap.current;
+    if (!box) return;
+    const mark = () => {
+      const hidden = box.scrollWidth - box.clientWidth;
+      box.toggleAttribute("data-more-left", hidden > 1 && box.scrollLeft > 1);
+      box.toggleAttribute("data-more-right", hidden > 1 && box.scrollLeft < hidden - 1);
+    };
+    mark();
+    box.addEventListener("scroll", mark, { passive: true });
+    const sizes = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(mark);
+    sizes?.observe(box);
+    if (box.firstElementChild) sizes?.observe(box.firstElementChild);
+    return () => {
+      box.removeEventListener("scroll", mark);
+      sizes?.disconnect();
+    };
+  }, []);
+  return (
+    <div ref={wrap} className="an-md-table-wrap overflow-x-auto">
+      <table className="an-md-table" {...props}>
+        {children}
+      </table>
+    </div>
+  );
+}
 
 /** Assigned tasks open thread links on click without looking them up on render. */
 export const markdownWithPlainThreadLinks: Partial<Components> = {
