@@ -206,6 +206,54 @@ describe('a wake on an event', () => {
     await expect(wake(turn.activation.id, { brief: 'Read what it built.', event: { kind: 'thread', threadId: 'nod_7xwp4dj8cje2ccefp29rcjnxs4:t1', on: 'turn' } })).rejects.toThrow(/has ended/)
     expect(f.store.waitingEventWakes()).toEqual([])
   })
+  it('on a thread on another computer being done: waits through the run that ends while a message is queued behind it, fires once the queued work ran', async () => {
+    const remoteId = 'nod_7xwp4dj8cje2ccefp29rcjnxs4:t1'
+    // The computer there, one answer at a time: each follow waits for the test to give the next one.
+    const answers: Array<(reply: RunWaitReply) => void> = []
+    const reads = {
+      follow: (_target: unknown, request: { signal?: AbortSignal }) => new Promise<RunWaitReply>((resolve) => {
+        answers.push(resolve)
+        request.signal?.addEventListener('abort', () => resolve({ status: 'timeout' }))
+      })
+    }
+    const remote = new RemoteWakeThreads({
+      reads: () => reads, describe: () => ({ computer: 'Mac mini', title: 'Build' }),
+      wanted: (threadId) => f.bots.waitsOnThread(threadId),
+      ended: (threadId, ended) => f.bots.threadRunEnded(threadId, ended),
+      idleMs: 1, retryMs: 1
+    })
+    f.host.remoteWakeThread = (threadId) => remote.prime(threadId)
+    f.host.wakeThread = (_from, threadId, runId, settled) => (threadId.includes(':') ? remote.state(threadId, settled ? undefined : runId) : thread)
+    const next = async (reply: RunWaitReply) => {
+      for (let i = 0; i < 50 && answers.length === 0; i += 1) await new Promise((resolve) => setTimeout(resolve, 1))
+      answers.shift()!(reply)
+      for (let i = 0; i < 5; i += 1) await new Promise((resolve) => setTimeout(resolve, 2))
+      await flush()
+    }
+    try {
+      const turn = await chat('Tell me when the build on the Mac mini is all done', 'm1')
+      const setting = wake(turn.activation.id, { brief: 'Read what it built.', event: { kind: 'thread', threadId: remoteId, on: 'settled' } })
+      await next({ status: 'timeout', run: { runId: 'r9', status: 'running' } })
+      const set = await setting
+      await finish(f, turn.payload, 'completed', { text: 'I\'ll tell you.' })
+      // r9 ends there with a message queued behind it (its answer does not say so): the wake waits.
+      await next({ status: 'finished', run: { runId: 'r9', status: 'completed' } })
+      await fireDue()
+      expect(f.store.reminder(set.wakeId)!.fired).toBeFalsy()
+      await next({ status: 'timeout', pending: 'queued_message' })
+      await next({ status: 'timeout', run: { runId: 'r10', status: 'running' } })
+      await next({ status: 'finished', run: { runId: 'r10', status: 'completed' } })
+      await fireDue()
+      expect(f.store.reminder(set.wakeId)!.fired).toBeFalsy()
+      // Read idle there: the queued work ran, and the thread is done.
+      await next({ status: 'idle' })
+      await fireDue()
+      expect(f.store.reminder(set.wakeId)!.fired).toMatchObject({ kind: 'thread', settled: true })
+      expect(wakeTurn(set.wakeId)).toBeDefined()
+    } finally {
+      remote.stop()
+    }
+  })
   it('on the archive of a thread on another computer: refused, as its archive there is not seen from here', async () => {
     f.host.remoteWakeThread = async () => ({ state: 'idle' })
     const turn = await chat('Tell me when the build on the Mac mini is archived', 'm1')
