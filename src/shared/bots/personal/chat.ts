@@ -173,6 +173,12 @@ export interface BotChatMessage {
   applets?: BotChatApplet[]
   /** The message this one answers, as a short quote: a bot's reply to the owner's message, or the owner's reply to the bot's. */
   replyTo?: BotChatQuote
+  /**
+   * The work a bot message answers when a turn other than that work posted it: work started from a saved ask hands its
+   * result to a chat turn of its own, which writes the reply. The chat's live bubble for that work becomes this message.
+   * Absent otherwise, and from older services.
+   */
+  forWork?: string
   /** The owner's message: the request id it was sent with, which matches it to the bubble shown while it was on its way. */
   clientRequestId?: string
   /** A bot's message: the owner's reaction on it, an emoji (`bots.chat.react`). */

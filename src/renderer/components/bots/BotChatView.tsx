@@ -862,7 +862,8 @@ interface WorkBubble { item: BotWorkItem; key: string }
 
 /**
  * The live bubbles of work the owner asked for (`items`, `workBubbleShown`), at the chat's end where its report will
- * land, and the keys of the messages that took one over (`keys`). Like `useReplyKeys`: a message of that work that
+ * land, and the keys of the messages that took one over (`keys`). Like `useReplyKeys`: a message of that work (or one
+ * its result turn wrote for it, `forWork`) that
  * arrives after the chat first drew its rows, newer than every bot message before it, takes its bubble's key, so the
  * report is drawn in the bubble that stood for it. A work still listed after it posted (it asked a question and waits)
  * shows a bubble under a new key `WORK_AFTER_POST_MS` later. A work that left the list keeps its bubble up to
@@ -870,8 +871,10 @@ interface WorkBubble { item: BotWorkItem; key: string }
  */
 function useWorkBubbles(rows: readonly BotChatRow[], items: readonly BotWorkItem[]): { keys: ReadonlyMap<string, string>; bubbles: WorkBubble[] } {
   const botSeq = (row: BotChatRow) => (row.kind === 'message' && row.message.author === 'bot' ? row.message.seq : -Infinity)
-  const state = useRef<{ seq: number; keys: Map<string, string>; work: Map<string, { item: BotWorkItem; key: string; n: number; goneAt?: number; postedAt?: number }> } | null>(null)
-  state.current ??= { seq: Math.max(-Infinity, ...rows.map(botSeq)), keys: new Map(), work: new Map() }
+  // `next`: one counter for every bubble key, so a work that comes back (its computer was away) never reuses a key a
+  // message already took.
+  const state = useRef<{ seq: number; next: number; keys: Map<string, string>; work: Map<string, { item: BotWorkItem; key: string; goneAt?: number; postedAt?: number }> } | null>(null)
+  state.current ??= { seq: Math.max(-Infinity, ...rows.map(botSeq)), next: 0, keys: new Map(), work: new Map() }
   const s = state.current
   const now = Date.now()
   for (const item of items) {
@@ -879,16 +882,18 @@ function useWorkBubbles(rows: readonly BotChatRow[], items: readonly BotWorkItem
     if (entry) {
       entry.item = item
       delete entry.goneAt
-    } else s.work.set(item.id, { item, key: `work:${item.id}:0`, n: 0 })
+    } else s.work.set(item.id, { item, key: `work:${s.next++}` })
   }
   for (const [id, entry] of s.work) if (!items.some((item) => item.id === id)) entry.goneAt ??= now
   for (const row of rows) {
     if (row.kind !== 'message' || botSeq(row) <= s.seq) continue
     s.seq = row.message.seq
-    const entry = row.message.activationId ? s.work.get(row.message.activationId) : undefined
+    // A work's own message, or the reply its result turn wrote for it (`forWork`).
+    const of = row.message.forWork ?? row.message.activationId
+    const entry = of ? s.work.get(of) : undefined
     if (!entry || s.keys.has(row.message.id)) continue
     s.keys.set(row.message.id, entry.key)
-    entry.key = `work:${entry.item.id}:${++entry.n}`
+    entry.key = `work:${s.next++}`
     entry.postedAt = now
   }
   // A work no longer listed that posted is done; one that did not gets its time to.

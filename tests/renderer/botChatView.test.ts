@@ -2286,6 +2286,36 @@ describe('work the owner asked for, live in the chat', () => {
     expect(answer.textContent).toContain('212 signups')
   })
 
+  it('the reply a saved ask\'s result turn writes for the work takes the bubble\'s place, drawn in the same element', async () => {
+    fake.chats.inbox = [asked, handed]
+    await open(working)
+    const [bubble] = bubbles()
+    // Another activation posted it, naming the work it answers.
+    await act(async () => fake.emit.message('inbox', { ...report, kind: 'text', activationId: 'act_reply_turn', forWork: 'act_w1' }))
+    fake.bots = [free]
+    await act(async () => fake.emit.changed('inbox'))
+    await settle()
+    expect(bubbles()).toHaveLength(0)
+    expect(transcript().querySelector('article[data-message-id="r1"]')).toBe(bubble)
+  })
+
+  it('work whose computer goes away and comes back after it asked something gets a bubble of its own, beside its question', async () => {
+    const duplicate = vi.spyOn(console, 'error')
+    fake.chats.inbox = [asked, handed]
+    await open(working)
+    const question = message(3, { id: 'q1', activationId: 'act_w1', text: 'Count trials as signups?' })
+    await act(async () => fake.emit.message('inbox', question))
+    for (const bot of [free, { ...working, work: [{ ...item, status: 'paused' as const, waitsFor: 'answer' as const }] }]) {
+      fake.bots = [bot]
+      await act(async () => fake.emit.changed('inbox'))
+      await settle()
+    }
+    expect(transcript().querySelector('article[data-message-id="q1"]')?.textContent).toContain('Count trials as signups?')
+    expect(bubbles()).toHaveLength(1)
+    expect(said(bubbles()[0]!)).toBe('Inbox helper: Waiting on your answer')
+    expect(duplicate.mock.calls.flat().join(' ')).not.toMatch(/same key/)
+  })
+
   it('work that waits on the owner says so in its bubble, without the dots; work they did not ask for shows none', async () => {
     fake.chats.inbox = [asked, handed]
     await open({ ...working, work: [{ ...item, status: 'paused', waitsFor: 'answer' }, { id: 'act_w2', title: 'Wake-up check', status: 'running', startedAt: AT }] })

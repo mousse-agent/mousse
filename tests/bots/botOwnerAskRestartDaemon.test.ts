@@ -545,6 +545,8 @@ describe('a saved local work result reaches its owner through the bot chat', () 
     const expected = scenario === 'two empty replies' ? newFinding : scenario === 'partial' ? partial : answer
     await vi.waitFor(() => expect(replies().filter((entry) => entry.text === expected)).toHaveLength(1), { timeout: 30_000 })
     expect(replies().find((entry) => entry.text === expected)?.replyTo?.id).toBe(cleared ? undefined : message.id)
+    // Its result turn wrote the reply: it names the work it answers, so the chat's live bubble for that work becomes it.
+    expect(replies().find((entry) => entry.text === expected)?.forWork).toBe(workId)
     if (cleared) expect(replies().map((entry) => entry.text)).toEqual([answer])
     // The handoff's one short line is posted once, as its reply; the work's report is the answer.
     expect(replies().filter((entry) => entry.text.includes('I started the Work item.'))).toHaveLength(cleared ? 0 : 1)
