@@ -34,7 +34,7 @@ export function createEndFollower(options: {
   /** What is drawn after the turns (the queued messages); null or empty when nothing is queued. */
   after?: () => HTMLElement | null;
   /** The end of the last prompt (or the start of its turn without one). Changes above it are not held. */
-  tailAnchor?: () => { element: Element; edge: "top" | "bottom" } | null;
+  tailAnchor?: () => { row: Element; prompt: Element | null } | null;
   mode: () => FollowMode;
   onProgrammaticScroll: () => void;
 }) {
@@ -54,8 +54,7 @@ export function createEndFollower(options: {
   let collapseFrame = 0;
   /** The person folded something near the end away (`closeNext`): the next shrink is not held. */
   let closing = false;
-  let lastAnchor: Element | null = null;
-  let lastAnchorOffset = 0;
+  let lastAnchor: { row: Element; prompt: Element | null; rowTop: number; promptBottom: number } | null = null;
 
   const setReserve = (px: number) => {
     const next = Math.max(0, Math.round(px));
@@ -158,11 +157,16 @@ export function createEndFollower(options: {
    */
   const shiftAbove = (container: HTMLElement): number => {
     const anchor = options.tailAnchor?.();
-    const offset = anchor ? offsetIn(container, anchor.element, anchor.edge) : 0;
-    const moved = anchor && anchor.element === lastAnchor ? offset - lastAnchorOffset : 0;
-    lastAnchor = anchor?.element ?? null;
-    lastAnchorOffset = offset;
-    return moved;
+    const previous = lastAnchor;
+    lastAnchor = anchor ? {
+      ...anchor,
+      rowTop: offsetIn(container, anchor.row),
+      promptBottom: anchor.prompt ? offsetIn(container, anchor.prompt, "bottom") : 0,
+    } : null;
+    if (!lastAnchor || previous?.row !== lastAnchor.row) return 0;
+    return lastAnchor.prompt && lastAnchor.prompt === previous.prompt
+      ? lastAnchor.promptBottom - previous.promptBottom
+      : lastAnchor.rowTop - previous.rowTop;
   };
 
   const updateReserve = (container: HTMLElement) => {

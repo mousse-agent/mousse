@@ -1782,9 +1782,7 @@ export const MessageList = memo(function MessageList({
       const row = rowsRef.current?.lastElementChild;
       if (!row) return null;
       const prompt = row.firstElementChild;
-      return prompt?.hasAttribute("data-prompt-id")
-        ? { element: prompt, edge: "bottom" }
-        : { element: row, edge: "top" };
+      return { row, prompt: prompt?.hasAttribute("data-prompt-id") ? prompt : null };
     },
     mode: () => followModeRef.current,
     onProgrammaticScroll: () => {

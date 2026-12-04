@@ -79,7 +79,7 @@ function transcript(options: { content: number; mode?: FollowMode; scrollTop?: n
   const follower = createEndFollower({
     container: () => container,
     after: () => after,
-    tailAnchor: () => state.promptEnd !== null ? { element: lastPrompt, edge: 'bottom' } : state.row !== null ? { element: lastRow, edge: 'top' } : null,
+    tailAnchor: () => state.row !== null ? { row: lastRow, prompt: state.promptEnd !== null ? lastPrompt : null } : null,
     mode: () => state.mode,
     onProgrammaticScroll: () => { state.writes += 1 }
   })
@@ -176,6 +176,7 @@ describe('the transcript while a reply streams', () => {
 
   it.each(['row', 'promptEnd'] as const)('lands on the new end when content above the %s shrinks and still holds what leaves below it', (anchor) => {
     const t = transcript({ content: 3000 })
+    t.state.row = 3000
     t.state[anchor] = 3000
     send(t)
     t.state.content += 1200
@@ -190,6 +191,19 @@ describe('the transcript while a reply streams', () => {
     t.state[anchor] -= 400
     t.follower.follow()
     expect(t.reserve()).toBe(60)
+    expect(t.container.scrollTop).toBe(t.end())
+  })
+
+  it('keeps the reply at the end when its prompt loads while content above the turn shrinks', () => {
+    const t = transcript({ content: 3000 })
+    t.state.row = 2700
+    t.follower.setLive(true)
+    t.follower.follow()
+    t.state.row -= 1000
+    t.state.promptEnd = t.state.row + 100
+    t.state.content += 100 - 1000
+    t.follower.follow()
+    expect(t.reserve()).toBe(0)
     expect(t.container.scrollTop).toBe(t.end())
   })
 
