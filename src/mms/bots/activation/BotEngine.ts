@@ -8011,7 +8011,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const handedOffOnly = handedOff && row.status === 'done' && !asks.length && !questions.length && !cards &&
       !hasToolImages(row.id) && !replyMayCarryPicture(written) && !extractAppletParts(written, true).some(part => part.type !== 'text') &&
       chips.every(chip => WORK_STARTED_CHIPS.has(chip.text)) && this.onlyManagedHandoff(row)
-    const spoken = silent || handedOffOnly ? '' : lateReport ? `${lateReport}${written || 'Done.'}` : written
+    // A turn that only handed its owner's request to work keeps one short line of what it is doing ("On it, checking
+    // signups."), said for work that takes a while; anything longer waits for the work's report.
+    const spoken = silent ? '' : handedOffOnly ? handoffLine(written) : lateReport ? `${lateReport}${written || 'Done.'}` : written
     // What to call the owner (docs/plans/what-bots-call-you.md): the one chat turn that holds the ask posts its name
     // question as a message of its own after its reply, the line the bot marked or, when it marked none, Mousse's. A
     // reply without words (a card or a question alone) or at a wall carries no unmarked one; a later reply of the turn
@@ -15852,6 +15854,18 @@ export function sayOnce(text: string): string {
   if (parts.length !== 2 || parts.some((part) => part.length > 240 || part.includes('\n'))) return text
   const opening = (part: string) => part.toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, ' ').split(/\s+/).filter(Boolean).slice(0, 3).join(' ')
   return opening(parts[0]!) && opening(parts[0]!) === opening(parts[1]!) ? parts[1]! : text
+}
+
+/** The longest line a chat turn that only handed work off posts. */
+export const MAX_HANDOFF_LINE_CHARS = 200
+
+/**
+ * What a chat turn that only handed work off posts: its one short line ("On it, checking signups in the database."),
+ * or nothing when it wrote none, or more than one line: the work's report says the rest.
+ */
+export function handoffLine(text: string): string {
+  const line = text.trim()
+  return line && !/[\r\n]/.test(line) && line.length <= MAX_HANDOFF_LINE_CHARS ? line : ''
 }
 
 /** `text` cut to `max` characters at most, with an ellipsis when cut. */

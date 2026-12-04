@@ -3,7 +3,7 @@ import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRe
 import { ArrowDown, Brain, ChevronRight, CircleAlert, Loader2, PanelRightClose, PanelRightOpen, Reply, Shield, X } from '../../lib/icons'
 import { ChatWallpaper } from '../ChatWallpaper'
 import { ThreadChip } from '../ThreadChip'
-import { withAppletNames, type BotChatMessage, type BotChatQuote, type BotError, type BotSummary } from '../../../shared/bots/personal/chat'
+import { withAppletNames, type BotChatMessage, type BotChatQuote, type BotChip, type BotError, type BotSummary, type BotWorkItem } from '../../../shared/bots/personal/chat'
 import { BOT_COLOUR_HEX, DEFAULT_BOT_LOOK, normalizeBotLook } from '../../../shared/bots/personal/look'
 import { botMessageFrom, type BotMessageFrom } from '../../../shared/bots/personal/botMessages'
 import { plainCards } from '../../../shared/bots/personal/cards'
@@ -69,7 +69,7 @@ import { ComposerNoticeProvider, ComposerNoticeSlot, ComposerNoticeSource } from
 import { BotChainHoldNotice } from './BotChainHoldNotice'
 import { BotThreadApprovals } from './BotThreadApprovals'
 import { botGroupTime, placeMessages } from './messageGroups'
-import { botDoingLine, botExchanges, chatRows, resumedWork, resumedWorkLine, savedMemory, threadSenderOf, watcherInSteps, withNotes, type BotChatRow, type BotExchange, type OwnerMarks } from './botChatShape'
+import { botDoingLine, botExchanges, chatRows, resumedWork, resumedWorkLine, savedMemory, threadSenderOf, watcherInSteps, withNotes, workBubbleLine, workBubbleShown, type BotChatRow, type BotExchange, type OwnerMarks } from './botChatShape'
 import { BOT_CHAT_WINDOW_STEP, rowIndex, rowKey, windowStart } from './botChatWindow'
 import { jumpToMessage } from './botMessageJump'
 import { botCommandSuggestions } from './botCommands'
@@ -160,6 +160,22 @@ const ONLY_LANDING: Landing = { isCurrent: () => true }
 const DRAW_FRAMES = 30
 /** Space kept above a message scrolled to by `botMessageScroller`. */
 const LANDING_MARGIN = 16
+
+/**
+ * The chat's end follows a new reply, but never past its start: a reply taller than the transcript (a long table) lands
+ * with its first line at the top, as a messenger does, and the reader scrolls on from there. True when it stopped at
+ * the reply's start rather than the end.
+ */
+function followTo(lane: HTMLElement, article: HTMLElement | null | undefined): boolean {
+  const end = lane.scrollHeight - lane.clientHeight
+  const start = article ? lane.scrollTop + article.getBoundingClientRect().top - lane.getBoundingClientRect().top - LANDING_MARGIN : Infinity
+  if (start < end) {
+    lane.scrollTop = Math.max(0, start)
+    return true
+  }
+  lane.scrollTop = lane.scrollHeight
+  return false
+}
 
 /**
  * Draws a message of a bot's open chat and returns its row. A message not loaded yet is loaded first, page by page of
@@ -343,10 +359,10 @@ const sameBotMessage = (a: BotMessageProps, b: BotMessageProps) => a.message ===
  * `quote`: show the message this one answers (it is not the one right above). `starts`: the first of its group, with the group's space
  * above it. `time`: shows its time (the last of a run in one minute does). `asked`: the message it answers, when loaded (how long it took). `onApplet`: opens one of its applets beside
  * the chat. `live`: the chat's turn, not posted yet: its typing dots, then its reply as it is written (`BotTurnBody`); its
- * message, once posted, is drawn in this same bubble (`useReplyKeys`). `follow`: keeps the chat's end in view as the
- * bubble grows.
+ * message, once posted, is drawn in this same bubble (`useReplyKeys`, `useWorkBubbles`). `follow`: keeps the chat's end
+ * in view as the bubble grows, given the bubble's message so a tall one stops at its start.
  */
-interface BotMessageProps { bot: BotSummary; message: BotChatMessage; onAction(action: NonNullable<BotError['action']>): void; settled?: boolean; quote: boolean; starts: boolean; time: boolean; onReply(message: BotChatMessage): void; asked?: BotChatMessage; hiddenWatchers?: ReadonlySet<string>; onApplet(applet: BotOpenApplet): void; live?: BotLive; follow?: () => void; onRetry?: () => void; expanded?: boolean; onToggleExpand?(id: string, expanded: boolean): void }
+interface BotMessageProps { bot: BotSummary; message: BotChatMessage; onAction(action: NonNullable<BotError['action']>): void; settled?: boolean; quote: boolean; starts: boolean; time: boolean; onReply(message: BotChatMessage): void; asked?: BotChatMessage; hiddenWatchers?: ReadonlySet<string>; onApplet(applet: BotOpenApplet): void; live?: BotLive; follow?: (article: HTMLElement | null) => void; onRetry?: () => void; expanded?: boolean; onToggleExpand?(id: string, expanded: boolean): void }
 
 /**
  * A reply's tools hang off its bubble's right edge: beside a wide bubble they move left, inside the transcript. Measured
@@ -466,9 +482,10 @@ const BotMessage = memo(function BotMessage({ bot, message: row, onAction, settl
   // After a pick the bar goes, and stays gone while the pointer stays on the message; the focus goes to the bubble.
   const [reacted, setReacted] = useState(false)
   const bubble = useRef<HTMLDivElement>(null)
-  const resize = useEasedHeight(bubble, wasLive.current, follow)
   const article = useRef<HTMLElement>(null)
-  useGrowIn(article, Boolean(live), follow)
+  const followHere = useMemo(() => (follow ? () => follow(article.current) : undefined), [follow])
+  const resize = useEasedHeight(bubble, wasLive.current, followHere)
+  useGrowIn(article, Boolean(live), followHere)
   // After every change of a bubble that was live (its posted message replacing its live words among them).
   useLayoutEffect(() => { if (wasLive.current) resize() })
   const picked = () => {
@@ -492,7 +509,7 @@ const BotMessage = memo(function BotMessage({ bot, message: row, onAction, settl
       </div>}
       {quoted && <BotReplyQuote botId={bot.id} quote={message.replyTo!} botName={bot.name} />}
       <BotReplyMedia images={shownImages} pictures={message.pictures} onMenuOpen={setMenuOpen} />
-      {live ? <BotTurnBody botId={bot.id} botName={bot.name} live={live} onSize={resize} follow={follow} /> : message.action ? <BotActionCard card={message.action} botId={bot.id} botName={bot.name} messageId={message.id} readOnly={away} /> : message.actionSentAt ? <p className="bot-question-settled" role="note" data-find-text data-message-id={message.id} data-part-index="0">Sent · <time dateTime={message.actionSentAt}>{botGroupTime(message.actionSentAt)}</time></p> : words && <BotMessageFold id={message.id} measureKey={words} expanded={expanded} onToggle={onToggleExpand}><div className="bot-find-text" data-find-text data-message-id={message.id} data-part-index="0"><BotMarkdown text={words} className="bot-markdown" messageId={message.author === 'bot' ? message.id : undefined} pictures={message.pictures} /></div></BotMessageFold>}
+      {live ? <BotTurnBody botId={bot.id} botName={bot.name} live={live} onSize={resize} follow={followHere} /> : message.action ? <BotActionCard card={message.action} botId={bot.id} botName={bot.name} messageId={message.id} readOnly={away} /> : message.actionSentAt ? <p className="bot-question-settled" role="note" data-find-text data-message-id={message.id} data-part-index="0">Sent · <time dateTime={message.actionSentAt}>{botGroupTime(message.actionSentAt)}</time></p> : words && <BotMessageFold id={message.id} measureKey={words} expanded={expanded} onToggle={onToggleExpand}><div className="bot-find-text" data-find-text data-message-id={message.id} data-part-index="0"><BotMarkdown text={words} className="bot-markdown" messageId={message.author === 'bot' ? message.id : undefined} pictures={message.pictures} /></div></BotMessageFold>}
       {cards && <BotCards cards={cards} botId={bot.id} messageId={row.id} seq={row.seq} at={row.at} remote={remote} />}
       {lostChips.length > 0 && <p className="bot-picture-chips">{lostChips.map((image) => <BotPathChip key={image.key} path={image.path!} />)}</p>}
       {openAsk && <p className="bot-bubble-ask"><Shield size={14} aria-hidden /><span>{fileAskTitle ? <strong>{fileAskTitle}</strong> : <>Wants to <strong>{openAsk.title}</strong></>}</span></p>}
@@ -600,8 +617,13 @@ function BotExchangeLine({ exchange, open, onToggle }: { exchange: BotExchange; 
   </p>
 }
 
-/** What a bubble shows while it is the chat's live turn: whether it waits for the internet, and what it is doing now. */
-interface BotLive { offline: boolean; doing: string }
+/**
+ * What a bubble shows while it is live: whether it waits for the internet, and what it is doing now. `work`: the live
+ * bubble of work the owner asked for (`useWorkBubbles`), not the chat's turn: it never writes a reply of its own, its
+ * report takes its place. `waiting`: that work can't go on now (it waits on the owner or its turn, or is held): its line
+ * shows without the dots.
+ */
+interface BotLive { offline: boolean; doing: string; work?: true; waiting?: true }
 
 /**
  * How quickly a live bubble takes a new height (a wrapped line, its posted message's foot), before the speed scale: the
@@ -763,7 +785,9 @@ export const BOT_HANDOFF_MS = 180
  */
 function BotTurnBody({ botId, botName, live, onSize, follow }: { botId: string; botName: string; live: BotLive; onSize: () => void; follow?: () => void }) {
   const { offline, doing } = live
-  const reply = useBotLiveReply(botId)
+  // Work's bubble writes nothing: the chat turn's reply streams into the chat's own bubble only.
+  const streamed = useBotLiveReply(botId)
+  const reply = live.work ? undefined : streamed
   // Each reply of the turn is paced from its own start.
   const shown = useFlowingText(reply?.text ?? '', true, reply?.messageId ?? '')
   const writing = shown !== ''
@@ -790,7 +814,7 @@ function BotTurnBody({ botId, botName, live, onSize, follow }: { botId: string; 
     }
   }, [writing, scale])
   const typing = <span className={`an-md-p bot-turn-typing${writing ? leaving ? ' is-leaving' : ' is-held' : ''}`} aria-hidden={writing || undefined}>
-    {offline && !writing ? <span className="bot-status-line">{OFFLINE_TEXT}</span> : <TypingDots status={writing ? held.current : doing} still={writing && !leaving} />}
+    {(offline || live.waiting) && !writing ? <span className="bot-status-line">{offline ? OFFLINE_TEXT : doing}</span> : <TypingDots status={writing ? held.current : doing} still={writing && !leaving} />}
   </span>
   return <div className={`bot-turn-body ${writing ? 'bot-live-reply' : 'bot-typing'}`}
     {...(writing ? { 'aria-busy': true } : { role: 'status', 'aria-label': offline ? OFFLINE_TEXT : doing ? `${botName}: ${doing}` : `${botName} is typing` })}>
@@ -819,6 +843,97 @@ function useReplyKeys(rows: readonly BotChatRow[], turn: string | undefined): { 
     if (s.turn && row.message.activationId === s.turn && !s.keys.has(row.message.id)) s.keys.set(row.message.id, `reply:${s.next++}`)
   }
   return { keys: s.keys, live: `reply:${s.next}` }
+}
+
+/**
+ * How long a work's bubble stays after the work leaves the bot's list without its report having come: the report and the
+ * list reach the window on their own, in either order, and the bubble waits for its report to take its place.
+ */
+export const WORK_LANDING_MS = 3000
+
+/**
+ * After a work posts a message (its report, or a question it waits on), how long before its bubble shows again while it
+ * is still listed: a report is followed at once by the work leaving the list, and its bubble must not flash back between.
+ */
+export const WORK_AFTER_POST_MS = 1500
+
+/** A live bubble of work the owner asked for: the work, and the key its bubble is drawn under. */
+interface WorkBubble { item: BotWorkItem; key: string }
+
+/**
+ * The live bubbles of work the owner asked for (`items`, `workBubbleShown`), at the chat's end where its report will
+ * land, and the keys of the messages that took one over (`keys`). Like `useReplyKeys`: a message of that work that
+ * arrives after the chat first drew its rows, newer than every bot message before it, takes its bubble's key, so the
+ * report is drawn in the bubble that stood for it. A work still listed after it posted (it asked a question and waits)
+ * shows a bubble under a new key `WORK_AFTER_POST_MS` later. A work that left the list keeps its bubble up to
+ * `WORK_LANDING_MS` for its report; one that already posted goes at once.
+ */
+function useWorkBubbles(rows: readonly BotChatRow[], items: readonly BotWorkItem[]): { keys: ReadonlyMap<string, string>; bubbles: WorkBubble[] } {
+  const botSeq = (row: BotChatRow) => (row.kind === 'message' && row.message.author === 'bot' ? row.message.seq : -Infinity)
+  const state = useRef<{ seq: number; keys: Map<string, string>; work: Map<string, { item: BotWorkItem; key: string; n: number; goneAt?: number; postedAt?: number }> } | null>(null)
+  state.current ??= { seq: Math.max(-Infinity, ...rows.map(botSeq)), keys: new Map(), work: new Map() }
+  const s = state.current
+  const now = Date.now()
+  for (const item of items) {
+    const entry = s.work.get(item.id)
+    if (entry) {
+      entry.item = item
+      delete entry.goneAt
+    } else s.work.set(item.id, { item, key: `work:${item.id}:0`, n: 0 })
+  }
+  for (const [id, entry] of s.work) if (!items.some((item) => item.id === id)) entry.goneAt ??= now
+  for (const row of rows) {
+    if (row.kind !== 'message' || botSeq(row) <= s.seq) continue
+    s.seq = row.message.seq
+    const entry = row.message.activationId ? s.work.get(row.message.activationId) : undefined
+    if (!entry || s.keys.has(row.message.id)) continue
+    s.keys.set(row.message.id, entry.key)
+    entry.key = `work:${entry.item.id}:${++entry.n}`
+    entry.postedAt = now
+  }
+  // A work no longer listed that posted is done; one that did not gets its time to.
+  for (const [id, entry] of s.work) if (entry.goneAt !== undefined && (entry.postedAt !== undefined || now - entry.goneAt >= WORK_LANDING_MS)) s.work.delete(id)
+  const waits = (entry: { goneAt?: number; postedAt?: number }) => entry.goneAt !== undefined ? entry.goneAt + WORK_LANDING_MS
+    : entry.postedAt !== undefined && now - entry.postedAt < WORK_AFTER_POST_MS ? entry.postedAt + WORK_AFTER_POST_MS : Infinity
+  // What changes with time alone (a bubble kept for its report goes, one held after a post comes back) draws again then.
+  const [, redraw] = useState(0)
+  const waitsUntil = Math.min(Infinity, ...[...s.work.values()].map(waits))
+  useEffect(() => {
+    if (waitsUntil === Infinity) return
+    const timer = setTimeout(() => redraw((n) => n + 1), Math.max(0, waitsUntil - Date.now()))
+    return () => clearTimeout(timer)
+  }, [waitsUntil])
+  const shown = [...s.work.values()].filter((entry) => entry.postedAt === undefined || entry.goneAt !== undefined || now - entry.postedAt >= WORK_AFTER_POST_MS)
+  return { keys: s.keys, bubbles: shown.map((entry) => ({ item: entry.item, key: entry.key })) }
+}
+
+/**
+ * What each work bubble's line says now (`workBubbleLine`), by work id. A moment between two steps (the last one ended,
+ * the next not begun) keeps the last step's words rather than falling back to "Working on …", so the line only ever
+ * changes to say what the work does next.
+ */
+function useWorkLines(bubbles: readonly WorkBubble[]): ReadonlyMap<string, { text: string; waiting?: true }> {
+  const select = useCallback((s: { activity: Record<string, BotChip>; statuses: Record<string, string> }) => bubbles.map(({ item }) => {
+    const line = workBubbleLine(item, s.activity[item.id], s.statuses[item.id])
+    const fallback = !line.waiting && !s.activity[item.id] && !s.statuses[item.id]?.trim()
+    return [item.id, line.waiting ? 'waiting' : fallback ? 'fallback' : 'step', line.text].join('\u0000')
+  }).join('\u0001'), [bubbles])
+  const joined = useBotsStore(select)
+  const last = useRef(new Map<string, string>())
+  return useMemo(() => {
+    const lines = new Map<string, { text: string; waiting?: true }>()
+    for (const part of joined ? joined.split('\u0001') : []) {
+      const [id, kind, text] = part.split('\u0000') as [string, string, string]
+      if (kind === 'waiting') {
+        last.current.delete(id)
+        lines.set(id, { text, waiting: true })
+        continue
+      }
+      if (kind === 'step') last.current.set(id, text)
+      lines.set(id, { text: last.current.get(id) ?? text })
+    }
+    return lines
+  }, [joined])
 }
 
 /** After a reply of the turn is posted, how long the turn waits before it shows typing again: most turns end with it. */
@@ -1157,8 +1272,13 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
       useBotsStore.setState({ error: errorText(cause), errorBotId: bot.id })
     }
   }, [bot.id, setGrant])
-  // Work the owner's answer set going again: it starts no chat turn, so the chat says the work carries on until it posts.
-  const resumed = useMemo(() => resumedWork(messages, bot.work), [messages, bot.work])
+  // Work the owner asked for runs beside the chat: each shows a live bubble at the chat's end until its report takes its
+  // place (`useWorkBubbles`). Nothing works on a computer that is away.
+  const ownerWork = useMemo(() => (unreachable ? [] : (bot.work ?? []).filter(workBubbleShown)), [bot.work, unreachable])
+  // Work the owner's answer set going again: it starts no chat turn, so the chat says the work carries on until it posts;
+  // its live bubble says so when it has one.
+  const resumedItem = useMemo(() => resumedWork(messages, bot.work), [messages, bot.work])
+  const resumed = resumedItem && !ownerWork.some((item) => item.id === resumedItem.id) ? resumedItem : undefined
 
   // A bot of another computer: its chat streams to this window while it shows it.
   useEffect(() => {
@@ -1213,9 +1333,14 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
       setAway(false)
       setUnseen(false)
     }
+    // A new reply from the bot: at the end, the chat follows it, but stops at its start when it is taller than the view.
+    const newest = messages.at(-1)
+    const replied = held.lastSeq !== undefined && lastSeq !== undefined && lastSeq > held.lastSeq && newest?.author === 'bot'
     if (held.firstId && firstShown !== held.firstId && !held.atEnd) element.scrollTop += element.scrollHeight - held.height
-    else if (held.atEnd) element.scrollTop = element.scrollHeight
-    if (!held.atEnd && held.lastSeq !== undefined && lastSeq !== undefined && lastSeq > held.lastSeq && messages.at(-1)?.author === 'bot') setUnseen(true)
+    else if (held.atEnd && followTo(element, replied && !sent ? element.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(newest!.id)}"]`) : null)) {
+      held.atEnd = false
+      setAway(true)
+    } else if (!held.atEnd && replied) setUnseen(true)
     anchor.current = { firstId: firstShown, lastSeq, height: element.scrollHeight, atEnd: held.atEnd, sent: pending.length, heading: held.heading, top: held.top, landing: held.landing }
   }, [firstShown, lastSeq, messages, pending.length, working, offline, replying?.id])
   useEffect(() => {
@@ -1332,12 +1457,34 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
     return () => clearTimeout(timer)
   }, [posted])
   const liveShown = (writing || working || offline) && (!posted || quietDone === posted)
-  const followEnd = useCallback(() => {
+  // A growing bubble keeps the end in view while the reader is there, up to its own start (`followTo`): from there they
+  // read on themselves, and Go to latest takes them to the end.
+  const followEnd = useCallback((article: HTMLElement | null) => {
     const element = transcript.current
     if (!element || !anchor.current.atEnd) return
-    element.scrollTop = element.scrollHeight
+    if (followTo(element, article)) {
+      anchor.current.atEnd = false
+      setAway(true)
+    }
     anchor.current.height = element.scrollHeight
   }, [])
+  // The live bubbles of work the owner asked for, and what each says now.
+  const work = useWorkBubbles(shown, ownerWork)
+  const workLines = useWorkLines(work.bubbles)
+  // Each bubble's message and live state, kept while unchanged so its bubble does not draw again.
+  const workLive = useRef(new Map<string, { message: BotChatMessage; live: BotLive }>())
+  const workShown = work.bubbles.map(({ item, key }) => {
+    const line = workLines.get(item.id) ?? workBubbleLine(item, undefined, undefined)
+    const held = workLive.current.get(key)
+    if (held && held.live.doing === line.text && Boolean(held.live.waiting) === Boolean(line.waiting)) return { key, ...held }
+    const next = {
+      message: held?.message ?? { id: key, seq: -1, at: '', author: 'bot' as const, kind: 'text' as const, text: '', chips: [], activationId: item.id },
+      live: { offline: false, doing: line.text, work: true as const, ...(line.waiting ? { waiting: true as const } : {}) }
+    }
+    workLive.current.set(key, next)
+    return { key, ...next }
+  })
+  for (const key of workLive.current.keys()) if (!workShown.some((bubble) => bubble.key === key)) workLive.current.delete(key)
   // The face and the name open Agent settings in the side panel, and close it there.
   const toggleAbout = () => (side.open && side.view === 'settings' ? side.close() : side.show('settings'))
   const pictureActions = useCallback((image: LightboxImage) => <BotPictureActions image={image} />, [])
@@ -1448,7 +1595,7 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
             : row.cut ? <BotCutReply id={row.id} text={row.text} starts={place.starts} expanded={expandedMessages.has(row.id)} onToggleExpand={setMessageExpanded} />
             : row.secretShare ? <SecretShareChip shareId={row.secretShare} names={[]} /> : <SystemLine row={row} />}</Fragment>
           const message = row.message
-          const key = replyKeys.keys.get(message.id) ?? message.id
+          const key = replyKeys.keys.get(message.id) ?? work.keys.get(message.id) ?? message.id
           // Another bot's message, in its run's fold: the line sits on the first row of the run that is drawn, the
           // messages under it only while it is open.
           const exchange = exchangeAt.get(index)
@@ -1468,9 +1615,11 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
             {message.author === 'owner'
               ? <OwnerMessage botId={bot.id} message={message} pending={sending} botName={bot.name} quote={quote} starts={place.starts} time={place.time} marks={(marks ?? NO_MARKS).get(message.id)} onReply={sending || unreachable ? undefined : reply} expanded={expandedMessages.has(message.id)} onToggleExpand={setMessageExpanded} />
               : <BotMessage bot={bot} message={message} onAction={act} settled={message.error?.action?.kind === 'resume' && message.id !== resumeOn} quote={quote} starts={place.starts} time={place.time} onReply={reply} onApplet={openApplet}
-                asked={message.replyTo ? byId.get(message.replyTo.id) : undefined} hiddenWatchers={hiddenWatchers} onRetry={message.id === retryOn ? retry : undefined} expanded={expandedMessages.has(message.id)} onToggleExpand={setMessageExpanded} {...(replyKeys.keys.has(message.id) ? { follow: followEnd } : {})} />}
+                asked={message.replyTo ? byId.get(message.replyTo.id) : undefined} hiddenWatchers={hiddenWatchers} onRetry={message.id === retryOn ? retry : undefined} expanded={expandedMessages.has(message.id)} onToggleExpand={setMessageExpanded} {...(replyKeys.keys.has(message.id) || work.keys.has(message.id) ? { follow: followEnd } : {})} />}
           </Fragment>
-        }).concat(liveShown ? [<Fragment key={replyKeys.live}>{null}<BotMessage bot={bot} message={liveMessage} onAction={act} quote={false} starts={typingStarts} time={false} onReply={reply} onApplet={openApplet} live={live} follow={followEnd} /></Fragment>] : [])}
+        // The chat turn's bubble, then the work's: a quick chat reply posts in its place above work that still goes on.
+        }).concat(liveShown ? [<Fragment key={replyKeys.live}>{null}<BotMessage bot={bot} message={liveMessage} onAction={act} quote={false} starts={typingStarts} time={false} onReply={reply} onApplet={openApplet} live={live} follow={followEnd} /></Fragment>] : [],
+          workShown.map((bubble, at) => <Fragment key={bubble.key}>{null}<BotMessage bot={bot} message={bubble.message} onAction={act} quote={false} starts={at === 0 && !liveShown && typingStarts} time={false} onReply={reply} onApplet={openApplet} live={bubble.live} follow={followEnd} /></Fragment>))}
         {resumed && <p className="bot-system-line" role="status" data-work-id={resumed.id}><span>{resumedWorkLine(bot.name, resumed)}</span></p>}
         {/* A bot of another computer is resumed from here only with Full bot access there. */}
         {bot.state === 'paused' && <p className="bot-paused-line" role="status">{(pauseLine ?? (bot.stateText.startsWith('Paused') ? bot.stateText : 'Paused')).replace(/\.$/, '')}.{canSetup && <> <button type="button" onClick={() => void store().resume(bot.id)}>Resume</button></>}</p>}

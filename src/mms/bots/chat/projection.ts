@@ -653,6 +653,16 @@ export class BotChatProjection {
     return busy ? {} : { idle: true }
   }
 
+  /**
+   * Whether work answers the owner: a chat turn on their side started it (their message, or an answer they tapped), not
+   * a wake-up, a thread's notice or message, or another bot's message (`unattendedChatTurn`).
+   */
+  private workForOwner(row: BotActivationRow): boolean {
+    if (row.trigger.kind !== 'work') return false
+    const from = this.store.activation(row.trigger.from)
+    return from?.lane === 'chat' && !unattendedChatTurn(from)
+  }
+
   /** One bot as the Bots section and Recent list it (§5.7). */
   summary(definition: BotDefinition, now: number): BotSummary {
     const registry = this.store.registry(definition.id)
@@ -693,6 +703,7 @@ export class BotChatProjection {
         ...workWaitLine(row, { store: () => this.store }),
         startedAt: row.createdAt,
         ...(row.trigger.kind === 'schedule' ? { scheduled: true as const } : {}),
+        ...(this.workForOwner(row) ? { forOwner: true as const } : {}),
         // A model the owner asked for this work alone, not the bot's usual one: named on its line.
         ...(row.trigger.kind === 'work' && row.trigger.model?.name ? { model: { name: row.trigger.model.name, detail: workModelDetail(row.trigger.model) } } : {}),
         ...this.runningSubagents(row.id)

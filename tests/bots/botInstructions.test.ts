@@ -39,11 +39,11 @@ describe('BOT_BASE_INSTRUCTIONS', () => {
     expect(BOT_BASE_INSTRUCTIONS).not.toMatch(/shell commands/i)
   })
 
-  it('uses activity for routine work and hands off only the remaining steps', () => {
+  it('uses activity for routine work, hands off only the remaining steps, and says one line only for slow work', () => {
     const text = botInstructions({ name: 'Inbox helper', description: 'Mail.', lane: 'chat' })
     expect(text).toContain('Give a progress update when the owner asks or needs to act.')
     expect(text).toContain('Hand off only the remaining checks or actions.')
-    expect(text).toContain('If a handoff was your only action, end with exactly [SILENT].')
+    expect(text).toContain('If a handoff was your only action, say in one short line what you are doing when it will take over a minute; else end with exactly [SILENT].')
     expect(text).not.toContain('Before every step that takes a while')
   })
 

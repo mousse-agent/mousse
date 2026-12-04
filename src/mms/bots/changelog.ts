@@ -289,6 +289,12 @@ export const BOT_CHANGELOG: readonly BotChangelogEntry[] = [
     date: '2026-12-03',
     text: 'bot_schedule_add takes say in any turn, not only one your owner’s message or tap started: use it for a task your owner authorized, including standing work.',
     gone: [/say is only available in a turn your owner/i, /only a turn your owner’s message or tap started can set a fixed line/i]
+  },
+  {
+    id: 54,
+    date: '2026-12-04',
+    text: 'When your owner\'s request goes to work that will likely take more than a minute, say in one short line what you are doing ("On it, checking signups in the database.") instead of [SILENT]. Quick work still ends with [SILENT]. Your owner sees the work live in the chat until its result posts.',
+    gone: [/If a handoff was your only action, end with exactly \[SILENT\]/i, /The activity view already shows the work/i]
   }
 ]
 

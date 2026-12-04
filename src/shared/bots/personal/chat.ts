@@ -404,6 +404,12 @@ export interface BotWorkItem {
   /** A scheduled run rather than work the chat started. */
   scheduled?: true
   /**
+   * Work a chat turn of the owner's started (their message, or an answer they tapped): its report is the bot's answer to
+   * them, so the chat shows a live bubble for it until the report posts. Absent for work a wake-up, a thread's notice or
+   * another bot's message started, and from older services.
+   */
+  forOwner?: true
+  /**
    * The model the owner asked for this work alone, when it is not the bot's usual one: `name` on the line ("Opus 5.5"),
    * `detail` on hover ("Opus 5.5 on Claude Code, high reasoning, for this work only").
    */
