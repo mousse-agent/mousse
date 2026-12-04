@@ -189,6 +189,18 @@ export class TaskQueue extends EventEmitter {
     return task
   }
 
+  /** Remove tasks by id. Returns the ids removed and the ids that were not in the queue. */
+  remove(ids: readonly string[]): { deleted: string[]; notFound: string[] } {
+    const deleted: string[] = []
+    const notFound: string[] = []
+    for (const id of new Set(ids)) {
+      if (this.tasks.delete(id)) deleted.push(id)
+      else notFound.push(id)
+    }
+    if (deleted.length > 0) this.notify()
+    return { deleted, notFound }
+  }
+
   findByAgentId(agentId: string): Task | undefined {
     return this.list().find((t) => t.agentId === agentId)
   }
