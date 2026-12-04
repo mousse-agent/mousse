@@ -1,7 +1,8 @@
+import { randomUUID } from 'node:crypto'
 import { hostname } from 'node:os'
 import { BROWSER_AUTOMATION_TOOLS, type BrowserAutomationTool, type BrowserToolContext, type BrowserToolOutput, type BrowserToolResult } from '../../../shared/browser/automation'
 import { MAX_BROWSER_VIEW_ASK_CHARS, type ThreadBrowserFrameEvent, type ThreadBrowserView } from '../../../shared/browser/threadView'
-import { WATCHED_BROWSER_AGENT_WAIT_MS, type WatchedBrowserAck, type WatchedBrowserHold, type WatchedBrowserHoldRequest, type WatchedBrowserPageSize, type WatchedBrowserSent, type WatchedBrowserView } from '../../../shared/browser/watched'
+import { MAX_WATCHED_BROWSER_TABS, WATCHED_BROWSER_AGENT_WAIT_MS, type WatchedBrowserAck, type WatchedBrowserHold, type WatchedBrowserHoldRequest, type WatchedBrowserPageSize, type WatchedBrowserSent, type WatchedBrowserView } from '../../../shared/browser/watched'
 import { browserTakeoverMessage, type BrowserSessionRecord } from '../../../shared/browser/types'
 import type { BrowserProblem } from '../../../shared/browser/navigation'
 import type { ExecutionPolicySnapshot } from '../../../shared/execution/types'
@@ -9,7 +10,7 @@ import { ExecutionPolicyService } from '../../execution/ExecutionPolicyService'
 import { BrowserAutomationError } from '../automation/BrowserSessionManager'
 import type { MmsBrowserService } from '../MmsBrowserService'
 import { BrowserTurns } from './BrowserTurns'
-import { WatchedBrowser, actsOrLoads } from './WatchedBrowser'
+import { BROWSER_SIDE_CALL_MS, WatchedBrowser, actsOrLoads } from './WatchedBrowser'
 
 /**
  * A thread agent's browsers without a window, as the person sees them from that thread (`browser.view.*`).
@@ -32,6 +33,11 @@ import { WatchedBrowser, actsOrLoads } from './WatchedBrowser'
  *   agent opening and using another, and nothing done in that one moves the held one's input.
  * - Only sessions a thread's agent opened through the thread's browser (`MmsBrowserService.dispatch`) are
  *   shown: never a bot's (kept apart), nor a group chat's, which opens its own.
+ * - Each agent tab can also be watched on its own (`tabs`, `watchTab`), by a reference this computer
+ *   gives it: one tab's lifetime in one session, in this thread alone, so a view never names a worker's
+ *   session or tab. Such a watch only looks: it stays on its tab whatever the agent opens next, never
+ *   brings it to the front (a tab behind is a still, and says so), and ends when its tab closes. The
+ *   views of one tab share its capture.
  * - Nothing is captured while nobody watches; the agent's browser works the same whether or not anyone
  *   watches.
  */
@@ -60,18 +66,49 @@ export interface ThreadBrowserViewer {
   lifetime?: AbortSignal
 }
 
+/** One agent tab a view may watch on its own (`tabs`), by this computer's reference to it. */
+export interface ThreadBrowserTab {
+  /** Names this tab's lifetime, in this thread alone: it stops resolving once the tab or its browser closes. */
+  ref: string
+  url: string
+  title: string
+  /** The tab the thread's own view follows now (the agent's latest browser): the one to show first. */
+  latest?: true
+}
+
+/** What a view that watches one tab (`watchTab`) is sent: the thread's frame event, naming the tab's reference. */
+export interface ThreadBrowserTabFrameEvent extends ThreadBrowserFrameEvent {
+  ref: string
+}
+
+/** One view that watches one agent tab, on one connection. */
+export interface ThreadBrowserTabViewer {
+  emit(event: ThreadBrowserTabFrameEvent): Promise<void>
+  lifetime?: AbortSignal
+}
+
+/** One tab of a session, as views watch it on its own: its reference, and its view while one watches. */
+interface TabWatch {
+  ref: string
+  viewer?: WatchedBrowser
+}
+
 /**
  * One open session a thread's agent opened, as a browser of its own: the agents' calls on it take its turns, and its
  * view and hold are its own. It ends when the session closes.
  */
 interface SessionBrowser {
   sessionId: string
+  /** When the session opened: the newest is listed first. */
+  createdAt: string
   /** The tab the agent used last in it: its view follows it while nobody holds it. */
   tab?: string
   turns: BrowserTurns
   viewer: WatchedBrowser
   /** The turn whose agent asked for a person (`browser_request_human`) last: a later turn's action ends the ask. */
   askedIn?: string
+  /** Its tabs that were given a reference (`tabs`), by the worker's tab id, while they last. */
+  tabs: Map<string, TabWatch>
 }
 
 interface ThreadBrowserState {
@@ -87,6 +124,8 @@ interface ThreadBrowserState {
   none: WatchedBrowser
   /** The thread's pictures' count, shared by its sessions: a view that moves between them never sees one number twice. */
   pictures: number
+  /** The references to its sessions' tabs: only this thread's resolve here. */
+  refs: Map<string, { session: SessionBrowser; tabId: string }>
 }
 
 const LIVE: ReadonlySet<BrowserSessionRecord['lifecycle']> = new Set(['ready', 'agent-controlled', 'human-controlled', 'waiting-approval'])
@@ -94,6 +133,15 @@ const LIVE: ReadonlySet<BrowserSessionRecord['lifecycle']> = new Set(['ready', '
 /** What an agent hears when it tries to act, open a tab or load a page while the person holds the browser. */
 function userHolds(): BrowserAutomationError {
   return new BrowserAutomationError({ code: 'human_controlled', message: 'The user is using this browser now. It comes back to you once they leave it for 15 seconds, reply or close it: carry on without it meanwhile, or ask them in your reply.' })
+}
+
+/** What a watch of one tab hears when it closes, and when its browser does. */
+const TAB_CLOSED = 'The tab closed.'
+const BROWSER_CLOSED = 'The browser closed.'
+
+/** A reference that names no open tab of this thread: one that closed, and one of another thread, are refused alike. */
+function tabNotOpen(): BrowserAutomationError {
+  return new BrowserAutomationError({ code: 'stale_ref', message: 'That tab is no longer open.' })
 }
 
 /** The person's input waited too long for the agent's call under way. */
@@ -175,9 +223,105 @@ export class ThreadBrowsers {
         viewer.dropViewers()
         viewer.closed()
       }
+      for (const session of state.sessions.values()) for (const watch of session.tabs.values()) watch.viewer?.dropViewers()
     }
     this.threads.clear()
     this.opened.clear()
+  }
+
+  // -- one agent tab on its own (`tabs`, `watchTab`)
+
+  /**
+   * The agent tabs a view may watch on its own: every tab of the thread's open sessions, newest session first, each
+   * with this computer's reference to it (the same one while the tab lasts). The tab the thread's view follows is
+   * marked `latest`. A tab no longer listed has ended: its reference stops resolving and its watches end. It only
+   * reads the tabs: nothing is captured and no tab comes forward. A session whose tabs cannot be read now is left out.
+   */
+  async tabs(threadId: string): Promise<ThreadBrowserTab[]> {
+    const state = this.stateFor(threadId)
+    const browser = this.options.browser()
+    if (!browser) return []
+    const sessions = [...state.sessions.values()].sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.sessionId.localeCompare(a.sessionId))
+    const read = await Promise.all(sessions.map((session) => this.personCall(threadId, session.sessionId, (context) => browser.sessions.viewerTabs(context, { sessionId: session.sessionId }), AbortSignal.timeout(BROWSER_SIDE_CALL_MS)).catch(() => undefined)))
+    const latest = state.shown?.viewer.followedTab
+    const listed: ThreadBrowserTab[] = []
+    sessions.forEach((session, at) => {
+      const tabs = read[at]
+      // Not read, or closed meanwhile: nothing of it is listed or changed.
+      if (!tabs || state.sessions.get(session.sessionId) !== session) return
+      for (const tabId of [...session.tabs.keys()]) if (!tabs.some((tab) => tab.id === tabId)) this.endTab(state, session, tabId, TAB_CLOSED)
+      for (const tab of tabs.slice(0, MAX_WATCHED_BROWSER_TABS)) {
+        listed.push({ ref: this.tabRef(state, session, tab.id), url: tab.url, title: tab.title, ...(session === state.shown && tab.id === latest ? { latest: true as const } : {}) })
+      }
+    })
+    return listed
+  }
+
+  /**
+   * A view starts (or renews) watching one agent tab by its reference (`tabs`): that tab's pictures and state alone
+   * are pushed to it, whatever the agent opens or brings forward meanwhile, and watching changes nothing in the
+   * browser (no hold, no input, no page size). The views of one tab share its capture, and a connection watches a tab
+   * once. A reference that names no open tab of this thread, because the tab closed or the reference is another
+   * thread's, is refused alike. The watch ends with `unwatchTab`, its connection, a missed renewal, or its tab
+   * closing, which the view is told (`stalled`).
+   */
+  async watchTab(threadId: string, ref: string, watchId: string, input: { width: number; fps: number; connectionId: string } & ThreadBrowserTabViewer): Promise<ThreadBrowserView> {
+    const state = this.stateFor(threadId)
+    const first = this.resolveTab(state, ref)
+    // A tab nobody watches now may have closed by itself since it was listed: the worker is asked first.
+    if (!first.watch.viewer && !await this.tabOpen(state, first.session, first.tabId)) throw tabNotOpen()
+    const { session, tabId, watch } = this.resolveTab(state, ref)
+    watch.viewer ??= this.tabViewer(state, session, tabId)
+    const { emit, ...watcher } = input
+    return this.viewOf(session, await watch.viewer.watch(watchId, { ...watcher, emit: (update) => emit({ threadId, ref, ...update }) }))
+  }
+
+  /** A view stops watching a tab. Once none does, the tab's capture stops; its reference lasts while the tab does. */
+  unwatchTab(threadId: string, ref: string, watchId: string, connectionId: string): void {
+    const state = this.threads.get(threadId)
+    const known = state?.refs.get(ref)
+    const watch = known?.session.tabs.get(known.tabId)
+    if (!state || !watch?.viewer) return
+    watch.viewer.unwatch(watchId, connectionId)
+    if (!watch.viewer.watched()) watch.viewer = undefined
+    this.prune(state)
+  }
+
+  /** The open tab of this thread a reference names, or the refusal that says it names none. */
+  private resolveTab(state: ThreadBrowserState, ref: string): { session: SessionBrowser; tabId: string; watch: TabWatch } {
+    const known = state.refs.get(ref)
+    const watch = known && state.sessions.get(known.session.sessionId) === known.session ? known.session.tabs.get(known.tabId) : undefined
+    if (!known || !watch || watch.ref !== ref) throw tabNotOpen()
+    return { session: known.session, tabId: known.tabId, watch }
+  }
+
+  /** This computer's reference to a tab of one of the thread's sessions: given once, for the tab's lifetime. */
+  private tabRef(state: ThreadBrowserState, session: SessionBrowser, tabId: string): string {
+    const known = session.tabs.get(tabId)
+    if (known) return known.ref
+    const ref = `btab_${randomUUID()}`
+    session.tabs.set(tabId, { ref })
+    state.refs.set(ref, { session, tabId })
+    return ref
+  }
+
+  /** Whether the session still has the tab, as the worker lists its tabs now; one that is gone ends here. */
+  private async tabOpen(state: ThreadBrowserState, session: SessionBrowser, tabId: string): Promise<boolean> {
+    const browser = this.options.browser()
+    if (!browser) return false
+    const tabs = await this.personCall(state.threadId, session.sessionId, (context) => browser.sessions.viewerTabs(context, { sessionId: session.sessionId }), AbortSignal.timeout(BROWSER_SIDE_CALL_MS))
+    if (tabs.some((tab) => tab.id === tabId)) return true
+    this.endTab(state, session, tabId, TAB_CLOSED)
+    return false
+  }
+
+  /** A tab ended (it closed, or its browser did): its reference stops resolving, and its views are told why and stop. */
+  private endTab(state: ThreadBrowserState, session: SessionBrowser, tabId: string, reason: string): void {
+    const watch = session.tabs.get(tabId)
+    if (!watch) return
+    session.tabs.delete(tabId)
+    state.refs.delete(watch.ref)
+    watch.viewer?.endViewers(reason)
   }
 
   // -- the thread agents' calls
@@ -245,6 +389,7 @@ export class ThreadBrowsers {
     if (name === 'browser_tabs' && params.operation === 'close' && typeof params.tabId === 'string') {
       session.viewer.tabClosed(params.tabId)
       if (session.tab === params.tabId) session.tab = undefined
+      this.endTab(state, session, params.tabId, TAB_CLOSED)
       return result
     }
     const tabId = output.observation?.tabId ?? output.action?.observation?.tabId ?? output.tab?.id ?? (name === 'browser_tabs' && params.operation === 'switch' && typeof params.tabId === 'string' ? params.tabId : undefined)
@@ -281,8 +426,11 @@ export class ThreadBrowsers {
       if (open.some((record) => record.id === sessionId)) continue
       state.sessions.delete(sessionId)
       session.viewer.closed()
+      for (const tabId of [...session.tabs.keys()]) this.endTab(state, session, tabId, BROWSER_CLOSED)
     }
-    for (const record of open) if (!state.sessions.has(record.id)) state.sessions.set(record.id, this.sessionBrowser(state, record.id))
+    for (const record of open) if (!state.sessions.has(record.id)) state.sessions.set(record.id, this.sessionBrowser(state, record.id, record.createdAt))
+    // A tab's own view whose views all went (their leases ran out, their connections closed) goes; its reference stays.
+    for (const session of state.sessions.values()) for (const watch of session.tabs.values()) if (watch.viewer && !watch.viewer.watched()) watch.viewer = undefined
     const held = [...state.sessions.values()].find((session) => session.viewer.held)
     const next = held ?? (open[0] ? state.sessions.get(open[0].id) : undefined) ?? state.shown
     if (next === state.shown) return false
@@ -307,8 +455,12 @@ export class ThreadBrowsers {
 
   /** What the person is told of the thread's browser: the general view, and whether the agent asks for them. */
   private threadView(state: ThreadBrowserState, view: WatchedBrowserView): ThreadBrowserView {
-    const shown = state.shown
-    const asks = view.open && shown && this.asking(shown) ? shown.viewer.record()!.humanHandoff!.reason.slice(0, MAX_BROWSER_VIEW_ASK_CHARS) : undefined
+    return this.viewOf(state.shown, view)
+  }
+
+  /** A view of one session's browser (or of none), and whether its agent asks for a person. */
+  private viewOf(session: SessionBrowser | undefined, view: WatchedBrowserView): ThreadBrowserView {
+    const asks = view.open && session && this.asking(session) ? session.viewer.record()!.humanHandoff!.reason.slice(0, MAX_BROWSER_VIEW_ASK_CHARS) : undefined
     return { ...view, ...(asks !== undefined ? { asks } : {}) }
   }
 
@@ -368,17 +520,45 @@ export class ThreadBrowsers {
   private state(threadId: string): ThreadBrowserState {
     const known = this.threads.get(threadId)
     if (known) return known
-    const state = { threadId, sessions: new Map(), pictures: 0 } as Omit<ThreadBrowserState, 'none'> as ThreadBrowserState
+    const state = { threadId, sessions: new Map(), pictures: 0, refs: new Map() } as Omit<ThreadBrowserState, 'none'> as ThreadBrowserState
     state.none = this.watchedBrowser(state)
     this.threads.set(threadId, state)
     return state
   }
 
   /** One open session as a browser of its own: its turns, and its view, which answers it alone. */
-  private sessionBrowser(state: ThreadBrowserState, sessionId: string): SessionBrowser {
-    const session = { sessionId, turns: new BrowserTurns(AGENT_TEXT) } as Omit<SessionBrowser, 'viewer'> as SessionBrowser
+  private sessionBrowser(state: ThreadBrowserState, sessionId: string, createdAt: string): SessionBrowser {
+    const session = { sessionId, createdAt, turns: new BrowserTurns(AGENT_TEXT), tabs: new Map() } as Omit<SessionBrowser, 'viewer'> as SessionBrowser
     session.viewer = this.watchedBrowser(state, session)
     return session
+  }
+
+  /**
+   * The view of one tab alone, for the views that watch it by its reference: it follows that tab and no other, takes
+   * no hold and no input, and leaves the page's size alone. The worker no longer knowing the tab ends it.
+   */
+  private tabViewer(state: ThreadBrowserState, session: SessionBrowser, tabId: string): WatchedBrowser {
+    const threadId = state.threadId
+    const call = <T>(work: (context: BrowserToolContext) => Promise<T>, signal?: AbortSignal): Promise<T> =>
+      this.personCall(threadId, session.sessionId, work, signal).catch((error: unknown) => {
+        if (error instanceof BrowserAutomationError && error.code === 'stale_ref') this.endTab(state, session, tabId, TAB_CLOSED)
+        throw error
+      })
+    const viewer = new WatchedBrowser({
+      profileId: this.options.profileId,
+      threadId,
+      sessionId: () => session.sessionId,
+      browser: () => this.options.browser(),
+      call,
+      input: () => Promise.reject(new BrowserAutomationError({ code: 'unsupported', message: 'This view only watches the tab.' })),
+      pictureIds: () => ++state.pictures,
+      text: { closed: 'That tab is no longer open.', tooManyViews: 'Too many windows are watching this tab. Close one, then try again.' },
+      log: { name: 'thread browser tab', fields: { threadId } },
+      now: this.now,
+      computer: this.computer
+    })
+    viewer.followTab(tabId)
+    return viewer
   }
 
   /** The view of one session of the thread's; without one, the thread's view of no browser. */

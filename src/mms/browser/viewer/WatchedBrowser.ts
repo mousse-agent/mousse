@@ -568,6 +568,18 @@ export class WatchedBrowser {
     for (const key of [...this.viewers.keys()]) this.dropViewer(key)
   }
 
+  /**
+   * Every view stops watching, told why (`stalled`) as the last update it is sent, even while another is on its way to
+   * it: what it watched has ended (a tab that closed). The capture stops with the last view.
+   */
+  endViewers(reason: string): void {
+    this.stalled = reason
+    for (const viewer of [...this.viewers.values()]) {
+      this.dropViewer(viewer.key)
+      void viewer.emit({ watchId: viewer.watchId, stalled: reason }).catch(() => undefined)
+    }
+  }
+
   // -- the page's size
 
   /**

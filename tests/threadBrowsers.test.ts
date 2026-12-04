@@ -31,6 +31,7 @@ import { BROWSER_AUTOMATION_TOOLS, type BrowserToolContext } from '../src/shared
 import type { BrowserRuntimePort } from '../src/shared/browser/runtime'
 import { BROWSER_MODIFIERS, type BrowserObservation, type BrowserSessionRecord } from '../src/shared/browser/types'
 import type { ThreadBrowserFrameEvent } from '../src/shared/browser/threadView'
+import type { ThreadBrowserTabFrameEvent } from '../src/mms/browser/viewer/ThreadBrowsers'
 import type { WatchedBrowserAck, WatchedBrowserInput, WatchedBrowserSent } from '../src/shared/browser/watched'
 import { MANAGED_BROWSER_ROOT, ensureManagedChrome, startFixtureSite } from './fixtures/browser/harness'
 
@@ -380,6 +381,134 @@ describe.skipIf(!chrome.ok)('a thread agent\'s browser without a window, from th
     expect(lifecycle(sessionId)).not.toBe('human-controlled')
     expect((await browser.views.view(THREAD, { viewId: VIEW, connectionId: 'c1' })).asks).toBeUndefined()
   }, 60_000)
+})
+
+/**
+ * One agent tab watched on its own, by the reference this computer gives it (`ThreadBrowsers.tabs`, `watchTab`), on
+ * real managed Chromium: the watch stays on its tab, never brings it forward, shares one capture among its views, ends
+ * when the tab closes, and its reference resolves in its own thread alone.
+ */
+describe.skipIf(!chrome.ok)('one agent tab watched by its reference', () => {
+  /** One view watching a tab by its reference, keeping what it is sent. */
+  const tabWatch = (browser: MmsBrowserService, ref: string, at: string, threadId = THREAD) => {
+    const events: ThreadBrowserTabFrameEvent[] = []
+    const watch = () => browser.views.watchTab(threadId, ref, `w-${at}`, { width: 640, fps: 10, connectionId: `c-${at}`, emit: async (event) => { events.push(event) } })
+    return { events, watch, frames: () => events.filter((event) => event.frame) }
+  }
+  /** The agent opens a tab in a session, as a model does: the tab its list did not have before. */
+  const openTab = async (agent: Awaited<ReturnType<typeof fixture>>['agent'], sessionId: string, url: string): Promise<string> => {
+    const ids = async () => ((await agent('browser_tabs', { sessionId, operation: 'list' })).json as { tabs: Array<{ id: string }> }).tabs.map((tab) => tab.id)
+    const before = await ids()
+    expect((await agent('browser_tabs', { sessionId, operation: 'new', url })).isError).toBe(false)
+    return (await ids()).find((id) => !before.includes(id))!
+  }
+
+  it('stays on its tab while the agent opens another browser and another tab, never brings it forward, and its views share one capture', async () => {
+    const { browser, agent, origin } = await fixture()
+    const captures = vi.spyOn(browser.sessions, 'viewerNext')
+    const first = (await agent('browser_open', { url: `${origin}/input-lab.html` })).json as Opened
+    // Listing the agent's tabs only reads them: nothing is captured.
+    const listed = await browser.views.tabs(THREAD)
+    expect(listed).toEqual([expect.objectContaining({ url: `${origin}/input-lab.html`, latest: true })])
+    const ref = listed[0]!.ref
+    expect(ref).toMatch(/^btab_/)
+    expect(ref).not.toContain(first.observation.tabId)
+    await sleep(300)
+    expect(captures).not.toHaveBeenCalled()
+
+    // Two windows watch it: one capture of the tab serves both, and each is sent that tab, named by its reference.
+    const one = tabWatch(browser, ref, 'one')
+    const two = tabWatch(browser, ref, 'two')
+    expect(await one.watch()).toMatchObject({ open: true })
+    await two.watch()
+    await expect.poll(() => one.frames().length > 0 && two.frames().length > 0, { timeout: 10_000 }).toBe(true)
+    expect(new Set(captures.mock.calls.map(([, input]) => input.watchKey)).size).toBe(1)
+    expect([...one.events, ...two.events].every((event) => event.ref === ref && event.threadId === THREAD)).toBe(true)
+
+    // The agent opens another browser, then a tab in this one, which comes to the front: the watch stays on its tab, a
+    // still now marked as behind, and only its pictures reach the views.
+    const second = (await agent('browser_open', { url: `${origin}/nav-a.html` })).json as Opened
+    expect((await agent('browser_tabs', { sessionId: first.session.id, operation: 'new', url: `${origin}/nav-b.html` })).isError).toBe(false)
+    await expect.poll(() => one.events.some((event) => event.behind === true), { timeout: 10_000 }).toBe(true)
+    // Watching never brings it forward: a while later, renewed, it is still behind.
+    await sleep(1_000)
+    expect(await one.watch()).toMatchObject({ open: true, behind: true, tab: { url: `${origin}/input-lab.html` } })
+    const pictured = [...one.frames(), ...two.frames()].map((event) => event.frame!.pageKey ?? '')
+    expect(pictured.length).toBeGreaterThan(0)
+    expect(pictured.every((key) => key.includes(first.observation.tabId))).toBe(true)
+
+    // The thread's own view follows the newest browser, as before.
+    expect(await browser.views.view(THREAD)).toMatchObject({ open: true, tabId: second.observation.tabId })
+    // The list names every tab, newest browser first, the watched one by the same reference; the thread view's tab is the latest.
+    const now = await browser.views.tabs(THREAD)
+    expect(now.map((tab) => tab.url)).toEqual([`${origin}/nav-a.html`, `${origin}/input-lab.html`, `${origin}/nav-b.html`])
+    expect(now[1]!.ref).toBe(ref)
+    expect(now.filter((tab) => tab.latest).map((tab) => tab.url)).toEqual([`${origin}/nav-a.html`])
+  }, 90_000)
+
+  it('reopens the same tab by its reference, ends when the tab closes, and resolves in its own thread alone', async () => {
+    const { browser, agent, origin } = await fixture()
+    const captures = vi.spyOn(browser.sessions, 'viewerNext')
+    const first = (await agent('browser_open', { url: `${origin}/input-lab.html` })).json as Opened
+    const extra = await openTab(agent, first.session.id, `${origin}/nav-a.html`)
+    const listed = await browser.views.tabs(THREAD)
+    const refOf = (url: string) => listed.find((tab) => tab.url === url)!.ref
+    const ref = refOf(`${origin}/input-lab.html`)
+    const other = refOf(`${origin}/nav-a.html`)
+    const refused = { code: 'stale_ref', message: 'That tab is no longer open.' }
+
+    // Another thread lists none of these tabs and resolves none of their references; a made-up one is refused alike.
+    expect(await browser.views.tabs(OTHER)).toEqual([])
+    await expect(tabWatch(browser, ref, 'elsewhere', OTHER).watch()).rejects.toMatchObject(refused)
+    await expect(tabWatch(browser, 'btab_made-up', 'made-up').watch()).rejects.toMatchObject(refused)
+
+    // Watched, let go, and watched again by the same reference: the same tab each time, captured only while watched.
+    const once = tabWatch(browser, ref, 'once')
+    await once.watch()
+    await expect.poll(() => once.frames().length, { timeout: 10_000 }).toBeGreaterThan(0)
+    browser.views.unwatchTab(THREAD, ref, 'w-once', 'c-once')
+    await sleep(500)
+    const stopped = captures.mock.calls.length
+    await sleep(1_000)
+    expect(captures.mock.calls.length).toBe(stopped)
+    const again = tabWatch(browser, ref, 'again')
+    await again.watch()
+    await expect.poll(() => again.frames().length, { timeout: 10_000 }).toBeGreaterThan(0)
+    expect([...once.frames(), ...again.frames()].every((event) => event.frame!.pageKey?.includes(first.observation.tabId))).toBe(true)
+
+    // The agent closes a watched tab: its view is told, its capture stops, and its reference is refused from then on.
+    const closing = tabWatch(browser, other, 'closing')
+    await closing.watch()
+    await expect.poll(() => closing.frames().length, { timeout: 10_000 }).toBeGreaterThan(0)
+    expect((await agent('browser_tabs', { sessionId: first.session.id, operation: 'close', tabId: extra })).isError).toBe(false)
+    await expect.poll(() => closing.events.at(-1)?.stalled, { timeout: 5_000 }).toBe('The tab closed.')
+    await expect(closing.watch()).rejects.toMatchObject(refused)
+    expect((await browser.views.tabs(THREAD)).map((tab) => tab.ref)).toEqual([ref])
+
+    // A tab that closed by itself while nobody watched it: its reference is refused at the next watch.
+    const quiet = await openTab(agent, first.session.id, `${origin}/closes-itself.html?after=1000`)
+    const quietRef = (await browser.views.tabs(THREAD)).find((tab) => tab.url.includes('closes-itself'))!.ref
+    await expect.poll(async () => ((await agent('browser_tabs', { sessionId: first.session.id, operation: 'list' })).json as { tabs: Array<{ id: string }> }).tabs.some((tab) => tab.id === quiet), { timeout: 10_000 }).toBe(false)
+    await expect(tabWatch(browser, quietRef, 'quiet').watch()).rejects.toMatchObject(refused)
+
+    // A watched tab that closes by itself ends the same way.
+    const selfClosing = await openTab(agent, first.session.id, `${origin}/closes-itself.html?after=4000`)
+    const itself = (await browser.views.tabs(THREAD)).find((tab) => tab.url.includes('closes-itself'))!.ref
+    const gone = tabWatch(browser, itself, 'gone')
+    await gone.watch()
+    await expect.poll(() => gone.events.at(-1)?.stalled, { timeout: 10_000 }).toBe('The tab closed.')
+    const capturesOfIt = () => captures.mock.calls.filter(([, input]) => input.tabId === selfClosing).length
+    const after = capturesOfIt()
+    await sleep(1_500)
+    expect(capturesOfIt()).toBe(after)
+    await expect(gone.watch()).rejects.toMatchObject(refused)
+
+    // Its browser closes: the tab's view is told, and its reference is refused.
+    await closeSession(browser, first.session.id)
+    await expect(again.watch()).rejects.toMatchObject(refused)
+    await expect.poll(() => again.events.at(-1)?.stalled, { timeout: 5_000 }).toMatch(/^The (browser|tab) closed\.$/)
+    expect(await browser.views.tabs(THREAD)).toEqual([])
+  }, 90_000)
 })
 
 /** Closes a thread's session as the host does (its agent's own scope). */
