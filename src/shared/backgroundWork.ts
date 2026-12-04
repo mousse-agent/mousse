@@ -58,12 +58,36 @@ export interface BackgroundScheduledJob {
   paused?: true
 }
 
+/** What kind of task the provider runs in the background: a shell command, a helper agent, or something else. */
+export type ProviderTaskKind = 'shell' | 'agent' | 'other'
+
+/** One task the provider runs in the background, as the provider itself names it (Claude's background task roster). */
+export interface ProviderBackgroundTask {
+  id: string
+  kind: ProviderTaskKind
+  /** The provider's short description of it ("Run the tests"); may be empty. */
+  description: string
+}
+
+/** The kind of a provider task from the provider's own type name (`local_bash`, `local_agent`, ...). */
+export function providerTaskKind(type: string | undefined): ProviderTaskKind {
+  const name = (type ?? '').toLowerCase()
+  if (name.includes('bash') || name.includes('shell')) return 'shell'
+  if (name.includes('agent')) return 'agent'
+  return 'other'
+}
+
 export interface ThreadBackgroundWork {
   threadId: string
   /** Oldest first. */
   items: BackgroundWorkItem[]
-  /** The provider still runs background work for the thread (Claude's agents and shells); it is not listed item by item. */
+  /** The provider still runs background work for the thread (Claude's agents and shells). */
   providerWork: boolean
+  /**
+   * The provider's background tasks one by one, oldest first, when the provider names them (Claude does). Absent when it
+   * does not, and from older versions: `providerWork` alone then stands for all of it.
+   */
+  providerTasks?: ProviderBackgroundTask[]
   /** The latest line any item reported. */
   latest?: { id: string; line: string; at: string }
   /**
@@ -111,11 +135,20 @@ export interface BackgroundCounts {
   jobs: number
 }
 
+/**
+ * How many commands the provider's work counts as: each task it names (its helper agents too, which the app may list
+ * as subagents instead; see `stripCounts`), or one for all of it when it names none.
+ */
+export function providerCommandCount(work: ThreadBackgroundWork | undefined): number {
+  if (!work?.providerWork) return 0
+  return work.providerTasks?.length ? work.providerTasks.length : 1
+}
+
 export function backgroundCounts(work: ThreadBackgroundWork | undefined, runningSubagents: number): BackgroundCounts {
   const items = (work?.items ?? []).filter(isKnownItem)
   return {
     subagents: runningSubagents,
-    commands: items.filter((item) => item.kind === 'background').length + (work?.providerWork ? 1 : 0),
+    commands: items.filter((item) => item.kind === 'background').length + providerCommandCount(work),
     monitors: items.filter((item) => item.kind !== 'background' && item.kind !== 'wake').length,
     wakes: items.filter((item) => item.kind === 'wake').length,
     jobs: work?.jobs?.length ?? 0

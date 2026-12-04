@@ -116,7 +116,7 @@ import { runningListText, runningNote, type RunningRegistry, type RunningScope, 
 import type { MonitorSummary, ThreadMonitors } from '../monitors/ThreadMonitors'
 import type { ThreadWakes } from '../wakes/ThreadWakes'
 import { PR_WATCH_BACKGROUND_PREFIX, type PullRequestWatchService } from '../git/PullRequestWatchService'
-import { PROVIDER_BACKGROUND_ID, type BackgroundScheduledJob, type ThreadBackgroundWork } from '../../shared/backgroundWork'
+import { PROVIDER_BACKGROUND_ID, type BackgroundScheduledJob, type ProviderBackgroundTask, type ThreadBackgroundWork } from '../../shared/backgroundWork'
 import { oneLineLabel, type ArchiveBlocker, type ArchiveBlockerKind } from '../../shared/archiveBlockers'
 import { agentMessage, AppToolTurns, createAppToolRegistry, type AgentAccessResult, type LacksReport, McpToolError, type BotAppToolDeps, type BotMemoryToolHost, type AgentApprovalResult, type OwnerReplyResult, type AgentArchiveResult, type AgentArchiveOwnResult, type AgentCreatedThread, type AgentRemoteThreadRequest, type AgentRemoteThreadResult, type RemoteProjectCandidate, type AgentQueueCommand, type AgentQueueResult, type AgentScheduleHost, type AgentRunCommandResult, type AgentSendResult, type AgentThreadRequest, type ApprovalRequestInfo, type AppToolHost, type RemoteThreadsHost, type AppToolTurn, type McpCaller, type QueueSnapshot, type ToolRegistry, userMcpProxy } from '../run/mcp/appTools'
 import { AGENT_THREAD_COMMAND, AGENT_THREAD_CREATED_ACTION, AGENT_THREAD_REPAIR_WINDOW_MS, agentThreadFingerprint, readAgentThreadReceipt, type AgentThreadIntent } from './agentThreadIntent'
@@ -2287,10 +2287,13 @@ export class OrchestratorService extends EventEmitter {
       : []
     // The jobs its agent made outlive it: listed apart from the items, never counted as busy.
     const jobs = this.jobsByThread.get(threadId)
+    const providerWork = this.providerBackground.has(threadId)
+    const providerTasks = providerWork ? this.providerBackgroundTasks.get(threadId) : undefined
     return {
       threadId,
       items: [...items, ...wakes, ...prWatchItems],
-      providerWork: this.providerBackground.has(threadId),
+      providerWork,
+      ...(providerTasks?.length ? { providerTasks } : {}),
       ...(latest ? { latest } : {}),
       ...(this.runEngine ? { busy: this.threadBusy(this.runEngine, threadId) } : {}),
       ...(jobs?.length ? { jobs } : {})
@@ -2561,6 +2564,7 @@ export class OrchestratorService extends EventEmitter {
   private attachLiveHost(): void {
     this.harness.setLiveHost({
       backgroundWork: (threadId, active) => this.setProviderBackgroundWork(threadId, active),
+      backgroundTasks: (threadId, tasks) => this.setProviderBackgroundTasks(threadId, tasks),
       continuationStarted: (threadId, info) => this.startProviderContinuation(threadId, info),
       notice: (threadId, text) => this.noteProviderNotice(threadId, text),
       taskEnded: (threadId, info) => this.noteProviderTaskEnded(threadId, info)
@@ -2846,6 +2850,8 @@ export class OrchestratorService extends EventEmitter {
    * Claude and Antigravity adapters report nothing, so this stays empty until one does.
    */
   private readonly providerBackground = new Set<string>()
+  /** The provider's background tasks by thread, as it names them (`setProviderBackgroundTasks`); absent when it names none. */
+  private readonly providerBackgroundTasks = new Map<string, ProviderBackgroundTask[]>()
   /** How long a Mousse tool call waits for a continuation's run (tests shorten it). */
   private continuationCallWaitMs = CONTINUATION_CALL_WAIT_MS
   /**
@@ -3777,6 +3783,16 @@ export class OrchestratorService extends EventEmitter {
       console.warn('background work activity could not be updated', { threadId, error: error instanceof Error ? error.message : String(error) })
     }
     if (!active) this.runEngine?.store.settleHold(threadId)
+  }
+
+  /**
+   * The provider's background tasks for `threadId`, one by one, changed (empty when none is left). Only for the app's
+   * list: whether the thread waits on them is `setProviderBackgroundWork`'s.
+   */
+  setProviderBackgroundTasks(threadId: string, tasks: ProviderBackgroundTask[]): void {
+    if (tasks.length) this.providerBackgroundTasks.set(threadId, tasks.map((task) => ({ ...task, description: task.description.replace(/\s+/g, ' ').trim().slice(0, 200) })))
+    else if (!this.providerBackgroundTasks.delete(threadId)) return
+    this.backgroundWorkChanged(threadId)
   }
 
   /**
