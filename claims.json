@@ -190,6 +190,18 @@
       "expiresAt": "2026-12-03T13:13:24.524Z"
     },
     {
+      "task": "reply-jump-highlight",
+      "session": "Animatrix-e4689c",
+      "machine": "Animatrix",
+      "branch": "reply-jump-highlight",
+      "paths": [
+        "src/renderer/components/bots/BotChatView.tsx",
+        "src/renderer/styles/bots.css"
+      ],
+      "claimedAt": "2026-12-04T06:59:40.482Z",
+      "expiresAt": "2026-12-04T08:59:40.482Z"
+    },
+    {
       "task": "wake-launch-saved-ask-and-turn-tools",
       "session": "Animatrix-193333",
       "machine": "Animatrix",
