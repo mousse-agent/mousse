@@ -16,6 +16,17 @@
       "expiresAt": "2026-12-03T14:03:44.917Z"
     },
     {
+      "task": "antigravity-background-task-names",
+      "session": "Animatrix-b349c1",
+      "machine": "Animatrix",
+      "branch": "antigravity-background-task-names",
+      "paths": [
+        "src/mms/harness/acp/session.ts"
+      ],
+      "claimedAt": "2026-12-04T05:54:25.008Z",
+      "expiresAt": "2026-12-04T07:54:25.008Z"
+    },
+    {
       "task": "bot-turn-capabilities-slice-0",
       "session": "Animatrix-e6c09d",
       "machine": "Animatrix",
