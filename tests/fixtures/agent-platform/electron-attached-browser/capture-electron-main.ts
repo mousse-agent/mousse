@@ -167,7 +167,7 @@ async function main(): Promise<void> {
   }
 
   const cases: unknown[] = []
-  const watch = host.openCaptureWatch({ uiTabId, owner: { kind: 'thread', threadId: 'thread_watch' } })
+  let watch = host.openCaptureWatch({ uiTabId, owner: { kind: 'thread', threadId: 'thread_watch' } })
   const throttledWhileWatched = guest.getBackgroundThrottling()
   const windowThrottledWhileWatched = owner.getBackgroundThrottling()
   cases.push(await freshCapture(watch, 'never-shown'))
@@ -176,6 +176,13 @@ async function main(): Promise<void> {
   await owner.executeJavaScript(`document.getElementById('viewport').classList.add('keep-mounted-layout-inactive'); 1`)
   const watchedStyle = await owner.executeJavaScript(`(() => { const el = document.getElementById('guest'); return { marked: el.hasAttribute(${JSON.stringify(CAPTURE_WATCHED_ATTRIBUTE)}), visibility: getComputedStyle(el).visibility } })()`)
   cases.push(await freshCapture(watch, 'inactive-tab'))
+  // The last watch closes and a new one opens at once, before the old one's cleanup runs: the tab must stay drawn.
+  watch.close()
+  watch = host.openCaptureWatch({ uiTabId, owner: { kind: 'thread', threadId: 'thread_watch' } })
+  await delay(300)
+  const reopenedStyle = await owner.executeJavaScript(`(() => { const el = document.getElementById('guest'); return { marked: el.hasAttribute(${JSON.stringify(CAPTURE_WATCHED_ATTRIBUTE)}), visibility: getComputedStyle(el).visibility } })()`)
+  const windowThrottledReopened = owner.getBackgroundThrottling()
+  cases.push(await freshCapture(watch, 'reopened-inactive-tab'))
   await owner.executeJavaScript(`document.getElementById('viewport').classList.remove('keep-mounted-layout-inactive'); 1`)
 
   // Shown out of sight (as fullShellWindow.mjs does), then hidden again: the window the person closed or hid.
@@ -257,6 +264,8 @@ async function main(): Promise<void> {
     windowThrottledWhileWatched,
     windowThrottledAfterLastWatch,
     watchedStyle,
+    reopenedStyle,
+    windowThrottledReopened,
     releasedStyle,
     cases,
     navigation: navigation.ok ? 'picture' : navigation.reason,

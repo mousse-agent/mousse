@@ -636,14 +636,15 @@ describe('hidden Electron live webview fixture', () => {
     const evidence = raw as {
       passed?: boolean; error?: string; throttledBefore?: boolean; throttledWhileWatched?: boolean; throttledAfterLastWatch?: boolean
       windowThrottledBefore?: boolean; windowThrottledWhileWatched?: boolean; windowThrottledAfterLastWatch?: boolean
-      watchedStyle?: { marked: boolean; visibility: string }; releasedStyle?: boolean; cases?: Case[]
+      watchedStyle?: { marked: boolean; visibility: string }; reopenedStyle?: { marked: boolean; visibility: string }; windowThrottledReopened?: boolean
+      releasedStyle?: boolean; cases?: Case[]
       navigation?: string; documentEvents?: string[]; moved?: string; afterMove?: string; endedBeforeOwnerRequest?: boolean | null
       debuggerAfterMove?: boolean; closed?: string; freeEnded?: boolean
     }
     expect(evidence.passed, evidence.error ?? JSON.stringify(evidence)).toBe(true)
     expect(code).toBe(0)
     const cases = evidence.cases ?? []
-    expect(cases.map((item) => item.label)).toEqual(['never-shown', 'inactive-tab', 'hidden-after-shown', 'after-navigation', 'free-owner'])
+    expect(cases.map((item) => item.label)).toEqual(['never-shown', 'inactive-tab', 'reopened-inactive-tab', 'hidden-after-shown', 'after-navigation', 'free-owner'])
     for (const item of cases) {
       // `ok` in the result means the picture showed the color painted just before it: a stale or blank frame fails.
       expect(item.result, JSON.stringify(item)).toMatchObject({ ok: true })
@@ -662,6 +663,9 @@ describe('hidden Electron live webview fixture', () => {
     expect(evidence.windowThrottledWhileWatched).toBe(false)
     expect(evidence.windowThrottledAfterLastWatch).toBe(true)
     expect(evidence.watchedStyle).toEqual({ marked: true, visibility: 'visible' })
+    // Closing the last watch and reopening at once keeps the tab drawn and the window compositing.
+    expect(evidence.reopenedStyle).toEqual({ marked: true, visibility: 'visible' })
+    expect(evidence.windowThrottledReopened).toBe(false)
     expect(evidence.releasedStyle).toBe(false)
     expect(evidence.navigation).toBe('stale-document')
     expect(evidence.documentEvents).toContain('document-changed')

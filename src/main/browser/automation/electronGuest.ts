@@ -72,6 +72,9 @@ async function acquireKeyboardFocus(contents: WebContents, signal: AbortSignal) 
 /** The window's mark on a watched tab's `<webview>`: its inactive-tab rule keeps that tab painted (`global.css`). */
 export const CAPTURE_WATCHED_ATTRIBUTE = 'data-capture-watched'
 
+/** Residency holds per guest, and the chain its window's marks are applied in. Kept for the guest's life. */
+const residencyHolds = new WeakMap<WebContents, { count: number; applied: Promise<void> }>()
+
 /** Watched guests per window, and the window's own throttling before the first of them. */
 const embedderHolds = new WeakMap<WebContents, { count: number; previous: boolean }>()
 
@@ -134,13 +137,27 @@ function captureHandle(contents: WebContents): GuestCaptureHandle {
             return true;
           })()`).then(Boolean, () => false)
         : Promise.resolve(false)
-      const held = await mark(true).catch(() => false)
+      let residency = residencyHolds.get(contents)
+      if (!residency) {
+        residency = { count: 0, applied: Promise.resolve() }
+        residencyHolds.set(contents, residency)
+      }
+      const state = residency
+      // One mark at a time, each set to what the holds want when it runs: a late release of an earlier hold cannot
+      // clear the mark of a hold taken after it.
+      const apply = () => {
+        state.applied = state.applied.then(() => mark(state.count > 0)).then(() => undefined, () => undefined)
+        return state.applied
+      }
+      state.count += 1
+      await apply()
       let released = false
       return async () => {
         if (released) return
         released = true
         releaseEmbedder()
-        if (held) await mark(false)
+        state.count -= 1
+        await apply()
       }
     },
     onDocumentChanged(listener) {
