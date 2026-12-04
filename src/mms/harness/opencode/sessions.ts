@@ -101,10 +101,12 @@ export function modelsFromListing(data: unknown): LlmModelOption[] {
       ? raw.variants.map((variant) => (isRecord(variant) ? str(variant.id) : undefined)).filter((variant): variant is string => Boolean(variant) && variant !== 'default')
       : []
     const context = isRecord(raw.limit) ? num(raw.limit.context) : 0
+    const input = isRecord(raw.capabilities) ? raw.capabilities.input : undefined
     models.push({
       id: `${providerID}/${id}`,
       label: str(raw.name) ?? id,
       resolvedId: id,
+      ...(Array.isArray(input) && input.includes('image') ? { images: true as const } : {}),
       ...(efforts.length ? { efforts } : {}),
       ...(context ? { contextWindow: context } : {})
     })
