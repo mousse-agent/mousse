@@ -50,6 +50,8 @@ export interface BrowserProxyOptions {
   open(target: LoopbackTarget, signal: AbortSignal): Promise<LoopbackClientTunnel>
   /** The other computer's name, for the words of an error page. */
   computerName(): string
+  /** The port to listen on; by default one the system chooses. Tests restart a proxy on the port it had. */
+  port?: number
 }
 
 /** A request's target, parsed: a loopback name or address of the other computer, and a port. */
@@ -247,12 +249,15 @@ export class LoopbackBrowserProxy {
     this.server.on('clientError', (_error, socket) => socket.destroy())
   }
 
-  /** Starts a proxy on `127.0.0.1` at a port of the system's choosing. */
+  /**
+   * Starts a proxy on `127.0.0.1` at a port of the system's choosing, with credentials of its own: those of an earlier
+   * start, on this port or any other, are refused.
+   */
   static async start(options: BrowserProxyOptions): Promise<LoopbackBrowserProxy> {
     const proxy = new LoopbackBrowserProxy(options)
     await new Promise<void>((resolve, reject) => {
       proxy.server.once('error', reject)
-      proxy.server.listen({ host: '127.0.0.1', port: 0 }, () => {
+      proxy.server.listen({ host: '127.0.0.1', port: options.port ?? 0 }, () => {
         proxy.server.removeListener('error', reject)
         resolve()
       })

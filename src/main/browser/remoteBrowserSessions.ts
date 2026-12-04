@@ -91,6 +91,27 @@ interface RemoteSession {
   ask: () => Promise<BrowserProxyAccess>
 }
 
+/**
+ * `app.on('login')` for remote sessions: a proxy sign-in on `127.0.0.1` from a page of one of these sessions is
+ * answered by `signIn` for that page's session, or cancelled. One with no page to tie it to a session (a worker) is left
+ * to Electron, which cancels it. Anything else is not this module's.
+ */
+export function answerProxyLogin(
+  remote: RemoteBrowserSessions,
+  event: { preventDefault(): void },
+  contents: { session: unknown } | null | undefined,
+  authInfo: { isProxy: boolean; host: string; port: number },
+  callback: (username?: string, password?: string) => void
+): void {
+  if (!authInfo.isProxy || authInfo.host !== '127.0.0.1' || !contents) return
+  const partition = remote.partitionOf(contents.session)
+  if (!partition) return
+  event.preventDefault()
+  void remote.signIn(partition, authInfo.port).then((access) =>
+    access ? callback(access.username, access.password) : callback()
+  )
+}
+
 export class RemoteBrowserSessions {
   private readonly sessions = new Map<string, RemoteSession>()
 
@@ -124,13 +145,27 @@ export class RemoteBrowserSessions {
   }
 
   /**
-   * The credentials for a proxy sign-in Chromium asks for (`app.on('login')`), or undefined when it is not one of
-   * these proxies (the caller leaves it to whoever else answers).
+   * Answers a proxy sign-in that a page of `partition` met at `port`. The daemon is asked again, every time, for the
+   * proxy of that session's own computer, and the answer is given only when that proxy is the one at `port`. A port a
+   * restarted daemon gave to another computer's proxy, or a proxy that is gone, gets no credentials: the sign-in is
+   * cancelled and the session takes its computer's proxy as it is now. Never throws.
    */
-  credentialsFor(authInfo: { isProxy: boolean; host: string; port: number }): BrowserProxyAccess | undefined {
-    if (!authInfo.isProxy || authInfo.host !== '127.0.0.1') return undefined
-    for (const entry of this.sessions.values()) if (entry.access?.port === authInfo.port) return entry.access
-    return undefined
+  async signIn(partition: string, port: number): Promise<BrowserProxyAccess | undefined> {
+    const entry = this.sessions.get(partition)
+    if (!entry) return undefined
+    let access: BrowserProxyAccess
+    try {
+      access = await entry.ask()
+    } catch {
+      return undefined
+    }
+    if (access.port !== port) {
+      // The session still points at a proxy that is not its computer's: it is set to the current one.
+      void this.prepare(entry, true)
+      return undefined
+    }
+    entry.access = access
+    return access
   }
 
   /**

@@ -6,7 +6,7 @@ import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { runWithoutGpu } from '../electronWithoutGpu.mjs'
 import { exitWithParent } from '../fullShellWindow.mjs'
-import { RemoteBrowserSessions, type BrowserProxyAccess } from '../../../src/main/browser/remoteBrowserSessions'
+import { answerProxyLogin, RemoteBrowserSessions, type BrowserProxyAccess } from '../../../src/main/browser/remoteBrowserSessions'
 import { LoopbackBrowserProxy } from '../../../src/mms/netEngine/browserProxy'
 import { remoteBrowserPartition } from '../../../src/shared/browser/remoteTabs'
 import type { TunnelFailure } from '../../../src/shared/net/tunnel'
@@ -85,18 +85,22 @@ app.whenReady().then(async () => {
     contentsById: (id) => webContents.fromId(id) ?? undefined
   })
   const logins: string[] = []
-  app.on('login', (event, _contents, _details, authInfo, callback) => {
-    const access = remote.credentialsFor(authInfo)
-    logins.push(`${authInfo.isProxy} ${authInfo.host}:${authInfo.port} ${access ? 'answered' : 'left'}`)
-    if (!access) return
-    event.preventDefault()
-    callback(access.username, access.password)
+  // The app's own handler, with what it did recorded.
+  app.on('login', (event, contents, _details, authInfo, callback) => {
+    answerProxyLogin(remote, event, contents, authInfo, (username, password) => {
+      logins.push(`${authInfo.isProxy} ${authInfo.host}:${authInfo.port} ${username ? 'answered' : 'cancelled'}`)
+      callback(username, password)
+    })
   })
 
   const partition = remoteBrowserPartition('default', 'nod_0123456789abcdefghjkmnpqrs')
   // The daemon answers late, so the page's first load meets the guard.
   let release!: (access: BrowserProxyAccess) => void
-  remote.attach(partition, () => new Promise((resolve) => (release = resolve)))
+  // The first ask waits (the guard holds the page meanwhile); later ones, as each sign-in asks again, answer at once.
+  let given: BrowserProxyAccess | undefined
+  remote.attach(partition, () =>
+    given ? Promise.resolve(given) : new Promise((resolve) => (release = (access) => resolve((given = access))))
+  )
   const window = new BrowserWindow({ show: false, webPreferences: { partition, sandbox: true } })
   const url = `http://localhost:${viewer.port}/app`
   const failed: number[] = []

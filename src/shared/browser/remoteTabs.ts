@@ -30,6 +30,23 @@ export function remotePartitionNode(profileId: string, partition: unknown): stri
 }
 
 /**
+ * The partition a guest attaches in, from the one its page names (`requested`) and the window's profile: a remote
+ * partition of that profile and a node, or else the profile's own. Undefined when the page names a remote partition
+ * that is not this profile's or not a node's: the guest is refused, never put in the profile's own session, where its
+ * `localhost` would be this computer's.
+ */
+export function guestPartition(
+  boundProfile: string,
+  requested: unknown
+): { partition: string; node?: string } | undefined {
+  const node = remotePartitionNode(boundProfile, requested)
+  if (node) return { partition: remoteBrowserPartition(boundProfile, node), node }
+  // A profile's own name may hold `-on-`; a remote partition's always ends `-on-nod_...`.
+  if (typeof requested === 'string' && requested.includes(`${REMOTE_INFIX}nod_`)) return undefined
+  return { partition: profilePartition(boundProfile) }
+}
+
+/**
  * The computer whose loopback a tab reaches: its thread's, when that thread runs on another computer, unless the tab
  * was opened as this computer's own (`local`). Undefined for a tab that browses from this computer.
  */

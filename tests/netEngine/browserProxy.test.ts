@@ -191,6 +191,24 @@ describe('the browser proxy of another computer', () => {
     expect(far.connections() + local.connections()).toBe(0)
   })
 
+  it('refuses the credentials of an earlier start, even on the same port, and opens nothing', async () => {
+    const first = await proxyTo(far.port)
+    const stale = credentials(first)
+    const port = first.proxy.access().port
+    first.proxy.close()
+    // The daemon restarted, and the port went to a proxy again (for this computer or another).
+    const again = { opens: [] as LoopbackTarget[] } as Bed
+    again.proxy = await LoopbackBrowserProxy.start({ port, computerName: () => 'Other', open: async (target) => { again.opens.push(target); throw new Error('not reached') } })
+    closers.push(() => again.proxy.close())
+    expect(again.proxy.access().port).toBe(port)
+    expect((await viaProxy(again, `http://localhost:${local.port}/`, stale)).status).toBe(407)
+    const tunnel = await connectVia(again, `localhost:${local.port}`, stale)
+    expect(tunnel.status).toBe('HTTP/1.1 407 Proxy Authentication Required')
+    tunnel.socket.destroy()
+    expect(again.opens).toEqual([])
+    expect(far.connections() + local.connections()).toBe(0)
+  })
+
   it.each([
     ['unsupported', 'Mac mini needs a Mousse update'],
     ['no_server', 'Nothing is listening on localhost:'],

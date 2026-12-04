@@ -44,11 +44,10 @@ import { AttachedBrowserHost } from './browser/AttachedBrowserHost'
 import {
   browserCompatibleUserAgent,
   isAllowedBrowserPopupUrl,
-  MOUSSE_BROWSER_PARTITION,
-  profileBrowserPartition
+  MOUSSE_BROWSER_PARTITION
 } from './browser/browserPolicy'
-import { RemoteBrowserSessions, type BrowserProxyAccess } from './browser/remoteBrowserSessions'
-import { remoteBrowserPartition, remotePartitionNode } from '../shared/browser/remoteTabs'
+import { answerProxyLogin, RemoteBrowserSessions, type BrowserProxyAccess } from './browser/remoteBrowserSessions'
+import { guestPartition } from '../shared/browser/remoteTabs'
 import { applyAppIcon, getAppIconPath } from './appIcon'
 import {
   attachWindowResumeRecovery,
@@ -194,12 +193,10 @@ function startGuiApp(): void {
     },
     (event, details) => console.warn(`[browser] ${event}`, details)
   )
-  app.on('login', (event, _contents, _details, authInfo, callback) => {
-    const access = remoteBrowsers.credentialsFor(authInfo)
-    if (!access) return
-    event.preventDefault()
-    callback(access.username, access.password)
-  })
+  // A remote tab's proxy sign-in is answered for that tab's own computer only, asked again of the daemon each time.
+  app.on('login', (event, contents, _details, authInfo, callback) =>
+    answerProxyLogin(remoteBrowsers, event, contents, authInfo, callback)
+  )
   let settings: SettingsStore | null = null
   let isQuitting = false
   let bootstrapComplete = false
@@ -513,11 +510,16 @@ function startGuiApp(): void {
         return
       }
       // A tab of a thread on another computer asks for that computer's session (the renderer names it); the node in
-      // it is checked here, and the daemon checks it is a paired computer before it gives a proxy.
-      const remoteNode = remotePartitionNode(boundProfile, webPreferences.partition)
-      webPreferences.partition = remoteNode
-        ? remoteBrowserPartition(boundProfile, remoteNode)
-        : profileBrowserPartition(boundProfile)
+      // it is checked here, and the daemon checks it is a paired computer before it gives a proxy. A remote session
+      // that is not this window's profile's is refused: put in the profile's own session, its localhost would be this
+      // computer's.
+      const chosen = guestPartition(boundProfile, webPreferences.partition)
+      if (!chosen) {
+        event.preventDefault()
+        return
+      }
+      const remoteNode = chosen.node
+      webPreferences.partition = chosen.partition
       if (remoteNode && mainWindow) {
         const owner = mainWindow.webContents
         const controller = guiMms
