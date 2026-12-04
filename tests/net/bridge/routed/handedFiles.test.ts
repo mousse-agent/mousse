@@ -1,0 +1,132 @@
+/**
+ * A file a reply hands the person (`files_attach`), read from another computer (`thread.handedFile`), and what each such
+ * file is now (`thread.handedFileStates`). The thread's computer finds the file only by the stored reply and the file's
+ * id, never by a path the caller sends. Inputs: the file as handed, in pieces; an id the reply does not hold; an id of
+ * another reply; a person's message that carries the field; a reply that is not there; a path sent instead of an id;
+ * the file changed since; the file deleted; a folder on its path swapped for a link to another folder; the file itself
+ * swapped for a link; a file larger than another computer is handed.
+ */
+import { mkdir, mkdtemp, rename, rm, symlink, truncate, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, describe, expect, it } from 'vitest'
+import { checkHandedFiles } from '../../../../src/mms/handedFiles/attach'
+import { HANDED_FILE_REMOTE_BYTES } from '../../../../src/mms/handedFiles/read'
+import type { HandedFile } from '../../../../src/shared/handedFiles'
+import { cleanup } from '../hub/fixture'
+import { routedOwner } from './routedFixture'
+
+let folder: string | undefined
+afterEach(async () => {
+  await cleanup()
+  if (folder) await rm(folder, { recursive: true, force: true })
+  folder = undefined
+})
+
+const REPORT = Buffer.from('# Report\n\nNumbers to 3 December.\n')
+const SECRET = Buffer.from('not handed to anyone')
+
+async function owner() {
+  const routed = await routedOwner()
+  folder = await mkdtemp(join(tmpdir(), 'handed files '))
+  const file = (...names: string[]) => join(folder!, ...names)
+  await mkdir(file('out'))
+  await mkdir(file('elsewhere'))
+  await writeFile(file('out', 'report.md'), REPORT)
+  await writeFile(file('out', 'other.md'), 'another reply\'s file')
+  await writeFile(file('elsewhere', 'report.md'), SECRET)
+  await writeFile(file('secret.txt'), SECRET)
+  await writeFile(file('big.bin'), '')
+  await truncate(file('big.bin'), HANDED_FILE_REMOTE_BYTES + 1)
+  let ids = 0
+  const hand = async (path: string): Promise<HandedFile> =>
+    (await checkHandedFiles({ files: [{ path }] }, { held: [], newId: () => `hf_${++ids}` })).files[0]!
+  const report = await hand(file('out', 'report.md'))
+  const other = await hand(file('out', 'other.md'))
+  const big = await hand(file('big.bin'))
+  const t = routed.thread()
+  routed.f.mms.orchestrator.getOrCreateSession(t.id).messages = [
+    { id: 'm-0', role: 'user', content: 'Make the report', handedFiles: [await hand(file('secret.txt'))] },
+    { id: 'm-1', role: 'assistant', content: 'Here it is.', handedFiles: [report, big] },
+    { id: 'm-2', role: 'assistant', content: 'And this.', handedFiles: [other] }
+  ].map((message, index) => ({ ...message, timestamp: new Date(Date.UTC(2026, 11, 4, 0, index)).toISOString() })) as never
+  const read = (params: Record<string, unknown>) => routed.call('thread.handedFile', { threadId: t.id, messageId: 'm-1', ...params })
+  const states = async (messageId = 'm-1') =>
+    Object.fromEntries(((await routed.ok('thread.handedFileStates', { threadId: t.id, messageId })).files as Array<{ id: string; state: string }>)
+      .map((entry) => [entry.id, entry.state]))
+  return { ...routed, t, file, report, other, big, read, states }
+}
+
+const bytesOf = (result: { result?: unknown }) => Buffer.from((result.result as { data: string }).data, 'base64')
+
+describe('a file a reply hands over, read from another computer', () => {
+  it('comes back by the reply and the file\'s id, in pieces, as it was handed', async () => {
+    const { read, report, states } = await owner()
+    const whole = await read({ fileId: report.id })
+    expect(whole).toMatchObject({ ok: true, result: { size: REPORT.length, offset: 0, changed: false } })
+    expect(bytesOf(whole)).toEqual(REPORT)
+    const piece = await read({ fileId: report.id, offset: 2, length: 6 })
+    expect(bytesOf(piece)).toEqual(REPORT.subarray(2, 8))
+    expect(await states()).toMatchObject({ [report.id]: 'ready' })
+  }, 120_000)
+
+  it('is refused for anything but a file the named reply hands', async () => {
+    const { read, call, t, report, other, file } = await owner()
+    const refused: Array<[string, Record<string, unknown>, string]> = [
+      ['an id the reply does not hold', { fileId: 'hf_nope' }, 'file_not_found'],
+      ['another reply\'s file', { fileId: other.id }, 'file_not_found'],
+      ['a person\'s message that carries the field', { messageId: 'm-0', fileId: 'hf_1' }, 'file_not_found'],
+      ['a reply that is not there', { messageId: 'm-9', fileId: report.id }, 'file_not_found']
+    ]
+    for (const [why, params, code] of refused) expect(await read(params), why).toMatchObject({ ok: false, error: { code } })
+    // A path is not a key of the call: the request is refused before the thread's computer looks at anything.
+    await expect(read({ fileId: report.id, path: file('secret.txt') })).rejects.toThrow()
+    expect(await call('thread.handedFile', { threadId: 'thread-nope', messageId: 'm-1', fileId: report.id })).toMatchObject({ ok: false })
+  }, 120_000)
+
+  it('is still read once it changed, and said to have changed', async () => {
+    const { read, report, file, states } = await owner()
+    const now = Buffer.from('# Report, rewritten\n')
+    await writeFile(file('out', 'report.md'), now)
+    const result = await read({ fileId: report.id })
+    expect(result).toMatchObject({ ok: true, result: { changed: true } })
+    expect(bytesOf(result)).toEqual(now)
+    expect(await states()).toMatchObject({ [report.id]: 'changed' })
+  }, 120_000)
+
+  it('is said to be gone once deleted', async () => {
+    const { read, report, file, states } = await owner()
+    await rm(file('out', 'report.md'))
+    expect(await read({ fileId: report.id })).toMatchObject({ ok: false, error: { code: 'file_gone' } })
+    expect(await states()).toMatchObject({ [report.id]: 'gone' })
+  }, 120_000)
+
+  it('is refused once a folder on its path leads somewhere else, and nothing of the other file comes back', async () => {
+    const { read, report, file, states } = await owner()
+    await rename(file('out'), file('out-moved'))
+    // A junction needs no rights on Windows; elsewhere it is a link to a folder.
+    await symlink(file('elsewhere'), file('out'), 'junction')
+    const result = await read({ fileId: report.id })
+    expect(result).toMatchObject({ ok: false, error: { code: 'file_gone' } })
+    expect(JSON.stringify(result)).not.toContain(SECRET.toString('base64'))
+    expect(await states()).toMatchObject({ [report.id]: 'gone' })
+  }, 120_000)
+
+  it('is refused once the file itself is a link to another file', async (context) => {
+    const { read, report, file, states } = await owner()
+    await rm(file('out', 'report.md'))
+    try {
+      await symlink(file('secret.txt'), file('out', 'report.md'), 'file')
+    } catch {
+      // Windows without the right to make links: the folder case above covers the check.
+      context.skip()
+    }
+    expect(await read({ fileId: report.id })).toMatchObject({ ok: false, error: { code: 'file_gone' } })
+    expect(await states()).toMatchObject({ [report.id]: 'gone' })
+  }, 120_000)
+
+  it('is refused when larger than another computer is handed', async () => {
+    const { read, big } = await owner()
+    expect(await read({ fileId: big.id })).toMatchObject({ ok: false, error: { code: 'file_too_large' } })
+  }, 120_000)
+})

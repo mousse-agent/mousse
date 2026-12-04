@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { constants } from 'node:fs'
-import { open, stat, type FileHandle } from 'node:fs/promises'
+import { open, realpath, stat, type FileHandle } from 'node:fs/promises'
 import { basename, isAbsolute, resolve } from 'node:path'
 import {
   handedFileType,
@@ -70,9 +70,12 @@ async function recordOf(path: string, wanted: Wanted, newId: () => string): Prom
     const head = Buffer.alloc(Math.min(HEAD_BYTES, opened.size))
     if (head.length) await handle.read(head, 0, head.length, 0)
     const name = (wanted.name ?? basename(path)).slice(0, MAX_HANDED_FILE_NAME_CHARS)
+    // Kept so a later read can tell the path still leads to this file, not to one a link swapped in (`read.ts`).
+    const real = await realpath(path)
     return {
       id: newId(), name, path, size: opened.size, modifiedAt: opened.mtime.toISOString(), type: handedFileType(basename(path), head),
-      ...(wanted.caption ? { caption: wanted.caption.slice(0, MAX_HANDED_FILE_CAPTION_CHARS) } : {})
+      ...(wanted.caption ? { caption: wanted.caption.slice(0, MAX_HANDED_FILE_CAPTION_CHARS) } : {}),
+      realPath: real
     }
   } catch {
     return 'That file can\'t be read.'

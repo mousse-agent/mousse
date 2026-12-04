@@ -395,6 +395,25 @@ describe('a long thread of another computer', () => {
     ])
   })
 
+  it('reads a file a reply hands over from that computer by the reply and the file\'s id, joined whole, with whether it changed', async () => {
+    const bytes = Buffer.from('report!!!')
+    const piece = async (method: string, params?: unknown) => {
+      calls.push({ method, params })
+      const { offset } = params as { offset: number }
+      const part = offset === 0 ? bytes.subarray(0, 4) : bytes.subarray(offset)
+      return { mimeType: 'application/octet-stream', size: bytes.length, mtimeMs: 1, data: part.toString('base64'), changed: true }
+    }
+    request.mockImplementationOnce(piece).mockImplementationOnce(piece)
+    const file = (await invoke('threads:handedFile', REMOTE, 'message-4', 'hf_1')) as { data: Uint8Array; changed: boolean }
+    expect({ bytes: Buffer.from(file.data), changed: file.changed }).toEqual({ bytes, changed: true })
+    await invoke('threads:handedFileStates', REMOTE, 'message-4')
+    expect(calls.map((call) => [call.method, call.params])).toEqual([
+      ['thread.handedFile', expect.objectContaining({ threadId: REMOTE, messageId: 'message-4', fileId: 'hf_1', offset: 0 })],
+      ['thread.handedFile', expect.objectContaining({ threadId: REMOTE, offset: 4 })],
+      ['thread.handedFileStates', { threadId: REMOTE, messageId: 'message-4' }]
+    ])
+  })
+
   it('hands the window the part that was left out of the first view', async () => {
     const broadcasts: Array<{ channel: string; data: unknown }> = []
     const { broadcastThreadSnapshot } = await import('../src/main/mms/protocolEventBridge')
