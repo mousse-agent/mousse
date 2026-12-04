@@ -95,6 +95,21 @@
       "expiresAt": "2026-12-04T07:55:49.861Z"
     },
     {
+      "task": "issue-2706-browser-pip-extract",
+      "session": "Animatrix-62890a",
+      "machine": "Animatrix",
+      "branch": "issue-2706-browser-pip-extract",
+      "paths": [
+        "src/renderer/components/bots/BotBrowser.tsx",
+        "src/renderer/components/bots/botBrowser.css",
+        "src/renderer/components/browser/BrowserPreview.tsx",
+        "src/renderer/components/browser/browserPreview.css",
+        "tests/renderer/botBrowserView.test.ts"
+      ],
+      "claimedAt": "2026-12-04T12:58:58.598Z",
+      "expiresAt": "2026-12-04T14:58:58.598Z"
+    },
+    {
       "task": "issue-2706-local-tabs",
       "session": "Animatrix-f254ed",
       "machine": "Animatrix",
@@ -104,25 +119,6 @@
       ],
       "claimedAt": "2026-12-04T12:29:30.046Z",
       "expiresAt": "2026-12-04T14:29:30.046Z"
-    },
-    {
-      "task": "raise-message-limits-drop-repeat-block",
-      "session": "Animatrix-c96fb4",
-      "machine": "Animatrix",
-      "branch": "raise-message-limits-drop-repeat-block",
-      "paths": [
-        "src/shared/bots/personal/botMessages.ts",
-        "src/shared/bots/personal/jobs.ts",
-        "src/mms/bots/chat/BotChatService.ts",
-        "src/shared/bridge/routed.ts",
-        "src/shared/bots/personal/questions.ts",
-        "src/mms/run/mcp/appTools/thread.ts",
-        "src/mms/orchestrator/OrchestratorService.ts",
-        "src/mms/run/mcp/instructions.ts",
-        "src/mms/bridge/routed/RoutedClient.ts"
-      ],
-      "claimedAt": "2026-12-03T10:30:33.181Z",
-      "expiresAt": "2026-12-03T12:45:39.391Z"
     },
     {
       "task": "remote-thread-handed-file-open",
@@ -137,24 +133,6 @@
       ],
       "claimedAt": "2026-12-04T08:16:08.201Z",
       "expiresAt": "2026-12-04T10:16:08.201Z"
-    },
-    {
-      "task": "remove-schedule-automation-limits",
-      "session": "Animatrix-ee738e",
-      "machine": "Animatrix",
-      "branch": "remove-schedule-automation-limits",
-      "paths": [
-        "src/shared/agentJobLimits.ts",
-        "src/mms/scheduled",
-        "src/mms/run/mcp/appTools/schedules.ts",
-        "src/mms/run/mcp/appTools/automations.ts",
-        "src/mms/automations/AutomationDrafts.ts",
-        "src/mms/bots/activation/BotEngine.ts",
-        "src/mms/bots/chat/BotChatService.ts",
-        "src/mms/orchestrator/OrchestratorService.ts"
-      ],
-      "claimedAt": "2026-12-03T10:30:42.672Z",
-      "expiresAt": "2026-12-03T12:30:42.672Z"
     },
     {
       "task": "remove-wake-watch-monitor-limits",
