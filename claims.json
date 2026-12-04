@@ -163,6 +163,23 @@
       "expiresAt": "2026-12-04T15:27:17.533Z"
     },
     {
+      "task": "issue-2706-view-stream-negotiation",
+      "session": "Animatrix-533214",
+      "machine": "Animatrix",
+      "branch": "issue-2706-view-stream-negotiation",
+      "paths": [
+        "src/mms/netEngine/session/transport.ts",
+        "src/mms/netEngine/helper/connections.ts",
+        "src/mms/netEngine/session/host.ts",
+        "src/mms/netEngine/sessions.ts",
+        "src/mms/netEngine/NetEngineService.ts",
+        "src/shared/netEngine/local.ts",
+        "src/mms/netEngine/limits.ts"
+      ],
+      "claimedAt": "2026-12-04T13:40:18.546Z",
+      "expiresAt": "2026-12-04T15:40:18.546Z"
+    },
+    {
       "task": "remote-thread-handed-file-open",
       "session": "Animatrix-dbaf2b",
       "machine": "Animatrix",
