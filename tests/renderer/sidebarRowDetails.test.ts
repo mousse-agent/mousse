@@ -201,9 +201,9 @@ describe.each(['projects', 'threads'] as const)('a thread row in the %s view', (
     show(view)
     expect(count('a')?.getAttribute('aria-label')).toBe('2 pull requests')
     expect(count('a')?.textContent).toBe('2')
-    expect(count('a')?.getAttribute('title')).toBe('#7 Run lint once · merged\n#9 Cache the lint step · draft')
+    expect(count('a')?.getAttribute('aria-description')).toBe('#7 Run lint once · merged\n#9 Cache the lint step · draft')
     expect(count('b')?.getAttribute('aria-label')).toBe('1 pull request')
-    expect(count('b')?.getAttribute('title')).toBe('#5')
+    expect(count('b')?.getAttribute('aria-description')).toBe('#5')
     expect(count('c')).toBeNull()
   })
 })
@@ -215,6 +215,69 @@ describe('a list push that changes only what a row shows beside its title', () =
       ? { ...entry, pullRequests: entry.pullRequests!.map((pr) => ({ ...pr, state: 'merged' as const, isDraft: undefined })) }
       : { ...entry })
     act(() => useAppStore.getState().setThreads(pushed))
-    expect(count('a')?.getAttribute('title')).toBe('#7 Run lint once · merged\n#9 Cache the lint step · merged')
+    expect(count('a')?.getAttribute('aria-description')).toBe('#7 Run lint once · merged\n#9 Cache the lint step · merged')
   })
+})
+
+it('resting on the pull request count opens a list of them, newest first with the host\'s checks and review; a line opens it on GitHub, not the thread', async () => {
+  vi.useFakeTimers()
+  const opened = vi.spyOn(window, 'open').mockImplementation(() => null)
+  const view = vi.fn(async ({ number }: { number: number }) => ({
+    number, title: 'Cache the lint step', url: url(number), state: 'open', isDraft: false,
+    checks: 'failing', checkCounts: { passed: 4, failed: 1, pending: 0, waiting: 0, total: 5 },
+    reviewDecision: 'changes_requested', updatedAt: new Date(Date.now() - 2 * 3_600_000).toISOString(), mergedAt: null, closedAt: null
+  }))
+  ;(window as unknown as { mousse: Record<string, unknown> }).mousse.pullRequests = { view }
+  try {
+    show('threads')
+    const popover = () => document.querySelector('.threads-sidebar-pr-popover')
+    const target = count('a')!
+    // The pointer moves from the row onto the count.
+    act(() => { row('a').dispatchEvent(new PointerEvent('pointerout', { bubbles: true, pointerType: 'mouse', relatedTarget: target })) })
+    act(() => { target.dispatchEvent(new PointerEvent('pointerover', { bubbles: true, pointerType: 'mouse', relatedTarget: row('a') })) })
+    expect(popover()).toBeNull()
+    await act(async () => { await vi.advanceTimersByTimeAsync(400) })
+    for (let i = 0; i < 4; i++) await act(async () => { await vi.advanceTimersByTimeAsync(10) })
+    // The row's own card stays closed while the pointer is on the count.
+    expect(document.querySelector('.threads-sidebar-hover-card')).toBeNull()
+    expect(popover()!.querySelector('.threads-sidebar-pr-popover-counts')?.textContent).toBe('1 open · 1 merged')
+    // Only the one still open is read from the host; the merged one shows as saved.
+    expect(view).toHaveBeenCalledTimes(1)
+    expect(view).toHaveBeenCalledWith({ host: 'github.com', nameWithOwner: 'acme/app', number: 9 })
+    const lines = [...popover()!.querySelectorAll('.threads-sidebar-pr-popover-line')]
+    expect(lines.map((line) => line.querySelector('.threads-sidebar-pr-popover-name')?.textContent)).toEqual(['Cache the lint step', 'Run lint once'])
+    expect([...lines[0].querySelectorAll('.threads-sidebar-pr-popover-meta > span')].map((part) => part.textContent)).toEqual(['#9', 'Open', '1 failed', 'Changes requested', '2h'])
+    expect([...lines[1].querySelectorAll('.threads-sidebar-pr-popover-meta > span')].map((part) => part.textContent)).toEqual(['#7', 'Merged'])
+    const before = useAppStore.getState().activeThreadId
+    act(() => { (lines[1] as HTMLButtonElement).click() })
+    expect(opened).toHaveBeenCalledWith(url(7), '_blank', 'noopener,noreferrer')
+    expect(useAppStore.getState().activeThreadId).toBe(before)
+    expect(popover()).toBeNull()
+  } finally {
+    opened.mockRestore()
+    vi.useRealTimers()
+  }
+})
+
+it('Escape on a pull request line closes the pop-up, and one hover reads at most five open pull requests, the newest', async () => {
+  vi.useFakeTimers()
+  const view = vi.fn(async () => { throw new Error('offline') })
+  ;(window as unknown as { mousse: Record<string, unknown> }).mousse.pullRequests = { view }
+  try {
+    const many = Array.from({ length: 7 }, (_, index) => ({ number: 20 + index, url: url(20 + index), nameWithOwner: 'acme/app', title: `Change ${20 + index}`, state: 'open' as const }))
+    show('threads')
+    act(() => useAppStore.getState().setThreads(threads.map((entry) => entry.id === 'a' ? { ...entry, pullRequests: many } : entry)))
+    const target = count('a')!
+    act(() => { row('a').dispatchEvent(new PointerEvent('pointerout', { bubbles: true, pointerType: 'mouse', relatedTarget: target })) })
+    act(() => { target.dispatchEvent(new PointerEvent('pointerover', { bubbles: true, pointerType: 'mouse', relatedTarget: row('a') })) })
+    await act(async () => { await vi.advanceTimersByTimeAsync(400) })
+    for (let i = 0; i < 4; i++) await act(async () => { await vi.advanceTimersByTimeAsync(10) })
+    expect(view.mock.calls.map(([identity]) => (identity as { number: number }).number).sort()).toEqual([22, 23, 24, 25, 26])
+    const popover = () => document.querySelector('.threads-sidebar-pr-popover')
+    const line = popover()!.querySelector<HTMLButtonElement>('.threads-sidebar-pr-popover-line')!
+    act(() => { line.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
+    expect(popover()).toBeNull()
+  } finally {
+    vi.useRealTimers()
+  }
 })
