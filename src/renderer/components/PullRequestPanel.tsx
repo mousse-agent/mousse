@@ -21,7 +21,7 @@ import {
 import { routeLink } from '../utils/chatLinks'
 import { useGitActionRunner } from './git/useGitActionRunner'
 import { RowMenu } from './integrations/RowMenu'
-import { PullRequestMarkdown, openExternalUrl } from './PullRequestMarkdown'
+import { ImageProxyContext, PullRequestMarkdown, openExternalUrl } from './PullRequestMarkdown'
 import { PullRequestCreateForm } from './sideCard/PullRequestCreateForm'
 import { PullRequestConfirm, pullRequestActions } from './sideCard/PullRequestConfirm'
 import {
@@ -355,6 +355,7 @@ export function PullRequestPanelDetail({ detail, actions, initiallyShowComments 
   const empty = reviewers.length === 0 && groups.conversation.length === 0 && groups.files.length === 0
   const remarks = detail.reviews.length + detail.comments.length
   return (
+    <ImageProxyContext.Provider value={detail.imageProxies}>
     <div className="pr-panel-body">
       {description.text && (
         <Section title="Description">
@@ -417,6 +418,7 @@ export function PullRequestPanelDetail({ detail, actions, initiallyShowComments 
         </>
       )}
     </div>
+    </ImageProxyContext.Provider>
   )
 }
 

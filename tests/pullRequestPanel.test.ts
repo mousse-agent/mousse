@@ -612,12 +612,27 @@ describe('comment text is rendered safely', () => {
     expect(count(html, '<img ')).toBe(2)
     expect(html).toContain('src="https://github.com/user-attachments/assets/abc"')
     expect(html).toContain('src="https://raw.githubusercontent.com/o/r/main/a.png"')
-    expect(html).toContain('>Image: tracker</a>')
-    expect(html).toContain('>Image: plain</a>')
+    expect(html).toContain('Image: tracker · External image not loaded · <a href="https://example.test/a.png" target="_blank" rel="noopener noreferrer">Open image in browser</a>')
+    expect(html).toContain('Image: plain · External image not loaded')
     expect(html).not.toContain('src="https://example.test')
     expect(html).not.toContain('onerror')
     expect(html).not.toContain('data:image')
     expect(html).toContain('(not shown)')
+  })
+
+  it("draws an outside image through GitHub's proxy copy of it, and never from its own server", () => {
+    const original = 'https://storage.googleapis.com/coderabbit_public_assets/bot.svg'
+    const camo = 'https://camo.githubusercontent.com/59bb/68747470'
+    const html = render(ready(detail({
+      body: `![bot](${original})
+
+<img src="https://example.test/no-proxy.png" alt="other">`,
+      imageProxies: { [original]: camo, 'https://example.test/no-proxy.png': 'https://example.test/evil.png' }
+    })))
+    expect(html).toContain(`src="${camo}"`)
+    expect(html).not.toContain(`src="${original}"`)
+    expect(html).not.toContain('src="https://example.test')
+    expect(html).toContain('Image: other · External image not loaded')
   })
 
   it.each([
