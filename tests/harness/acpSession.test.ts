@@ -1531,7 +1531,8 @@ describe('ACP sessions', () => {
 
     it('names a background command and subagent by the arguments that arrive after their call opened, and by the title when none do', async () => {
       // Rows: a command and a subagent whose arguments come in a later update, a command whose command line comes after
-      // other arguments, and a command whose arguments never come.
+      // other arguments, a subagent whose role comes with its launch's completion, a subagent whose role comes after its
+      // launch completed, and a command whose arguments never come.
       const agent = scriptedAgent({
         prompt: async (_text, ctx) => {
           await ctx.update({ sessionUpdate: 'tool_call', toolCallId: 'cmd-late', name: 'run_command', title: 'Run command', status: 'pending' })
@@ -1543,6 +1544,11 @@ describe('ACP sessions', () => {
           await ctx.update({ sessionUpdate: 'tool_call', toolCallId: 'sub-late', name: 'invoke_subagent', title: 'Run invoke_subagent', status: 'pending' })
           await ctx.update({ sessionUpdate: 'tool_call_update', toolCallId: 'sub-late', status: 'in_progress', rawInput: { Role: 'Reviewer', Prompt: 'Review it' } })
           await ctx.update({ sessionUpdate: 'tool_call_update', toolCallId: 'sub-late', status: 'completed' })
+          await ctx.update({ sessionUpdate: 'tool_call', toolCallId: 'sub-on-launch', name: 'invoke_subagent', title: 'Run invoke_subagent', status: 'pending' })
+          await ctx.update({ sessionUpdate: 'tool_call_update', toolCallId: 'sub-on-launch', status: 'completed', rawInput: { Role: 'Tester' } })
+          await ctx.update({ sessionUpdate: 'tool_call', toolCallId: 'sub-after-launch', name: 'invoke_subagent', title: 'Run invoke_subagent', status: 'pending' })
+          await ctx.update({ sessionUpdate: 'tool_call_update', toolCallId: 'sub-after-launch', status: 'completed' })
+          await ctx.update({ sessionUpdate: 'tool_call_update', toolCallId: 'sub-after-launch', status: 'in_progress', rawInput: { Role: 'Auditor' } })
           await ctx.notify('Working in the background.')
           return 'end_turn'
         }
@@ -1556,9 +1562,11 @@ describe('ACP sessions', () => {
         { id: 'cmd-late', kind: 'shell', description: 'npm test' },
         { id: 'cmd-partial', kind: 'shell', description: 'npm run lint' },
         { id: 'cmd-bare', kind: 'shell', description: 'Run command' },
-        { id: 'sub-late', kind: 'agent', description: 'Reviewer' }
+        { id: 'sub-late', kind: 'agent', description: 'Reviewer' },
+        { id: 'sub-on-launch', kind: 'agent', description: 'Tester' },
+        { id: 'sub-after-launch', kind: 'agent', description: 'Auditor' }
       ])]])
-      expect(namedTasks[0]![1]).toHaveLength(4)
+      expect(namedTasks[0]![1]).toHaveLength(6)
       sessions.stopThread('t-late')
     })
 

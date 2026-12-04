@@ -1970,18 +1970,28 @@ export class AcpSessions {
           ...(record ? { record } : {})
         })
       }
-      // A task left in the background by an earlier turn may get its arguments during this one.
-      if (event.toolCallId && !openTools.has(event.toolCallId)) this.renameBackgroundTask(current, event)
+      // A background command or subagent is named by its command line or role from whichever update brings them, its
+      // completion included: a call of this turn, a subagent it launched, or a task an earlier turn left running.
+      if (event.sessionUpdate === 'tool_call_update' && event.toolCallId && event.rawInput !== undefined) {
+        const tracked = openTools.get(event.toolCallId)
+        const launched = launchedSubagents.get(event.toolCallId)
+        if (tracked) {
+          const named = tracked.isInvokeSubagent || (quirks.backgroundWork === true && tracked.name === 'run_command')
+            ? backgroundTaskName(event.rawInput, tracked.isInvokeSubagent)
+            : ''
+          if (named) tracked.description = named
+        } else if (launched) {
+          const named = backgroundTaskName(event.rawInput, true)
+          if (named) launched.description = named
+        } else {
+          this.renameBackgroundTask(current, event)
+        }
+      }
       // A running call's own progress (its output, a new status) is a tool event: it restarts the release window.
       if (event.sessionUpdate === 'tool_call_update' && event.toolCallId && openTools.has(event.toolCallId) && event.status !== 'completed' && event.status !== 'failed') {
         const tracked = openTools.get(event.toolCallId)!
         // A call opened with no arguments (or `{}`) gets them from its first update that has some.
         if (event.rawInput !== undefined && acpArgs(tracked.rawInput) === undefined) tracked.rawInput = event.rawInput
-        // A background command or subagent is named by its command line or role from whichever update brings them.
-        const named = event.rawInput !== undefined && (tracked.isInvokeSubagent || (quirks.backgroundWork === true && tracked.name === 'run_command'))
-          ? backgroundTaskName(event.rawInput, tracked.isInvokeSubagent)
-          : ''
-        if (named) tracked.description = named
         // Arguments that arrive late say which tool a use_tool runs, and what a computer use call keeps of them.
         tracked.useToolTarget ??= acpUseToolTarget(tracked.name, tracked.rawInput)
         const cua = acpCuaFields(tracked.name, tracked.rawInput, tracked.useToolTarget)
