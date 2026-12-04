@@ -161,6 +161,22 @@ describe('a new chat in a project', () => {
     expect(permissionChip()).toBe('Permissions: Full access')
   })
 
+  it('the empty thread New thread opened shows the mode last picked here, and its first send sets it and runs in it', async () => {
+    const { useAppStore } = await import('../../src/renderer/stores/appStore')
+    await listModels(['remembers', 'fresh'])
+    const empty = threadRow('empty', { projectId: 'fresh', worktreeEnabled: false, modelOverride: OPUS, settingsRevision: 0 })
+    useAppStore.setState({
+      newThreadPicks: { byComputer: { here: { permissionMode: 'full' } }, latest: {} },
+      projects: [project('fresh')], threads: [empty], activeThreadId: 'empty', messages: [], composerWorkspaceDrafts: {}
+    })
+    const daemon = daemonForSend(empty, { defaultMode: 'accept_edits' })
+    await mountComposer()
+    expect(permissionChip()).toBe('Permissions: Full access')
+    await send('Fix the parser')
+    expect(daemon.calls.find((call) => call[0] === 'applySettings')?.[2]).toEqual({ permissionMode: 'full' })
+    expect(daemon.sentWith()?.[0]).toBe('full')
+  })
+
   it('a project set to follow the profile mode ignores the last pick', async () => {
     const { useAppStore } = await import('../../src/renderer/stores/appStore')
     useAppStore.setState({ newThreadPicks: { byComputer: { here: { permissionMode: 'full' } }, latest: {} } })

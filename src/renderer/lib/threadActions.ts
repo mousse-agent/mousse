@@ -204,7 +204,12 @@ async function openRemoteNoProjectDraft(node: NodeId): Promise<void> {
 async function openNoProjectThread(): Promise<void> {
   const store = useAppStore.getState()
   const thread = findUnstartedThread(draftCandidates(store).filter((entry) => !entry.localOnly))
-  if (thread) return selectThread(thread.id)
+  if (thread) {
+    // An empty thread whose new chat was set to run on another computer, or in a project, runs here with none again.
+    const draft = store.composerWorkspaceDrafts[thread.id]
+    if (draft?.node || draft?.projectId) store.setComposerWorkspaceDraft(thread.id, { worktreeEnabled: false })
+    return selectThread(thread.id)
+  }
   await openComposerDraft({ worktreeEnabled: false }, () => window.mousse.threads.create())
 }
 

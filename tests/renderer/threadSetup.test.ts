@@ -286,4 +286,15 @@ describe('New thread opens on the computer last picked for a new thread', () => 
     await page.createAndSelectNoProjectThread()
     expect(page.useAppStore.getState().lastNewThreadNode).toBeNull()
   })
+
+  it('No project brings an empty thread set to run on that computer back here', async () => {
+    const page = await setup()
+    page.useAppStore.setState({ lastNewThreadNode: 'mac' })
+    await page.createAndSelectThread()
+    expect(page.useAppStore.getState().composerWorkspaceDrafts.empty?.node).toBe('mac')
+
+    await page.createAndSelectNoProjectThread()
+    expect(page.useAppStore.getState().activeThreadId).toBe('empty')
+    expect(page.useAppStore.getState().composerWorkspaceDrafts.empty).toEqual({ worktreeEnabled: false })
+  })
 })
