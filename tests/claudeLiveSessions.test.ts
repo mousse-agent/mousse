@@ -860,6 +860,14 @@ describe('background work', () => {
     await f.turn()
     await vi.waitFor(() => expect(f.host.backgroundTasks).toHaveBeenLastCalledWith('thread', []))
   })
+  it('reports no background task once the process ends with tasks still listed', async () => {
+    const f = fixture()
+    await withHelper(f)
+    expect(f.host.backgroundTasks).toHaveBeenLastCalledWith('thread', [{ id: 'bash-1', kind: 'shell', description: 'task bash-1' }])
+    expect(f.service.stopThread('thread')).toBe('stopped')
+    await vi.waitFor(() => expect(f.host.backgroundTasks).toHaveBeenLastCalledWith('thread', []))
+  })
+
   it('an empty roster before the notification does not end the obligation', async () => {
     const f = fixture()
     await withHelper(f)

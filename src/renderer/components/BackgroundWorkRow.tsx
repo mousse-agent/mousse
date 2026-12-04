@@ -212,7 +212,8 @@ function shownProviderTasks(work: ThreadBackgroundWork | undefined, nativeListed
 /**
  * The provider's own background work: a line for each task it names, titled with its description. A provider that names
  * none gets one line for all of it, left out while a native subagent is listed, since that agent is what it was. The
- * provider's work is stopped as a whole, so a task's line has its own Stop only when it is the only task.
+ * provider's work is stopped as a whole (its process ends, with any native subagent it runs), so a task's line has its
+ * own Stop only when it is the only task and no native subagent is listed; Stop all covers the rest.
  */
 function providerLines(work: ThreadBackgroundWork | undefined, nativeListed: boolean, actions: BackgroundLineActions): BackgroundLine[] {
   if (!work?.providerWork) return []
@@ -229,7 +230,7 @@ function providerLines(work: ThreadBackgroundWork | undefined, nativeListed: boo
       stop: () => actions.stopItem(PROVIDER_BACKGROUND_ID)
     }]
   }
-  const alone = named.length === 1
+  const alone = named.length === 1 && !nativeListed
   return shownProviderTasks(work, nativeListed).map((task): BackgroundLine => {
     // A kind a newer version (on another computer) added reads as a plain task.
     const words = PROVIDER_TASK_WORDS[task.kind] ?? PROVIDER_TASK_WORDS.other

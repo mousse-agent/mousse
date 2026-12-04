@@ -105,12 +105,15 @@ describe('the provider background tasks, by name', () => {
     expect(backgroundHeadline(stripCounts(ended, 0, 0))).toBe('')
   })
 
-  it('a task has its own Stop only while it is the only one, since the provider work stops as a whole', () => {
+  it('a task has its own Stop only while it is the only one and no native subagent runs, since the provider work stops as a whole', () => {
     const stopItem = vi.fn()
     const [only] = backgroundLines([], named([shell('b1')]), { ...actions, stopItem })
     only!.stop!()
     expect(stopItem).toHaveBeenCalledWith(PROVIDER_BACKGROUND_ID)
     expect(backgroundLines([], named([shell('b1'), shell('b2')]), actions).map((line) => line.stop)).toEqual([undefined, undefined])
+    // Stopping it would end the native subagent too.
+    const withNative = backgroundLines([], named([shell('b1')]), actions, { native: [nativeCard('n1', 'working')], inheritedProvider: 'claude' })
+    expect(withNative.find((line) => line.title === 'run b1')!.stop).toBeUndefined()
   })
 
   it('the island above the composer lists each task by its description', async () => {
