@@ -1,5 +1,5 @@
 import { attachLinuxWindowShape } from './linuxWindowShape'
-import { app, BrowserWindow, dialog, globalShortcut, ipcMain, nativeTheme, protocol, session, shell, type WebContents } from 'electron'
+import { app, BrowserWindow, dialog, globalShortcut, ipcMain, nativeTheme, protocol, session, shell, webContents, type WebContents } from 'electron'
 import { homedir } from 'os'
 import { dirname, join } from 'path'
 import { WarmStartCache } from './warmStartCache'
@@ -47,6 +47,8 @@ import {
   MOUSSE_BROWSER_PARTITION,
   profileBrowserPartition
 } from './browser/browserPolicy'
+import { RemoteBrowserSessions, type BrowserProxyAccess } from './browser/remoteBrowserSessions'
+import { remoteBrowserPartition, remotePartitionNode } from '../shared/browser/remoteTabs'
 import { applyAppIcon, getAppIconPath } from './appIcon'
 import {
   attachWindowResumeRecovery,
@@ -184,6 +186,20 @@ function startGuiApp(): void {
   let guiMms: GuiMmsController | null = null
   let connectionLog: GuiConnectionLog | undefined
   let attachedBrowserHost: AttachedBrowserHost | undefined
+  // Tabs of a thread on another computer: their loopback goes to that computer, through the daemon's proxy for it.
+  const remoteBrowsers = new RemoteBrowserSessions(
+    {
+      sessionFor: (partition) => session.fromPartition(partition),
+      contentsById: (id) => webContents.fromId(id) ?? undefined
+    },
+    (event, details) => console.warn(`[browser] ${event}`, details)
+  )
+  app.on('login', (event, _contents, _details, authInfo, callback) => {
+    const access = remoteBrowsers.credentialsFor(authInfo)
+    if (!access) return
+    event.preventDefault()
+    callback(access.username, access.password)
+  })
   let settings: SettingsStore | null = null
   let isQuitting = false
   let bootstrapComplete = false
@@ -496,7 +512,22 @@ function startGuiApp(): void {
         event.preventDefault()
         return
       }
-      webPreferences.partition = profileBrowserPartition(boundProfile)
+      // A tab of a thread on another computer asks for that computer's session (the renderer names it); the node in
+      // it is checked here, and the daemon checks it is a paired computer before it gives a proxy.
+      const remoteNode = remotePartitionNode(boundProfile, webPreferences.partition)
+      webPreferences.partition = remoteNode
+        ? remoteBrowserPartition(boundProfile, remoteNode)
+        : profileBrowserPartition(boundProfile)
+      if (remoteNode && mainWindow) {
+        const owner = mainWindow.webContents
+        const controller = guiMms
+        remoteBrowsers.attach(webPreferences.partition, async () => {
+          if (!controller) throw new Error('The service is not connected')
+          return controller.runWithSender(owner, () =>
+            controller.request<BrowserProxyAccess>('netEngine.browserProxy', { node: remoteNode })
+          )
+        })
+      }
       delete webPreferences.enableBlinkFeatures
       webPreferences.nodeIntegration = false
       webPreferences.contextIsolation = true
@@ -506,6 +537,12 @@ function startGuiApp(): void {
     browserOwner.webContents.on('did-attach-webview', (_event, guest) => {
       if (adoptAppletWebview(browserOwner.webContents, guest)) return
       configureBrowserPopupPolicy(guest, browserOwner)
+      // A remote tab whose proxy stopped answering asks for it again, and loads the page once it has it.
+      const guestPartition = remoteBrowsers.partitionOf(guest.session)
+      if (guestPartition)
+        guest.on('did-fail-load', (_event, errorCode, _description, url, isMainFrame) =>
+          remoteBrowsers.loadFailed(guestPartition, guest.id, errorCode, url, isMainFrame)
+        )
       attachedBrowserHost?.observeGuest(browserOwner.webContents, guest)
       attachGuestShortcuts(guest, browserOwner.webContents)
     })

@@ -145,12 +145,20 @@ export function routeLink(href: string, context?: { threadId?: string; projectId
   }
   if (route.kind === 'web') {
     const store = useAppStore.getState()
-    // A thread of another computer names a server of that computer by `localhost`: opened here it reaches this one.
+    // A thread of another computer names a server of that computer by `localhost`. A tab of that thread reaches it
+    // (its loopback goes to that computer); any other way of opening it here would reach this computer's own.
     const linkThreadId = context?.threadId ?? (store.sidebarMode === 'chats' ? null : store.activeThreadId)
     const node = linkThreadId ? store.threads.find((thread) => thread.id === linkThreadId)?.node : undefined
-    if (node && isLoopbackUrl(route.url)) {
-      const computer = useComputersStore.getState().byNode[node]?.name ?? UNKNOWN_COMPUTER_NAME
-      showToast({ key: 'remote-loopback-link', message: `This server runs on ${computer}. Open it there.`, detail: route.url })
+    if (node && linkThreadId && isLoopbackUrl(route.url)) {
+      if (store.sidebarMode === 'chats') {
+        const computer = useComputersStore.getState().byNode[node]?.name ?? UNKNOWN_COMPUTER_NAME
+        showToast({ key: 'remote-loopback-link', message: `This server runs on ${computer}. Open it from its thread.`, detail: route.url })
+        return true
+      }
+      const tabId = store.addBrowserTab(linkThreadId)
+      store.updateBrowserTab(tabId, { url: route.url, title: route.url })
+      store.setActiveBrowserTab(linkThreadId, tabId)
+      store.openSurfaceKind('browser')
       return true
     }
     // In Chats (a bot's or an agent chat) the Browser or Pull Request panel would swap the chat for the Projects

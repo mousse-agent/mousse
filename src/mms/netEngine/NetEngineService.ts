@@ -65,6 +65,9 @@ import { deviceStateOf } from '../../shared/netEngine/computerStatus'
 import type { BridgeClient, EngineClient } from './session/client'
 import type { UpdateThereParams } from '../updates/askUpdate'
 import { reachForEditor, updateThereGated, type StatusGate } from './gatedCalls'
+import { LOOPBACK_TUNNEL_FEATURE } from '../../shared/net/tunnel'
+import { LoopbackBrowserProxy, type BrowserProxyAccess } from './browserProxy'
+import type { LoopbackClientTunnel, LoopbackTarget } from './loopback'
 import type { EngineConnection, EngineStream } from './session/transport'
 import { AppChannel, helperCode, type AppPipe } from './helper/appChannel'
 import { EngineHelper } from './helper/connections'
@@ -231,6 +234,55 @@ export class NetEngineService implements EngineDirectoryPort {
   editorTest?: EngineEditorTestOptions
   /** The pairings the editor aliases were last told of. */
   private aliasedComputers?: string
+  /** The browser proxy of each paired computer a window asked for (`browserProxy`), until the engine stops. */
+  private readonly browserProxies = new Map<NodeId, Promise<LoopbackBrowserProxy>>()
+
+  /**
+   * What a window gives the browser session of tabs that show a thread of `node`: the port of a proxy on this
+   * computer's `127.0.0.1` that carries each loopback connection to `node`'s own loopback, and its credentials. Started
+   * on first use, one per computer. For this computer's windows only (never routed, never in the renderer's methods).
+   */
+  async browserProxy(node: NodeId): Promise<BrowserProxyAccess> {
+    const started = this.require()
+    if (!started.peers.get(node)) throw new NetError('bad_request', 'Unknown computer.')
+    let proxy = this.browserProxies.get(node)
+    if (!proxy) {
+      const starting = LoopbackBrowserProxy.start({
+        open: (target, signal) => this.openLoopback(node, target, signal),
+        computerName: () => this.started?.peers.get(node)?.name || 'The other computer'
+      })
+      proxy = starting
+      this.browserProxies.set(node, starting)
+      starting.catch(() => {
+        if (this.browserProxies.get(node) === starting) this.browserProxies.delete(node)
+      })
+    }
+    return (await proxy).access()
+  }
+
+  /**
+   * Opens a loopback tunnel to `target` on `node`, once the computer's status lets a call through (as an editor
+   * connection waits). Rejects with a `TunnelError`; never opens anything on this computer.
+   */
+  async openLoopback(node: NodeId, target: LoopbackTarget, signal?: AbortSignal): Promise<LoopbackClientTunnel> {
+    const started = this.started
+    if (!started) throw new TunnelError('offline')
+    await reachForEditor(this.gate(), node, signal)
+    if (this.started !== started || !started.peers.serving(node)) throw new TunnelError('offline')
+    let client: ReturnType<typeof started.sessions.client>
+    try {
+      client = started.sessions.client(node)
+    } catch {
+      throw new TunnelError('offline')
+    }
+    return started.editor.loopback.open(started.editor.clientLink(node, client), target, signal)
+  }
+
+  private closeBrowserProxies(): void {
+    for (const proxy of this.browserProxies.values()) void proxy.then((started) => started.close(), () => undefined)
+    this.browserProxies.clear()
+  }
+
   /** The pairings an editor can open a folder on: every serving one, by its name. */
   private editorComputers(): Array<{ node: NodeId; name: string }> {
     return (this.started?.peers.all() ?? [])
@@ -413,6 +465,7 @@ export class NetEngineService implements EngineDirectoryPort {
     this.problem = undefined
     // Turned off by the person: editor tunnels end, and what the endpoint started for any device stops.
     this.started?.editor.tunnels.endAll('net_off')
+    this.started?.editor.loopback.endAll('net_off')
     await this.stop()
     this.changed()
   }
@@ -2263,7 +2316,11 @@ export class NetEngineService implements EngineDirectoryPort {
       blocked: (node) => rt.policy.get(node).blocked,
       connected: (node) => sessions.serving(node),
       workOnThreads: () => net.nodePolicyConfig().workOnThreads !== false,
-      editor: (node) => rt.policy.get(node).editor
+      editor: (node) => rt.policy.get(node).editor,
+      terminal: (node) => {
+        const policy = rt.policy.get(node)
+        return policy.work && policy.terminal
+      }
     }
     const editor = new EngineEditor({
       rt,
@@ -2274,6 +2331,7 @@ export class NetEngineService implements EngineDirectoryPort {
           .all()
           .map((row) => row.localId)
           .filter((node) => engineEditorRefusal(rights, node) === undefined),
+      saysLoopback: (node) => sessions.says(node, LOOPBACK_TUNNEL_FEATURE) === true,
       useSystemSsh: () => net.editorUsesSystemSsh(),
       onFirstOpen: (node) => net.editorFirstOpened(node),
       ...(this.editorTest ? { test: this.editorTest } : {})
@@ -2560,6 +2618,9 @@ export class NetEngineService implements EngineDirectoryPort {
     this.options.net.setEngineEditor(undefined)
     // An ordinary end (a quit, a restart): editor servers keep running, as when an SSH server restarts.
     started.editor.tunnels.endAll('net_off', false)
+    // Browser tabs of other computers' threads lose their proxies; a window asks for new ones when it needs them.
+    started.editor.loopback.endAll('net_off')
+    this.closeBrowserProxies()
     if (this.stuckTimer) clearTimeout(this.stuckTimer)
     this.stuckTimer = undefined
     this.since.clear()

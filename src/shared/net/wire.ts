@@ -14,7 +14,7 @@ import type {
 } from './ids'
 import type { Base64Url, NodePublicKeys, Signed } from './identity'
 import type { SnapshotReason, StoredRecord, StreamDescriptor, StreamHead } from './streams'
-import type { TunnelHostKey, TunnelKind, TunnelReason } from './tunnel'
+import type { LoopbackTunnelHost, TunnelHostKey, TunnelKind, TunnelReason } from './tunnel'
 
 /**
  * Sync protocol messages. Each mux message is one JSON header, optionally
@@ -371,21 +371,29 @@ export type SpaceJoinResultMessage =
   | { t: 'space.join.result'; space: SpaceId; error: WireError }
 
 /**
- * Editor tunnels (`tunnel.v1`): a byte stream from the caller to ONE fixed far end on the computer that
- * answers, its own SSH server. The caller names no host and no port; `kind` is the only choice it has and
- * `ssh` the only value. The ids are chosen by the opener (128 random bits), so both computers may open
- * tunnels to each other on one session.
+ * Tunnels (`tunnel.v1`): a byte stream from the caller to ONE far end on the computer that answers. An editor
+ * tunnel (`ssh`) names no host and no port: its far end is that computer's own SSH server. A `loopback` tunnel
+ * (a browser connection, only to a computer that says `loopback-tunnel` in its hello) names a port, and at most
+ * which loopback address: its far end is that port on the answering computer's own loopback, never another host.
+ * The ids are chosen by the opener (128 random bits), so both computers may open tunnels to each other on one session.
  */
 export interface TunnelOpenMessage {
   t: 'tunnel.open'
   tunnel: string
   kind: TunnelKind
+  /** `loopback` only, and required there. */
+  port?: number
+  /** `loopback` only: `127.0.0.1` or `::1`. Absent: either, in that order. */
+  host?: LoopbackTunnelHost
 }
-/** The far end is connected. Carries the public host keys of the SSH server the computer vouches for. */
+/**
+ * The far end is connected. An editor tunnel carries the public host keys of the SSH server the computer vouches
+ * for; a `loopback` tunnel carries none.
+ */
 export interface TunnelOpenedMessage {
   t: 'tunnel.opened'
   tunnel: string
-  hostKeys: TunnelHostKey[]
+  hostKeys?: TunnelHostKey[]
 }
 /** Parts: one piece of the byte stream. `end` says the sender will send no more (an empty piece is allowed then). */
 export interface TunnelDataMessage {
