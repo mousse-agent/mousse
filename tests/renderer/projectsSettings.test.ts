@@ -16,10 +16,14 @@ import type { Project } from '../../src/shared/types'
 it('opens on the chosen project and saves the permission to exactly the selected projects', async () => {
   const projects: Project[] = [
     { id: 'one', name: 'One', order: 0, path: '/one', createdAt: '', repositories: [] },
-    { id: 'two', name: 'Two', order: 1, path: '/two', createdAt: '', repositories: [] }
+    { id: 'two', name: 'Two', order: 1, path: '/two', createdAt: '', repositories: ['example/two'] }
   ]
   const previous = useAppStore.getState()
-  const request = vi.fn(async (method: string, params: { projectId: string; permissionMode: 'full' | null }) => {
+  let rejectRepositorySave!: (error: Error) => void
+  const request = vi.fn(async (method: string, params: { projectId: string; permissionMode: 'full' | null; repositories?: string[] }) => {
+    if (method === 'projects.setSettings' && params.repositories) {
+      return new Promise((_resolve, reject) => { rejectRepositorySave = reject })
+    }
     if (method === 'projects.setSettings') {
       const updated = useAppStore.getState().projects.map((project) => project.id === params.projectId
         ? { ...project, threadDefaults: { permissionMode: params.permissionMode } } : project)
@@ -45,6 +49,16 @@ it('opens on the chosen project and saves the permission to exactly the selected
     await act(async () => { root.render(createElement(ProjectsSettings)) })
     expect(host.querySelector('[aria-label="Project"]')?.textContent).toContain('Two')
     expect(host.querySelector('[aria-label="Default permission mode"]')?.textContent).toContain('Inherit')
+
+    await act(async () => { host.querySelector<HTMLButtonElement>('[aria-label="Edit example/two"]')!.click() })
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!
+    await act(async () => { dialog.querySelector<HTMLButtonElement>('button[type="submit"]')!.click() })
+    await act(async () => { dialog.click() })
+    expect(dialog.isConnected).toBe(true)
+    await act(async () => { rejectRepositorySave(new Error('Repository save failed')) })
+    expect(dialog.querySelector('[role="alert"]')?.textContent).toContain('Repository save failed')
+    await act(async () => { dialog.click() })
+    expect(dialog.isConnected).toBe(false)
 
     await choose('Default permission mode', 'Inherit')
     expect(request).toHaveBeenCalledWith('projects.setSettings', { projectId: 'two', permissionMode: null })

@@ -430,7 +430,7 @@ function RepositoryDialog({ name, onSave, onDelete, onClose }: {
     if (!busy && repository) void finish(() => onSave(repository))
   }
   return (
-    <Modal open title={name ? 'Edit repository' : 'Add repository'} onClose={onClose} closeDisabled={busy} className="settings-scope"
+    <Modal open title={name ? 'Edit repository' : 'Add repository'} onClose={() => { if (!busy) onClose() }} closeDisabled={busy} className="settings-scope"
       footer={<>
         {onDelete && <button type="button" className="settings-icon-btn" aria-label="Remove repository" title="Remove repository"
           disabled={busy} onClick={() => void finish(onDelete)}><Trash2 size={14} /></button>}
