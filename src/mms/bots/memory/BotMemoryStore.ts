@@ -161,6 +161,26 @@ const SEARCH_KIND_SQL: Record<Exclude<BotMemorySearchKind, 'memory'>, string> = 
   tool: "(j.kind IN ('tool_call','tool_result'))"
 }
 
+/**
+ * The refusal of a save that does not fit: how many estimated tokens to free, each entry's size, and the ways to make
+ * room, so the bot can act on it instead of dropping what the owner asked it to keep.
+ */
+function overCap(kind: BotMemoryKind, entries: readonly BotMemoryEntry[], room: number, needed: number, size: number, replaced: BotMemoryVersion | undefined, absorbed: readonly BotMemoryVersion[]): Extract<BotMemorySaveResult, { error: 'over_cap' }> {
+  const [label, name, entry] = kind === 'owner' ? ['owner', 'Owner memory', 'owner'] : kind === 'note' ? ['notes', 'Notes', 'note'] : ['run notes', 'Run notes', 'run note']
+  const freed = [replaced, ...absorbed].filter((version): version is BotMemoryVersion => !!version)
+  const growth = freed.length
+    ? ` Only the growth counts: ${freed.map((version) => `${memoryRef(version.id, version.version)} (${estimateTokens(version.text ?? '')})`).join(' + ')} ${freed.length > 1 ? 'become' : 'becomes'} ${size}.`
+    : ''
+  return {
+    error: 'over_cap',
+    reason: `${name} would go ${needed} over its room of ${room} (sizes are estimated tokens, about 4 characters each; this entry is ${size}).${growth} `
+      + `Free at least ${needed}: say it shorter, replace a longer ${entry} entry with shorter text (replaces: its ref), or combine ${entry} entries into this one (merges: their refs). core lists each ${entry} entry with its tokens.`,
+    gauge: memoryGauge(label, usedTokens(entries), room),
+    needed,
+    core: entries.map((item) => ({ id: item.id, ref: item.ref, text: item.text ?? '', tokens: estimateTokens(item.text ?? '') }))
+  }
+}
+
 function parseJson(value: unknown): Record<string, unknown> | null {
   if (typeof value !== 'string') return null
   try {
@@ -902,12 +922,10 @@ export class BotMemoryStore {
       }
       const active = this.active(botId)
       const others = active.filter((entry) => entry.kind === kind && entry.id !== replaced?.id && !absorbed.has(entry.id))
-      if (usedTokens(others) + estimateTokens(text) > BOT_MEMORY_CAPS[kind])
-        return {
-          error: 'over_cap',
-          gauge: memoryGauge(kind === 'run_note' ? 'run notes' : kind === 'owner' ? 'owner' : 'notes', usedTokens(active.filter((entry) => entry.kind === kind)), BOT_MEMORY_CAPS[kind]),
-          core: active.filter((entry) => entry.kind === kind).map((entry) => ({ id: entry.id, ref: entry.ref, text: entry.text ?? '' }))
-        }
+      const room = BOT_MEMORY_CAPS[kind]
+      const size = estimateTokens(text)
+      if (usedTokens(others) + size > room)
+        return overCap(kind, active.filter((entry) => entry.kind === kind), room, usedTokens(others) + size - room, size, replaced, [...absorbed.values()])
       const at = this.now()
       const id = replaced?.id ?? `m${num(this.get('SELECT COALESCE(MAX(CAST(substr(id, 2) AS INTEGER)), 0) + 1 AS next FROM bot_memories WHERE bot_id = ?', botId)!.next)!}`
       const version = (replaced?.version ?? 0) + 1
