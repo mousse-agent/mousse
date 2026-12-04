@@ -146,6 +146,22 @@
       "expiresAt": "2026-12-04T14:29:30.046Z"
     },
     {
+      "task": "issue-2706-remote-loopback",
+      "session": "Animatrix-82a7e1",
+      "machine": "Animatrix",
+      "branch": "issue-2706-remote-loopback",
+      "paths": [
+        "src/mms/netEngine/loopback.ts",
+        "src/mms/netEngine/browserProxy.ts",
+        "src/mms/netEngine/editor.ts",
+        "src/main/browser/remoteBrowserSessions.ts",
+        "src/shared/browser/remoteTabs.ts",
+        "src/shared/net/tunnel.ts"
+      ],
+      "claimedAt": "2026-12-04T18:38:35.265Z",
+      "expiresAt": "2026-12-04T20:38:35.265Z"
+    },
+    {
       "task": "issue-2706-thread-browser-remote",
       "session": "Animatrix-65a9c6",
       "machine": "Animatrix",
