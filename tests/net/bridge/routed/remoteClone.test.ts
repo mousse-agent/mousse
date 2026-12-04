@@ -153,10 +153,15 @@ describe('Clone on another computer', () => {
     const path = join(folder, 'action-project-checkout')
     mkdirSync(sourcePath)
     mkdirSync(path)
+    execFileSync('git', ['init', '-q'], { cwd: path })
+    execFileSync('git', ['remote', 'add', 'origin', 'https://github.com/example/actions.git'], { cwd: path })
     const source = t.caller.projects.openProject(sourcePath)
     const { project } = await t.dispatch('projects.open', { node: t.node, path, checkoutLink: { id: source.id, name: source.name } })
     const projectId = project.id
     const ownerId = t.owner.projects.listProjects().find((entry) => entry.path === path)!.id
+    const projectRow = async () => (await t.dispatch('projects.list', {})).projects.find((entry: { id: string }) => entry.id === projectId)
+    await vi.waitFor(async () => expect((await projectRow())?.repositoryOrigin).toMatch(/^origin_/), { timeout: 15_000 })
+    const origin = (await projectRow()).repositoryOrigin
     const action = { id: 'legacy-action', label: 'Review changes', kind: 'send-current', payload: 'Review this diff', createdAt: '2026-12-04', updatedAt: '2026-12-04' }
 
     await t.dispatch('projects.setSettings', { projectId, quickAction: { op: 'import', action } })
@@ -167,7 +172,7 @@ describe('Clone on another computer', () => {
     await vi.waitFor(async () => {
       const { projects } = await t.dispatch('projects.list', {})
       expect(projectGroupIds(projects).get(projectId)).toBe(source.id)
-      expect(projects.find((entry: { id: string }) => entry.id === projectId)?.quickActionsVersion).toBe(edited.version)
+      expect(projects.find((entry: { id: string }) => entry.id === projectId)).toMatchObject({ quickActionsVersion: edited.version, repositoryOrigin: origin })
     }, { timeout: 15_000 })
     expect((await snapshot()).actions[0]?.label).toBe('Review current changes')
 

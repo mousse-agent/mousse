@@ -176,7 +176,9 @@ export const useQuickActionsStore = create<QuickActionsState>((set, get) => {
         const importing = (async () => {
           for (const action of legacy) {
             if (useAppStore.getState().profileId !== profileId) break
-            await changeProject(profileId, projectId, { op: 'import', action })
+            const compatible = readProjectQuickAction(action)
+            if (!compatible) continue
+            await changeProject(profileId, projectId, { op: 'import', action: compatible })
             forgetLegacy(profileId, projectId, action.id)
           }
         })().catch(() => undefined).finally(() => { imports.delete(key) })

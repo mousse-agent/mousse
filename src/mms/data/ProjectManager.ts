@@ -36,6 +36,10 @@ export class ProjectManager {
     this.projects = this.loadProjects()
     this.actionsPath = join(homeDir, 'project-quick-actions.json')
     this.actions = this.loadActions()
+    for (const project of this.projects) {
+      const version = this.actions[project.id]?.version
+      if (version !== undefined) project.quickActionsVersion = version
+    }
   }
 
   setThreadStore(store: ThreadDataStore): void {
@@ -43,10 +47,7 @@ export class ProjectManager {
   }
 
   listProjects(): Project[] {
-    return this.sortProjects(this.projects.map((project) => {
-      const version = this.actions[project.id]?.version
-      return version === undefined ? project : { ...project, quickActionsVersion: version }
-    }))
+    return this.sortProjects([...this.projects])
   }
 
   getProject(id: string): Project | undefined {
@@ -296,6 +297,8 @@ export class ProjectManager {
     }
     atomicWriteJsonSync(this.actionsPath, { ...this.actions, [id]: next })
     this.actions[id] = next
+    // Keep the project object that owns the cached repository origin.
+    this.getProject(id)!.quickActionsVersion = next.version
     return next
   }
 
@@ -357,7 +360,7 @@ export class ProjectManager {
   }
 
   private persist(): void {
-    atomicWriteJsonSync(this.projectsPath, this.projects)
+    atomicWriteJsonSync(this.projectsPath, this.projects.map(({ quickActionsVersion: _version, ...project }) => project))
   }
 
   private sortProjects(projects: Project[]): Project[] {

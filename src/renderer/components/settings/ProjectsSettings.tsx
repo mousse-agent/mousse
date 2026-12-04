@@ -5,12 +5,12 @@ import type { ProjectSettingsChange } from '../../../shared/projectThreadDefault
 import type { Project } from '../../../shared/types'
 import { runWithToast } from '../../lib/actionToast'
 import { attachCheckout } from '../../lib/attachCheckout'
-import { computerComposerOptions, readComputerModels, useComputerComposerOptions } from '../../lib/computerModels'
+import { computerComposerOptions, readComputerModels } from '../../lib/computerModels'
 import { isOtherComputer, UNKNOWN_COMPUTER_NAME, useComputers } from '../../lib/computers'
 import { errorText, ipcErrorLine } from '../../lib/errorText'
 import { FloatingPortal } from '../../lib/floatingLayer'
 import { Folder, GitHub, Monitor, Pencil, Plus, Trash2 } from '../../lib/icons'
-import { pickerProviders, projectScope, useProviderSnapshots } from '../../lib/providerSnapshots'
+import { useProjectModelOptions } from '../../lib/projectModelChoices'
 import { groupProjects, type ProjectGroup } from '../../lib/projectGroups'
 import { takePendingSettingsProject } from '../../lib/settingsNavigation'
 import { PermissionModeLabel } from '../../lib/permissionModeIcon'
@@ -44,12 +44,15 @@ type CheckoutPicker =
   | { kind: 'add'; node: string }
 
 const ALL = '*'
-const permissionSetting = (project: Project) => project.threadDefaults?.permissionMode ??
-  (project.threadDefaults?.permissionMode === undefined && project.newThread?.permissionMode ? 'last-used' : 'inherit')
+const permissionSetting = (project: Project) => {
+  const mode = project.threadDefaults?.permissionMode
+  if (mode === undefined) return project.newThread?.permissionMode ? 'last-used' : 'unset'
+  return mode ?? 'inherit'
+}
 const workspaceSetting = (project: Project) => {
   const value = project.threadDefaults?.worktreeEnabled
-  return value === undefined && project.newThread?.worktreeEnabled !== undefined
-    ? 'last-used' : value == null ? 'inherit' : value ? 'worktree' : 'checkout'
+  if (value === undefined) return project.newThread?.worktreeEnabled === undefined ? 'unset' : 'last-used'
+  return value === null ? 'inherit' : value ? 'worktree' : 'checkout'
 }
 
 function commonValue<T>(values: readonly T[]): T | undefined {
@@ -94,19 +97,19 @@ export function ProjectsSettings() {
   const otherComputers = devices.filter(isOtherComputer)
   return (
     <section id="projects" className="settings-section project-settings">
-      <SettingsGroup title="Scope" action={
+      <div className="project-settings-scope">
         <ComputerPicker value={computer} onChange={setComputer} allComputersValue={ALL}
           computers={otherComputers.map((device) => ({
             node: device.node,
             name: device.name,
             ...(device.state === 'open' ? {} : { note: 'offline' })
           }))} />
-      }>
-        <SettingsRow title="Project" control={
+        <span className="prov-scope project-settings-scope-project">
+          <span className="prov-scope-label">{otherComputers.length ? 'in project' : 'Project'}</span>
           <Select size="small" ariaLabel="Project" value={selected?.id ?? (projectId === ALL ? ALL : undefined)} placeholder="Project unavailable" onChange={setProjectId} filterAfter={8}
             options={[{ value: ALL, label: 'All projects' }, ...projectOptions.map((group) => ({ value: group.id, label: group.project.name }))]} />
-        } />
-      </SettingsGroup>
+        </span>
+      </div>
       <ProjectSettingsFields key={JSON.stringify([selected?.id, computer, selectedComputer?.id])}
         group={selected} project={selectedComputer} targets={editable} unavailable={targets.length - editable.length} />
     </section>
@@ -133,16 +136,16 @@ function ProjectSettingsFields({ group, project, targets, unavailable }: {
   const [nameChanged, setNameChanged] = useState(false)
   const [failure, setFailure] = useState('')
   const [saving, setSaving] = useState(false)
-  const modelValues = targets.map((target) => target.threadDefaults?.model)
-  const modelMixed = new Set(modelValues.map((model) => JSON.stringify(model))).size > 1
-  const defaultModel = modelMixed ? undefined : modelValues[0]
+  const modelValues = targets.map((target) => target.threadDefaults?.model ??
+    (target.threadDefaults?.model === undefined && target.newThread?.model ? 'last-used' : null))
+  const modelMixed = new Set(modelValues.map((model) =>
+    typeof model === 'object' && model ? JSON.stringify([model.llmProvider, model.model, model.effort]) : model)).size > 1
+  const defaultModel = !modelMixed && typeof modelValues[0] === 'object' ? modelValues[0] : undefined
   const workspace = commonValue(targets.map(workspaceSetting)) ?? 'mixed'
   const permission = commonValue(targets.map(permissionSetting)) ?? 'mixed'
   const targetNodes = [...new Set(targets.map((target) => target.node))]
   const modelNode = targetNodes.length === 1 ? targetNodes[0] as NodeId | undefined : undefined
-  const { snapshots } = useProviderSnapshots(projectScope(project?.node ? undefined : project?.id))
-  const remote = useComputerComposerOptions(modelNode)
-  const providers = modelNode ? pickerProviders(undefined, remote.providers) : pickerProviders(snapshots, [])
+  const modelOptions = useProjectModelOptions(targets)
   const nameId = useId()
   const remoteNodes = JSON.stringify(targetNodes.filter(Boolean))
   const [permissionLimits, setPermissionLimits] = useState<{ nodes: string; limits: PermissionMode[] }>()
@@ -192,9 +195,12 @@ function ProjectSettingsFields({ group, project, targets, unavailable }: {
       setSaving(false)
     }
   }
-  const updateSettings = (change: ProjectSettingsChange, projects: readonly Project[] = targets) => save(async () => {
-    const results = await Promise.allSettled(projects.map((target) =>
-      window.mousse.platformRequest.request('projects.setSettings', { projectId: target.id, ...change })))
+  const updateSettings = (change: ProjectSettingsChange | ((target: Project) => ProjectSettingsChange), projects: readonly Project[] = targets) => save(async () => {
+    const results = await Promise.allSettled(projects.map(async (target) =>
+      window.mousse.platformRequest.request('projects.setSettings', {
+        projectId: target.id,
+        ...(typeof change === 'function' ? change(target) : change)
+      })))
     const failures = results.flatMap((result, index) => result.status === 'rejected'
       ? [`${projects[index]!.name} · ${computerName(projects[index]!.node)}: ${ipcErrorLine(result.reason) || errorText(result.reason)}`] : [])
     if (failures.length) throw new Error(failures.join('\n'))
@@ -251,24 +257,30 @@ function ProjectSettingsFields({ group, project, targets, unavailable }: {
       <SettingsGroup title="New threads">
         {targets.length === 0 ? <SettingsRow description="No available checkouts" /> : <>
         {unavailable > 0 && <SettingsRow description="Offline checkouts will be skipped." />}
-        {targetNodes.length === 1 ? <SettingsRow title="Default model" control={
+        <SettingsRow title="Default model"
+          description={modelOptions.error ? 'Could not read models for the selected scope.' :
+            !modelOptions.loading && !modelOptions.providers.length && targets.length > 1 ? 'No model is available for every selected checkout.' : undefined}
+          control={
           <SettingsModelPicker
-            providers={providers}
+            providers={modelOptions.providers}
             providerId={defaultModel?.llmProvider ?? ''}
             instanceId={defaultModel?.instanceId}
             modelId={defaultModel?.model ?? ''}
             effort={defaultModel?.effort}
             offeredBy={modelNode ? computerName(modelNode) : undefined}
-            placeholder={modelMixed ? 'Mixed' : defaultModel === undefined && project?.newThread?.model ? 'Last used' : 'Inherit'}
+            placeholder={modelMixed ? 'Mixed' : modelValues[0] === 'last-used' ? 'Last used' : 'Inherit'}
             ariaLabel="Default model"
             disabled={saving}
-            clear={{ label: 'Inherit', active: defaultModel === null, onClear: () => applySettings({ model: null }) }}
-            onSelect={(llmProvider, pick, instanceId) => applySettings({ model: { llmProvider, ...pick, ...(instanceId ? { instanceId } : {}) } })}
+            clear={{ label: 'Inherit', active: !modelMixed && modelValues[0] === null, onClear: () => applySettings({ model: null }) }}
+            onSelect={(providerId, pick, instanceId) => {
+              void updateSettings((target) => ({ model: modelOptions.selectionFor(target.id, providerId, pick, instanceId) }))
+                .catch(() => undefined)
+            }}
           />
-        } /> : <SettingsRow title="Default model" description="Choose one computer to set its default model." />}
+        } />
         <SettingsRow title="Default permission mode" anchor="projects-permission-mode" control={
           <Select size="small" ariaLabel="Default permission mode" disabled={saving}
-            value={permission} placeholder="Mixed"
+            value={permission} placeholder={permission === 'unset' ? 'Inherit' : 'Mixed'}
             options={[
               { value: 'inherit', label: 'Inherit' },
               ...(permission === 'last-used' ? [{ value: 'last-used', label: 'Last used', disabled: true }] : []),
@@ -286,7 +298,7 @@ function ProjectSettingsFields({ group, project, targets, unavailable }: {
           />
         } />
         <SettingsRow title="Workspace" control={
-          <Select size="small" ariaLabel="Workspace" disabled={saving} value={workspace} placeholder="Mixed"
+          <Select size="small" ariaLabel="Workspace" disabled={saving} value={workspace} placeholder={workspace === 'unset' ? 'Inherit' : 'Mixed'}
             options={workspace === 'last-used' ? [{ value: 'last-used', label: 'Last used', disabled: true }, ...WORKSPACES] : WORKSPACES}
             onChange={(value) => {
               if (value !== 'last-used') applySettings({ worktreeEnabled: value === 'inherit' ? null : value === 'worktree' })

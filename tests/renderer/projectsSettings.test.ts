@@ -2,6 +2,10 @@
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { expect, it, vi } from 'vitest'
+import { newId } from '../../src/shared/net'
+import { qualifyId } from '../../src/shared/threadRef'
+import { useComputersStore } from '../../src/renderer/lib/computers'
+import { model, snapshot } from '../providerSnapshotFixture'
 import { ProjectsSettings } from '../../src/renderer/components/settings/ProjectsSettings'
 import { openProjectSettings, takePendingSettingsSection } from '../../src/renderer/lib/settingsNavigation'
 import { useAppStore } from '../../src/renderer/stores/appStore'
@@ -42,6 +46,8 @@ it('opens on the chosen project and saves the permission to exactly the selected
     expect(host.querySelector('[aria-label="Project"]')?.textContent).toContain('Two')
     expect(host.querySelector('[aria-label="Default permission mode"]')?.textContent).toContain('Inherit')
 
+    await choose('Default permission mode', 'Inherit')
+    expect(request).toHaveBeenCalledWith('projects.setSettings', { projectId: 'two', permissionMode: null })
     await choose('Default permission mode', 'Full access')
     expect(useAppStore.getState().projects.map((project) => project.threadDefaults?.permissionMode)).toEqual([undefined, 'full'])
     await choose('Project', 'All projects')
@@ -52,6 +58,61 @@ it('opens on the chosen project and saves the permission to exactly the selected
     host.remove()
     takePendingSettingsSection()
     useAppStore.setState(previous)
+    Reflect.deleteProperty(window, 'mousse')
+    vi.unstubAllGlobals()
+  }
+})
+
+it('keeps both scope pickers together and saves a shared model using each checkout’s provider', async () => {
+  const node = newId('node')
+  const localId = 'local'
+  const remoteId = qualifyId(node, 'remote')
+  const projects: Project[] = [
+    { id: localId, name: 'Website', order: 0, path: '/local', createdAt: '', repositories: [] },
+    { id: remoteId, node, checkoutOf: localId, name: 'Website', order: 1, path: '/remote', createdAt: '', repositories: [] }
+  ]
+  const previous = useAppStore.getState()
+  const oldComputers = useComputersStore.getState()
+  const request = vi.fn(async () => ({}))
+  const shared = model('shared', { label: 'Shared model' })
+  const snapshots = vi.fn(async () => [snapshot({
+    instanceId: 'local-claude',
+    models: { entries: [shared, model('local-only', { label: 'Local only' })] }
+  })])
+  const remote = vi.fn(async () => [snapshot({
+    instanceId: 'remote-claude',
+    models: { entries: [shared, model('remote-only', { label: 'Remote only' })] }
+  })])
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+  Object.assign(window, { mousse: { providers: { snapshots, remote }, platformRequest: { request } } })
+  useAppStore.setState({ projects, profileReady: false })
+  useComputersStore.setState({ devices: [{ node, name: 'Studio PC', state: 'open', kind: 'computer' }] as typeof oldComputers.devices })
+  openProjectSettings(localId)
+  const host = document.createElement('div')
+  document.body.append(host)
+  const root = createRoot(host)
+  try {
+    await act(async () => { root.render(createElement(ProjectsSettings)) })
+    expect(host.textContent).not.toContain('Choose one computer')
+    expect(host.textContent).not.toContain('Scope')
+    expect(host.querySelector('[aria-label="Computer"]')?.textContent).toContain('All computers')
+    expect(host.querySelector('[aria-label="Project"]')?.textContent).toContain('Website')
+    expect(remote).toHaveBeenCalledWith(node, 'providers.snapshots', { scope: { kind: 'project', projectId: 'remote' } })
+
+    await act(async () => { host.querySelector<HTMLButtonElement>('[aria-label^="Default model:"]')!.click() })
+    const options = [...document.querySelectorAll<HTMLElement>('[role="option"]')]
+    const common = options.find((item) => item.textContent?.includes('Shared model'))
+    expect(options.map((item) => item.textContent).join(' ')).not.toMatch(/Local only|Remote only/)
+    expect(common).toBeDefined()
+    await act(async () => { common!.click() })
+    expect(request).toHaveBeenCalledWith('projects.setSettings', { projectId: localId, model: expect.objectContaining({ model: 'shared', instanceId: 'local-claude' }) })
+    expect(request).toHaveBeenCalledWith('projects.setSettings', { projectId: remoteId, model: expect.objectContaining({ model: 'shared', instanceId: 'remote-claude' }) })
+  } finally {
+    act(() => root.unmount())
+    host.remove()
+    takePendingSettingsSection()
+    useAppStore.setState(previous)
+    useComputersStore.setState(oldComputers)
     Reflect.deleteProperty(window, 'mousse')
     vi.unstubAllGlobals()
   }

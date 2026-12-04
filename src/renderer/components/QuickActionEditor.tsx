@@ -101,7 +101,7 @@ export function QuickActionDialog({ action, onSave, onDelete, onClose }: QuickAc
     <Modal
       open
       title={editing ? 'Edit action' : 'Create action'}
-      onClose={onClose}
+      onClose={() => { if (!saving) onClose() }}
       closeDisabled={saving}
       footer={
         <>

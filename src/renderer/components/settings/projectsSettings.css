@@ -1,3 +1,14 @@
+.project-settings-scope {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-8) var(--space-12);
+}
+
+.project-settings-scope-project .ui-select {
+  max-width: min(240px, 46vw);
+}
+
 .project-settings .settings-item-control :is(.settings-input, .ui-select, .settings-model-picker) {
   width: min(200px, 36vw);
 }
