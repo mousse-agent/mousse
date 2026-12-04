@@ -1121,20 +1121,34 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
   // up, to its own place in the order, as soon as its work ends.
   const feedByStatus = useAppStore((s) => s.threadFeedByStatus)
   const groupByStatus = feedByStatus && !filterArchived
+  // A thread being renamed stays in the section it was in, so its row (and the text typed into it) is not remounted.
+  const heldRenameId = renaming?.type === 'thread' && !renaming.inNeedsMe ? renaming.id : null
+  const lastWorkingIds = useRef<ReadonlySet<string>>(new Set())
   const { feedRows, workingRows } = useMemo(() => {
     const waiting = new Set(showNeedsMe ? needsMe.map((thread) => thread.id) : [])
     const listed = waiting.size ? feedThreads.filter((thread) => !waiting.has(thread.id)) : feedThreads
     if (filterArchived) return { feedRows: listed, workingRows: [] as Thread[] }
     if (!groupByStatus) return { feedRows: withUnsentChats(listed, unsentChats), workingRows: [] as Thread[] }
+    // As in Needs me (`needsMeThreads`): a wait the starting bot answers counts as work, a subagent's included.
+    let rolledUp = rolledUpActivity
+    if (supervisedWaits.size) {
+      const quiet: ThreadActivitySnapshot = { ...threadActivity }
+      for (const threadId of supervisedWaits) if (quiet[threadId] === 'awaiting_input') quiet[threadId] = 'processing'
+      rolledUp = rollUpActivities(threads, quiet)
+    }
     const idle: Thread[] = []
     const working: Thread[] = []
     for (const thread of listed) {
-      const activity = rolledUpActivity[thread.id] ?? threadActivity[thread.id]
+      const activity = rolledUp[thread.id] ?? threadActivity[thread.id]
       const shown = activity === 'awaiting_input' && supervisedWaits.has(thread.id) ? 'processing' : activity
-      ;(threadAttention(shown) === 'working' ? working : idle).push(thread)
+      const atWork = thread.id === heldRenameId ? lastWorkingIds.current.has(thread.id) : threadAttention(shown) === 'working'
+      ;(atWork ? working : idle).push(thread)
     }
     return { feedRows: withUnsentChats(idle, unsentChats), workingRows: working }
-  }, [feedThreads, needsMe, showNeedsMe, filterArchived, unsentChats, groupByStatus, rolledUpActivity, threadActivity, supervisedWaits])
+  }, [feedThreads, needsMe, showNeedsMe, filterArchived, unsentChats, groupByStatus, rolledUpActivity, threadActivity, supervisedWaits, threads, heldRenameId])
+  useEffect(() => {
+    lastWorkingIds.current = new Set(workingRows.map((thread) => thread.id))
+  }, [workingRows])
   const workingOpen = useAppStore((s) => s.threadFeedWorkingOpen)
 
   const threadProjectColors = useThreadProjectColors()

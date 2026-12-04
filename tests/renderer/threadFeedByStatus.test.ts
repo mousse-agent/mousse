@@ -28,10 +28,15 @@ const project: Project = { id: 'p1', name: 'Mousse', path: '/p/Mousse', createdA
 const thread = (id: string, name: string, over: Partial<Thread> = {}): Thread =>
   ({ id, name, createdAt: at, updatedAt: at, order: 0, startedAt: at, projectId: 'p1', ...over })
 
+/** The questions waiting threads ask, as the bridge reports them; `supervised` ones the starting bot answers. */
+let pendingQuestions: unknown[] = []
+
 function preload(): unknown {
   const call = (name: string) => (name.startsWith('on') ? () => () => {} : async () => undefined)
   const group = () => new Proxy({}, { get: (_target, key: string) => call(key) })
-  return new Proxy({ git: new Proxy({ heads: async () => ({ threads: {}, projects: {} }) }, { get: (target, key: string) => (target as Record<string, unknown>)[key] ?? call(key) }) } as Record<string, unknown>, {
+  return new Proxy({
+    orchestrator: new Proxy({ pendingQuestions: async () => pendingQuestions }, { get: (target, key: string) => (target as Record<string, unknown>)[key] ?? call(key) }),
+    git: new Proxy({ heads: async () => ({ threads: {}, projects: {} }) }, { get: (target, key: string) => (target as Record<string, unknown>)[key] ?? call(key) }) } as Record<string, unknown>, {
     get: (target, key: string) => target[key] ?? group()
   })
 }
@@ -51,6 +56,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  pendingQuestions = []
   act(() => root.unmount())
   host.remove()
   document.body.innerHTML = ''
@@ -137,6 +143,29 @@ describe('Group by status', () => {
     act(() => useAppStore.setState({ threadActivity: { ...activity, build: 'completed' } }))
     expect(titles(feedList())).toEqual(['Fix', 'Build', 'Docs'])
     expect(workingToggle().textContent).toBe('Working · 2')
+  })
+
+  it('counts a subagent question its bot answers as work, so its parent folds into Working', async () => {
+    pendingQuestions = [{ requestId: 'q1', threadId: 'reviewer', questions: [], supervised: true }]
+    await show({ byStatus: true, activity: { ...activity, reviewer: 'awaiting_input' } })
+    expect(titles(host.querySelector('.threads-sidebar-needs-me'))).toEqual(['Ask'])
+    expect(titles(feedList())).toEqual(['Fix', 'Docs'])
+    expect(workingToggle().textContent).toBe('Working · 3')
+  })
+
+  it('keeps a thread being renamed where it is, with the typed name, when its work ends', async () => {
+    await show({ byStatus: true })
+    act(() => workingToggle().click())
+    const buildRow = working()!.querySelector<HTMLElement>('button[data-thread-id="build"]')!
+    act(() => { buildRow.dispatchEvent(new KeyboardEvent('keydown', { key: 'F2', bubbles: true, cancelable: true })) })
+    const input = () => working()?.querySelector<HTMLInputElement>('input')
+    const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+    act(() => {
+      setValue.call(input()!, 'Build the installer')
+      input()!.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    act(() => useAppStore.setState({ threadActivity: { ...activity, build: 'completed' } }))
+    expect(input()?.value).toBe('Build the installer')
   })
 
   it('shows no Working section when nothing works, and lists every thread as before while it is off', async () => {
