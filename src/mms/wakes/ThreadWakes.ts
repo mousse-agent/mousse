@@ -371,23 +371,22 @@ export class ThreadWakes {
     if (!this.started || this.closed || !this.deps.holding) return
     const now = this.now()
     const holding = new Set(this.record.wakes.filter((wake) => wakeKeepsThreadWaiting(wake, now)).map((wake) => wake.threadId))
+    // Kept as told only once the telling worked: one that failed is told again at the next report.
     for (const threadId of [...this.held]) {
-      if (holding.has(threadId)) continue
-      this.held.delete(threadId)
-      this.tellHolding(threadId, false)
+      if (!holding.has(threadId) && this.tellHolding(threadId, false)) this.held.delete(threadId)
     }
     for (const threadId of holding) {
-      if (this.held.has(threadId)) continue
-      this.held.add(threadId)
-      this.tellHolding(threadId, true)
+      if (!this.held.has(threadId) && this.tellHolding(threadId, true)) this.held.add(threadId)
     }
   }
 
-  private tellHolding(threadId: string, holds: boolean): void {
+  private tellHolding(threadId: string, holds: boolean): boolean {
     try {
       this.deps.holding?.(threadId, holds)
+      return true
     } catch (error) {
       console.warn('a thread could not be told whether its wake-ups keep it waiting', { threadId, error: error instanceof Error ? error.message : String(error) })
+      return false
     }
   }
 

@@ -303,8 +303,15 @@ export class ThreadRuntimeManager extends EventEmitter {
     if (pending === this.pendingWakes.has(threadId)) return
     if (pending) this.pendingWakes.add(threadId)
     else this.pendingWakes.delete(threadId)
-    // A wake dropped with its deleted thread loads nothing back.
-    const rt = pending ? this.getOrHydrate(threadId) : this.runtimes.get(threadId)
+    let rt: ThreadRuntime | undefined
+    try {
+      // A wake dropped with its deleted thread loads nothing back.
+      rt = pending ? this.getOrHydrate(threadId) : this.runtimes.get(threadId)
+    } catch (error) {
+      // Not held, so the wakes' next report tries again.
+      this.pendingWakes.delete(threadId)
+      throw error
+    }
     if (rt) this.publishDerivedActivity(threadId, rt)
   }
 
@@ -368,6 +375,9 @@ export class ThreadRuntimeManager extends EventEmitter {
    */
   private noteDone(threadId: string, state: ThreadActivityState): void {
     if (!this.unseenDone) return
+    // A wake-up held over a finished turn starts no work: its Done mark stays, so a restart (whose wakes report before
+    // Done is restored) still finds it.
+    if (state === 'waiting' && this.pendingWakes.has(threadId)) return
     if (state !== 'completed') {
       this.unseenDone.delete(threadId)
       return

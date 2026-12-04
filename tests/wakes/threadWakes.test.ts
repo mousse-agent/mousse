@@ -30,6 +30,7 @@ function harness(options: { dir?: string; now?: number } = {}) {
   let pr: PrRead = { state: 'open', title: 'Add wakes', headSha: 'abcdef1234', checkRuns: [{ name: 'build', state: 'pending' }] }
   let prReads = 0
   let failPosts = false
+  let failHolds = false
   const wakes = new ThreadWakes({
     file,
     post: (threadId, payload, key) => {
@@ -37,7 +38,10 @@ function harness(options: { dir?: string; now?: number } = {}) {
       posts.push({ threadId, payload, key })
     },
     changed: (threadId) => changed.push(threadId),
-    holding: (threadId, held) => holds.push(`${threadId}:${held ? 'waiting' : 'free'}`),
+    holding: (threadId, held) => {
+      if (failHolds) throw new Error('thread unreadable')
+      holds.push(`${threadId}:${held ? 'waiting' : 'free'}`)
+    },
     threadState: (_from, threadId) => threads.get(threadId) ?? { state: 'deleted' },
     pullRequestState: async () => {
       prReads += 1
@@ -70,6 +74,7 @@ function harness(options: { dir?: string; now?: number } = {}) {
     setPr: (next: PrRead) => { pr = next },
     prReads: () => prReads,
     failPosts: (fail: boolean) => { failPosts = fail },
+    failHolds: (fail: boolean) => { failHolds = fail },
     stored: () => JSON.parse(readFileSync(file, 'utf8')) as { wakes: Array<{ id: string }> }
   }
 }
@@ -135,6 +140,17 @@ describe('thread wake-ups', () => {
     await h.advance(15 * MINUTE)
     expect(h.posts).toHaveLength(1)
     expect(h.holds).toEqual(['t1:waiting', 't1:free'])
+  })
+
+  it('a thread that could not be told its wake keeps it waiting is told again at the next tick', async () => {
+    const h = make()
+    h.wakes.start()
+    h.failHolds(true)
+    await h.wakes.add('t1', { brief: 'Look again', dueAt: new Date(T0 + 5 * MINUTE).toISOString() })
+    expect(h.holds).toEqual([])
+    h.failHolds(false)
+    await h.advance(THREAD_WAKE_TICK_MS)
+    expect(h.holds).toEqual(['t1:waiting'])
   })
 
   it('a wake on a merge waits on a person, so its thread stays Done; one on checks or a review keeps it Waiting', async () => {

@@ -96,6 +96,19 @@ describe('Done until seen', () => {
     await expect(client.request('threads.markSeen', { threadId: thread.id })).resolves.toEqual({ seen: false })
   })
 
+  it('keeps the Done mark while a wake-up holds the finished thread Waiting, so a restart still restores it', async () => {
+    const thread = mms.threads.createThread('Follows up')
+    finishTurn(thread.id)
+    expect(marked()).toEqual([thread.id])
+    // At a restart the wakes report before Done is restored: the hold must not drop the mark.
+    mms.threadRuntimes.setPendingWakes(thread.id, true)
+    expect(mms.threadRuntimes.getActivity(thread.id)).toBe('waiting')
+    expect(marked()).toEqual([thread.id])
+    mms.threadRuntimes.setPendingWakes(thread.id, false)
+    expect(mms.threadRuntimes.getActivity(thread.id)).toBe('completed')
+    expect(marked()).toEqual([thread.id])
+  })
+
   it('keeps every unseen Done across a service restart', async () => {
     const unseen = mms.threads.createThread('Unseen')
     const seen = mms.threads.createThread('Seen')
