@@ -9,6 +9,7 @@ import type { ThreadAddresses } from './addressedCall'
 import type { ThreadHomes } from './threadHomes'
 import { appearanceTools } from './appearance'
 import { appletTools } from './applets'
+import { handedFileTools } from './handedFiles'
 import { askUserTools } from './askUser'
 import { botMemoryTools, type BotMemoryToolHost } from './botMemory'
 import { botItemTools } from './botItems'
@@ -251,7 +252,7 @@ export function createAppToolRegistry(input: {
   add('web', webTools(host))
   add('browser', browserTools(host))
   add('computer', computerTools(host))
-  add('applets', appletTools(host))
+  add('applets', [...appletTools(host), ...handedFileTools()])
   // `wake`, `reminder_list` and `reminder_cancel` serve a bot's turn and any thread's (`shareWakeTools`).
   add('bots', [...shareWakeTools(bots.filter((tool) => tool.name !== MODEL_LIST_TOOL && !QUESTION_TOOLS.includes(tool.name)), threadWakeTools(host)), ...botCatalogueTools(() => registry), ...botFileTools(), ...(input.botMemory ? [...botMemoryTools(input.botMemory), ...botItemTools(input.botMemory)] : [])])
   add('projectGit', projectGitTools(host))

@@ -150,6 +150,11 @@ export interface AppToolTurn {
    * staging it (`preview_applet`); throws the refusal publishing would give. Absent when applets are off.
    */
   onPrepareApplet?: (source: unknown) => import('../../../../shared/applets').AppletSubmission
+  /**
+   * Hands files to the person on the turn's reply (`files_attach`, docs/plans/handed-files.md): checks each and stages
+   * the ones that pass. Throws `HandedFilesArgumentsError` for arguments that name no files. A thread's turns only.
+   */
+  onAttachFiles?: (args: Record<string, unknown>) => Promise<import('../../../handedFiles/attach').HandedFilesAnswer>
   enabledSkills: SkillDescriptor[]
   loadedSkills: Array<{ name: string; content: string }>
   /** A read-only (`shared`) child's workspace capability. */

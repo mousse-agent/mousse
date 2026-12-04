@@ -16,6 +16,8 @@ import { GOAL_SOURCE, ThreadGoals, type GoalTurn } from './threadGoals'
 import { goalNote, type GoalTurnOutcome } from '../../shared/threadGoal'
 import { AppletStore } from '../applets/AppletStore'
 import { publishAppletPresentation, recoverAppletPresentation } from '../applets/publishPresentation'
+import { checkHandedFiles } from '../handedFiles/attach'
+import type { HandedFile } from '../../shared/handedFiles'
 import { AppletValidationError, appendStagedApplets, modelFacingReplyText, publishedApplets, redactAppletFences, redactAppletTail, validateAppletSubmission, type AppletReference, type AppletSubmission } from '../../shared/applets'
 import { appletRevisionFromEdits, readAppletSource } from '../applets/appletSource'
 import { logDebug, logWarn } from '../log/diag'
@@ -5203,7 +5205,7 @@ export class OrchestratorService extends EventEmitter {
    */
   private async completeAppTurn(
     registered: AppToolTurn,
-    input: { browser?: AppToolTurn['browser']; onPublishApplet?: AppToolTurn['onPublishApplet']; onReadApplet?: AppToolTurn['onReadApplet']; onPrepareApplet?: AppToolTurn['onPrepareApplet']; userContent: string; instanceId: string; model: string; approvals: RunPolicy['approvals']; spoken?: true; botInstructions?: string; botPreamble?: string; botToolsHeld?: (names: readonly string[]) => boolean; grants?: EffectiveAgentGrants }
+    input: { browser?: AppToolTurn['browser']; onPublishApplet?: AppToolTurn['onPublishApplet']; onReadApplet?: AppToolTurn['onReadApplet']; onPrepareApplet?: AppToolTurn['onPrepareApplet']; onAttachFiles?: AppToolTurn['onAttachFiles']; userContent: string; instanceId: string; model: string; approvals: RunPolicy['approvals']; spoken?: true; botInstructions?: string; botPreamble?: string; botToolsHeld?: (names: readonly string[]) => boolean; grants?: EffectiveAgentGrants }
   ): Promise<TurnAppContext> {
     // The relay's listing and the running note read nothing the skills change: they are read side by side with them.
     // Only a profile with an MCP manager can relay; the others start the turn without waiting.
@@ -5241,6 +5243,7 @@ export class OrchestratorService extends EventEmitter {
       ...(input.onPublishApplet ? { onPublishApplet: input.onPublishApplet } : {}),
       ...(input.onReadApplet ? { onReadApplet: input.onReadApplet } : {}),
       ...(input.onPrepareApplet ? { onPrepareApplet: input.onPrepareApplet } : {}),
+      ...(input.onAttachFiles ? { onAttachFiles: input.onAttachFiles } : {}),
       // A run nobody answers: Mousse tools that wait for the user are refused, on every transport.
       ...(input.approvals === 'never' ? { approvals: 'never' as const } : {}),
       // A bot lists and loads every skill unless its owner switched skills off (then none), else only those it was granted.
@@ -14750,6 +14753,30 @@ export class OrchestratorService extends EventEmitter {
     return references.length ? '\nExisting applets in this conversation (use appletId and expectedRevision to revise; latest visible revision per applet):\n' + JSON.stringify([...new Map(references.map(ref => [ref.appletId, ref])).values()].slice(-20)) : ''
   }
 
+  /**
+   * Puts the files a turn handed the person (`files_attach`) on its reply: the row the turn ended on (`preferred`), else
+   * the turn's last reply row, else a row of their own, so a file the model was told is shown always is.
+   */
+  private keepHandedFiles(rowsAtStart: ReadonlySet<ChatMessage>, files: readonly HandedFile[], preferred?: string): void {
+    if (!files.length) return
+    const isReply = (message: ChatMessage) => message.role === 'assistant' && !message.kind && !message.hidden
+    let index = preferred ? this.messages.findIndex((message) => message.id === preferred && isReply(message)) : -1
+    for (let at = this.messages.length - 1; index === -1 && at >= 0; at -= 1) {
+      const message = this.messages[at]!
+      if (rowsAtStart.has(message)) break
+      if (isReply(message)) index = at
+    }
+    if (index === -1) {
+      this.addMessage('assistant', '')
+      index = this.messages.length - 1
+    }
+    const row = this.messages[index]!
+    const updated: ChatMessage = { ...row, handedFiles: [...(row.handedFiles ?? []), ...files] }
+    this.messages[index] = updated
+    this.emitMessageUpdated(updated)
+    this.persist(true)
+  }
+
   private addMessage(
     role: 'user' | 'assistant',
     content: string,
@@ -17457,6 +17484,8 @@ export class OrchestratorService extends EventEmitter {
     if (session.steerOnStart.length || session.queue.some((item) => item.steerOnStart?.runId === turn.runId)) this.deliverSteersOnStart(session)
 
     const stagedApplets: AppletSubmission[] = []
+    /** Files the model handed the person this turn (`files_attach`): the turn's last reply keeps them, however it ends. */
+    const stagedFiles: HandedFile[] = []
     let assistantText: string
     let aborted = false
     /** The turn ended where the person cut it with Send now (`TurnResult.noReply`): no text means no reply row. */
@@ -18160,6 +18189,19 @@ export class OrchestratorService extends EventEmitter {
         if (stagedApplets.length >= 3) throw new Error('Only three applets may be published per response.')
         return this.stageableApplet(session.threadId, session.messages, value, stagedApplets)
       } : undefined
+      // `files_attach`: a thread's turn only (a bot's chat does not show a reply's files yet). A relative path is read from
+      // the thread's folder. Calls are checked one at a time, each against what the ones before it staged, so two at once
+      // never go past the reply's limit or stage the same file twice.
+      let attaching: Promise<unknown> = Promise.resolve()
+      const onAttachFiles = opts?.bot ? undefined : (args: Record<string, unknown>) => {
+        const checked = attaching.then(async () => {
+          const { files, answer } = await checkHandedFiles(args, { ...(session.projectCwd ? { folder: session.projectCwd } : {}), held: stagedFiles })
+          stagedFiles.push(...files)
+          return answer
+        })
+        attaching = checked.catch(() => undefined)
+        return checked
+      }
       // The applets this thread shows, a bot's thread's included.
       const onReadApplet = this.appletStore
         ? (args: Record<string, unknown>) => this.readShownApplet(session.threadId, session.messages, args)
@@ -18175,7 +18217,7 @@ export class OrchestratorService extends EventEmitter {
       if (answeredAs && !botPack && !turnInput.continuation)
         this.harness.forgetConversation({ threadId: session.threadId, instanceId: instance.instanceId })
       const botPreamble = opts?.bot?.preamble ?? botPack
-      const app = appTurn ? await this.completeAppTurn(appTurn.turn, { browser: browserExecution, onPublishApplet, onReadApplet, onPrepareApplet,
+      const app = appTurn ? await this.completeAppTurn(appTurn.turn, { browser: browserExecution, onPublishApplet, onReadApplet, onPrepareApplet, onAttachFiles,
         // What another thread's agent wrote is never read for `/skill` mentions: only a person invokes a skill.
         userContent: opts?.agent ? '' : userContent,
         instanceId: instance.instanceId, model: selectedModel.model, approvals: opts?.bot ? 'never' : binding.policy.approvals,
@@ -18426,6 +18468,7 @@ export class OrchestratorService extends EventEmitter {
       runTerminalMarked = true
       this.harness.runSettled?.(engineRunId)
       this.transcript.abandonAssistant(this.transcript.openAssistantContent() ?? '', false)
+      this.keepHandedFiles(rowsAtStart, stagedFiles)
       const message = pausedLine(usagePause)
       this.addSystemMessage(message)
       this.setTurnPhase(session.threadId, 'paused', {
@@ -18460,6 +18503,7 @@ export class OrchestratorService extends EventEmitter {
         ? stoppedReplyText(stripActionBlocks(this.transcript.openAssistantContent() ?? '').trim(), this.transcript.closedReplies().map((reply) => stripActionBlocks(reply.content)), true)
         : undefined
       this.transcript.abandonAssistant(this.transcript.openAssistantContent() ?? '', false)
+      this.keepHandedFiles(rowsAtStart, stagedFiles)
       const message = providerFailureText(providerError)
       const failure = retryRow ?? (this.addSystemMessage(message), this.messages.at(-1)!)
       if (failure === retryRow) {
@@ -18517,6 +18561,7 @@ export class OrchestratorService extends EventEmitter {
           this.emitMessageUpdated(updated)
         }
       }
+      this.keepHandedFiles(rowsAtStart, stagedFiles)
       // SPEC §12.5: a profile shutdown is a restart, not a user's Stop; the next boot notes it.
       const restart = this.isShutdownAbort(turn.abort.signal.reason)
       // A bot's dispatch that ended at a wall waits for its owner; it was not stopped by a person.
@@ -18635,6 +18680,7 @@ export class OrchestratorService extends EventEmitter {
         }
       }
     }
+    this.keepHandedFiles(rowsAtStart, stagedFiles, finalMessageId)
 
     // A bot's home thread keeps its chat reply without the name question it marked, which the chat posts as a message of
     // its own (docs/plans/what-bots-call-you.md); the turn's reply below is read with it. A reply whose applets were

@@ -946,6 +946,8 @@ export const RESTART_INTERRUPTED_TEXT = 'Turn interrupted by a Mousse restart.'
 export interface ChatMessage {
   /** Durable completed-response applets; generated code never executes in the shell. */
   presentationParts?: import('./applets').AppletPresentationPart[]
+  /** Files the turn's model handed the person (`files_attach`), on the turn's last reply (docs/plans/handed-files.md). */
+  handedFiles?: import('./handedFiles').HandedFile[]
   id: string
   role: 'user' | 'assistant' | 'system'
   content: string

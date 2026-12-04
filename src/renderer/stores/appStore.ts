@@ -207,7 +207,8 @@ export function sameMessageSnapshot(a: ChatMessage[], b: ChatMessage[]): boolean
       // A thought streams outside the transcript (liveTextStore): a cached copy can lag the view's text.
       left.thinking?.content !== right.thinking?.content ||
       left.thinking?.status !== right.thinking?.status ||
-      JSON.stringify(left.presentationParts) !== JSON.stringify(right.presentationParts)
+      JSON.stringify(left.presentationParts) !== JSON.stringify(right.presentationParts) ||
+      JSON.stringify(left.handedFiles) !== JSON.stringify(right.handedFiles)
     ) {
       return false
     }

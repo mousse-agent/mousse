@@ -1,5 +1,6 @@
 import { streamingAppletPresentation } from '../../components/applets/streamPresentation'
 import type { ChatMessage, TurnEnd } from '../../../shared/types'
+import { handedFilesOf } from '../../../shared/handedFiles'
 import { agentMessageWords } from '../../../shared/agentMessageWords'
 import type { UIMessage } from 'ai'
 import { isToolTimelineMessage, RESTART_INTERRUPTED_TEXT, TURN_STOPPED_TEXT } from '../../../shared/types'
@@ -640,11 +641,15 @@ export function mousseToUIMessages(messages: ChatMessage[], senders?: TurnSender
       }
     }
 
+    // Files the turn handed the person (`files_attach`) follow the reply's words as chips.
+    const handed = msg.role === 'assistant' ? handedFilesOf(msg.handedFiles) : []
+    const handedPart = handed.length ? [{ type: 'data-handed-files', data: handed } as unknown as UIMessage['parts'][number]] : []
+
     // Only durable, completed assistant references become executable presentation.
     if (msg.role === 'assistant' && !msg.streaming && !msg.incomplete && msg.presentationParts?.length) {
-      base.parts = msg.presentationParts.map(part => part.type === 'text'
+      base.parts = [...msg.presentationParts.map(part => part.type === 'text'
         ? { type: 'text', text: part.text }
-        : { type: 'data-applet', data: part.reference }) as UIMessage['parts']
+        : { type: 'data-applet', data: part.reference }), ...handedPart] as UIMessage['parts']
       out.push(base)
       lastAssistantText = null
       continue
@@ -690,7 +695,7 @@ export function mousseToUIMessages(messages: ChatMessage[], senders?: TurnSender
     const settleNotice = msg.role === 'user' && msg.settleNotice?.length ? msg.settleNotice : undefined
     if (settleNotice) base.metadata = { ...(base.metadata as object | undefined), settleNotice }
     if (msg.role === 'assistant' && msg.scheduledRun) base.metadata = { ...(base.metadata as object | undefined), scheduledRun: msg.scheduledRun }
-    if (!displayText.trim() && !msg.images?.length && extraFiles.length === 0 && references.length === 0 && !subagentNotice && !backgroundNotice && !settleNotice) {
+    if (!displayText.trim() && !msg.images?.length && extraFiles.length === 0 && references.length === 0 && !subagentNotice && !backgroundNotice && !settleNotice && !handed.length) {
       continue
     }
     // Fold exact-duplicate consecutive assistant text (provider double-adds,
@@ -701,6 +706,7 @@ export function mousseToUIMessages(messages: ChatMessage[], senders?: TurnSender
       !msg.streaming &&
       displayText.trim() &&
       !msg.images?.length &&
+      !handed.length &&
       lastAssistantText &&
       !lastAssistantText.streaming &&
       lastAssistantText.text === displayText.trim()
@@ -746,6 +752,7 @@ export function mousseToUIMessages(messages: ChatMessage[], senders?: TurnSender
         ...(mimeType ? { mediaType: mimeType, mimeType } : {}),
       } as unknown as UIMessage['parts'][number])
     }
+    parts.push(...handedPart)
     base.parts = parts
     out.push(base)
     // Track for exact-duplicate folding; anything else resets the run.

@@ -27,6 +27,7 @@ import { AfterTurnsLayoutProvider, type AfterTurnsLayout } from "./after-turns";
 import { ImageGalleryProvider } from "./image-gallery";
 import { collectThreadImages } from "./image-sources";
 import { AppletCard, isAppletPart } from "../../../components/applets/AppletCard";
+import { HandedFileChips, isHandedFilesPart } from "../../../components/handedFiles/HandedFileChips";
 import { holdReplyPacing } from "../../../lib/replyPacingSetting";
 import { LiveMarkdown } from "./live-markdown";
 import { ReplyImageMessage, TranscriptThread, THREAD_IMAGES, threadImageUrl } from "./thread-images";
@@ -235,7 +236,7 @@ function getLastAssistantHasContent(messages: UIMessage[]) {
       if (isTextPart(part)) return part.text.trim().length > 0;
       if (isRecord(part) && part.type === "data-applet-pending") return true;
       if (isPermissionRequestPart(part) || isSecretRequestPart(part)) return true;
-      return isV5ToolPart(part) || isAppletPart(part);
+      return isV5ToolPart(part) || isAppletPart(part) || isHandedFilesPart(part);
     });
   }
   return false;
@@ -2683,7 +2684,7 @@ function foldRowOf(msg: UIMessage, toolsOnly: boolean, suppressQuestionTool: boo
       if (part.text.trim()) text = true;
       continue;
     }
-    if (isErrorPart(part) || isPermissionRequestPart(part) || isSecretRequestPart(part) || isAppletPart(part)) return { kind: "message", keep: true };
+    if (isErrorPart(part) || isPermissionRequestPart(part) || isSecretRequestPart(part) || isAppletPart(part) || isHandedFilesPart(part)) return { kind: "message", keep: true };
     if (isRecord(part) && part.type === "data-applet-pending") return { kind: "message", keep: true };
     if (isV5ToolPart(part)) {
       if (suppressQuestionTool && part.type === "tool-Question") continue;
@@ -3548,6 +3549,11 @@ const AssistantParts = memo(function AssistantParts({
       }
       if (isAppletPart(part)) {
         elems.push(<AppletCard key={`${msg.id}-applet-${part.data.revisionId}`} reference={part.data} />);
+        i++;
+        continue;
+      }
+      if (isHandedFilesPart(part)) {
+        elems.push(<HandedFileChips key={`${msg.id}-handed-files`} files={part.data} />);
         i++;
         continue;
       }
