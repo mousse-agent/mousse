@@ -71,6 +71,11 @@ function commandLine(rawInput: unknown): string {
       : ''
 }
 
+/** What names a background command (its command line) or subagent (its role) in its arguments; empty when they carry none. */
+function backgroundTaskName(rawInput: unknown, subagent: boolean): string {
+  return subagent ? subagentRole(rawInput).slice(0, ACTIVITY_DESCRIPTION_CHARS) : commandLine(rawInput).slice(0, 1000)
+}
+
 /** Command activity for ACP shell tools (`run_command`), so backgrounded commands can settle in place. */
 function commandActivity(rawInput: unknown, title: string | undefined) {
   return {
@@ -1065,6 +1070,16 @@ export class AcpSessions {
   private handleRestingUpdate(process: AcpProcess, update: unknown, sessionId?: string): void {
     noteCommands(process, update)
     if (!this.options.quirks.backgroundWork || !update || typeof update !== 'object') return
+    // A task that went to the background before its arguments came is named by them once they do.
+    const late = update as { sessionUpdate?: string; toolCallId?: string; rawInput?: unknown }
+    const lateTask = late.sessionUpdate === 'tool_call_update' && late.toolCallId && late.rawInput !== undefined
+      ? process.backgroundTasks?.get(late.toolCallId)
+      : undefined
+    const lateName = lateTask ? backgroundTaskName(late.rawInput, lateTask.kind === 'subagent') : ''
+    if (lateTask && lateName) {
+      lateTask.description = lateName
+      this.reportBackgroundTasks(process)
+    }
     const existing = process.continuation
     if (existing && !existing.settled && !existing.discarded) {
       existing.buffer.push({ update, sessionId })
@@ -1956,9 +1971,9 @@ export class AcpSessions {
         if (event.rawInput !== undefined && acpArgs(tracked.rawInput) === undefined) {
           tracked.rawInput = event.rawInput
           // A background command or subagent is named by its command line or role once they arrive.
-          const named = tracked.isInvokeSubagent
-            ? subagentRole(tracked.rawInput).slice(0, ACTIVITY_DESCRIPTION_CHARS)
-            : quirks.backgroundWork === true && tracked.name === 'run_command' ? commandLine(tracked.rawInput).slice(0, 1000) : ''
+          const named = tracked.isInvokeSubagent || (quirks.backgroundWork === true && tracked.name === 'run_command')
+            ? backgroundTaskName(tracked.rawInput, tracked.isInvokeSubagent)
+            : ''
           if (named) tracked.description = named
         }
         // Arguments that arrive late say which tool a use_tool runs, and what a computer use call keeps of them.

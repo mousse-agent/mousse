@@ -1557,6 +1557,42 @@ describe('ACP sessions', () => {
       sessions.stopThread('t-late')
     })
 
+    it('names a background command and subagent by arguments that arrive after the turn ended, and keeps the title when an update brings none', async () => {
+      let later: ((update: Record<string, unknown>) => Promise<void>) | undefined
+      const agent = scriptedAgent({
+        prompt: async (_text, ctx) => {
+          later = ctx.update
+          await ctx.update({ sessionUpdate: 'tool_call', toolCallId: 'cmd-after', name: 'run_command', title: 'Run command', status: 'pending' })
+          await ctx.update({ sessionUpdate: 'tool_call', toolCallId: 'sub-after', name: 'invoke_subagent', title: 'Run invoke_subagent', status: 'pending' })
+          await ctx.update({ sessionUpdate: 'tool_call_update', toolCallId: 'sub-after', status: 'completed' })
+          await ctx.notify('Working in the background.')
+          return 'end_turn'
+        }
+      })
+      const { sessions } = core(agent.connect, { backgroundWork: true })
+      const namedTasks: Array<[string, ProviderBackgroundTask[]]> = []
+      sessions.setLiveHost({ backgroundTasks: (threadId, tasks) => namedTasks.push([threadId, tasks]) })
+
+      await sessions.chat({ threadId: 't-after', cwd: process.cwd(), model: 'default', prompt: 'go', onText: vi.fn() })
+      const byId = (tasks: ProviderBackgroundTask[]) => Object.fromEntries(tasks.map((task) => [task.id, task]))
+      expect(byId(namedTasks.at(-1)![1])).toEqual({
+        'cmd-after': { id: 'cmd-after', kind: 'shell', description: 'Run command' },
+        'sub-after': expect.objectContaining({ id: 'sub-after', kind: 'agent' })
+      })
+      const reported = namedTasks.length
+
+      // An update with no command line or role changes nothing.
+      await later!({ sessionUpdate: 'tool_call_update', toolCallId: 'cmd-after', status: 'in_progress', rawInput: { Cwd: '/repo' } })
+      await later!({ sessionUpdate: 'tool_call_update', toolCallId: 'cmd-after', status: 'in_progress', rawInput: { CommandLine: 'npm test' } })
+      await later!({ sessionUpdate: 'tool_call_update', toolCallId: 'sub-after', status: 'in_progress', rawInput: { Role: 'Reviewer' } })
+      await vi.waitFor(() => expect(byId(namedTasks.at(-1)![1])).toEqual({
+        'cmd-after': { id: 'cmd-after', kind: 'shell', description: 'npm test' },
+        'sub-after': { id: 'sub-after', kind: 'agent', description: 'Reviewer' }
+      }))
+      expect(namedTasks).toHaveLength(reported + 2)
+      sessions.stopThread('t-after')
+    })
+
     it('records bounded subagent call metadata for Antigravity mcp_mousse_delegate_task calls and keeps drained_turn settled for native background tools', async () => {
       const agent = scriptedAgent({
         prompt: async (_text, ctx) => {
