@@ -85,7 +85,8 @@ export class RemoteWakeThreads {
       return { state: 'unreachable', problem: messageOf(error) }
     }
     const seen = this.apply(threadId, reply)
-    this.ensure(threadId)
+    // The wake is saved only after this returns: its loop follows once before it asks whether a wake still waits.
+    this.ensure(threadId, { grace: true })
     return seen
   }
 
@@ -96,7 +97,8 @@ export class RemoteWakeThreads {
   state(threadId: string, runId?: string): WakeThreadState | undefined {
     const seen = this.seen.get(threadId)
     // Followed again after a restart; a thread that refused this computer or is gone there is not asked again.
-    if (!seen || (seen.state.state !== 'unreachable' && seen.state.state !== 'deleted')) this.ensure(threadId)
+    // A loop started after a restart follows the run the wake waits for, so a run that ended meanwhile is told as itself.
+    if (!seen || (seen.state.state !== 'unreachable' && seen.state.state !== 'deleted')) this.ensure(threadId, runId ? { runId } : {})
     if (!seen) return undefined
     const ended = runId ? seen.endedRuns.get(runId) : undefined
     if (ended) return { ...this.titled(seen.state), state: 'idle', lastRun: ended, busy: seen.state.busy ?? false }
@@ -158,11 +160,11 @@ export class RemoteWakeThreads {
     return (this.deps.now ?? Date.now)()
   }
 
-  private ensure(threadId: string): void {
+  private ensure(threadId: string, start: { grace?: boolean; runId?: string } = {}): void {
     if (this.stopped || this.loops.has(threadId) || !this.target(threadId)) return
     const controller = new AbortController()
     this.loops.set(threadId, controller)
-    void this.run(threadId, controller.signal)
+    void this.run(threadId, controller.signal, start)
       .catch((error) => console.warn('a bot wake on a thread on another computer stopped following it', { threadId, error: messageOf(error) }))
       .finally(() => {
         if (this.loops.get(threadId) === controller) this.loops.delete(threadId)
@@ -185,12 +187,16 @@ export class RemoteWakeThreads {
     })
   }
 
-  private async run(threadId: string, signal: AbortSignal): Promise<void> {
+  private async run(threadId: string, signal: AbortSignal, start: { grace?: boolean; runId?: string }): Promise<void> {
     const retryMs = this.deps.retryMs ?? DEFAULT_RETRY_MS
     const maxRetryMs = this.deps.maxRetryMs ?? DEFAULT_MAX_RETRY_MS
     let failures = 0
+    let grace = start.grace === true
+    let firstRun = start.runId
     while (!signal.aborted && !this.stopped) {
-      if (!this.deps.wanted(threadId)) {
+      const asked = grace
+      grace = false
+      if (!asked && !this.deps.wanted(threadId)) {
         this.seen.delete(threadId)
         return
       }
@@ -201,7 +207,7 @@ export class RemoteWakeThreads {
         continue
       }
       const running = this.seen.get(threadId)?.state
-      const runId = running?.state === 'running' ? running.runId : undefined
+      const runId = firstRun ?? (running?.state === 'running' ? running.runId : undefined)
       let reply: RunWaitReply
       try {
         reply = await reads.follow(target, { ...(runId ? { runId } : {}), timeoutMs: this.deps.sliceMs ?? DEFAULT_SLICE_MS, signal })
@@ -217,6 +223,7 @@ export class RemoteWakeThreads {
         continue
       }
       failures = 0
+      firstRun = undefined
       if (signal.aborted) return
       const before = this.seen.get(threadId)?.state
       const after = this.apply(threadId, reply)

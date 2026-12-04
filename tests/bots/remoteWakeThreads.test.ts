@@ -98,4 +98,14 @@ describe('a bot wake on a thread on another computer', () => {
     await until(() => threads.following().length === 0)
     expect(threads.following()).toEqual([])
   })
+
+  it('after a restart, follows the run the wake waits for, so a run that ended meanwhile is told as itself', async () => {
+    const { threads, requests, ended } = follower([{ status: 'finished', run: { runId: 'r9', status: 'failed' } }])
+    // Nothing read yet: the detector's first look starts the loop on the wake's run.
+    expect(threads.state('nod_7xwp4dj8cje2ccefp29rcjnxs4:t1', 'r9')).toBeUndefined()
+    await until(() => ended.mock.calls.length > 0)
+    expect(requests[0]).toMatchObject({ runId: 'r9' })
+    expect(threads.state('nod_7xwp4dj8cje2ccefp29rcjnxs4:t1', 'r9')).toMatchObject({ state: 'idle', lastRun: { status: 'failed' } })
+    threads.stop()
+  })
 })

@@ -14384,6 +14384,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       // A thread on another computer is read there now (the routed reads are async); Mousse follows it from then on.
       if (isQualifiedId(event.threadId)) {
         if (!this.host.remoteWakeThread) throw new BotEngineError('invalid_params', 'Wake-ups on threads on other computers can\'t be set here: use thread_wait.')
+        // An archive there is not seen from here: only a run's end and the thread being done are.
+        if (event.on === 'archived') throw new BotEngineError('invalid_params', 'A wake on a thread on another computer waits for its turn (turn) or for it to be done (settled); its archive there is not seen from here.')
         let seen: Awaited<ReturnType<NonNullable<BotEngineHost['remoteWakeThread']>>>
         try {
           seen = await this.host.remoteWakeThread(event.threadId)
