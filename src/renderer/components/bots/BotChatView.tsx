@@ -71,6 +71,7 @@ import { BotThreadApprovals } from './BotThreadApprovals'
 import { botGroupTime, placeMessages } from './messageGroups'
 import { botDoingLine, botExchanges, chatRows, resumedWork, resumedWorkLine, watcherInSteps, withNotes, type BotChatRow, type BotExchange, type OwnerMarks } from './botChatShape'
 import { BOT_CHAT_WINDOW_STEP, rowIndex, rowKey, windowStart } from './botChatWindow'
+import { jumpToMessage } from './botMessageJump'
 import { botCommandSuggestions } from './botCommands'
 import { slotModels, submitBotChat } from './runBotCommand'
 import type { BotLocalNote } from '../../stores/botsStore'
@@ -194,15 +195,15 @@ export function botMessageScroller(botId: string): (id: string, landing: Landing
   }
 }
 
-/** Scrolls to a message of the open chat and lights it briefly, drawn first by `drawMessage`; a gone one does nothing. */
+/**
+ * Takes the reader to a message of the open chat (`jumpToMessage`): drawn first by `drawMessage`, scrolled to, then lit
+ * while the rest of the chat dims. A gone one does nothing.
+ */
 async function showMessage(botId: string, id: string): Promise<void> {
   const element = await drawMessage(botId, id)
-  if (!element) return
-  element.scrollIntoView({ block: 'center', behavior: 'smooth' })
-  element.classList.remove('is-shown')
-  void element.offsetWidth
-  element.classList.add('is-shown')
-  window.setTimeout(() => element.classList.remove('is-shown'), 1400)
+  const lane = element?.closest<HTMLElement>('.chat-transcript')
+  if (!element || !lane) return
+  await jumpToMessage(lane, element)
 }
 
 /** Whose message a quote is, in its label: the owner's or the bot's. */

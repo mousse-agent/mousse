@@ -395,12 +395,22 @@ html:not([data-acrylic='true']):not([data-wallpaper]) .bot-conversation .chat-in
 .bot-applet-pane-title > button { display: grid; place-items: center; width: 24px; height: 24px; border-radius: 7px; color: var(--text-secondary); }
 .bot-applet-pane-title > button:hover { background: color-mix(in srgb, var(--text-secondary) 12%, transparent); color: var(--text-primary); }
 .bot-reply-button:hover { background: color-mix(in srgb, var(--text-secondary) 12%, transparent); color: var(--text-primary); }
-.chat-participant-message.is-shown { animation: bot-message-shown 1.4s ease-out; border-radius: 12px; }
-@keyframes bot-message-shown { from { background: rgba(var(--accent-rgb), .16); } to { background: transparent; } }
+/* A message the reader was taken to (botMessageJump.ts): it blinks twice, stays lit about a second and fades, while every
+   other row of the chat dims for the same time. With motion off it is lit and the rest dimmed, still, for that time. */
+.chat-transcript > .is-shown { animation: bot-message-shown calc(1.9s * var(--ui-motion-scale, 1)) ease-out; border-radius: 12px; }
+.chat-transcript.is-locating > :not(.is-shown):not(:has(.is-shown)) { animation: bot-message-dimmed calc(1.9s * var(--ui-motion-scale, 1)) ease-out; }
+@keyframes bot-message-shown {
+  0%, 100% { background: transparent; }
+  8%, 26%, 72% { background: rgba(var(--accent-rgb), .2); }
+  17% { background: rgba(var(--accent-rgb), .07); }
+}
+@keyframes bot-message-dimmed { 0%, 100% { opacity: 1; } 12%, 72% { opacity: .4; } }
+[data-motion='off'] .chat-transcript > .is-shown { background: rgba(var(--accent-rgb), .2); }
+[data-motion='off'] .chat-transcript.is-locating > :not(.is-shown):not(:has(.is-shown)) { opacity: .4; }
 .bot-replying { margin: 0 4px 6px; padding: 3px 3px 3px 10px; border-radius: 10px; }
 .bot-replying button { flex-shrink: 0; display: grid; place-items: center; width: 24px; height: 24px; border-radius: 7px; color: var(--text-secondary); }
 .bot-replying button:hover { background: var(--quote-bg-hover); color: var(--text-primary); }
-@media (prefers-reduced-motion: reduce) { .chat-participant-message.is-shown { animation: none; } .bot-reply-button, .bot-you-actions > button, .bot-message-actions { transition: none; } }
+@media (prefers-reduced-motion: reduce) { .chat-transcript > .is-shown { animation: none; background: rgba(var(--accent-rgb), .2); } .chat-transcript.is-locating > :not(.is-shown):not(:has(.is-shown)) { animation: none; opacity: .4; } .bot-reply-button, .bot-you-actions > button, .bot-message-actions { transition: none; } }
 .bot-you-files { display: flex; flex-wrap: wrap; gap: 6px; }
 .bot-file-pill { display: inline-flex; align-items: center; gap: 6px; padding: 3px 9px; border-radius: 8px; font-size: var(--bot-meta, 12.5px); line-height: 18px; color: var(--text-secondary); background: color-mix(in srgb, var(--text-secondary) 9%, transparent); }
 /* Pictures (BotImages.tsx), as a messaging app shows them: rounded thumbnails in fixed boxes, so nothing moves when one
