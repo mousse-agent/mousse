@@ -19,7 +19,7 @@ const MESSAGES: BotChatMessage[] = [
   row(1, 'owner', 'run some command pls'),
   row(2, 'bot', 'Done. I ran a few commands that only read info, and nothing was changed. Want me to run something next? I could list the apps using the most memory, find your biggest folders, or check your network.'),
   row(3, 'owner', 'and the drives?'),
-  row(4, 'bot', ['| Drive | Free | Size |', '|---|---|---|', '| C: | 268.5 GB free out of 951.8 GB | 1 TB NVMe system drive |', '| D: | 1.2 TB free out of 1.8 TB | 2 TB SATA storage drive |'].join('\n')),
+  row(4, 'bot', ['| Drive | Free | Size | Device |', '|---|---|---|---|', '| C: | 268.5 GB free out of 951.8 GB | 1 TB NVMe system drive | Samsung 990 PRO on the first M.2 slot |', '| D: | 1.2 TB free out of 1.8 TB | 2 TB SATA storage drive | WD Blue on the second SATA port |'].join('\n')),
   row(5, 'bot', 'Short one.')
 ]
 /** Added for the last step only: a reply with an applet, which takes the whole reply width where bubbles keep a gutter. */
@@ -111,12 +111,14 @@ function render(px: number) {
     }
     return { total: buttons.length, overLater, misses }
   },
-  /** The reply's width, its applet's, and a bubble that fills its width (the long text reply; a table reply may take the whole width). */
+  /** The reply's width, its applet's, a bubble that fills its width (the long text reply), and the wide table reply's, which may take the whole width. */
   addApplet: async () => { shown = [...MESSAGES, WITH_APPLET]; await useBotsStore.getState().loadChat(bot.id) },
   applet: () => ({
     reply: article('m6').getBoundingClientRect().width,
     applet: article('m6').querySelector('.mousse-applet-preview')!.getBoundingClientRect().width,
-    bubble: article('m2').querySelector('.bot-bubble')!.getBoundingClientRect().width
+    bubble: article('m2').querySelector('.bot-bubble')!.getBoundingClientRect().width,
+    tableReply: article('m4').getBoundingClientRect().width,
+    table: article('m4').querySelector('.bot-bubble')!.getBoundingClientRect().width
   }),
   errors: () => errors,
   unmount: () => root.unmount()
