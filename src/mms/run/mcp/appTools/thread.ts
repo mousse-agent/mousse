@@ -759,7 +759,7 @@ const NO_EFFECT_SEND_REFUSALS: ReadonlySet<string> = new Set(['continuation_exis
 const HELD_AFTER_STOP_LISTED = 5
 const HELD_PREVIEW_CHARS = 80
 
-const BOT_JOIN_FALLS_BACK: ReadonlySet<string> = new Set(['run_not_active', 'run_not_found', 'steer_target_not_ready', 'run_paused', 'ceiling_exceeded', 'questions_pending'])
+const BOT_JOIN_FALLS_BACK: ReadonlySet<string> = new Set(['run_not_active', 'run_not_found', 'steer_target_not_ready', 'run_paused', 'ceiling_exceeded', 'questions_pending', 'run_input_closed'])
 
 /** When the refused message may be sent again (`duplicate_message`), as the engine's refusal gives it. */
 function retryAfterOf(error: unknown): { retryAfterMs?: number } {
@@ -1482,7 +1482,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
       held: {
         count: held.length,
         items: held.slice(0, HELD_AFTER_STOP_LISTED).map((item) => ({ id: item.id, preview: oneLine(agentMessageWords(item.content, item.origin), HELD_PREVIEW_CHARS) })),
-        note: `The Stop held ${held.length === 1 ? 'this queued message' : `these ${held.length} queued messages`}: nothing runs it by itself until a person sends it, the thread runs a turn again, or queue_update with op send_now sends it now.`
+        note: `The Stop held ${held.length === 1 ? 'this queued message' : `these ${held.length} queued messages`}: nothing runs it by itself until a person sends it or the thread runs a turn again.`
       }
     }
   }
@@ -1920,7 +1920,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
    * a subagent only from its own lineage (or, for a note's interrupt, from anyone in its family: `inFamily`) and never a
    * run looser than the caller's.
    */
-  const steerAsAgent = async (threadId: string, runId: string, text: string, args: Record<string, unknown>, ctx: ToolCallContext, requestKey?: string, inFamily = false, asOwner = false): Promise<{ runId: string; sequence: number; replayed: boolean; followUp?: true }> => {
+  const steerAsAgent = async (threadId: string, runId: string, text: string, args: Record<string, unknown>, ctx: ToolCallContext, requestKey?: string, inFamily = false, asOwner = false, joinOnly = false): Promise<{ runId: string; sequence: number; replayed: boolean; followUp?: true }> => {
     const bot = botThreadCall(bots, ctx)
     if (bot) requireBotReach(host, engine, ctx.caller.threadId, threadId)
     assertNotBotThread(host, threadId, 'thread_send')
@@ -1928,7 +1928,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
     assertTakesWork(host, threadId)
     const actor = actorOf(ctx)
     // The key keeps the old `thread_steer` name: a steer retried across the rename finds its receipt and joins nothing twice.
-    const result = acceptedRunCommand(await host.steerRun!(threadId, runId, text, { clientRequestId: requestKey ?? `thread_steer:${ctx.caller.threadId}:${toolRequestId(args, ctx)}`, actor, ...(asOwner ? { asOwner: true as const } : {}) }), runId)
+    const result = acceptedRunCommand(await host.steerRun!(threadId, runId, text, { clientRequestId: requestKey ?? `thread_steer:${ctx.caller.threadId}:${toolRequestId(args, ctx)}`, actor, ...(asOwner ? { asOwner: true as const } : {}), ...(joinOnly ? { joinOnly: true as const } : {}) }), runId)
     // A run whose answer was already complete takes no steer: the text is its thread's next turn, and the row says so.
     const summary = result.followUp
       ? bot ? 'sent a message that runs next, as the turn had just finished' : `sent a message that runs after run ${runId}, which had just finished`
@@ -1959,7 +1959,8 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
       result = { runId: stored.runId ?? '', sequence: stored.sequence ?? 0, replayed: true }
     } else {
       try {
-        result = await steerAsAgent(threadId, active!.runId, content, args, ctx, requestKey, false, botSteersAsOwner(ctx, threadId))
+        // Saved work joins only the turn itself: its ledger row settles on the run it joins, never on one already answered.
+        result = await steerAsAgent(threadId, active!.runId, content, args, ctx, requestKey, false, botSteersAsOwner(ctx, threadId), saved !== undefined)
       } catch (error) {
         const conflict = error instanceof McpToolError ? error.details?.conflict : undefined
         if (typeof conflict === 'string' && BOT_JOIN_FALLS_BACK.has(conflict)) return { notJoined: conflict }
@@ -1973,9 +1974,10 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
       : 'It joined the turn the thread is running, in that thread\'s own mode. Approvals and questions there wait for your owner, never for you.'
     const delivery = (result.followUp ? 'queued' : 'presented') satisfies SendDelivery
     if (saved) {
-      // The ask keeps its one job, which now follows the run the message joined (a retry settles nothing twice).
+      // The ask keeps its one job, which now follows the run the message joined (a retry settles nothing twice). Should the
+      // answer have completed as it landed, the message is the thread's next turn: the job follows the thread, no run.
       const savedJob = saved.policy.settle(saved.botId, saved.activationId, saved.launch, {
-        threadId, runId: result.runId, title, project: projectName(host.threadMeta?.(threadId)?.projectId) ?? undefined, sent: content
+        threadId, ...(result.followUp ? {} : { runId: result.runId }), title, project: projectName(host.threadMeta?.(threadId)?.projectId) ?? undefined, sent: content
       })
       return { outcome: json({ threadId, title: title ?? null, ...result, delivery, ...(savedJob ? { job: { ...savedJob, next: BOT_JOB_NEXT } } : {}),
         ask: saved.launch.ask, attempt: requestKey, continued: true, note }) }
@@ -2067,7 +2069,11 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
     const waiting = (host.pendingRequests?.(threadId).length ?? 0) > 0 || engine.approvals.listPending(threadId).length > 0
     // A bot's note to a thread it steers as its owner does joins the running turn now, as the owner's Steer, on a runtime
     // that would otherwise hand it over only with the turn's next Mousse tool call (attention none leaves it for that).
-    const steerNow = interrupt || (ownerSteer && attention === 'needed' && !waiting)
+    // A retry of a note this request already posted (it waited, say, on a question then) replays that row below: it is
+    // never steered in as well.
+    const requestKey = `thread_send:note:${ctx.caller.threadId}:${toolRequestId(args, ctx)}`
+    const posted = engine.inbox.get(noteInboxId(requestKey)) !== null
+    const steerNow = !posted && (interrupt || (ownerSteer && attention === 'needed' && !waiting))
     if (steerNow) {
       // A steer settles a waiting request today, so a restart never reaches a thread that waits on a person.
       if (waiting)
@@ -2085,7 +2091,6 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
         if (result) return json({ threadId, intent: 'note', delivery: (result.followUp ? 'queued' : 'presented') satisfies SendDelivery, ...(result.followUp || !interrupt ? {} : { interrupted: true }), ...result })
       }
     }
-    const requestKey = `thread_send:note:${ctx.caller.threadId}:${toolRequestId(args, ctx)}`
     const payload: AgentNotePayload = {
       kind: 'agent_note',
       senderThreadId: ctx.caller.threadId,
@@ -2680,7 +2685,8 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
         const target = ctx.turn.bot ? ownerAskTarget(threadId) : undefined
         // This turn's own restart of a thread with no saved ask, asked again: nothing new to reserve, it replays below.
         const saved = ownRestart && args.ask === undefined && !trackedOwnerThread(ctx, threadId) ? undefined : reserveOwnerAsk(ctx, args, 'send', threadId, { content: args.content }, target)
-        if (saved?.launch.threadId) return json({ threadId, runId: saved.launch.runId, ask: saved.launch.ask, attempt: saved.launch.key, replayed: true })
+        // A saved message that became the thread's next turn as it joined was settled with no run: it is still queued.
+        if (saved?.launch.threadId) return json({ threadId, runId: saved.launch.runId, ask: saved.launch.ask, attempt: saved.launch.key, replayed: true, ...(saved.launch.runId ? {} : { delivery: 'queued' satisfies SendDelivery }) })
         // The run a restart cut off there, carried on by this message (`OwnerAskTarget`, `unsavedSend`): admitted once.
         let recover = saved?.launch.operation === 'recover' ? saved.launch.after : undefined
         // A restart the owner's tap chose: the run it starts the thread again after, which no later run may have followed.
@@ -2963,7 +2969,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
     {
       // Was `thread_interrupt`, which still calls it (`MOUSSE_TOOL_ALIASES`).
       name: 'thread_stop',
-      description: 'Stop a run of another thread: the run you name, which must still be the thread\'s active (or paused) run, and the subagents below it, as a Stop in the app does. Queued messages a person sent stay, held: nothing runs them by itself after the Stop. A personal bot\'s Stop does not hold the messages that bot queued there: they run after the stopped turn, and the rest then goes on after them. The result lists under held the queued messages the Stop left waiting (count, ids, first words); a person sends them, or queue_update with op send_now does. Name the run you read; if it has ended or another run started, nothing is stopped and you are told which run is active. A paused run is ended too. ' + REMOTE_REACH + ' There it stops only a run an agent of this computer started (yours, or one a message from an agent here started): a run a person there started is left running, whatever that computer lets this one\'s agents change, and only a person there stops it. ' + SUBAGENT_CANCEL,
+      description: 'Stop a run of another thread: the run you name, which must still be the thread\'s active (or paused) run, and the subagents below it, as a Stop in the app does. Queued messages a person sent stay, held: nothing runs them by itself after the Stop. A personal bot\'s Stop does not hold the messages that bot queued there: they run after the stopped turn, and the rest then goes on after them. The result lists under held the queued messages the Stop left waiting (count, ids, first words); they wait until a person sends them or the thread runs a turn again. Name the run you read; if it has ended or another run started, nothing is stopped and you are told which run is active. A paused run is ended too. ' + REMOTE_REACH + ' There it stops only a run an agent of this computer started (yours, or one a message from an agent here started): a run a person there started is left running, whatever that computer lets this one\'s agents change, and only a person there stops it. ' + SUBAGENT_CANCEL,
       inputSchema: {
         type: 'object',
         properties: {

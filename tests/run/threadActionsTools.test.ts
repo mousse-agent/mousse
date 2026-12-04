@@ -291,7 +291,7 @@ describe('tools that act on other threads (SPEC §15.1)', () => {
       const { call, targetRun } = await world({ queueSnapshot: () => ({ items, claimed: [], revision: 'rev-1', open: true }) })
       const stopped = JSON.parse((await call('thread_stop', { threadId: 'target', runId: targetRun.runId })).text)
       expect(stopped.held).toMatchObject({ count: 1, items: [{ id: 'q-held', preview: 'Check the signup page too.' }] })
-      expect(stopped.held.note).toMatch(/queue_update with op send_now/)
+      expect(stopped.held.note).toMatch(/until a person sends it or the thread runs a turn again/)
       items = [queued('q-free', 'Not held.')]
       expect(JSON.parse((await call('thread_stop', { threadId: 'target', runId: targetRun.runId }, { toolCallId: 'mcp:stop-2' })).text)).not.toHaveProperty('held')
     })

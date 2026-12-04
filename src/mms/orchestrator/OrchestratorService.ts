@@ -7711,12 +7711,16 @@ export class OrchestratorService extends EventEmitter {
       throw new DomainRpcError('device_limit', `The thread runs in ${describePermissionMode(this.storedPermissionMode(threadId))}, more than the device your owner wrote from may run (${describePermissionMode(bot.limit)}).`)
   }
 
-  private async steerRunAsAgent(threadId: string, runId: string, text: string, options: { clientRequestId: string; actor: AgentActor; asOwner?: true }): Promise<AgentRunCommandResult> {
+  private async steerRunAsAgent(threadId: string, runId: string, text: string, options: { clientRequestId: string; actor: AgentActor; asOwner?: true; joinOnly?: true }): Promise<AgentRunCommandResult> {
     const engine = this.requireRunEngine()
     const bot = options.actor.remote ? undefined : this.botSenderOf(options.actor, 'thread_send')
     // A steer settles what waits on the owner there (a question, an approval): a bot leaves those to them, with the same
     // words as a message it may not send.
     if (bot && this.awaitsAnswer(threadId)) return { status: 'rejected', reason: 'questions_pending' }
+    // Only into the turn itself: a run whose answer is already complete would take the text as the thread's next turn
+    // instead, so it is refused and the caller sends it as a message (a retry of an accepted steer still replays).
+    if (options.joinOnly && this.turnInputClosed(threadId, runId) && !engine.store.getReceipt(options.clientRequestId))
+      return { status: 'rejected', reason: 'run_input_closed' }
     let sender: AgentActor
     let step: string | undefined
     try {
@@ -15286,7 +15290,9 @@ export class OrchestratorService extends EventEmitter {
    * A personal bot stopped the thread's turn: the messages that bot queued there are not held for the person. They go
    * first, in the order they were queued, and run once the stopped turn has ended, as a message a person sends after
    * their own Stop does; that turn then lifts the hold on the rest, as any turn that starts does. Messages anyone else
-   * queued stay held until then. Best effort: a queue that cannot be saved stays held.
+   * queued stay held until then. Each is marked as waiting for the thread to be free (`waitsForLease`), so a restart
+   * before it runs still runs it first, as startup does for a message that waited for the lease, while the rest stays
+   * held. Best effort: a queue that cannot be saved stays held.
    */
   private releaseOwnQueuedAfterStop(threadId: string, botId: string): void {
     const session = this.boundSession.threadId === threadId ? this.boundSession : this.sessions.get(threadId)
@@ -15300,9 +15306,9 @@ export class OrchestratorService extends EventEmitter {
       if (first.length === 0) return items
       released = true
       return reorderQueuedMessages(items, [...first, ...pending.filter((id) => !first.includes(id))]).map((item) => {
-        if (!first.includes(item.id) || !item.heldAfterStop) return item
+        if (!first.includes(item.id)) return item
         const { heldAfterStop: _held, ...rest } = item
-        return rest
+        return { ...rest, waitsForLease: true as const }
       })
     }
     try {

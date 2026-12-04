@@ -785,7 +785,7 @@ describe('continuing an owner ask (issue #2541)', () => {
     expect(joined.isError).toBeFalsy()
     expect(joined.data).toMatchObject({ delivery: 'presented', runId: firstRun, ask, continued: true, job: { jobId } })
     // It went into the running turn, as the owner's Steer (not as another agent's message), and nothing was queued.
-    expect(steerRun).toHaveBeenCalledWith(threadId, firstRun, 'And the signup page.', expect.objectContaining({ asOwner: true }))
+    expect(steerRun).toHaveBeenCalledWith(threadId, firstRun, 'And the signup page.', expect.objectContaining({ asOwner: true, joinOnly: true }))
     expect(w.sends).toHaveLength(0)
     expect(w.f.runs.listRuns(threadId)).toHaveLength(1)
     expect(w.f.store.jobsOfOwnerAsk(w.botId, ask).map((job) => [job.id, job.state])).toEqual([[jobId, 'running']])
@@ -794,6 +794,31 @@ describe('continuing an owner ask (issue #2541)', () => {
     const later = await w.ownerTurn('Then the password reset, after that.')
     const queued = await later.call('thread_send', { threadId, ask, content: 'Then the password reset.', queue: true })
     expect(queued.data).toMatchObject({ ask, continued: true, job: { jobId } })
+    expect(steerRun).toHaveBeenCalledTimes(1)
+    expect(w.sends).toHaveLength(1)
+  })
+
+  it('more work for its ask is sent as a message when the running turn has already answered: queued, the job on the run it starts, and a replay says the same', async () => {
+    const w = await world()
+    const { ask, threadId, firstRun, jobId } = await launched(w)
+    w.f.runs.markStarting(firstRun)
+    w.f.runs.markRunning(firstRun)
+    // The run's answer is complete: a join would only become the next turn, so it is refused for saved work.
+    const steerRun = vi.fn(async (_threadId: string, runId: string, _text: string, options: { joinOnly?: true }) =>
+      options.joinOnly ? { status: 'rejected' as const, reason: 'run_input_closed' } : { status: 'accepted' as const, runId, sequence: 1, replayed: false, followUp: true as const })
+    ;(w.host as { steerRun?: unknown }).steerRun = steerRun
+    const owner = await w.ownerTurn('And the signup page.')
+    const sent = await owner.call('thread_send', { threadId, ask, content: 'And the signup page.' })
+    expect(sent.isError).toBeFalsy()
+    expect(steerRun).toHaveBeenCalledTimes(1)
+    expect(w.sends).toHaveLength(1)
+    const runId = sent.data!.runId as string
+    expect(runId).not.toBe(firstRun)
+    expect(sent.data).toMatchObject({ notJoined: 'run_input_closed', ask, continued: true, job: { jobId } })
+    expect(w.f.store.get('SELECT run_id FROM bot_owner_ask_launches WHERE ask_id = ? ORDER BY rowid DESC LIMIT 1', ask)).toMatchObject({ run_id: runId })
+    // The same turn asking again replays that send: nothing joins or is sent twice.
+    const again = await owner.call('thread_send', { threadId, ask, content: 'And the signup page.' })
+    expect(again.data).toMatchObject({ threadId, runId, replayed: true })
     expect(steerRun).toHaveBeenCalledTimes(1)
     expect(w.sends).toHaveLength(1)
   })
@@ -819,6 +844,16 @@ describe('continuing an owner ask (issue #2541)', () => {
     // attention none: posted for the turn's next Mousse tool call, never steered.
     const quiet = await turn.call('thread_send', { threadId, intent: 'note', attention: 'none', content: 'FYI: no rush.' })
     expect(quiet.data).toMatchObject({ intent: 'note', attention: 'none', delivery: 'waiting_for_boundary' })
+    expect(steerRun).toHaveBeenCalledTimes(2)
+    // A note sent while the thread waits on a question is kept for after the answer; retried once it is answered, the
+    // same request replays that note and is never steered in as well.
+    let asking = true
+    ;(w.host as { pendingRequests?: unknown }).pendingRequests = () => (asking ? [{ requestId: 'q-1' }] : [])
+    const held = await turn.call('thread_send', { threadId, intent: 'note', content: 'FYI: the API key rotated.', clientRequestId: 'note-1' })
+    expect(held.data).toMatchObject({ intent: 'note', delivery: 'after_answer', replayed: false })
+    asking = false
+    const retried = await turn.call('thread_send', { threadId, intent: 'note', content: 'FYI: the API key rotated.', clientRequestId: 'note-1' })
+    expect(retried.data).toMatchObject({ intent: 'note', inboxId: held.data!.inboxId, replayed: true })
     expect(steerRun).toHaveBeenCalledTimes(2)
   })
 
