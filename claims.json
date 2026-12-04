@@ -106,6 +106,24 @@
       "expiresAt": "2026-12-04T07:55:49.861Z"
     },
     {
+      "task": "project-default-permissions",
+      "session": "Animatrix-a71c4c",
+      "machine": "Animatrix",
+      "branch": "project-default-permissions",
+      "paths": [
+        "src/shared/projectThreadDefaults.ts",
+        "src/mms/data/ProjectManager.ts",
+        "src/mms/data/newThreadChoice.ts",
+        "src/mms/protocol/handlers.ts",
+        "src/mms/bridge/remote/MmsBackend.ts",
+        "src/renderer/components/ProjectSettingsDialog.tsx",
+        "src/renderer/components/OrchestratorChat.tsx",
+        "src/renderer/lib/threadActions.ts"
+      ],
+      "claimedAt": "2026-12-04T08:46:53.615Z",
+      "expiresAt": "2026-12-04T10:46:53.615Z"
+    },
+    {
       "task": "raise-bot-ping-pong-limit",
       "session": "Animatrix-51cc8e",
       "machine": "Animatrix",
