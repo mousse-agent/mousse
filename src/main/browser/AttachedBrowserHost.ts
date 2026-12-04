@@ -9,7 +9,8 @@ import type { TrustedProfileBinding } from '../../mms/protocol/domainRegistry'
 import type { BrowserWorkerResponse } from '../../shared/browser/types'
 import { browserNavigationUrl } from '../../shared/browser/validation'
 import { assertOwnedPath } from '../../mms/profiles/pathSafety'
-import { ElectronAttachedBrowserBackend, TrustedGuestRegistry, wrapElectronWebContents } from './automation'
+import { ElectronAttachedBrowserBackend, GuestCaptureService, TrustedGuestRegistry, wrapElectronWebContents } from './automation'
+import type { GuestCaptureOwner, GuestCaptureWatch } from './automation/guestCapture'
 import type { AttachedWindowTabs } from './automation/backend'
 import { TabActivity, type ActivityClock } from './automation/tabActivity'
 import type { AttachedControlState } from '../../shared/browser/attached'
@@ -38,6 +39,8 @@ interface Registration {
   threadId?: string
   /** The thread the window shows the tab in; `null`: kept in every thread. Agents of other threads never see it. */
   ownerThreadId: string | null
+  /** Counts up on every owner change (`setTabOwner`), so a capture watch opened under an earlier owner never resolves. */
+  ownerGeneration: number
   /** The window opened the tab because an agent asked for it (`browser_tabs` new, or its first tab): agents may close it. */
   agentOpened: boolean
   /** Who is using the tab: the person's input in it and around it, and the agent's steps. */
@@ -68,6 +71,8 @@ interface PendingOpen {
 
 /** Clocks and waits for the tabs' activity (tests pass fakes). */
 export interface AttachedBrowserHostOptions {
+  /** How long one native preview capture may take (`GuestCaptureService`). */
+  readonly captureTimeoutMs?: number
   readonly activityClock?: ActivityClock
   readonly conflictBackoffMs?: readonly number[]
   readonly sleep?: (ms: number, signal?: AbortSignal) => Promise<void>
@@ -80,6 +85,8 @@ interface WindowHost {
   binding: TrustedProfileBinding
   registry: TrustedGuestRegistry
   backend: ElectronAttachedBrowserBackend
+  /** Preview pictures of this window's tabs, taken here and never through the agent's debugger. */
+  capture: GuestCaptureService
   records: Map<string, Registration>
   sessions: Map<string, Registration>
   pending: Set<Promise<unknown>>
@@ -161,7 +168,7 @@ export class AttachedBrowserHost {
     if (host.records.size >= 128) invalid('Too many attached tabs in this window')
     const record: Registration = {
       sender, guest, localTabId, uiTabId: randomUUID(), registrationId: randomUUID(), registrationEpoch: 1,
-      binding: { ...binding }, threadId, ownerThreadId: threadId ?? null, agentOpened: input.agentOpened === true || openRequestId !== undefined,
+      binding: { ...binding }, threadId, ownerThreadId: threadId ?? null, ownerGeneration: 0, agentOpened: input.agentOpened === true || openRequestId !== undefined,
       activity: new TabActivity(this.options.activityClock), stopActivity: [],
       closureToken: randomBytes(32).toString('base64url'), pending: new Set(), stopping: false
     }
@@ -300,6 +307,9 @@ export class AttachedBrowserHost {
     const owner = threadId === null ? null : identifier(threadId)
     if (record.ownerThreadId === owner) return
     record.ownerThreadId = owner
+    record.ownerGeneration += 1
+    // Before anyone hears of the move: no picture taken under the old owner is returned after this line.
+    host.capture.ownerChanged(record.uiTabId)
     if (owner !== null) {
       // Other threads' agents lose the tab, as when it closes, and a handover hold on it ends.
       host.backend.tabOwnerChanged(record.uiTabId, owner)
@@ -315,6 +325,20 @@ export class AttachedBrowserHost {
     } satisfies BrowserAttachmentOwnerParams)
     record.pending.add(operation)
     void operation.catch(() => { /* A tab that closed meanwhile has nothing left to move. */ }).finally(() => record.pending.delete(operation))
+  }
+
+  /**
+   * Opens a preview watch on a registered tab of a window here, only under the owner the window shows it under now
+   * (one thread, or `free`: kept in every thread). Main-process only: the watch never carries the guest's identifiers,
+   * and the caller authorizes its viewer first. It ends when the tab changes owner, closes or its window goes.
+   */
+  openCaptureWatch(input: { uiTabId: string; owner: GuestCaptureOwner }): GuestCaptureWatch {
+    const uiTabId = identifier(input.uiTabId)
+    for (const host of this.windows.values()) {
+      if (host.stopping) continue
+      if ([...host.records.values()].some((record) => record.uiTabId === uiTabId)) return host.capture.watch({ uiTabId, owner: input.owner })
+    }
+    invalid('Browser tab is unavailable')
   }
 
   /** **Resume agent**: the person hands a tab back to the agent that asked them to step in. Taking over needs no call. */
@@ -345,6 +369,7 @@ export class AttachedBrowserHost {
       await Promise.allSettled([...host.pending])
       await Promise.allSettled([...host.records.values()].flatMap((record) => [...record.pending]))
       await host.backend.shutdown({ timeoutMs: 30_000 })
+      host.capture.dispose()
       host.registry.clear()
       for (const record of host.records.values()) await this.unregisterOrRetain(record)
       host.records.clear(); host.sessions.clear()
@@ -411,7 +436,14 @@ export class AttachedBrowserHost {
         await appendFile(file, JSON.stringify(record) + '\n', { mode: 0o600 })
       } }
     })
-    const host: WindowHost = { sender, binding: { ...binding }, registry, backend, records, sessions: new Map(), pending: new Set(), stopping: false }
+    const capture = new GuestCaptureService({ registry, ...(this.options.captureTimeoutMs ? { timeoutMs: this.options.captureTimeoutMs } : {}), binding: {
+      current: (uiTabId) => {
+        const record = [...records.values()].find((item) => item.uiTabId === uiTabId)
+        if (!record || record.stopping || !record.artifactRoot || record.guest.isDestroyed() || sender.isDestroyed() || !sameBinding(this.connection.binding(sender.id), record.binding)) return null
+        return { owner: record.ownerThreadId === null ? { kind: 'free' } : { kind: 'thread', threadId: record.ownerThreadId }, generation: record.ownerGeneration }
+      }
+    } })
+    const host: WindowHost = { sender, binding: { ...binding }, registry, backend, capture, records, sessions: new Map(), pending: new Set(), stopping: false }
     backend.onControlStateChange((state) => {
       const record = [...records.values()].find((item) => item.uiTabId === state.uiTabId)
       if (record) { record.state = state; this.emitState(record, state) }

@@ -216,6 +216,29 @@ export class TrustedGuestRegistry {
     return record
   }
 
+  /**
+   * Whether this exact registration is still live, hosted by its owner, in its profile and bound by the owner, without
+   * the agent-dispatch thread rule (a tab kept in every thread can be watched). Never drops or throws.
+   */
+  async isCurrent(record: TrustedGuestRecord): Promise<boolean> {
+    if (this.byUiTab.get(record.uiTabId) !== record) return false
+    if (record.guest.isDestroyed() || record.owner.isDestroyed()) return false
+    if (record.guest.hostWebContents()?.nativeId !== record.owner.nativeId) return false
+    if (!record.guest.session.matchesPartition(this.expectedPartition(record.profileId))) return false
+    try {
+      const bound = await this.ownerBinding({
+        ownerId: record.ownerId,
+        guestId: record.guestId,
+        profileId: record.profileId,
+        profileEpoch: record.profileEpoch,
+        uiTabId: record.uiTabId
+      })
+      return bound === true && this.byUiTab.get(record.uiTabId) === record
+    } catch {
+      return false
+    }
+  }
+
   clear(): void {
     for (const record of [...this.byUiTab.values()]) this.drop(record, 'cleared')
   }

@@ -585,8 +585,9 @@ html.platform-darwin .overlay-titlebar {
 }
 
 /* At opacity 0 a browser guest still counts as on screen, so its page keeps rendering every frame. Hidden, it
-   keeps its layout, document and viewport but stops drawing. A tab an agent drives stays drawn for its screenshots. */
-.keep-mounted-layout-inactive .browser-webview:not([data-agent-controlled]) {
+   keeps its layout, document and viewport but stops drawing. A tab an agent drives stays drawn for its screenshots,
+   and so does a tab a preview watches (main marks it: automation/electronGuest.ts, CAPTURE_WATCHED_ATTRIBUTE). */
+.keep-mounted-layout-inactive .browser-webview:not([data-agent-controlled]):not([data-capture-watched]) {
   visibility: hidden;
 }
 
