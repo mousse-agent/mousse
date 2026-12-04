@@ -2,20 +2,6 @@
   "version": 1,
   "claims": [
     {
-      "task": "agents-guardrails-tab-and-chain-nudge",
-      "session": "Animatrix-53e449",
-      "machine": "Animatrix",
-      "branch": "agents-guardrails-tab-and-chain-nudge",
-      "paths": [
-        "src/mms/run/AgentChains.ts",
-        "src/shared/settings.ts",
-        "src/renderer/components/settings/GuardrailsSettings.tsx",
-        "src/renderer/lib/settingsSearch.ts"
-      ],
-      "claimedAt": "2026-12-03T12:03:44.917Z",
-      "expiresAt": "2026-12-03T14:03:44.917Z"
-    },
-    {
       "task": "antigravity-background-task-names",
       "session": "Animatrix-b349c1",
       "machine": "Animatrix",
@@ -25,23 +11,6 @@
       ],
       "claimedAt": "2026-12-04T05:54:25.008Z",
       "expiresAt": "2026-12-04T07:54:25.008Z"
-    },
-    {
-      "task": "files-3d-preview",
-      "session": "Animatrix-017b04",
-      "machine": "Animatrix",
-      "branch": "files-3d-preview",
-      "paths": [
-        "package.json",
-        "package-lock.json",
-        "src/shared/fileAssets.ts",
-        "src/mms/files/FileService.ts",
-        "src/renderer/utils/fileEditor.ts",
-        "src/renderer/components/FilesPanel.tsx",
-        "src/renderer/components/models"
-      ],
-      "claimedAt": "2026-12-03T12:16:32.752Z",
-      "expiresAt": "2026-12-03T14:16:32.752Z"
     },
     {
       "task": "fix-bot-file-links",
@@ -136,6 +105,20 @@
       ],
       "claimedAt": "2026-12-04T13:15:02.360Z",
       "expiresAt": "2026-12-04T15:30:45.344Z"
+    },
+    {
+      "task": "issue-2706-electron-guest-capture",
+      "session": "Animatrix-f12268",
+      "machine": "Animatrix",
+      "branch": "issue-2706-electron-guest-capture",
+      "paths": [
+        "src/main/browser/automation",
+        "src/main/browser/AttachedBrowserHost.ts",
+        "tests/guestCapture.test.ts",
+        "tests/fixtures/agent-platform/electron-attached-browser"
+      ],
+      "claimedAt": "2026-12-04T14:17:06.881Z",
+      "expiresAt": "2026-12-04T16:17:06.881Z"
     },
     {
       "task": "issue-2706-local-tabs",
