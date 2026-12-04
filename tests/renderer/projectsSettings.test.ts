@@ -5,6 +5,8 @@ import { expect, it, vi } from 'vitest'
 import { newId } from '../../src/shared/net'
 import { qualifyId } from '../../src/shared/threadRef'
 import { useComputersStore } from '../../src/renderer/lib/computers'
+import { useComputerModelsStore } from '../../src/renderer/lib/computerModels'
+import { groupProjects } from '../../src/renderer/lib/projectGroups'
 import { model, snapshot } from '../providerSnapshotFixture'
 import { ProjectsSettings } from '../../src/renderer/components/settings/ProjectsSettings'
 import { dismissToast, ToastHost } from '../../src/renderer/components/ui/Toast'
@@ -136,6 +138,7 @@ it('keeps both scope pickers together and saves a shared model using each checko
 /** Settings → Projects opened on `projectId` with a toast host, for the Checkouts tests; `close` puts everything back. */
 async function showProjects(projects: Project[], projectId: string, mousse: Record<string, unknown>) {
   const previous = useAppStore.getState()
+  const previousModels = useComputerModelsStore.getState()
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
   Object.assign(window, { mousse })
   useAppStore.setState({ projects, profileReady: false })
@@ -143,20 +146,25 @@ async function showProjects(projects: Project[], projectId: string, mousse: Reco
   const host = document.createElement('div')
   document.body.append(host)
   const root = createRoot(host)
-  await act(async () => { root.render(createElement('div', null, createElement(ProjectsSettings), createElement(ToastHost))) })
-  return {
-    host,
-    close: () => {
-      act(() => dismissToast())
-      act(() => root.unmount())
-      host.remove()
-      document.body.innerHTML = ''
-      takePendingSettingsSection()
-      useAppStore.setState(previous)
-      Reflect.deleteProperty(window, 'mousse')
-      vi.unstubAllGlobals()
-    }
+  const close = () => {
+    act(() => dismissToast())
+    act(() => root.unmount())
+    host.remove()
+    // The dialogs float outside the host.
+    document.querySelectorAll('[role="dialog"]').forEach((dialog) => dialog.remove())
+    takePendingSettingsSection()
+    useAppStore.setState(previous)
+    useComputerModelsStore.setState(previousModels, true)
+    Reflect.deleteProperty(window, 'mousse')
+    vi.unstubAllGlobals()
   }
+  try {
+    await act(async () => { root.render(createElement('div', null, createElement(ProjectsSettings), createElement(ToastHost))) })
+  } catch (error) {
+    close()
+    throw error
+  }
+  return { host, close }
 }
 
 const settle = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)) })
@@ -166,8 +174,8 @@ const buttonNamed = (within: ParentNode, text: string) =>
 const lastDialog = () => [...document.querySelectorAll<HTMLElement>('[role="dialog"]')].at(-1)!
 
 it('adds a checkout to the project without changing its first folder', async () => {
-  const first: Project = { id: 'first', name: 'Mousse', order: 0, path: '/p/Mousse', createdAt: '', repositories: [] }
-  const second: Project = { ...first, id: 'second', order: 1, path: '/p/mousse-next', checkoutOf: first.id }
+  const first: Project = { id: '652b2863-7759-4529-ab46-8dba0579d866', name: 'Mousse', order: 0, path: '/p/Mousse', createdAt: '', repositories: [] }
+  const second: Project = { ...first, id: 'a654fff4-0c08-4e30-afaf-98db0ac2964f', order: 1, path: '/p/mousse-next', checkoutOf: first.id }
   const request = vi.fn(async (method: string, params: { path?: string }) => {
     if (method === 'projects.open') return { project: second }
     if (method === 'folders.browse') return params.path === second.path
@@ -185,6 +193,8 @@ it('adds a checkout to the project without changing its first folder', async () 
     await settle()
     expect(request).toHaveBeenCalledWith('projects.open', { path: second.path, checkoutLink: { id: first.id, name: first.name, repositories: [] } })
     expect(useAppStore.getState().projects.map((project) => project.path)).toEqual(['/p/Mousse', '/p/mousse-next'])
+    // A checkout of the same project, so the sidebar still lists one Mousse.
+    expect(groupProjects(useAppStore.getState().projects).groups.map((group) => group.members.map((member) => member.id))).toEqual([[first.id, second.id]])
     expect(host.querySelector('[aria-label="Change folder for /p/Mousse"]')).toBeTruthy()
     expect(host.querySelector('[aria-label="Change folder for /p/mousse-next"]')).toBeTruthy()
   } finally {
@@ -235,6 +245,7 @@ it("of another computer's checkout browses that computer's folders and moves it 
     await settle()
     expect(setFolder).toHaveBeenCalledWith(there.id, '/srv/app')
     expect(dialog.querySelector('[role="alert"]')?.textContent).toBe('That folder is already the project Docs.')
+    await settle()
   } finally {
     close()
   }

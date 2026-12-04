@@ -580,6 +580,17 @@ describe('Project settings → Checkouts', () => {
     expect(takePendingSettingsSection()).toBe('projects')
     expect(takePendingSettingsProject()).toBe('p1')
   })
+
+  it("Project settings of another computer's project opens Settings → Projects on it, by its id with the computer", () => {
+    const node = 'nod_0123456789abcdefghjkmnpqrs'
+    const there = { ...project(`${node}:p2`, 'Mousse'), node }
+    useAppStore.setState({ projects: [there], threads: [thread(`${node}:t9`, 'Remote work', { node, projectId: there.id })], threadActivity: {}, activeThreadId: null, threadsSidebarView: 'projects', sidebarMode: 'projects' })
+    act(() => root.render(createElement('div', null, createElement(ThreadsSidebar), createElement(ToastHost))))
+    click(host.querySelector('[aria-label="More actions for Mousse"]')!)
+    click(menuItem('Project settings'))
+    expect(takePendingSettingsSection()).toBe('projects')
+    expect(takePendingSettingsProject()).toBe(there.id)
+  })
 })
 
 describe('failures', () => {
