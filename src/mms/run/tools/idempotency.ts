@@ -55,6 +55,7 @@ export const NON_IDEMPOTENT_TOOLS: ReadonlySet<string> = new Set([
   'browser_tabs',
   'task_create',
   'task_update',
+  'task_delete',
   'create_subagent',
   'create_subagents',
   'recall_subagent',
