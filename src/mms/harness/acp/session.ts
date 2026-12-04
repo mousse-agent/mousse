@@ -1066,20 +1066,26 @@ export class AcpSessions {
     else if (cont.sawText && !cont.quietTimer) this.scheduleContinuationSettle(process, cont, 'quiet')
   }
 
+  /**
+   * A task that went to the background before its arguments came is named by them once an update brings its command
+   * line or role; an update that brings neither leaves its name.
+   */
+  private renameBackgroundTask(process: AcpProcess, update: unknown): void {
+    const event = update as { sessionUpdate?: string; toolCallId?: string; status?: string; rawInput?: unknown }
+    if (event.sessionUpdate !== 'tool_call_update' || !event.toolCallId || event.rawInput === undefined) return
+    if (event.status === 'completed' || event.status === 'failed') return
+    const task = process.backgroundTasks?.get(event.toolCallId)
+    const name = task ? backgroundTaskName(event.rawInput, task.kind === 'subagent') : ''
+    if (!task || !name || name === task.description) return
+    task.description = name
+    this.reportBackgroundTasks(process)
+  }
+
   /** Handles `session/update` notifications while no turn is active on `process`. */
   private handleRestingUpdate(process: AcpProcess, update: unknown, sessionId?: string): void {
     noteCommands(process, update)
     if (!this.options.quirks.backgroundWork || !update || typeof update !== 'object') return
-    // A task that went to the background before its arguments came is named by them once they do.
-    const late = update as { sessionUpdate?: string; toolCallId?: string; rawInput?: unknown }
-    const lateTask = late.sessionUpdate === 'tool_call_update' && late.toolCallId && late.rawInput !== undefined
-      ? process.backgroundTasks?.get(late.toolCallId)
-      : undefined
-    const lateName = lateTask ? backgroundTaskName(late.rawInput, lateTask.kind === 'subagent') : ''
-    if (lateTask && lateName) {
-      lateTask.description = lateName
-      this.reportBackgroundTasks(process)
-    }
+    this.renameBackgroundTask(process, update)
     const existing = process.continuation
     if (existing && !existing.settled && !existing.discarded) {
       existing.buffer.push({ update, sessionId })
@@ -1964,18 +1970,18 @@ export class AcpSessions {
           ...(record ? { record } : {})
         })
       }
+      // A task left in the background by an earlier turn may get its arguments during this one.
+      if (event.toolCallId && !openTools.has(event.toolCallId)) this.renameBackgroundTask(current, event)
       // A running call's own progress (its output, a new status) is a tool event: it restarts the release window.
       if (event.sessionUpdate === 'tool_call_update' && event.toolCallId && openTools.has(event.toolCallId) && event.status !== 'completed' && event.status !== 'failed') {
         const tracked = openTools.get(event.toolCallId)!
         // A call opened with no arguments (or `{}`) gets them from its first update that has some.
-        if (event.rawInput !== undefined && acpArgs(tracked.rawInput) === undefined) {
-          tracked.rawInput = event.rawInput
-          // A background command or subagent is named by its command line or role once they arrive.
-          const named = tracked.isInvokeSubagent || (quirks.backgroundWork === true && tracked.name === 'run_command')
-            ? backgroundTaskName(tracked.rawInput, tracked.isInvokeSubagent)
-            : ''
-          if (named) tracked.description = named
-        }
+        if (event.rawInput !== undefined && acpArgs(tracked.rawInput) === undefined) tracked.rawInput = event.rawInput
+        // A background command or subagent is named by its command line or role from whichever update brings them.
+        const named = event.rawInput !== undefined && (tracked.isInvokeSubagent || (quirks.backgroundWork === true && tracked.name === 'run_command'))
+          ? backgroundTaskName(event.rawInput, tracked.isInvokeSubagent)
+          : ''
+        if (named) tracked.description = named
         // Arguments that arrive late say which tool a use_tool runs, and what a computer use call keeps of them.
         tracked.useToolTarget ??= acpUseToolTarget(tracked.name, tracked.rawInput)
         const cua = acpCuaFields(tracked.name, tracked.rawInput, tracked.useToolTarget)
