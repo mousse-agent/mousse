@@ -1,6 +1,6 @@
 import { session as electronSession, type Debugger as ElectronDebugger, type WebContents } from 'electron'
 import { randomUUID } from 'node:crypto'
-import type { GuestDebuggerHandle, GuestWebContentsHandle } from './guestHandle'
+import type { GuestCaptureHandle, GuestDebuggerHandle, GuestWebContentsHandle } from './guestHandle'
 
 // Two owned guests may share one embedder. Keep its focus routing exclusive for
 // the entire keyboard action, including asynchronous native input settlement.
@@ -64,6 +64,116 @@ async function acquireKeyboardFocus(contents: WebContents, signal: AbortSignal) 
       } finally {
         unlock()
         if (keyboardOwners.get(owner) === reservation) keyboardOwners.delete(owner)
+      }
+    }
+  }
+}
+
+/** The window's mark on a watched tab's `<webview>`: its inactive-tab rule keeps that tab painted (`global.css`). */
+export const CAPTURE_WATCHED_ATTRIBUTE = 'data-capture-watched'
+
+/** Residency holds per guest, and the chain its window's marks are applied in. Kept for the guest's life. */
+const residencyHolds = new WeakMap<WebContents, { count: number; applied: Promise<void> }>()
+
+/** Watched guests per window, and the window's own throttling before the first of them. */
+const embedderHolds = new WeakMap<WebContents, { count: number; previous: boolean }>()
+
+/**
+ * Keeps the window's own page compositing while any of its tabs is watched. A window hidden after it was shown stops
+ * compositing, and a guest document committed after that never paints, so every later capture of it hangs, even with
+ * the guest's own throttling off. The window stays hidden and unfocused. The last release restores its throttling.
+ */
+function holdEmbedderPainting(embedder: WebContents): () => void {
+  const hold = embedderHolds.get(embedder)
+  if (hold) hold.count += 1
+  else {
+    if (embedder.isDestroyed()) return () => {}
+    const previous = embedder.getBackgroundThrottling()
+    embedderHolds.set(embedder, { count: 1, previous })
+    embedder.setBackgroundThrottling(false)
+  }
+  let released = false
+  return () => {
+    if (released) return
+    released = true
+    const current = embedderHolds.get(embedder)
+    if (!current) return
+    current.count -= 1
+    if (current.count > 0) return
+    embedderHolds.delete(embedder)
+    if (!embedder.isDestroyed()) embedder.setBackgroundThrottling(current.previous)
+  }
+}
+
+function captureHandle(contents: WebContents): GuestCaptureHandle {
+  return {
+    async captureHidden({ maxWidth, maxHeight, quality }) {
+      // `stayHidden` reads the guest's own surface without telling its page it became visible or showing a window.
+      const image = await contents.capturePage(undefined, { stayHidden: true })
+      if (image.isEmpty()) return null
+      const size = image.getSize()
+      if (!(size.width > 0) || !(size.height > 0)) return null
+      const scale = Math.min(1, maxWidth / size.width, maxHeight / size.height)
+      const fitted = scale < 1
+        ? image.resize({ width: Math.max(1, Math.floor(size.width * scale)), height: Math.max(1, Math.floor(size.height * scale)), quality: 'good' })
+        : image
+      const out = fitted.getSize()
+      return { mediaType: 'image/jpeg', bytes: fitted.toJPEG(quality), width: out.width, height: out.height }
+    },
+    getBackgroundThrottling: () => contents.getBackgroundThrottling(),
+    setBackgroundThrottling: (allowed) => { if (!contents.isDestroyed()) contents.setBackgroundThrottling(allowed) },
+    async holdResidency() {
+      const owner = contents.hostWebContents
+      const guestId = contents.id
+      // Taken before the first await, so it is in place by the time the first picture is requested.
+      const releaseEmbedder = owner ? holdEmbedderPainting(owner) : () => {}
+      const mark = (on: boolean) => owner && !owner.isDestroyed()
+        ? owner.executeJavaScript(`(() => {
+            const target = [...document.querySelectorAll('webview')].find(element => {
+              try { return element.getWebContentsId() === ${guestId}; } catch { return false; }
+            });
+            if (!target) return false;
+            ${on ? `target.setAttribute(${JSON.stringify(CAPTURE_WATCHED_ATTRIBUTE)}, '')` : `target.removeAttribute(${JSON.stringify(CAPTURE_WATCHED_ATTRIBUTE)})`};
+            return true;
+          })()`).then(Boolean, () => false)
+        : Promise.resolve(false)
+      let residency = residencyHolds.get(contents)
+      if (!residency) {
+        residency = { count: 0, applied: Promise.resolve() }
+        residencyHolds.set(contents, residency)
+      }
+      const state = residency
+      // One mark at a time, each set to what the holds want when it runs: a late release of an earlier hold cannot
+      // clear the mark of a hold taken after it.
+      const apply = () => {
+        state.applied = state.applied.then(() => mark(state.count > 0)).then(() => undefined, () => undefined)
+        return state.applied
+      }
+      state.count += 1
+      await apply()
+      let released = false
+      return async () => {
+        if (released) return
+        released = true
+        releaseEmbedder()
+        state.count -= 1
+        await apply()
+      }
+    },
+    onDocumentChanged(listener) {
+      const onStart = (details: { isMainFrame?: boolean; isSameDocument?: boolean }) => {
+        if (details?.isMainFrame && !details.isSameDocument) listener()
+      }
+      const onCommit = () => listener()
+      contents.on('did-start-navigation', onStart as never)
+      contents.on('did-navigate', onCommit)
+      contents.on('render-process-gone', onCommit)
+      return () => {
+        try {
+          contents.off('did-start-navigation', onStart as never)
+          contents.off('did-navigate', onCommit)
+          contents.off('render-process-gone', onCommit)
+        } catch { /* already gone */ }
       }
     }
   }
@@ -141,6 +251,7 @@ export function wrapElectronWebContents(contents: WebContents): GuestWebContents
     },
     debugger: new ElectronDebuggerAdapter(contents.debugger),
     acquireKeyboardFocus: (signal) => acquireKeyboardFocus(contents, signal),
+    capture: captureHandle(contents),
     onDestroyed(listener) {
       const onDestroyed = () => listener()
       contents.once('destroyed', onDestroyed)

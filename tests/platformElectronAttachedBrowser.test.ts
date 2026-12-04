@@ -526,57 +526,66 @@ describe('ElectronAttachedBrowserBackend fake-port races', () => {
   })
 })
 
+const fixtureDir = dirname(fileURLToPath(new URL('./fixtures/agent-platform/electron-attached-browser/run-electron-fixture.mjs', import.meta.url)))
+
+/** Builds one Electron fixture entry, runs it hidden, and returns its exit code and the evidence it wrote. */
+async function runElectronFixture(entry: string, env: (root: string) => { evidencePath: string; vars: Record<string, string> }): Promise<{ code: number; evidence: unknown }> {
+  const root = makeAttachedTempRoot()
+  ownedRoots.push(root)
+  const buildDir = resolve(root, 'build')
+  const { mkdir } = await import('node:fs/promises')
+  await mkdir(buildDir, { recursive: true })
+  await mkdir(resolve(root, 'artifacts'), { recursive: true })
+  await mkdir(resolve(root, 'electron-user-data'), { recursive: true })
+  await build({
+    bundle: true,
+    platform: 'node',
+    format: 'esm',
+    sourcemap: false,
+    logLevel: 'warning',
+    packages: 'external',
+    banner: {
+      js: "import { fileURLToPath as __fixtureFileURLToPath } from 'node:url'; import { dirname as __fixtureDirname } from 'node:path'; const __filename = __fixtureFileURLToPath(import.meta.url); const __dirname = __fixtureDirname(__filename);"
+    },
+    entryPoints: [resolve(fixtureDir, entry)],
+    outfile: resolve(buildDir, 'main.mjs'),
+    external: ['electron']
+  })
+  const { evidencePath, vars } = env(root)
+  const childEnv: NodeJS.ProcessEnv = { ...process.env, ...vars }
+  delete childEnv.ELECTRON_RUN_AS_NODE
+  const stderr: string[] = []
+  const code = await new Promise<number>((resolveExit, reject) => {
+    const child = spawn(electron as unknown as string, [resolve(buildDir, 'main.mjs')], {
+      cwd: resolve(fixtureDir, '../../../..'),
+      env: childEnv,
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe']
+    })
+    child.stderr.on('data', (chunk) => { stderr.push(String(chunk)); process.stderr.write(chunk) })
+    child.stdout.on('data', (chunk) => process.stdout.write(chunk))
+    child.once('error', reject)
+    child.once('exit', (exitCode) => resolveExit(exitCode ?? 1))
+  })
+  if (!existsSync(evidencePath)) {
+    throw new Error(`electron fixture produced no evidence (exit ${code}): ${stderr.join('').slice(-4000)}`)
+  }
+  return { code, evidence: JSON.parse(readFileSync(evidencePath, 'utf8')) }
+}
+
 describe('hidden Electron live webview fixture', () => {
   it('attaches to an existing guest, drives the live page, and preserves the human tab', async () => {
-    const root = makeAttachedTempRoot()
-    ownedRoots.push(root)
-    const fixtureDir = dirname(fileURLToPath(new URL('./fixtures/agent-platform/electron-attached-browser/run-electron-fixture.mjs', import.meta.url)))
-    const buildDir = resolve(root, 'build')
-    const evidencePath = resolve(root, 'evidence.json')
-    const { mkdir } = await import('node:fs/promises')
-    await mkdir(buildDir, { recursive: true })
-    await mkdir(resolve(root, 'artifacts'), { recursive: true })
-    await mkdir(resolve(root, 'electron-user-data'), { recursive: true })
-    await build({
-      bundle: true,
-      platform: 'node',
-      format: 'esm',
-      sourcemap: false,
-      logLevel: 'warning',
-      packages: 'external',
-      banner: {
-        js: "import { fileURLToPath as __fixtureFileURLToPath } from 'node:url'; import { dirname as __fixtureDirname } from 'node:path'; const __filename = __fixtureFileURLToPath(import.meta.url); const __dirname = __fixtureDirname(__filename);"
-      },
-      entryPoints: [resolve(fixtureDir, 'electron-main.ts')],
-      outfile: resolve(buildDir, 'main.mjs'),
-      external: ['electron']
-    })
-    const env = {
-      ...process.env,
-      MOUSSE_ATTACHED_EVIDENCE: evidencePath,
-      MOUSSE_ATTACHED_ARTIFACTS: resolve(root, 'artifacts'),
-      MOUSSE_ATTACHED_USER_DATA: resolve(root, 'electron-user-data'),
-      MOUSSE_ATTACHED_HOST_HTML: resolve(fixtureDir, 'host.html'),
-      MOUSSE_ATTACHED_PAGE_HTML: resolve(fixtureDir, 'site', 'page.html')
-    }
-    delete env.ELECTRON_RUN_AS_NODE
-    const stderr: string[] = []
-    const code = await new Promise<number>((resolveExit, reject) => {
-      const child = spawn(electron as unknown as string, [resolve(buildDir, 'main.mjs')], {
-        cwd: resolve(fixtureDir, '../../../..'),
-        env,
-        windowsHide: true,
-        stdio: ['ignore', 'pipe', 'pipe']
-      })
-      child.stderr.on('data', (chunk) => { stderr.push(String(chunk)); process.stderr.write(chunk) })
-      child.stdout.on('data', (chunk) => process.stdout.write(chunk))
-      child.once('error', reject)
-      child.once('exit', (exitCode) => resolveExit(exitCode ?? 1))
-    })
-    if (!existsSync(evidencePath)) {
-      throw new Error(`electron fixture produced no evidence (exit ${code}): ${stderr.join('').slice(-4000)}`)
-    }
-    const evidence = JSON.parse(readFileSync(evidencePath, 'utf8')) as {
+    const { code, evidence: raw } = await runElectronFixture('electron-main.ts', (root) => ({
+      evidencePath: resolve(root, 'evidence.json'),
+      vars: {
+        MOUSSE_ATTACHED_EVIDENCE: resolve(root, 'evidence.json'),
+        MOUSSE_ATTACHED_ARTIFACTS: resolve(root, 'artifacts'),
+        MOUSSE_ATTACHED_USER_DATA: resolve(root, 'electron-user-data'),
+        MOUSSE_ATTACHED_HOST_HTML: resolve(fixtureDir, 'host.html'),
+        MOUSSE_ATTACHED_PAGE_HTML: resolve(fixtureDir, 'site', 'page.html')
+      }
+    }))
+    const evidence = raw as {
       passed?: boolean
       error?: string
       liveName?: string
@@ -604,5 +613,67 @@ describe('hidden Electron live webview fixture', () => {
     expect(evidence.unsupportedCode).toBe('unsupported')
     expect(evidence.staleActCode).toBeTruthy()
     expect(evidence.staleAfterHumanCode).toBeTruthy()
+  }, 120_000)
+
+  it('captures freshly painted pixels of the hidden registered guest with the agent debugger attached, and drops pictures across navigation, owner change and closure', async () => {
+    const { code, evidence: raw } = await runElectronFixture('capture-electron-main.ts', (root) => ({
+      evidencePath: resolve(root, 'evidence.json'),
+      vars: {
+        MOUSSE_CAPTURE_EVIDENCE: resolve(root, 'evidence.json'),
+        MOUSSE_CAPTURE_ARTIFACTS: resolve(root, 'artifacts'),
+        MOUSSE_CAPTURE_USER_DATA: resolve(root, 'electron-user-data'),
+        MOUSSE_CAPTURE_GLOBAL_CSS: resolve(fixtureDir, '../../../../src/renderer/styles/global.css')
+      }
+    }))
+    interface Case {
+      label: string
+      attempts: number
+      windowVisible: boolean
+      result: { ok: boolean; reason?: string; sequence?: number }
+      debuggerAttached: boolean
+      debuggerObserveOk: boolean
+    }
+    const evidence = raw as {
+      passed?: boolean; error?: string; throttledBefore?: boolean; throttledWhileWatched?: boolean; throttledAfterLastWatch?: boolean
+      windowThrottledBefore?: boolean; windowThrottledWhileWatched?: boolean; windowThrottledAfterLastWatch?: boolean
+      watchedStyle?: { marked: boolean; visibility: string }; reopenedStyle?: { marked: boolean; visibility: string }; windowThrottledReopened?: boolean
+      releasedStyle?: boolean; cases?: Case[]
+      navigation?: string; documentEvents?: string[]; moved?: string; afterMove?: string; endedBeforeOwnerRequest?: boolean | null
+      debuggerAfterMove?: boolean; closed?: string; freeEnded?: boolean
+    }
+    expect(evidence.passed, evidence.error ?? JSON.stringify(evidence)).toBe(true)
+    expect(code).toBe(0)
+    const cases = evidence.cases ?? []
+    expect(cases.map((item) => item.label)).toEqual(['never-shown', 'inactive-tab', 'reopened-inactive-tab', 'hidden-after-shown', 'after-navigation', 'free-owner'])
+    for (const item of cases) {
+      // `ok` in the result means the picture showed the color painted just before it: a stale or blank frame fails.
+      expect(item.result, JSON.stringify(item)).toMatchObject({ ok: true })
+      expect(item.windowVisible, item.label).toBe(false)
+      expect(item.debuggerAttached, item.label).toBe(true)
+      expect(item.debuggerObserveOk, item.label).toBe(true)
+    }
+    // Only the first picture after a navigation in the hidden window may fail, once, while the new surface starts.
+    expect(cases.every((item) => item.label === 'after-navigation' ? item.attempts <= 2 : item.attempts === 1), JSON.stringify(cases)).toBe(true)
+    // Watching turned throttling off and spared the watched tab from the inactive-tab rule; the last watch put both back.
+    expect(evidence.throttledBefore).toBe(true)
+    expect(evidence.throttledWhileWatched).toBe(false)
+    expect(evidence.throttledAfterLastWatch).toBe(true)
+    // The window's own page kept compositing while watched (without it a hidden window's new document never paints).
+    expect(evidence.windowThrottledBefore).toBe(true)
+    expect(evidence.windowThrottledWhileWatched).toBe(false)
+    expect(evidence.windowThrottledAfterLastWatch).toBe(true)
+    expect(evidence.watchedStyle).toEqual({ marked: true, visibility: 'visible' })
+    // Closing the last watch and reopening at once keeps the tab drawn and the window compositing.
+    expect(evidence.reopenedStyle).toEqual({ marked: true, visibility: 'visible' })
+    expect(evidence.windowThrottledReopened).toBe(false)
+    expect(evidence.releasedStyle).toBe(false)
+    expect(evidence.navigation).toBe('stale-document')
+    expect(evidence.documentEvents).toContain('document-changed')
+    expect(evidence.moved).toBe('stale-binding')
+    expect(evidence.afterMove).toBe('stale-binding')
+    expect(evidence.endedBeforeOwnerRequest).toBe(true)
+    expect(evidence.debuggerAfterMove).toBe(true)
+    expect(evidence.closed).toBe('closed')
+    expect(evidence.freeEnded).toBe(true)
   }, 120_000)
 })

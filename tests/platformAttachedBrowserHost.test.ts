@@ -346,6 +346,28 @@ describe('AttachedBrowserHost tabs and the person using them', () => {
     await w.host.shutdown()
   })
 
+  it('ends a capture watch under the old owner before the daemon hears the tab moved, and opens one only under the current owner', async () => {
+    const w = await window()
+    const b = await w.tab('local_b', 'thread_host')
+    expect(() => w.host.openCaptureWatch({ uiTabId: b.uiTabId, owner: { kind: 'thread', threadId: 'thread_2' } })).toThrow(/another owner/)
+    const watch = w.host.openCaptureWatch({ uiTabId: b.uiTabId, owner: { kind: 'thread', threadId: 'thread_host' } })
+    let ownerRequestsWhenEnded = -1
+    watch.onEvent((event) => {
+      if (event.kind === 'ended') ownerRequestsWhenEnded = w.requests.filter(([method]) => method === 'browser.attachments.owner').length
+    })
+    w.host.setTabOwner(w.owner as never, 'local_b', null)
+    expect(watch.ended).toBe(true)
+    expect(ownerRequestsWhenEnded).toBe(0)
+    expect(w.requests).toContainEqual(['browser.attachments.owner', { uiTabId: b.uiTabId }])
+    expect(await watch.capture()).toEqual({ ok: false, reason: 'stale-binding' })
+    expect(() => w.host.openCaptureWatch({ uiTabId: b.uiTabId, owner: { kind: 'thread', threadId: 'thread_host' } })).toThrow(/another owner/)
+    const free = w.host.openCaptureWatch({ uiTabId: b.uiTabId, owner: { kind: 'free' } })
+    // The tab closing ends it too.
+    b.guest.destroy()
+    expect(free.ended).toBe(true)
+    await w.host.shutdown()
+  })
+
   it('tells the person\'s key in the page from the agent\'s own click while the click is being sent', async () => {
     const w = await window()
     const a = await w.tab('local_a', 'thread_host')
