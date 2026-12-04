@@ -1,5 +1,5 @@
 import { Children, memo, useContext, useEffect, useState, type ReactNode } from 'react'
-import { BotFilesContext, type BotFilesHost } from './botFilesHost'
+import { BotFilesContext, resolveInBotFolder, type BotFilesHost } from './botFilesHost'
 import type { Components } from 'streamdown'
 import { FileText, FolderOpen, Image as ImageIcon, X } from '../../lib/icons'
 import { Markdown, restoreMousseHref, type MarkdownImages } from '../../chat/components/agent-elements/markdown'
@@ -27,8 +27,8 @@ import { useAppStore } from '../../stores/appStore'
 
 export { useBotFiles } from './botFilesHost'
 
-export function BotFilesProvider({ botId, open, failed, remote, computer, children }: BotFilesHost & { children: ReactNode }) {
-  return <BotFilesContext.Provider value={{ botId, open, ...(failed ? { failed } : {}), ...(remote ? { remote } : {}), ...(computer ? { computer } : {}) }}>{children}</BotFilesContext.Provider>
+export function BotFilesProvider({ botId, open, failed, remote, computer, filesFolder, children }: BotFilesHost & { children: ReactNode }) {
+  return <BotFilesContext.Provider value={{ botId, open, ...(failed ? { failed } : {}), ...(remote ? { remote } : {}), ...(computer ? { computer } : {}), ...(filesFolder ? { filesFolder } : {}) }}>{children}</BotFilesContext.Provider>
 }
 
 const IMAGE_FILE = /\.(?:png|jpe?g|gif|webp)$/i
@@ -90,7 +90,8 @@ function linkedPath(href: string | undefined): string | undefined {
   if (!href) return undefined
   const restored = restoreMousseHref(href)
   const file = parseMousseFileLink(restored)
-  if (file) return file.path
+  // A short path is read against the bot's files folder (`BotLink`), never opened as written.
+  if (file) return isAbsolutePath(file.path) ? file.path : undefined
   const route = classifyLink(restored)
   return route.kind === 'relative-file' && isAbsolutePath(route.path) ? route.path : undefined
 }
@@ -144,6 +145,11 @@ export function BotLink({ href: written, children, byOwner = false, ...props }: 
   if (!href || !route || route.kind === 'reject') return <span>{children}</span>
   // A bot of another computer links no file here.
   if (host?.remote && (route.kind === 'file' || route.kind === 'relative-file')) return <span>{children}</span>
+  // A file link never leaves the bot's chat: a short path opens from its files folder, any other one stays text.
+  if (route.kind === 'file' || route.kind === 'relative-file') {
+    const inFolder = isAbsolutePath(route.path) ? route.path : resolveInBotFolder(host?.filesFolder, route.path)
+    return inFolder ? <BotPathChip path={inFolder} /> : <span>{children}</span>
+  }
   // A thread link is the same chip a thread's reply shows: the thread's title and live status.
   if (route.kind === 'thread') return <ThreadChip {...(host?.botId ? { botId: host.botId } : {})} threadId={threadId ?? route.threadId} label={threadLinkLabel(href, children)} />
   // One of the owner's bots tagged in it: that bot's face and name, which open its chat.
