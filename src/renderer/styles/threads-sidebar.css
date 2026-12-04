@@ -348,7 +348,7 @@
 }
 
 .threads-sidebar-thread-name {
-  font-size: calc(1em + 2px);
+  font-size: 12px;
 }
 
 /* A title taken from the first message while the title model works: softly swept by the shared Soft Tide
@@ -502,7 +502,7 @@
 
 .threads-sidebar-thread-sub :is(.threads-sidebar-card-status, .threads-sidebar-card-age) {
   margin-left: 0;
-  font-size: 11px;
+  font-size: 10.5px;
   line-height: 14px;
 }
 
@@ -677,7 +677,7 @@ html[data-theme='high-contrast'] .threads-sidebar-thread.threads-sidebar-card.pr
   gap: 6px;
   min-width: 0;
   color: var(--text-secondary);
-  font-size: 11px;
+  font-size: 10.5px;
   line-height: 1.3;
 }
 
@@ -1699,7 +1699,7 @@ html .threads-context-menu-item[aria-disabled='true']:hover:not(:focus-visible) 
   gap: 6px;
   min-width: 0;
   color: var(--text-secondary);
-  font-size: 11px;
+  font-size: 10.5px;
   line-height: 14px;
 }
 
@@ -1802,7 +1802,7 @@ html .threads-context-menu-item[aria-disabled='true']:hover:not(:focus-visible) 
   gap: 3px;
   flex-shrink: 0;
   color: var(--text-secondary);
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 500;
   font-variant-numeric: tabular-nums;
   line-height: 1;
