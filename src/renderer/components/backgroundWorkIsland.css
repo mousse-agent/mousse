@@ -577,13 +577,38 @@ button.bgi-line-main:active {
   font-size: 12px;
 }
 
-/* The whole command, under the line it belongs to, lined up with its title. */
+/*
+ * The whole command, under the line it belongs to, lined up with its title. It grows open and folds shut: its row goes
+ * from nothing to its height. Folded, it is hidden once it has finished folding, so it is not read or reached by Tab.
+ */
 .bgi-line-full {
-  padding: 0 8px 8px 49px;
+  display: grid;
+  grid-template-rows: 0fr;
+  visibility: hidden;
+  transition:
+    grid-template-rows calc(220ms * var(--ui-motion-scale, 1)) cubic-bezier(0.2, 0.8, 0.2, 1),
+    visibility 0s calc(220ms * var(--ui-motion-scale, 1));
 }
 
-.bgi-line-full .background-work-command {
-  margin-bottom: 0;
+.bgi-line-full[data-open] {
+  grid-template-rows: 1fr;
+  visibility: visible;
+  transition: grid-template-rows calc(220ms * var(--ui-motion-scale, 1)) cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.bgi-line-full-inner {
+  min-height: 0;
+  overflow: hidden;
+}
+
+.bgi-line-full-inner > .background-work-command {
+  margin: 0 8px 8px 49px;
+  opacity: 0;
+  transition: opacity calc(160ms * var(--ui-motion-scale, 1)) ease;
+}
+
+.bgi-line-full[data-open] .background-work-command {
+  opacity: 1;
 }
 
 /* Opened to be read: up to ten lines before it scrolls. */

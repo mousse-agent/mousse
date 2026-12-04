@@ -219,7 +219,7 @@ function IslandLine({ line, now, expanded, onExpand }: { line: BackgroundLine; n
             type="button"
             className="bgi-line-main"
             aria-expanded={expanded}
-            aria-controls={expanded ? commandId : undefined}
+            aria-controls={commandId}
             title={expanded ? 'Hide the command' : 'Show the whole command'}
             onClick={onExpand}
           >
@@ -239,9 +239,12 @@ function IslandLine({ line, now, expanded, onExpand }: { line: BackgroundLine; n
           </span>
         )}
       </div>
-      {expanded && line.command && (
-        <div className="bgi-line-full" id={commandId}>
-          <BackgroundCommandBlock command={line.command} copy={false} />
+      {/* Kept in place while folded, so it grows open and folds shut rather than appearing at once. */}
+      {expands && (
+        <div className="bgi-line-full" id={commandId} data-open={expanded || undefined}>
+          <div className="bgi-line-full-inner">
+            <BackgroundCommandBlock command={line.command!} copy={false} />
+          </div>
         </div>
       )}
     </li>

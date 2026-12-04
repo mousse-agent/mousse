@@ -234,7 +234,8 @@ describe('the island', () => {
     await render()
     act(() => { island()!.click() })
     const toggle = (title: string) => lineOf(title).querySelector<HTMLButtonElement>('button.bgi-line-main')!
-    const full = (title: string) => lineOf(title).querySelector('.bgi-line-full')
+    // Folded, the command stays in place (hidden) so it can grow open and fold shut.
+    const full = (title: string) => lineOf(title).querySelector('.bgi-line-full[data-open]')
     expect(full('Measure folder sizes')).toBeNull()
     // A hold runs no command: nothing to open.
     expect(lineOf('review').querySelector('button.bgi-line-main')).toBeNull()
