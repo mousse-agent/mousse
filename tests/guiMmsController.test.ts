@@ -154,6 +154,8 @@ describe('GuiMmsController lifecycle', () => {
     await gui.start()
     try {
       const thread = await gui.request<{ thread: { id: string } }>('threads.create', { name: 'Finished' })
+      // Start from a settled thread so the test can exercise recovery after its Done event leaves the ring.
+      mms.threadRuntimes.setDoneDelay(0)
       mms.threadRuntimes.setActivity(thread.thread.id, 'completed')
       // A long reply's events push the last status out of the replay ring.
       const ring = (server as unknown as {ringFor:(profileId:string)=>{push:(type:string,data:unknown)=>unknown}}).ringFor(mms.profileId)
