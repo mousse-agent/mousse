@@ -1778,8 +1778,14 @@ export const MessageList = memo(function MessageList({
   followerRef.current ??= createEndFollower({
     container: () => chatContainerRef.current,
     after: () => afterTurnsRef.current,
-    // The rows wrapper ends with the last turn's row (`windowRowItems`).
-    lastRow: () => rowsRef.current?.lastElementChild ?? null,
+    tailAnchor: () => {
+      const row = rowsRef.current?.lastElementChild;
+      if (!row) return null;
+      const prompt = row.firstElementChild;
+      return prompt?.hasAttribute("data-prompt-id")
+        ? { element: prompt, edge: "bottom" }
+        : { element: row, edge: "top" };
+    },
     mode: () => followModeRef.current,
     onProgrammaticScroll: () => {
       programmaticScrollAtRef.current = performance.now();
