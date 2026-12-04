@@ -142,14 +142,18 @@ export class EngineClient implements BridgeClient {
     return !this.closed && this.connection.isOpen() ? 'open' : 'closed'
   }
 
-  /** The `mousse.hello` exchange; the connection is handoff-ready once it answers. */
+  /**
+   * The `mousse.hello` exchange; the connection is handoff-ready once it answers. `sent` is what this app said in it,
+   * `features` what the other app answered.
+   */
   async hello(
     name: string,
     deadlineMs = engineLimits().helloDeadlineMs
-  ): Promise<{ name: string; features: string[]; role?: string }> {
+  ): Promise<{ name: string; features: string[]; sent: string[]; role?: string }> {
+    const sent = [...(this.port.features?.() ?? SESSION_FEATURES)]
     const reply = await this.exchange(
       'mousse.hello',
-      { t: 'hello', proto: 1, name, features: [...(this.port.features?.() ?? SESSION_FEATURES)] },
+      { t: 'hello', proto: 1, name, features: sent },
       [],
       { deadlineMs, until: 'hello', keepOpen: true }
     )
@@ -158,7 +162,7 @@ export class EngineClient implements BridgeClient {
       : []
     // This computer's role there (§8.4), from an app that says it.
     const role = typeof reply.header.role === 'string' && GRANT_ROLE.test(reply.header.role) ? reply.header.role : undefined
-    return { name: String(reply.header.name ?? ''), features, ...(role ? { role } : {}) }
+    return { name: String(reply.header.name ?? ''), features, sent, ...(role ? { role } : {}) }
   }
 
   /**

@@ -2186,12 +2186,12 @@ export class NetEngineService implements EngineDirectoryPort {
           if (!views) return stream.reset('not_supported')
           views.accept(this.callerOf(connection).node, stream)
         },
-        // A shared view only while this app says `view-stream` and the caller said it in its own hello here.
+        // A shared view (the host passes on only one whose connection's hello both apps said `view-stream` in), while
+        // this app still serves views over a helper that carries them.
         view: (connection, stream) => {
           const owner = this.viewOwner
           const caller = this.callerOf(connection).node
-          if (!owner || !this.speaksViews() || pairing.callerSays(caller, VIEW_FEATURE) !== true)
-            return stream.reset('not_supported')
+          if (!owner || !this.speaksViews()) return stream.reset('not_supported')
           owner(caller, stream)
         },
         calledBy: (caller, name, features, deviceKind) => {
@@ -3024,26 +3024,27 @@ export class NetEngineService implements EngineDirectoryPort {
   }
 
   /**
-   * One shared view of `node`'s (`mousse.view`), always bulk, in stream places and credit of its own. Opened only once
-   * both apps said `view-stream` in the hello of the connection in use: else `incompatible_peer` (`needs_update`, `where`
-   * says which computer), while `peer_offline` stays for no connection.
+   * One shared view of `node`'s (`mousse.view`), always bulk, in stream places and credit of its own. Opened on the
+   * connection in use only once both apps said `view-stream` in that connection's own hello (what another connection
+   * of the pairing said never counts), and while this app still serves views: else `incompatible_peer`
+   * (`needs_update`, `where` says which computer), while `peer_offline` stays for no connection.
    */
   openView(node: NodeId): EngineStream {
     const started = this.started
     if (!started || !started.peers.serving(node)) throw new NetError('peer_offline')
     this.refuseCutOff(node)
-    // Its hello answered: what the other app said is this connection's.
-    const client = started.sessions.client(node)
+    const connection = started.sessions.client(node).connection
+    const hello = started.sessions.helloOn(connection)
     const name = started.peers.get(node)?.name ?? 'The other computer'
-    if (!this.speaksViews())
+    if (!this.speaksViews() || hello?.sent.has(VIEW_FEATURE) !== true)
       throw new NetError('incompatible_peer', `Update Mousse here to view ${name}.`, {
         details: { reason: 'needs_update', where: 'here' }
       })
-    if (started.sessions.says(node, VIEW_FEATURE) !== true)
+    if (hello.heard.has(VIEW_FEATURE) !== true)
       throw new NetError('incompatible_peer', `${name} needs a Mousse update to share its view.`, {
         details: { reason: 'needs_update', where: 'there' }
       })
-    return client.connection.open('mousse.view')
+    return connection.open('mousse.view')
   }
 
   /**

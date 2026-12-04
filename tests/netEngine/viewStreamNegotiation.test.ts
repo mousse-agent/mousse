@@ -38,7 +38,7 @@ async function computer(
   fabric: Fabric,
   role: string,
   options: { helper?: 'new' | 'old'; serves?: boolean } = {}
-): Promise<Computer & { served: Array<{ caller: NodeId; stream: EngineStream; channel: Channel }> }> {
+): Promise<Computer & { served: Array<{ caller: NodeId; stream: EngineStream; channel: Channel }>; serve(): void }> {
   const name = `view-${role}-${++made}`
   const identity = identityOf(name)
   fabric.network.routes.set(identity, [`tcp://192.168.64.${made}:47100`])
@@ -47,14 +47,15 @@ async function computer(
   const on = await fabric.computer(name)
   const served: Array<{ caller: NodeId; stream: EngineStream; channel: Channel }> = []
   // An echo owner: each message comes back with the caller it was served to, and its half ends when the viewer's does.
-  if (options.serves !== false)
-    on.mms.netEngine.serveViews((caller, stream) => {
+  const serve = () =>
+    void on.mms.netEngine.serveViews((caller, stream) => {
       const channel = new Channel(stream)
       served.push({ caller, stream, channel })
       channel.onMessage((message) => channel.send({ ...message.header, t: 'echo', caller }))
       channel.onEnd(() => channel.end())
     })
-  return Object.assign(on, { served })
+  if (options.serves !== false) serve()
+  return Object.assign(on, { served, serve })
 }
 
 /** `viewer` pairs with `owner` and connects: the owner's id on the viewer and the viewer's on the owner. */
@@ -196,6 +197,39 @@ describe('a shared view stream, opened only when both computers carry it', () =>
       expect(viewer.mms.netEngine.online(node) && viewer.mms.netEngine.client(node).connection !== old).toBe(true)
     })
     expect((await firstAnswer(viewer.mms.netEngine.openView(node), { t: 'look' })).header).toMatchObject({ t: 'echo' })
+  })
+
+  it('counts only the hello of the connection in use: one said before a computer served views never stands in', async () => {
+    // The viewer starts serving after its hello. Its pairing's last hello answered `view-stream` and it serves now, but
+    // on this connection it never said so: refused before anything is opened, and the owner resets one opened anyway.
+    const owner = await computer(fabric, 'owner'),
+      viewer = await computer(fabric, 'viewer', { serves: false })
+    const { node } = await paired(fabric, owner, viewer)
+    if (REAL_HELPER && !viewer.engine.has('view-stream')) return
+    viewer.serve()
+    expect(refusal(() => viewer.mms.netEngine.openView(node))).toMatchObject({ code: 'incompatible_peer', where: 'here' })
+    const unsaid = await firstAnswer(viewer.mms.netEngine.client(node).connection.open('mousse.view'), { t: 'look' })
+    expect(unsaid.header).toBeUndefined()
+    expect(owner.served).toEqual([])
+    // Its next connection says it, and that one's hello is the one that counts.
+    const before = viewer.mms.netEngine.client(node).connection
+    await fabric.restartHelper(viewer)
+    await eventually(() => {
+      expect(viewer.mms.netEngine.online(node) && viewer.mms.netEngine.client(node).connection !== before).toBe(true)
+    })
+    expect((await firstAnswer(viewer.mms.netEngine.openView(node), { t: 'look' })).header).toMatchObject({ t: 'echo' })
+
+    // The owner starts serving after it answered the hello: the caller said `view-stream` on this connection and the
+    // owner serves now, but its answer here did not say so, so a view opened on it anyway is reset unread.
+    const late = await computer(fabric, 'late', { serves: false })
+    const other = await computer(fabric, 'viewer')
+    const { node: toLate } = await paired(fabric, late, other)
+    late.serve()
+    expect(refusal(() => other.mms.netEngine.openView(toLate))).toMatchObject({ code: 'incompatible_peer', where: 'there' })
+    const unanswered = await firstAnswer(other.mms.netEngine.client(toLate).connection.open('mousse.view'), { t: 'look' })
+    expect(unanswered.header).toBeUndefined()
+    expect(late.served).toEqual([])
+    await callAnswers(other, toLate)
   })
 
   it('keeps calls answering with every view place of the connection taken', async () => {

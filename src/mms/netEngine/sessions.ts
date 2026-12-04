@@ -34,6 +34,8 @@ export class EngineSessions {
   private readonly hosts = new Set<EngineHost>()
   /** What each pairing's app said it understands, in the last hello a client of it heard. */
   private readonly said = new Map<NodeId, string[]>()
+  /** What each app said in the hello of each outbound connection, that connection's own (`helloOn`). */
+  private readonly hellos = new WeakMap<EngineConnection, { sent: ReadonlySet<string>; heard: ReadonlySet<string> }>()
   /** Each client's generation: the order its connection came up in, so the newest wins the slot. */
   private readonly generations = new WeakMap<EngineClient, number>()
   private generation = 0
@@ -83,6 +85,7 @@ export class EngineSessions {
     const said = await client.hello(this.options.name())
     if (client.state() !== 'open') throw new NetError('peer_offline')
     this.said.set(node, said.features)
+    this.hellos.set(connection, { sent: new Set(said.sent), heard: new Set(said.features) })
     if (said.role) this.options.hooks.onRoleThere?.(node, said.role)
     this.handoffReady.add(client)
     const current = this.ready.get(node)
@@ -153,6 +156,14 @@ export class EngineSessions {
    */
   says(node: NodeId, feature: string): boolean | undefined {
     return this.said.get(node)?.includes(feature)
+  }
+
+  /**
+   * What this app said (`sent`) and the other app answered (`heard`) in the hello of `connection`, an outbound one:
+   * that connection's own, never what another connection of the pairing said. Undefined before its hello answered.
+   */
+  helloOn(connection: EngineConnection): { sent: ReadonlySet<string>; heard: ReadonlySet<string> } | undefined {
+    return this.hellos.get(connection)
   }
 
   /**

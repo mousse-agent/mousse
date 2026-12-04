@@ -15,6 +15,7 @@ import type { EngineMessage } from './frame'
 import {
   Channel,
   SESSION_FEATURES,
+  VIEW_FEATURE,
   toWireError,
   type EngineConnection,
   type EngineStream
@@ -111,6 +112,8 @@ export class EngineHost {
   private readonly subscriptions = new Set<HostSubscription>()
   /** The caller's `access.*` exchanges on this connection (opened with `access.open`). */
   private readonly accessChannels = new WeakSet<Channel>()
+  /** What both apps said in this connection's hello: the caller's features that the reply here said too. */
+  private agreed: ReadonlySet<string> = new Set()
   private closed = false
   constructor(
     readonly connection: EngineConnection,
@@ -156,6 +159,8 @@ export class EngineHost {
         stream.reset('forbidden')
         return
       }
+      // A shared view only on a connection in whose hello both apps said `view-stream`, whatever another one said.
+      if (stream.label === 'mousse.view' && !this.agreed.has(VIEW_FEATURE)) return stream.reset('not_supported')
       const serve =
         stream.label === 'mousse.tunnel' ? this.port.tunnel : stream.label === 'mousse.botview' ? this.port.botview : this.port.view
       if (serve) serve(this.connection, stream)
@@ -249,13 +254,15 @@ export class EngineHost {
             : []
           const deviceKind = h.deviceKind === 'phone' ? 'phone' : undefined
           this.port.calledBy?.(caller, typeof h.name === 'string' ? h.name : '', features, deviceKind)
+          const replied = [...(this.port.features?.() ?? SESSION_FEATURES)]
+          this.agreed = new Set(features.filter((feature) => replied.includes(feature)))
           // The caller's role here now (§8.4): it learns a role edit from the hello of the connection the edit
           // makes it open again. It only records it; this side enforces from its own grant.
           channel.send({
             t: 'hello',
             proto: 1,
             name: this.port.name(),
-            features: [...(this.port.features?.() ?? SESSION_FEATURES)],
+            features: replied,
             ...(role ? { role } : {})
           })
         }
