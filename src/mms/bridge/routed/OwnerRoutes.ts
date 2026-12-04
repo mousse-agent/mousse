@@ -402,6 +402,13 @@ function withoutKeys(params: unknown, keys: readonly string[]): unknown {
  * decides what a call may touch: the row's exact keys, a thread or project that is in this profile,
  * and secondary ids that belong to the thread.
  */
+/**
+ * The routed call whose admission a thread's live browser shares (`OwnerRoutes.assertBrowserAccess`): steering a
+ * thread's turn, a call that works on a thread, held to "Work on threads" here and for the device. Every computer
+ * that may work on threads here reaches it, over v1 and the engine alike.
+ */
+export const BROWSER_ADMISSION_METHOD = routedNetMethod('orchestrator.steer')
+
 export class OwnerRoutes {
   private readonly backend: MmsRemoteBackend
   readonly pages: ReplyPages
@@ -1136,6 +1143,27 @@ export class OwnerRoutes {
     const { threads } = this.options.services
     const thread = threads.getThread(threadId)
     return Boolean(thread) && !thread!.botOwned && !isLocalOnlyThread(thread!, threads.listAllThreads())
+  }
+
+  /**
+   * Whether another computer may see and drive this thread's live browser here: its tabs, their pictures and input.
+   * The one owner-side check shared by every browser call and view stream for a thread (#2706), made before any of
+   * them reads browser state, so a refused caller learns nothing, not even that a tab exists.
+   *
+   * The caller passes exactly what admits it to work on threads here: one of the owner's own computers, signed in on
+   * the owner's account, still paired, not blocked, with "Work on threads" on here and for that device. That is the
+   * dispatcher's own check of a routed call that works on a thread (`BROWSER_ADMISSION_METHOD`), so a view-only
+   * device, a phone, another person's device or a removed pairing is refused with the reason that call would get.
+   * Then the thread must be one this computer shares (`sharedThread`): a private thread, anything below one, and a
+   * personal bot's answer as unknown.
+   *
+   * Nothing is kept between calls: each call reads the pairing, the switches and the thread again. A caller that
+   * holds a browser call or a stream open checks again at every step.
+   */
+  assertBrowserAccess(caller: RpcContext['caller'], threadId: string): void {
+    this.options.rpc.authorizedMethod(BROWSER_ADMISSION_METHOD, caller)
+    if (typeof threadId !== 'string' || !threadId || !this.sharedThread(threadId))
+      throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
   }
 
   /** The thread, project and secondary ids the call names are this profile's, and the thread's. */
