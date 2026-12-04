@@ -4,6 +4,7 @@ import { DELEGATE_IDLE_CLOSE_MS, idleCloseFromEnv } from '../../idleCloseFromEnv
 import type { Query, SDKMessage, SDKResultMessage, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk'
 import { observeRateLimit, RejectedWindows } from './usageLimit'
 import type { SpawnedRoot } from '../../stopProcesses'
+import { providerTaskKind, type ProviderBackgroundTask } from '../../../../shared/backgroundWork'
 
 /**
  * Claude threads run on a long-lived query (issue #142): the prompt is a queue-backed iterable that
@@ -255,6 +256,11 @@ export class BackgroundObligations {
 
   describe(taskId: string): string | undefined {
     return this.tasks.get(taskId)?.description
+  }
+
+  /** Every task, oldest first, as the app lists it. */
+  list(): ProviderBackgroundTask[] {
+    return [...this.tasks].map(([id, task]) => ({ id, kind: providerTaskKind(task.type), description: task.description ?? '' }))
   }
 
   /** The roster after a change. Adds the tasks it names; never removes one. Returns whether the set grew. */
@@ -651,6 +657,8 @@ export class LiveRun {
 export interface LiveSessionHooks {
   /** The thread's set of obligations became non-empty (`true`) or empty. */
   backgroundWork(active: boolean): void
+  /** The obligations' tasks changed (empty once none is left): what each is, for the app to list by name. */
+  backgroundTasks?(tasks: ProviderBackgroundTask[]): void
   /** Claude started a turn of its own: `taskIds` finished and nobody was waiting for them. */
   continuationStarted(run: LiveRun, info: { id: string; taskIds: string[]; summaries: string[]; tasks: Array<{ taskId: string; description?: string }> }): void
   /**
@@ -790,6 +798,8 @@ export class LiveSession<Turn = unknown> {
   /** When the process first had background work to wait for; the cap counts from here and activity does not move it. */
   private capTimer: ReturnType<typeof setTimeout> | undefined
   private reportedBackground = false
+  /** The task list last reported to `hooks.backgroundTasks`, as JSON; empty when none was. */
+  private reportedTasks = '[]'
   lastUsed = Date.now()
 
   constructor(
@@ -2182,6 +2192,7 @@ export class LiveSession<Turn = unknown> {
       this.reportedBackground = active
       this.hooks.backgroundWork(active)
     }
+    this.reportTasks(this.obligations.list())
     if (active && !this.capTimer) {
       this.capTimer = setTimeout(() => this.onCap(), this.timings.maxPinMs)
       this.capTimer.unref?.()
@@ -2205,6 +2216,14 @@ export class LiveSession<Turn = unknown> {
   private touch(): void {
     this.lastUsed = Date.now()
     if (!this.busy) this.armIdle()
+  }
+
+  /** Tells the owner the tasks when they differ from what it was last told. */
+  private reportTasks(tasks: ProviderBackgroundTask[]): void {
+    const key = JSON.stringify(tasks)
+    if (key === this.reportedTasks) return
+    this.reportedTasks = key
+    this.hooks.backgroundTasks?.(tasks)
   }
 
   /** The longest background work may stay owed has passed, however active the process was: it is released. */
@@ -2287,6 +2306,7 @@ export class LiveSession<Turn = unknown> {
       this.reportedBackground = false
       this.hooks.backgroundWork(false)
     }
+    this.reportTasks([])
     this.hooks.ended(reason)
   }
 

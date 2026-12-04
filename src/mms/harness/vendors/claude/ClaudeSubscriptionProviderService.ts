@@ -30,6 +30,7 @@ import type { OneShotEvents, OneShotTransport, OneShotWireRequest } from '../../
 import { AppError } from '../../../../shared/errors'
 import { PROVIDER_TURN_CAP, harnessAppError } from '../../../../shared/harness/types'
 import type { ProviderToolEvent } from '../../../../shared/agentActivity'
+import type { ProviderBackgroundTask } from '../../../../shared/backgroundWork'
 import { CLAUDE_INSTANCE_ID } from '../../../../shared/providerInstances'
 import { catalogModelsOnRoute, MODEL_CATALOG_FORMAT, type ModelCatalog, type ModelCatalogEntry, type ModelCatalogRoute } from '../../../../shared/modelCatalog'
 import { bundledModelCatalog, catalogForThisMousse } from '../../../models/modelCatalog'
@@ -361,6 +362,8 @@ export type ClaudeSubscriptionChatInput = {
 export interface ClaudeLiveHost {
   /** The thread's background work (agents, shells) started or ended, including an idle-cap expiry. */
   backgroundWork?(threadId: string, active: boolean): void
+  /** The background tasks Claude names (its roster) changed; only for display, `backgroundWork` says whether they hold the thread. */
+  backgroundTasks?(threadId: string, tasks: ProviderBackgroundTask[]): void
   /**
    * Claude started a turn of its own because background tasks finished. The host runs it as a run of
    * the thread, which calls `chat({ continuation: true, continuationId: info.id })`.
@@ -3020,6 +3023,7 @@ export class ClaudeSubscriptionProviderService {
       threadId,
       {
         backgroundWork: (active) => this.notifyHost(() => this.liveHost?.backgroundWork?.(threadId, active)),
+        backgroundTasks: (tasks) => this.notifyHost(() => this.liveHost?.backgroundTasks?.(threadId, tasks)),
         continuationStarted: (run, info) => this.continuationStarted(created, run, info),
         notice: (text) => this.notifyHost(() => this.liveHost?.notice?.(threadId, text)),
         taskEnded: (info) => this.notifyHost(() => this.liveHost?.taskEnded?.(threadId, info)),

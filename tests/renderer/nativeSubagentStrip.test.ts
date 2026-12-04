@@ -13,7 +13,7 @@ import { TitleBarNav } from '../../src/renderer/components/TitleBarNav'
 import { setThreadPathInTitleBar } from '../../src/renderer/lib/threadPathSetting'
 import { useAppStore } from '../../src/renderer/stores/appStore'
 import { useNativeSubagentViewStore } from '../../src/renderer/stores/nativeSubagentViewStore'
-import { backgroundHeadline, type ThreadBackgroundWork } from '../../src/shared/backgroundWork'
+import { PROVIDER_BACKGROUND_ID, backgroundHeadline, type ProviderBackgroundTask, type ThreadBackgroundWork } from '../../src/shared/backgroundWork'
 import type { SubagentCardModel } from '../../src/renderer/chat/adapters/subagentCards'
 import type { AgentActivityItem } from '../../src/shared/agentActivity'
 import type { ChatMessage, Project, Thread } from '../../src/shared/types'
@@ -72,6 +72,68 @@ describe('native subagents in the strip', () => {
     expect(line!.stop).toBeUndefined()
     line!.open!()
     expect(actions.openNative).toHaveBeenCalledWith('n1')
+  })
+})
+
+describe('the provider background tasks, by name', () => {
+  const shell = (id: string, description = `run ${id}`): ProviderBackgroundTask => ({ id, kind: 'shell', description })
+  const agent = (id: string): ProviderBackgroundTask => ({ id, kind: 'agent', description: `look into ${id}` })
+  const named = (tasks: ProviderBackgroundTask[]): ThreadBackgroundWork => ({ threadId: 't1', items: [], providerWork: true, providerTasks: tasks })
+
+  it.each([
+    // [case, tasks, running native, headline, titles, kinds]
+    ['one shell', [shell('b1', 'Run the tests')], 0, 'Waiting on 1 command', ['Run the tests'], ['Command']],
+    ['two shells', [shell('b1'), shell('b2')], 0, 'Waiting on 2 commands', ['run b1', 'run b2'], ['Command', 'Command']],
+    ['a shell with no description', [shell('b1', '  ')], 0, 'Waiting on 1 command', ['Background command'], ['Command']],
+    ['a helper agent nothing else lists', [agent('a1')], 0, 'Waiting on 1 subagent', ['look into a1'], ['Agent']],
+    // The agent is the native subagent already listed: counted and shown once, as it; the shell still shows.
+    ['an agent listed as a native subagent, and a shell', [agent('a1'), shell('b1')], 1, 'Waiting on 1 subagent and 1 command', ['Agent n1', 'run b1'], ['Native subagent', 'Command']],
+    ['a kind a newer version added', [{ id: 'w1', kind: 'workflow' as never, description: 'spec' }], 0, 'Waiting on 1 command', ['spec'], ['Task']],
+    // An older daemon, or a provider that names none: one line for all of it.
+    ['none named', [], 0, 'Waiting on 1 command', ['Agent background work'], ['Command']]
+  ])('%s', (_case, tasks, running, headline, titles, kinds) => {
+    const cards = running ? [nativeCard('n1', 'working')] : []
+    expect(backgroundHeadline(stripCounts(named(tasks), 0, running))).toBe(headline)
+    const lines = backgroundLines([], named(tasks), actions, { native: cards, inheritedProvider: 'claude' })
+    expect(lines.map((line) => line.title)).toEqual(titles)
+    expect(lines.map((line) => line.kind)).toEqual(kinds)
+  })
+
+  it('tasks the provider names do not show once its background work has ended', () => {
+    const ended = { ...named([shell('b1')]), providerWork: false }
+    expect(backgroundLines([], ended, actions)).toEqual([])
+    expect(backgroundHeadline(stripCounts(ended, 0, 0))).toBe('')
+  })
+
+  it('a task has its own Stop only while it is the only one and no native subagent runs, since the provider work stops as a whole', () => {
+    const stopItem = vi.fn()
+    const [only] = backgroundLines([], named([shell('b1')]), { ...actions, stopItem })
+    only!.stop!()
+    expect(stopItem).toHaveBeenCalledWith(PROVIDER_BACKGROUND_ID)
+    expect(backgroundLines([], named([shell('b1'), shell('b2')]), actions).map((line) => line.stop)).toEqual([undefined, undefined])
+    // Stopping it would end the native subagent too.
+    const withNative = backgroundLines([], named([shell('b1')]), actions, { native: [nativeCard('n1', 'working')], inheritedProvider: 'claude' })
+    expect(withNative.find((line) => line.title === 'run b1')!.stop).toBeUndefined()
+  })
+
+  it('the island above the composer lists each task by its description', async () => {
+    ;(window as unknown as { mousse: unknown }).mousse = { orchestrator: { abort: vi.fn() }, threads: { stopBackground: vi.fn() } }
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const root = createRoot(host)
+    try {
+      await act(async () => root.render(createElement(BackgroundWorkRow, { threadId: 't1', subagents: [], work: named([shell('b1', 'Run the tests'), shell('b2', 'Watch the build')]), onStopAll: () => undefined })))
+      const bar = host.querySelector<HTMLButtonElement>('button[aria-expanded="false"]')!
+      expect(bar.getAttribute('aria-label')).toContain('Waiting on 2 commands')
+      act(() => bar.click())
+      const list = host.querySelector('ul[aria-label="What runs in the background"]')!
+      expect(list.textContent).toContain('Run the tests')
+      expect(list.textContent).toContain('Watch the build')
+      expect(list.textContent).not.toContain('Agent background work')
+    } finally {
+      act(() => root.unmount())
+      host.remove()
+    }
   })
 })
 

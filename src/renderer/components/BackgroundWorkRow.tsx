@@ -9,6 +9,8 @@ import {
   type BackgroundCounts,
   type BackgroundScheduledJob,
   type BackgroundWorkItem,
+  type ProviderBackgroundTask,
+  type ProviderTaskKind,
   type ThreadBackgroundWork
 } from '../../shared/backgroundWork'
 import type { SubagentCardModel } from '../chat/adapters/subagentCards'
@@ -118,8 +120,7 @@ export interface BackgroundLineSources {
 
 /**
  * The Details list: running subagents first (Mousse's, then the runtime's own), then the thread's own background
- * work, then the provider's, then the scheduled jobs its agent made. The provider's line stands for its background
- * agents and shells; while one of its agents is listed by name, that line is left out, since the agent is what it was.
+ * work, then the provider's (see `providerLines`), then the scheduled jobs its agent made.
  * A job's line opens it in Automations and has no Stop: it outlives the thread, and is paused or deleted there.
  */
 export function backgroundLines(
@@ -180,17 +181,7 @@ export function backgroundLines(
         stop: () => actions.stopItem(item.id)
       }
     }),
-    ...(work?.providerWork && !native.length
-      ? [{
-          key: PROVIDER_BACKGROUND_ID,
-          title: 'Agent background work',
-          kind: 'Command',
-          mark: { kind: 'command' as const },
-          tooltip: 'Background agents or shells the agent started',
-          note: 'Background agents or shells',
-          stop: () => actions.stopItem(PROVIDER_BACKGROUND_ID)
-        }]
-      : []),
+    ...providerLines(work, native.length > 0, actions),
     ...(work?.jobs ?? []).map((job): BackgroundLine => {
       const note = jobNote(job)
       return {
@@ -206,6 +197,55 @@ export function backgroundLines(
   ]
 }
 
+const PROVIDER_TASK_WORDS: Record<ProviderTaskKind, { kind: string; untitled: string; tooltip: string }> = {
+  shell: { kind: 'Command', untitled: 'Background command', tooltip: 'A shell command the agent runs in the background' },
+  agent: { kind: 'Agent', untitled: 'Background agent', tooltip: 'A helper agent the agent runs in the background' },
+  other: { kind: 'Task', untitled: 'Background task', tooltip: 'A task the agent runs in the background' }
+}
+
+/** The provider's tasks the list shows: all of them, less its helper agents while those are listed as native subagents. */
+function shownProviderTasks(work: ThreadBackgroundWork | undefined, nativeListed: boolean): ProviderBackgroundTask[] {
+  const tasks = work?.providerWork ? work.providerTasks ?? [] : []
+  return nativeListed ? tasks.filter((task) => task.kind !== 'agent') : tasks
+}
+
+/**
+ * The provider's own background work: a line for each task it names, titled with its description. A provider that names
+ * none gets one line for all of it, left out while a native subagent is listed, since that agent is what it was. The
+ * provider's work is stopped as a whole (its process ends, with any native subagent it runs), so a task's line has its
+ * own Stop only when it is the only task and no native subagent is listed; Stop all covers the rest.
+ */
+function providerLines(work: ThreadBackgroundWork | undefined, nativeListed: boolean, actions: BackgroundLineActions): BackgroundLine[] {
+  if (!work?.providerWork) return []
+  const named = work.providerTasks ?? []
+  if (!named.length) {
+    if (nativeListed) return []
+    return [{
+      key: PROVIDER_BACKGROUND_ID,
+      title: 'Agent background work',
+      kind: 'Command',
+      mark: { kind: 'command' },
+      tooltip: 'Background agents or shells the agent started',
+      note: 'Background agents or shells',
+      stop: () => actions.stopItem(PROVIDER_BACKGROUND_ID)
+    }]
+  }
+  const alone = named.length === 1 && !nativeListed
+  return shownProviderTasks(work, nativeListed).map((task): BackgroundLine => {
+    // A kind a newer version (on another computer) added reads as a plain task.
+    const words = PROVIDER_TASK_WORDS[task.kind] ?? PROVIDER_TASK_WORDS.other
+    const description = typeof task.description === 'string' ? task.description.replace(/\s+/g, ' ').trim() : ''
+    return {
+      key: `${PROVIDER_BACKGROUND_ID}:${task.id}`,
+      title: description || words.untitled,
+      kind: words.kind,
+      mark: { kind: 'command' },
+      tooltip: words.tooltip,
+      ...(alone ? { stop: () => actions.stopItem(PROVIDER_BACKGROUND_ID) } : {})
+    }
+  })
+}
+
 /** "Every day at 9:00 · next tomorrow 9:00", "Paused · Every 2 hours": its cadence, and when it runs next. */
 export function jobNote(job: BackgroundScheduledJob, now: Date = new Date()): string {
   const cadence = describeSchedule(job.schedule, now)
@@ -216,12 +256,16 @@ export function jobNote(job: BackgroundScheduledJob, now: Date = new Date()): st
 }
 
 /**
- * The counts the headline names. The runtime's running subagents count as subagents, and while any is listed the
- * provider's background work is them, not another command.
+ * The counts the headline names. The runtime's running subagents count as subagents. The provider's helper agents are
+ * subagents too: counted once, as the native subagents they are listed as while any runs. A provider that names no
+ * task counts as one command, or as nothing more while a native subagent is listed, since that agent is what it was.
  */
 export function stripCounts(work: ThreadBackgroundWork | undefined, runningSubagents: number, runningNative: number): BackgroundCounts {
   const counts = backgroundCounts(work, runningSubagents + runningNative)
-  return runningNative && work?.providerWork ? { ...counts, commands: Math.max(0, counts.commands - 1) } : counts
+  if (!work?.providerWork) return counts
+  if (!work.providerTasks?.length) return runningNative ? { ...counts, commands: Math.max(0, counts.commands - 1) } : counts
+  const agents = work.providerTasks.filter((task) => task.kind === 'agent').length
+  return { ...counts, commands: counts.commands - agents, subagents: counts.subagents + (runningNative ? 0 : agents) }
 }
 
 /**
