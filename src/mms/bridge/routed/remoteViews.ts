@@ -16,7 +16,9 @@ import type { ComputerStatus } from '../../../shared/netEngine/computerStatus'
  * Each view a window shows has one stream to that computer, opened by its first watch and kept while the window renews
  * it; unwatched, the window gone or the computer lost, it closes. Pictures come in parts and go on to the window as the
  * same event a browser of this computer's sends, under the qualified id. Each whole picture is acked (`{ t: 'ack', n }`)
- * once that computer said it reads acks, so it can keep a few pictures on their way on a fast link and one on a slow one.
+ * when its head carries a number (only a computer that reads acks numbers them; an older one sends none), so it can keep
+ * a few pictures on their way on a fast link and one on a slow one. A picture sent before the watch's answer is acked
+ * too.
  * Nothing is opened at app start: only a view on screen opens one.
  */
 
@@ -77,8 +79,6 @@ interface View<Browser> {
   answers: Array<{ resolve(view: { browser: Browser }): void; reject(error: unknown): void; timer: ReturnType<typeof setTimeout> }>
   /** The picture coming in parts, with its number; a view that opens again starts with none. */
   assembling: FrameAssembler<{ event: UpdateEvent; n?: number }>
-  /** The other computer reads this view's acks. */
-  acks: boolean
   ended: boolean
   /** Ended by this side (unwatched, the window gone): the window is not told it stalled. */
   closing: boolean
@@ -212,7 +212,7 @@ export class RemoteViews<Input extends RemoteViewInput, Browser> {
   }
 
   private start(key: string, window: RemoteViewWindow, node: NodeId, target: string, watchId: string, stream: EngineStream): View<Browser> {
-    const view: View<Browser> = { key, node, target, watchId, window, channel: new Channel(stream), answers: [], assembling: new FrameAssembler(ASSEMBLY_LIMITS), acks: false, ended: false, closing: false, resumes: 0, frames: 0, bytes: 0, startedAt: Date.now() }
+    const view: View<Browser> = { key, node, target, watchId, window, channel: new Channel(stream), answers: [], assembling: new FrameAssembler(ASSEMBLY_LIMITS), ended: false, closing: false, resumes: 0, frames: 0, bytes: 0, startedAt: Date.now() }
     this.views.set(key, view)
     view.channel.onMessage((message) => this.heard(view, message))
     view.channel.onEnd((reason) => this.end(view, reason ?? view.endReason ?? 'peer_offline'))
@@ -234,7 +234,6 @@ export class RemoteViews<Input extends RemoteViewInput, Browser> {
     switch (header.t) {
       case 'view': {
         view.resumes = 0
-        view.acks = header.acks === true
         const answer = view.answers.shift()
         if (answer) {
           clearTimeout(answer.timer)
@@ -278,7 +277,7 @@ export class RemoteViews<Input extends RemoteViewInput, Browser> {
     view.frames += 1
     view.bytes += frame.bytes.length
     // Received whole: the other computer may send the next.
-    if (view.acks && frame.meta.n !== undefined) {
+    if (frame.meta.n !== undefined) {
       try {
         view.channel.send({ t: 'ack', n: frame.meta.n })
       } catch {

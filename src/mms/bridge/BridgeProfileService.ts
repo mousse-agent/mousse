@@ -464,9 +464,12 @@ export class BridgeProfileService {
       }
     })
     const threadViews = this.threadViews
+    // A device's access changing, or "Work on threads" going off here, ends at once what it may no longer have.
     const offThreadViewPolicy = rt.policy.onChange(() => threadViews.reconcile())
+    const offThreadViewWork = this.options.net.onWorkOnThreadsOff(() => threadViews.reconcile())
     this.disposers.add(() => {
       offThreadViewPolicy()
+      offThreadViewWork()
       threadViews.close()
     })
     const routes = new OwnerRoutes({

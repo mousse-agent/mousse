@@ -9,7 +9,7 @@ import { toWireError, type Channel } from '../../netEngine/session/transport'
 import { engineLimits } from '../../netEngine/limits'
 import type { EngineMessage } from '../../netEngine/session/frame'
 import { ViewSender } from '../../netEngine/session/viewFrames'
-import { REMOTE_VIEW_MAX_FPS, REMOTE_VIEW_MAX_WIDTH, REMOTE_VIEW_PART_BYTES, type BotViewCount, type ViewAck } from './RemoteBotBrowsers'
+import { REMOTE_VIEW_MAX_FPS, REMOTE_VIEW_MAX_WIDTH, REMOTE_VIEW_PART_BYTES, UNPACED_VIEW_MAX_FPS, UNPACED_VIEW_MAX_WIDTH, type BotViewCount, type ViewAck } from './RemoteBotBrowsers'
 
 /**
  * A thread agent's browser as the user's other computers see it (issue #2706): the same live view a bot's browser has
@@ -181,10 +181,11 @@ export class RemoteThreadBrowsers {
       const browsers = this.browsers()
       view.threadId = threadId
       view.watchId = watch.watchId
-      const fps = Math.min(REMOTE_VIEW_MAX_FPS, watch.fps)
-      if (watch.acks === 1) view.sender.pace(fps)
+      const paced = watch.acks === 1
+      const fps = Math.min(paced ? REMOTE_VIEW_MAX_FPS : UNPACED_VIEW_MAX_FPS, watch.fps)
+      if (paced) view.sender.pace(fps)
       const browser = await browsers.watch(threadId, watch.watchId, {
-        width: Math.min(REMOTE_VIEW_MAX_WIDTH, watch.width),
+        width: Math.min(paced ? REMOTE_VIEW_MAX_WIDTH : UNPACED_VIEW_MAX_WIDTH, watch.width),
         fps,
         connectionId: view.connectionId,
         ...(watch.viewId ? { viewId: watch.viewId } : {}),
@@ -262,8 +263,9 @@ export class RemoteThreadBrowsers {
   }
 
   /**
-   * A device's access changed: each view it may no longer watch ends at once (`forbidden`, or `stream_unknown` for a
-   * thread no longer shared), and each hold it may no longer have ends as if its lease ran out.
+   * A device's access changed, or "Work on threads" went off here: each view it may no longer watch ends at once
+   * (`forbidden`, or `stream_unknown` for a thread no longer shared), and each hold it may no longer have (it may not
+   * use the browser, or no longer sees a thread it holds) ends as if its lease ran out.
    */
   reconcile(): void {
     for (const view of [...this.views]) {
@@ -277,6 +279,7 @@ export class RemoteThreadBrowsers {
     for (const [node, held] of [...this.holders]) {
       try {
         this.options.mayUse(held.caller)
+        for (const threadId of held.threads) this.options.admit(held.caller, threadId)
       } catch {
         this.endHolds(node)
       }

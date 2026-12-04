@@ -29,6 +29,12 @@ import { ViewSender } from '../../netEngine/session/viewFrames'
 export const REMOTE_VIEW_MAX_WIDTH = 2560
 /** The most pictures a second another computer is sent (a view asks for 15, 30 while the person holds the browser). */
 export const REMOTE_VIEW_MAX_FPS = 30
+/**
+ * The caps of a view whose viewer does not ack its pictures (an older app): its pictures are held back by the stream's
+ * credit alone, so it keeps the small view it always had.
+ */
+export const UNPACED_VIEW_MAX_WIDTH = 1280
+export const UNPACED_VIEW_MAX_FPS = 5
 /** One part of a picture on the stream: under one engine message (64 KiB) with its header. */
 export const REMOTE_VIEW_PART_BYTES = 48 * 1024
 
@@ -228,10 +234,11 @@ export class RemoteBotBrowsers {
       const botId = watch.botId
       view.botId = botId
       view.watchId = watch.watchId
-      const fps = Math.min(REMOTE_VIEW_MAX_FPS, watch.fps)
-      if (watch.acks === 1) view.sender.pace(fps)
+      const paced = watch.acks === 1
+      const fps = Math.min(paced ? REMOTE_VIEW_MAX_FPS : UNPACED_VIEW_MAX_FPS, watch.fps)
+      if (paced) view.sender.pace(fps)
       const browser = await browsers.watch(botId, watch.watchId, {
-        width: Math.min(REMOTE_VIEW_MAX_WIDTH, watch.width),
+        width: Math.min(paced ? REMOTE_VIEW_MAX_WIDTH : UNPACED_VIEW_MAX_WIDTH, watch.width),
         fps,
         connectionId: view.connectionId,
         ...(watch.viewId ? { viewId: watch.viewId } : {}),

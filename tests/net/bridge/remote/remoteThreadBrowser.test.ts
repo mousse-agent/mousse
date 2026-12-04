@@ -9,7 +9,8 @@ import { newId, NetError, type NodeId } from '../../../../src/shared/net'
 import type { ThreadBrowserFrameEvent, ThreadBrowserView } from '../../../../src/shared/browser/threadView'
 import { THREAD_VIEW_STREAM_METHOD } from '../../../../src/shared/browser/threadView'
 import { RemoteThreadBrowsers, type RemoteThreadBrowsersPort } from '../../../../src/mms/bridge/remote/RemoteThreadBrowsers'
-import { REMOTE_VIEW_MAX_FPS, REMOTE_VIEW_MAX_WIDTH } from '../../../../src/mms/bridge/remote/RemoteBotBrowsers'
+import { REMOTE_VIEW_MAX_FPS, REMOTE_VIEW_MAX_WIDTH, UNPACED_VIEW_MAX_FPS, UNPACED_VIEW_MAX_WIDTH } from '../../../../src/mms/bridge/remote/RemoteBotBrowsers'
+import { Channel } from '../../../../src/mms/netEngine/session/transport'
 import { RemoteThreadViews } from '../../../../src/mms/bridge/routed/remoteThreadViews'
 import { EngineHost, type EngineHostPort } from '../../../../src/mms/netEngine/session/host'
 import { classOf } from '../../../../src/mms/netEngine/helper/connections'
@@ -20,7 +21,7 @@ const THREAD = 'thread-1'
 const VIEW: ThreadBrowserView = { open: true, control: 'bot', holder: 'bot' }
 
 /** The thread browsers on the thread's computer: each watch, hold and input, and what ended. */
-function browsers() {
+function browsers(options: { paintsFirst?: boolean } = {}) {
   const watches: Array<{ threadId: string; watchId: string; width: number; fps: number; connectionId: string; page?: unknown; emit(event: ThreadBrowserFrameEvent): Promise<void> }> = []
   const unwatched: string[] = []
   const holds: string[] = []
@@ -46,6 +47,11 @@ function browsers() {
     view: async () => VIEW,
     watch: async (threadId, watchId, input) => {
       watches.push({ threadId, watchId, width: input.width, fps: input.fps, connectionId: input.connectionId, page: input.page, emit: input.emit })
+      // A page already being pictured hands the new view a picture before the watch is answered.
+      if (options.paintsFirst && watches.length === 1) {
+        push(picture(1))
+        await new Promise((resolve) => setTimeout(resolve, 10))
+      }
       return VIEW
     },
     unwatch: (threadId, watchId) => void unwatched.push(`${threadId}/${watchId}`),
@@ -70,14 +76,14 @@ const picture = (at: number, bytes = 1000): ThreadBrowserFrameEvent => ({
 })
 
 /** The thread's computer (its engine host and thread views) and a viewer, over one link. */
-function setup(options: { serves?: boolean } = {}) {
+function setup(options: { serves?: boolean; paintsFirst?: boolean } = {}) {
   const viewerNode = newId('node') as NodeId
   const ownerNode = newId('node') as NodeId
   const link = fakeLink({ ownerOnCaller: ownerNode, callerOnOwner: viewerNode, grant: '1', endpoint: 'e' })
   const caller = { source: 'engine', node: viewerNode, role: 'owner', grant: '1', endpoint: 'e' } as unknown as EngineCaller
   // What the routed checks say of the device: it may watch the thread's browser, and use it.
   const access = { watch: true, use: true, shared: true }
-  const owner = browsers()
+  const owner = browsers({ paintsFirst: options.paintsFirst })
   const host = new RemoteThreadBrowsers({
     browsers: () => owner.port,
     admit: (who, threadId) => {
@@ -198,5 +204,35 @@ describe('a thread agent\'s browser watched from another computer', () => {
     const { viewer, window, ownerNode } = setup({ serves: false })
     await expect(viewer.watch(window, ownerNode, THREAD, { watchId: 'w1', width: 960, fps: 15 })).rejects.toMatchObject({ code: 'bad_request' })
     await vi.waitFor(() => expect(viewer.viewCount).toBe(0))
+  })
+
+  it('acks a picture that came before the watch was answered, so the next is not held back', async () => {
+    const { viewer, owner, window, shown, ownerNode, link } = setup({ paintsFirst: true })
+    await viewer.watch(window, ownerNode, THREAD, { watchId: 'w1', width: 960, fps: 30 })
+    await vi.waitFor(() => expect(viewStreams(link.crossed).filter((row) => row.header.t === 'ack').map((row) => row.header.n)).toEqual([1]))
+    owner.push(picture(2))
+    await vi.waitFor(() => expect(shown.map((event) => event.frame?.at)).toEqual([1, 2]), { timeout: 500 })
+  })
+
+  it('keeps an older viewer, which does not ack, to the small view it always had', async () => {
+    const { link, owner, ownerNode: _ownerNode } = setup()
+    const stream = link.outbound.open('mousse.rpc', THREAD_VIEW_STREAM_METHOD)
+    const channel = new Channel(stream)
+    const answers: Array<Record<string, unknown>> = []
+    channel.onMessage((message) => void answers.push(message.header))
+    channel.send({ t: 'browser.watch', threadId: THREAD, watchId: 'w1', width: 2560, fps: 30 })
+    await vi.waitFor(() => expect(answers.map((answer) => answer.t)).toEqual(['view']))
+    expect(answers[0]!.acks).toBeUndefined()
+    expect(owner.watches).toEqual([expect.objectContaining({ width: UNPACED_VIEW_MAX_WIDTH, fps: UNPACED_VIEW_MAX_FPS })])
+  })
+
+  it('ends a device’s hold once it no longer sees a thread it holds', async () => {
+    const { host, owner, caller, access } = setup()
+    await host.hold(caller, THREAD, 'view-1', { op: 'take' })
+    host.reconcile()
+    expect(owner.ended).toEqual([])
+    access.shared = false
+    host.reconcile()
+    expect(owner.ended).toEqual([`remote:${caller.node}`])
   })
 })
