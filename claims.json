@@ -94,21 +94,6 @@
       "expiresAt": "2026-12-03T08:03:19.941Z"
     },
     {
-      "task": "provider-background-task-names",
-      "session": "Animatrix-478235",
-      "machine": "Animatrix",
-      "branch": "provider-background-task-names",
-      "paths": [
-        "src/shared/backgroundWork.ts",
-        "src/renderer/components/BackgroundWorkRow.tsx",
-        "src/mms/harness/vendors/claude/liveSession.ts",
-        "src/mms/orchestrator/OrchestratorService.ts",
-        "src/mms/harness/driver.ts"
-      ],
-      "claimedAt": "2026-12-04T05:34:40.056Z",
-      "expiresAt": "2026-12-04T07:34:40.056Z"
-    },
-    {
       "task": "raise-bot-ping-pong-limit",
       "session": "Animatrix-51cc8e",
       "machine": "Animatrix",
