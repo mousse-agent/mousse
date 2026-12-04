@@ -101,6 +101,8 @@ export interface BotToolHost {
     /** `send`: a message of work, which a restart the owner's tap chose for that thread may be; no other call is one. */
     checkThread(botId: string, from: string, threadId: string, options?: { send?: true }): void
     trackedThread(botId: string, threadId: string): string | undefined
+    /** Whether turn `from` may direct saved ask `ask`'s work: the owner's own message, or a turn that ask was given. */
+    mayDirect(botId: string, from: string, ask: string): boolean
     /** A job's thread on another computer ended (`thread_wait` there); `stoppedBy`: who or what stopped it, when known. */
     remoteEnded(botId: string, threadId: string, runId: string, status: 'done' | 'failed' | 'stopped', stoppedBy?: BotJobStopCause): void
     item(botId: string, from: string, input: { ask?: string; id?: string; source?: string; state?: string }): string | undefined

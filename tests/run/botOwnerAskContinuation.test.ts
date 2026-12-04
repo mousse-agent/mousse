@@ -717,6 +717,24 @@ describe('continuing an owner ask (issue #2541)', () => {
     expect(new Set(w.remoteSends.map((send) => send.key))).toEqual(new Set([String(first!.request_key)]))
   })
 
+  it('the owner\'s note to the running thread of an ask the bot works on steers that turn, with interrupt too', async () => {
+    const w = await world()
+    const { ask, threadId, firstRun } = await launched(w)
+    w.f.runs.markStarting(firstRun)
+    w.f.runs.markRunning(firstRun)
+    expect(w.f.runs.getActiveRun(threadId)?.runId).toBe(firstRun)
+    // A runtime that reads a note only at its next Mousse tool call: interrupt restarts its reply with the note.
+    const steerRun = vi.fn(async (_threadId: string, runId: string) => ({ status: 'accepted' as const, runId, sequence: 2, replayed: false }))
+    Object.assign(w.host, { steerRun, steerStrategyOf: () => 'interrupt_restart' })
+    const owner = await w.ownerTurn('Tell it to use the new auth module instead.')
+    const note = await owner.call('thread_send', { threadId, intent: 'note', interrupt: true, content: 'Use the new auth module instead.' })
+    expect(note.isError).toBeFalsy()
+    expect(note.data).toMatchObject({ intent: 'note', delivery: 'presented', interrupted: true })
+    expect(steerRun).toHaveBeenCalledWith(threadId, firstRun, expect.anything(), expect.anything())
+    // The same ask, the same job: nothing new was started there.
+    expect(w.sends).toHaveLength(0)
+    expect(w.f.store.jobsOfOwnerAsk(w.botId, ask)).toHaveLength(1)
+  })
   it('a note about another ask reaches its thread without changing it or starting a turn; a stale run says what to do', async () => {
     const w = await world()
     const first = await launched(w, 'Fix the login page.')

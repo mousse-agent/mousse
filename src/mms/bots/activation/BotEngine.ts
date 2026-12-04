@@ -11483,6 +11483,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       const ask = this.ownerAsks.forThread(botId, threadId)
       return ask && this.ownerAsks.isCurrentThread(botId, ask, threadId) ? ask : undefined
     },
+    mayDirect: (botId, from, ask) => this.mayUseOwnerAsk(botId, from, ask),
     remoteEnded: (botId, threadId, runId, status, stoppedBy) => {
       const job = this.store.openJobOn(botId, threadId)
       // The run that computer confirmed ended, and how: its notice is issued for exactly that run (`BotIssuedFor`).
