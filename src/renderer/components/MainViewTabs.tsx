@@ -14,7 +14,8 @@ import { useOpenSubagent } from '../stores/sideThreadStore'
 import { closeSubagentSideTab } from '../lib/sideThreadActions'
 import { documentTabsForThread, shownDocumentTab, useAppStore } from '../stores/appStore'
 import { confirmNavigation } from '../services/navigationGuards'
-import { surfaceTabItems, type SurfaceTabItem } from '../lib/surfaces'
+import { surfaceTabItems, tabDevices, type SurfaceTabItem } from '../lib/surfaces'
+import { closeAttachedTerminal, terminalRoute } from '../lib/localTabs'
 import { focusInitialMenuItem, useMenuKeyboard } from '../hooks/useMenuKeyboard'
 import { terminalLocations } from '../lib/folderLabel'
 import { UNKNOWN_COMPUTER_NAME, useComputers } from '../lib/computers'
@@ -64,12 +65,16 @@ export function MainViewTabs() {
   const visibleBrowsers = browsers.filter(
     (tab) => tab.ownerThreadId === activeThreadId || tab.ownerThreadId === null
   )
-  // A terminal runs on its thread's computer; its folder is the one the app started it in.
+  // A terminal runs on its thread's computer, unless it was opened as this computer's; its folder is the one the app
+  // started it in.
   const terminalNodes = visibleTerminals.map((tab) => ({
     tab,
-    node: tab.ownerThreadId ? threads.find((thread) => thread.id === tab.ownerThreadId)?.node : undefined
+    node: tab.ownerThreadId && !tab.local ? threads.find((thread) => thread.id === tab.ownerThreadId)?.node : undefined
   }))
-  const { byNode } = useComputers(terminalNodes.some((entry) => entry.node))
+  const threadNode = activeThreadId ? threads.find((thread) => thread.id === activeThreadId)?.node : undefined
+  const { byNode } = useComputers(Boolean(threadNode) || terminalNodes.some((entry) => entry.node))
+  const threadComputer = threadNode ? byNode[threadNode]?.name ?? UNKNOWN_COMPUTER_NAME : undefined
+  const devices = tabDevices({ threadId: activeThreadId, threadComputer, terminals: visibleTerminals, browsers: visibleBrowsers })
   const { scope, workspace } = useActiveFileWorkspace()
   const dirtyPaths = useFileTabStatus((s) => s.dirtyPaths[scope])
   const items = surfaceTabItems({
@@ -80,6 +85,7 @@ export function MainViewTabs() {
     documents,
     ...(openSideChat ? { openSideChat: sideChatTitle(openSideChat) } : {}),
     ...(openSubagent ? { openSubagent: { id: openSubagent.id, title: openSubagent.title } } : {}),
+    ...(devices ? { devices } : {}),
     terminalLocations: terminalLocations(terminalNodes.map(({ tab, node }) => ({
       id: tab.id,
       cwd: tab.cwd,
@@ -161,7 +167,9 @@ export function MainViewTabs() {
     }
     if (item.view === 'terminal' && item.resourceId) {
       const tab = store.projectTerminalTabs.find((entry) => entry.id === item.resourceId)
-      if (tab?.ptyId) void window.mousse.pty.kill(tab.ptyId, tab.ownerThreadId ?? undefined).catch(() => {})
+      // A terminal this window found running on the thread's computer is only let go of here: it keeps running there.
+      if (tab?.attached && tab.ptyId && tab.ownerThreadId) closeAttachedTerminal(tab.ownerThreadId, tab.ptyId)
+      else if (tab?.ptyId) void window.mousse.pty.kill(tab.ptyId, terminalRoute(tab)).catch(() => {})
       store.closeProjectTerminalTab(item.resourceId)
       const remaining = store.projectTerminalTabs.filter(
         (tab) => tab.id !== item.resourceId && (tab.ownerThreadId === store.activeThreadId || tab.ownerThreadId === null)
@@ -288,7 +296,7 @@ export function MainViewTabs() {
         {menuOpen && createPortal(
           <div ref={menuRef} className="surface-menu-popover" role="menu" aria-label="Add panel"
             style={{ position: 'fixed', ...menuPosition }} onKeyDown={onMenuKeyDown}>
-            <SurfaceChoiceList menu openViews={openViews} onFocusOpen={focusOpen} onPick={() => setMenuOpen(false)} />
+            <SurfaceChoiceList menu openViews={openViews} threadComputer={threadComputer} onFocusOpen={focusOpen} onPick={() => setMenuOpen(false)} />
           </div>,
           document.body
         )}

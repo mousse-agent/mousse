@@ -114,6 +114,47 @@ describe('with the terminal switch on', () => {
     await t.owner.net.request('bridge.policy', { node: t.callerNode, terminal: true })
   }, 60_000)
 
+  it('shows a fresh window a shell the owner’s window opened, attached once, with what it printed before and after', async () => {
+    const thread = folderThread('Owner shell')
+    const before = shells.length
+    // Opened in the owner's own window before this computer's window looked at the thread.
+    const owned = await dispatchMethod(
+      {
+        mms: t.owner,
+        globalSequence: () => 0,
+        connection: {
+          id: 'owner-window-2',
+          clientType: 'gui',
+          capabilities: new Set(),
+          binding: { profileId: t.owner.getProfileId(), epoch: 1 },
+          lifetime: new AbortController().signal
+        }
+      },
+      'pty.create',
+      { threadId: thread.id, agentId: `${PROJECT_SHELL_AGENT_ID}:owner-tab` }
+    ) as { ptyId: string }
+    const shell = shells[before]!
+    shell.pty.say('owner$ ')
+    const q = t.qualified(thread.id)
+    // The panel lists every few seconds and checks each tab it shows: the same terminal is read by one stream.
+    const listed = await t.dispatch('pty.list', { threadId: q })
+    expect(listed.ptys.map((entry: { ptyId: string; agentId: string }) => [entry.ptyId, entry.agentId]))
+      .toEqual([[owned.ptyId, `${PROJECT_SHELL_AGENT_ID}:owner-tab`]])
+    await t.dispatch('pty.list', { threadId: q })
+    await t.dispatch('pty.isAlive', { threadId: q, ptyId: owned.ptyId })
+    await eventually(() => expect(attached(owned.ptyId)).toBe(true), { timeout: 20_000 })
+    expect(t.router.terminals.state().filter((term) => term.ptyId === owned.ptyId)).toHaveLength(1)
+    // Listing and reading started no shell and stopped none.
+    expect(shells).toHaveLength(before + 1)
+    expect(shell.pty.killed).toBe(false)
+    // The window mounts the tab (it resizes): what the shell printed before arrives, then the next line, each once.
+    await t.dispatch('pty.resize', { threadId: q, ptyId: owned.ptyId, cols: 90, rows: 20 })
+    await eventually(() => expect(output(owned.ptyId)).toBe('owner$ '), { timeout: 10_000 })
+    shell.pty.say('next line')
+    await eventually(() => expect(output(owned.ptyId)).toBe('owner$ next line'), { timeout: 10_000 })
+    await t.dispatch('pty.kill', { threadId: q, ptyId: owned.ptyId })
+  }, 120_000)
+
   it('opens a terminal in the thread’s folder, which a window may not point elsewhere', async () => {
     const { thread, shell, created } = await open()
     // The answer names the thread as windows here do, and the shell is the owner's.

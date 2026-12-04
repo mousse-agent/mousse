@@ -3,7 +3,7 @@ import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mkdtempSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 type Handler = (event: unknown, ...args: unknown[]) => unknown
@@ -201,6 +201,25 @@ describe('a terminal on another computer', () => {
       { threadId: REMOTE, agentId: '__project-shell__:c', cwd: 'C:\\here' }
     ])
     await expect(invoke('pty:create', { agentId: '__project-shell__:d', threadId: 42 })).rejects.toThrow('Invalid terminal thread')
+  })
+
+  it('opens a shell of this computer that names no folder in the home folder, and one that names its checkout there', async () => {
+    // "New local terminal" in a thread of another computer: no thread, here or there.
+    presentation.setActiveThreadId(REMOTE)
+    await invoke('pty:create', { agentId: '__project-shell__:e', threadId: null })
+    await invoke('pty:create', { agentId: '__project-shell__:f', threadId: null, cwd: 'J:\work\app' })
+    expect(sent('pty.create').map((call) => call.params)).toEqual([
+      { threadId: '__unbound__', agentId: '__project-shell__:e', cwd: homedir() },
+      { threadId: '__unbound__', agentId: '__project-shell__:f', cwd: 'J:\work\app' }
+    ])
+  })
+
+  it('lists the terminals of the thread the panel names, not the one the window shows now', async () => {
+    presentation.setActiveThreadId('local-thread')
+    await invoke('pty:list', REMOTE)
+    await invoke('pty:list')
+    expect(sent('pty.list').map((call) => call.params)).toEqual([{ threadId: REMOTE }, { threadId: 'local-thread' }])
+    await expect(invoke('pty:list', 42)).rejects.toThrow('Invalid terminal thread')
   })
 })
 

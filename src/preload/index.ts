@@ -557,10 +557,13 @@ const api = {
       invoke('pty:write', ptyId, data, threadId),
     resize: (ptyId: string, cols: number, rows: number, threadId?: string): Promise<void> =>
       invoke('pty:resize', ptyId, cols, rows, threadId),
-    /** `heldBy` is set on a terminal another of the user's computers opened on this thread. */
-    list: (): Promise<
+    /**
+     * The terminals of `threadId` (absent: the thread the window shows). `heldBy` is set on a terminal another of the
+     * user's computers opened on this thread.
+     */
+    list: (threadId?: string): Promise<
       Array<{ ptyId: string; agentId: string; heldBy?: { node: string; name: string; openedAt: number } }>
-    > => invoke('pty:list'),
+    > => invoke('pty:list', threadId),
     /** `threadId` names the terminal's thread; a thread on another computer needs it. */
     isAlive: (ptyId: string, threadId?: string): Promise<boolean> => invoke('pty:isAlive', ptyId, threadId),
     lookup: (

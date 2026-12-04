@@ -60,6 +60,7 @@ import { headsFromOlderService } from './gitHeadsFallback'
 import { PROJECT_ICON_EXTENSIONS, type ProjectIconChoice, type ProjectIconImage } from '../../shared/projectIcon'
 import { getComputerName } from '../../mms/computerName'
 import { randomUUID } from 'node:crypto'
+import { homedir } from 'node:os'
 import type { WarmStartCache } from '../warmStartCache'
 import type { ProfilePublicDto } from '../../shared/profiles/types'
 import type { GuiMmsController, ReadOrder, ThreadSnapshotResult } from '../mms/GuiMmsController'
@@ -3420,8 +3421,10 @@ export function registerGuiIpc(
   registerHandler('pty:resize', async (_e, ptyId: string, cols: number, rows: number, threadId?: unknown) => {
     await guiMms.request('pty.resize', withThreadId({ ptyId, cols, rows }, threadId))
   })
-  registerHandler('pty:list', async () => {
-    const threadId = currentPresentation().getActiveThreadId() ?? undefined
+  registerHandler('pty:list', async (_e, named?: unknown) => {
+    // The thread the panel lists for, so a list answered after the window moved on still names its own thread.
+    if (named !== undefined && (typeof named !== 'string' || !named || named.length > 256)) throw new Error('Invalid terminal thread')
+    const threadId = named ?? currentPresentation().getActiveThreadId() ?? undefined
     const res = await guiMms.request<{ ptys: unknown[] }>('pty.list', { threadId })
     return res.ptys
   })
@@ -3453,6 +3456,9 @@ export function registerGuiIpc(
       if (named !== undefined && named !== null && (typeof named !== 'string' || !named || named.length > 256))
         throw new Error('Invalid terminal thread')
       const threadId = (named === undefined ? currentPresentation().getActiveThreadId() : named) ?? '__unbound__'
+      // A terminal of no thread that names no folder (a shell on this computer in a thread of another computer, with no
+      // checkout of its repository here) starts in the home folder, not wherever the service was started.
+      const cwd = request.cwd ?? (named === null ? homedir() : undefined)
       // On another computer the terminal takes the folder, command, shell arguments and variables a window names, as here
       // (that computer holds the folder to the thread's); only what is set is sent, so an older computer opens it as before.
       const remote = isQualifiedId(threadId)
@@ -3470,7 +3476,7 @@ export function registerGuiIpc(
           : {
               threadId,
               agentId: request.agentId,
-              cwd: request.cwd,
+              cwd,
               command: request.command,
               env: request.env,
               shellArgs: request.shellArgs,

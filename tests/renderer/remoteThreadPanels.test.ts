@@ -16,13 +16,19 @@ import { openFileInPanel } from '../../src/renderer/utils/chatLinks'
 const editor = vi.hoisted(() => ({ props: null as null | { value?: string; onChange?: (value: string) => void; options?: { readOnly?: boolean } } }))
 vi.mock('@monaco-editor/react', () => ({ default: (props: typeof editor.props) => { editor.props = props; return null } }))
 vi.mock('../../src/renderer/components/editors/MarkdownDocumentEditor', () => ({ MarkdownDocumentEditor: () => null }))
+/** What each terminal shown was given to print, and how it reports typing, by its wrapper's terminal id. */
+const xterm = vi.hoisted(() => ({ written: new Map<string, string[]>(), typing: new Map<string, (data: string) => void>() }))
 vi.mock('@xterm/xterm', () => ({
   Terminal: class {
+    private id = ''
     loadAddon() {}
-    open(parent: HTMLElement) { parent.appendChild(document.createElement('div')).className = 'xterm' }
-    onData() { return { dispose() {} } }
+    open(parent: HTMLElement) {
+      this.id = parent.dataset.ptyId ?? ''
+      parent.appendChild(document.createElement('div')).className = 'xterm'
+    }
+    onData(handler: (data: string) => void) { xterm.typing.set(this.id, handler); return { dispose() {} } }
     focus() {}
-    write() {}
+    write(data: string) { xterm.written.set(this.id, [...(xterm.written.get(this.id) ?? []), data]) }
     dispose() {}
   }
 }))
@@ -31,6 +37,7 @@ vi.mock('@xterm/xterm/css/xterm.css', () => ({}))
 
 const { FilesPanel } = await import('../../src/renderer/components/FilesPanel')
 const { ProjectTerminalPanel } = await import('../../src/renderer/components/ProjectTerminalPanel')
+const { MainViewTabs } = await import('../../src/renderer/components/MainViewTabs')
 const { ToastHost, dismissToast } = await import('../../src/renderer/components/ui/Toast')
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -86,6 +93,8 @@ afterEach(() => {
   useComputersStore.setState(initialComputers, true)
   act(() => dismissToast())
   editor.props = null
+  xterm.written.clear()
+  xterm.typing.clear()
   vi.useRealTimers()
 })
 
@@ -206,5 +215,135 @@ describe('Terminal of a thread on another computer', () => {
     expect(create).toHaveBeenCalledWith(expect.objectContaining({ threadId: REMOTE }))
     expect(create.mock.calls[0]![0]).not.toHaveProperty('cwd')
     expect(host.querySelector('.xterm-wrapper[data-pty-id="pty-remote"]')).not.toBeNull()
+  })
+})
+
+describe('Terminals already running on the thread’s computer', () => {
+  const OWNER_SHELL = { ptyId: 'pty-owner', agentId: '__project-shell__:mac-tab' }
+
+  /** The thread's computer lists `listed` (one answer per call, the last repeated); `emit` prints like a terminal there. */
+  function ownerBridge(listed: Array<Array<{ ptyId: string; agentId: string }>>, isAlive = async () => true) {
+    let output: ((payload: { ptyId: string; data: string }) => void) | undefined
+    const answers = [...listed]
+    const list = vi.fn(async (_threadId?: string) => (answers.length > 1 ? answers.shift()! : answers[0]!))
+    const kill = vi.fn(async () => undefined)
+    const { create } = bridge(() => new Promise(() => undefined))
+    const mousse = (window as unknown as { mousse: { pty: Record<string, unknown> } }).mousse
+    Object.assign(mousse.pty, { list, kill, isAlive: vi.fn(isAlive), onData: (cb: typeof output) => { output = cb; return () => undefined } })
+    useComputersStore.setState({ loaded: true, routed: true, byNode: { [NODE]: { node: NODE, name: 'Mac mini', online: true } } })
+    return { list, kill, create, emit: (ptyId: string, data: string) => act(() => output?.({ ptyId, data })) }
+  }
+
+  function showTerminals() {
+    showRemoteThread(qualifyId(NODE, 'p1'))
+    useAppStore.setState({ mainView: 'terminal', openedSurfaceKinds: ['terminal'], projectTerminalTabs: [] })
+  }
+
+  const wrappers = (ptyId: string) => host.querySelectorAll(`.xterm-wrapper[data-pty-id="${ptyId}"]`).length
+  const tabsOf = (ptyId: string) => useAppStore.getState().projectTerminalTabs.filter((tab) => tab.ptyId === ptyId)
+  const nextList = async () => { await act(async () => { vi.advanceTimersByTime(5000) }); await flush() }
+
+  it('shows each one in its own tab with its output, starting no shell, however often the list is read', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const { list, create, emit } = ownerBridge([[OWNER_SHELL, { ptyId: 'pty-agent', agentId: 'agent-1' }]])
+    showTerminals()
+    await act(async () => root.render(createElement(ProjectTerminalPanel)))
+    await flush()
+    expect(list).toHaveBeenCalledWith(REMOTE)
+    expect(tabsOf('pty-owner')).toEqual([expect.objectContaining({ ownerThreadId: REMOTE, attached: true })])
+    expect(wrappers('pty-owner')).toBe(1)
+    // An agent's own terminal is not a person's tab.
+    expect(wrappers('pty-agent')).toBe(0)
+    emit('pty-owner', 'owner$ ')
+    emit('pty-owner', 'next line')
+    expect(xterm.written.get('pty-owner')).toEqual(['owner$ ', 'next line'])
+    await nextList()
+    await nextList()
+    expect(list.mock.calls.length).toBeGreaterThanOrEqual(3)
+    expect(tabsOf('pty-owner')).toHaveLength(1)
+    expect(wrappers('pty-owner')).toBe(1)
+    expect(create).not.toHaveBeenCalled()
+  })
+
+  it('leaves it running there when the panel goes away or its tab is closed, and does not list it again', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const { kill } = ownerBridge([[OWNER_SHELL]])
+    showTerminals()
+    // A shell of this computer stays open beside it, so the panel stays on screen and keeps listing.
+    useAppStore.getState().addProjectTerminalTab(REMOTE, { local: true })
+    const both = () => createElement(Fragment, null, createElement(MainViewTabs), createElement(ProjectTerminalPanel))
+    await act(async () => root.render(both()))
+    await flush()
+    expect(tabsOf('pty-owner')).toHaveLength(1)
+    // The panel goes away (another view, a reload) and comes back: nothing is stopped.
+    await act(async () => root.render(createElement(MainViewTabs)))
+    await act(async () => root.render(both()))
+    await flush()
+    // Each tab says which computer it runs on, since both are shown in this thread.
+    const closeButtons = [...host.querySelectorAll<HTMLButtonElement>('.main-view-tab-close')]
+    expect(closeButtons.map((button) => button.getAttribute('aria-label'))).toEqual(['Close Terminal · This computer', 'Close Terminal 2 · Mac mini'])
+    await act(async () => closeButtons[1]!.click())
+    await flush()
+    expect(tabsOf('pty-owner')).toHaveLength(0)
+    expect(useAppStore.getState().mainView).toBe('terminal')
+    await nextList()
+    expect(tabsOf('pty-owner')).toHaveLength(0)
+    expect(kill).not.toHaveBeenCalled()
+  })
+
+  it('does not start one again from here when it has ended there', async () => {
+    // Another terminal than the one closed above: a closed one is not listed again in this window.
+    const { create } = ownerBridge([[{ ptyId: 'pty-ended', agentId: OWNER_SHELL.agentId }], []], async () => false)
+    showTerminals()
+    await act(async () => root.render(createElement(ProjectTerminalPanel)))
+    await flush()
+    expect(useAppStore.getState().projectTerminalTabs).toEqual([expect.objectContaining({ ptyId: null, exited: true, attached: true })])
+    expect(host.textContent).toContain('Shell exited')
+    expect(create).not.toHaveBeenCalled()
+  })
+})
+
+describe('A terminal of this computer in a thread of another computer', () => {
+  const REMOTE_PROJECT = qualifyId(NODE, 'p1')
+  const ORIGIN = `origin_${'a'.repeat(64)}`
+
+  function showLocalTerminal(localCheckout: string | null) {
+    const { create } = bridge(() => new Promise(() => undefined))
+    const mousse = (window as unknown as { mousse: { pty: Record<string, unknown> } }).mousse
+    const write = vi.fn(async () => undefined)
+    const resize = vi.fn(async () => undefined)
+    Object.assign(mousse.pty, { write, resize })
+    showRemoteThread(REMOTE_PROJECT)
+    useAppStore.setState({
+      mainView: 'terminal',
+      projectTerminalTabs: [],
+      projects: [
+        { id: REMOTE_PROJECT, node: NODE, name: 'app', path: '/Users/me/app', repositoryOrigin: ORIGIN },
+        ...(localCheckout ? [{ id: 'here', name: 'app', path: localCheckout, repositoryOrigin: ORIGIN }] : [])
+      ] as never
+    })
+    useAppStore.getState().addProjectTerminalTab(REMOTE, { local: true })
+    return { create, write, resize }
+  }
+
+  it.each([
+    ['this computer’s checkout of the thread’s repository', 'J:\\work\\app'],
+    ['the home folder when there is no checkout here', null]
+  ])('starts in %s, as no thread’s, and types and resizes here', async (_case, checkout) => {
+    const { create, write, resize } = showLocalTerminal(checkout)
+    await act(async () => root.render(createElement(ProjectTerminalPanel)))
+    await flush()
+    expect(create).toHaveBeenCalledTimes(1)
+    // No thread, so the shell is this computer's alone; never the other computer's folder.
+    const request = create.mock.calls[0]![0]
+    expect(request.threadId).toBeNull()
+    // With no folder named, this computer's main process opens it in the home folder (`pty:create`).
+    if (checkout) expect(request.cwd).toBe(checkout)
+    else expect(request).not.toHaveProperty('cwd')
+    expect(useAppStore.getState().projectTerminalTabs[0]).toMatchObject({ ownerThreadId: REMOTE, local: true, ptyId: 'pty-remote' })
+    await act(async () => xterm.typing.get('pty-remote')!('ls\r'))
+    expect(write).toHaveBeenCalledWith('pty-remote', 'ls\r', undefined)
+    await vi.waitFor(() => expect(resize).toHaveBeenCalled())
+    expect(resize.mock.calls.every((call) => call[3] === undefined)).toBe(true)
   })
 })
