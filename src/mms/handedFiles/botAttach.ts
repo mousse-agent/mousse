@@ -43,13 +43,35 @@ function unusableReason(unusable: BotFileUnusable['unusable']): string {
   }
 }
 
-/** Copies the open file into `folder` under `name`, never over a file already there (" (2)", " (3)", …). */
-async function copyInto(handle: FileHandle, size: number, folder: string, name: string): Promise<string> {
-  await mkdir(folder, { recursive: true, mode: 0o700 })
+/** A link where `sent/` or its day's folder should be: a copy written there would land outside the files folder. */
+class OutsideFilesFolder extends Error {}
+
+/** Writes all of `bytes` to `out`, however many writes it takes; a write that makes no progress is an error. */
+async function writeAll(out: FileHandle, bytes: Buffer): Promise<void> {
+  for (let done = 0; done < bytes.length;) {
+    const { bytesWritten } = await out.write(bytes, done, bytes.length - done)
+    if (bytesWritten <= 0) throw new Error('The copy stopped being written.')
+    done += bytesWritten
+  }
+}
+
+/**
+ * Copies the open file into the folder `parts` names inside the real files folder `ownFolder` (`sent/<date>`) under
+ * `name`, never over a file already there (" (2)", " (3)", …). Each folder on the way is made and its real path checked to
+ * be inside `ownFolder` before the next is made in it, so a `sent` folder that is a link to elsewhere gets nothing.
+ */
+async function copyInto(handle: FileHandle, size: number, ownFolder: string, parts: readonly string[], name: string): Promise<string> {
+  let real = ownFolder
+  for (const part of parts) {
+    const next = join(real, part)
+    await mkdir(next, { mode: 0o700 }).catch((error: NodeJS.ErrnoException) => { if (error.code !== 'EEXIST') throw error })
+    real = await realpath(next)
+    if (!inside(ownFolder, real)) throw new OutsideFilesFolder()
+  }
   const ext = extname(name)
   const stem = name.slice(0, name.length - ext.length)
   for (let copy = 1; ; copy += 1) {
-    const path = join(folder, copy === 1 ? name : `${stem} (${copy})${ext}`)
+    const path = join(real, copy === 1 ? name : `${stem} (${copy})${ext}`)
     let out: FileHandle
     try {
       out = await open(path, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, 0o600)
@@ -63,7 +85,7 @@ async function copyInto(handle: FileHandle, size: number, folder: string, name: 
       for (let at = 0; at < size;) {
         const { bytesRead } = await handle.read(chunk, 0, Math.min(chunk.length, size - at), at)
         if (!bytesRead) break
-        await out.write(chunk, 0, bytesRead)
+        await writeAll(out, chunk.subarray(0, bytesRead))
         at += bytesRead
       }
       await out.close()
@@ -86,34 +108,42 @@ export async function attachBotFiles(args: Record<string, unknown>, bot: BotAuth
     for (const file of wanted) answer.refused.push({ path: file.path, reason: 'You have no files folder, so no file can be handed over.' })
     return answer
   }
+  // Its real path is what every copy is checked against, so the folder is made first if this is its first file.
+  await mkdir(folder, { recursive: true, mode: 0o700 }).catch(() => undefined)
   const ownFolder = await realpath(folder).catch(() => folder)
-  const kept: KeptImage[] = []
+  const ready: Array<{ asked: string; file: KeptImage; size: number; copied: boolean }> = []
   const taken = new Set<string>()
+  const full = `Your next message already holds ${MAX_FILES_PER_MESSAGE} files.`
   for (const file of wanted) {
     const refuse = (reason: string) => { answer.refused.push({ path: file.path, reason }) }
     const given = pathOf(TOOL, file.path)
     if ('refused' in given) { refuse(given.refused.text); continue }
-    if (toolFilesRoom(bot.activationId) - kept.length <= 0) { refuse(`Your next message already holds ${MAX_FILES_PER_MESSAGE} files.`); continue }
+    if (toolFilesRoom(bot.activationId) - ready.length <= 0) { refuse(full); continue }
     const opened = await openReadChecked(scope, given.path)
     if ('unusable' in opened) { refuse(unusableReason(opened.unusable)); continue }
     if ('ok' in opened) { refuse(refusalText(TOOL, given.path, 'read', opened as BotFileRefusal)); continue }
     try {
       if (taken.has(opened.real)) { refuse('That file is already attached.'); continue }
       if (opened.size > MAX_BOT_HANDED_FILE_BYTES) { refuse(`That file is larger than ${MAX_BOT_HANDED_FILE_BYTES / 1024 / 1024} MB. Tell your owner where it is in words.`); continue }
-      const path = inside(ownFolder, opened.real)
-        ? opened.real
-        : await copyInto(opened.handle, opened.size, join(ownFolder, 'sent', day(now)), attachmentFileName(basename(opened.real)))
+      const own = inside(ownFolder, opened.real)
+      const path = own ? opened.real : await copyInto(opened.handle, opened.size, ownFolder, ['sent', day(now)], attachmentFileName(basename(opened.real)))
       taken.add(opened.real)
-      const name = (file.name ?? basename(path)).slice(0, MAX_HANDED_FILE_NAME_CHARS)
-      kept.push({ name, path })
-      answer.attached.push({ id: path, name, size: opened.size })
-    } catch {
-      refuse('That file could not be saved in your files folder.')
+      ready.push({ asked: file.path, file: { name: (file.name ?? basename(path)).slice(0, MAX_HANDED_FILE_NAME_CHARS), path }, size: opened.size, copied: !own })
+    } catch (error) {
+      refuse(error instanceof OutsideFilesFolder
+        ? 'Your files folder\'s sent folder leads outside it, so nothing was copied there.'
+        : 'That file could not be saved in your files folder.')
     } finally {
       await opened.handle.close().catch(() => undefined)
     }
   }
-  keepToolFiles(bot.activationId, kept)
+  // Room is decided again as the files are kept: pictures a tool handed the turn while these were copied count too.
+  const kept = keepToolFiles(bot.activationId, ready.map((entry) => entry.file))
+  for (const [index, entry] of ready.entries()) {
+    if (index < kept.length) { answer.attached.push({ id: entry.file.path, name: entry.file.name, size: entry.size }); continue }
+    answer.refused.push({ path: entry.asked, reason: full })
+    if (entry.copied) await rm(entry.file.path, { force: true }).catch(() => undefined)
+  }
   return answer
 }
 

@@ -323,7 +323,7 @@ const OwnerMessage = memo(function OwnerMessage({ botId, message, pending, botNa
           </BotMessageFold>
           {marks?.reaction && <span className="bot-reaction" role="img" aria-label={`${botName} reacted ${marks.reaction}`} title={`${botName} reacted`}>{marks.reaction}</span>}
         </div>}
-        {!!message.attachments?.length && <BotOtherFiles files={message.attachments} />}
+        {!!message.attachments?.length && <BotOtherFiles files={message.attachments} messageId={message.id} />}
         {!message.text && (time || pending) && <BubbleTime message={message} pending={pending} />}
       </div>
     </div>
@@ -496,7 +496,7 @@ const BotMessage = memo(function BotMessage({ bot, message: row, onAction, settl
       {cards && <BotCards cards={cards} botId={bot.id} messageId={row.id} seq={row.seq} at={row.at} remote={remote} />}
       {lostChips.length > 0 && <p className="bot-picture-chips">{lostChips.map((image) => <BotPathChip key={image.key} path={image.path!} />)}</p>}
       {openAsk && <p className="bot-bubble-ask"><Shield size={14} aria-hidden /><span>{fileAskTitle ? <strong>{fileAskTitle}</strong> : <>Wants to <strong>{openAsk.title}</strong></>}</span></p>}
-      {!!message.attachments?.length && <BotOtherFiles files={message.attachments} />}
+      {!!message.attachments?.length && <BotOtherFiles files={message.attachments} messageId={message.id} />}
       {message.error && <BotErrorLine error={remote ? { ...message.error, action: undefined } : message.error} onAction={onAction} settled={settled} onRetry={away ? undefined : onRetry} />}
       {stepsOpen && <BotSteps botId={bot.id} chips={steps} commands={commands} />}
       {(hasSteps || time && (!message.action || message.action.status === 'open')) && <div className="bot-bubble-foot">

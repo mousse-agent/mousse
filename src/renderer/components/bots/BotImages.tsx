@@ -11,7 +11,7 @@ import { botWebOriginalUrl, pictureRequestWidth, remoteBotOriginalUrl, remoteBot
 import { pictureFailureLine, webPictureFailureLine } from '../../lib/pictureLoad'
 import { useWebPicture, webPictureLink } from '../../lib/webPictures'
 import { readBotWebPicture, readRemoteFile } from '../../stores/botsStore'
-import { remoteFileCopy } from '../../stores/remoteBotFiles'
+import { remoteFileToOpen } from '../../stores/remoteBotFiles'
 import { webImageAddress } from '../../../shared/replyImages'
 import { UNKNOWN_COMPUTER_NAME } from '../../lib/computers'
 import { PictureNotShown, WebPictureNotShown } from '../../chat/components/agent-elements/picture-not-shown'
@@ -196,14 +196,14 @@ export function BotImageFiles({ files, pictures }: { files: BotFiles; pictures?:
  * A message's other files, as name pills. A click opens the file in the chat's Files pane: a file of this computer as it
  * is, one in the files folder of a bot of another computer from its copy here, read from there first.
  */
-export function BotOtherFiles({ files }: { files: BotFiles }) {
+export function BotOtherFiles({ files, messageId }: { files: BotFiles; messageId?: string }) {
   const host = useBotFiles()
   const others = files.filter((file) => !isImageAttachment(file))
   if (!others.length) return null
   const open = (file: BotFiles[number]) => {
     if (!host) return
     if (file.remote) {
-      void remoteFileCopy(host.botId, file.remote, readRemoteFile).then((copy) => host.open(copy), (error: unknown) => host.failed?.(reason(error)))
+      void remoteFileToOpen(host.botId, file.remote, readRemoteFile, messageId, (path) => window.mousse.localFiles.open(path)).then((copy) => host.open(copy), (error: unknown) => host.failed?.(reason(error)))
       return
     }
     host.open(file.path)

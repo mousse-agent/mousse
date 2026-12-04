@@ -24,6 +24,7 @@ let host: HTMLDivElement
 let root: Root
 const open = vi.fn()
 const failed = vi.fn()
+const localOpen = vi.fn(async (_path: string): Promise<'file' | 'folder'> => 'file')
 
 beforeEach(() => {
   host = document.createElement('div')
@@ -32,6 +33,9 @@ beforeEach(() => {
   open.mockReset()
   failed.mockReset()
   remote.read.mockClear()
+  localOpen.mockReset()
+  localOpen.mockResolvedValue('file')
+  ;(window as unknown as { mousse: unknown }).mousse = { localFiles: { open: localOpen } }
   resetRemoteBotFiles()
 })
 
@@ -40,8 +44,8 @@ afterEach(() => {
   host.remove()
 })
 
-const show = (files: Parameters<typeof BotOtherFiles>[0]['files'], isRemote = false) => act(() => root.render(
-  createElement(BotFilesProvider, { botId: 'bot-1', open, failed, remote: isRemote, children: createElement(BotOtherFiles, { files }) })))
+const show = (files: Parameters<typeof BotOtherFiles>[0]['files'], isRemote = false, messageId = 'bm_1') => act(() => root.render(
+  createElement(BotFilesProvider, { botId: 'bot-1', open, failed, remote: isRemote, children: createElement(BotOtherFiles, { files, messageId }) })))
 const pill = (name: string) => host.querySelector<HTMLButtonElement>(`button[aria-label="Open ${name}"]`)
 
 describe('a bot message\'s file pills', () => {
@@ -70,5 +74,27 @@ describe('a bot message\'s file pills', () => {
     show([{ name: 'gone.txt', path: '' }])
     expect(pill('gone.txt')).toBeNull()
     expect(host.textContent).toContain('gone.txt')
+  })
+
+  it('read a file again for a newer message that hands it at the same place, and not again for the same message', async () => {
+    const file = { name: 'report.csv', path: '', remote: 'sent/2026-12-04/report.csv' }
+    show([file], true, 'bm_1')
+    await act(async () => { pill('report.csv')!.click() })
+    await act(async () => { pill('report.csv')!.click() })
+    expect(remote.read).toHaveBeenCalledTimes(1)
+    show([file], true, 'bm_2')
+    await act(async () => { pill('report.csv')!.click() })
+    expect(remote.read).toHaveBeenCalledTimes(2)
+  })
+
+  it('read a file again once when its copy here is gone', async () => {
+    const file = { name: 'report.csv', path: '', remote: 'sent/2026-12-04/report.csv' }
+    show([file], true)
+    await act(async () => { pill('report.csv')!.click() })
+    localOpen.mockRejectedValueOnce(new Error('Can\'t find report.csv. It may have been moved or deleted.'))
+    await act(async () => { pill('report.csv')!.click() })
+    expect(remote.read).toHaveBeenCalledTimes(2)
+    expect(open).toHaveBeenLastCalledWith('C:\\copies\\report.csv')
+    expect(failed).not.toHaveBeenCalled()
   })
 })
