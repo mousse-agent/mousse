@@ -1,8 +1,12 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 
-/** Include native SVG tooltips and titles temporarily moved to data-app-tooltip by AppTooltip. */
+/**
+ * Whether the pointer is on something that shows its own tooltip or pop-up, so a hover card around it stays closed.
+ * Includes native SVG tooltips, titles temporarily moved to data-app-tooltip by AppTooltip, and elements marked
+ * `data-hover-card-owner` that open a pop-up of their own.
+ */
 export function hasTooltipTarget(target: EventTarget | null): boolean {
-  return target instanceof Element && !!target.closest('[title]:not([title=""]), [data-app-tooltip], svg:has(> title), svg :has(> title)')
+  return target instanceof Element && !!target.closest('[title]:not([title=""]), [data-app-tooltip], [data-hover-card-owner], svg:has(> title), svg :has(> title)')
 }
 
 /**

@@ -80,6 +80,11 @@ export function clockTime(iso: string): string {
 }
 
 /** The Recent line of a bot whose chat is free while its work runs: "Working on Vacuum comparison", "Working on 2 things". */
+/** The work a result turn's key names (`job:work-reply:<work>:<dispatch>…`, `BotEngine.workReplyKey`), else undefined. */
+export function workReplyOf(key: string | undefined): string | undefined {
+  return key ? /^job:work-reply:(act_[^:]+):/.exec(key)?.[1] : undefined
+}
+
 function workingOn(work: readonly BotWorkItem[]): string {
   const running = work.filter((item) => item.status !== 'queued')
   if (running.length === 1 && work.length === 1) return `Working on ${running[0]!.title}`
@@ -459,6 +464,8 @@ export class BotChatProjection {
     // A thread question whose options are not buttons: its options, one per line, as the thread wrote them.
     const listed = asks ? threadOptionsOf(asks.spec) : undefined
     const plain = [plainCards(cards), asks && asks.spec.choices.length ? plainChoices(asks.spec) : '', listed ? listed.join('\n') : ''].filter(Boolean).join('\n\n')
+    // A reply a work's result turn wrote (`job:work-reply:<work>:<n>`) answers that work.
+    const forWork = row.author === 'bot' && row.activationId && !activation ? workReplyOf(this.store.activation(row.activationId)?.idempotencyKey) : undefined
     // A bot's words never show the silent marker, in a message saved before it was taken out too (`readSilentReply`).
     const said = row.author === 'bot' && !direct ? readSilentReply(row.text).text : row.text
     return {
@@ -492,6 +499,7 @@ export class BotChatProjection {
       ...(escalation ? { ask: this.card(escalation) } : {}),
       ...(row.error ? { error: row.error } : {}),
       ...(row.activationId ? { activationId: row.activationId } : {}),
+      ...(forWork ? { forWork } : {}),
       ...(filesOf(row).length ? { attachments: filesOf(row) } : {}),
       ...(appletsOf(row).length ? { applets: appletsOf(row) } : {}),
       ...(row.replyTo ? { replyTo: this.quoteOf(row.replyTo) } : {}),
@@ -653,6 +661,16 @@ export class BotChatProjection {
     return busy ? {} : { idle: true }
   }
 
+  /**
+   * Whether work answers the owner: a chat turn on their side started it (their message, or an answer they tapped), not
+   * a wake-up, a thread's notice or message, or another bot's message (`unattendedChatTurn`).
+   */
+  private workForOwner(row: BotActivationRow): boolean {
+    if (row.trigger.kind !== 'work') return false
+    const from = this.store.activation(row.trigger.from)
+    return from?.lane === 'chat' && !unattendedChatTurn(from)
+  }
+
   /** One bot as the Bots section and Recent list it (§5.7). */
   summary(definition: BotDefinition, now: number): BotSummary {
     const registry = this.store.registry(definition.id)
@@ -693,6 +711,7 @@ export class BotChatProjection {
         ...workWaitLine(row, { store: () => this.store }),
         startedAt: row.createdAt,
         ...(row.trigger.kind === 'schedule' ? { scheduled: true as const } : {}),
+        ...(this.workForOwner(row) ? { forOwner: true as const } : {}),
         // A model the owner asked for this work alone, not the bot's usual one: named on its line.
         ...(row.trigger.kind === 'work' && row.trigger.model?.name ? { model: { name: row.trigger.model.name, detail: workModelDetail(row.trigger.model) } } : {}),
         ...this.runningSubagents(row.id)

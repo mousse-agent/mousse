@@ -348,6 +348,33 @@ describe('Bot Phase 1, composed', () => {
   })
 })
 
+describe('a chat turn that only hands the owner\'s request to work', () => {
+  /** The owner asks; the chat turn saves the ask, starts its work and ends with `reply`. */
+  async function handOff(reply: string, key: string): Promise<{ botId: string; work: string }> {
+    const { bot } = await w.engine.service.create({ look: { colour: 'teal', accessory: 'cap' }, description: 'Plan my dinners.', clientRequestId: `create-${key}` })
+    await dispatch(chatActivation(bot.id).id, () => {}, 'Hello.')
+    w.clock.now += 60_000
+    await w.engine.service.chatSend({ botId: bot.id, text: 'Find a risotto recipe.', clientRequestId: `ask-${key}` })
+    let work = ''
+    await dispatch(chatActivation(bot.id).id, async ({ call }) => {
+      const [{ ask }] = JSON.parse((await call('asks_save', { asks: ['Find a risotto recipe.'] })).text).asks
+      work = JSON.parse((await call('work_start', { ask, title: 'Risotto', brief: 'Find a risotto recipe.' })).text).runId
+    }, reply)
+    return { botId: bot.id, work }
+  }
+
+  it('posts its one short line, and its work answers the owner', async () => {
+    const { botId, work } = await handOff('On it, checking two recipe sites.', 'line')
+    expect(lastBot(botId)).toMatchObject({ kind: 'text', text: 'On it, checking two recipe sites.' })
+    expect(w.engine.service.get(botId).summary.work).toEqual([expect.objectContaining({ id: work, title: 'Risotto', forOwner: true })])
+  })
+
+  it('posts no words when it wrote more than one line: the work\'s report says the rest', async () => {
+    const { botId } = await handOff('On it.\n\nI will check two recipe sites and compare them.', 'long')
+    expect(lastBot(botId)).toMatchObject({ kind: 'text', text: '' })
+  })
+})
+
 describe('the owner\'s fresh starts: /clear, /forget history, /reset', () => {
   /**
    * A bot with something of everything: an owner entry and a run note, a chat with history, a schedule, a reminder, a

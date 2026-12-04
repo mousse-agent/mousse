@@ -545,8 +545,11 @@ describe('a saved local work result reaches its owner through the bot chat', () 
     const expected = scenario === 'two empty replies' ? newFinding : scenario === 'partial' ? partial : answer
     await vi.waitFor(() => expect(replies().filter((entry) => entry.text === expected)).toHaveLength(1), { timeout: 30_000 })
     expect(replies().find((entry) => entry.text === expected)?.replyTo?.id).toBe(cleared ? undefined : message.id)
+    // Its result turn wrote the reply: it names the work it answers, so the chat's live bubble for that work becomes it.
+    expect(replies().find((entry) => entry.text === expected)?.forWork).toBe(workId)
     if (cleared) expect(replies().map((entry) => entry.text)).toEqual([answer])
-    expect(replies().some((entry) => entry.text.includes('I started the Work item.'))).toBe(false)
+    // The handoff's one short line is posted once, as its reply; the work's report is the answer.
+    expect(replies().filter((entry) => entry.text.includes('I started the Work item.'))).toHaveLength(cleared ? 0 : 1)
     expect(daemon.store.get('SELECT value FROM bot_memory_state WHERE bot_id = ? AND key = ?', BOT, `managed-work:${workId}`)).toBeUndefined()
     const itemState = JSON.parse(String(daemon.store.get('SELECT value FROM bot_memory_state WHERE bot_id = ? AND key = ?', BOT, `item:${item!.slice(1)}`)?.value)).state
     if (scenario === 'partial' || scenario === 'two empty replies') expect(itemState).not.toBe('done')
