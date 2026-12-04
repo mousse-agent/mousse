@@ -23,12 +23,14 @@ function harness(options: { dir?: string; now?: number } = {}) {
   const clock = { now: options.now ?? T0 }
   const posts: Array<{ threadId: string; payload: ThreadWakePayload; key: string }> = []
   const changed: string[] = []
+  const holds: string[] = []
   const timers: Array<{ callback: () => void; ms: number; cleared: boolean }> = []
   const threads = new Map<string, WakeThreadState>()
   const existing = new Set(['t1', 't2', 'other'])
   let pr: PrRead = { state: 'open', title: 'Add wakes', headSha: 'abcdef1234', checkRuns: [{ name: 'build', state: 'pending' }] }
   let prReads = 0
   let failPosts = false
+  let failHolds = false
   const wakes = new ThreadWakes({
     file,
     post: (threadId, payload, key) => {
@@ -36,6 +38,10 @@ function harness(options: { dir?: string; now?: number } = {}) {
       posts.push({ threadId, payload, key })
     },
     changed: (threadId) => changed.push(threadId),
+    holding: (threadId, held) => {
+      if (failHolds) throw new Error('thread unreadable')
+      holds.push(`${threadId}:${held ? 'waiting' : 'free'}`)
+    },
     threadState: (_from, threadId) => threads.get(threadId) ?? { state: 'deleted' },
     pullRequestState: async () => {
       prReads += 1
@@ -64,10 +70,11 @@ function harness(options: { dir?: string; now?: number } = {}) {
     await settle()
   }
   return {
-    dir, file, clock, posts, changed, timers, threads, existing, wakes, armed, advance,
+    dir, file, clock, posts, changed, holds, timers, threads, existing, wakes, armed, advance,
     setPr: (next: PrRead) => { pr = next },
     prReads: () => prReads,
     failPosts: (fail: boolean) => { failPosts = fail },
+    failHolds: (fail: boolean) => { failHolds = fail },
     stored: () => JSON.parse(readFileSync(file, 'utf8')) as { wakes: Array<{ id: string }> }
   }
 }
@@ -120,6 +127,41 @@ describe('thread wake-ups', () => {
     await h.advance(3 * 24 * 60 * MINUTE + 10 * MINUTE)
     expect(h.posts).toHaveLength(1)
     expect(h.posts[0]!.payload.text).toMatch(/is due \(it was for /)
+  })
+
+  it('a time wake keeps its thread Waiting only once it is within 15 minutes, and frees it when it fires', async () => {
+    const h = make()
+    h.wakes.start()
+    await h.wakes.add('t1', { brief: 'Look again', dueAt: new Date(T0 + 30 * MINUTE).toISOString() })
+    expect(h.holds).toEqual([])
+    // Each tick looks again: the thread turns Waiting within a tick of coming within 15 minutes.
+    for (let elapsed = 0; elapsed < 15 * MINUTE; elapsed += THREAD_WAKE_TICK_MS) await h.advance(THREAD_WAKE_TICK_MS)
+    expect(h.holds).toEqual(['t1:waiting'])
+    await h.advance(15 * MINUTE)
+    expect(h.posts).toHaveLength(1)
+    expect(h.holds).toEqual(['t1:waiting', 't1:free'])
+  })
+
+  it('a thread that could not be told its wake keeps it waiting is told again at the next tick', async () => {
+    const h = make()
+    h.wakes.start()
+    h.failHolds(true)
+    await h.wakes.add('t1', { brief: 'Look again', dueAt: new Date(T0 + 5 * MINUTE).toISOString() })
+    expect(h.holds).toEqual([])
+    h.failHolds(false)
+    await h.advance(THREAD_WAKE_TICK_MS)
+    expect(h.holds).toEqual(['t1:waiting'])
+  })
+
+  it('a wake on a merge waits on a person, so its thread stays Done; one on checks or a review keeps it Waiting', async () => {
+    const h = make()
+    h.wakes.start()
+    await h.wakes.add('t1', { brief: 'Rebase after merge', event: { kind: 'pr', repo: 'acme/app', number: 12 } })
+    expect(h.holds).toEqual([])
+    const review = await h.wakes.add('t2', { brief: 'Answer the review', event: { kind: 'pr', repo: 'acme/app', number: 12, on: 'review' } })
+    expect(h.holds).toEqual(['t2:waiting'])
+    h.wakes.cancel('t2', review.wakeId)
+    expect(h.holds).toEqual(['t2:waiting', 't2:free'])
   })
 
   it('a restart keeps a wake: a new service over the same file fires it at start, said late', async () => {

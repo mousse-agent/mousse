@@ -75,7 +75,9 @@ describe('rollUpActivity', () => {
     ['a paused subagent beats the parent waiting on it', { parent: 'waiting', grandchild: 'paused' }, 'paused'],
     ['a paused subagent beside a running one still shows running', { child: 'paused', grandchild: 'processing' }, 'processing'],
     ['a question below outranks a pause', { parent: 'paused', grandchild: 'awaiting_input' }, 'awaiting_input'],
-    ['the parent paused by itself stays paused', { parent: 'paused' }, 'paused']
+    ['the parent paused by itself stays paused', { parent: 'paused' }, 'paused'],
+    ['a waiting subagent keeps a finished parent from reading Done', { parent: 'completed', grandchild: 'waiting' }, 'waiting'],
+    ['a running parent stays running beside a waiting subagent', { parent: 'processing', child: 'waiting' }, 'processing']
   ])('%s', (_name, activity, expected) => {
     expect(roll(activity)).toBe(expected)
   })
