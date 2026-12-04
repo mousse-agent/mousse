@@ -95,6 +95,19 @@
       "expiresAt": "2026-12-04T15:30:45.344Z"
     },
     {
+      "task": "issue-2706-browser-tab-watch",
+      "session": "Animatrix-45ada2",
+      "machine": "Animatrix",
+      "branch": "issue-2706-browser-tab-watch",
+      "paths": [
+        "src/mms/browser/viewer/ThreadBrowsers.ts",
+        "src/mms/browser/viewer/WatchedBrowser.ts",
+        "tests/threadBrowserTabs.test.ts"
+      ],
+      "claimedAt": "2026-12-04T16:20:47.982Z",
+      "expiresAt": "2026-12-04T18:20:47.982Z"
+    },
+    {
       "task": "issue-2706-electron-guest-capture",
       "session": "Animatrix-f12268",
       "machine": "Animatrix",
