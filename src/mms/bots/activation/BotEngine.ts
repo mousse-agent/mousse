@@ -11626,7 +11626,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
 
   /**
    * A message from a thread the bot started (`message_parent`), sent while it works: a question, a blocker, a finding
-   * the bot must know now. Its message shows in the chat, and the bot's handling of it stays quiet: a chat turn
+   * the bot must know now. It reaches the bot alone: the owner hears what the bot makes of it, never the thread's own
+   * words. A message from a thread the bot did not start (`tagged`) shows in the chat, folded as other bots' messages
+   * are. Either way the bot's handling of it stays quiet: a chat turn
    * (`threadmsg:<thread>:<request>`) that starts with the message framed as data from that thread, with its link, and it
    * wakes an idle bot. The same request again replays. Refused, in words for the thread: a deleted or paused bot, or one
    * that can't run now; or
@@ -11667,8 +11669,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       const error = this.queueChatInTx(botId, key, messageInput, activationId, device ?? (job ? this.jobDevice(job) : undefined), {
         fromThread, threadMessageNodes: [...threadMessageNodes].sort()
       })
-      // Keep the same id prefix for the flood guard. Older notice rows still stay out of sight.
-      if (!error) this.chat.post({ id: `${rowPrefix}${activationId}`, botId, author: 'bot', kind: 'text', text: input.message.trim(), external: true, quiet: true, lane: 'chat' })
+      // Kept under the same id prefix for the flood guard. Its own work's message is a notice, out of the owner's sight
+      // (`outOfSightRow`); a tagged thread's shows.
+      if (!error) this.chat.post({ id: `${rowPrefix}${activationId}`, botId, author: 'bot', kind: input.tagged ? 'text' : 'notice', text: input.message.trim(), external: true, quiet: true, lane: 'chat' })
       return error
     })
     if (refused) throw new BotEngineError(refused.code, `${name} can't take messages now: ${refused.message} Nothing was sent: carry on, or ask the user with question_ask.`)

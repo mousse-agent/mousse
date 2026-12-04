@@ -486,14 +486,15 @@ describe('the ledger in the bot engine', () => {
     expect(input.startsWith('<mousse_notice kind="thread_message" reply="if-needed" ref="t6">\n')).toBe(true)
     expect(input).toContain('mousse://thread/t6')
     expect(input).toContain('<quoted from="its message">\nWhich branch should I base the fix on?\n</quoted>')
-    const visible = () => chatOf(f, botId).filter((message) => message.fromThread?.threadId === 't6')
-    expect(visible()).toMatchObject([{ text: 'Which branch should I base the fix on?', fromThread: { threadId: 't6', title: 'Fix the login page' } }])
+    // It reaches the bot alone: the owner sees none of the thread's words, yet its row counts for the flood guard.
+    const shown = () => chatOf(f, botId).filter((message) => message.text.includes('Which branch'))
+    expect(shown()).toEqual([])
     expect(f.store.chatRowsAfter(botId, 'bm_wake_threadmsg_t6_', 0)).toBe(1)
 
-    // A retry of the same request: the same turn, nothing posted again.
+    // A retry of the same request: the same turn, nothing kept again.
     expect(await send('Which branch should I base the fix on?', 'k1')).toEqual({ bot: 'Alpha', replayed: true })
     expect(messageTurns()).toHaveLength(1)
-    expect(visible()).toHaveLength(1)
+    expect(f.store.chatRowsAfter(botId, 'bm_wake_threadmsg_t6_', 0)).toBe(1)
 
     // While the bot answers, more wait.
     await send('Also: the tests need a database.', 'k2')
@@ -587,14 +588,14 @@ describe('wake-ups and thread notices stay out of the chat', () => {
   }
   afterEach(() => f.close())
 
-  it('shows the agent message without telling the owner or showing the bot typing', async () => {
+  it('shows a tagged thread’s message without telling the owner or showing the bot typing', async () => {
     await setUp()
     const events: unknown[] = []
     f.bots.events.on('activity', (event) => events.push(event))
     const emitted: unknown[] = []
     f.bots.events.on('message', (event) => emitted.push(event))
     f.bots.events.on('tell', (event) => emitted.push(event))
-    await f.bots.threadMessage(botId, 't1', { message: 'Which branch?', title: 'Fix the login page', requestKey: 'k1' })
+    await f.bots.threadMessage(botId, 't1', { message: 'Which branch?', title: 'Fix the login page', requestKey: 'k1', tagged: true })
     await flush()
     const turn = f.store.laneActivations(botId, 'chat', ['running'])[0]!
     expect(turn.idempotencyKey.startsWith('threadmsg:')).toBe(true)

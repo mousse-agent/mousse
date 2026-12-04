@@ -1328,7 +1328,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
     try {
       // The bot checks the length after it looks for the earlier send under this key (`BotEngine.threadMessage`).
       const sent = await deps.host.jobs.message(parent.botId, ctx.caller.threadId, { message: content, title: titleOf(ctx.caller.threadId) || 'Untitled thread', requestKey, maxChars })
-      return json({ to: 'bot', bot: sent.bot, replayed: sent.replayed, note: `${sent.bot} reads it in its chat now, or after the turn it is running. Carry on unless you need its answer: it replies in this thread when it does.` })
+      return json({ to: 'bot', bot: sent.bot, replayed: sent.replayed, note: `${sent.bot} reads it now, or after the turn it is running; the user doesn't see it, only what ${sent.bot} tells them. Carry on unless you need its answer: it replies in this thread when it does.` })
     } catch (error) {
       const code = (error as { code?: unknown } | null)?.code
       throw new McpToolError('mousse_conflict', error instanceof Error ? error.message : String(error), { conflict: typeof code === 'string' ? code : 'not_sent' })

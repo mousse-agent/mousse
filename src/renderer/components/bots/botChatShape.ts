@@ -4,6 +4,7 @@ import { botGroupTime } from './messageGroups'
 import { askNoticeText } from '../../../shared/bots/personal/askText'
 import type { BotChatCard, BotWatcherCard } from '../../../shared/bots/personal/cards'
 import { botMessageFrom, type BotMessageFrom } from '../../../shared/bots/personal/botMessages'
+import { WAKE_LINE_PREFIX } from '../../../shared/bots/personal/wakes'
 
 /**
  * How a bot's chat reads as a messenger: what the renderer infers from the chat's rows alone (`bot_messages`), with
@@ -20,6 +21,11 @@ export function isNotePassed(chip: BotChip): boolean {
   return chip.icon === 'think' && (chip.text === 'passed on your note' || chip.text === 'noted')
 }
 
+/** A chip of a memory the reply saved ("remembered …"), which shows as a "Saved to memory" tag under its bubble. */
+export function savedMemory(chip: BotChip): boolean {
+  return chip.icon === 'memory' && chip.text.startsWith('remembered')
+}
+
 /** The title of handed-off work, without the model a chip may add ("Vacuum comparison · Opus 5.5"). */
 function workTitle(chip: BotChip): string {
   return chip.highlight!.split(' · ')[0]!
@@ -28,8 +34,10 @@ function workTitle(chip: BotChip): string {
 /**
  * What a bot's message did with work, which the chat also shows outside its steps: the work it started (a 👍 on the
  * owner's message and a quiet line, "alpha started System check"), whether it noted something for work ("Noted" under
- * the owner's message), and `only`: the message has nothing but those chips (no words, nothing else on it), so it shows
- * no bubble. A reply with any words always stays a message: a reaction never carries it. `details`: those chips' own
+ * the owner's message), and `only`: the message has no words and nothing else on it but its steps (a memory it saved
+ * counts as something), so it shows no bubble: the 👍 and the line say what it did, and a bubble of steps alone reads
+ * as an empty reply. A reply with any
+ * words always stays a message: a reaction never carries it. `details`: those chips' own
  * hover text (the model of work on a model of its own, the job a note is for), kept on what stands in for them. Null for
  * a message that did neither.
  */
@@ -38,9 +46,9 @@ export function workSignalsOf(message: BotChatMessage): { titles: string[]; queu
   const starts = message.chips.filter(isWorkStart)
   const noted = message.chips.some(isNotePassed)
   if (!starts.length && !noted) return null
+  // A memory it saved keeps the message: its "Saved to memory" tag hangs off it.
   const only = message.kind === 'text' && !message.text.trim() && !message.ask && !message.error && !message.question &&
-    !message.attachments?.length && !message.cards?.length && !message.applets?.length &&
-    message.chips.every((chip) => isWorkStart(chip) || isNotePassed(chip))
+    !message.attachments?.length && !message.cards?.length && !message.applets?.length && !message.chips.some(savedMemory)
   const details = message.chips.filter((chip) => isWorkStart(chip) || isNotePassed(chip)).flatMap((chip) => (chip.title ? [chip.title] : []))
   return { titles: starts.map(workTitle), queued: starts.length > 0 && starts.every((chip) => chip.text === 'will start'), noted, only, details }
 }
@@ -94,10 +102,22 @@ function exchangeSender(row: BotChatRow): BotExchangeSender | undefined {
   const { message } = row
   const from: BotMessageFrom | undefined = message.author === 'bot' ? botMessageFrom(message) : undefined
   if (from) return { name: from.name, ...(from.botId ? { botId: from.botId } : {}) }
-  // Only `fromThread`: a thread's question (`question.thread`) stays out of the fold, so its answers stay in view.
-  const thread = message.fromThread
+  // Only a message an agent thread sent the bot (`thread_send` to it): the report of the bot's own work is its reply to
+  // the owner, and a question from work waits on them, so neither folds.
+  const thread = threadMessageRow(message) ? message.fromThread : undefined
   return thread ? { name: thread.title?.trim() || 'A thread', threadId: thread.threadId } : undefined
 }
+
+/**
+ * The agent thread a bubble names above its words: the thread that sent the bot a message, or that asks the owner a
+ * question. The report of the bot's own work names none: the bot did that work, so it reads as the bot's reply.
+ */
+export function threadSenderOf(message: BotChatMessage): BotChatMessage['fromThread'] | NonNullable<BotChatMessage['question']>['thread'] {
+  return message.kind === 'run_report' ? undefined : message.fromThread ?? message.question?.thread
+}
+
+/** A row an agent thread's message to the bot left (`BotEngine.threadMessage`): `bm_wake_threadmsg_<thread>_<turn>`. */
+const threadMessageRow = (message: BotChatMessage) => message.kind === 'text' && message.id.startsWith(`${WAKE_LINE_PREFIX}threadmsg_`)
 
 /**
  * The runs of other bots' messages among `rows`. Any other row ends a run (the bot's reply, the owner's message, a

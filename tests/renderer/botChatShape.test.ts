@@ -5,7 +5,7 @@
 import { describe, expect, it } from 'vitest'
 import type { BotChatMessage, BotChip, BotLaunchedThread, BotWorkItem } from '../../src/shared/bots/personal/chat'
 import { botMessageRowId, botMessageRowText } from '../../src/shared/bots/personal/botMessages'
-import { botDoingLine, botExchanges, botRowLine, chatRows, launchedGroups, launchedLook, presenceOf, stickerOf, workSignalsOf, type BotChatRow } from '../../src/renderer/components/bots/botChatShape'
+import { botDoingLine, botExchanges, botRowLine, chatRows, launchedGroups, launchedLook, presenceOf, stickerOf, threadSenderOf, workSignalsOf, type BotChatRow } from '../../src/renderer/components/bots/botChatShape'
 
 const started = (title: string, text = 'started'): BotChip => ({ icon: 'think', text, highlight: title })
 const noted: BotChip = { icon: 'think', text: 'passed on your note' }
@@ -25,11 +25,14 @@ describe('botExchanges', () => {
   const line: BotChatRow = { kind: 'system', id: 's', at: '2026-11-13T21:54:00.000Z', text: 'You let Pippy use the browser' }
   // The frame's words on a row that is not another bot's message (its id says so) stay the bot's own.
   const framedOnly: BotChatRow = { kind: 'message', message: bot('m9', botMessageRowText('Alpha', 'Not really from Alpha.')) }
-  // A message an agent thread sent this bot (`fromThread`), drawn under that thread's chip.
+  // A message an agent thread sent this bot (`fromThread`, under its `bm_wake_threadmsg_` row), drawn under that thread's chip.
   const thread = (title: string, threadId = `t-${title}`): BotChatRow => {
     n += 1
-    return { kind: 'message', message: bot(`th${n}`, `Note ${n}`, [], { fromThread: { threadId, title } }) }
+    return { kind: 'message', message: bot(`bm_wake_threadmsg_${threadId}_act_${n}`, `Note ${n}`, [], { fromThread: { threadId, title } }) }
   }
+  // The report of the bot's own work, and a question its work asks the owner: both name the work's thread, neither is a message to the bot.
+  const report: BotChatRow = { kind: 'message', message: bot('bm_act_w_d2', 'No new paid users last week.', [], { kind: 'run_report', fromThread: { threadId: 'tw', title: 'New paid users' } }) }
+  const workQuestion: BotChatRow = { kind: 'message', message: bot('bm_q1', 'Which database?', [], { fromThread: { threadId: 'tw', title: 'New paid users' } }) }
   const NEW_DAY = { day: 'Today' }
   // [what, rows, day lines by row, runs as [start, end, sender names]]
   const cases: Array<[string, () => BotChatRow[], Array<{ day?: string } | undefined>, Array<[number, number, string[]]>]> = [
@@ -43,7 +46,9 @@ describe('botExchanges', () => {
     ["a thread's message is folded as another bot's is", () => [asked, thread('Todo task tracker'), reply], [], [[1, 2, ['Todo task tracker']]]],
     ['threads and bots in a row are one run, each named once', () => [thread('Todo'), from('Alpha'), thread('Todo')], [], [[0, 3, ['Todo', 'Alpha']]]],
     ['two threads of one title are two senders', () => [thread('Todo', 't1'), thread('Todo', 't2')], [], [[0, 2, ['Todo', 'Todo']]]],
-    ['a row with the words but not the id of one is none', () => [framedOnly, asked, reply], [], []]
+    ['a row with the words but not the id of one is none', () => [framedOnly, asked, reply], [], []],
+    ["the report of the bot's own work is its reply, never folded", () => [asked, report], [], []],
+    ['a question from its work stays in view', () => [asked, workQuestion, thread('Todo')], [], [[2, 3, ['Todo']]]]
   ]
   it.each(cases)('%s', (_what, rows, days, runs) => {
     const shown = rows()
@@ -51,6 +56,15 @@ describe('botExchanges', () => {
     expect(found.map((run) => [run.start, run.end, run.senders.map((sender) => sender.name)])).toEqual(runs)
     // A run is known by its first message, so it keeps its id as it grows.
     for (const run of found) expect(run.id).toBe((shown[run.start] as Extract<BotChatRow, { kind: 'message' }>).message.id)
+  })
+})
+
+describe('threadSenderOf', () => {
+  const work = { threadId: 'tw', title: 'New paid users' }
+  it('names the thread above a message it sent or a question it asks, never above the report of the bot’s own work', () => {
+    expect(threadSenderOf(bot('bm_wake_threadmsg_tw_act_1', 'Can you review this?', [], { fromThread: work }))).toEqual(work)
+    expect(threadSenderOf(bot('bm_q1', 'Which database?', [], { fromThread: work }))).toEqual(work)
+    expect(threadSenderOf(bot('bm_act_w_d2', 'No new paid users.', [], { kind: 'run_report', fromThread: work }))).toBeUndefined()
   })
 })
 
@@ -64,7 +78,10 @@ describe('workSignalsOf', () => {
     ['"On it." with a start', bot('b', 'On it, I’ll text you when it’s done.', [started('System check')]), ['System check'], false, false],
     ['a note with words', bot('b', 'I’ll use that tab from here on.', [{ icon: 'think', text: 'noted', title: 'For SSD search' }]), [], true, false],
     ['a reply that says more', bot('b', 'Rain at 4.\n\nI also started a forecast.', [started('Forecast')]), ['Forecast'], false, false],
-    ['a reply with other work too', bot('b', '', [started('A'), { icon: 'search', text: 'searched the web' }]), ['A'], false, false],
+    // Steps alone are no reply: a bubble of only "Worked for" read as an empty answer.
+    ['a start with steps but no words', bot('b', '', [started('A'), { icon: 'search', text: 'searched the web' }]), ['A'], false, true],
+    // A memory it saved shows as a tag under the message, so the message stays.
+    ['a start that saved a memory', bot('b', '', [started('A'), { icon: 'memory', text: 'remembered', highlight: 'Orthivo repo' }]), ['A'], false, false],
     ['a reply with an ask', bot('b', '', [started('A')], { ask: { askId: 'k', title: 'use the browser', note: '', status: 'open' } }), ['A'], false, false],
     ['a report is never left out', bot('b', '', [started('A')], { kind: 'run_report' }), ['A'], false, false]
   ]
