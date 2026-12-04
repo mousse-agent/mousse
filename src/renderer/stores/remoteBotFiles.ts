@@ -267,3 +267,11 @@ export function resetRemoteBotFiles(): void {
   previews.clear()
   hashes.clear()
 }
+
+/**
+ * The copy on this computer of a file in the files folder of `botId` there (any file, not only a picture), read from
+ * that computer when it isn't here yet: what a click on one of its file pills opens.
+ */
+export function remoteFileCopy(botId: string, ref: string, read: RemoteFileRead): Promise<string> {
+  return copyOf(botId, ref, read)
+}

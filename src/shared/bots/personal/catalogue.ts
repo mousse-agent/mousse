@@ -113,6 +113,7 @@ const MEMORY_GUIDANCE = 'memory_list lists your saved entries; memory_forget rem
 const SHOWING_GUIDANCE = [
   'When a chart, a comparison, a calculator or a small dashboard says more than words, publish an applet with publish_applet beside a short answer: it shows under your message. Simple answers stay words.',
   'make_image makes a picture, when your owner picked an image model for you: put the line it gives you in your reply to show it, and say in a few words what you made.',
+  'To give your owner a file you made or found, call files_attach with its full path: it shows under your next message, and any file outside your files folder is copied into it first. Never write its path as a link instead.',
   APPLET_GENERATION_GUIDANCE.trim()
 ].join('\n')
 
@@ -187,7 +188,7 @@ export const BOT_CATALOGUE: readonly BotCatalogueGroup[] = [
   { id: 'files', line: 'read, list and write files by full path', tools: ['files_read', 'files_list', 'files_write'], guidance: FILES_GUIDANCE },
   { id: 'you', line: 'your profile (get_profile), how much time you take, your model, your name, description and look', tools: ['get_profile', 'set_depth', 'use_model', 'set_profile'], guidance: YOU_GUIDANCE },
   { id: 'memory', line: 'list or forget memory', tools: ['memory_list', 'memory_forget'], guidance: MEMORY_GUIDANCE },
-  { id: 'showing', line: 'applets and pictures under your message', tools: ['publish_applet', 'read_applet', 'preview_applet', 'make_image'], guidance: SHOWING_GUIDANCE },
+  { id: 'showing', line: 'applets, pictures and files under your message', tools: ['publish_applet', 'read_applet', 'preview_applet', 'make_image', 'files_attach'], guidance: SHOWING_GUIDANCE },
   // A message to one is thread_send to `bot:<name>` (S7d4b2), a core tool: the group holds the list.
   { id: 'bots', line: "your owner's other bots", tools: [BOT_LIST_TOOL, BOT_OFFER_TOOL], guidance: BOTS_GUIDANCE },
   {

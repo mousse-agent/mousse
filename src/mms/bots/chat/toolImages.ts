@@ -1,5 +1,6 @@
 import { basename } from 'node:path'
 import { MAX_BOT_IMAGE_BYTES } from '../../../shared/bots/personal/definition'
+import { MAX_BOT_CHAT_ATTACHMENTS } from '../../../shared/bots/personal/methods'
 import { imageFileStem, imageTypeOf, saveBotPicture } from '../images/pictures'
 
 /**
@@ -97,4 +98,27 @@ export function takeToolImages(activationId: string | undefined): KeptImage[] {
 /** Forgets every waiting picture (tests). */
 export function resetToolImages(): void {
   waiting.clear()
+}
+
+/**
+ * Files one message carries in all, a tool's pictures and the files the bot handed over (`files_attach`) together: the
+ * most a chat message holds (`MAX_BOT_CHAT_ATTACHMENTS`).
+ */
+export const MAX_FILES_PER_MESSAGE = MAX_BOT_CHAT_ATTACHMENTS
+
+/** How many more files `activationId`'s next message can carry. */
+export function toolFilesRoom(activationId: string): number {
+  return Math.max(0, MAX_FILES_PER_MESSAGE - (waiting.get(activationId)?.length ?? 0))
+}
+
+/**
+ * Keeps files the bot handed its owner (`files_attach`, already in its files folder) for `activationId`'s next message,
+ * as its pictures are kept: the message shows them, and another device reads them from the files folder.
+ */
+export function keepToolFiles(activationId: string, files: readonly KeptImage[]): void {
+  if (!files.length) return
+  const held = waiting.get(activationId) ?? []
+  waiting.delete(activationId)
+  waiting.set(activationId, [...held, ...files])
+  while (waiting.size > MAX_WAITING_ACTIVATIONS) waiting.delete(waiting.keys().next().value as string)
 }

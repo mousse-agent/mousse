@@ -31,3 +31,6 @@ export const BotFilesContext = createContext<BotFilesHost | null>(null)
 export function useBotFiles(): BotFilesHost | null {
   return useContext(BotFilesContext)
 }
+
+/** What a failed action says, without the bridge's "Error invoking remote method" prefix. */
+export const reason = (error: unknown) => String((error as { message?: string })?.message ?? error).replace(/^Error invoking remote method '[^']*':\s*(?:Error:\s*)?/, '')
