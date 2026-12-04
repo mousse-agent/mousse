@@ -69,7 +69,7 @@ import { ComposerNoticeProvider, ComposerNoticeSlot, ComposerNoticeSource } from
 import { BotChainHoldNotice } from './BotChainHoldNotice'
 import { BotThreadApprovals } from './BotThreadApprovals'
 import { botGroupTime, placeMessages } from './messageGroups'
-import { botDoingLine, botExchanges, chatRows, resumedWork, resumedWorkLine, threadSenderOf, watcherInSteps, withNotes, type BotChatRow, type BotExchange, type OwnerMarks } from './botChatShape'
+import { botDoingLine, botExchanges, chatRows, resumedWork, resumedWorkLine, savedMemory, threadSenderOf, watcherInSteps, withNotes, type BotChatRow, type BotExchange, type OwnerMarks } from './botChatShape'
 import { BOT_CHAT_WINDOW_STEP, rowIndex, rowKey, windowStart } from './botChatWindow'
 import { jumpToMessage } from './botMessageJump'
 import { botCommandSuggestions } from './botCommands'
@@ -447,7 +447,7 @@ const BotMessage = memo(function BotMessage({ bot, message: row, onAction, settl
   const commands = cards?.filter((card) => watcherInSteps(card, hiddenWatchers))
   const hasSteps = steps.length > 0 || Boolean(commands?.length)
   // This turn saved something to memory (its "remembered" chip): a tag under the bubble opens it in Memory.
-  const saved = steps.find((chip) => chip.icon === 'memory' && chip.text.startsWith('remembered'))
+  const saved = steps.find(savedMemory)
   const openAsk = message.ask?.status === 'open' ? message.ask : undefined
   // A folder ask's line is its card's question, "Read F:\ on Desktop?", named by the bot's computer as last read.
   const fileView = useBotFileAccess((s) => (openAsk?.files ? s.views[bot.id] : undefined))

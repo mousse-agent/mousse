@@ -80,6 +80,8 @@ describe('workSignalsOf', () => {
     ['a reply that says more', bot('b', 'Rain at 4.\n\nI also started a forecast.', [started('Forecast')]), ['Forecast'], false, false],
     // Steps alone are no reply: a bubble of only "Worked for" read as an empty answer.
     ['a start with steps but no words', bot('b', '', [started('A'), { icon: 'search', text: 'searched the web' }]), ['A'], false, true],
+    // A memory it saved shows as a tag under the message, so the message stays.
+    ['a start that saved a memory', bot('b', '', [started('A'), { icon: 'memory', text: 'remembered', highlight: 'Orthivo repo' }]), ['A'], false, false],
     ['a reply with an ask', bot('b', '', [started('A')], { ask: { askId: 'k', title: 'use the browser', note: '', status: 'open' } }), ['A'], false, false],
     ['a report is never left out', bot('b', '', [started('A')], { kind: 'run_report' }), ['A'], false, false]
   ]

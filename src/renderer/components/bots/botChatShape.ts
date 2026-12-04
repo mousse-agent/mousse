@@ -21,6 +21,11 @@ export function isNotePassed(chip: BotChip): boolean {
   return chip.icon === 'think' && (chip.text === 'passed on your note' || chip.text === 'noted')
 }
 
+/** A chip of a memory the reply saved ("remembered …"), which shows as a "Saved to memory" tag under its bubble. */
+export function savedMemory(chip: BotChip): boolean {
+  return chip.icon === 'memory' && chip.text.startsWith('remembered')
+}
+
 /** The title of handed-off work, without the model a chip may add ("Vacuum comparison · Opus 5.5"). */
 function workTitle(chip: BotChip): string {
   return chip.highlight!.split(' · ')[0]!
@@ -29,8 +34,9 @@ function workTitle(chip: BotChip): string {
 /**
  * What a bot's message did with work, which the chat also shows outside its steps: the work it started (a 👍 on the
  * owner's message and a quiet line, "alpha started System check"), whether it noted something for work ("Noted" under
- * the owner's message), and `only`: the message has no words and nothing else on it but its steps, so it shows no
- * bubble: the 👍 and the line say what it did, and a bubble of steps alone reads as an empty reply. A reply with any
+ * the owner's message), and `only`: the message has no words and nothing else on it but its steps (a memory it saved
+ * counts as something), so it shows no bubble: the 👍 and the line say what it did, and a bubble of steps alone reads
+ * as an empty reply. A reply with any
  * words always stays a message: a reaction never carries it. `details`: those chips' own
  * hover text (the model of work on a model of its own, the job a note is for), kept on what stands in for them. Null for
  * a message that did neither.
@@ -40,8 +46,9 @@ export function workSignalsOf(message: BotChatMessage): { titles: string[]; queu
   const starts = message.chips.filter(isWorkStart)
   const noted = message.chips.some(isNotePassed)
   if (!starts.length && !noted) return null
+  // A memory it saved keeps the message: its "Saved to memory" tag hangs off it.
   const only = message.kind === 'text' && !message.text.trim() && !message.ask && !message.error && !message.question &&
-    !message.attachments?.length && !message.cards?.length && !message.applets?.length
+    !message.attachments?.length && !message.cards?.length && !message.applets?.length && !message.chips.some(savedMemory)
   const details = message.chips.filter((chip) => isWorkStart(chip) || isNotePassed(chip)).flatMap((chip) => (chip.title ? [chip.title] : []))
   return { titles: starts.map(workTitle), queued: starts.length > 0 && starts.every((chip) => chip.text === 'will start'), noted, only, details }
 }
