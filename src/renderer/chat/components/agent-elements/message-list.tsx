@@ -60,7 +60,7 @@ import { isCardRunning } from "./tools/subagent-card-logic";
 import type { SubagentCardModel } from "../../adapters/subagentCards";
 import { SecretRequestInline, isSecretRequestPart, isWaitingSecretRequest } from "../../../components/secrets/secretRequestPart";
 import { SecretShareChip } from "../../../components/secrets/SecretShareChip";
-import { BackgroundNotice, SettleNotice, SubagentNotice } from "./tools/SubagentNotice";
+import { BackgroundNotice, SettleNotice, SubagentNotice, WakeNoticeGroup } from "./tools/SubagentNotice";
 import { SteerGroup } from "./steer-group";
 import { isRunningSubagent } from "../../../../shared/subagents";
 import { useSubagentCards } from "./tools/subagent-cards-context";
@@ -3023,6 +3023,12 @@ const TurnRow = memo(function TurnRow({
               rows: liveRunItems.map((item, k) => renderTool(item.part, item.nestedTools, keyOf(item, k))),
             };
           })();
+          const wakeNotices = segments.map((segment) => {
+            if (segment.kind !== "message") return null;
+            const message = answerMsgs[segment.msgIndex]!;
+            const items = readSubagentNotice(message);
+            return items?.every((item) => item.event === "wake") ? { id: message.id, items } : null;
+          });
           const rows = segments.map((segment, segmentIndex): { node: React.ReactNode; fold: FoldRow; subagentIds?: string[] } => {
             if (segment.kind === "cards") {
               // A card still starting is not drawn: the progress line says "Starting subagent…".
@@ -3069,6 +3075,17 @@ const TurnRow = memo(function TurnRow({
                     />
                   ),
                 };
+              }
+              const wake = wakeNotices[segmentIndex];
+              if (wake) {
+                if (wakeNotices[segmentIndex - 1]) return { fold, node: null };
+                const group = [wake];
+                for (let next = segmentIndex + 1; wakeNotices[next]; next++) {
+                  group.push(wakeNotices[next]!);
+                }
+                if (group.length > 1 || wake.items.length > 1) {
+                  return { fold, node: <WakeNoticeGroup key={msg.id} notices={group} /> };
+                }
               }
               const notice = readSubagentNotice(msg);
               if (notice) {
