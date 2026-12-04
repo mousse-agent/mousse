@@ -7,7 +7,7 @@ import { backgroundNoticeName } from "../../../adapters/nativeSubagents";
 import { monitorNoticeLine, noteNoticeName, noticeItemName, noticeOutcome, wakeNoticeLine, type ShownNoticeItem } from "../../../adapters/subagentNotice";
 import { openSubagentThread } from "../../../../lib/sideThreadActions";
 import { ThreadChip } from "../../../../components/ThreadChip";
-import { Activity, Bell, Bot, Clock, MessageSquare, Terminal, type IconComponent } from "../../../../lib/icons";
+import { Activity, Bell, Bot, Clock, IconChevronDown, MessageSquare, Terminal, type IconComponent } from "../../../../lib/icons";
 import "./subagent-card.css";
 
 /** Most results a notice lists; a wake that reports more says how many it left out. */
@@ -110,6 +110,31 @@ export function OpenableNoticeRow({ item, initiallyOpen = false }: { item: Shown
         ? <div className="subagent-notice-words" data-kind="note">{words}</div>
         : <pre className="subagent-notice-words" data-kind="monitor">{words}</pre>)}
     </div>
+  );
+}
+
+export function WakeNoticeGroup({ notices }: {
+  notices: ReadonlyArray<{ id: string; items: readonly SubagentNoticeItem[] }>;
+}) {
+  const count = notices.reduce((total, notice) => total + notice.items.length, 0);
+  const details = notices.flatMap(({ items }) => items.map((item) => wakeNoticeLine(item).detail));
+  const targets = details.map((detail) => detail.match(/^([\w.-]+\/[\w.-]+#\d+)\b/)?.[1]);
+  const prCount = new Set(targets).size;
+  return (
+    <details className="subagent-notice wake-notice-group">
+      <summary className="subagent-notice-row">
+        <NoticeMark icon={Bell} tone="done" />
+        <span className="subagent-notice-name">
+          {count} wake-ups{targets.every(Boolean) && ` across ${prCount} ${prCount === 1 ? "PR" : "PRs"}`}
+        </span>
+        <IconChevronDown className="wake-notice-chevron" size={13} aria-hidden="true" />
+      </summary>
+      {notices.map(({ id, items }) => (
+        <div key={id} data-notice-id={id} className="wake-notice-group-items">
+          {items.map((item, index) => <OpenableNoticeRow key={`${item.delegationId}:${index}`} item={item} />)}
+        </div>
+      ))}
+    </details>
   );
 }
 
