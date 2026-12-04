@@ -27,17 +27,6 @@
       "expiresAt": "2026-12-04T07:54:25.008Z"
     },
     {
-      "task": "bot-turn-capabilities-slice-0",
-      "session": "Animatrix-e6c09d",
-      "machine": "Animatrix",
-      "branch": "bot-turn-capabilities-slice-0",
-      "paths": [
-        "src/mms/run/mcp/appTools"
-      ],
-      "claimedAt": "2026-12-03T10:25:18.147Z",
-      "expiresAt": "2026-12-03T12:25:18.147Z"
-    },
-    {
       "task": "files-3d-preview",
       "session": "Animatrix-017b04",
       "machine": "Animatrix",
@@ -106,19 +95,15 @@
       "expiresAt": "2026-12-04T07:55:49.861Z"
     },
     {
-      "task": "raise-bot-ping-pong-limit",
-      "session": "Animatrix-51cc8e",
+      "task": "issue-2706-local-tabs",
+      "session": "Animatrix-f254ed",
       "machine": "Animatrix",
-      "branch": "raise-bot-ping-pong-limit",
+      "branch": "issue-2706-local-tabs",
       "paths": [
-        "src/mms/bots/activation/BotEngine.ts",
-        "docs/bots.md",
-        "tests/bots/botMessages.test.ts",
-        "tests/bots/botHelloCeiling.test.ts",
-        "tests/known-failures.json"
+        "src/renderer/components/OpenSurfaceMenu.tsx"
       ],
-      "claimedAt": "2026-12-03T09:59:49.674Z",
-      "expiresAt": "2026-12-03T11:59:49.674Z"
+      "claimedAt": "2026-12-04T12:29:30.046Z",
+      "expiresAt": "2026-12-04T14:29:30.046Z"
     },
     {
       "task": "raise-message-limits-drop-repeat-block",
