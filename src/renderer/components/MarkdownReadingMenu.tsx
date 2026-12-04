@@ -1,4 +1,4 @@
-import { useCallback, useId, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { Minus, Plus, TextFont } from '../lib/icons'
 import { FloatingPortal, useFloatingPosition } from '../lib/floatingLayer'
 import { useOutsideDismiss } from '../hooks/useOutsideDismiss'
@@ -29,6 +29,21 @@ export function MarkdownReadingMenu({ zoom, margin, onZoomChange, onMarginChange
   const close = useCallback(() => setOpen(false), [])
   const dismissRefs = useMemo(() => [anchorRef, popoverRef], [])
   useOutsideDismiss(open, dismissRefs, close)
+  // While open, Escape closes only the popover, wherever focus is (its button, the popover, the preview): taken
+  // first, on the way down, so the file bar never sees it and closes the file instead.
+  useEffect(() => {
+    if (!open) return
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return
+      event.preventDefault()
+      event.stopPropagation()
+      const focusInside = popoverRef.current?.contains(document.activeElement)
+      close()
+      if (focusInside) anchorRef.current?.focus()
+    }
+    window.addEventListener('keydown', onKey, true)
+    return () => window.removeEventListener('keydown', onKey, true)
+  }, [open, close])
   const percent = `${Math.round(zoom * 100)}%`
 
   return <>
@@ -37,14 +52,7 @@ export function MarkdownReadingMenu({ zoom, margin, onZoomChange, onMarginChange
       <TextFont size={14} strokeWidth={2} />
     </button>
     {open && <FloatingPortal>
-      <div ref={popoverRef} className="files-reading-menu" role="dialog" aria-label="Reading options" style={style}
-        onKeyDown={(event) => {
-          if (event.key !== 'Escape') return
-          event.preventDefault()
-          event.stopPropagation()
-          close()
-          anchorRef.current?.focus()
-        }}>
+      <div ref={popoverRef} className="files-reading-menu" role="dialog" aria-label="Reading options" style={style}>
         <div className="files-reading-row">
           <span id={sizeLabelId} className="files-reading-label">Text size</span>
           <div className="files-reading-stepper" role="group" aria-labelledby={sizeLabelId}>

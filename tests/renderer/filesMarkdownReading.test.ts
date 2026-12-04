@@ -128,6 +128,20 @@ describe('Files panel reading options for rendered Markdown', () => {
     expect(editorProps.previewZoom).toBe(0.9)
   })
 
+  it('closes only the popover on Escape from its button, keeping the file open', async () => {
+    await openNotes()
+    const trigger = bar('Reading options') as HTMLButtonElement
+    await click(trigger)
+    trigger.focus()
+    await act(async () => trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })))
+    expect(menu()).toBeNull()
+    expect(bar('Close preview')).not.toBeNull()
+
+    // With the popover closed, Escape closes the file as before.
+    await act(async () => trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })))
+    expect(bar('Close preview')).toBeNull()
+  })
+
   it('has no reading options while the file shows as source', async () => {
     await openNotes()
     await click(bar('Show source'))
