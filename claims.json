@@ -58,6 +58,20 @@
       "expiresAt": "2026-12-03T14:16:32.752Z"
     },
     {
+      "task": "fix-bot-file-links",
+      "session": "Animatrix-27328b",
+      "machine": "Animatrix",
+      "branch": "fix-bot-file-links",
+      "paths": [
+        "src/renderer/components/bots/botPaths.ts",
+        "src/renderer/components/bots/BotFiles.tsx",
+        "src/renderer/components/bots/botFilesHost.ts",
+        "src/renderer/components/bots/BotChatView.tsx"
+      ],
+      "claimedAt": "2026-12-04T04:34:18.267Z",
+      "expiresAt": "2026-12-04T06:34:18.267Z"
+    },
+    {
       "task": "fix-remote-applet-load-recovery",
       "session": "Animatrix-f60325",
       "machine": "Animatrix",
