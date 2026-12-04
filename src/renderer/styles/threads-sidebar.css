@@ -1891,3 +1891,141 @@ html .threads-context-menu-item[aria-disabled='true']:hover:not(:focus-visible) 
   letter-spacing: -0.02em;
   font-variant-numeric: tabular-nums;
 }
+
+/* The pop-up of a thread's pull request count (ThreadPullRequestPopover): a compact list, newest first. */
+.threads-sidebar-pr-count[data-open] {
+  color: var(--text-primary);
+}
+
+.threads-sidebar-pr-popover {
+  display: flex;
+  flex-direction: column;
+  width: 320px;
+  max-width: calc(100vw - 24px);
+  padding: 4px;
+  border: 1px solid var(--ui-line-strong);
+  border-radius: var(--ui-menu-radius, 10px);
+  background: var(--ui-raised, var(--floating-surface));
+  box-shadow: var(--ui-specular), var(--ui-menu-drop);
+  color: var(--text-primary);
+  font-size: 13px;
+  cursor: default;
+}
+
+.threads-sidebar-pr-popover-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px 4px;
+}
+
+.threads-sidebar-pr-popover-title {
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.threads-sidebar-pr-popover-counts {
+  color: var(--text-secondary);
+  font-size: 11.5px;
+}
+
+.threads-sidebar-pr-popover-list {
+  display: flex;
+  flex-direction: column;
+  max-height: 320px;
+  overflow-y: auto;
+}
+
+.threads-sidebar-pr-popover-repo {
+  padding: 8px 8px 2px;
+  color: var(--text-secondary);
+  font-size: 11px;
+}
+
+.threads-sidebar-pr-popover-line {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  width: 100%;
+  min-height: 0;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.threads-sidebar-pr-popover-line:hover,
+.threads-sidebar-pr-popover-line:focus-visible {
+  background: var(--ui-hover, var(--surface-soft));
+}
+
+.threads-sidebar-pr-popover-icon {
+  flex: none;
+  margin-top: 1px;
+  color: var(--ui-faint, var(--text-secondary));
+}
+
+.threads-sidebar-pr-popover-icon[data-state='open'] {
+  color: var(--success);
+}
+
+.threads-sidebar-pr-popover-icon[data-state='merged'] {
+  color: var(--accent);
+}
+
+.threads-sidebar-pr-popover-icon[data-state='closed'] {
+  color: var(--danger);
+}
+
+.threads-sidebar-pr-popover-body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.threads-sidebar-pr-popover-name {
+  overflow: hidden;
+  font-size: 12.5px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.threads-sidebar-pr-popover-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 8px;
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.threads-sidebar-pr-popover-meta [data-tone='passing'] {
+  color: var(--success);
+}
+
+.threads-sidebar-pr-popover-meta [data-tone='failing'] {
+  color: var(--danger);
+}
+
+.threads-sidebar-pr-popover-meta [data-tone='pending'] {
+  color: var(--warning);
+}
+
+.threads-sidebar-pr-popover-open {
+  flex: none;
+  margin-top: 2px;
+  color: var(--text-secondary);
+  opacity: 0;
+}
+
+.threads-sidebar-pr-popover-line:hover .threads-sidebar-pr-popover-open,
+.threads-sidebar-pr-popover-line:focus-visible .threads-sidebar-pr-popover-open {
+  opacity: 1;
+}

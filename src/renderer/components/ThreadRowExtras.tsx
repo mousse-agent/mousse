@@ -1,5 +1,11 @@
-import { GitPullRequest } from '../lib/icons'
-import type { ThreadPullRequestSummary } from '../../shared/pullRequests'
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type RefObject, type SyntheticEvent } from 'react'
+import { ExternalLink, GitMerge, GitPullRequest, GitPullRequestClosed } from '../lib/icons'
+import { pullRequestIdentityKey, type ThreadPullRequestSummary } from '../../shared/pullRequests'
+import { FloatingPortal, useFloatingPosition } from '../lib/floatingLayer'
+import { refreshViewedPullRequest, useGitPullRequestStore } from '../stores/pullRequestStore'
+import { openExternalUrl } from './PullRequestMarkdown'
+import { threadAge } from './ThreadRowStatus'
+import { pullRequestGroups, pullRequestIdentityOf, pullRequestStateCounts, pullRequestStateLabel, readsLive, type PullRequestLine } from './threadPullRequestLines'
 
 const STATE_WORDS: Record<NonNullable<ThreadPullRequestSummary['state']>, string> = { open: 'open', merged: 'merged', closed: 'closed' }
 
@@ -16,15 +22,148 @@ export function pullRequestTooltip(pullRequests: readonly ThreadPullRequestSumma
   return pullRequests.map((entry) => pullRequestLine(entry, repositories.size > 1)).join('\n')
 }
 
-/** A thread's pull requests as a small icon and number; hover lists them with their state. Nothing when it has none. */
+/** How long the pointer rests on the count before its pop-up opens, and how long the pop-up stays once it leaves. */
+const OPEN_DELAY_MS = 350
+const CLOSE_DELAY_MS = 180
+
+/**
+ * A thread's pull requests as a small icon and number; resting the pointer on it opens a pop-up listing them (see
+ * `ThreadPullRequestPopover`). The row's own hover card stays closed meanwhile (`data-hover-card-owner`). Nothing when it
+ * has none.
+ */
 export function ThreadPullRequestCount({ pullRequests, className = '' }: { pullRequests: readonly ThreadPullRequestSummary[]; className?: string }) {
+  const anchor = useRef<HTMLSpanElement>(null)
+  const timer = useRef<number | undefined>(undefined)
+  const [open, setOpen] = useState(false)
+  const clear = () => window.clearTimeout(timer.current)
+  const close = useCallback(() => { window.clearTimeout(timer.current); setOpen(false) }, [])
+  const enter = (event: ReactPointerEvent) => {
+    if (event.pointerType !== 'mouse') return
+    clear()
+    if (!open) timer.current = window.setTimeout(() => setOpen(true), OPEN_DELAY_MS)
+  }
+  const leave = () => { clear(); timer.current = window.setTimeout(() => setOpen(false), CLOSE_DELAY_MS) }
+  useEffect(() => () => window.clearTimeout(timer.current), [])
   if (!pullRequests.length) return null
   const label = `${pullRequests.length} pull request${pullRequests.length === 1 ? '' : 's'}`
   return (
-    <span className={`threads-sidebar-pr-count ${className}`.trim()} role="img" aria-label={label} title={pullRequestTooltip(pullRequests)}>
+    <span
+      ref={anchor}
+      className={`threads-sidebar-pr-count ${className}`.trim()}
+      role="img"
+      aria-label={label}
+      aria-description={pullRequestTooltip(pullRequests)}
+      data-hover-card-owner=""
+      data-open={open || undefined}
+      onPointerEnter={enter}
+      onPointerLeave={leave}
+    >
       <GitPullRequest size={11} strokeWidth={2} aria-hidden="true" />
       {pullRequests.length}
+      {open && <ThreadPullRequestPopover pullRequests={pullRequests} anchorRef={anchor} onKeep={clear} onLeave={leave} onClose={close} />}
     </span>
+  )
+}
+
+const STATE_ICONS = { open: GitPullRequest, draft: GitPullRequest, merged: GitMerge, closed: GitPullRequestClosed } as const
+
+const stop = (event: SyntheticEvent) => event.stopPropagation()
+
+/**
+ * The pop-up of a thread's pull request count: newest first, grouped by repository when they span several. Each line has
+ * the state icon, the title, and under it the number, state and, for an open one, its checks, review and age, read from
+ * the host (the saved line shows until the read arrives). A line opens the pull request on the host. It sits in the row's
+ * React tree, so its events stop here and never reach the row (open, drag, its hover card).
+ */
+function ThreadPullRequestPopover({ pullRequests, anchorRef, onKeep, onLeave, onClose }: {
+  pullRequests: readonly ThreadPullRequestSummary[]
+  anchorRef: RefObject<HTMLElement | null>
+  onKeep: () => void
+  onLeave: () => void
+  onClose: () => void
+}) {
+  const content = useRef<HTMLDivElement>(null)
+  const viewed = useGitPullRequestStore((state) => state.viewedDetails)
+  const identities = useMemo(() => new Map(pullRequests.map((entry) => [entry.url, readsLive(entry) ? pullRequestIdentityOf(entry) : null])), [pullRequests])
+  useEffect(() => {
+    for (const identity of identities.values()) if (identity) void refreshViewedPullRequest(identity)
+  }, [identities])
+  const groups = pullRequestGroups(pullRequests, (entry) => {
+    const identity = identities.get(entry.url)
+    return identity ? viewed[pullRequestIdentityKey(identity)]?.detail : null
+  })
+  const lines = groups.flatMap((group) => group.lines)
+  const style = useFloatingPosition({ open: true, anchorRef, contentRef: content, placement: 'right-start', gap: 10, deps: [lines.length] })
+  useEffect(() => {
+    const escape = (event: KeyboardEvent) => { if (event.key === 'Escape') onClose() }
+    // Only a scroll that moves the row (the sidebar's list), not one inside the pop-up.
+    const scroll = (event: Event) => { if (event.target instanceof Node && !content.current?.contains(event.target)) onClose() }
+    document.addEventListener('keydown', escape)
+    window.addEventListener('scroll', scroll, true)
+    window.addEventListener('blur', onClose)
+    return () => { document.removeEventListener('keydown', escape); window.removeEventListener('scroll', scroll, true); window.removeEventListener('blur', onClose) }
+  }, [onClose])
+  const counts = pullRequestStateCounts(lines)
+  return (
+    <FloatingPortal>
+      <div
+        ref={content}
+        className="threads-sidebar-pr-popover"
+        role="dialog"
+        aria-label={`${lines.length} pull request${lines.length === 1 ? '' : 's'}`}
+        data-hover-card-owner=""
+        style={style}
+        onPointerEnter={onKeep}
+        onPointerLeave={onLeave}
+        onPointerOver={stop}
+        onPointerDown={stop}
+        onMouseDown={stop}
+        onClick={stop}
+        onDoubleClick={stop}
+        onContextMenu={stop}
+        onKeyDown={stop}
+        onDragStart={stop}
+      >
+        <div className="threads-sidebar-pr-popover-head">
+          <span className="threads-sidebar-pr-popover-title">{lines.length} pull request{lines.length === 1 ? '' : 's'}</span>
+          {counts && <span className="threads-sidebar-pr-popover-counts">{counts}</span>}
+        </div>
+        <div className="threads-sidebar-pr-popover-list">
+          {groups.map((group) => (
+            <Fragment key={group.repository ?? ''}>
+              {group.repository && <div className="threads-sidebar-pr-popover-repo">{group.repository}</div>}
+              {group.lines.map((line) => <PullRequestPopoverLine key={line.key} line={line} onOpen={onClose} />)}
+            </Fragment>
+          ))}
+        </div>
+      </div>
+    </FloatingPortal>
+  )
+}
+
+function PullRequestPopoverLine({ line, onOpen }: { line: PullRequestLine; onOpen: () => void }) {
+  const Icon = STATE_ICONS[line.state ?? 'open']
+  const state = pullRequestStateLabel(line.state)
+  const age = line.changedAt ? threadAge(line.changedAt) : ''
+  return (
+    <button
+      type="button"
+      className="threads-sidebar-pr-popover-line"
+      onClick={() => { openExternalUrl(line.url); onOpen() }}
+    >
+      <Icon className="threads-sidebar-pr-popover-icon" data-state={line.state ?? undefined} size={14} strokeWidth={1.8} aria-hidden="true" />
+      <span className="threads-sidebar-pr-popover-body">
+        <span className="threads-sidebar-pr-popover-name">{line.title}</span>
+        <span className="threads-sidebar-pr-popover-meta">
+          <span>#{line.number}</span>
+          {state && <span>{state}</span>}
+          {line.checks && <span data-tone={line.checks.tone}>{line.checks.label}</span>}
+          {line.review && <span data-tone={line.review.tone}>{line.review.label}</span>}
+          {age && <span>{age}</span>}
+        </span>
+      </span>
+      <ExternalLink className="threads-sidebar-pr-popover-open" size={12} strokeWidth={1.8} aria-hidden="true" />
+    </button>
   )
 }
 
