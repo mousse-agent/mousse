@@ -115,6 +115,11 @@ export interface WatchedBrowserOptions {
   leaseTimer?(fn: () => void, ms: number): { clear(): void }
   /** The computer's name for "Not reaching …". */
   computer: string
+  /**
+   * The next picture's number, when several browsers share one count (a view that moves between them never sees one
+   * number twice, so input made on a picture of one never lands on the other). Without it the browser counts its own.
+   */
+  pictureIds?(): number
 }
 
 /** A tab and document, including same-document changes to its address. */
@@ -533,6 +538,29 @@ export class WatchedBrowser {
   /** A view stops watching. When none is left, the worker stops the tab's screencast. */
   unwatch(watchId: string, connectionId: string): void {
     this.dropViewer(`${connectionId}\u0000${watchId}`)
+  }
+
+  /**
+   * Every view that watches this browser watches `next` instead (its user shows that browser in their place): each
+   * keeps its watch, size, rate and page ask there, and its next update tells it that browser's picture and state. Here
+   * the capture stops as for any view that leaves. A view whose lease ran out, or whose connection closed, is dropped.
+   */
+  moveViewers(next: WatchedBrowser): void {
+    if (next === this) return
+    const now = this.now()
+    for (const viewer of [...this.viewers.values()]) {
+      this.dropViewer(viewer.key)
+      if (viewer.until < now || viewer.lifetime?.aborted) continue
+      void next.watch(viewer.watchId, {
+        width: viewer.width,
+        fps: viewer.fps,
+        connectionId: viewer.connectionId,
+        ...(viewer.viewId ? { viewId: viewer.viewId } : {}),
+        ...(viewer.page ? { page: viewer.page } : {}),
+        emit: viewer.emit,
+        ...(viewer.lifetime ? { lifetime: viewer.lifetime } : {})
+      }).catch(() => undefined)
+    }
   }
 
   /** Every view stops watching (the browser's user is going). */
@@ -1077,6 +1105,11 @@ export class WatchedBrowser {
     return this.hold?.viewId
   }
 
+  /** The id of the hold a view has now (`WatchedBrowserHold.id`), when one does. */
+  get holdId(): string | undefined {
+    return this.hold?.id
+  }
+
   /** The tab the person holds now, when they hold one (none once it closed). */
   get heldTab(): string | undefined {
     return this.hold?.tabId
@@ -1346,7 +1379,7 @@ export class WatchedBrowser {
     if (!this.follow && this.held) return
     const frame = await this.options.call((context) => this.sessions().frame(context, { sessionId, ...(this.follow ? { tabId: this.follow } : {}), maxWidth: 960 }), AbortSignal.timeout(BROWSER_SIDE_CALL_MS))
     this.frameAt = this.now()
-    const id = ++this.pictureSerial
+    const id = this.nextPicture()
     this.rememberPicture({ id, tabId: frame.tabId, ...(frame.spot ? { spot: frame.spot } : {}), at: this.now() })
     const key = frame.navigation ? pageKey(frame.tabId, frame.navigation.url, frame.navigation.page) : pageKey(frame.tabId, frame.url, frame.page)
     this.picture = { pageKey: key, data: frame.data, width: frame.width, height: frame.height, viewport: frame.viewport, at: Date.parse(frame.capturedAt) || this.now(), id }
@@ -1569,7 +1602,7 @@ export class WatchedBrowser {
     if (update.picture) {
       // Each picture has a number, and what it showed is kept a while: input made on it lands on that.
       const { spot, navigation, viewport: shows, ...picture } = update.picture
-      const id = ++this.pictureSerial
+      const id = this.nextPicture()
       this.rememberPicture({ id, tabId: update.tabId, ...(spot ? { spot } : {}), at: now })
       this.picture = { ...picture, viewport: shows ?? update.viewport, id,
         pageKey: navigation ? pageKey(update.tabId, navigation.url, navigation.page) : key }
@@ -1604,7 +1637,7 @@ export class WatchedBrowser {
     const cursor = update.cursor && agentCursorLive(update.cursor, now) ? update.cursor : null
     for (const viewer of this.viewers.values()) {
       const next: NonNullable<Viewer['slot']> = { ...viewer.slot }
-      if (update.picture) next.frame = { data: update.picture.data, mimeType: 'image/jpeg', width: update.picture.width, height: update.picture.height, at: update.picture.at, ...(update.picture.sharp ? { sharp: true } : {}), id: this.pictureSerial, pageKey: this.picture!.pageKey }
+      if (update.picture) next.frame = { data: update.picture.data, mimeType: 'image/jpeg', width: update.picture.width, height: update.picture.height, at: update.picture.at, ...(update.picture.sharp ? { sharp: true } : {}), id: this.picture!.id, pageKey: this.picture!.pageKey }
       if ((viewer.sent.dialog ?? 'null') !== dialog) next.dialog = update.dialog ?? null
       // A file picker is answered by the view that holds the browser alone.
       const chooser = JSON.stringify(viewer.viewId && this.hold?.viewId === viewer.viewId ? update.chooser ?? null : null)
@@ -1621,6 +1654,11 @@ export class WatchedBrowser {
       viewer.slot = next
       this.deliver(viewer)
     }
+  }
+
+  /** The next picture's number: rising, and never one another browser sharing the count gave out. */
+  private nextPicture(): number {
+    return this.options.pictureIds ? this.options.pictureIds() : ++this.pictureSerial
   }
 
   /**

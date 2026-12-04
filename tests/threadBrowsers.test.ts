@@ -4,8 +4,10 @@
  * the thread's browser (`MmsBrowserService.dispatch`), as a turn sent from the command line makes them.
  *
  * - The person watches it, takes it over, and a sentence typed with Enter lands whole.
- * - While they hold it, the agent's act, open and new tab are refused in the user's terms; reads go on;
+ * - While they hold it, the agent's act and new tab in it are refused in the user's terms; reads go on;
  *   after Give back the agent acts again. Taking over mid-action tells the agent whether it took effect.
+ * - Each session is a browser of its own: while the person holds one, the agent opens and uses another,
+ *   and the held one keeps its hold, picture and input; either can close while the other is in use.
  * - The view follows the thread's newest open session, stays on the one a person holds while they hold
  *   it, and says when none is open; another thread's view never reaches it.
  * - A hold lasts while its window says it is there, and ends when it stops, as a bot's does.
@@ -98,13 +100,28 @@ async function fixture(options: { holdLeaseMs?: number; personWaitMs?: number } 
     const ids = events.map((event) => event.frame?.id ?? 0).filter((id) => id > 0)
     return ids.length ? Math.max(...ids) : undefined
   }
-  let seq = 0
+  // Each hold numbers its inputs from 1, as a window's does.
+  const counts = new Map<string, number>()
   const send = async (holdId: string, inputs: WatchedBrowserInput[]): Promise<WatchedBrowserAck[]> => {
     const picture = shown()
+    let seq = counts.get(holdId) ?? 0
     const sent: WatchedBrowserSent[] = inputs.map((input) => ({ seq: ++seq, input, ...(picture !== undefined ? { picture } : {}) }))
+    counts.set(holdId, seq)
     return (await browser.views.send(THREAD, VIEW, holdId, sent, 'c1')).acks
   }
-  return { browser, agent, page, lifecycle, watch, events, send, origin: site.origin }
+  /** The agent fills the form's field (the top text field) and presses Send, each step on a fresh look, as a model does. */
+  const submit = async (sessionId: string, text: string) => {
+    const look = async () => (await agent('browser_observe', { sessionId })).json as { observation: BrowserObservation; session: BrowserSessionRecord }
+    const act = (seen: Awaited<ReturnType<typeof look>>, action: Record<string, unknown>) => agent('browser_act', { sessionId, tabId: seen.observation.tabId,
+      generation: seen.observation.generation, observationId: seen.observation.observationId, controlLeaseId: seen.session.controlLeaseId, action })
+    const filling = await look()
+    const field = filling.observation.elements.filter((element) => element.role === 'textbox' && element.bounds).sort((a, b) => a.bounds!.y - b.bounds!.y || a.bounds!.x - b.bounds!.x)[0]!
+    const filled = await act(filling, { type: 'fill', target: { kind: 'ref', ref: field.ref }, text })
+    if (filled.isError) return filled
+    const sending = await look()
+    return act(sending, { type: 'click', target: { kind: 'ref', ref: sending.observation.elements.find((element) => element.name === 'Send')!.ref } })
+  }
+  return { browser, agent, page, lifecycle, watch, events, send, submit, origin: site.origin }
 }
 
 function keysFor(text: string): WatchedBrowserInput[] {
@@ -132,7 +149,7 @@ const enter: WatchedBrowserInput[] = [
 type Opened = { session: BrowserSessionRecord; observation: BrowserObservation }
 
 describe.skipIf(!chrome.ok)('a thread agent\'s browser without a window, from the thread', () => {
-  it('is watched and taken over: a sentence and Enter land whole; the agent acts, opens and loads nothing until it is given back', async () => {
+  it('is watched and taken over: a sentence and Enter land whole; the agent acts and loads nothing in it until it is given back', async () => {
     const { browser, agent, page, lifecycle, watch, events, send, origin } = await fixture()
     const frames = vi.spyOn(browser.sessions, 'viewerNext')
     const opened = (await agent('browser_open', { url: `${origin}/input-lab.html` })).json as Opened
@@ -154,7 +171,7 @@ describe.skipIf(!chrome.ok)('a thread agent\'s browser without a window, from th
     expect(acks.every((ack) => ack.status === 'applied')).toBe(true)
     await expect.poll(() => page(sessionId), { timeout: 5_000 }).toContain(`submitted:${sentence}`)
 
-    // While they hold it, the agent acts, opens and loads nothing, and hears why in the user's terms; it still reads.
+    // While they hold it, the agent acts and loads nothing in it, and hears why in the user's terms; it still reads.
     const seen = (await agent('browser_observe', { sessionId })).json as { observation: BrowserObservation; session: BrowserSessionRecord }
     expect(seen.observation.sessionId).toBe(sessionId)
     const sendButton = seen.observation.elements.find((element) => element.name === 'Send')!
@@ -162,11 +179,9 @@ describe.skipIf(!chrome.ok)('a thread agent\'s browser without a window, from th
       controlLeaseId: opened.session.controlLeaseId, action: { type: 'click', target: { kind: 'ref', ref: sendButton.ref } } })
     expect(acted).toMatchObject({ isError: true })
     expect(acted.text).toMatch(USER_HOLDS)
-    for (const [name, args] of [['browser_open', { url: `${origin}/nav-a.html` }], ['browser_tabs', { sessionId, operation: 'new', url: `${origin}/nav-a.html` }]] as const) {
-      const refused = await agent(name, args)
-      expect(refused.isError, name).toBe(true)
-      expect(refused.text, name).toMatch(USER_HOLDS)
-    }
+    const refused = await agent('browser_tabs', { sessionId, operation: 'new', url: `${origin}/nav-a.html` })
+    expect(refused.isError).toBe(true)
+    expect(refused.text).toMatch(USER_HOLDS)
     expect(browser.sessions.listThreadSessions({ profileId, threadId: THREAD })).toHaveLength(1)
 
     // Give back: the agent has it again and acts.
@@ -204,11 +219,13 @@ describe.skipIf(!chrome.ok)('a thread agent\'s browser without a window, from th
     const first = ((await agent('browser_open', { url: `${origin}/form.html` })).json as Opened).session.id
     let hold = await take()
     expect(holding()).toEqual([first])
-    // A browser the agent opens while the person holds one is refused; once given back, the view follows the newest.
-    expect((await agent('browser_open', { url: `${origin}/nav-a.html` })).isError).toBe(true)
-    await giveBack(hold)
-    const second = ((await agent('browser_open', { url: `${origin}/nav-a.html` })).json as Opened).session.id
+    // A browser the agent opens while the person holds one opens beside it, and the view stays on the held one; once
+    // given back, the view follows the newest.
+    const newest = (await agent('browser_open', { url: `${origin}/nav-a.html` })).json as Opened
+    const second = newest.session.id
     expect(second).not.toBe(first)
+    expect(holding()).toEqual([first])
+    expect((await giveBack(hold)).browser).toMatchObject({ open: true, holder: 'bot', tabId: newest.observation.tabId })
     hold = await take()
     expect(holding()).toEqual([second])
     await giveBack(hold)
@@ -227,6 +244,90 @@ describe.skipIf(!chrome.ok)('a thread agent\'s browser without a window, from th
     await closeSession(browser, first)
     expect(await browser.views.view(THREAD, { viewId: VIEW, connectionId: 'c1' })).toMatchObject({ open: false })
     await expect(browser.views.hold(THREAD, VIEW, { op: 'take', platform: PLATFORM }, 'c1')).rejects.toMatchObject({ code: 'session_closed', message: 'No browser is open for this thread.' })
+  }, 90_000)
+
+  it('while the person holds one browser the agent opens and uses another; the held one keeps its hold, pictures and input, and the other may close meanwhile', async () => {
+    const { browser, agent, page, lifecycle, watch, events, send, submit, origin } = await fixture()
+    const applied = (acks: WatchedBrowserAck[]) => acks.length > 0 && acks.every((ack) => ack.status === 'applied')
+    const first = (await agent('browser_open', { url: `${origin}/input-lab.html` })).json as Opened
+    await watch()
+    await expect.poll(() => events.filter((event) => event.frame).length, { timeout: 10_000 }).toBeGreaterThan(0)
+    const holdId = (await browser.views.hold(THREAD, VIEW, { op: 'take', platform: PLATFORM }, 'c1')).hold!.id
+    expect(applied(await send(holdId, [...press(240, 48), ...keysFor('person in A'), ...enter]))).toBe(true)
+
+    // The agent opens another browser: it opens though the person holds the first (an action there would wait for them, then be refused).
+    const opened = await agent('browser_open', { url: `${origin}/input-lab.html` })
+    expect(opened.isError).toBe(false)
+    const second = opened.json as Opened
+    expect(second.session.id).not.toBe(first.session.id)
+
+    // The agent sends the form in it while the person types in the first: each lands in its own browser alone.
+    const [sent, typed] = await Promise.all([submit(second.session.id, 'agent in B'), send(holdId, [...press(240, 48), ...keysFor(' and more'), ...enter])])
+    expect(sent.isError).toBe(false)
+    expect(applied(typed)).toBe(true)
+    await expect.poll(() => page(second.session.id), { timeout: 5_000 }).toContain('submitted:agent in B')
+    await expect.poll(() => page(first.session.id), { timeout: 5_000 }).toContain('submitted:person in A and more')
+    expect(await page(first.session.id)).not.toContain('agent in B')
+    expect(await page(second.session.id)).not.toContain('person in A')
+    // A long step of the agent's there (a wait) runs its course while the person types in the first: their input never cuts into it.
+    const [waited, typedOn] = await Promise.all([
+      agent('browser_wait', { sessionId: second.session.id, tabId: second.observation.tabId, condition: { type: 'text', text: 'never on the page', present: true }, timeoutMs: 2_000 }),
+      sleep(300).then(() => send(holdId, [...keysFor(' too'), ...enter]))
+    ])
+    expect(waited.text).toMatch(/^timeout: Wait condition was not met/)
+    expect(applied(typedOn)).toBe(true)
+    await expect.poll(() => page(first.session.id), { timeout: 5_000 }).toContain('submitted:person in A and more too')
+
+    // The first is the same browser, held as it was: the same hold, its count going on, and only its pictures in the view.
+    const renewed = await browser.views.hold(THREAD, VIEW, { op: 'renew', holdId }, 'c1')
+    expect(renewed.hold).toMatchObject({ id: holdId, lastSeq: typedOn.at(-1)!.seq })
+    expect(renewed.browser).toMatchObject({ holder: 'this-view', tabId: first.observation.tabId })
+    expect(lifecycle(first.session.id)).toBe('human-controlled')
+    expect(lifecycle(second.session.id)).not.toBe('human-controlled')
+    expect(events.some((event) => event.frame?.pageKey?.includes(second.observation.tabId))).toBe(false)
+
+    // The second closes while the person types in the first: their hold and input carry on there.
+    const [more] = await Promise.all([send(holdId, [...press(240, 48), ...keysFor(' still'), ...enter]), closeSession(browser, second.session.id)])
+    expect(applied(more)).toBe(true)
+    await expect.poll(() => page(first.session.id), { timeout: 5_000 }).toContain('submitted:person in A and more too still')
+    expect(await browser.views.view(THREAD, { viewId: VIEW, connectionId: 'c1' })).toMatchObject({ open: true, holder: 'this-view', hold: { id: holdId }, tabId: first.observation.tabId })
+    expect(lifecycle(first.session.id)).toBe('human-controlled')
+  }, 90_000)
+
+  it('when the held browser closes while the agent uses another, the view moves there: the old hold reaches nothing, and the person and the agent go on in the one still open', async () => {
+    const { browser, agent, page, lifecycle, watch, events, send, submit, origin } = await fixture()
+    const first = (await agent('browser_open', { url: `${origin}/input-lab.html` })).json as Opened
+    await watch()
+    await expect.poll(() => events.filter((event) => event.frame).length, { timeout: 10_000 }).toBeGreaterThan(0)
+    const old = (await browser.views.hold(THREAD, VIEW, { op: 'take', platform: PLATFORM }, 'c1')).hold!.id
+    const second = (await agent('browser_open', { url: `${origin}/input-lab.html` })).json as Opened
+
+    // The held one closes while the agent sends a form in the other: the agent's steps go on.
+    const [sent] = await Promise.all([submit(second.session.id, 'agent in B'), closeSession(browser, first.session.id)])
+    expect(sent.isError).toBe(false)
+    await expect.poll(() => page(second.session.id), { timeout: 5_000 }).toContain('submitted:agent in B')
+
+    // The view shows the one still open, and its pictures reach the same watch. The old hold is over: its input reaches nothing.
+    expect(await browser.views.view(THREAD, { viewId: VIEW, connectionId: 'c1' })).toMatchObject({ open: true, control: 'bot', holder: 'bot', tabId: second.observation.tabId })
+    await expect.poll(() => events.some((event) => event.frame?.pageKey?.includes(second.observation.tabId)), { timeout: 10_000 }).toBe(true)
+    // Its pictures are numbered after the closed one's: input made on a picture of one never lands on the other.
+    const numbers = (tabId: string) => events.filter((event) => event.frame?.pageKey?.includes(tabId)).map((event) => event.frame!.id!)
+    expect(Math.min(...numbers(second.observation.tabId))).toBeGreaterThan(Math.max(...numbers(first.observation.tabId)))
+    await expect(browser.views.hold(THREAD, VIEW, { op: 'renew', holdId: old }, 'c1')).rejects.toMatchObject({ code: 'hold_ended' })
+    expect((await send(old, keysFor('lost'))).every((ack) => ack.status === 'refused' && ack.reason === 'not-held')).toBe(true)
+
+    // The person takes it over: their input lands there, on its latest picture, and the agent's action there waits for them.
+    const next = (await browser.views.hold(THREAD, VIEW, { op: 'take', platform: PLATFORM }, 'c1')).hold!.id
+    expect(lifecycle(second.session.id)).toBe('human-controlled')
+    const typed = await send(next, [...press(240, 48), ...keysFor(' and the person'), ...enter])
+    expect(typed.every((ack) => ack.status === 'applied')).toBe(true)
+    await expect.poll(() => page(second.session.id), { timeout: 5_000 }).toContain('submitted:agent in B and the person')
+    expect(await page(second.session.id)).not.toContain('lost')
+    expect((await submit(second.session.id, 'while held')).text).toMatch(USER_HOLDS)
+    // Given back, the agent has it again.
+    await browser.views.hold(THREAD, VIEW, { op: 'release', holdId: next }, 'c1')
+    expect((await submit(second.session.id, 'back to the agent')).isError).toBe(false)
+    await expect.poll(() => page(second.session.id), { timeout: 5_000 }).toContain('submitted:back to the agent')
   }, 90_000)
 
   it('a hold lasts while its window says it is there; when it stops, the hold ends and the agent has its browser back', async () => {
