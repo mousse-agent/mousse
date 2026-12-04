@@ -41,6 +41,7 @@ import {
 import type { BridgeProfileService } from '../bridge/BridgeProfileService'
 import type { EngineDirectoryPort, PeerRow } from '../bridge/peers'
 import { checkNodePolicy } from '../net/checkNodePolicy'
+import { THREAD_VIEW_STREAM_METHOD } from '../../shared/browser/threadView'
 import type { EngineCaller, RpcMethod } from '../net/contracts'
 import type { NetRuntime, NetService } from '../net/NetService'
 import {
@@ -2181,6 +2182,8 @@ export class NetEngineService implements EngineDirectoryPort {
           if (!views) return stream.reset('not_supported')
           views.accept(this.callerOf(connection).node, stream)
         },
+        // A thread agent's browser watched from another computer: on the thread's own lane, under the routed checks.
+        threadview: (caller, channel) => bridge().threadViews.accept(caller, channel),
         calledBy: (caller, name, features, deviceKind) => {
           const knownPhone = this.phoneBotChoice(caller.node)
           pairing.heard(caller.node, features, deviceKind)
@@ -3002,6 +3005,16 @@ export class NetEngineService implements EngineDirectoryPort {
       who === 'here' ? `Update Mousse here to use ${name}.` : `${name} needs a Mousse update.`,
       { details: { reason: 'needs_update' } }
     )
+  }
+  /**
+   * Opens one live view of a thread agent's browser there: a `mousse.rpc` stream of the pairing's thread lane, as bulk
+   * (`THREAD_VIEW_STREAM_METHOD`), so its pictures go behind the thread's chat, calls and terminals.
+   */
+  openThreadView(node: NodeId): EngineStream {
+    const started = this.started
+    if (!started || !started.peers.serving(node) || this.phoneBotChoice(node)) throw new NetError('peer_offline')
+    if (this.cutOff(node)) throw new NetError('incompatible_peer')
+    return started.sessions.client(node).connection.open('mousse.rpc', THREAD_VIEW_STREAM_METHOD)
   }
   openBotView(node: NodeId): EngineStream {
     const started = this.started

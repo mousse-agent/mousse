@@ -32,6 +32,8 @@ import { botTurnLimit, createBotReach, keepMakerInReach } from './remote/botReac
 import { otherComputersBots } from './routed/otherComputersBots'
 import { RemoteBotBrowsers } from './remote/RemoteBotBrowsers'
 import { RemoteBotViews } from './routed/remoteBotViews'
+import { RemoteThreadViews } from './routed/remoteThreadViews'
+import { RemoteThreadBrowsers } from './remote/RemoteThreadBrowsers'
 import type { BotReachPort } from '../protocol/botReachPort'
 import type { BotDeviceChoice } from '../../shared/bots/personal/deviceAccess'
 import { remoteListMethods } from './remote/RemoteLists'
@@ -88,6 +90,8 @@ export class BridgeProfileService {
   readonly botRouter: BotRouter
   /** This computer's bots' browsers as the user's other computers watch, take over and open them (`mousse.botview`). */
   readonly botViews: RemoteBotBrowsers
+  /** This computer's threads' agents' browsers as the user's other computers watch and use them (`browser.view.*`). */
+  readonly threadViews: RemoteThreadBrowsers
   private readonly routerStop = new AbortController()
   readonly dispatch: DispatchService
   private readonly remote: RemoteApi
@@ -450,9 +454,25 @@ export class BridgeProfileService {
       offHarness?.()
       providerEvents.close()
     })
+    // Its threads' agents' browsers, watched and used from the user's other computers under the routed checks.
+    this.threadViews = new RemoteThreadBrowsers({
+      browsers: () => services.platform.browser.views,
+      admit: (caller, threadId) => routes.admitThreadView(caller, threadId),
+      mayUse: (caller) => routes.mayUseThreadBrowser(caller),
+      counted: (count) => {
+        if (count.frames) console.info('a thread browser view ended', { frames: count.frames, bytes: count.bytes, ms: count.ms })
+      }
+    })
+    const threadViews = this.threadViews
+    const offThreadViewPolicy = rt.policy.onChange(() => threadViews.reconcile())
+    this.disposers.add(() => {
+      offThreadViewPolicy()
+      threadViews.close()
+    })
     const routes = new OwnerRoutes({
       services,
       providerEvents,
+      threadBrowsers: threadViews,
       rpc: rt.rpc,
       policy: rt.policy,
       audit: rt.audit,
@@ -717,10 +737,26 @@ export class BridgeProfileService {
     )
     tidy.unref?.()
     this.disposers.add(() => clearTimeout(tidy))
+    // The live views of the other computers' threads' browsers, each on a stream of its own, while a window shows one.
+    const threadViewsHere = new RemoteThreadViews({
+      open: (node) => this.peers.openThreadView(node),
+      status: (node) => this.peers.status(node),
+      online: (node) => this.peers.online(node),
+      computer: (node) => ({ node, name: this.peers.name(node, 'the other computer') }),
+      counted: (count) => {
+        if (count.frames) console.info('a remote thread browser view ended', { frames: count.frames, bytes: count.bytes, ms: count.ms })
+      }
+    })
+    const offThreadViewWindows = services.domains?.onConnectionClosed((id) => threadViewsHere.endWindow(id))
+    this.disposers.add(() => {
+      offThreadViewWindows?.()
+      threadViewsHere.close()
+    })
     this.router = new ThreadRouter({
       services,
       net,
       peers: this.peers,
+      views: threadViewsHere,
       enabled: () => this.bridgeThreadsOn(),
       hub: this.hub,
       signal: this.routerStop.signal,
@@ -1223,8 +1259,9 @@ export class BridgeProfileService {
     this.routes.pages.dropCaller(node)
     this.staging.dropCaller(node)
     this.routes.terminals.endExcept('access_lost', (other) => other !== node)
-    // Its views of the bots' browsers, and the browsers it took over.
+    // Its views of the bots' and threads' browsers, and the browsers it took over.
     this.botViews.releaseNode(node)
+    this.threadViews.releaseNode(node)
     this.peers.changed()
   }
 

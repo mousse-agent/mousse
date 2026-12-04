@@ -74,6 +74,8 @@ export interface EngineDirectoryPort {
   onComputerStatus?(listener: (node: NodeId) => void): () => void
   /** Opens one live view of a bot's browser there (`mousse.botview`); throws `peer_offline` when not connected. */
   openBotView?(node: NodeId): EngineStream
+  /** Opens one live view of a thread agent's browser there (a bulk `mousse.rpc` stream); `peer_offline` when not connected. */
+  openThreadView?(node: NodeId): EngineStream
   online(node: NodeId): boolean
   bind(stream: StreamId, node: NodeId): void
   verifyStream(stream: StreamId): void
@@ -285,6 +287,17 @@ export class PeerDirectory {
     if (!engine?.isEngine(node) || !engine.openBotView) throw new NetError('incompatible_peer')
     if (!engine.on()) throw new NetError('peer_offline')
     return engine.openBotView(node)
+  }
+
+  /**
+   * One live view of a thread agent's browser on `node`, on the thread lane: an engine pairing's alone; `peer_offline`
+   * when it is not connected, `incompatible_peer` for a pairing of the older transport, which has no such stream.
+   */
+  openThreadView(node: NodeId): EngineStream {
+    const engine = this.options.engine()
+    if (!engine?.isEngine(node) || !engine.openThreadView) throw new NetError('incompatible_peer')
+    if (!engine.on()) throw new NetError('peer_offline')
+    return engine.openThreadView(node)
   }
 
   /** A client for calls to `node`; `peer_offline` when none is open. */

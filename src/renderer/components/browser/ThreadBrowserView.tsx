@@ -1,6 +1,10 @@
+import { useLayoutEffect, useState, type RefObject } from 'react'
 import { Globe } from '../../lib/icons'
 import type { ThreadBrowserView as View } from '../../../shared/browser/threadView'
-import { threadBrowserKit, useThreadBrowser, useThreadBrowserStore } from '../../stores/threadBrowserStore'
+import { WATCHED_BROWSER_PREVIEW } from '../../../shared/browser/watched'
+import { threadBrowserKit, useThreadBrowser, useThreadBrowserStore, useThreadBrowserStream, useThreadBrowserWatch } from '../../stores/threadBrowserStore'
+import { useAppStore } from '../../stores/appStore'
+import { BrowserPreview } from './BrowserPreview'
 import { WatchedBrowserPane, watchedBrowserStatus, type WatchedBrowserFullScreen, type WatchedBrowserHolding } from './WatchedBrowserPane'
 import './threadBrowser.css'
 
@@ -67,4 +71,84 @@ export function ThreadBrowserPane({ threadId, view, label, fullScreen }: { threa
     closed={() => <p>No browser open</p>}
     line={line}
     lineDetail={(holding) => holding === 'another-window' && asks ? `${view.asks ? `${view.asks.replace(/[.!?\s]+$/, '')}. ` : ''}Use the page; the agent has it again when you reply.` : undefined} />
+}
+
+// A dismissed preview stays dismissed while that thread's browser stays open, as a bot's does.
+const dismissedPreviews = new Set<string>()
+useThreadBrowserStore.subscribe(({ views }) => {
+  for (const threadId of dismissedPreviews) if (!views[threadId]?.open) dismissedPreviews.delete(threadId)
+})
+
+const PREVIEW_POSITION_KEY = 'mousse.threadBrowserPreviewPosition'
+
+function pageAddress(url: string | undefined): URL | undefined {
+  if (!url) return undefined
+  try {
+    const page = new URL(url)
+    if (page.protocol === 'https:' || page.protocol === 'http:') return page
+  } catch {
+    return undefined
+  }
+}
+
+/** Where the transcript ends: the composer's top, from the bottom of the chat (`area`). */
+function useComposerTop(area: RefObject<HTMLElement | null>, composer: RefObject<HTMLElement | null>): number {
+  const [bottom, setBottom] = useState(0)
+  useLayoutEffect(() => {
+    const chat = area.current
+    const input = composer.current
+    if (!chat || !input) return
+    const measure = () => setBottom(Math.max(0, Math.round(chat.getBoundingClientRect().bottom - input.getBoundingClientRect().top)))
+    measure()
+    const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(measure)
+    observer?.observe(chat)
+    observer?.observe(input)
+    return () => observer?.disconnect()
+  }, [area, composer])
+  return bottom
+}
+
+/**
+ * The agent's browser as a small live picture over the thread's transcript, above the composer, while the agent has one
+ * open and the Browser panel does not show it: on this computer or the thread's own. Expand opens it in the Browser
+ * panel, where the person can use it; the preview itself is view-only. The page's icon is asked for only when the
+ * thread runs here (another computer's page may be one only it reaches).
+ */
+export function ThreadBrowserPreview({ threadId, remote, area, composer }: {
+  threadId: string
+  /** The thread runs on another computer. */
+  remote: boolean
+  /** The chat's positioned area, and its composer: the preview sits over the space between. */
+  area: RefObject<HTMLElement | null>
+  composer: RefObject<HTMLElement | null>
+}) {
+  const view = useThreadBrowser(threadId)
+  const paneOpen = useThreadBrowserStore((state) => state.pane === threadId)
+  const [dismissed, setDismissed] = useState(() => dismissedPreviews.has(threadId))
+  const page = pageAddress(view?.tab?.url)
+  const eligible = Boolean(view?.open && !view.windowed && !paneOpen)
+  useThreadBrowserWatch(threadId, composer, eligible && !dismissed ? WATCHED_BROWSER_PREVIEW : undefined)
+  const stream = useThreadBrowserStream(threadId)
+  const live = useThreadBrowserStore((state) => state.views[threadId])
+  const status = eligible && live?.frame?.data && stream?.live ? watchedBrowserStatus(live, stream, 'The agent', Date.now()) : undefined
+  const bottom = useComposerTop(area, composer)
+  if (!view?.open) return null
+  return <div className="thread-browser-preview-area" style={{ bottom }}>
+    <BrowserPreview view={live} label="The agent's browser" title={live?.tab?.title || page?.hostname || ''}
+      {...(page && !remote ? { favicon: page.origin } : {})}
+      status={status} dismissed={eligible && dismissed} positionKey={PREVIEW_POSITION_KEY}
+      onExpand={() => {
+        useThreadBrowserStore.getState().openPane(threadId)
+        const app = useAppStore.getState()
+        if (app.mainView !== 'browser' || !app.mainAreaOpen || !app.openedSurfaceKinds.includes('browser')) app.openSurfaceKind('browser')
+      }}
+      onDismiss={() => {
+        dismissedPreviews.add(threadId)
+        setDismissed(true)
+      }}
+      onShow={() => {
+        dismissedPreviews.delete(threadId)
+        setDismissed(false)
+      }} />
+  </div>
 }

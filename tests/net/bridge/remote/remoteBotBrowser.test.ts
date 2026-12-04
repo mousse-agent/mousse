@@ -137,7 +137,7 @@ describe('a bot’s browser watched from another computer', () => {
   it('opens a view’s stream while it is shown, sends its pictures whole within the remote size and rate, and closes it when hidden', async () => {
     const { link, host, viewer, owner, window, shown, ownerNode } = setup()
     expect(link.crossed.filter((row) => row.label === 'mousse.botview')).toEqual([])
-    const answer = await viewer.watch(window, ownerNode, BOT, { watchId: 'w1', width: 3840, fps: 15 })
+    const answer = await viewer.watch(window, ownerNode, BOT, { watchId: 'w1', width: 3840, fps: 60 })
     expect(answer.browser).toMatchObject({ open: true })
     expect(owner.watches).toEqual([expect.objectContaining({ botId: BOT, watchId: 'w1', width: REMOTE_VIEW_MAX_WIDTH, fps: REMOTE_VIEW_MAX_FPS })])
     expect([viewer.viewCount, host.viewCount]).toEqual([1, 1])

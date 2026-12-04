@@ -8,7 +8,7 @@ import type { BotReachPort } from '../../protocol/botReachPort'
 import { Channel, toWireError, type EngineStream } from '../../netEngine/session/transport'
 import { engineLimits } from '../../netEngine/limits'
 import type { EngineMessage } from '../../netEngine/session/frame'
-import { sendFrame } from '../../netEngine/session/viewFrames'
+import { ViewSender } from '../../netEngine/session/viewFrames'
 
 /**
  * A bot's browser as the user's other computers see it (`docs/plans/remote-bots.md`, live view): its pictures on one
@@ -17,16 +17,18 @@ import { sendFrame } from '../../netEngine/session/viewFrames'
  * - Watching needs Use, and the bot within the device's reach; taking over and input need Full. Both are read on every
  *   watch renewal and every call, and a device that loses them loses the view (the stream is reset `forbidden`) and its
  *   hold (it ends as if its lease ran out) at once (`reconcile`).
- * - Pictures go under the stream's credit: the next is written only once the last has left (`Channel.drained`), and the
- *   browser's own latest-wins slot (`WatchedBrowser`) drops the ones in between. Nothing is stored or sent again.
- * - A remote view is small: at most `REMOTE_VIEW_MAX_WIDTH` pixels wide and `REMOTE_VIEW_MAX_FPS` pictures a second
- *   (about 60 KB a picture at 5 a second), and it never lays the bot's page out at its own size.
+ * - Pictures go under the stream's credit: the next is written only once the last has left (`Channel.drained`), and,
+ *   for a viewer that acks each picture, while the link carries them (`ViewSender`, `FramePacer`): a few at once on a
+ *   fast link, one on a slow one. The browser's own latest-wins slot (`WatchedBrowser`) drops the ones in between.
+ *   Nothing is stored or sent again.
+ * - A remote view is as sharp as the viewer's screen asks, up to `REMOTE_VIEW_MAX_WIDTH` pixels wide and
+ *   `REMOTE_VIEW_MAX_FPS` pictures a second, and it never lays the bot's page out at its own size.
  */
 
-/** The widest picture another computer is sent. */
-export const REMOTE_VIEW_MAX_WIDTH = 1280
-/** The most pictures a second another computer is sent. */
-export const REMOTE_VIEW_MAX_FPS = 5
+/** The widest picture another computer is sent: a large screen's view at its own pixels. */
+export const REMOTE_VIEW_MAX_WIDTH = 2560
+/** The most pictures a second another computer is sent (a view asks for 15, 30 while the person holds the browser). */
+export const REMOTE_VIEW_MAX_FPS = 30
 /** One part of a picture on the stream: under one engine message (64 KiB) with its header. */
 export const REMOTE_VIEW_PART_BYTES = 48 * 1024
 
@@ -38,16 +40,24 @@ export interface BotViewWatch {
   width: number
   fps: number
   viewId?: string
+  /** This viewer acks each picture (`ViewAck`) once the answer says the bot's computer reads them. */
+  acks?: 1
+}
+
+/** The viewer received picture `n` (sent only to a computer whose `view` answer said `acks`). */
+export interface ViewAck {
+  t: 'ack'
+  n: number
 }
 
 /** The bot's computer's messages on a view's stream. */
 export type BotViewMessage =
-  /** The answer to each watch: the browser's state. */
-  | { t: 'view'; browser: BotBrowserView }
+  /** The answer to each watch: the browser's state, and whether pictures are paced by the viewer's acks. */
+  | { t: 'view'; browser: BotBrowserView; acks?: true }
   /** A watch refused; the stream ends after it. */
   | { t: 'error'; error: ReturnType<typeof toWireError> }
-  /** An update; with a picture, its bytes come in `pieces` messages (this one carries the first). */
-  | { t: 'update'; event: Omit<BotBrowserFrameEvent, 'botId' | 'frame'> & { frame?: Omit<NonNullable<BotBrowserFrameEvent['frame']>, 'data'> }; pieces?: number }
+  /** An update; with a picture, its bytes come in `pieces` messages (this one carries the first), and its number `n`. */
+  | { t: 'update'; event: Omit<BotBrowserFrameEvent, 'botId' | 'frame'> & { frame?: Omit<NonNullable<BotBrowserFrameEvent['frame']>, 'data'> }; pieces?: number; n?: number }
   /** The next part of a picture. */
   | { t: 'part' }
   /** The view ends, and why (`forbidden`, `stream_unknown`): its stream's FIN follows. */
@@ -76,6 +86,8 @@ interface View {
   linger?: ReturnType<typeof setTimeout>
   /** Ends the browser's watch with the stream. */
   lifetime: AbortController
+  /** Its pictures, numbered and paced. */
+  sender: ViewSender
   startedAt: number
   frames: number
   bytes: number
@@ -100,6 +112,8 @@ export class RemoteBotBrowsers {
     lingerMs?: number
     /** Each view's count when it ends (the real check's numbers). */
     counted?(count: BotViewCount): void
+    /** The pacing of views whose viewer acks (tests). */
+    pacer?: ConstructorParameters<typeof ViewSender>[2]
   }) {
     this.offReach = options.reach?.onChange?.(() => this.reconcile())
   }
@@ -175,6 +189,7 @@ export class RemoteBotBrowsers {
       ended: false,
       peerEnded: false,
       lifetime: new AbortController(),
+      sender: new ViewSender(channel, REMOTE_VIEW_PART_BYTES, this.options.pacer),
       startedAt: this.now(),
       frames: 0,
       bytes: 0
@@ -187,6 +202,8 @@ export class RemoteBotBrowsers {
     })
     let queue = Promise.resolve()
     channel.onMessage((message) => {
+      // An ack is read at once: the next picture may wait for it.
+      if (message.header.t === 'ack') return view.sender.ack((message.header as Partial<ViewAck>).n)
       // One watch at a time, in order: each is answered before the next is read.
       queue = queue.then(() => this.watch(view, message)).catch(() => undefined)
     })
@@ -211,16 +228,18 @@ export class RemoteBotBrowsers {
       const botId = watch.botId
       view.botId = botId
       view.watchId = watch.watchId
+      const fps = Math.min(REMOTE_VIEW_MAX_FPS, watch.fps)
+      if (watch.acks === 1) view.sender.pace(fps)
       const browser = await browsers.watch(botId, watch.watchId, {
         width: Math.min(REMOTE_VIEW_MAX_WIDTH, watch.width),
-        fps: Math.min(REMOTE_VIEW_MAX_FPS, watch.fps),
+        fps,
         connectionId: view.connectionId,
         ...(watch.viewId ? { viewId: watch.viewId } : {}),
         lifetime: view.lifetime.signal,
         emit: (event) => this.emit(view, event)
       })
       if (view.ended) return
-      view.channel.send({ t: 'view', browser: withoutFrame(await this.withHold(view.node, botId, watch.viewId, browser)) } satisfies BotViewMessage)
+      view.channel.send({ t: 'view', browser: withoutFrame(await this.withHold(view.node, botId, watch.viewId, browser)), ...(view.sender.paced ? { acks: true as const } : {}) } satisfies BotViewMessage)
     } catch (error) {
       if (view.ended) return
       try {
@@ -260,20 +279,23 @@ export class RemoteBotBrowsers {
     }
   }
 
-  /** One update, its picture in parts; resolves once the stream took it, so the browser holds the next until then. */
+  /**
+   * One update, its picture in parts; resolves once the next may go (the stream took this one, and the pacer lets
+   * another go), so the browser holds the next until then.
+   */
   private async emit(view: View, event: BotBrowserFrameEvent): Promise<void> {
     if (view.ended || !view.channel.isOpen()) throw new NetError('peer_offline')
     const { botId: _botId, frame, ...rest } = event
     if (!frame) {
       view.channel.send({ t: 'update', event: rest } satisfies BotViewMessage)
-    } else {
-      const { data, ...meta } = frame
-      const bytes = Buffer.from(data, 'base64')
-      sendFrame(view.channel, bytes, { head: (pieces) => ({ t: 'update', event: { ...rest, frame: meta }, pieces }) satisfies BotViewMessage, part: { t: 'part' } satisfies BotViewMessage }, REMOTE_VIEW_PART_BYTES)
-      view.frames += 1
-      view.bytes += bytes.length
+      await view.channel.drained()
+      return
     }
-    await view.channel.drained()
+    const { data, ...meta } = frame
+    const bytes = Buffer.from(data, 'base64')
+    view.frames += 1
+    view.bytes += bytes.length
+    await view.sender.picture(bytes, (pieces, n) => ({ t: 'update', event: { ...rest, frame: meta }, pieces, n }) satisfies BotViewMessage, { t: 'part' } satisfies BotViewMessage)
   }
 
   private reset(view: View, reason: string): void {
@@ -287,6 +309,7 @@ export class RemoteBotBrowsers {
     view.ended = true
     this.views.delete(view)
     view.lifetime.abort()
+    view.sender.close()
     // This computer's half ends too (as a subscription's does), so neither helper keeps the stream's place; if the
     // other side never ends its own, the stream is reset after a while.
     try {

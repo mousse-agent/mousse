@@ -43,6 +43,8 @@ import { RoutedClient, type RoutedClientDeps } from './RoutedClient'
 import { RoutedStager } from './stager'
 import { AttachedThreads } from './attachedThreads'
 import { AttachedTerminals } from './attachedTerminals'
+import { threadViewOutdated, type RemoteThreadViews } from './remoteThreadViews'
+import { isCount, isWatchId, pageSize } from '../../browser/viewer/watchedParams'
 import type { PeerDirectory } from '../peers'
 
 /** Methods whose result on this computer carries the complete list of threads or projects. */
@@ -116,6 +118,8 @@ export interface ThreadRouterOptions {
   /** Threads attached at once per computer (default 16) and in all (default 32). */
   maxPerComputer?: number
   maxTotal?: number
+  /** The live views of those threads' agents' browsers, each on a stream of its own, while a window shows one. */
+  views?: Pick<RemoteThreadViews, 'watch' | 'unwatch'>
 }
 
 /**
@@ -257,6 +261,9 @@ export class ThreadRouter implements ThreadRouterPort {
     // Cut off for its version: no call, read or copy of its threads until a connection agrees a version.
     const cutOff = this.cutOff(node)
     if (cutOff) throw computerNeedsUpdate(computer, cutOff)
+    // A window's watch of the thread's browser there: its pictures come on a stream of the view's own, never in a call.
+    if (method === 'browser.view.watch' || method === 'browser.view.unwatch')
+      return { result: await this.browserView(ctx, node, split.params, method) }
     if (!row) throw notAvailableRemotely(computer, method)
     const context: QualifyContext = { node, self: this.selfNode() }
     const owner = this.ownerParams(method, row, split.params, context)
@@ -446,6 +453,38 @@ export class ThreadRouter implements ThreadRouterPort {
       out = { ...out, [key]: listed }
     }
     return out
+  }
+
+  // ------------------------------------------------------------------ a thread's browser
+
+  /**
+   * A window's watch of the browser of a thread there, or its end (`RemoteThreadViews`). An older computer, which has no
+   * thread browser rows, is said to need an update before any stream is opened.
+   */
+  private async browserView(ctx: HandlerContext, node: NodeId, params: Record<string, unknown>, method: 'browser.view.watch' | 'browser.view.unwatch'): Promise<unknown> {
+    const views = this.options.views
+    const connection = ctx.connection
+    if (!views || !connection?.emitConnectionEvent) throw notAvailableRemotely(this.computer(node), method)
+    const threadId = params.threadId
+    if (typeof threadId !== 'string' || !threadId) throw new DomainRpcError('invalid_params', 'A thread id is required')
+    if (!isWatchId(params.watchId)) throw new DomainRpcError('invalid_params', 'A watch id is required')
+    if (method === 'browser.view.unwatch') {
+      views.unwatch(connection.id, node, threadId, params.watchId)
+      return { ok: true }
+    }
+    if (!isCount(params.width, 1, 10_000)) throw new DomainRpcError('invalid_params', 'width must be a number of pixels')
+    if (!isCount(params.fps, 1, 60)) throw new DomainRpcError('invalid_params', 'fps must be a number of pictures a second')
+    if (params.viewId !== undefined && !isWatchId(params.viewId)) throw new DomainRpcError('invalid_params', 'viewId must be an id')
+    const page = pageSize(params.page)
+    const versions = await this.client.versionsOrRefusal(node, connection.lifetime)
+    if (versions?.['browser.view.get'] === undefined) throw threadViewOutdated(this.computer(node))
+    const emit = connection.emitConnectionEvent
+    return views.watch(
+      { id: connection.id, emit: (type, data) => emit(type as never, data as never), ...(connection.lifetime ? { lifetime: connection.lifetime } : {}) },
+      node,
+      threadId,
+      { watchId: params.watchId, width: params.width, fps: params.fps, ...(params.viewId ? { viewId: params.viewId as string } : {}), ...(page ? { page } : {}) }
+    )
   }
 
   // ------------------------------------------------------------------ Git progress

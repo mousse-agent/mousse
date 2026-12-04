@@ -78,6 +78,8 @@ import { parseRoutedAgentBot, parseRoutedAgentMark, RemoteAgentCalls, type Remot
 import { DevicesHost, devicesHostPorts } from './devicesHost'
 import { isBotId } from '../../bots/definitions/BotDefinitionStore'
 import { botTerminalOwner } from '../../../shared/bots/personal/terminal'
+import { asDomainError, holdRequest, isHoldId, isWatchId, sentInputs } from '../../browser/viewer/watchedParams'
+import type { RemoteThreadBrowsers } from '../remote/RemoteThreadBrowsers'
 import { checkThreadFiles, keepThreadFiles, withAttachedFiles, type KeptThreadFiles } from './threadFiles'
 import { ROUTED_FILES_KEY } from '../../../shared/bridge/threadFiles'
 
@@ -168,6 +170,8 @@ export interface OwnerRoutesOptions {
   /** How long a device may be away before its terminals end, and how often that is looked at (tests shorten them). */
   terminalAwayMs?: number
   terminalSweepMs?: number
+  /** The threads' browsers as other computers watch and use them (`browser.view.*`); without it those rows are refused. */
+  threadBrowsers?: Pick<RemoteThreadBrowsers, 'view' | 'hold' | 'send'>
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -868,6 +872,8 @@ export class OwnerRoutes {
       else if (method === 'providers.events')
         // What happened to the provider operations this computer started here, from memory (never the ledger or disk).
         result = this.options.providerEvents?.read(node, params.after, params.ack) ?? { cursor: 0, events: [] }
+      // A thread agent's browser: its hold and input are the device's, bound to it, never to a window here.
+      else if (method.startsWith('browser.view.')) result = await this.threadBrowser(method, params, context.caller)
       else result = marked ? await this.remoteAgent.run(method, params, marked) : await this.dispatch(method, row, params, context, head, slot)
       if (method.startsWith('providers.')) {
         this.options.providerEvents?.called(node, method, result)
@@ -1138,6 +1144,47 @@ export class OwnerRoutes {
     return Boolean(thread) && !thread!.botOwned && !isLocalOnlyThread(thread!, threads.listAllThreads())
   }
 
+  /**
+   * Throws unless `caller` may watch the browser of `threadId` here now, as its `browser.view.get` call would be checked:
+   * the pairing and the routed family's policy (Works on threads, not blocked, the owner's switch), and a thread of this
+   * profile this computer shares. A thread that is not (any more) is refused as gone (`stream_unknown`). Read on every
+   * watch of a view's stream (`RemoteThreadBrowsers`), which carries no call of its own.
+   */
+  admitThreadView(caller: RpcContext['caller'], threadId: string): void {
+    this.options.rpc.authorizedMethod(routedNetMethod('browser.view.get'), caller)
+    if (!text(threadId) || !this.sharedThread(threadId)) throw new NetError('stream_unknown', 'This thread is gone.')
+  }
+
+  /** Throws unless `caller` may still take and use a thread's browser here, as its `browser.view.hold` would be checked. */
+  mayUseThreadBrowser(caller: RpcContext['caller']): void {
+    this.options.rpc.authorizedMethod(routedNetMethod('browser.view.hold'), caller)
+  }
+
+  /** `browser.view.get`, `hold` and `send`, after the row's checks: the params' shapes, then the thread's browser. */
+  private async threadBrowser(method: string, params: Record<string, unknown>, caller: RpcContext['caller']): Promise<unknown> {
+    const browsers = this.options.threadBrowsers
+    if (!browsers) throw new DomainRpcError('not_supported', "This computer can't show its threads' browsers.")
+    const threadId = params.threadId as string
+    if (params.viewId !== undefined && !isWatchId(params.viewId)) throw new DomainRpcError('invalid_params', 'viewId must be an id')
+    try {
+      switch (method) {
+        case 'browser.view.get':
+          return await browsers.view(caller, threadId, params.viewId as string | undefined)
+        case 'browser.view.hold':
+          if (!isWatchId(params.viewId)) throw new DomainRpcError('invalid_params', 'A view id is required')
+          return await browsers.hold(caller, threadId, params.viewId, holdRequest(params.request))
+        case 'browser.view.send':
+          if (!isWatchId(params.viewId)) throw new DomainRpcError('invalid_params', 'A view id is required')
+          if (!isHoldId(params.holdId)) throw new DomainRpcError('invalid_params', 'A hold id is required')
+          return await browsers.send(caller, threadId, params.viewId, params.holdId, checkedInputs(params.inputs))
+        default:
+          throw new DomainRpcError('invalid_params', `${method} is not a browser call.`)
+      }
+    } catch (error) {
+      throw error instanceof DomainRpcError ? error : asDomainError(error)
+    }
+  }
+
   /** The thread, project and secondary ids the call names are this profile's, and the thread's. */
   /**
    * A bot's terminal is the computer's that opened it, and no other's: bots' ids are the callers' own, so two computers
@@ -1406,4 +1453,14 @@ export function refusalOf(error: unknown): RoutedRefusal | undefined {
   if (!shaped) return undefined
   const { code, message, details } = serializeAppError(shaped)
   return { code, message, ...(details === undefined ? {} : { details }) }
+}
+
+/** A hold's numbered inputs, as the browser takes them; anything else is the caller's mistake (`invalid_params`). */
+function checkedInputs(value: unknown): ReturnType<typeof sentInputs> {
+  try {
+    return sentInputs(value)
+  } catch (error) {
+    if (error instanceof DomainRpcError) throw error
+    throw new DomainRpcError('invalid_params', error instanceof Error ? error.message : String(error))
+  }
 }

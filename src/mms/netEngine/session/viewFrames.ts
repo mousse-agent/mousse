@@ -2,12 +2,13 @@ import type { Channel } from './transport'
 import type { EngineMessage } from './frame'
 
 /**
- * Pictures on an engine stream, for any live view (a bot's browser today): one picture is a head message that carries
- * its first part and says how many parts it has, then one message for each further part. A message is at most
- * `maxMessageBytes`, so a picture is cut into parts under it.
+ * Pictures on an engine stream, for any live view (a bot's browser, a thread agent's browser): one picture is a head
+ * message that carries its first part and says how many parts it has, then one message for each further part. A
+ * message is at most `maxMessageBytes`, so a picture is cut into parts under it.
  *
- * Backpressure is the producer's: after each picture it awaits `channel.drained()`, and its own latest-wins slot drops
- * the pictures that came meanwhile. Nothing here queues or sends again.
+ * Backpressure is the producer's: after each picture it awaits `channel.drained()`, and, when the viewer says it
+ * received each picture, its `FramePacer`; its own latest-wins slot drops the pictures that came meanwhile. Nothing
+ * here queues or sends again.
  *
  * Each view keeps its own wire (the head's and part's headers, the part size) and its own limits; this file only packs
  * and assembles the bytes.
@@ -114,5 +115,167 @@ export class FrameAssembler<T> {
     if (current.left > 0) return undefined
     this.current = undefined
     return { meta: current.meta, bytes: Buffer.concat(current.parts.map((each) => Buffer.from(each.buffer, each.byteOffset, each.byteLength))) }
+  }
+}
+
+/** The most pictures a view keeps on their way to its viewer at once, on a link fast enough for them. */
+export const VIEW_MAX_IN_FLIGHT = 6
+/** A picture the viewer has not said it received after this long no longer holds a place (the link is slow). */
+export const VIEW_ACK_TIMEOUT_MS = 2_000
+/** How long the shortest round trip is remembered for: a route that changed is learned again after it. */
+const MIN_RTT_WINDOW_MS = 10_000
+/** The fewest round trips kept for the shortest one, whatever their age. */
+const MIN_RTT_SAMPLES = 64
+
+export interface FramePacerOptions {
+  /** The view's rate: a link that takes longer than half a picture's interval to carry one is slow. */
+  fps: number
+  maxInFlight?: number
+  ackTimeoutMs?: number
+  now?(): number
+}
+
+/**
+ * How many pictures of one view may be on their way at once, from the viewer's word that each arrived (`ack`).
+ *
+ * Every picture's round trip is measured from its send to its ack. The shortest recent one is the link's own delay; what
+ * a picture takes beyond it is the time the link needed to carry it and the pictures before it. While that stays under
+ * half a picture's interval, the link carries the view's rate: as many pictures go without waiting for each other's
+ * acks as the round trip holds at that rate, and one more (at least 2, at most `maxInFlight`), so a long round trip no
+ * longer caps the rate at one picture per trip. Once it grows past that, the link is slow: one picture at a time, and
+ * the producer's latest-wins slot keeps only the newest waiting. It goes back to several once a picture takes under a
+ * quarter of the interval again.
+ *
+ * Bounded: at most `maxInFlight` pictures are remembered, and one never acked frees its place after `ackTimeoutMs`
+ * (counted as slow).
+ */
+export class FramePacer {
+  private readonly inFlight = new Map<number, { at: number; timer: ReturnType<typeof setTimeout> }>()
+  private readonly samples: Array<{ at: number; rtt: number }> = []
+  private readonly waiters: Array<() => void> = []
+  private interval: number
+  private minRtt = 0
+  private excess?: number
+  private slow = true
+  private closed = false
+
+  constructor(private readonly options: FramePacerOptions) {
+    this.interval = 1_000 / Math.max(1, options.fps)
+  }
+
+  /** The view's rate changed (a renewal at another `fps`). */
+  setFps(fps: number): void {
+    this.interval = 1_000 / Math.max(1, fps)
+  }
+
+  /** How many pictures may be on their way now. The first goes alone, so the link is measured before more follow. */
+  get window(): number {
+    if (this.slow) return 1
+    return Math.min(this.options.maxInFlight ?? VIEW_MAX_IN_FLIGHT, Math.max(2, Math.ceil(this.minRtt / this.interval) + 1))
+  }
+
+  /** Pictures sent and not acked yet. */
+  get pending(): number {
+    return this.inFlight.size
+  }
+
+  /** Picture `n` was sent now. */
+  sent(n: number): void {
+    if (this.closed) return
+    const timer = setTimeout(() => {
+      if (!this.inFlight.delete(n)) return
+      // Never heard of: the link is too slow (or the picture was lost with its stream).
+      this.excess = Math.max(this.excess ?? 0, this.interval)
+      this.slow = true
+      this.wake()
+    }, this.options.ackTimeoutMs ?? VIEW_ACK_TIMEOUT_MS)
+    timer.unref?.()
+    this.inFlight.set(n, { at: this.now(), timer })
+  }
+
+  /** The viewer received picture `n`; an ack of a picture not waiting (late, or never sent) changes nothing. */
+  acked(n: number): void {
+    const sent = this.inFlight.get(n)
+    if (!sent) return
+    clearTimeout(sent.timer)
+    this.inFlight.delete(n)
+    const now = this.now()
+    const rtt = Math.max(0, now - sent.at)
+    this.samples.push({ at: now, rtt })
+    while (this.samples.length > MIN_RTT_SAMPLES && now - this.samples[0]!.at > MIN_RTT_WINDOW_MS) this.samples.shift()
+    if (this.samples.length > MIN_RTT_SAMPLES * 4) this.samples.splice(0, this.samples.length - MIN_RTT_SAMPLES * 4)
+    const minRtt = Math.min(...this.samples.map((sample) => sample.rtt))
+    this.minRtt = minRtt
+    const excess = rtt - minRtt
+    this.excess = this.excess === undefined ? excess : this.excess * 0.7 + excess * 0.3
+    if (this.excess > this.interval / 2) this.slow = true
+    else if (this.excess < this.interval / 4) this.slow = false
+    this.wake()
+  }
+
+  /** Settles once another picture may go (or the pacer closed). */
+  ready(): Promise<void> {
+    if (this.closed || this.inFlight.size < this.window) return Promise.resolve()
+    return new Promise((resolve) => this.waiters.push(resolve))
+  }
+
+  /** The view ended: nothing waits any more, and nothing is remembered. */
+  close(): void {
+    this.closed = true
+    for (const sent of this.inFlight.values()) clearTimeout(sent.timer)
+    this.inFlight.clear()
+    this.wake()
+  }
+
+  private wake(): void {
+    while (this.waiters.length && (this.closed || this.inFlight.size < this.window)) this.waiters.shift()!()
+  }
+
+  private now(): number {
+    return this.options.now?.() ?? Date.now()
+  }
+}
+
+/**
+ * The owner's side of one view's pictures: each numbered on its stream (`n`, in its head), sent in parts, and the next
+ * held back until the stream took this one (`drained`) and, once the viewer said it acks (`pace`), until the pacer lets
+ * another go. An older viewer never says it: its pictures go one after the other under the stream's credit alone.
+ */
+export class ViewSender {
+  private sent = 0
+  private pacer?: FramePacer
+
+  constructor(
+    private readonly channel: Pick<Channel, 'send' | 'drained'>,
+    private readonly partBytes: number,
+    private readonly pacerOptions: Omit<FramePacerOptions, 'fps'> = {}
+  ) {}
+
+  /** The viewer acks each picture: from now on they are paced by its acks, at `fps`. */
+  pace(fps: number): void {
+    if (this.pacer) this.pacer.setFps(fps)
+    else this.pacer = new FramePacer({ ...this.pacerOptions, fps })
+  }
+
+  get paced(): boolean {
+    return this.pacer !== undefined
+  }
+
+  /** The viewer's ack of picture `n`. */
+  ack(n: unknown): void {
+    if (typeof n === 'number' && Number.isSafeInteger(n)) this.pacer?.acked(n)
+  }
+
+  /** Sends one picture; settles once the next may go. */
+  async picture(bytes: Uint8Array, head: (pieces: number, n: number) => EngineMessage['header'], part: EngineMessage['header']): Promise<void> {
+    const n = ++this.sent
+    sendFrame(this.channel, bytes, { head: (pieces) => head(pieces, n), part }, this.partBytes)
+    this.pacer?.sent(n)
+    await this.channel.drained()
+    await this.pacer?.ready()
+  }
+
+  close(): void {
+    this.pacer?.close()
   }
 }

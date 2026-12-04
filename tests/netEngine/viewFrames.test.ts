@@ -1,9 +1,10 @@
 /**
  * Pictures on an engine stream (`src/mms/netEngine/session/viewFrames.ts`): packed into a head and parts under one
- * message each, and put back together only whole, within the receiver's limits.
+ * message each, put back together only whole, within the receiver's limits, and paced by the viewer's acks: a few on
+ * their way on a fast link, one on a slow one, never more than a bounded few.
  */
-import { describe, expect, it } from 'vitest'
-import { FrameAssembler, sendFrame, type AssembledFrame } from '../../src/mms/netEngine/session/viewFrames'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { FramePacer, FrameAssembler, VIEW_MAX_IN_FLIGHT, ViewSender, sendFrame, type AssembledFrame } from '../../src/mms/netEngine/session/viewFrames'
 import { encodeMessage, MessageReader, type EngineMessage } from '../../src/mms/netEngine/session/frame'
 
 const PART = 16
@@ -120,5 +121,121 @@ describe('a picture past the receiver’s limits', () => {
     expect(assembler.push(big)).toBeUndefined()
     // A picture within the limit after it comes out.
     expect(receive(assembler, sent(bytesOf(2 * PART), 2)).map((frame) => frame.meta)).toEqual([2])
+  })
+})
+
+describe('pictures paced by the viewer’s acks', () => {
+  afterEach(() => vi.useRealTimers())
+
+  /** A pacer at 30 a second on a clock the test moves; `trip` sends picture `n` and acks it `rtt` ms later. */
+  function paced(options: { maxInFlight?: number; ackTimeoutMs?: number } = {}) {
+    let now = 1_000
+    const pacer = new FramePacer({ fps: 30, now: () => now, ...options })
+    let n = 0
+    return {
+      pacer,
+      advance: (ms: number) => { now += ms },
+      send: () => { pacer.sent(++n); return n },
+      trip: (rtt: number) => {
+        const sent = ++n
+        pacer.sent(sent)
+        now += rtt
+        pacer.acked(sent)
+      }
+    }
+  }
+
+  const ready = async (pacer: FramePacer): Promise<boolean> => {
+    let done = false
+    void pacer.ready().then(() => { done = true })
+    await Promise.resolve()
+    await Promise.resolve()
+    return done
+  }
+
+  it('sends the first picture alone, then as many as the round trip holds at the view’s rate on a fast link', async () => {
+    const { pacer, trip, send } = paced()
+    expect(pacer.window).toBe(1)
+    // 100 ms there and back at 30 a second (33 ms apart): three pictures fit in a trip, and one more goes.
+    trip(100)
+    expect(pacer.window).toBe(4)
+    for (let i = 0; i < 4; i += 1) {
+      expect(await ready(pacer)).toBe(true)
+      send()
+    }
+    // The fifth waits for an ack.
+    expect(await ready(pacer)).toBe(false)
+    // A short trip still keeps two on their way; a very long one is held to the bound.
+    const lan = paced()
+    lan.trip(1)
+    expect(lan.pacer.window).toBe(2)
+    const far = paced()
+    far.trip(2_000)
+    expect(far.pacer.window).toBe(VIEW_MAX_IN_FLIGHT)
+  })
+
+  it('keeps one on its way once the link takes longer than half a picture’s interval to carry it, and several again once it no longer does', () => {
+    const { pacer, trip } = paced()
+    for (let i = 0; i < 3; i += 1) trip(40)
+    expect(pacer.window).toBeGreaterThan(1)
+    // The link is slow now: each picture takes 60 ms more than the shortest trip (half the interval is 17 ms).
+    for (let i = 0; i < 3; i += 1) trip(100)
+    expect(pacer.window).toBe(1)
+    // A few slightly slow trips do not bring it back yet.
+    trip(50)
+    expect(pacer.window).toBe(1)
+    // Fast again: several go once the extra time is under a quarter of the interval.
+    for (let i = 0; i < 6; i += 1) trip(40)
+    expect(pacer.window).toBeGreaterThan(1)
+  })
+
+  it('frees a picture never acked after the timeout and counts it as slow; a late or unknown ack changes nothing', async () => {
+    vi.useFakeTimers()
+    const { pacer, trip, send } = paced({ ackTimeoutMs: 500 })
+    trip(10)
+    const waiting = send()
+    send()
+    expect(pacer.pending).toBe(2)
+    vi.advanceTimersByTime(500)
+    expect(pacer.pending).toBe(0)
+    expect(pacer.window).toBe(1)
+    pacer.acked(waiting)
+    pacer.acked(999)
+    expect(pacer.pending).toBe(0)
+  })
+
+  it('lets every waiting sender go when the view ends, and remembers nothing', async () => {
+    const { pacer, send } = paced()
+    send()
+    let released = false
+    void pacer.ready().then(() => { released = true })
+    pacer.close()
+    await Promise.resolve()
+    expect(released).toBe(true)
+    expect(pacer.pending).toBe(0)
+    expect(await ready(pacer)).toBe(true)
+  })
+
+  it('numbers each picture in its head; an older viewer that never acks is held only by the stream’s own credit', async () => {
+    const heads: Array<Record<string, unknown>> = []
+    let room = 0
+    const channel = { send: (header: Record<string, unknown>) => void heads.push(header), drained: async () => { room += 1 } }
+    const old = new ViewSender(channel, PART)
+    await old.picture(new Uint8Array(40), (pieces, n) => ({ t: 'head', pieces, n }), { t: 'part' })
+    await old.picture(new Uint8Array(4), (pieces, n) => ({ t: 'head', pieces, n }), { t: 'part' })
+    expect(heads.filter((header) => header.t === 'head')).toEqual([{ t: 'head', pieces: 3, n: 1 }, { t: 'head', pieces: 1, n: 2 }])
+    expect([old.paced, room]).toEqual([false, 2])
+    // A viewer that acks: its first picture goes alone, and the next may go once it is acked.
+    const sender = new ViewSender(channel, PART)
+    sender.pace(30)
+    let first = false
+    void sender.picture(new Uint8Array(4), (pieces, n) => ({ t: 'head', pieces, n }), { t: 'part' }).then(() => { first = true })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(first).toBe(false)
+    sender.ack('1')
+    sender.ack(1)
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(first).toBe(true)
+    sender.close()
   })
 })

@@ -6,6 +6,7 @@ import {
   WATCHED_BROWSER_HOLD_BEAT_MS,
   WATCHED_BROWSER_HOLD_LEASE_MS,
   WATCHED_BROWSER_PANE,
+  WATCHED_BROWSER_PREVIEW,
   WATCHED_BROWSER_RENEW_MS,
   type WatchedBrowserAck,
   type WatchedBrowserChooser,
@@ -73,7 +74,7 @@ export const BOT_BROWSER_FRAME_EVENT = 'bots.browser.frame'
 /** The capability under which `watch` and its pushed pictures are offered. */
 export const BOTS_BROWSER_STREAM_CAPABILITY = 'bots.browser.stream.v1'
 /** The small preview in a reply: 480 px wide, at most 5 pictures a second. */
-export const BOT_BROWSER_PREVIEW_WATCH = { width: 480, fps: 5 } as const
+export const BOT_BROWSER_PREVIEW_WATCH = WATCHED_BROWSER_PREVIEW
 /** The split view: the page's width at the screen's pixel ratio, up to 3840 px, at most 15 a second, 30 while the owner holds the browser. */
 export const BOT_BROWSER_PANE_WATCH = WATCHED_BROWSER_PANE
 /** How often a view renews its watch (`bots.browser.watch`). */
