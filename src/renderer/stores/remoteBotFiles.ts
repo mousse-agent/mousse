@@ -244,6 +244,7 @@ export function forgetRemoteBot(botId: string): void {
   for (const key of [...loading.keys()]) if (mine(key)) loading.delete(key)
   for (const key of [...failed]) if (mine(key)) failed.delete(key)
   for (const key of [...hashes.keys()]) if (mine(key)) hashes.delete(key)
+  for (const key of [...readFor.keys()]) if (mine(key)) readFor.delete(key)
   for (const [key, url] of [...previews]) {
     if (!mine(key)) continue
     URL.revokeObjectURL(url)
@@ -266,4 +267,28 @@ export function resetRemoteBotFiles(): void {
   failed.clear()
   previews.clear()
   hashes.clear()
+  readFor.clear()
+}
+
+
+/** Which message each file's copy here was read for (`remoteFileToOpen`), by `botId` and place. */
+const readFor = new Map<string, string>()
+
+/**
+ * The copy on this computer of a file in the files folder of `botId` there (any file, not only a picture), to open from
+ * the message `messageId`: what a click on one of its file pills opens. A copy read for another message is read again,
+ * since the bot may have handed a changed file at the same place since; and one that `exists` can't find (this computer
+ * let it go) is read again once.
+ */
+export async function remoteFileToOpen(botId: string, ref: string, read: RemoteFileRead, messageId: string | undefined, exists: (path: string) => Promise<unknown>): Promise<string> {
+  const key = keyOf(botId, ref)
+  const stale = messageId === undefined || readFor.get(key) !== messageId
+  let copy = await copyOf(botId, ref, read, stale)
+  try {
+    await exists(copy)
+  } catch {
+    copy = await copyOf(botId, ref, read, true)
+  }
+  if (messageId !== undefined) readFor.set(key, messageId)
+  return copy
 }

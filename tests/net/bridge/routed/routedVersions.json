@@ -1009,6 +1009,16 @@
     "digest": "4fe5a7196c7af50f",
     "security": "1752fa5bd745efcc"
   },
+  "thread.handedFile": {
+    "version": 1,
+    "digest": "7add8fa604c11029",
+    "security": "04f7c680ffd36337"
+  },
+  "thread.handedFileStates": {
+    "version": 1,
+    "digest": "c0bc47d18a31fef3",
+    "security": "04f7c680ffd36337"
+  },
   "thread.mergeBack": {
     "version": 1,
     "digest": "c5edc663eb7e7571",

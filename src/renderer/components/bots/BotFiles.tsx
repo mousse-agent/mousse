@@ -1,5 +1,5 @@
 import { Children, memo, useContext, useEffect, useState, type ReactNode } from 'react'
-import { BotFilesContext, resolveInBotFolder, type BotFilesHost } from './botFilesHost'
+import { BotFilesContext, reason, resolveInBotFolder, type BotFilesHost } from './botFilesHost'
 import type { Components } from 'streamdown'
 import { FileText, FolderOpen, Image as ImageIcon, X } from '../../lib/icons'
 import { Markdown, restoreMousseHref, type MarkdownImages } from '../../chat/components/agent-elements/markdown'
@@ -25,7 +25,7 @@ import { useAppStore } from '../../stores/appStore'
  * in the Files pane beside the chat; Show in folder opens its folder in the computer's file manager.
  */
 
-export { useBotFiles } from './botFilesHost'
+export { reason, useBotFiles } from './botFilesHost'
 
 export function BotFilesProvider({ botId, open, failed, remote, computer, filesFolder, children }: BotFilesHost & { children: ReactNode }) {
   return <BotFilesContext.Provider value={{ botId, open, ...(failed ? { failed } : {}), ...(remote ? { remote } : {}), ...(computer ? { computer } : {}), ...(filesFolder ? { filesFolder } : {}) }}>{children}</BotFilesContext.Provider>
@@ -34,8 +34,6 @@ export function BotFilesProvider({ botId, open, failed, remote, computer, filesF
 const IMAGE_FILE = /\.(?:png|jpe?g|gif|webp)$/i
 /** Inline code this long or shorter, without spaces, never breaks inside. */
 const WHOLE_CODE = 40
-/** What a failed action says, without the bridge's "Error invoking remote method" prefix. */
-export const reason = (error: unknown) => String((error as { message?: string })?.message ?? error).replace(/^Error invoking remote method '[^']*':\s*(?:Error:\s*)?/, '')
 
 /**
  * The actions on a file of this computer (localFiles in the preload): Show in folder selects it in File Explorer,

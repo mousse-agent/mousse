@@ -365,6 +365,13 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   // A file in the thread's attachment folder (pasted here, or sent with a message from another device), in pages:
   // only a file directly in that folder, never through a link, never SVG (`bridge/routed/threadFiles.ts`).
   'thread.attachedFile': read('thread', ['threadId', 'path', 'offset'], { required: ['path'], absolutePath: true }),
+  // A file a reply hands the person (`files_attach`), in pieces: found only by the stored reply and the file's id, never
+  // by a path, and read only while its path still leads to that file (`handedFiles/read.ts`).
+  'thread.handedFile': read('thread', ['threadId', 'messageId', 'fileId', 'offset', 'length'], {
+    required: ['messageId', 'fileId']
+  }),
+  // Whether each file a reply hands is as handed, changed since, or no longer there, for its chips.
+  'thread.handedFileStates': read('thread', ['threadId', 'messageId'], { required: ['messageId'] }),
   'orchestrator.isTurnActive': read('thread', ['threadId']),
   'orchestrator.contextUsage': read('thread', ['threadId', 'draftInput', 'mode']),
   'orchestrator.pendingQuestions': read('thread', ['threadId']),
@@ -1129,6 +1136,7 @@ export const ROUTED_LARGE_READS: readonly string[] = [
   'thread.messages',
   'thread.messageImage',
   'thread.replyImage',
+  'thread.handedFile',
   'thread.changesSince',
   'files.read',
   'files.readAsset',

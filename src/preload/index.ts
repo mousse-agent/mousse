@@ -14,6 +14,7 @@ import type { NetStatus } from '../shared/net/local'
 import type { ComputerStatusChange } from '../shared/netEngine/computerStatus'
 import type { ComputerProjectList } from '../shared/bridge/computerProjects'
 import type { ThreadToastPayload } from '../shared/threadToast'
+import type { HandedFileState } from '../shared/handedFiles'
 import type { RemoteAskResult, RemoteOpenResult, RemoteRoute } from '../shared/remoteEditor'
 import type { CommandId, CommandRun } from '../shared/commands'
 import type { ProjectIconChoice, ProjectIconImage } from '../shared/projectIcon'
@@ -1187,6 +1188,18 @@ const api = {
     /** A picture a reply of another computer's thread shows by its file's path (`src`, as the reply writes it). */
     replyImage: (threadId: string, messageId: string, src: string): Promise<FileAsset> =>
       invoke('threads:replyImage', threadId, messageId, src),
+    /** A file a reply hands the person (`files_attach`), read on the thread's computer by the reply and the file's id. */
+    handedFile: (threadId: string, messageId: string, fileId: string): Promise<FileAsset & { changed: boolean }> =>
+      invoke('threads:handedFile', threadId, messageId, fileId),
+    /** What each file a reply hands is now: as handed, changed since, or no longer there. */
+    handedFileStates: (threadId: string, messageId: string): Promise<{ files: Array<{ id: string; state: HandedFileState }> }> =>
+      invoke('threads:handedFileStates', threadId, messageId),
+    /**
+     * Saves a copy of a handed file where the person picks; the path saved to, or null when the dialog was closed. `shown`,
+     * the version a preview showed: refused when the file is no longer that version.
+     */
+    saveHandedFile: (threadId: string, messageId: string, fileId: string, name: string, shown?: { size: number; mtimeMs?: number }): Promise<string | null> =>
+      invoke('threads:saveHandedFile', threadId, messageId, fileId, name, shown),
     /** Deletes an archived thread and its subagent threads for good; a thread that is not archived is refused. */
     delete: (threadId: string): Promise<void> => storageInvoke('threads:delete', threadId),
     rename: (threadId: string, name: string): Promise<Thread> =>

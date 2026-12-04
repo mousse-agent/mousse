@@ -63,7 +63,7 @@ const NOT_A_BOT = 'Only a bot uses these file tools.'
 const error = (text: string): ToolOutcome => ({ text, isError: true })
 
 /** The file check of a bot's turn with its own folders open: its files folder and the turn's scratch folder. */
-function scopeOf(bot: BotAuthority): BotFileScope | undefined {
+export function scopeOf(bot: BotAuthority): BotFileScope | undefined {
   if (!bot.workspace) return undefined
   const own = [bot.workspace.files, bot.workspace.scratch].filter((folder): folder is string => typeof folder === 'string' && folder.length > 0)
   return withOwnFolders(own, bot.files ?? NO_FILE_SCOPE)
@@ -73,7 +73,7 @@ function scopeOf(bot: BotAuthority): BotFileScope | undefined {
  * The path a call names, as the file system will open it, or the refusal: a full path, never one a runtime would rewrite
  * (`~`, variables), and a network path to this computer as the local path it means (Windows).
  */
-function pathOf(tool: BotFileTool, raw: unknown): { path: string } | { refused: ToolOutcome } {
+export function pathOf(tool: string, raw: unknown): { path: string } | { refused: ToolOutcome } {
   if (typeof raw !== 'string' || !raw) return { refused: error(`${tool} needs path: the file's full path.`) }
   if (runtimeExpandedPath(raw)) return { refused: error(wallMessage(pathFormWall(tool, raw))) }
   let path = raw
@@ -87,7 +87,7 @@ function pathOf(tool: BotFileTool, raw: unknown): { path: string } | { refused: 
 }
 
 /** A refusal in the bot's words: the folder to ask for, or that no ask reaches it. */
-function refusalText(tool: BotFileTool, path: string, access: 'read' | 'write', refused: BotFileRefusal): string {
+export function refusalText(tool: string, path: string, access: 'read' | 'write', refused: BotFileRefusal): string {
   return wallMessage(fileWall(tool, path, access, refused))
 }
 

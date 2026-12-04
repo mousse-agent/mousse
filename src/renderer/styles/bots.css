@@ -414,6 +414,8 @@ html:not([data-acrylic='true']):not([data-wallpaper]) .bot-conversation .chat-in
 @media (prefers-reduced-motion: reduce) { :is(.chat-transcript > .is-shown, .chat-transcript .chat-participant-message.is-shown) { animation: none; background: rgba(var(--accent-rgb), .2); } .chat-transcript.is-locating > :not(.is-shown):not(:has(.is-shown)) { animation: none; opacity: .4; } .bot-reply-button, .bot-you-actions > button, .bot-message-actions { transition: none; } }
 .bot-you-files { display: flex; flex-wrap: wrap; gap: 6px; }
 .bot-file-pill { display: inline-flex; align-items: center; gap: 6px; padding: 3px 9px; border-radius: 8px; font-size: var(--bot-meta, 12.5px); line-height: 18px; color: var(--text-secondary); background: color-mix(in srgb, var(--text-secondary) 9%, transparent); }
+button.bot-file-pill { border: 0; font-family: inherit; cursor: pointer; }
+button.bot-file-pill:hover { color: var(--text-primary); background: color-mix(in srgb, var(--text-secondary) 15%, transparent); }
 /* Pictures (BotImages.tsx), as a messaging app shows them: rounded thumbnails in fixed boxes, so nothing moves when one
    loads. One alone is large; two or four sit in a square grid; three put the first across the top. */
 .bot-images { --thumb: 150px; display: grid; grid-template-columns: repeat(2, var(--thumb)); gap: 4px; }

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { constants } from 'node:fs'
-import { open, stat, type FileHandle } from 'node:fs/promises'
+import { open, realpath, stat, type FileHandle } from 'node:fs/promises'
 import { basename, isAbsolute, resolve } from 'node:path'
 import {
   handedFileType,
@@ -30,9 +30,9 @@ export const HANDED_FILES_SHOWN_TEXT = 'Shown to the person under your reply. Re
 /** How many first bytes tell a file's type. */
 const HEAD_BYTES = 16
 
-interface Wanted { path: string; name?: string; caption?: string }
+export interface Wanted { path: string; name?: string; caption?: string }
 
-function wantedFiles(args: Record<string, unknown>): Wanted[] {
+export function wantedFiles(args: Record<string, unknown>): Wanted[] {
   const files = args.files
   if (!Array.isArray(files) || files.length === 0) throw new HandedFilesArgumentsError('files must list one or more files, each with its path.')
   if (files.length > MAX_HANDED_FILES) throw new HandedFilesArgumentsError(`A reply holds at most ${MAX_HANDED_FILES} files.`)
@@ -70,9 +70,12 @@ async function recordOf(path: string, wanted: Wanted, newId: () => string): Prom
     const head = Buffer.alloc(Math.min(HEAD_BYTES, opened.size))
     if (head.length) await handle.read(head, 0, head.length, 0)
     const name = (wanted.name ?? basename(path)).slice(0, MAX_HANDED_FILE_NAME_CHARS)
+    // Kept so a later read can tell the path still leads to this file, not to one a link swapped in (`read.ts`).
+    const real = await realpath(path)
     return {
       id: newId(), name, path, size: opened.size, modifiedAt: opened.mtime.toISOString(), type: handedFileType(basename(path), head),
-      ...(wanted.caption ? { caption: wanted.caption.slice(0, MAX_HANDED_FILE_CAPTION_CHARS) } : {})
+      ...(wanted.caption ? { caption: wanted.caption.slice(0, MAX_HANDED_FILE_CAPTION_CHARS) } : {}),
+      realPath: real
     }
   } catch {
     return 'That file can\'t be read.'

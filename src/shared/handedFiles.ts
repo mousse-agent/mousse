@@ -18,7 +18,19 @@ export interface HandedFile {
   modifiedAt: string
   type: HandedFileType
   caption?: string
+  /**
+   * Where `path` led when it was handed, every link followed. A later read refuses the path once it leads elsewhere
+   * (a link put in its place, or in place of a folder on the way). Absent on records written before it was kept.
+   */
+  realPath?: string
 }
+
+/**
+ * What a handed file is now, against its record: `ready` as handed, `changed` since (another size or write time, still
+ * opened), `gone` (deleted, its worktree removed, or its path now leading to another file; never opened), or, to another
+ * computer, `unavailable` (in a place that computer may never read, such as a credentials folder, whatever is there).
+ */
+export type HandedFileState = 'ready' | 'changed' | 'gone' | 'unavailable'
 
 /** Files one reply holds. */
 export const MAX_HANDED_FILES = 10
@@ -66,7 +78,8 @@ function asHandedFile(value: unknown): HandedFile | undefined {
   const type = TYPES.includes(file.type as HandedFileType) ? (file.type as HandedFileType) : 'other'
   return {
     id: file.id, name: file.name, path: file.path, size: file.size, modifiedAt: file.modifiedAt, type,
-    ...(typeof file.caption === 'string' && file.caption ? { caption: file.caption } : {})
+    ...(typeof file.caption === 'string' && file.caption ? { caption: file.caption } : {}),
+    ...(typeof file.realPath === 'string' && file.realPath ? { realPath: file.realPath } : {})
   }
 }
 
