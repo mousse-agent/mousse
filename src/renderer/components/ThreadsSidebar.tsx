@@ -1116,11 +1116,40 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
   // The Threads tab lists a thread in one place: while "Needs me" shows it, the list below leaves it out.
   // Dragging still arranges `feedThreads`, so the thread comes back where it was. Unsent new chats list after the
   // pinned threads, where a new thread lands once sent; they are not part of the dragged order.
-  const feedRows = useMemo(() => {
+  // With "Group by status" on, the threads at work (Working or Waiting, their subagents' too) fold into a Working
+  // section under the others, so the list leads with the threads that are free for a next task. A thread moves back
+  // up, to its own place in the order, as soon as its work ends.
+  const feedByStatus = useAppStore((s) => s.threadFeedByStatus)
+  const groupByStatus = feedByStatus && !filterArchived
+  // A thread being renamed stays in the section it was in, so its row (and the text typed into it) is not remounted.
+  const heldRenameId = renaming?.type === 'thread' && !renaming.inNeedsMe ? renaming.id : null
+  const lastWorkingIds = useRef<ReadonlySet<string>>(new Set())
+  const { feedRows, workingRows } = useMemo(() => {
     const waiting = new Set(showNeedsMe ? needsMe.map((thread) => thread.id) : [])
     const listed = waiting.size ? feedThreads.filter((thread) => !waiting.has(thread.id)) : feedThreads
-    return filterArchived ? listed : withUnsentChats(listed, unsentChats)
-  }, [feedThreads, needsMe, showNeedsMe, filterArchived, unsentChats])
+    if (filterArchived) return { feedRows: listed, workingRows: [] as Thread[] }
+    if (!groupByStatus) return { feedRows: withUnsentChats(listed, unsentChats), workingRows: [] as Thread[] }
+    // As in Needs me (`needsMeThreads`): a wait the starting bot answers counts as work, a subagent's included.
+    let rolledUp = rolledUpActivity
+    if (supervisedWaits.size) {
+      const quiet: ThreadActivitySnapshot = { ...threadActivity }
+      for (const threadId of supervisedWaits) if (quiet[threadId] === 'awaiting_input') quiet[threadId] = 'processing'
+      rolledUp = rollUpActivities(threads, quiet)
+    }
+    const idle: Thread[] = []
+    const working: Thread[] = []
+    for (const thread of listed) {
+      const activity = rolledUp[thread.id] ?? threadActivity[thread.id]
+      const shown = activity === 'awaiting_input' && supervisedWaits.has(thread.id) ? 'processing' : activity
+      const atWork = thread.id === heldRenameId ? lastWorkingIds.current.has(thread.id) : threadAttention(shown) === 'working'
+      ;(atWork ? working : idle).push(thread)
+    }
+    return { feedRows: withUnsentChats(idle, unsentChats), workingRows: working }
+  }, [feedThreads, needsMe, showNeedsMe, filterArchived, unsentChats, groupByStatus, rolledUpActivity, threadActivity, supervisedWaits, threads, heldRenameId])
+  useEffect(() => {
+    lastWorkingIds.current = new Set(workingRows.map((thread) => thread.id))
+  }, [workingRows])
+  const workingOpen = useAppStore((s) => s.threadFeedWorkingOpen)
 
   const threadProjectColors = useThreadProjectColors()
   const hueByGroup = useMemo(
@@ -1953,6 +1982,29 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
     </section>
   )
 
+  /** "Group by status": the threads at work, under the list, in a section that starts closed. */
+  const renderWorking = () => workingRows.length > 0 && (
+    <section className={`threads-sidebar-working${workingOpen ? ' expanded' : ''}`} aria-label={`Working · ${workingRows.length}`}>
+      <div className="threads-sidebar-heading">
+        <button
+          type="button"
+          className="threads-sidebar-heading-toggle"
+          aria-expanded={workingOpen}
+          aria-controls={`${tabsId}-working`}
+          onClick={() => useAppStore.getState().setThreadFeedWorkingOpen(!workingOpen)}
+        >
+          <span>Working · {workingRows.length}</span>
+          <ChevronRight size={12} strokeWidth={2} className="threads-sidebar-working-chevron" aria-hidden="true" />
+        </button>
+      </div>
+      <Collapse open={workingOpen} id={`${tabsId}-working`} itemCount={workingRows.length} animate={sidebarAnimations && workingRows.length <= COLLAPSE_LONG_LIST}>
+        <div className="threads-sidebar-tree threads-sidebar-thread-feed">
+          {workingRows.map((thread) => renderThreadRow(thread, { root: true, layout: 'card' }))}
+        </div>
+      </Collapse>
+    </section>
+  )
+
   /**
    * A group row carries its threads' state: how many finished that nobody has looked at yet, as a muted count after
    * the name (the row then stays bright, threads-sidebar.css); and, while it is closed, the worst state above that in
@@ -2123,7 +2175,7 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
       </div>
 
       {contentView !== 'chats' && (
-        <ThreadFilterBar view={contentView} projectId={filterProjectId} projects={projectOptions} bots={botOptions} computers={computerOptions} onSwapView={() => setSidebarView(contentView === 'projects' ? 'threads' : 'projects')} />
+        <ThreadFilterBar view={contentView} projectId={filterProjectId} projects={projectOptions} bots={botOptions} computers={computerOptions} onSwapView={() => setSidebarView(contentView === 'projects' ? 'threads' : 'projects')} byStatus={feedByStatus} onByStatusChange={(on) => useAppStore.getState().setThreadFeedByStatus(on)} />
       )}
 
       <div ref={scrollRef} className="threads-sidebar-scroll" data-view={contentView} data-fill={footerHidden || undefined} data-more-below={moreBelow || undefined}>
@@ -2434,6 +2486,7 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
             )}
           </div>
         )}
+        {contentView === 'threads' && renderWorking()}
       </div>
 
       <div className="threads-sidebar-section threads-sidebar-section-chats" role="tabpanel" id={`${tabsId}-chats-panel`} aria-labelledby={`${tabsId}-chats-tab`} hidden={contentView !== 'chats'}>

@@ -753,6 +753,31 @@ html[data-theme='high-contrast'] .threads-sidebar-thread.threads-sidebar-card.pr
   margin-bottom: 8px;
 }
 
+/* "Group by status": the threads at work, folded under the list. Its heading reads like "Needs me", and its chevron
+   turns down while it is open, like Archived's. */
+.threads-sidebar-working {
+  margin-top: 8px;
+}
+
+.threads-sidebar-working .threads-sidebar-heading-toggle {
+  flex: 1;
+  min-width: 0;
+}
+
+.threads-sidebar-working-chevron {
+  flex-shrink: 0;
+  margin-left: auto;
+  transition: transform 0.15s;
+}
+
+.threads-sidebar-working.expanded .threads-sidebar-working-chevron {
+  transform: rotate(90deg);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .threads-sidebar-working-chevron { transition: none; }
+}
+
 .threads-sidebar-card-status,
 .threads-sidebar-card-age {
   display: inline-flex;
