@@ -1,5 +1,5 @@
 import { app, BrowserWindow, clipboard, ipcMain, Menu, nativeImage, protocol, type NativeImage } from 'electron'
-import { writeFileSync } from 'node:fs'
+import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { runWithoutGpu } from '../electronWithoutGpu.mjs'
 import { attachContextMenu, writePngToClipboard } from '../../../src/main/contextMenu'
@@ -57,6 +57,14 @@ async function main() {
 
   const window = new BrowserWindow({ show: false, width: 400, height: 700, useContentSize: true, webPreferences: { offscreen: true, backgroundThrottling: false, contextIsolation: true, nodeIntegration: false, sandbox: true, preload: join(directory, 'preload.js') } })
   attachContextMenu(window.webContents, () => window)
+  // Save image as… asks the person where to save; the test answers with a file of its own.
+  let saves = 0
+  let saved: ((file: { state: string; bytes: number[] }) => void) | null = null
+  window.webContents.session.on('will-download', (_event, item) => {
+    const path = join(directory, `saved-${++saves}`)
+    item.setSavePath(path)
+    item.once('done', (_done, state) => saved?.({ state, bytes: state === 'completed' ? [...readFileSync(path).subarray(0, 8)] : [] }))
+  })
   const restore = keepClipboard()
   try {
     await window.loadFile(join(directory, 'page.html'))
@@ -64,6 +72,7 @@ async function main() {
     const placed = await window.webContents.executeJavaScript('qa.show()') as Record<string, Placed>
     const contextMenu: Record<string, { items: string[]; held: Held }> = {}
     const copyImage: Record<string, { result: string; held: Held }> = {}
+    const saveImage: Record<string, { state: string; bytes: number[] } | null> = {}
     for (const [name, picture] of Object.entries(placed)) {
       // A right-click on the picture, then its menu's Copy image.
       clipboard.clear()
@@ -79,12 +88,17 @@ async function main() {
       for (let index = 0; index < 100 && !(after = held()); index++) await delay(20)
       contextMenu[name] = { items, held: after }
 
+      // The same menu's Save image as… saves the picture's own file.
+      const done = new Promise<{ state: string; bytes: number[] }>(resolve => { saved = resolve })
+      menu?.items.find(item => item.label === 'Save image as…')?.click()
+      saveImage[name] = await Promise.race([done, delay(5000).then(() => null)])
+
       // A bot picture's own Copy image: the window draws the picture and hands over PNG bytes.
       clipboard.clear()
       const result = await window.webContents.executeJavaScript(`qa.copy(${JSON.stringify(picture.url)})`) as string
       copyImage[name] = { result, held: held() }
     }
-    writeFileSync(join(directory, 'evidence.json'), JSON.stringify({ placed, contextMenu, copyImage }))
+    writeFileSync(join(directory, 'evidence.json'), JSON.stringify({ placed, contextMenu, copyImage, saveImage }))
   } finally {
     restore()
     window.destroy()

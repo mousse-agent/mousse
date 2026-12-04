@@ -1,6 +1,6 @@
 /**
  * A picture shown in a thread or a bot's chat can be copied as the picture itself, so other apps paste it: a
- * right-click on any picture offers Copy image (src/main/contextMenu.ts), and a bot picture's own Copy image draws it
+ * right-click on any picture offers Copy image and Save image as… (src/main/contextMenu.ts), and a bot picture's own Copy image draws it
  * and hands the main process PNG bytes (src/renderer/lib/copyImage.ts). A real Electron window and the real system
  * clipboard, for every address a picture shows by (`data:`, `blob:`, the app's protocol) and PNG, GIF and WebP. The
  * person's clipboard (text, HTML, RTF, a picture) is put back after the test.
@@ -18,6 +18,14 @@ type Evidence = {
   placed: Record<string, { width: number; height: number }>
   contextMenu: Record<string, { items: string[]; held: Held }>
   copyImage: Record<string, { result: string; held: Held }>
+  saveImage: Record<string, { state: string; bytes: number[] } | null>
+}
+
+/** The first bytes of each format's file. */
+const SIGNATURES: Record<string, number[]> = {
+  png: [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a],
+  gif: [0x47, 0x49, 0x46, 0x38],
+  webp: [0x52, 0x49, 0x46, 0x46]
 }
 
 /** The picture on the clipboard is the one shown: its own size, and red in the middle. */
@@ -29,7 +37,7 @@ function expectPicture(held: Held, size: { width: number; height: number }, wher
   expect(held!.blue, where).toBeLessThan(60)
 }
 
-it('copies a shown picture to the clipboard as an image, from the right-click menu and from a bot picture\'s Copy image', async () => {
+it('copies a shown picture to the clipboard as an image, from the right-click menu and from a bot picture\'s Copy image, and saves it from the right-click menu', async () => {
   const directory = mkdtempSync(join(realpathSync(tmpdir()), 'mousse-image-clipboard-'))
   let child: ChildProcess | undefined
   let exited: Promise<number | null> | undefined
@@ -58,6 +66,12 @@ it('copies a shown picture to the clipboard as an image, from the right-click me
       expect(menu.items, name).not.toContain('Cut')
       expect(menu.items, name).not.toContain('Paste')
       expectPicture(menu.held, size, `right-click on ${name}`)
+      // Save image as… saves the picture's own file, in its own format.
+      expect(menu.items, name).toContain('Save image as…')
+      const file = result.saveImage[name]
+      expect(file?.state, name).toBe('completed')
+      const signature = SIGNATURES[name.split(' ')[0]]
+      expect(file!.bytes.slice(0, signature.length), name).toEqual(signature)
     }
 
     // A bot picture is shown by `data:` or `blob:`; its own Copy image draws it in any format.
