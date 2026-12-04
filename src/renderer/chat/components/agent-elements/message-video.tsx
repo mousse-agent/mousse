@@ -74,9 +74,9 @@ function useVideoStream(path: string | null, threadId: string | null, thumbnailS
     : undefined;
 }
 
-export function MessageVideoTile({ video, threadId, thumbnailScope, onOpen, onDragStart }: {
-  video: MessageVideoSource;
-  threadId: string | null;
+export function MessageVideoTile({ video, threadId = null, thumbnailScope, onOpen, onDragStart }: {
+  video: MessageVideoSource | { filename: string; url: string };
+  threadId?: string | null;
   thumbnailScope?: VideoThumbnailScope;
   onOpen: () => void;
   onDragStart?: DragEventHandler<HTMLButtonElement>;
@@ -87,7 +87,8 @@ export function MessageVideoTile({ video, threadId, thumbnailScope, onOpen, onDr
   const [finished, setFinished] = useState(false);
   const canvas = useRef<HTMLCanvasElement>(null);
   const scope = thumbnailScope && isQualifiedId(threadId) ? "workspace" : thumbnailScope;
-  const url = useVideoStream(near && !finished && scope ? video.path : null, threadId, scope);
+  const stream = useVideoStream(near && !finished && scope && "path" in video ? video.path : null, threadId, scope);
+  const url = "url" in video ? (near && !finished ? video.url : null) : stream;
 
   const keepFrame = ({ currentTarget }: SyntheticEvent<HTMLVideoElement>) => {
     const context = canvas.current?.getContext("2d");
@@ -128,21 +129,36 @@ export function MessageVideoModal({ video, threadId, onClose }: {
   onClose: () => void;
 }) {
   const url = useVideoStream(video.path, threadId);
+  return (
+    <VideoPlayerModal
+      filename={video.filename}
+      url={url}
+      onClose={onClose}
+      onOpenInFiles={() => {
+        onClose();
+        openFileInPanel({ path: video.path, threadId: threadId ?? undefined });
+      }}
+    />
+  );
+}
+
+export function VideoPlayerModal({ filename, url, onClose, onOpenInFiles }: {
+  filename: string;
+  url: string | null | undefined;
+  onClose: () => void;
+  onOpenInFiles?: () => void;
+}) {
   const [failed, setFailed] = useState(false);
-  const openInFiles = () => {
-    onClose();
-    openFileInPanel({ path: video.path, threadId: threadId ?? undefined });
-  };
   return createPortal(
-    <Modal open title={video.filename} className="chat-video-modal" onClose={onClose}>
+    <Modal open title={filename} className="chat-video-modal" onClose={onClose}>
       {failed || url === null ? (
         <div className="chat-video-status">
           <p role="status">This video couldn’t be played.</p>
-          <button type="button" className="settings-btn" onClick={openInFiles}>Open in Files</button>
+          {onOpenInFiles && <button type="button" className="settings-btn" onClick={onOpenInFiles}>Open in Files</button>}
         </div>
       ) : url ? (
         <video
-          aria-label={video.filename}
+          aria-label={filename}
           src={url}
           controls
           playsInline

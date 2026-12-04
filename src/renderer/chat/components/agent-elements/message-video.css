@@ -54,6 +54,21 @@
   white-space: nowrap;
 }
 
+.composer-attachment-status-overlay.composer-video-status-overlay {
+  top: 8px;
+  bottom: auto;
+  z-index: 2;
+}
+
+.composer-video-remove {
+  background: var(--bg-primary);
+  color: var(--text-primary);
+}
+
+.composer-video-remove:hover {
+  background: var(--surface-strong);
+}
+
 .chat-video-modal > .modal {
   width: 900px;
   max-height: calc(100dvh - 32px);
