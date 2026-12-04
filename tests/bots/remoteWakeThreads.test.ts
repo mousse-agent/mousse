@@ -57,7 +57,7 @@ describe('a bot wake on a thread on another computer', () => {
 
   it('a late answer that an earlier run ended never makes a newer run, seen running since, look finished', async () => {
     let late!: (reply: RunWaitReply) => void
-    const { threads, requests } = follower([
+    const { threads, requests, ended } = follower([
       { status: 'timeout', run: { runId: 'r9', status: 'running' } },
       () => new Promise<RunWaitReply>((resolve) => { late = resolve }),
       // A second wake reads the thread again: r10 runs now.
@@ -68,6 +68,11 @@ describe('a bot wake on a thread on another computer', () => {
     await threads.prime('nod_7xwp4dj8cje2ccefp29rcjnxs4:t1')
     late({ status: 'finished', run: { runId: 'r9', status: 'completed' } })
     await until(() => requests.length >= 4)
+    // The bots hear that r9 ended, with its own outcome, and the thread is still followed, now on r10.
+    expect(ended).toHaveBeenCalledWith('nod_7xwp4dj8cje2ccefp29rcjnxs4:t1', expect.objectContaining({ status: 'completed', runId: 'r9' }))
+    expect(requests.length).toBeGreaterThanOrEqual(4)
+    expect(requests.at(-1)).toMatchObject({ runId: 'r10' })
+    expect(threads.following()).toEqual(['nod_7xwp4dj8cje2ccefp29rcjnxs4:t1'])
     expect(threads.state('nod_7xwp4dj8cje2ccefp29rcjnxs4:t1', 'r10')).toMatchObject({ state: 'running', runId: 'r10' })
     expect(threads.state('nod_7xwp4dj8cje2ccefp29rcjnxs4:t1', 'r9')).toMatchObject({ state: 'idle', lastRun: { status: 'completed' } })
     threads.stop()
@@ -123,6 +128,28 @@ describe('a bot wake on a thread on another computer', () => {
     await until(() => ended.mock.calls.length > 0)
     expect(requests[0]).toMatchObject({ runId: 'r9' })
     expect(threads.state('nod_7xwp4dj8cje2ccefp29rcjnxs4:t1', 'r9')).toMatchObject({ state: 'idle', lastRun: { status: 'failed' } })
+    threads.stop()
+  })
+
+  it('a thread with a message queued behind its run is not done when that run ends, only once the queued work ran', async () => {
+    const id = 'nod_7xwp4dj8cje2ccefp29rcjnxs4:t1'
+    const { threads, ended } = follower([
+      { status: 'timeout', run: { runId: 'r9', status: 'running' } },
+      // r9 ends; its answer does not say a message waits behind it.
+      { status: 'finished', run: { runId: 'r9', status: 'completed' } },
+      { status: 'timeout', pending: 'queued_message' },
+      { status: 'timeout', run: { runId: 'r10', status: 'running' } },
+      { status: 'finished', run: { runId: 'r10', status: 'completed' } },
+      { status: 'idle' }
+    ])
+    // What a wake on the thread being done sees each time the bots are told to look.
+    const seen: Array<boolean | undefined> = []
+    ended.mockImplementation(() => { seen.push(threads.state(id)?.busy) })
+    await threads.prime(id)
+    await until(() => seen.length >= 3)
+    // Busy after r9 and after r10 ended; done only once the thread there was read idle.
+    expect(seen).toEqual([true, true, false])
+    expect(ended).toHaveBeenCalledWith(id, expect.objectContaining({ status: 'completed', runId: 'r10' }))
     threads.stop()
   })
 })

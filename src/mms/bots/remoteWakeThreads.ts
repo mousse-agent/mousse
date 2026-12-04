@@ -144,10 +144,11 @@ export class RemoteWakeThreads {
       const lastRun = { status: reply.run?.status ?? 'completed', endedAt: new Date(this.now()).toISOString() }
       if (reply.run?.runId) endedRuns.set(reply.run.runId, lastRun)
       if (reply.continuedFrom) endedRuns.set(reply.continuedFrom, lastRun)
-      // A message waiting in its queue, or a run preparing, keeps the thread busy: it is not done yet.
+      // A finished run's answer does not say whether a message waits behind it: the thread counts as busy until the next
+      // read shows it idle, so a wake on it being done never fires before queued work there ran.
       // A late answer about an earlier run never makes a newer one, seen running since, look finished.
       const newer = prior?.state.state === 'running' && prior.state.runId !== undefined && reply.run?.runId !== undefined && reply.run.runId !== prior.state.runId && reply.continuedFrom !== prior.state.runId
-      state = newer ? prior!.state : { state: 'idle', ...named, lastRun, busy: reply.pending !== undefined }
+      state = newer ? prior!.state : { state: 'idle', ...named, lastRun, busy: true }
     } else if (reply.status === 'idle') {
       state = { state: 'idle', ...named, ...(prior?.state.lastRun ? { lastRun: prior.state.lastRun } : {}), busy: false }
     } else {
@@ -231,12 +232,15 @@ export class RemoteWakeThreads {
       const after = this.apply(threadId, reply)
       if (reply.status === 'finished') {
         const ran = reply.run?.runId ?? runId
-        this.deps.ended(threadId, { status: after.lastRun!.status, ...(ran ? { runId: ran } : {}), endedAt: after.lastRun!.endedAt })
+        // The run that ended, as recorded: a newer run seen running since keeps the thread's state (`apply`).
+        const outcome = (ran ? this.seen.get(threadId)?.endedRuns.get(ran) : undefined) ?? after.lastRun
+        this.deps.ended(threadId, outcome ? { status: outcome.status, ...(ran ? { runId: ran } : {}), endedAt: outcome.endedAt } : undefined)
         continue
       }
       // Idle: the run ended between reads, or nothing ran. The wakes look now; an idle thread is read again later.
       if (reply.status === 'idle') {
-        if (before?.state !== 'idle') this.deps.ended(threadId, runId ? { status: after.lastRun?.status ?? 'completed', runId } : undefined)
+        // Also after a finished run, whose busy the idle answer settles: a wake on the thread being done looks now.
+        if (before?.state !== 'idle' || before.busy !== false) this.deps.ended(threadId, runId ? { status: after.lastRun?.status ?? 'completed', runId } : undefined)
         await this.pause(this.deps.idleMs ?? DEFAULT_IDLE_MS, signal)
         continue
       }
