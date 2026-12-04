@@ -8,6 +8,7 @@ import type { BotReachPort } from '../../protocol/botReachPort'
 import { Channel, toWireError, type EngineStream } from '../../netEngine/session/transport'
 import { engineLimits } from '../../netEngine/limits'
 import type { EngineMessage } from '../../netEngine/session/frame'
+import { sendFrame } from '../../netEngine/session/viewFrames'
 
 /**
  * A bot's browser as the user's other computers see it (`docs/plans/remote-bots.md`, live view): its pictures on one
@@ -268,11 +269,7 @@ export class RemoteBotBrowsers {
     } else {
       const { data, ...meta } = frame
       const bytes = Buffer.from(data, 'base64')
-      const parts: Uint8Array[] = []
-      for (let at = 0; at < bytes.length; at += REMOTE_VIEW_PART_BYTES) parts.push(bytes.subarray(at, at + REMOTE_VIEW_PART_BYTES))
-      if (!parts.length) parts.push(new Uint8Array())
-      view.channel.send({ t: 'update', event: { ...rest, frame: meta }, pieces: parts.length } satisfies BotViewMessage, [parts[0]!])
-      for (const part of parts.slice(1)) view.channel.send({ t: 'part' } satisfies BotViewMessage, [part])
+      sendFrame(view.channel, bytes, { head: (pieces) => ({ t: 'update', event: { ...rest, frame: meta }, pieces }) satisfies BotViewMessage, part: { t: 'part' } satisfies BotViewMessage }, REMOTE_VIEW_PART_BYTES)
       view.frames += 1
       view.bytes += bytes.length
     }

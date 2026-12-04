@@ -13,6 +13,7 @@ import { RemoteBotViews } from '../../../../src/mms/bridge/routed/remoteBotViews
 import type { EngineStream } from '../../../../src/mms/netEngine/session/transport'
 import type { RpcContext, RpcMethod } from '../../../../src/mms/net/contracts'
 import { fakeLink } from '../../../netEngine/fakeLink'
+import { encodeMessage } from '../../../../src/mms/netEngine/session/frame'
 
 const BOT = 'helper'
 const VIEW = { open: true, control: 'bot', holder: 'bot', activations: [] } as unknown as BotBrowserView
@@ -291,6 +292,23 @@ describe('a device the bot’s computer lets go of', () => {
     // The window's next renewal, on the new stream, gets its hold back.
     const renewed = await viewer.watch(window, ownerNode, BOT, { watchId: 'w1', width: 480, fps: 5, viewId: 'v1' })
     expect(renewed.browser).toMatchObject({ holder: 'this-view', hold: { id: 'hold_1' } })
+  })
+
+  it('shows nothing of a picture whose stream was reset before its last part, even when the rest comes on the next one', async () => {
+    const { link, owner, viewer, window, shown, ownerNode, streams } = setup()
+    await viewer.watch(window, ownerNode, BOT, { watchId: 'w1', width: 480, fps: 5 })
+    // The first of three parts of picture 1 reaches the viewer, then the view's stream alone is reset.
+    const meta = { mimeType: 'image/jpeg', width: 480, height: 300, at: 1 }
+    streams[0]!.write(encodeMessage({ t: 'update', event: { watchId: 'w1', frame: meta }, pieces: 3 }, [Buffer.alloc(100, 1)]))
+    await vi.waitFor(() => expect(link.crossed.some((row) => row.from === 'owner' && row.header.t === 'update')).toBe(true))
+    await settle()
+    streams[0]!.reset('path_replaced')
+    await vi.waitFor(() => expect(owner.watches).toHaveLength(2))
+    // Its two last parts on the new stream complete nothing; the next whole picture shows alone.
+    for (let left = 0; left < 2; left += 1) streams[1]!.write(encodeMessage({ t: 'part' }, [Buffer.alloc(100, 1)]))
+    await owner.watches.at(-1)!.emit(picture(2))
+    await vi.waitFor(() => expect(shown.filter((event) => event.frame).map((event) => event.frame!.at)).toEqual([2]))
+    expect(shown.at(-1)!.frame!.data).toBe(picture(2).frame!.data)
   })
 
   it('says its computer is offline, so the window drops its hold, only when it is', async () => {
