@@ -6,6 +6,7 @@ import { classifyCuaCall, guardedInput, guardedOutput, guardedTitle, isGuardedCa
 import type { PermissionMode } from '../../../shared/permissionMode'
 import type { LlmModelOption } from '../../../shared/settings'
 import type { ChatImageAttachment } from '../../../shared/types'
+import type { ProviderBackgroundTask } from '../../../shared/backgroundWork'
 import { IMAGE_MAX_DATA_CHARS } from '../../../shared/imageLimits'
 import type { UserQuestionService } from '../../orchestrator/UserQuestionService'
 import { harnessAppError } from '../../../shared/harness/types'
@@ -41,10 +42,16 @@ import type { BotAuthority } from '../../../shared/bots/personal/authority'
 import { acpAgentError, acpQuotaReply, agentCancelledError, promptStopOutcome } from './stopReason'
 import { ONE_SHOT_INSTRUCTION } from '../oneShot/runner'
 
+/** A subagent's role from its launch arguments; empty when they name none. */
+function subagentRole(rawInput: unknown): string {
+  const args = rawInput && typeof rawInput === 'object' ? rawInput as Record<string, unknown> : {}
+  return typeof args.Role === 'string' ? args.Role.trim() : ''
+}
+
 /** The title is generic on agy: its launch arguments name the role and describe the work. */
 function subagentActivity(rawInput: unknown, title: string | undefined, background = false) {
   const args = rawInput && typeof rawInput === 'object' ? rawInput as Record<string, unknown> : {}
-  const role = typeof args.Role === 'string' ? args.Role.trim() : ''
+  const role = subagentRole(rawInput)
   const agentType = typeof args.TypeName === 'string' ? args.TypeName.trim().slice(0, ACTIVITY_DESCRIPTION_CHARS) : ''
   const prompt = typeof args.Prompt === 'string' ? args.Prompt.trim() : ''
   return {
@@ -56,15 +63,24 @@ function subagentActivity(rawInput: unknown, title: string | undefined, backgrou
   }
 }
 
-/** Command activity for ACP shell tools (`run_command`), so backgrounded commands can settle in place. */
-function commandActivity(rawInput: unknown, title: string | undefined) {
+/** A shell tool's command line from its arguments; empty when they carry none. */
+function commandLine(rawInput: unknown): string {
   const args = rawInput && typeof rawInput === 'object' ? rawInput as Record<string, unknown> : {}
-  const raw = typeof args.CommandLine === 'string' ? args.CommandLine.trim()
+  return typeof args.CommandLine === 'string' ? args.CommandLine.trim()
     : typeof args.command === 'string' ? args.command.trim()
       : ''
+}
+
+/** What names a background command (its command line) or subagent (its role) in its arguments; empty when they carry none. */
+function backgroundTaskName(rawInput: unknown, subagent: boolean): string {
+  return subagent ? subagentRole(rawInput).slice(0, ACTIVITY_DESCRIPTION_CHARS) : commandLine(rawInput).slice(0, 1000)
+}
+
+/** Command activity for ACP shell tools (`run_command`), so backgrounded commands can settle in place. */
+function commandActivity(rawInput: unknown, title: string | undefined) {
   return {
     kind: 'command' as const,
-    command: (raw || title || 'command').slice(0, 1000)
+    command: (commandLine(rawInput) || title || 'command').slice(0, 1000)
   }
 }
 
@@ -290,6 +306,8 @@ export interface AcpProcess extends AcpConnection {
   delegated?: boolean
   /** Last value reported to `liveHost.backgroundWork(threadId, active)`. */
   reportedBackground?: boolean
+  /** Last list reported to `liveHost.backgroundTasks(threadId, tasks)`, as JSON; absent while none was. */
+  reportedTasks?: string
   /** In-flight reactive continuation started by the agent between turns. */
   continuation?: AcpContinuation
   /** The running turn is a bot's: its authority answers every permission and file request, and nobody is asked. */
@@ -854,6 +872,7 @@ export class AcpSessions {
   private syncBackgroundWork(process: AcpProcess): void {
     const threadId = process.threadId
     if (!threadId) return
+    this.reportBackgroundTasks(process)
     const active = this.hasBackgroundWork(process)
     if (active && !process.backgroundCapTimer) {
       const capMs = this.options.maxBackgroundMs ?? MAX_BACKGROUND_MS
@@ -878,6 +897,26 @@ export class AcpSessions {
     } catch { /* host notification is best effort */ }
     // The idle countdown starts again from the end of the background work.
     if (!active && !this.turning.has(process)) this.armIdleClose(process)
+  }
+
+  /**
+   * Names each background command and subagent still running in the process (`liveHost.backgroundTasks`), when the list
+   * changed since it was last named: `[]` once none is. Only for display; `syncBackgroundWork` says whether any runs.
+   */
+  private reportBackgroundTasks(process: AcpProcess): void {
+    const threadId = process.threadId
+    if (!threadId) return
+    const tasks: ProviderBackgroundTask[] = [...(process.backgroundTasks?.values() ?? [])].map((task) => ({
+      id: task.callId,
+      kind: task.kind === 'command' ? 'shell' : 'agent',
+      description: task.description
+    }))
+    const key = JSON.stringify(tasks)
+    if (key === (process.reportedTasks ?? '[]')) return
+    process.reportedTasks = key
+    try {
+      this.liveHost?.backgroundTasks?.(threadId, tasks)
+    } catch { /* host notification is best effort */ }
   }
 
   /** No turn, background work or live reactive continuation on the process. */
@@ -943,6 +982,7 @@ export class AcpSessions {
     if (process.backgroundCapTimer) { clearTimeout(process.backgroundCapTimer); process.backgroundCapTimer = undefined }
     process.backgroundTasks?.clear()
     process.recentlyEnded = undefined
+    this.reportBackgroundTasks(process)
     if (process.reportedBackground && process.threadId) {
       process.reportedBackground = false
       try {
@@ -1026,10 +1066,26 @@ export class AcpSessions {
     else if (cont.sawText && !cont.quietTimer) this.scheduleContinuationSettle(process, cont, 'quiet')
   }
 
+  /**
+   * A task that went to the background before its arguments came is named by them once an update brings its command
+   * line or role; an update that brings neither leaves its name.
+   */
+  private renameBackgroundTask(process: AcpProcess, update: unknown): void {
+    const event = update as { sessionUpdate?: string; toolCallId?: string; status?: string; rawInput?: unknown }
+    if (event.sessionUpdate !== 'tool_call_update' || !event.toolCallId || event.rawInput === undefined) return
+    if (event.status === 'completed' || event.status === 'failed') return
+    const task = process.backgroundTasks?.get(event.toolCallId)
+    const name = task ? backgroundTaskName(event.rawInput, task.kind === 'subagent') : ''
+    if (!task || !name || name === task.description) return
+    task.description = name
+    this.reportBackgroundTasks(process)
+  }
+
   /** Handles `session/update` notifications while no turn is active on `process`. */
   private handleRestingUpdate(process: AcpProcess, update: unknown, sessionId?: string): void {
     noteCommands(process, update)
     if (!this.options.quirks.backgroundWork || !update || typeof update !== 'object') return
+    this.renameBackgroundTask(process, update)
     const existing = process.continuation
     if (existing && !existing.settled && !existing.discarded) {
       existing.buffer.push({ update, sessionId })
@@ -1914,6 +1970,23 @@ export class AcpSessions {
           ...(record ? { record } : {})
         })
       }
+      // A background command or subagent is named by its command line or role from whichever update brings them, its
+      // completion included: a call of this turn, a subagent it launched, or a task an earlier turn left running.
+      if (event.sessionUpdate === 'tool_call_update' && event.toolCallId && event.rawInput !== undefined) {
+        const tracked = openTools.get(event.toolCallId)
+        const launched = launchedSubagents.get(event.toolCallId)
+        if (tracked) {
+          const named = tracked.isInvokeSubagent || (quirks.backgroundWork === true && tracked.name === 'run_command')
+            ? backgroundTaskName(event.rawInput, tracked.isInvokeSubagent)
+            : ''
+          if (named) tracked.description = named
+        } else if (launched) {
+          const named = backgroundTaskName(event.rawInput, true)
+          if (named) launched.description = named
+        } else {
+          this.renameBackgroundTask(current, event)
+        }
+      }
       // A running call's own progress (its output, a new status) is a tool event: it restarts the release window.
       if (event.sessionUpdate === 'tool_call_update' && event.toolCallId && openTools.has(event.toolCallId) && event.status !== 'completed' && event.status !== 'failed') {
         const tracked = openTools.get(event.toolCallId)!
@@ -1941,6 +2014,7 @@ export class AcpSessions {
         const bg = current.backgroundTasks?.get(event.toolCallId)
         if (!tracked && bg) {
           current.backgroundTasks?.delete(event.toolCallId)
+          this.reportBackgroundTasks(current)
           const summary = extractToolSummary(event)
           try {
             this.liveHost?.taskEnded?.(input.threadId, {
