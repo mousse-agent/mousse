@@ -95,6 +95,20 @@
       "expiresAt": "2026-12-04T07:55:49.861Z"
     },
     {
+      "task": "issue-2706-browser-addresses",
+      "session": "Animatrix-885ba1",
+      "machine": "Animatrix",
+      "branch": "issue-2706-browser-addresses",
+      "paths": [
+        "src/shared/browser/address.ts",
+        "src/main/browser/BrowserViewManager.ts",
+        "src/renderer/components/BrowserPanel.tsx",
+        "src/renderer/components/browser"
+      ],
+      "claimedAt": "2026-12-04T13:27:54.182Z",
+      "expiresAt": "2026-12-04T15:27:54.182Z"
+    },
+    {
       "task": "issue-2706-browser-pip-extract",
       "session": "Animatrix-62890a",
       "machine": "Animatrix",
