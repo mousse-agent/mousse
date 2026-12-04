@@ -891,6 +891,7 @@ describe('background work', () => {
   it('a task Claude took the stop of but never reports ended is offered a Stop again after a while', async () => {
     const f = fixture({ interruptTimeoutMs: 20 })
     await withHelper(f)
+    f.cli.last.stopTaskReports = false
     expect(await f.service.stopBackgroundTask('thread', 'bash-1')).toBe('stopped')
     expect(f.host.backgroundTasks).toHaveBeenLastCalledWith('thread', [{ id: 'bash-1', kind: 'shell', description: 'task bash-1', stopping: true }])
     await vi.waitFor(() => expect(f.host.backgroundTasks).toHaveBeenLastCalledWith('thread', [{ id: 'bash-1', kind: 'shell', description: 'task bash-1', stoppable: true }]))
@@ -920,17 +921,19 @@ describe('background work', () => {
     }
     await f.turn()
     const process = f.cli.last
-    expect(await f.service.stopBackgroundTask('thread', 'bash-1')).toBe('stopped')
-    expect(process.stoppedTasks).toEqual(['bash-1'])
-    // Until Claude reports it, it shows as stopping and is not offered again: a second click sends nothing.
-    expect(f.host.backgroundTasks.mock.lastCall?.[1]).toEqual([
+    let answer!: () => void
+    process.stopTaskGate = new Promise((resolve) => { answer = resolve })
+    const stopped = f.service.stopBackgroundTask('thread', 'bash-1')
+    // While the stop is on its way, it shows as stopping and is not offered again: a second click sends nothing.
+    await vi.waitFor(() => expect(f.host.backgroundTasks.mock.lastCall?.[1]).toEqual([
       { id: 'bash-1', kind: 'shell', description: 'task bash-1', stopping: true },
       { id: 'bash-2', kind: 'shell', description: 'task bash-2', stoppable: true }
-    ])
+    ]))
     expect(await f.service.stopBackgroundTask('thread', 'bash-1')).toBe('not_active')
+    answer()
+    expect(await stopped).toBe('stopped')
     expect(process.stoppedTasks).toEqual(['bash-1'])
     // Claude reports it stopped: it is no longer owed; the other task and the process go on.
-    process.emit(notification('bash-1', 'stopped'), roster({ id: 'bash-2' }))
     await vi.waitFor(() => expect(f.host.backgroundTasks).toHaveBeenLastCalledWith('thread', [{ id: 'bash-2', kind: 'shell', description: 'task bash-2', stoppable: true }]))
     expect(f.service.hasLiveProcess('thread')).toBe(true)
     expect(f.cli.processes).toHaveLength(1)
@@ -1153,6 +1156,24 @@ describe('Stop and process lifetime', () => {
     // The next turn starts a new process.
     await f.turn()
     expect(f.cli.processes).toHaveLength(2)
+  })
+
+  it.each(['ended', 'survived'] as const)('confirms a model-switch shutdown only after reaping says %s', async (outcome) => {
+    const cli = new FakeClaudeCli()
+    let finishReaping!: (outcome: 'ended' | 'survived') => void
+    const reaping = new Promise<'ended' | 'survived'>((resolve) => { finishReaping = resolve })
+    const query = (input: Parameters<FakeClaudeCli['query']>[0]) => Object.assign(cli.query(input), { transport: { process: { pid: 4242 } } })
+    const f = fixture({}, cli, undefined, { query, reap: () => reaping })
+    await f.turn()
+    const settled = vi.fn()
+    const stopping = f.service.stopThreadAndWait('thread')
+    void stopping.then(settled, settled)
+    expect(f.cli.last.closed).toBe(true)
+    await Promise.resolve()
+    expect(settled).not.toHaveBeenCalled()
+    finishReaping(outcome)
+    if (outcome === 'ended') await expect(stopping).resolves.toBe('stopped')
+    else await expect(stopping).rejects.toThrow('process exit could not be confirmed')
   })
 
   describe.skipIf(process.platform === 'win32')('a Claude Code process that does not exit after Stop (issue #417)', () => {

@@ -575,6 +575,8 @@ export interface ProviderAdapter {
    * outlives a turn have it. Resolves `stopped` when there was a process to end.
    */
   stopThread?(threadId: string): Promise<'stopped' | 'not_active'>
+  stopThreadAndWait?(threadId: string): Promise<'stopped' | 'not_active'>
+  stopNativeHelpers?(threadId: string, tasks: ReadonlyArray<{ callId: string; taskId?: string }>): Promise<void>
   /**
    * Stops one background task the runtime runs for `threadId` (one it names in `LiveProcessHost.backgroundTasks` as
    * stoppable), leaving its process and other work running. Only adapters whose runtime can stop one task have it (Claude).

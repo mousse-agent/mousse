@@ -67,15 +67,45 @@ describe('TaskQueue validated operations', () => {
 })
 
 describe('TaskControlTools', () => {
-  it('exposes task_list, task_create, and task_update', () => {
+  it('exposes task_list, task_create, task_update, and task_delete', () => {
     const tools = new TaskControlTools(new TaskQueue())
     expect(tools.getToolDefinitions().map((t) => t.name)).toEqual([
       'task_list',
       'task_create',
-      'task_update'
+      'task_update',
+      'task_delete'
     ])
-    for (const name of ['task_list', 'task_create', 'task_update']) expect(tools.isTaskTool(name)).toBe(true)
+    for (const name of ['task_list', 'task_create', 'task_update', 'task_delete']) expect(tools.isTaskTool(name)).toBe(true)
     expect(tools.isTaskTool('bash')).toBe(false)
+  })
+
+  it('deletes tasks by id, by several ids, and all completed ones, and tells the UI', async () => {
+    const queue = new TaskQueue()
+    const tools = new TaskControlTools(queue)
+    const [a, b, c, d] = ['a', 'b', 'c', 'd'].map((description) => queue.createTask({ description }))
+    queue.update(c.id, { status: 'completed' })
+    queue.update(d.id, { status: 'completed' })
+    let updates = 0
+    queue.on('updated', () => updates++)
+
+    const one = await tools.execute('task_delete', { id: a.id })
+    expect(JSON.parse(one.text)).toEqual({ deleted: [a.id], notFound: [] })
+    expect(updates).toBe(1)
+
+    const done = await tools.execute('task_delete', { allCompleted: true, ids: ['missing'] })
+    expect(JSON.parse(done.text)).toEqual({ deleted: [c.id, d.id], notFound: ['missing'] })
+    expect(queue.list().map((t) => t.id)).toEqual([b.id])
+
+    expect((await tools.execute('task_delete', {})).isError).toBe(true)
+  })
+
+  it('keeps every task when saving a delete fails', async () => {
+    const queue = new TaskQueue()
+    const task = queue.createTask({ description: 'keep me' })
+    queue.setPersistCallback(() => { throw new Error('disk full') })
+    const result = await new TaskControlTools(queue).execute('task_delete', { id: task.id })
+    expect(result).toEqual({ text: 'disk full', isError: true })
+    expect(queue.list().map((t) => t.id)).toEqual([task.id])
   })
 
   it('creates and edits an unassigned task through tools', async () => {

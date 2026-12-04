@@ -153,6 +153,7 @@ const TOOLS: Record<string, readonly [Verb, string]> = {
   task_create: ["create", "a task in Mousse"],
   task_list: ["list", "tasks in Mousse"],
   task_update: ["update", "a task in Mousse"],
+  task_delete: ["update", "the task list in Mousse"],
   computer_list: ["list", "computers in Mousse"],
   computer_tools: ["list", "computer tools"],
   computer_use: ["use", "the computer"],

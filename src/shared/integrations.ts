@@ -284,6 +284,7 @@ export const MOUSSE_BUILTIN_TOOLS: MousseBuiltInToolInfo[] = [
   { id: 'task_list', label: 'task_list', description: 'List tasks in the thread queue.', group: 'tasks' },
   { id: 'task_create', label: 'task_create', description: 'Create a task in the thread queue.', group: 'tasks' },
   { id: 'task_update', label: 'task_update', description: 'Update an existing task by id.', group: 'tasks' },
+  { id: 'task_delete', label: 'task_delete', description: 'Remove tasks from the thread queue.', group: 'tasks' },
   { id: 'create_quick_action', label: 'create_quick_action', description: 'Create a reusable quick-action button.', group: 'actions' },
   { id: 'skill_list', label: 'skill_list', description: 'List available agent skills.', group: 'skills' },
   { id: 'skill_load', label: 'skill_load', description: 'Load a skill’s instructions by name or id.', group: 'skills' },

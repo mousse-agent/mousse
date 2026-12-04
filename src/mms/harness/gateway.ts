@@ -290,7 +290,8 @@ export interface HarnessGateway {
    * whichever instance holds it: the thread may have switched instances since. 'stopped' when one did.
    * With `instanceId`, only that instance's process ends (a turn on another instance is left alone).
    */
-  stopThread(threadId: string, instanceId?: string): Promise<'stopped' | 'not_active'>
+  stopThread(threadId: string, instanceId?: string, waitForExit?: boolean): Promise<'stopped' | 'not_active'>
+  stopNativeHelpers(instanceId: string, threadId: string, tasks: ReadonlyArray<{ callId: string; taskId?: string }>): Promise<void> | undefined
   /**
    * Stops one background task of a thread's process (`ProviderAdapter.stopBackgroundTask`) on whichever instance runs
    * it, leaving the process and its other work running. 'stopped' when one did.
@@ -2326,9 +2327,10 @@ export class Harness implements HarnessGateway {
     return released
   }
 
-  async stopThread(threadId: string, instanceId?: string): Promise<'stopped' | 'not_active'> {
+  async stopThread(threadId: string, instanceId?: string, waitForExit = false): Promise<'stopped' | 'not_active'> {
     const records = [...this.records.entries()].filter(([id]) => instanceId === undefined || id === instanceId).map(([, record]) => record)
-    const results = await Promise.allSettled(records.map((record) => record.runtime.adapter.stopThread?.(threadId)))
+    const results = await Promise.allSettled(records.map(({ runtime: { adapter } }) =>
+      waitForExit && adapter.stopThreadAndWait ? adapter.stopThreadAndWait(threadId) : adapter.stopThread?.(threadId)))
     const failed = results.find((result): result is PromiseRejectedResult => result.status === 'rejected')
     if (results.some((result) => result.status === 'fulfilled' && result.value === 'stopped')) return 'stopped'
     if (failed) throw failed.reason
@@ -2342,6 +2344,10 @@ export class Harness implements HarnessGateway {
     const failed = results.find((result): result is PromiseRejectedResult => result.status === 'rejected')
     if (failed) throw failed.reason
     return 'not_active'
+  }
+
+  stopNativeHelpers(instanceId: string, threadId: string, tasks: ReadonlyArray<{ callId: string; taskId?: string }>): Promise<void> | undefined {
+    return this.recordOrUndefined(instanceId)?.runtime.adapter.stopNativeHelpers?.(threadId, tasks)
   }
 
   async stopNativeHelper(instanceId: string, hostThreadId: string, agentId: string): Promise<'stopped' | 'not_active' | 'unsupported'> {

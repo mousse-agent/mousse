@@ -144,6 +144,8 @@ export class FakeClaudeProcess {
   stopTaskFails = false
   /** `stopTask` answers once this settles; a promise that never settles is a stop Claude Code never answers. */
   stopTaskGate: Promise<void> = Promise.resolve()
+  /** A task `stopTask` stopped is reported `stopped`, as Claude Code does; false: Claude Code took the stop but never reports it. */
+  stopTaskReports = true
   /** The ids `cancelAsyncMessage` was asked to drop, in order. */
   readonly cancelAsyncCalls: string[] = []
   /** Whether the process has `cancelAsyncMessage` (an older Claude Code has no per-message cancel). */
@@ -213,6 +215,7 @@ export class FakeClaudeProcess {
   backgroundAnswer: boolean | 'throw' = true
   /** The calls Claude Code runs as a task (`task_started` emitted for them): only these can be moved by id. */
   private readonly taskCalls = new Set<string>()
+  private readonly taskToolIds = new Map<string, string>()
   closed = false
   /** The prompt stream ended (the real process would exit and take its background work with it). */
   inputEnded = false
@@ -279,7 +282,10 @@ export class FakeClaudeProcess {
     for (const frame of frames) {
       if (this.ended) return
       this.trackTasks(frame)
-      if (frame.subtype === 'task_started' && typeof frame.tool_use_id === 'string') this.taskCalls.add(frame.tool_use_id)
+      if (frame.subtype === 'task_started' && typeof frame.tool_use_id === 'string') {
+        this.taskCalls.add(frame.tool_use_id)
+        if (typeof frame.task_id === 'string') this.taskToolIds.set(frame.task_id, frame.tool_use_id)
+      }
       const stamped = frame.user_message_uuids
       if (Array.isArray(stamped)) for (const id of stamped) this.started.add(String(id))
       if (frame.type === 'command_lifecycle' && frame.state === 'started') this.started.add(String(frame.command_uuid))
@@ -416,6 +422,7 @@ export class FakeClaudeProcess {
         this.stoppedTasks.push(taskId)
         await this.stopTaskGate
         if (this.stopTaskFails) throw new Error(`no task ${taskId}`)
+        if (this.stopTaskReports && this.liveTasks.has(taskId)) this.emit({ ...notification(taskId, 'stopped'), tool_use_id: this.taskToolIds.get(taskId) })
       },
       // Like the real process: a message still in the queue is dropped (true); one a turn already took is not (false).
       cancelAsyncMessage: async (uuid: string) => {

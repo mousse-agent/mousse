@@ -300,6 +300,17 @@ describe('the native subagent page', () => {
     expect(host.querySelector('.native-subagent-page')).toBeNull()
   })
 
+  it('keeps the launch provider on a native subagent after the parent model changes', async () => {
+    useAppStore.setState((state) => ({
+      threads: state.threads.map((thread) => ({ ...thread, modelOverride: { llmProvider: 'openai-codex', model: 'gpt' } })),
+      messages: [{ ...messages[0]!, modelSelection: { provider: 'claude-subscription', model: 'sonnet' } }, ...messages.slice(1)]
+    }))
+    useNativeSubagentViewStore.setState({ open: { threadId: 't1', toolCallId: 'a1' } })
+    await act(async () => root.render(createElement(NativeSubagentPage, { threadId: 't1' })))
+    expect(host.querySelector('[data-provider-icon="claude"]')).not.toBeNull()
+    expect(host.querySelector('[data-provider-icon="openai"]')).toBeNull()
+  })
+
   it('closes when another thread is opened', async () => {
     useNativeSubagentViewStore.setState({ open: { threadId: 't1', toolCallId: 'a1' } })
     await act(async () => root.render(createElement(NativeSubagentPage, { threadId: 't1' })))

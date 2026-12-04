@@ -128,7 +128,7 @@ import { GitService } from './git/GitService'
 import { LineEditStatsStore } from './stats/LineEditStatsStore'
 import type { TerminalSendSink } from './terminals/PtyManager'
 import { type MmsOwnerHandle, type MmsOwnerRecord } from './ownership/MmsOwnerLease'
-import { ThreadRuntimeManager } from './runtime/ThreadRuntimeManager'
+import { THREAD_DONE_DELAY_MS, ThreadRuntimeManager } from './runtime/ThreadRuntimeManager'
 import { UnseenDoneStore } from './runtime/UnseenDoneStore'
 import { LiveWorkMarks } from './runtime/LiveWorkMarks'
 import { UserQuestionService } from './orchestrator/UserQuestionService'
@@ -1298,6 +1298,8 @@ export class MmsProfileServices {
       file: join(this.homeDir, 'thread-wakes.json'),
       post: (threadId, payload, key) => { postNote(runEngine, key, payload, threadId) },
       changed: (threadId) => this.orchestrator.backgroundWorkChanged(threadId),
+      // A wake due soon, or on an event that comes without a person, keeps the thread Waiting rather than Done.
+      holding: (threadId, holds) => this.threadRuntimes?.setPendingWakes(threadId, holds),
       threadState: (from, threadId, runId, settled) => wakeThreadState(this.wakeThreadDeps((caller, id) => {
         if (this.orchestrator.mcpToolHost().botRole?.(id)) return false
         return !(this.threads.getThread(id)?.localOnly && !this.threads.getThread(caller)?.localOnly)
@@ -1385,6 +1387,8 @@ export class MmsProfileServices {
     this.orchestrator.setWorkflowChatExecutor(this.platform.workflowChat)
     this.orchestrator.setFeatureFlags(this.config.get().features)
     this.threadRuntimes = new ThreadRuntimeManager()
+    // A thread whose work ended shows Done only once nothing started again for a few seconds (a notice often follows).
+    this.threadRuntimes.setDoneDelay(THREAD_DONE_DELAY_MS)
     this.threadRuntimes.attach({
       threadStore: this.threads,
       orchestrator: this.orchestrator,

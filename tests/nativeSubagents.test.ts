@@ -9,7 +9,7 @@ import {
   readBackgroundNotice
 } from '../src/renderer/chat/adapters/nativeSubagents'
 import { MessageList } from '../src/renderer/chat/components/agent-elements/message-list'
-import { SubagentCardsContext } from '../src/renderer/chat/components/agent-elements/tools/subagent-cards-context'
+import { SubagentCardsContext, SubagentInheritedProviderContext } from '../src/renderer/chat/components/agent-elements/tools/subagent-cards-context'
 import { LINEAGE_CLOSED, LineageList } from '../src/renderer/components/sideCard/LineageSection'
 import { lineageTitle, nativeLineageEntry } from '../src/renderer/components/sideCard/lineageLogic'
 import { BACKGROUND_SUMMARY, type AgentActivityItem } from '../src/shared/agentActivity'
@@ -140,11 +140,12 @@ describe('a thread whose agent starts background agents', () => {
     vi.useRealTimers()
   })
 
-  const show = async (messages: ChatMessage[], live: boolean) => {
+  const show = async (messages: ChatMessage[], live: boolean, inheritedProvider: string | null = null) => {
     const ui = mousseToUIMessages(messages)
     await act(async () => {
-      root.render(createElement(SubagentCardsContext.Provider, { value: collectNativeSubagentCards(ui, live) },
-        createElement(MessageList, { messages: ui, status: chatStatusFromTurn({ phase: 'completed', turnId: RUN }) })))
+      root.render(createElement(SubagentInheritedProviderContext.Provider, { value: inheritedProvider },
+        createElement(SubagentCardsContext.Provider, { value: collectNativeSubagentCards(ui, live) },
+          createElement(MessageList, { messages: ui, status: chatStatusFromTurn({ phase: 'completed', turnId: RUN }) }))))
     })
     return {
       turns: host.querySelectorAll('[data-turn-key]').length,
@@ -163,6 +164,15 @@ describe('a thread whose agent starts background agents', () => {
     nestedCommand('c2', 23, 'a2'),
     reply('r2', 38, 'Three agents are mapping the app.')
   ]
+
+  it('keeps a running card on the provider of the turn that launched it', async () => {
+    const launch = { ...launched[0]!, modelSelection: { provider: 'claude-subscription', model: 'sonnet' } }
+    const next = user('u2', 45, 'Continue', { turnId: 'run:thread:t1:ordinal:2', modelSelection: { provider: 'openai-codex', model: 'gpt' } })
+    await show([launch, ...launched.slice(1), next], true, 'openai-codex')
+    const card = host.querySelector('[data-native-subagent="a1"]')
+    expect(card?.querySelector('[data-provider-icon="claude"]')).not.toBeNull()
+    expect(card?.querySelector('[data-provider-icon="openai"]')).toBeNull()
+  })
 
   it('shows the agents as subagent cards, working while the thread has background work', async () => {
     const view = await show(launched, true)
