@@ -65,6 +65,9 @@ export function ThreadPullRequestCount({ pullRequests, className = '' }: { pullR
   )
 }
 
+/** The most pull requests one hover reads from the host; the rest show what the thread saved. */
+const MAX_LIVE_READS = 5
+
 const STATE_ICONS = { open: GitPullRequest, draft: GitPullRequest, merged: GitMerge, closed: GitPullRequestClosed } as const
 
 const stop = (event: SyntheticEvent) => event.stopPropagation()
@@ -84,7 +87,11 @@ function ThreadPullRequestPopover({ pullRequests, anchorRef, onKeep, onLeave, on
 }) {
   const content = useRef<HTMLDivElement>(null)
   const viewed = useGitPullRequestStore((state) => state.viewedDetails)
-  const identities = useMemo(() => new Map(pullRequests.map((entry) => [entry.url, readsLive(entry) ? pullRequestIdentityOf(entry) : null])), [pullRequests])
+  // At most a few reads per hover, the newest first (a thread saves them oldest first); older ones show as saved.
+  const identities = useMemo(() => {
+    const live = new Set(pullRequests.filter(readsLive).slice(-MAX_LIVE_READS).map((entry) => entry.url))
+    return new Map(pullRequests.map((entry) => [entry.url, live.has(entry.url) ? pullRequestIdentityOf(entry) : null]))
+  }, [pullRequests])
   useEffect(() => {
     for (const identity of identities.values()) if (identity) void refreshViewedPullRequest(identity)
   }, [identities])
@@ -93,7 +100,9 @@ function ThreadPullRequestPopover({ pullRequests, anchorRef, onKeep, onLeave, on
     return identity ? viewed[pullRequestIdentityKey(identity)]?.detail : null
   })
   const lines = groups.flatMap((group) => group.lines)
-  const style = useFloatingPosition({ open: true, anchorRef, contentRef: content, placement: 'right-start', gap: 10, deps: [lines.length] })
+  // What the host's read adds (checks, review, a longer title) changes the height: place it again then.
+  const shape = lines.map((line) => [line.title, line.state, line.checks?.label, line.review?.label, line.changedAt].join('\u0000')).join('\u0001')
+  const style = useFloatingPosition({ open: true, anchorRef, contentRef: content, placement: 'right-start', gap: 10, deps: [shape] })
   useEffect(() => {
     const escape = (event: KeyboardEvent) => { if (event.key === 'Escape') onClose() }
     // Only a scroll that moves the row (the sidebar's list), not one inside the pop-up.
@@ -121,7 +130,11 @@ function ThreadPullRequestPopover({ pullRequests, anchorRef, onKeep, onLeave, on
         onClick={stop}
         onDoubleClick={stop}
         onContextMenu={stop}
-        onKeyDown={stop}
+        onKeyDown={(event) => {
+          // The row never sees a key pressed here, so Escape closes the pop-up here, not through the document.
+          event.stopPropagation()
+          if (event.key === 'Escape') onClose()
+        }}
         onDragStart={stop}
       >
         <div className="threads-sidebar-pr-popover-head">

@@ -258,3 +258,26 @@ it('resting on the pull request count opens a list of them, newest first with th
     vi.useRealTimers()
   }
 })
+
+it('Escape on a pull request line closes the pop-up, and one hover reads at most five open pull requests, the newest', async () => {
+  vi.useFakeTimers()
+  const view = vi.fn(async () => { throw new Error('offline') })
+  ;(window as unknown as { mousse: Record<string, unknown> }).mousse.pullRequests = { view }
+  try {
+    const many = Array.from({ length: 7 }, (_, index) => ({ number: 20 + index, url: url(20 + index), nameWithOwner: 'acme/app', title: `Change ${20 + index}`, state: 'open' as const }))
+    show('threads')
+    act(() => useAppStore.getState().setThreads(threads.map((entry) => entry.id === 'a' ? { ...entry, pullRequests: many } : entry)))
+    const target = count('a')!
+    act(() => { row('a').dispatchEvent(new PointerEvent('pointerout', { bubbles: true, pointerType: 'mouse', relatedTarget: target })) })
+    act(() => { target.dispatchEvent(new PointerEvent('pointerover', { bubbles: true, pointerType: 'mouse', relatedTarget: row('a') })) })
+    await act(async () => { await vi.advanceTimersByTimeAsync(400) })
+    for (let i = 0; i < 4; i++) await act(async () => { await vi.advanceTimersByTimeAsync(10) })
+    expect(view.mock.calls.map(([identity]) => (identity as { number: number }).number).sort()).toEqual([22, 23, 24, 25, 26])
+    const popover = () => document.querySelector('.threads-sidebar-pr-popover')
+    const line = popover()!.querySelector<HTMLButtonElement>('.threads-sidebar-pr-popover-line')!
+    act(() => { line.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
+    expect(popover()).toBeNull()
+  } finally {
+    vi.useRealTimers()
+  }
+})
