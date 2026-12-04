@@ -28,6 +28,14 @@ describe('linkBotPaths', () => {
     ['a folder with its closing separator, then a full stop', 'It is in /home/me/.mousse/net/.', `It is in ${link('/home/me/.mousse/net')}.`],
     ['a code span that is one folder, with spaces and a closing separator', '`C:\\My keys\\net\\`', link('C:\\My keys\\net')],
     ['a drive alone is not a file', 'Free space on C:\\ is low', 'Free space on C:\\ is low'],
+    ['an angle-bracketed link target stays as written', `[skill.zip](<${FILES}\\skill.zip>)`, `[skill.zip](<${FILES}\\skill.zip>)`],
+    ['a link target after a space stays as written', `[skill.zip]( ${FILES}\\skill.zip)`, `[skill.zip]( ${FILES}\\skill.zip)`],
+    ['a code-span link target stays as written', `[skill.zip](\`${FILES}\\skill.zip\`)`, `[skill.zip](\`${FILES}\\skill.zip\`)`],
+    ['a path in a link’s text stays as written', `[Download ${FILES}\\skill.zip](https://example.com/a)`, `[Download ${FILES}\\skill.zip](https://example.com/a)`],
+    ['an image with an angle-bracketed target stays as written', `![shot](<${FILES}\\shot.png>)`, `![shot](<${FILES}\\shot.png>)`],
+    ['a link with parentheses and a title stays as written', `[a](C:/x/(1)/a.md "A") and ${FILES}\\b.md`, `[a](C:/x/(1)/a.md "A") and ${link(`${FILES}\\b.md`)}`],
+    ['paths beside a link still link', `${FILES}\\a.md [b](<${FILES}\\b.md>) \`${FILES}\\c.md\``, `${link(`${FILES}\\a.md`)} [b](<${FILES}\\b.md>) ${link(`${FILES}\\c.md`)}`],
+    ['brackets that are not a link do not stop links', `[note] ${FILES}\\a.md`, `[note] ${link(`${FILES}\\a.md`)}`],
     ['a list item keeps its marker', `- ${FILES}\\a.png`, `- ${link(`${FILES}\\a.png`)}`]
   ]
   it.each(rows)('%s', (_what, written, read) => {

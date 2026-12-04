@@ -6,7 +6,24 @@ import { createContext, useContext } from 'react'
  * its words names a file there, never one here: it shows as plain text, and a picture in the bot's files folder there is
  * read from that computer, named `computer` when one can't be.
  */
-export interface BotFilesHost { botId: string; open(path: string): void; failed?(message: string): void; remote?: boolean; computer?: string }
+export interface BotFilesHost { botId: string; open(path: string): void; failed?(message: string): void; remote?: boolean; computer?: string; filesFolder?: string | null }
+
+/**
+ * A relative path a bot links (`notes/plan.md`) as a file in its files folder, or null when there is no folder or the
+ * path leaves it (`../secret.txt`) or is not relative.
+ */
+export function resolveInBotFolder(folder: string | null | undefined, path: string): string | null {
+  if (!folder || !path || /^(?:[a-zA-Z]:|[\\/~])/.test(path)) return null
+  const parts: string[] = []
+  for (const part of path.split(/[\\/]+/)) {
+    if (!part || part === '.') continue
+    if (part === '..') { if (!parts.pop()) return null; continue }
+    parts.push(part)
+  }
+  if (!parts.length) return null
+  const separator = folder.includes('\\') ? '\\' : '/'
+  return `${folder.replace(/[\\/]+$/, '')}${separator}${parts.join(separator)}`
+}
 
 export const BotFilesContext = createContext<BotFilesHost | null>(null)
 

@@ -75,8 +75,61 @@ function linkProse(prose: string): string {
   })
 }
 
-/** One line outside fenced code: code spans stay as written unless one is a whole path; the prose between gets links. */
+/** Where the Markdown link or image whose `[` is at `open` ends, past its `)`; -1 when none starts there. */
+function linkEnd(line: string, open: number): number {
+  let depth = 0
+  let at = open
+  for (; at < line.length; at += 1) {
+    const char = line[at]
+    if (char === '\\') { at += 1; continue }
+    if (char === '`') {
+      // A code span in the text is passed whole: a bracket in it does not count.
+      let run = 1
+      while (line[at + run] === '`') run += 1
+      const close = line.indexOf('`'.repeat(run), at + run)
+      if (close < 0) return -1
+      at = close + run - 1
+      continue
+    }
+    if (char === '[') depth += 1
+    else if (char === ']' && (depth -= 1) === 0) break
+  }
+  if (at >= line.length || line[at + 1] !== '(') return -1
+  // The destination, `<…>` or with balanced parentheses, then an optional title, then `)`.
+  let parens = 0
+  let angled = false
+  for (at += 2; at < line.length; at += 1) {
+    const char = line[at]
+    if (angled) { if (char === '>') angled = false; continue }
+    if (char === '<') angled = true
+    else if (char === '"' || char === "'") {
+      const close = line.indexOf(char, at + 1)
+      if (close < 0) return -1
+      at = close
+    } else if (char === '(') parens += 1
+    else if (char === ')' && (parens -= 1) < 0) return at + 1
+  }
+  return -1
+}
+
+/** One line outside fenced code: a Markdown link or image stays as written; the rest gets links (`linkSpans`). */
 function linkLine(line: string): string {
+  let out = ''
+  let from = 0
+  for (let at = line.indexOf('['); at >= 0; at = line.indexOf('[', at + 1)) {
+    if (at > 0 && line[at - 1] === '\\') continue
+    const end = linkEnd(line, at)
+    if (end < 0) continue
+    const start = at > 0 && line[at - 1] === '!' ? at - 1 : at
+    out += linkSpans(line.slice(from, start)) + line.slice(start, end)
+    from = end
+    at = end - 1
+  }
+  return out + linkSpans(line.slice(from))
+}
+
+/** Text outside Markdown links: code spans stay as written unless one is a whole path; the prose between gets links. */
+function linkSpans(line: string): string {
   let out = ''
   let at = 0
   while (at < line.length) {
