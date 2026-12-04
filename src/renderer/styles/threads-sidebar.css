@@ -502,7 +502,7 @@
 
 .threads-sidebar-thread-sub :is(.threads-sidebar-card-status, .threads-sidebar-card-age) {
   margin-left: 0;
-  font-size: 11px;
+  font-size: 10.5px;
   line-height: 14px;
 }
 
@@ -677,7 +677,7 @@ html[data-theme='high-contrast'] .threads-sidebar-thread.threads-sidebar-card.pr
   gap: 6px;
   min-width: 0;
   color: var(--text-secondary);
-  font-size: 11px;
+  font-size: 10.5px;
   line-height: 1.3;
 }
 
@@ -1000,12 +1000,6 @@ html[data-theme='high-contrast'] .threads-sidebar-thread.threads-sidebar-card.pr
   align-items: center;
   gap: 4px;
   min-width: 0;
-  font-size: 10px;
-}
-
-.threads-sidebar-card-device svg {
-  width: 10px;
-  height: 10px;
 }
 
 .threads-sidebar-card-device + svg {
@@ -1705,7 +1699,7 @@ html .threads-context-menu-item[aria-disabled='true']:hover:not(:focus-visible) 
   gap: 6px;
   min-width: 0;
   color: var(--text-secondary);
-  font-size: 11px;
+  font-size: 10.5px;
   line-height: 14px;
 }
 
@@ -1808,7 +1802,7 @@ html .threads-context-menu-item[aria-disabled='true']:hover:not(:focus-visible) 
   gap: 3px;
   flex-shrink: 0;
   color: var(--text-secondary);
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 500;
   font-variant-numeric: tabular-nums;
   line-height: 1;
