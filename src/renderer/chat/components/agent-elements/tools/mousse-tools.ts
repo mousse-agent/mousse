@@ -30,6 +30,7 @@ const VERBS = {
   answer: ["answering", "answered"],
   archive: ["archiving", "archived"],
   ask: ["asking", "asked"],
+  attach: ["attaching", "attached"],
   cancel: ["cancelling", "cancelled"],
   change: ["changing", "changed"],
   check: ["checking", "checked"],
@@ -183,6 +184,7 @@ const TOOLS: Record<string, readonly [Verb, string]> = {
   publish_applet: ["publish", "an applet"],
   read_applet: ["read", "an applet"],
   preview_applet: ["preview", "an applet"],
+  files_attach: ["attach", "files to the reply"],
   // The web, the browser, the look, Git and the profiler
   web_search: ["search", "the web"],
   web_fetch: ["read", "a web page"],

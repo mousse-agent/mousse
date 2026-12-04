@@ -131,7 +131,7 @@ export function analyzeAssistantMessage(
       if (part.text) return notGroupable;
       continue;
     }
-    if (isRecord(part) && (part.type === "data-applet" || part.type === "data-applet-pending")) return notGroupable;
+    if (isRecord(part) && (part.type === "data-applet" || part.type === "data-applet-pending" || part.type === "data-handed-files")) return notGroupable;
     if (isErrorPart(part)) return notGroupable;
     if (!isV5ToolPart(part)) continue;
     if (part.type === "tool-TaskOutput") continue;
