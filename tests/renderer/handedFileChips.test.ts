@@ -68,3 +68,27 @@ describe('handed files under a reply', () => {
     expect(chips()).toHaveLength(0)
   })
 })
+
+describe('the file menu of a handed file', () => {
+  const openButton = () => host.querySelector<HTMLButtonElement>('button[aria-label="Open report.pdf"]')!
+  const menu = () => document.querySelector('[role="menu"][aria-label="File actions"]')
+  const escape = () => act(() => { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
+
+  it('opens on a right-click anywhere on the chip, and gives focus back to the chip when it closes', () => {
+    show({ handedFiles: [file('report.pdf', 'C:\work\report.pdf')] })
+    act(() => { openButton().dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 10, clientY: 10 })) })
+    expect(menu()?.textContent).toContain('Copy path')
+    escape()
+    expect(menu()).toBeNull()
+    expect(document.activeElement).toBe(openButton())
+  })
+
+  it('opens from the keyboard on the focused chip', () => {
+    show({ handedFiles: [file('report.pdf', 'C:\work\report.pdf')] })
+    act(() => openButton().focus())
+    act(() => { openButton().dispatchEvent(new KeyboardEvent('keydown', { key: 'ContextMenu', bubbles: true, cancelable: true })) })
+    expect(menu()).not.toBeNull()
+    escape()
+    expect(document.activeElement).toBe(openButton())
+  })
+})

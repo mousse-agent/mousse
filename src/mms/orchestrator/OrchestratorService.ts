@@ -18190,11 +18190,17 @@ export class OrchestratorService extends EventEmitter {
         return this.stageableApplet(session.threadId, session.messages, value, stagedApplets)
       } : undefined
       // `files_attach`: a thread's turn only (a bot's chat does not show a reply's files yet). A relative path is read from
-      // the thread's folder.
+      // the thread's folder. Calls are checked one at a time, each against what the ones before it staged, so two at once
+      // never go past the reply's limit or stage the same file twice.
+      let attaching: Promise<unknown> = Promise.resolve()
       const onAttachFiles = opts?.bot ? undefined : (args: Record<string, unknown>) => {
-        const { files, answer } = checkHandedFiles(args, { ...(session.projectCwd ? { folder: session.projectCwd } : {}), held: stagedFiles })
-        stagedFiles.push(...files)
-        return answer
+        const checked = attaching.then(async () => {
+          const { files, answer } = await checkHandedFiles(args, { ...(session.projectCwd ? { folder: session.projectCwd } : {}), held: stagedFiles })
+          stagedFiles.push(...files)
+          return answer
+        })
+        attaching = checked.catch(() => undefined)
+        return checked
       }
       // The applets this thread shows, a bot's thread's included.
       const onReadApplet = this.appletStore

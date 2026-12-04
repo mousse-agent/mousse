@@ -23,6 +23,8 @@ export type FileAttachmentProps = {
   title?: string;
   /** A file chip that opens the file: its name and icon become a button. */
   onOpen?: () => void;
+  /** Handlers on the button that opens the file (a context menu): it is focusable, so focus can return to it. */
+  openButtonProps?: Pick<React.ButtonHTMLAttributes<HTMLButtonElement>, "onContextMenu" | "onKeyDown">;
   /** A pasted text kept as a file: a button puts it into the message box instead. */
   onInsertText?: () => void;
   onRemove?: () => void;
@@ -136,6 +138,7 @@ export function FileAttachment({
   videoFile,
   title,
   onOpen,
+  openButtonProps,
   onInsertText,
   onRemove,
   onDragStart,
@@ -222,6 +225,7 @@ export function FileAttachment({
             <button
               type="button"
               className="absolute inset-0 rounded-[inherit] cursor-pointer hover:bg-an-foreground/5"
+              {...openButtonProps}
               aria-label={`Open ${filename}`}
               title={title ?? filename}
               onClick={(event) => {
@@ -288,6 +292,7 @@ export function FileAttachment({
             <button
               type="button"
               className="absolute inset-0 rounded-[inherit] cursor-pointer hover:bg-an-foreground/5"
+              {...openButtonProps}
               aria-label={`Open ${filename}`}
               title={title ?? filename}
               onClick={(event) => {

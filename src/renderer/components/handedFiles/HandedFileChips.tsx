@@ -19,8 +19,10 @@ export function isHandedFilesPart(value: unknown): value is { type: 'data-handed
 function HandedFileChip({ file, threadId }: { file: HandedFile; threadId: string | null }) {
   const { bind, menu } = useFileLinkMenu(file.path)
   return (
-    <div role="listitem" {...bind}>
+    <div role="listitem">
+      {/* The menu opens from the chip's button, which covers the chip, so focus goes back to it when the menu closes. */}
       <FileAttachment
+        openButtonProps={bind}
         id={file.id}
         filename={file.name}
         size={file.size}

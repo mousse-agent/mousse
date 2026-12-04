@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
-import { closeSync, fstatSync, openSync, readSync, statSync } from 'node:fs'
+import { constants } from 'node:fs'
+import { open, stat, type FileHandle } from 'node:fs/promises'
 import { basename, isAbsolute, resolve } from 'node:path'
 import {
   handedFileType,
@@ -42,19 +43,19 @@ function wantedFiles(args: Record<string, unknown>): Wanted[] {
     if (path.length > MAX_HANDED_FILE_PATH_CHARS) throw new HandedFilesArgumentsError(`A path is at most ${MAX_HANDED_FILE_PATH_CHARS} characters.`)
     if (name !== undefined && typeof name !== 'string') throw new HandedFilesArgumentsError('name is text.')
     if (caption !== undefined && typeof caption !== 'string') throw new HandedFilesArgumentsError('caption is text.')
-    return { path: path.trim(), ...(name?.trim() ? { name: name.trim() } : {}), ...(caption?.trim() ? { caption: caption.trim() } : {}) }
+    return { path, ...(name?.trim() ? { name: name.trim() } : {}), ...(caption?.trim() ? { caption: caption.trim() } : {}) }
   })
 }
 
 /** Opened and read: the file's record, or why it can't be handed over. */
-function recordOf(path: string, wanted: Wanted, newId: () => string): HandedFile | string {
-  let fd: number
+async function recordOf(path: string, wanted: Wanted, newId: () => string): Promise<HandedFile | string> {
+  let handle: FileHandle
   try {
-    // Looked at before it is opened: opening a pipe would wait for a writer.
-    const found = statSync(path)
+    // Looked at before it is opened, and opened without waiting (where the system can), so a pipe never holds the call.
+    const found = await stat(path)
     if (found.isDirectory()) return 'That is a folder. Attach the files in it instead.'
     if (!found.isFile()) return 'That is not a regular file.'
-    fd = openSync(path, 'r')
+    handle = await open(path, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0))
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code
     if (code === 'ENOENT' || code === 'ENOTDIR') return 'There is no file at that path.'
@@ -62,20 +63,21 @@ function recordOf(path: string, wanted: Wanted, newId: () => string): HandedFile
     return 'That file can\'t be opened for reading.'
   }
   try {
-    const stat = fstatSync(fd)
-    if (stat.isDirectory()) return 'That is a folder. Attach the files in it instead.'
-    if (!stat.isFile()) return 'That is not a regular file.'
-    const head = Buffer.alloc(Math.min(HEAD_BYTES, stat.size))
-    if (head.length) readSync(fd, head, 0, head.length, 0)
+    // What was opened is checked again: something else may have taken the path since it was looked at.
+    const opened = await handle.stat()
+    if (opened.isDirectory()) return 'That is a folder. Attach the files in it instead.'
+    if (!opened.isFile()) return 'That is not a regular file.'
+    const head = Buffer.alloc(Math.min(HEAD_BYTES, opened.size))
+    if (head.length) await handle.read(head, 0, head.length, 0)
     const name = (wanted.name ?? basename(path)).slice(0, MAX_HANDED_FILE_NAME_CHARS)
     return {
-      id: newId(), name, path, size: stat.size, modifiedAt: stat.mtime.toISOString(), type: handedFileType(basename(path), head),
+      id: newId(), name, path, size: opened.size, modifiedAt: opened.mtime.toISOString(), type: handedFileType(basename(path), head),
       ...(wanted.caption ? { caption: wanted.caption.slice(0, MAX_HANDED_FILE_CAPTION_CHARS) } : {})
     }
   } catch {
     return 'That file can\'t be read.'
   } finally {
-    closeSync(fd)
+    await handle.close().catch(() => undefined)
   }
 }
 
@@ -83,10 +85,10 @@ function recordOf(path: string, wanted: Wanted, newId: () => string): HandedFile
  * Checks a `files_attach` call against the files the reply already holds (`held`). A relative path is read from `folder`
  * (the thread's), and refused without one. Throws `HandedFilesArgumentsError` for arguments that name no files.
  */
-export function checkHandedFiles(
+export async function checkHandedFiles(
   args: Record<string, unknown>,
   input: { folder?: string; held: readonly HandedFile[]; newId?: () => string }
-): { files: HandedFile[]; answer: HandedFilesAnswer } {
+): Promise<{ files: HandedFile[]; answer: HandedFilesAnswer }> {
   const newId = input.newId ?? (() => `hf_${randomUUID()}`)
   const files: HandedFile[] = []
   const answer: HandedFilesAnswer = { attached: [], refused: [] }
@@ -97,7 +99,7 @@ export function checkHandedFiles(
     const path = resolve(input.folder ?? '', wanted.path)
     if (taken.has(path)) { refuse('That file is already attached to this reply.'); continue }
     if (input.held.length + files.length >= MAX_HANDED_FILES) { refuse(`This reply already holds ${MAX_HANDED_FILES} files.`); continue }
-    const record = recordOf(path, wanted, newId)
+    const record = await recordOf(path, wanted, newId)
     if (typeof record === 'string') { refuse(record); continue }
     taken.add(path)
     files.push(record)

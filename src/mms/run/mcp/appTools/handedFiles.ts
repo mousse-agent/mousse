@@ -39,11 +39,11 @@ export function handedFileTools(): MousseTool[] {
       const count = Array.isArray(args.files) ? args.files.length : 0
       return count === 1 ? 'Attach a file' : `Attach ${count} files`
     },
-    handler: (args, ctx) => {
+    handler: async (args, ctx) => {
       const attach = ctx.turn.onAttachFiles
       if (!attach || ctx.turn.bot) throw new Error('Unknown tool: files_attach')
       try {
-        const answer = attach(args)
+        const answer = await attach(args)
         if (!answer.attached.length) {
           return refused('failed', `Nothing was attached. ${answer.refused.map((file) => `${file.path}: ${file.reason}`).join(' ')}`, { retry: 'after_change' })
         }

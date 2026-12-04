@@ -72,4 +72,18 @@ describe('files_attach from a vendor turn', () => {
     expect(holder?.role).toBe('assistant')
     expect(holder?.handedFiles?.map((file) => file.path)).toEqual([report])
   })
+
+  it('checks calls made at once one after the other, so the same file is never attached twice', async () => {
+    let results: ToolCallResult[] = []
+    const vendor = new VendorAdapter(async ({ mcp }) => {
+      results = await Promise.all([1, 2].map((id) => callTool(mcp!, 'files_attach', { files: [{ path: report }] }, { id })))
+      return 'Here is the report.'
+    })
+    d = await vendorDaemon([vendor])
+    await d.send('Write the report')
+
+    expect(results.filter((result) => !result.isError)).toHaveLength(1)
+    expect(refusalOf(results.find((result) => result.isError)!)?.message).toContain('That file is already attached to this reply.')
+    expect(replies().at(-1)?.handedFiles?.map((file) => file.path)).toEqual([report])
+  })
 })
