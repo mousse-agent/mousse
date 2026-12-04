@@ -393,6 +393,17 @@
 }
 
 .bgi-line {
+  min-width: 0;
+  border-radius: 12px;
+  transition: background var(--ui-dur) ease;
+}
+
+/* A command shown in full: the whole line, its command too, on the hover fill. */
+.bgi-line[data-expanded] {
+  background: var(--ui-hover);
+}
+
+.bgi-line-row {
   position: relative;
   display: flex;
   align-items: center;
@@ -406,7 +417,7 @@
   gap: 11px;
   min-width: 0;
   min-height: 48px;
-  padding: 0 38px 0 8px;
+  padding: 7px 38px 7px 8px;
   border: 0;
   border-radius: 12px;
   background: transparent;
@@ -416,16 +427,12 @@
   transition: background var(--ui-dur) ease;
 }
 
-/* Room for the actions that show on hover: Copy and Stop take two buttons. */
-.bgi-line[data-actions='2'] > .bgi-line-main {
-  padding-right: 66px;
-}
 
 button.bgi-line-main {
   cursor: pointer;
 }
 
-.bgi-line:hover > .bgi-line-main {
+.bgi-line:not([data-expanded]) > .bgi-line-row:hover > .bgi-line-main {
   background: var(--ui-hover);
 }
 
@@ -448,13 +455,18 @@ button.bgi-line-main:active {
   min-width: 0;
 }
 
+/* Wraps rather than cut a name short; past two lines, its tooltip has the rest. */
 .bgi-line-title {
+  display: -webkit-box;
   min-width: 0;
   overflow: hidden;
   font-size: 13px;
   font-weight: 550;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
 }
 
 .bgi-line-detail {
@@ -500,11 +512,11 @@ button.bgi-line-main:active {
   transition: opacity var(--ui-dur) ease;
 }
 
-.bgi-line:is(:hover, :focus-within) > .bgi-line-actions {
+.bgi-line-row:is(:hover, :focus-within) > .bgi-line-actions {
   opacity: 1;
 }
 
-.bgi-line[data-actions]:is(:hover, :focus-within) .bgi-line-go {
+.bgi-line-row[data-actions]:is(:hover, :focus-within) .bgi-line-go {
   opacity: 0;
 }
 
@@ -526,7 +538,80 @@ button.bgi-line-main:active {
     opacity: 1;
   }
 
-  .bgi-line[data-actions] .bgi-line-go {
+  /* The actions always show: room for both, beside what the line is doing. */
+  .bgi-line-row[data-actions='2'] > .bgi-line-main {
+    padding-right: 66px;
+  }
+
+  .bgi-line-row[data-actions] .bgi-line-go {
     display: none;
   }
+}
+
+/*
+ * What a command, monitor or hold is doing, over how long: "Running" above "5m 12s". Lined up down the list; on hover,
+ * the line's Copy and Stop take its place (where nothing hovers, they always show beside it).
+ */
+.bgi-state {
+  display: flex;
+  flex: 0 0 auto;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 1px;
+  white-space: nowrap;
+  transition: opacity var(--ui-dur) ease;
+}
+
+.bgi-line-row[data-actions]:is(:hover, :focus-within) .bgi-state {
+  opacity: 0;
+}
+
+@media (hover: none) {
+  .bgi-line-row[data-actions]:is(:hover, :focus-within) .bgi-state {
+    opacity: 1;
+  }
+}
+
+.bgi-status {
+  color: var(--text-primary);
+  font-size: 12px;
+}
+
+/*
+ * The whole command, under the line it belongs to, lined up with its title. It grows open and folds shut: its row goes
+ * from nothing to its height. Folded, it is hidden once it has finished folding, so it is not read or reached by Tab.
+ */
+.bgi-line-full {
+  display: grid;
+  grid-template-rows: 0fr;
+  visibility: hidden;
+  transition:
+    grid-template-rows calc(220ms * var(--ui-motion-scale, 1)) cubic-bezier(0.2, 0.8, 0.2, 1),
+    visibility 0s calc(220ms * var(--ui-motion-scale, 1));
+}
+
+.bgi-line-full[data-open] {
+  grid-template-rows: 1fr;
+  visibility: visible;
+  transition: grid-template-rows calc(220ms * var(--ui-motion-scale, 1)) cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.bgi-line-full-inner {
+  min-height: 0;
+  overflow: hidden;
+}
+
+.bgi-line-full-inner > .background-work-command {
+  margin: 0 8px 8px 49px;
+  opacity: 0;
+  transition: opacity calc(160ms * var(--ui-motion-scale, 1)) ease;
+}
+
+.bgi-line-full[data-open] .background-work-command {
+  opacity: 1;
+}
+
+/* Opened to be read: up to ten lines before it scrolls. */
+.bgi-line-full .background-work-command-text {
+  max-height: calc(10 * 18px + 6px);
 }

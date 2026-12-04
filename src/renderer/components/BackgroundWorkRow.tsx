@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useRef, useState, type ComponentType, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ComponentType } from 'react'
 import { Activity, Bell, ChevronDown, ChevronRight, Clock, Repeat, Stop, Terminal, X } from '../lib/icons'
 import { isRunningSubagent, type SubagentSummary } from '../../shared/subagents'
 import {
@@ -16,9 +16,6 @@ import {
 } from '../../shared/backgroundWork'
 import type { SubagentCardModel } from '../chat/adapters/subagentCards'
 import { formatElapsed, isCardRunning } from '../chat/components/agent-elements/tools/subagent-card-logic'
-import { CopyIconButton } from '../chat/components/agent-elements/tools/copy-icon-button'
-import { codeHighlighter } from '../chat/components/agent-elements/code-highlighter'
-import { linePieces } from '../chat/components/agent-elements/code-colours'
 import { lineageModelLabel, lineageStatusLabel, lineageSubagentName, nativeSubagentLabel } from './sideCard/lineageLogic'
 import { subagentBadgeTone, subagentIconId, type SubagentBadgeTone } from './subagentStatus'
 import { SubagentAvatar, useThreadProviderId } from './SubagentAvatar'
@@ -30,6 +27,7 @@ import { useNewDay } from '../hooks/useNewDay'
 import { samePlainData, useAppStore } from '../stores/appStore'
 import { BANNER_MAX_DEPTH, collectNeedingInput, type NeedingInput } from './subagentBannerLogic'
 import { BackgroundWorkIsland } from './BackgroundWorkIsland'
+import { BackgroundCommandBlock } from './BackgroundCommand'
 import { describeSchedule, relativeWhen } from '../../shared/scheduleLabel'
 import './subagentComposerBanner.css'
 import './backgroundWorkRow.css'
@@ -56,7 +54,7 @@ export interface BackgroundLine {
   lastLine?: string
   /** What it is doing or waits for, under its title: a subagent's state, a wake-up's time, a monitor's address. */
   note?: string
-  /** When it started (ms), for the running time a subagent line shows. */
+  /** When it started (ms), for the running time a subagent, a command, a monitor or a hold shows. */
   since?: number
   /** A wake-up due at a time: when it was set and when it is due (ms), for its countdown. */
   due?: { from: number; at: number }
@@ -187,6 +185,8 @@ export function backgroundLines(
         ...(wakes ? { note: wakes } : item.url ? { note: item.url } : {}),
         // Only a wake-up due at a time counts down: one waiting for an event may come any time before its `until`.
         ...(item.kind === 'wake' && !item.waitsFor && from !== undefined && at !== undefined && at > from ? { due: { from, at } } : {}),
+        // What runs or waits says how long it has; a wake-up says when it is due instead.
+        ...(item.kind !== 'wake' && from !== undefined ? { since: from } : {}),
         ...(item.command ? { command: item.command } : {}),
         stop: () => actions.stopItem(item.id)
       }
@@ -332,43 +332,6 @@ function LineMark({ mark }: { mark: BackgroundLineMark }) {
   )
 }
 
-type CommandTokens = ReturnType<typeof codeHighlighter.highlight>
-
-/** One line of a command: its text in the chat's code colours once they are known, plain until then. */
-function commandLine(text: string, tokens: NonNullable<CommandTokens>['tokens'][number] | undefined): ReactNode {
-  const pieces = tokens ? linePieces(tokens, text) : null
-  if (!pieces) return text
-  return pieces.map((piece, index) => (piece.colour ? <span key={index} className={piece.colour}>{piece.text}</span> : piece.text))
-}
-
-/** A command as the terminal panel shows one: on its background, after a prompt, in the chat's code colours, with Copy. */
-function CommandBlock({ command }: { command: string }) {
-  const [tokens, setTokens] = useState<CommandTokens>(null)
-  useEffect(() => {
-    let current = true
-    setTokens(codeHighlighter.highlight({ code: command, language: 'shellscript' as never, themes: codeHighlighter.getThemes() }, (later) => {
-      if (current) setTokens(later)
-    }))
-    return () => {
-      current = false
-    }
-  }, [command])
-  return (
-    <span className="background-work-command">
-      <span className="background-work-prompt" aria-hidden="true">$</span>
-      <span className="background-work-command-text">
-        {command.split('\n').map((text, index) => (
-          <Fragment key={index}>
-            {index > 0 && '\n'}
-            {commandLine(text, tokens?.tokens[index])}
-          </Fragment>
-        ))}
-      </span>
-      <CopyIconButton text={command} label="Copy command" />
-    </span>
-  )
-}
-
 /** The current time every second while `enabled`, for running times. */
 export function useBackgroundWorkNow(enabled: boolean): number {
   const [now, setNow] = useState(() => Date.now())
@@ -436,7 +399,7 @@ export function BackgroundWorkRowView({ headline, lines, open, onToggle, onStopA
                     <span className="background-work-title">{line.title}</span>
                     {line.detail && <span className="background-work-detail">{line.detail}</span>}
                   </span>
-                  {line.command && <CommandBlock command={line.command} />}
+                  {line.command && <BackgroundCommandBlock command={line.command} />}
                   {line.lastLine && <span className="background-work-output">{line.lastLine}</span>}
                 </span>
                 {elapsed ? <span className="background-work-elapsed">{elapsed}</span> : <span className="background-work-kind">{line.kind}</span>}

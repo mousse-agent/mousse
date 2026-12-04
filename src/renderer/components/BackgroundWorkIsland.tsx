@@ -6,6 +6,7 @@ import { Turning } from '../lib/turning'
 import { formatElapsed } from '../chat/components/agent-elements/tools/subagent-card-logic'
 import { CopyIconButton } from '../chat/components/agent-elements/tools/copy-icon-button'
 import type { BackgroundLine, BackgroundMarkKind } from './BackgroundWorkRow'
+import { BackgroundCommandBlock } from './BackgroundCommand'
 import './backgroundWorkIsland.css'
 
 /** How long the closed island shows one line before the next. */
@@ -57,6 +58,20 @@ export function lineTime(line: BackgroundLine, now: number | undefined): string 
  */
 export function islandNote(line: BackgroundLine): string {
   return (line.mark.kind === 'avatar' || line.mark.kind === 'wake' || line.mark.kind === 'schedule' || line.finished) && line.note ? line.note : line.kind
+}
+
+/**
+ * What a command, a monitor or a hold is doing, beside its time in the open list: a command runs, a monitor watches, a
+ * hold waits. None for a subagent, a wake-up or a job (their note says it), or for a task that finished.
+ */
+export function lineStatus(line: BackgroundLine): string | null {
+  if (line.finished) return null
+  switch (line.mark.kind) {
+    case 'command': return 'Running'
+    case 'monitor': return 'Watching'
+    case 'waiting': return 'Waiting'
+    default: return null
+  }
 }
 
 /** Most subagents the open list shows before a "N more subagents" line that shows the rest. */
@@ -162,43 +177,78 @@ function SubagentsShown({ agents, asking, now }: { agents: readonly BackgroundLi
   )
 }
 
-/** One line of the open island: its ring, title, what it does or runs, its time, and on hover Copy, Stop or Open. */
-function IslandLine({ line, now }: { line: BackgroundLine; now: number }) {
+/**
+ * One line of the open island: its ring, title, what it runs (or does), what it is doing and for how long, and on hover
+ * Copy and Stop. A subagent's line opens it; a command's line opens in place to its whole command, wrapped and coloured.
+ */
+function IslandLine({ line, now, expanded, onExpand }: { line: BackgroundLine; now: number; expanded: boolean; onExpand: () => void }) {
   const time = lineTime(line, now)
+  const status = lineStatus(line)
+  const expands = !line.open && !!line.command
+  const commandId = `bgi-command-${line.key}`
+  // The whole command is built (and coloured) only once it is first opened; it then stays, so it can fold shut.
+  const [opened, setOpened] = useState(expanded)
+  if (expanded && !opened) setOpened(true)
   const body = (
     <>
       <WorkRing line={line} size={30} now={now} />
       <span className="bgi-line-text">
         <span className="bgi-line-heading">
-          <span className="bgi-line-title">{line.title}</span>
+          <span className="bgi-line-title" title={line.title}>{line.title}</span>
           {line.detail && <span className="bgi-line-detail">{line.detail}</span>}
         </span>
-        {line.command
-          ? <span className="bgi-line-command" title={line.command}>{line.command}</span>
+        {line.command && !expanded
+          ? <span className="bgi-line-command">{line.command}</span>
           : <span className="bgi-line-note">{line.note ?? line.kind}</span>}
       </span>
-      {time && <span className="bgi-time">{time}</span>}
+      {(status || time) && (
+        <span className="bgi-state">
+          {status && <span className="bgi-status">{status}</span>}
+          {time && <span className="bgi-time">{time}</span>}
+        </span>
+      )}
     </>
   )
   return (
-    <li className="bgi-line" title={line.tooltip} data-actions={(line.command ? 1 : 0) + (line.stop ? 1 : 0) || undefined}>
-      {line.open ? (
-        <button type="button" className="bgi-line-main" aria-label={line.tooltip} onClick={line.open}>
-          {body}
-          <ChevronRight size={14} className="bgi-line-go" aria-hidden="true" />
-        </button>
-      ) : (
-        <span className="bgi-line-main">{body}</span>
-      )}
-      {(line.command || line.stop) && (
-        <span className="bgi-line-actions">
-          {line.command && <CopyIconButton text={line.command} label="Copy command" />}
-          {line.stop && (
-            <button type="button" className="bgi-icon-btn is-stop" aria-label={`Stop ${line.title}`} title={line.mark.kind === 'wake' ? 'Cancel' : 'Stop'} onClick={line.stop}>
-              <X size={13} aria-hidden="true" />
-            </button>
-          )}
-        </span>
+    <li className="bgi-line" title={line.tooltip} data-expanded={expanded || undefined}>
+      <div className="bgi-line-row" data-actions={(line.command ? 1 : 0) + (line.stop ? 1 : 0) || undefined}>
+        {line.open ? (
+          <button type="button" className="bgi-line-main" aria-label={line.tooltip} onClick={line.open}>
+            {body}
+            <ChevronRight size={14} className="bgi-line-go" aria-hidden="true" />
+          </button>
+        ) : expands ? (
+          <button
+            type="button"
+            className="bgi-line-main"
+            aria-expanded={expanded}
+            aria-controls={commandId}
+            title={expanded ? 'Hide the command' : 'Show the whole command'}
+            onClick={onExpand}
+          >
+            {body}
+          </button>
+        ) : (
+          <span className="bgi-line-main">{body}</span>
+        )}
+        {(line.command || line.stop) && (
+          <span className="bgi-line-actions">
+            {line.command && <CopyIconButton text={line.command} label="Copy command" />}
+            {line.stop && (
+              <button type="button" className="bgi-icon-btn is-stop" aria-label={`Stop ${line.title}`} title={line.mark.kind === 'wake' ? 'Cancel' : 'Stop'} onClick={line.stop}>
+                <X size={13} aria-hidden="true" />
+              </button>
+            )}
+          </span>
+        )}
+      </div>
+      {/* Kept in place while folded, so it grows open and folds shut rather than appearing at once. */}
+      {expands && (
+        <div className="bgi-line-full" id={commandId} data-open={expanded || undefined}>
+          <div className="bgi-line-full-inner">
+            {opened && <BackgroundCommandBlock command={line.command!} copy={false} />}
+          </div>
+        </div>
       )}
     </li>
   )
@@ -236,6 +286,8 @@ export function BackgroundWorkIsland({ headline, count, lines, firstKey, open, o
   const [turn, setTurn] = useState(0)
   const [held, setHeld] = useState(false)
   const [allAgents, setAllAgents] = useState(false)
+  // The one line showing its whole command, if any.
+  const [expanded, setExpanded] = useState<string | null>(null)
   const moving = useMotionScale() > 0
   const turns = islandTurns(lines)
   // A question holds the closed island on it until it is answered.
@@ -252,10 +304,13 @@ export function BackgroundWorkIsland({ headline, count, lines, firstKey, open, o
   }, [turning])
 
   // Opening or closing swaps the bar for the list (no pointer-leave reaches the old one), so it is no longer held;
-  // closing folds the subagents away again.
+  // closing folds the subagents and any command shown in full away again.
   useEffect(() => {
     setHeld(false)
-    if (!open) setAllAgents(false)
+    if (!open) {
+      setAllAgents(false)
+      setExpanded(null)
+    }
   }, [open])
 
   // Opening and closing grow and shrink the capsule from its size before to its size now.
@@ -346,7 +401,7 @@ export function BackgroundWorkIsland({ headline, count, lines, firstKey, open, o
               </button>
             </div>
             <ul className="bgi-list" aria-label="What runs in the background">
-              {listedAgents.map((line) => <IslandLine key={line.key} line={line} now={now} />)}
+              {listedAgents.map((line) => <IslandLine key={line.key} line={line} now={now} expanded={false} onExpand={() => undefined} />)}
               {moreAgents > 0 && (
                 <li className="bgi-line">
                   <button type="button" className="bgi-line-main" onClick={() => setAllAgents(true)}>
@@ -358,7 +413,15 @@ export function BackgroundWorkIsland({ headline, count, lines, firstKey, open, o
                   </button>
                 </li>
               )}
-              {lines.filter((line) => !isAgent(line)).map((line) => <IslandLine key={line.key} line={line} now={now} />)}
+              {lines.filter((line) => !isAgent(line)).map((line) => (
+                <IslandLine
+                  key={line.key}
+                  line={line}
+                  now={now}
+                  expanded={expanded === line.key}
+                  onExpand={() => setExpanded((key) => (key === line.key ? null : line.key))}
+                />
+              ))}
             </ul>
           </div>
         ) : (

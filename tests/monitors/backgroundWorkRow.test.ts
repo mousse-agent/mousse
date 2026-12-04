@@ -219,6 +219,48 @@ describe('the island', () => {
     expect(onStopAll).toHaveBeenCalledTimes(1)
   })
 
+  it('says what each line is doing and for how long: a command runs, a monitor watches, a hold waits', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] })
+    vi.setSystemTime(new Date('2026-11-20T10:05:12.000Z'))
+    await render()
+    act(() => { island()!.click() })
+    const state = (title: string) => lineOf(title).querySelector('.bgi-state')?.textContent
+    expect(state('Measure folder sizes')).toBe('Running5m 12s')
+    expect(state('CI for PR 12')).toBe('Watching5m 12s')
+    expect(state('review')).toBe('Waiting5m 12s')
+  })
+
+  it('opens a command\'s line in place to its whole command, one line at a time, and folds it on close', async () => {
+    await render()
+    act(() => { island()!.click() })
+    const toggle = (title: string) => lineOf(title).querySelector<HTMLButtonElement>('button.bgi-line-main')!
+    // Folded, the command stays in place (hidden) so it can grow open and fold shut.
+    const full = (title: string) => lineOf(title).querySelector('.bgi-line-full[data-open]')
+    expect(full('Measure folder sizes')).toBeNull()
+    // Nothing is built for a command until it is first opened.
+    expect(lineOf('Measure folder sizes').querySelector('.bgi-line-full')!.textContent).toBe('')
+    // A hold runs no command: nothing to open.
+    expect(lineOf('review').querySelector('button.bgi-line-main')).toBeNull()
+
+    act(() => { toggle('Measure folder sizes').click() })
+    expect(toggle('Measure folder sizes').getAttribute('aria-expanded')).toBe('true')
+    expect(full('Measure folder sizes')!.textContent).toContain('du -sh * | sort -h')
+    expect(toggle('Measure folder sizes').getAttribute('aria-controls')).toBe(full('Measure folder sizes')!.id)
+
+    // Opening another folds the first.
+    act(() => { toggle('CI for PR 12').click() })
+    expect(full('Measure folder sizes')).toBeNull()
+    expect(full('CI for PR 12')!.textContent).toContain('gh pr checks 12 --watch')
+    act(() => { toggle('CI for PR 12').click() })
+    expect(full('CI for PR 12')).toBeNull()
+
+    // Closed and opened again, nothing stays open.
+    act(() => { toggle('CI for PR 12').click() })
+    act(() => { host.querySelector<HTMLElement>('button[aria-label="Hide details"]')!.click() })
+    act(() => { island()!.click() })
+    expect(full('CI for PR 12')).toBeNull()
+  })
+
   it('lists the thread\'s scheduled jobs after what runs: one opens it in Automations, and none has a Stop', async () => {
     const openJob = vi.fn()
     const withJob = { ...threadWork, jobs: [job('job-1', { name: 'Check the nightly' })] }
