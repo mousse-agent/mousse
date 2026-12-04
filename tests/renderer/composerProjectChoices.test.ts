@@ -93,7 +93,7 @@ beforeEach(async () => {
   settingsFailures = 0
   stubBridge()
   const { useAppStore } = await import('../../src/renderer/stores/appStore')
-  useAppStore.setState({ profileId: 'prf_test', profileReady: true, workspaceReady: true })
+  useAppStore.setState({ profileId: 'prf_test', profileReady: true, workspaceReady: true, newThreadPicks: { byComputer: {}, latest: {} } })
   host = document.createElement('div')
   document.body.append(host)
   root = createRoot(host)
@@ -143,6 +143,52 @@ describe('a new chat in a project', () => {
   it('shows the profile defaults in a project where nothing was picked yet', async () => {
     await showBlankChat('fresh')
     expect(modelButton()).toBe('Model: Opus 5.5')
+    expect(permissionChip()).toBe('Permissions: Auto-accept edits')
+  })
+
+  it('shows the model and mode last picked on this computer in a project where nothing was picked yet', async () => {
+    const { useAppStore } = await import('../../src/renderer/stores/appStore')
+    useAppStore.setState({ newThreadPicks: { byComputer: { here: { permissionMode: 'full', model: { instanceId: 'claude', llmProvider: 'claude-subscription', model: 'sonnet' } } }, latest: {} } })
+    await showBlankChat('fresh')
+    expect(modelButton()).toBe('Model: Sonnet 5.5')
+    expect(permissionChip()).toBe('Permissions: Full access')
+    // The project's own last pick still comes first.
+    useAppStore.setState({ newThreadPicks: { byComputer: { here: { permissionMode: 'ask' } }, latest: {} } })
+    await settle()
+    act(() => root.unmount())
+    root = createRoot(host)
+    await showBlankChat('remembers')
+    expect(permissionChip()).toBe('Permissions: Full access')
+  })
+
+  it('the empty thread New thread opened shows the mode last picked here, and its first send sets it and runs in it', async () => {
+    const { useAppStore } = await import('../../src/renderer/stores/appStore')
+    await listModels(['remembers', 'fresh'])
+    const empty = threadRow('empty', { projectId: 'fresh', worktreeEnabled: false, modelOverride: OPUS, settingsRevision: 0 })
+    useAppStore.setState({
+      newThreadPicks: { byComputer: { here: { permissionMode: 'full' } }, latest: {} },
+      projects: [project('fresh')], threads: [empty], activeThreadId: 'empty', messages: [], composerWorkspaceDrafts: {}
+    })
+    const daemon = daemonForSend(empty, { defaultMode: 'accept_edits' })
+    await mountComposer()
+    expect(permissionChip()).toBe('Permissions: Full access')
+    await send('Fix the parser')
+    expect(daemon.calls.find((call) => call[0] === 'applySettings')?.[2]).toEqual({ permissionMode: 'full' })
+    expect(daemon.sentWith()?.[0]).toBe('full')
+  })
+
+  it('a project set to follow the profile mode ignores the last pick', async () => {
+    const { useAppStore } = await import('../../src/renderer/stores/appStore')
+    useAppStore.setState({ newThreadPicks: { byComputer: { here: { permissionMode: 'full' } }, latest: {} } })
+    await listModels(['follows'])
+    useAppStore.setState({
+      activeThreadId: null,
+      projects: [{ ...project('follows'), threadDefaults: { permissionMode: null } }],
+      composerWorkspaceDrafts: { __blank__: { projectId: 'follows', worktreeEnabled: true } }
+    })
+    const { OrchestratorChat } = await import('../../src/renderer/components/OrchestratorChat')
+    await act(async () => root.render(createElement(OrchestratorChat)))
+    await settle()
     expect(permissionChip()).toBe('Permissions: Auto-accept edits')
   })
 })
@@ -653,6 +699,64 @@ describe('a new chat on another computer gets its settings in the same send, or 
     expect(permissionChip()).toBe(`Permissions: ${modes.pick}`)
     return daemon
   }
+
+  /** A new chat for that computer with nothing picked in it, and that computer's composer options. */
+  async function untouchedChatOnOtherComputer(options: { permission: { defaultMode: string; limit?: string }; models?: string[] }) {
+    const { useAppStore } = await import('../../src/renderer/stores/appStore')
+    useAppStore.setState({
+      projects: [{ ...project(`${NODE}:repo`), node: NODE }],
+      threads: [], activeThreadId: null, messages: [],
+      composerWorkspaceDrafts: { __blank__: { projectId: `${NODE}:repo`, worktreeEnabled: false, node: NODE as never } }
+    })
+    const daemon = daemonForSend(threadRow(`${NODE}:made`, { node: NODE, projectId: `${NODE}:repo` }), { defaultMode: options.permission.defaultMode as never })
+    const models = (options.models ?? ['opus']).map((id) => ({ id, label: id === 'opus' ? 'Opus 5.5' : 'Sonnet 5.5' }))
+    bridge.platformRequest = {
+      request: vi.fn(async (method: string) => method === 'bridge.hub.composerOptions'
+        ? { providers: [{ id: 'claude-subscription', instanceId: 'claude', label: 'Claude Code', models }], defaultModel: OPUS, permission: options.permission }
+        : new Promise(() => undefined))
+    }
+    stubBridge()
+    await mountComposer()
+    return daemon
+  }
+
+  it('a pick there is remembered, and the next new chat there starts in it and runs in it', async () => {
+    const { useAppStore } = await import('../../src/renderer/stores/appStore')
+    await chatOnOtherComputer({}, { computerDefault: 'ask', pick: 'Full access' })
+    expect(useAppStore.getState().newThreadPicks.byComputer[NODE]?.permissionMode).toBe('full')
+    act(() => root.unmount())
+    root = createRoot(host)
+
+    const daemon = await untouchedChatOnOtherComputer({ permission: { defaultMode: 'ask' } })
+    expect(permissionChip()).toBe('Permissions: Full access')
+    await send('Fix the parser')
+    expect(daemon.calls.find((call) => call[0] === 'applySettings')?.[2]).toMatchObject({ permissionMode: 'full' })
+    expect(daemon.sentWith()?.[0]).toBe('full')
+  })
+
+  it('a remembered mode above what that computer lets this device use shows and runs in that limit', async () => {
+    const { useAppStore } = await import('../../src/renderer/stores/appStore')
+    useAppStore.setState({ newThreadPicks: { byComputer: { [NODE]: { permissionMode: 'full' } }, latest: { permissionMode: 'full' } } })
+    const daemon = await untouchedChatOnOtherComputer({ permission: { defaultMode: 'ask', limit: 'accept_edits' } })
+    // The chip says why it is not Full access.
+    expect(permissionChip()).toMatch(/^Permissions: Auto-accept edits\. .* lets this device use Auto-accept edits at most\./)
+    await send('Fix the parser')
+    expect(daemon.calls.find((call) => call[0] === 'applySettings')?.[2]).toMatchObject({ permissionMode: 'accept_edits' })
+    expect(daemon.sentWith()?.[0]).toBe('accept_edits')
+  })
+
+  it('a remembered model shows while that computer offers it, else that computer’s default', async () => {
+    const { useAppStore } = await import('../../src/renderer/stores/appStore')
+    const sonnet = { ...OPUS, model: 'sonnet' }
+    useAppStore.setState({ newThreadPicks: { byComputer: { [NODE]: { model: sonnet } }, latest: { model: sonnet } } })
+    await untouchedChatOnOtherComputer({ permission: { defaultMode: 'ask' }, models: ['opus', 'sonnet'] })
+    expect(modelButton()).toBe('Model: Sonnet 5.5')
+    act(() => root.unmount())
+    root = createRoot(host)
+
+    await untouchedChatOnOtherComputer({ permission: { defaultMode: 'ask' }, models: ['opus'] })
+    expect(modelButton()).toBe('Model: Opus 5.5')
+  })
 
   it('sets the model and then Ask, each on the revision it last had, and sends in Ask', async () => {
     const daemon = await chatOnOtherComputer({}, { computerDefault: 'full', pick: 'Ask before acting' })

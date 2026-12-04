@@ -32,6 +32,7 @@ import type { PullRequestIdentity } from '../../shared/pullRequests'
 import type { ChatMode } from '../../shared/types'
 import { DEFAULT_CHAT_MODE } from '../../shared/types'
 import { workspacePendingKey } from '../lib/newThread'
+import { EMPTY_NEW_THREAD_PICKS, readNewThreadPicks, withNewThreadPick, type NewThreadPick, type NewThreadPicks } from '../lib/newThreadPicks'
 import { applyDaemonTurnState, stoppedAtClick, type StopRequest } from '../lib/optimisticStop'
 import { DEFAULT_THREADS_SIDEBAR_WIDTH } from '../lib/resizerKeys'
 import { savedMainAreaWidth } from '../lib/panelSplit'
@@ -546,6 +547,12 @@ export interface AppState {
   /** The project last picked for a new thread here (none: no project), so New thread opens in it again. */
   lastNewThreadProjectId: string | null
   setLastNewThreadProjectId: (projectId: string | null) => void
+  /** The computer last picked for a new thread with no project (null: this one), so New thread opens on it again. */
+  lastNewThreadNode: string | null
+  setLastNewThreadNode: (node: string | null) => void
+  /** The model and permission mode last picked per computer, for new chats with nothing more specific (`newThreadPicks.ts`). */
+  newThreadPicks: NewThreadPicks
+  rememberNewThreadPick: (node: string | undefined, pick: NewThreadPick) => void
   /** Settings → Runs: when a new private chat archives itself; `never`: it does not. */
   privateThreadExpiry: ExpiryPreset | 'never'
   /** Where a new thread in a project with no remembered checkout starts (`runs.newThreadWorktree`). */
@@ -906,7 +913,7 @@ const personalWorkspaceKeys = [
   'openedSurfaceKinds', 'viewedPullRequest', 'sideCardCollapsed', 'chatsSidebarCollapsed',
   'composerDrafts', 'composerReferences', 'composerWorkspaceDrafts', 'threadsSidebarView', 'lastThreadListView', 'threadFeedOrder',
   'threadFeedByStatus', 'threadFeedWorkingOpen',
-  'reviewIgnoreWhitespace', 'queueEditDrafts', 'lastNewThreadProjectId', 'newProjectParent'
+  'reviewIgnoreWhitespace', 'queueEditDrafts', 'lastNewThreadProjectId', 'lastNewThreadNode', 'newThreadPicks', 'newProjectParent'
 ] as const
 let profileActivated = false
 
@@ -1004,6 +1011,8 @@ function personalWorkspaceOf(profileId: string, threadId: string | null = null) 
     shimmerAnimations: true,
     composerWorkspaceDrafts: {},
     lastNewThreadProjectId: null as string | null,
+    lastNewThreadNode: null as string | null,
+    newThreadPicks: EMPTY_NEW_THREAD_PICKS as NewThreadPicks,
     newProjectParent: null as string | null,
     composerDrafts: {},
     composerReferences: {},
@@ -1052,6 +1061,8 @@ function personalWorkspaceOf(profileId: string, threadId: string | null = null) 
       if (typeof next.threadFeedByStatus !== 'boolean') next.threadFeedByStatus = false
       if (typeof next.threadFeedWorkingOpen !== 'boolean') next.threadFeedWorkingOpen = false
       if (typeof next.lastNewThreadProjectId !== 'string') next.lastNewThreadProjectId = null
+      if (typeof next.lastNewThreadNode !== 'string') next.lastNewThreadNode = null
+      next.newThreadPicks = readNewThreadPicks(next.newThreadPicks)
       if (typeof next.newProjectParent !== 'string') next.newProjectParent = null
       if (!next.panelByThread || typeof next.panelByThread !== 'object' || Array.isArray(next.panelByThread)) next.panelByThread = {}
       // Subagent tabs are kept only for the life of this window. Restore the rest of the thread's panel.
@@ -1295,6 +1306,10 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
   composerWorkspaceDrafts: {},
   lastNewThreadProjectId: null,
   setLastNewThreadProjectId: (lastNewThreadProjectId) => set({ lastNewThreadProjectId }),
+  lastNewThreadNode: null,
+  setLastNewThreadNode: (lastNewThreadNode) => set({ lastNewThreadNode }),
+  newThreadPicks: EMPTY_NEW_THREAD_PICKS,
+  rememberNewThreadPick: (node, pick) => set((state) => ({ newThreadPicks: withNewThreadPick(state.newThreadPicks, node, pick) })),
   privateThreadExpiry: 'never',
   newThreadWorktree: true,
   newThreadPicker: true,

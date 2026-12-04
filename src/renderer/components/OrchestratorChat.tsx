@@ -140,6 +140,7 @@ import { ArchiveKeptNotice } from '../chat/components/ArchiveKeptNotice'
 import { CommandInfoNotice, GoalNotice } from '../chat/components/GoalNotice'
 import { composerThreadActions } from '../lib/composerThreadActions'
 import { addPendingThreadRow, afterNextPaint, claimPendingThreadRow, dropPendingThreadRows, holdNewChat, isPendingRowId, pendingThreadRow, typedAfterSend, type PendingThreadRow } from '../lib/pendingThreadRows'
+import { newThreadPickFor } from '../lib/newThreadPicks'
 import { type ComposerWorkspace, composerWorkspaceFor, isComposerWorkspaceLocked, workspaceOnOtherComputer, isNewEmptyThread, isOtherComputersThread, isWorkspacePending, newThreadWorktree, rememberedChoiceOf, withoutPicks, workspaceWithExpiry, workspaceWithProject, workspaceWithPrivate } from '../lib/newThread'
 import { AddRemoteProjectDialog, ComposerProjectPicker, ComposerThreadSettings, type ComposerDeviceProps } from './ComposerWorkspaceToolbar'
 import { addTargets, draftProjectPlaces, HERE } from '../lib/addToMachine'
@@ -376,9 +377,22 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     ? projects.find((project) => project.id === workspace.projectId)?.threadDefaults
     : undefined
   const remoteProjectModel = remoteProjectDefaults?.model ?? undefined
+  // The model and mode last picked for the computer the new chat runs on (else on any computer), used when neither the
+  // chat nor its project chose one. A project set to follow the profile's setting keeps following it.
+  // That also holds for the empty thread of this computer New thread opened for the chat: it was made with its project's
+  // remembered choices, and what it still lacks comes from the last picks, set on it by the first send.
+  const newThreadPicks = usePane((s) => s.newThreadPicks)
+  const ownEmptyThread = Boolean(newChat && !createsThread && activeThread && !activeThread.node)
+  const followsLastPicks = createsThread || ownEmptyThread
+  const draftProjectDefaults = followsLastPicks && workspace.projectId ? projects.find((project) => project.id === workspace.projectId)?.threadDefaults : undefined
+  const lastPick = followsLastPicks ? newThreadPickFor(newThreadPicks, workspace.node) : undefined
+  const lastPickedMode = draftProjectDefaults?.permissionMode === null ? undefined : lastPick?.permissionMode
+  const lastPickedModel = draftProjectDefaults?.model === null ? undefined : lastPick?.model
   const permissionMode = createsThread
-    ? pickedMode ?? remembered?.permissionMode ?? defaultPermissionMode
-    : activeThread?.permissionMode ?? defaultPermissionMode
+    ? pickedMode ?? remembered?.permissionMode ?? lastPickedMode ?? defaultPermissionMode
+    : activeThread?.permissionMode ?? (ownEmptyThread ? lastPickedMode : undefined) ?? defaultPermissionMode
+  // The shown mode is the last pick, which the thread made (or reused) for the chat does not have yet.
+  const lastPickedModeShown = Boolean(lastPickedMode) && !pickedMode && (createsThread ? !remembered?.permissionMode : ownEmptyThread && !activeThread?.permissionMode)
   // Picked once per chat, so it holds while typing; another chat may get another line.
   const emptyHeadline = useMemo(() => emptyThreadHeadline(new Date(), activeThreadId ?? '__blank__'), [activeThreadId])
   // The warm start showed this same empty chat: its logo and glow carry on rather than playing in again. Only for the
@@ -483,7 +497,13 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     () => rememberedModel && providerSnapshots && pickerListsModel(rememberedModel, providers) ? rememberedModel : undefined,
     [rememberedModel, providerSnapshots, providers]
   )
-  const selectionThreadModel = createsThread && !remoteNode ? (pickedModel ?? rememberedOffered) : activeThreadModelOverride
+  const lastPickOffered = useMemo(
+    () => lastPickedModel && providers.length > 0 && (remoteNode || providerSnapshots) && pickerListsModel(lastPickedModel, providers) ? lastPickedModel : undefined,
+    [lastPickedModel, remoteNode, providerSnapshots, providers]
+  )
+  const selectionThreadModel = createsThread && !remoteNode
+    ? (pickedModel ?? rememberedOffered ?? lastPickOffered)
+    : activeThreadModelOverride ?? (ownEmptyThread ? lastPickOffered : undefined)
   // With no thread model and no default the picker offers, the composer starts on the first ready
   // provider's model, and a send stamps it on the thread.
   const autoModel = useMemo(
@@ -1060,7 +1080,8 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   const remoteThreadModel = activeThread && (activeThread.node ?? undefined) === remoteNode ? activeThreadModelOverride : undefined
   useEffect(() => {
     if (!remoteNode || !remoteOptions.loaded) return
-    const own = pickedModel ?? remoteThreadModel ?? remoteProjectModel
+    // A model last picked for that computer (or anywhere) only while that computer offers it; else its default.
+    const own = pickedModel ?? remoteThreadModel ?? remoteProjectModel ?? (remoteDraft ? lastPickOffered : undefined)
     const pick = remoteComposerSelection(own, remoteDefaultRef.current, providersRef.current)
     const context = `${remoteNode}\u0000${remoteDraft}\u0000${own ? JSON.stringify(own) : ''}`
     const applied = remoteAppliedRef.current
@@ -1072,7 +1093,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
       context,
       shown: pick ? selectionKey({ instanceId: pick.instanceId, llmProvider: pick.llmProvider, pickerId: pickerModelId(pick) }) : selectionKey({ llmProvider: '', pickerId: '' })
     }
-  }, [remoteNode, remoteDraft, remoteOptions.loaded, remoteDefaultKey, remoteThreadModel, remoteProjectModel, pickedModel, providers])
+  }, [remoteNode, remoteDraft, remoteOptions.loaded, remoteDefaultKey, remoteThreadModel, remoteProjectModel, pickedModel, lastPickOffered, providers])
 
   useEffect(() => {
     // A read that fails changes nothing shown; one that leaves the profile's default unread is tried again (below).
@@ -2021,6 +2042,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
         ? { ...selectionFor(selectedProviderId), ...pickedSelection(selectedModelId) }
         : undefined
       const shownMode = shownPermissionMode
+      const lastPickedModeShownAtClick = lastPickedModeShown
       const shownThread = activeThread
       const picked: Array<'model' | 'permissionMode'> = [...(pickedModel ? ['model' as const] : []), ...(pickedMode ? ['permissionMode' as const] : [])]
       const computer = workspace.node ? pickedDeviceName : 'this computer'
@@ -2110,7 +2132,9 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
       // sends nothing, drops the picks, and leaves the composer showing what the thread really has.
       const setup: ThreadSetup = {
         ...(wanted && !sameModel(base.modelOverride, wanted) ? { model: wanted } : {}),
-        ...(remoteDraft && pickedMode && base.permissionMode !== pickedMode ? { permissionMode: pickedMode } : {})
+        // The mode shown, where the thread may lack it: on another computer the one picked or remembered for it (held to
+        // the limit that computer gives this device), here the last pick on an empty thread reused for the chat.
+        ...((remoteDraft ? (pickedMode || rememberedRemoteMode) : lastPickedModeShownAtClick) && base.permissionMode !== shownMode ? { permissionMode: shownMode } : {})
       }
       if (needsSetup(setup)) {
         const result = await window.mousse.threads.applySettings(id, setup, revision)
@@ -2242,6 +2266,8 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     setSelectedModelId(modelId)
     // Stored as the model and its level apart; no level is the model's default.
     const pick = pickedSelection(modelId)
+    // The next new chat on the computer this one runs on starts on it, while that computer offers it.
+    pane.getState().rememberNewThreadPick(remoteNode, { model: { ...instance, ...pick } })
 
     // A chat whose thread is still to be made keeps the pick until a send stamps it on the new thread, which
     // also makes it what the project's next new thread starts with.
@@ -2282,10 +2308,17 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
       : next)
   }
 
-  /** Sets the new chat's draft; a project picked on this computer is remembered for the next new thread. */
+  /** Remembers where a new chat was picked to run (its computer and project), so the next new thread opens there. */
+  const rememberPlace = (next: Pick<ComposerWorkspace, 'node' | 'projectId'>) => {
+    const state = pane.getState()
+    state.setLastNewThreadProjectId(next.projectId ?? null)
+    state.setLastNewThreadNode(next.node ?? null)
+  }
+
+  /** Sets the new chat's draft; the project picked is remembered for the next new thread. */
   const pickDraftProject = (next: ComposerWorkspace) => {
     setComposerWorkspaceDraft(activeThreadId, next)
-    if (!next.node && next.projectId !== workspace.projectId) pane.getState().setLastNewThreadProjectId(next.projectId ?? null)
+    if (next.projectId !== workspace.projectId || next.node !== workspace.node) rememberPlace(next)
   }
 
   /** Opens a folder as a project and makes it the new chat's project. */
@@ -2304,13 +2337,16 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     const next = workspaceOnDevice(workspace, projects, node)
     if (!node || !next.projectId) {
       setComposerWorkspaceDraft(activeThreadId, next)
+      rememberPlace(next)
       return
     }
     const destination = groupProjects(projects.filter((project) => project.node === node))
     const groupId = destination.groupOf.get(next.projectId)
     const group = destination.groups.find((entry) => entry.id === groupId)
     const checkout = group && newThreadCheckout(group, pane.getState().threads)
-    setComposerWorkspaceDraft(activeThreadId, checkout ? { ...next, projectId: checkout.id } : next)
+    const placed = checkout ? { ...next, projectId: checkout.id } : next
+    setComposerWorkspaceDraft(activeThreadId, placed)
+    rememberPlace(placed)
   }
 
   // The computer menu follows the draft's project. Add to machine can put it on a computer that does not have it yet.
@@ -2369,6 +2405,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
       if (!state.projects.some((entry) => entry.id === id)) state.setProjects([...state.projects, { ...opened.project, id, node }])
       // A project picked on this computer replaces the one remembered from here.
       setComposerWorkspaceDraft(activeThreadId, { projectId: id, worktreeEnabled: workspace.worktreeEnabled, node, ...(workspace.localProjectId ? { localProjectId: workspace.localProjectId } : {}) })
+      rememberPlace({ projectId: id, node })
       return undefined
     } catch (error) {
       return remoteErrorMessage(error, pickedDeviceName)
@@ -2377,9 +2414,14 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
 
   // Applies from the next turn; a running turn and a pending approval keep what they were asked under.
   const handlePermissionSelect = async (mode: PermissionMode) => {
+    // The next new chat on this computer (or the other one this chat runs on) starts in it; a thread's pick only once
+    // it is taken.
+    const node = remoteNode
+    const remember = () => pane.getState().rememberNewThreadPick(node, { permissionMode: mode })
     // A chat whose thread is still to be made (here or on another computer): the pick waits with the draft, and goes
     // to the new thread.
     if (createsThread || remoteDraft || !activeThreadId) {
+      remember()
       setComposerWorkspaceDraft(activeThreadId, { ...workspace, permissionMode: mode })
       return
     }
@@ -2387,6 +2429,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     if (current) pane.getState().upsertThread({ ...current, permissionMode: mode })
     try {
       const updated = await window.mousse.threads.setPermissionMode(activeThreadId, mode)
+      remember()
       if (updated) pane.getState().upsertThread(updated)
     } catch (error) {
       // The daemon refused (a subagent above its ceiling): show what the thread really has.
@@ -2399,10 +2442,13 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   // that computer lets this device have: show that, not this computer's default.
   const remoteComputer = useComputer(remoteNode)
   const remoteProjectMode = remoteProjectDefaults?.permissionMode ?? undefined
-  const remoteModeUnread = Boolean(remoteNode && remoteProjectMode && !remoteOptions.loaded)
+  // A new chat there with no mode picked and none set for its project starts in the mode last picked for that computer.
+  const rememberedRemoteMode = remoteNode && createsThread && !remoteProjectMode ? lastPickedMode : undefined
+  // Either is held to that computer's limit for this device, so it waits for that computer's rules.
+  const remoteModeUnread = Boolean(remoteNode && (remoteProjectMode || rememberedRemoteMode) && !remoteOptions.loaded)
   const remoteMode = remoteNode
     ? remotePermissionView({
-        threadMode: pickedMode ?? (createsThread ? (remoteModeUnread ? undefined : remoteProjectMode) : activeThread?.permissionMode),
+        threadMode: pickedMode ?? (createsThread ? (remoteModeUnread ? undefined : remoteProjectMode ?? rememberedRemoteMode) : activeThread?.permissionMode),
         permission: remoteOptions.loaded ? remoteOptions.permission : undefined
       })
     : undefined
@@ -2412,7 +2458,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   // The mode shown would be this profile's default (the thread has no mode of its own; a new chat has none picked or
   // remembered) and that default is not read yet: the chip shows no mode rather than one the thread may not run in, and
   // a first message, which runs only in the mode shown, waits for it.
-  const modeUnread = !remoteMode && !defaultModeKnown && (createsThread ? !pickedMode && !remembered?.permissionMode : !activeThread?.permissionMode)
+  const modeUnread = !remoteMode && !defaultModeKnown && (createsThread ? !pickedMode && !remembered?.permissionMode && !lastPickedMode : !activeThread?.permissionMode && !(ownEmptyThread && lastPickedMode))
   const sendingFirst = sendIsFirst(activeThread, turnState?.phase, activeThreadActivity)
   const firstSendWaits = (remoteModeUnread || modeUnread) && (newChat || sendingFirst)
   const permissionPickDisabled = firstSendShown || workspacePending || (composerWorking && sendingFirst)
