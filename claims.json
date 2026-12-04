@@ -16,6 +16,20 @@
       "expiresAt": "2026-12-03T14:03:44.917Z"
     },
     {
+      "task": "bot-inline-chat-images",
+      "session": "Animatrix-a85ee2",
+      "machine": "Animatrix",
+      "branch": "bot-inline-chat-images",
+      "paths": [
+        "src/mms/bots/chat/BotChatService.ts",
+        "src/mms/bots/activation/BotEngine.ts",
+        "src/mms/bots/activation/dispatcher.ts",
+        "src/mms/orchestrator/OrchestratorService.ts"
+      ],
+      "claimedAt": "2026-12-04T04:33:58.023Z",
+      "expiresAt": "2026-12-04T06:33:58.023Z"
+    },
+    {
       "task": "bot-turn-capabilities-slice-0",
       "session": "Animatrix-e6c09d",
       "machine": "Animatrix",
@@ -54,36 +68,6 @@
       ],
       "claimedAt": "2026-12-03T12:31:41.386Z",
       "expiresAt": "2026-12-03T14:31:41.386Z"
-    },
-    {
-      "task": "fix-thread-title-naming",
-      "session": "Animatrix-cd3453",
-      "machine": "Animatrix",
-      "branch": "fix-thread-title-naming",
-      "paths": [
-        "src/shared/threadTitleText.ts",
-        "src/mms/orchestrator/OrchestratorService.ts",
-        "src/mms/git/CodeHost.ts",
-        "src/mms/git/GitHubCodeHost.ts",
-        "src/mms/orchestrator/threadTitleLinks.ts"
-      ],
-      "claimedAt": "2026-12-02T19:31:20.694Z",
-      "expiresAt": "2026-12-02T21:31:20.694Z"
-    },
-    {
-      "task": "keep-composer-shield-visible",
-      "session": "Animatrix-bdee52",
-      "machine": "Animatrix",
-      "branch": "keep-composer-shield-visible",
-      "paths": [
-        "src/renderer/components/ComposerFooter.tsx",
-        "src/renderer/components/ComposerEffortPicker.tsx",
-        "src/renderer/components/OrchestratorChat.tsx",
-        "src/renderer/components/settings/LabsSettings.tsx",
-        "src/shared/settings.ts"
-      ],
-      "claimedAt": "2026-12-02T19:15:54.491Z",
-      "expiresAt": "2026-12-02T21:15:54.491Z"
     },
     {
       "task": "new-thread-project-checkout",
