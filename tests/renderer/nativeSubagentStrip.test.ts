@@ -139,6 +139,23 @@ describe('the provider background tasks, by name', () => {
     expect(stopping!.stop).toBeUndefined()
   })
 
+  it('a native subagent whose task finished says so, and a finished agent no native line stands for keeps its own line', () => {
+    const running = { ...nativeCard('n2', 'working'), native: { ...nativeCard('n2', 'working').native!, taskId: 'a2' } }
+    const ended = { ...nativeCard('n1', 'working'), native: { ...nativeCard('n1', 'working').native!, taskId: 'a1' } }
+    const work = named([{ ...agent('a1'), ended: true }, agent('a2')])
+    // a1's tool call has not settled yet, but Claude says its task ended.
+    const both = backgroundLines([], work, actions, { native: [ended, running], inheritedProvider: 'claude' })
+    expect(both.map((line) => [line.title, line.note, line.finished])).toEqual([['Agent n1', 'Finished, not read yet', true], ['Agent n2', 'Working', undefined]])
+    // Only a2's native line runs: a1 is kept on its own line, a2 is shown once.
+    const lines = backgroundLines([], work, actions, { native: [running], inheritedProvider: 'claude' })
+    expect(lines.map((line) => [line.title, line.note])).toEqual([['Agent n2', 'Working'], ['look into a1', 'Finished, not read yet']])
+    expect(backgroundHeadline(stripCounts(work, 0, 1, ['a2']))).toBe('Waiting on 2 subagents')
+    // A native line with no task id could be any agent task: they are all taken as listed.
+    const unknown = backgroundLines([], work, actions, { native: [nativeCard('n3', 'working')], inheritedProvider: 'claude' })
+    expect(unknown.map((line) => line.title)).toEqual(['Agent n3'])
+    expect(backgroundHeadline(stripCounts(work, 0, 1))).toBe('Waiting on 1 subagent')
+  })
+
   it('a task whose stop is on its way says so and has no Stop', () => {
     const [line] = backgroundLines([], named([{ ...shell('b1'), stopping: true }, shell('b2')]), actions)
     expect(line!.note).toBe('Stopping')

@@ -98,6 +98,12 @@ export const DEFAULT_LIVE_TIMINGS: LiveTimings = {
   lateSteerStandInMs: LATE_STEER_STAND_IN_MS
 }
 
+/**
+ * How many `interruptTimeoutMs` a task whose stop Claude took stays `stopping` without Claude reporting it ended, before
+ * its Stop is offered again (30 s by default).
+ */
+const STOP_REPORT_WAIT_FACTOR = 3
+
 /** A query's Claude Code as the SDK reported it at spawn: its pid and when Mousse heard of it (`noteClaudeQuerySpawn`). */
 type ClaudeSpawn = { pid: number; spawnedAt: number; windowsTree?: WindowsProviderTree }
 const SPAWNED = new WeakMap<object, () => ClaudeSpawn | undefined>()
@@ -820,6 +826,8 @@ export class LiveSession<Turn = unknown> {
   private reportedBackground = false
   /** Tasks whose stop the person asked for and Claude has not yet reported (`stopTask`). */
   private readonly stopping = new Set<string>()
+  /** When each of those is offered again if Claude has not reported it by then. */
+  private readonly stopWaits = new Map<string, ReturnType<typeof setTimeout>>()
   /** The task list last reported to `hooks.backgroundTasks`, as JSON; empty when none was. */
   private reportedTasks = '[]'
   lastUsed = Date.now()
@@ -2283,6 +2291,14 @@ export class LiveSession<Turn = unknown> {
       this.reportTasks(this.currentTasks())
       throw error instanceof CancelTimedOut ? new Error('Claude Code did not answer the stop in time.') : error
     }
+    // Claude took it but may never report the task ended: its Stop comes back after a while, rather than never.
+    clearTimeout(this.stopWaits.get(taskId))
+    const timer = setTimeout(() => {
+      this.stopWaits.delete(taskId)
+      if (!this.dead && this.stopping.delete(taskId)) this.reportTasks(this.currentTasks())
+    }, this.timings.interruptTimeoutMs * STOP_REPORT_WAIT_FACTOR)
+    timer.unref?.()
+    this.stopWaits.set(taskId, timer)
     return true
   }
 

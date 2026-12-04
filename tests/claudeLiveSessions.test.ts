@@ -888,6 +888,15 @@ describe('background work', () => {
     expect(f.service.hasBackgroundWork('thread')).toBe(true)
   })
 
+  it('a task Claude took the stop of but never reports ended is offered a Stop again after a while', async () => {
+    const f = fixture({ interruptTimeoutMs: 20 })
+    await withHelper(f)
+    expect(await f.service.stopBackgroundTask('thread', 'bash-1')).toBe('stopped')
+    expect(f.host.backgroundTasks).toHaveBeenLastCalledWith('thread', [{ id: 'bash-1', kind: 'shell', description: 'task bash-1', stopping: true }])
+    await vi.waitFor(() => expect(f.host.backgroundTasks).toHaveBeenLastCalledWith('thread', [{ id: 'bash-1', kind: 'shell', description: 'task bash-1', stoppable: true }]))
+    expect(f.service.hasLiveProcess('thread')).toBe(true)
+  })
+
   it('a stop Claude refuses, or does not answer in time, fails and leaves the task as it was', async () => {
     const f = fixture({ interruptTimeoutMs: 30 })
     await withHelper(f)

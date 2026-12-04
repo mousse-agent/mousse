@@ -165,7 +165,7 @@ export function backgroundLines(
         kind: 'Native subagent',
         tooltip: `Watch ${lineageSubagentName(card)}`,
         mark: { kind: 'avatar', providerId: subagentIconId(card.provider, inherited), tone: subagentBadgeTone(card) },
-        note: task?.stopping ? 'Stopping' : 'Working',
+        ...(task?.ended ? { note: 'Finished, not read yet', finished: true as const } : { note: task?.stopping ? 'Stopping' : 'Working' }),
         ...(detail ? { detail } : {}),
         ...(card.createdAt !== null ? { since: card.createdAt } : {}),
         ...(actions.openNative ? { open: () => actions.openNative!(card.toolCallId) } : {}),
@@ -191,7 +191,7 @@ export function backgroundLines(
         stop: () => actions.stopItem(item.id)
       }
     }),
-    ...providerLines(work, native.length > 0, actions),
+    ...providerLines(work, native.map((card) => card.native?.taskId ?? null), actions),
     ...(work?.jobs ?? []).map((job): BackgroundLine => {
       const note = jobNote(job)
       return {
@@ -213,22 +213,27 @@ const PROVIDER_TASK_WORDS: Record<ProviderTaskKind, { kind: string; untitled: st
   other: { kind: 'Task', untitled: 'Background task', tooltip: 'A task the agent runs in the background' }
 }
 
-/** The provider's tasks the list shows: all of them, less its helper agents while those are listed as native subagents. */
-function shownProviderTasks(work: ThreadBackgroundWork | undefined, nativeListed: boolean): ProviderBackgroundTask[] {
-  const tasks = work?.providerWork ? work.providerTasks ?? [] : []
-  return nativeListed ? tasks.filter((task) => task.kind !== 'agent') : tasks
+/**
+ * Whether a running native subagent's line stands for the provider's task: an agent task named by one's task id. While
+ * one of them names no task id, which agent task it is cannot be told, so every agent task is taken as listed.
+ */
+function listedAsNative(nativeTaskIds: readonly (string | null)[]): (task: ProviderBackgroundTask) => boolean {
+  if (nativeTaskIds.some((id) => id === null)) return (task) => task.kind === 'agent'
+  const ids = new Set(nativeTaskIds)
+  return (task) => task.kind === 'agent' && ids.has(task.id)
 }
 
 /**
- * The provider's own background work: a line for each task it names, titled with its description. A provider that names
- * none gets one line for all of it, left out while a native subagent is listed, since that agent is what it was. The
- * A task that finished says so, and has no Stop: only its agent reading its result is left. One the provider can stop
+ * The provider's own background work: a line for each task it names, titled with its description, less the helper
+ * agents a native subagent's line already stands for. A provider that names none gets one line for all of it, left out
+ * while a native subagent is listed, since that agent is what it was. A task that finished says so, and has no Stop: only its agent reading its result is left. One the provider can stop
  * on its own (Claude) has its own Stop. Otherwise the provider's work stops only as a whole (its process ends, with any
  * native subagent it runs), so a task's line has a Stop only when it is the only task and no native subagent is
  * listed; Stop all covers the rest.
  */
-function providerLines(work: ThreadBackgroundWork | undefined, nativeListed: boolean, actions: BackgroundLineActions): BackgroundLine[] {
+function providerLines(work: ThreadBackgroundWork | undefined, nativeTaskIds: readonly (string | null)[], actions: BackgroundLineActions): BackgroundLine[] {
   if (!work?.providerWork) return []
+  const nativeListed = nativeTaskIds.length > 0
   const named = work.providerTasks ?? []
   if (!named.length) {
     if (nativeListed) return []
@@ -243,7 +248,8 @@ function providerLines(work: ThreadBackgroundWork | undefined, nativeListed: boo
     }]
   }
   const alone = named.length === 1 && !nativeListed
-  return shownProviderTasks(work, nativeListed).map((task): BackgroundLine => {
+  const listed = listedAsNative(nativeTaskIds)
+  return named.filter((task) => !listed(task)).map((task): BackgroundLine => {
     // A kind a newer version (on another computer) added reads as a plain task.
     const words = PROVIDER_TASK_WORDS[task.kind] ?? PROVIDER_TASK_WORDS.other
     const description = typeof task.description === 'string' ? task.description.replace(/\s+/g, ' ').trim() : ''
@@ -277,15 +283,22 @@ export function jobNote(job: BackgroundScheduledJob, now: Date = new Date()): st
 
 /**
  * The counts the headline names. The runtime's running subagents count as subagents. The provider's helper agents are
- * subagents too: counted once, as the native subagents they are listed as while any runs. A provider that names no
- * task counts as one command, or as nothing more while a native subagent is listed, since that agent is what it was.
+ * subagents too: counted once, as the native subagent a running one is listed as (`nativeTaskIds`, its task ids; unknown
+ * ones by default), else on their own. A provider that names no task counts as one command, or as nothing more while a
+ * native subagent is listed, since that agent is what it was.
  */
-export function stripCounts(work: ThreadBackgroundWork | undefined, runningSubagents: number, runningNative: number): BackgroundCounts {
+export function stripCounts(
+  work: ThreadBackgroundWork | undefined,
+  runningSubagents: number,
+  runningNative: number,
+  nativeTaskIds: readonly (string | null)[] = Array.from({ length: runningNative }, () => null)
+): BackgroundCounts {
   const counts = backgroundCounts(work, runningSubagents + runningNative)
   if (!work?.providerWork) return counts
   if (!work.providerTasks?.length) return runningNative ? { ...counts, commands: Math.max(0, counts.commands - 1) } : counts
-  const agents = work.providerTasks.filter((task) => task.kind === 'agent').length
-  return { ...counts, commands: counts.commands - agents, subagents: counts.subagents + (runningNative ? 0 : agents) }
+  const listed = listedAsNative(nativeTaskIds)
+  const agents = work.providerTasks.filter((task) => task.kind === 'agent')
+  return { ...counts, commands: counts.commands - agents.length, subagents: counts.subagents + agents.filter((task) => !listed(task)).length }
 }
 
 /**
@@ -520,8 +533,9 @@ export function BackgroundWorkRow({ threadId, subagents, work, onStopAll, openJo
   const native = useNativeSubagents(threadId)
   const inheritedProvider = useThreadProviderId(threadId)
   const showNative = useNativeSubagentViewStore((state) => state.show)
-  const runningNative = native.filter(isCardRunning).length
-  const counts = stripCounts(work, subagents.filter(isRunningSubagent).length, runningNative)
+  const runningCards = native.filter(isCardRunning)
+  const runningNative = runningCards.length
+  const counts = stripCounts(work, subagents.filter(isRunningSubagent).length, runningNative, runningCards.map((card) => card.native?.taskId ?? null))
   const headline = backgroundHeadline(counts)
   const lines = headline
     ? withQuestions(backgroundLines(subagents, work, {
