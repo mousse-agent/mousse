@@ -18,6 +18,7 @@ import type { LlmModelOption } from '../../src/shared/settings'
 import type { HarnessCaps } from '../../src/shared/harness/types'
 import type { AdapterHost, TurnInput, TurnSink } from '../../src/mms/harness/adapter'
 import type { ContinuationInfo, ProviderTaskEnd } from '../../src/mms/harness/driver'
+import type { ProviderBackgroundTask } from '../../src/shared/backgroundWork'
 import { AcpAdapter } from '../../src/mms/harness/drivers/acp/adapter'
 import { BACKGROUND_SUMMARY } from '../../src/shared/agentActivity'
 import { GENERIC_ACP_CAPS } from '../../src/mms/harness/acp/presets/generic'
@@ -1215,8 +1216,10 @@ describe('ACP sessions', () => {
       const bgStates: Array<[string, boolean]> = []
       const endedTasks: Array<[string, ProviderTaskEnd]> = []
       const continuations: Array<[string, ContinuationInfo]> = []
+      const namedTasks: Array<[string, ProviderBackgroundTask[]]> = []
       sessions.setLiveHost({
         backgroundWork: (threadId, active) => bgStates.push([threadId, active]),
+        backgroundTasks: (threadId, tasks) => namedTasks.push([threadId, tasks]),
         taskEnded: (threadId, info) => endedTasks.push([threadId, info]),
         continuationStarted: (threadId, info) => continuations.push([threadId, info])
       })
@@ -1238,6 +1241,7 @@ describe('ACP sessions', () => {
         expect.objectContaining({ phase: 'complete', callId: 'cmd-1', toolName: 'run_command', status: 'background' })
       ])
       expect(bgStates).toEqual([['t-bg', true]])
+      expect(namedTasks).toEqual([['t-bg', [{ id: 'cmd-1', kind: 'shell', description: 'node scripts/verify.mjs' }]]])
 
       // Background command finishes out-of-turn: taskEnded updates the row while backgroundWork stays true during grace.
       await agentClient!.notify(methods.client.session.update, {
@@ -1252,6 +1256,8 @@ describe('ACP sessions', () => {
       await vi.waitFor(() => expect(endedTasks).toHaveLength(1))
       expect(endedTasks[0]).toEqual(['t-bg', expect.objectContaining({ toolUseId: 'cmd-1', taskId: 'cmd-1', status: 'completed', summary: 'All 42 checks passed' })])
       expect(bgStates).toEqual([['t-bg', true]])
+      // The command is no longer named, though backgroundWork holds through the grace.
+      expect(namedTasks.at(-1)).toEqual(['t-bg', []])
 
       // Reactive wakeup arrives: thought + follow-up tool + permission request BEFORE chat({ continuation: true }) attaches!
       await agentClient!.notify(methods.client.session.update, {
@@ -1345,6 +1351,7 @@ describe('ACP sessions', () => {
         expect.objectContaining({ phase: 'complete', callId: 'pr-1', status: 'completed' })
       ])
       expect(bgStates).toEqual([['t-bg', true], ['t-bg', false]])
+      expect(namedTasks).toHaveLength(2)
       expect(sessions.inFlightContinuation('t-bg')).toBeUndefined()
       expect(agent.connections).toHaveLength(1)
     })
@@ -1425,8 +1432,10 @@ describe('ACP sessions', () => {
       const bgStates: Array<[string, boolean]> = []
       const endedTasks: Array<[string, ProviderTaskEnd]> = []
       const continuations: Array<[string, ContinuationInfo]> = []
+      const namedTasks: Array<[string, ProviderBackgroundTask[]]> = []
       sessions.setLiveHost({
         backgroundWork: (threadId, active) => bgStates.push([threadId, active]),
+        backgroundTasks: (threadId, tasks) => namedTasks.push([threadId, tasks]),
         taskEnded: (threadId, info) => endedTasks.push([threadId, info]),
         continuationStarted: (threadId, info) => continuations.push([threadId, info])
       })
@@ -1435,6 +1444,7 @@ describe('ACP sessions', () => {
       await sessions.chat({ threadId: 't-sub', cwd: process.cwd(), model: 'default', prompt: 'fast subagent', onText: vi.fn() })
       sessions.commitConversation('t-sub', 'h-fast')
       expect(bgStates).toEqual([])
+      expect(namedTasks).toEqual([])
       expect(endedTasks).toEqual([['t-sub', expect.objectContaining({ toolUseId: 'sub-fast', status: 'completed' })]])
 
       // 2) Slow subagent is still running at end_turn: emits status: 'background' & background: true, sets backgroundWork(true).
@@ -1453,6 +1463,7 @@ describe('ACP sessions', () => {
         expect.objectContaining({ phase: 'complete', callId: 'sub-slow', status: 'background' })
       ])
       expect(bgStates).toEqual([['t-sub', true]])
+      expect(namedTasks).toEqual([['t-sub', [{ id: 'sub-slow', kind: 'agent', description: 'Slow Researcher' }]]])
 
       // Reactive wakeup arrives when slow subagent finishes.
       await agentClient!.notify(methods.client.session.update, {
@@ -1478,6 +1489,8 @@ describe('ACP sessions', () => {
       expect(endedTasks).toHaveLength(2)
       expect(endedTasks[1]).toEqual(['t-sub', expect.objectContaining({ toolUseId: 'sub-slow', status: 'completed' })])
       expect(bgStates).toEqual([['t-sub', true], ['t-sub', false]])
+      expect(namedTasks.at(-1)).toEqual(['t-sub', []])
+      expect(namedTasks).toHaveLength(2)
     })
 
     it('stopThread kills a process waiting on background work, marks pending tasks stopped, and clears backgroundWork', async () => {
@@ -1498,14 +1511,18 @@ describe('ACP sessions', () => {
       const { sessions } = core(agent.connect, { backgroundWork: true })
       const bgStates: Array<[string, boolean]> = []
       const endedTasks: Array<[string, ProviderTaskEnd]> = []
+      const namedTasks: Array<[string, ProviderBackgroundTask[]]> = []
       sessions.setLiveHost({
         backgroundWork: (threadId, active) => bgStates.push([threadId, active]),
+        backgroundTasks: (threadId, tasks) => namedTasks.push([threadId, tasks]),
         taskEnded: (threadId, info) => endedTasks.push([threadId, info])
       })
 
       await sessions.chat({ threadId: 't-stop', cwd: process.cwd(), model: 'default', prompt: 'build', onText: vi.fn() })
       expect(bgStates).toEqual([['t-stop', true]])
+      expect(namedTasks).toEqual([['t-stop', [{ id: 'cmd-stop', kind: 'shell', description: 'npm run build' }]]])
       expect(sessions.stopThread('t-stop')).toBe('stopped')
+      expect(namedTasks).toEqual([['t-stop', [{ id: 'cmd-stop', kind: 'shell', description: 'npm run build' }]], ['t-stop', []]])
       expect(endedTasks).toEqual([['t-stop', expect.objectContaining({ toolUseId: 'cmd-stop', status: 'stopped' })]])
       expect(bgStates).toEqual([['t-stop', true], ['t-stop', false]])
       expect(agent.connections[0].killed).toBe(true)

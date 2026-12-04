@@ -6,6 +6,7 @@ import { classifyCuaCall, guardedInput, guardedOutput, guardedTitle, isGuardedCa
 import type { PermissionMode } from '../../../shared/permissionMode'
 import type { LlmModelOption } from '../../../shared/settings'
 import type { ChatImageAttachment } from '../../../shared/types'
+import type { ProviderBackgroundTask } from '../../../shared/backgroundWork'
 import { IMAGE_MAX_DATA_CHARS } from '../../../shared/imageLimits'
 import type { UserQuestionService } from '../../orchestrator/UserQuestionService'
 import { harnessAppError } from '../../../shared/harness/types'
@@ -290,6 +291,8 @@ export interface AcpProcess extends AcpConnection {
   delegated?: boolean
   /** Last value reported to `liveHost.backgroundWork(threadId, active)`. */
   reportedBackground?: boolean
+  /** Last list reported to `liveHost.backgroundTasks(threadId, tasks)`, as JSON; absent while none was. */
+  reportedTasks?: string
   /** In-flight reactive continuation started by the agent between turns. */
   continuation?: AcpContinuation
   /** The running turn is a bot's: its authority answers every permission and file request, and nobody is asked. */
@@ -854,6 +857,7 @@ export class AcpSessions {
   private syncBackgroundWork(process: AcpProcess): void {
     const threadId = process.threadId
     if (!threadId) return
+    this.reportBackgroundTasks(process)
     const active = this.hasBackgroundWork(process)
     if (active && !process.backgroundCapTimer) {
       const capMs = this.options.maxBackgroundMs ?? MAX_BACKGROUND_MS
@@ -878,6 +882,26 @@ export class AcpSessions {
     } catch { /* host notification is best effort */ }
     // The idle countdown starts again from the end of the background work.
     if (!active && !this.turning.has(process)) this.armIdleClose(process)
+  }
+
+  /**
+   * Names each background command and subagent still running in the process (`liveHost.backgroundTasks`), when the list
+   * changed since it was last named: `[]` once none is. Only for display; `syncBackgroundWork` says whether any runs.
+   */
+  private reportBackgroundTasks(process: AcpProcess): void {
+    const threadId = process.threadId
+    if (!threadId) return
+    const tasks: ProviderBackgroundTask[] = [...(process.backgroundTasks?.values() ?? [])].map((task) => ({
+      id: task.callId,
+      kind: task.kind === 'command' ? 'shell' : 'agent',
+      description: task.description
+    }))
+    const key = JSON.stringify(tasks)
+    if (key === (process.reportedTasks ?? '[]')) return
+    process.reportedTasks = key
+    try {
+      this.liveHost?.backgroundTasks?.(threadId, tasks)
+    } catch { /* host notification is best effort */ }
   }
 
   /** No turn, background work or live reactive continuation on the process. */
@@ -943,6 +967,7 @@ export class AcpSessions {
     if (process.backgroundCapTimer) { clearTimeout(process.backgroundCapTimer); process.backgroundCapTimer = undefined }
     process.backgroundTasks?.clear()
     process.recentlyEnded = undefined
+    this.reportBackgroundTasks(process)
     if (process.reportedBackground && process.threadId) {
       process.reportedBackground = false
       try {
@@ -1941,6 +1966,7 @@ export class AcpSessions {
         const bg = current.backgroundTasks?.get(event.toolCallId)
         if (!tracked && bg) {
           current.backgroundTasks?.delete(event.toolCallId)
+          this.reportBackgroundTasks(current)
           const summary = extractToolSummary(event)
           try {
             this.liveHost?.taskEnded?.(input.threadId, {
