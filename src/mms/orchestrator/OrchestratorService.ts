@@ -8221,9 +8221,10 @@ export class OrchestratorService extends EventEmitter {
     let messageId: string | undefined
     let unanswered = false
     try {
+      const inline = prepared.inlineImages ? await prepared.inlineImages() : undefined
       const response = await this.runTurnOnSession(
         session,
-        { content: prepared.prompt, mode: 'agent' },
+        { content: inline?.prompt ?? prepared.prompt, mode: 'agent', ...(inline?.images.length ? { images: inline.images } : {}) },
         false,
         true,
         {

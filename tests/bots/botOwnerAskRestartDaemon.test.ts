@@ -15,6 +15,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { MousseMainService } from '../../src/mms/MousseMainService'
 import type { BotEngineHost } from '../../src/mms/bots/activation/BotEngine'
+import { BOT_CHAT_IMAGE_HINT, rewriteBotChatImagePrompt } from '../../src/mms/bots/chat/BotChatService'
 import { botManifestDigest } from '../../src/mms/bots/grants/compile'
 import type { BotStore } from '../../src/mms/bots/store/BotStore'
 import { ProviderInstanceService } from '../../src/mms/harness/instanceMap'
@@ -273,12 +274,27 @@ describe('a saved ask\'s work across a real restart (issue #2541)', () => {
 describe('owner screenshots in bot chat', () => {
   const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j3ioAAAAASUVORK5CYII='
 
-  it.each([true, false])('answers an attached PNG with computer access off (image results: %s)', async (vision) => {
+  it.each([
+    { label: 'no images inlined leaves hint unchanged', total: 1, inlined: [] as string[], contains: 'call view_chat_attachment', excludes: 'included directly' },
+    { label: 'single image inlined swaps hint to direct note', total: 1, inlined: ['a.png'], contains: 'The attached picture is included directly', excludes: 'To inspect a picture attached here, call view_chat_attachment' },
+    { label: 'two images inlined swaps hint to plural direct note', total: 2, inlined: ['a.png', 'b.png'], contains: 'The attached pictures are included directly', excludes: 'To inspect a picture attached here, call view_chat_attachment' },
+    { label: 'partial inline names included file and keeps fallback hint', total: 2, inlined: ['a.png'], contains: 'Included directly in this message: a.png.', excludes: 'The attached picture is included directly' }
+  ])('rewriteBotChatImagePrompt: $label', ({ total, inlined, contains, excludes }) => {
+    const base = `Look at this\n\nAttached files:\n- a.png: /files/a.png\n\n${BOT_CHAT_IMAGE_HINT}`
+    const rewritten = rewriteBotChatImagePrompt(base, total, inlined)
+    expect(rewritten).toContain('- a.png: /files/a.png')
+    expect(rewritten).toContain(contains)
+    expect(rewritten).not.toContain(excludes)
+  })
+
+  it.each([true, false])('delivers a single attached PNG inline when vision is on and preserves view_chat_attachment safety (vision: %s)', async (vision) => {
     const results: ToolCallResult[] = []
     const prompts: string[] = []
+    const seenImages: Array<TurnInput['images']> = []
     const tools: string[][] = []
     const w = await world(async (input, mcp) => {
       prompts.push(input.prompt)
+      seenImages.push(input.images)
       tools.push(await listTools(mcp))
       const path = input.prompt.match(/^- sample[.]png: (.+)$/m)?.[1]
       if (!path) return 'Screenshot path missing.'
@@ -291,7 +307,7 @@ describe('owner screenshots in bot chat', () => {
         linkSync(original, path)
         results.push(await callTool(mcp, 'view_chat_attachment', { path }))
       }
-      return results[0]?.content?.some((part) => part.type === 'image') ? 'I see the screenshot.' : 'Image unavailable.'
+      return input.images?.some((img) => img.data === png && img.mimeType === 'image/png') ? 'I see the screenshot.' : 'Image unavailable.'
     }, vision)
     const { mms } = await w.boot(1)
     mms.settings.set({ agentAccess: { computerUse: false } })
@@ -307,10 +323,17 @@ describe('owner screenshots in bot chat', () => {
     await vi.waitFor(() => expect(answers()).toHaveLength(1), { timeout: 30_000 })
     expect(answers()[0]).toMatchObject({ author: 'bot', text: reply })
     expect(prompts).toHaveLength(1)
-    expect(prompts[0]).toContain('call view_chat_attachment')
     expect(tools[0]?.includes('view_chat_attachment')).toBe(vision)
-    if (vision) expect(results[0]?.content).toContainEqual({ type: 'image', data: png, mimeType: 'image/png' })
-    else expect(results[0]?.content?.some((part) => part.type === 'image')).toBeFalsy()
+    if (vision) {
+      expect(seenImages[0]).toEqual([{ name: 'sample.png', mimeType: 'image/png', data: png }])
+      expect(prompts[0]).toContain('The attached picture is included directly')
+      expect(prompts[0]).not.toContain('To inspect a picture attached here, call view_chat_attachment')
+      expect(results[0]?.content).toContainEqual({ type: 'image', data: png, mimeType: 'image/png' })
+    } else {
+      expect(seenImages[0]).toBeUndefined()
+      expect(prompts[0]).toContain('call view_chat_attachment')
+      expect(results[0]?.content?.some((part) => part.type === 'image')).toBeFalsy()
+    }
     expect(results).toHaveLength(vision ? 3 : 2)
     for (const refused of results.slice(1)) {
       expect(refused.isError).toBe(true)
@@ -318,6 +341,70 @@ describe('owner screenshots in bot chat', () => {
     }
     expect(bots.service.chatList(BOT).messages.filter((message) => message.kind === 'ask')).toEqual([])
     expect(bots.launchedThreads(BOT)).toEqual([])
+  })
+
+  it('inlines up to 2 images alongside non-image files, keeps 3+ image batches path-only for lazy reading, and skips non-raster files', async () => {
+    const prompts: string[] = []
+    const seenImages: Array<TurnInput['images']> = []
+    const toolReads: ToolCallResult[] = []
+    const w = await world(async (input, mcp) => {
+      prompts.push(input.prompt)
+      seenImages.push(input.images)
+      if (!input.images?.length) {
+        const thirdPath = input.prompt.match(/^- img3[.]png: (.+)$/m)?.[1]
+        if (thirdPath) toolReads.push(await callTool(mcp, 'view_chat_attachment', { path: thirdPath }))
+      }
+      return `Saw ${input.images?.length ?? 0} inline.`
+    }, true)
+    const { mms } = await w.boot(1)
+    const bots = mms.personalBots!
+    const draft = bots.save(definition)
+    bots.publish(BOT, draft.draftHash)
+    bots.approve(BOT, botManifestDigest(definition.permissions))
+
+    const p1 = join(w.folder, 'img1.png')
+    const p2 = join(w.folder, 'img2.png')
+    const p3 = join(w.folder, 'img3.png')
+    const txt = join(w.folder, 'notes.txt')
+    const fake = join(w.folder, 'fake.png')
+    writeFileSync(p1, Buffer.from(png, 'base64'))
+    writeFileSync(p2, Buffer.from(png, 'base64'))
+    writeFileSync(p3, Buffer.from(png, 'base64'))
+    writeFileSync(txt, 'hello')
+    writeFileSync(fake, 'not actually a png')
+
+    // Case 1: 2 PNGs + 1 text file -> both PNGs inlined, all 3 saved paths kept.
+    const first = await bots.service.chatSend({
+      botId: BOT, text: 'Check both and the notes.',
+      attachments: [{ name: 'img1.png', path: p1 }, { name: 'img2.png', path: p2 }, { name: 'notes.txt', path: txt }],
+      clientRequestId: randomUUID()
+    })
+    await vi.waitFor(() => expect(bots.service.chatList(BOT).messages.some((m) => m.replyTo?.id === first.message.id)).toBe(true), { timeout: 30_000 })
+    expect(seenImages[0]?.map((img) => img.name)).toEqual(['img1.png', 'img2.png'])
+    expect(prompts[0]).toContain('- notes.txt: ')
+    expect(prompts[0]).toContain('The attached pictures are included directly')
+
+    // Case 2: 3 PNGs -> batch stays path-only (no inline images), view_chat_attachment reads on demand.
+    const second = await bots.service.chatSend({
+      botId: BOT, text: 'Hand these three to a worker.',
+      attachments: [{ name: 'img1.png', path: p1 }, { name: 'img2.png', path: p2 }, { name: 'img3.png', path: p3 }],
+      clientRequestId: randomUUID()
+    })
+    await vi.waitFor(() => expect(bots.service.chatList(BOT).messages.some((m) => m.replyTo?.id === second.message.id)).toBe(true), { timeout: 30_000 })
+    expect(seenImages[1]).toBeUndefined()
+    expect(prompts[1]).toContain('call view_chat_attachment')
+    expect(toolReads[0]?.content).toContainEqual({ type: 'image', data: png, mimeType: 'image/png' })
+
+    // Case 3: 1 valid PNG + 1 disguised non-raster .png -> partial inline names the real PNG and keeps fallback hint.
+    const third = await bots.service.chatSend({
+      botId: BOT, text: 'Check these two.',
+      attachments: [{ name: 'img1.png', path: p1 }, { name: 'fake.png', path: fake }],
+      clientRequestId: randomUUID()
+    })
+    await vi.waitFor(() => expect(bots.service.chatList(BOT).messages.some((m) => m.replyTo?.id === third.message.id)).toBe(true), { timeout: 30_000 })
+    expect(seenImages[2]?.map((img) => img.name)).toEqual(['img1.png'])
+    expect(prompts[2]).toContain('Included directly in this message: img1.png.')
+    expect(prompts[2]).toContain('call view_chat_attachment')
   })
 })
 

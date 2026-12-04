@@ -2,6 +2,7 @@ import type { BotAuthority } from '../../../shared/bots/personal/authority'
 import type { BotLane } from '../../../shared/bots/personal/definition'
 import type { BrowserRuntimePort } from '../../../shared/browser/runtime'
 import type { BindPolicy, ProviderSelection } from '../../../shared/harness/types'
+import type { ChatImageAttachment } from '../../../shared/types'
 import type { BrowserExecutionBinding } from '../../orchestrator/browser/binding'
 import type { BotTurnPayload } from '../../run/types'
 import type { ProviderMetrics } from '../../harness/adapter'
@@ -37,6 +38,11 @@ export interface PreparedBotTurn {
   dispatchN: number
   /** The trigger's text, sent as the turn's user message. */
   prompt: string
+  /**
+   * Optional async loader for small owner-attached raster images on a chat turn: returns the images to send inline
+   * alongside the adjusted prompt text (keeping saved paths for tools/handoffs), or undefined when none are inlined.
+   */
+  inlineImages?(): Promise<{ prompt: string; images: ChatImageAttachment[] } | undefined>
   /**
    * The bot's system text (who it is, its lane's rules, what its owner allows now): the turn's system prompt, which a
    * compaction keeps. Claude Code's is replaced by it; Codex takes it as developer instructions; Pi adds it to its own.

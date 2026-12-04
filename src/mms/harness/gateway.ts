@@ -578,6 +578,11 @@ export interface HarnessCatalog {
    */
   toolImages(instanceId: string, modelId: string): boolean
   /**
+   * Whether a model on `instanceId` accepts inline prompt images (optionally checked for one `mimeType`, e.g. GIF is
+   * dropped on ACP/Antigravity transports). Unknown is no.
+   */
+  promptImages(instanceId: string, modelId: string, mimeType?: string): boolean
+  /**
    * What Add provider offers (`providers.catalog.addOptions`): every driver's options, each with
    * the exact `instances.add` input and whether this profile has it already.
    */
@@ -1162,6 +1167,7 @@ export class Harness implements HarnessGateway {
         const prompt = this.currentFacts(instanceId)?.agentCapabilities?.promptCapabilities
         return typeof prompt === 'object' && prompt !== null && (prompt as { image?: unknown }).image === true
       },
+      promptImages: (instanceId, modelId, mimeType) => this.supportsPromptImages(instanceId, modelId, mimeType),
       addOptions: () => this.addOptions()
     }
     // Before the first probe: launch settings and sign-outs an older Mousse left in vendor files.
@@ -1880,24 +1886,31 @@ export class Harness implements HarnessGateway {
     return runtime.oneShotTransport(spec)
   }
 
-  supportsOneShotImages(instanceId: string, modelId: string, images?: readonly ChatImageAttachment[]): boolean {
+  private supportsPromptImages(instanceId: string, modelId: string, mimeType?: string): boolean {
     const record = this.recordOrUndefined(instanceId)
     if (!record) return false
-    // OpenCode's sealed one-shot uses `/generate`, which accepts only text prompts.
-    if (record.driver.kind === 'opencode') return false
     // ACP transports (`acp`, `antigravity`) forward BMP/JPEG/PNG/WebP and drop GIF (`acpImageBlock`).
-    if ((record.driver.kind === 'acp' || record.driver.kind === 'antigravity') && images?.length && !images.some((image) => typeof image?.mimeType === 'string' && image.mimeType.toLowerCase() !== 'image/gif')) {
-      return false
-    }
+    if ((record.driver.kind === 'acp' || record.driver.kind === 'antigravity') && mimeType?.toLowerCase() === 'image/gif') return false
     const baseId = parseThinkingSuffixFromModelId(modelId).baseId
     const custom = this.prefs.get(instanceId).custom.find((model) => model.id === modelId || model.id === baseId)
     if (custom) return custom.capabilities.images
     if (record.driver.kind === 'pi' || record.driver.kind === 'codex') {
       return findListedModel(record.runtime.models(), modelId)?.images === true
     }
-    if (record.driver.kind === 'claude' || record.driver.kind === 'cursor' || record.driver.kind === 'antigravity') return true
+    if (record.driver.kind === 'claude' || record.driver.kind === 'cursor' || record.driver.kind === 'antigravity' || record.driver.kind === 'opencode') return true
     const prompt = this.currentFacts(instanceId)?.agentCapabilities?.promptCapabilities
     return typeof prompt === 'object' && prompt !== null && (prompt as { image?: unknown }).image === true
+  }
+
+  supportsOneShotImages(instanceId: string, modelId: string, images?: readonly ChatImageAttachment[]): boolean {
+    const record = this.recordOrUndefined(instanceId)
+    if (!record) return false
+    // OpenCode's sealed one-shot uses `/generate`, which accepts only text prompts.
+    if (record.driver.kind === 'opencode') return false
+    if (images?.length) {
+      return images.some((image) => typeof image?.mimeType === 'string' && this.supportsPromptImages(instanceId, modelId, image.mimeType))
+    }
+    return this.supportsPromptImages(instanceId, modelId)
   }
 
   async oneShot(request: OneShotRequest): Promise<{ text: string }> {
