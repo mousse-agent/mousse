@@ -131,10 +131,11 @@
       "paths": [
         "src/mms/browser/viewer/ThreadBrowsers.ts",
         "src/mms/browser/viewer/WatchedBrowser.ts",
-        "tests/threadBrowsers.test.ts"
+        "tests/threadBrowsers.test.ts",
+        "docs/agents-workflows-profiles-browser-architecture.md"
       ],
       "claimedAt": "2026-12-04T13:15:02.360Z",
-      "expiresAt": "2026-12-04T15:15:02.360Z"
+      "expiresAt": "2026-12-04T15:30:45.344Z"
     },
     {
       "task": "issue-2706-local-tabs",
