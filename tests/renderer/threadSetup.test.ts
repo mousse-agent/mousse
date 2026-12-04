@@ -246,3 +246,44 @@ describe("the sidebar's New thread in a project of another computer", () => {
     expect(state.composerWorkspaceDrafts.draft).toMatchObject({ projectId: 'mac:p', node: 'mac' })
   })
 })
+
+describe('New thread opens on the computer last picked for a new thread', () => {
+  afterEach(() => { vi.unstubAllGlobals() })
+
+  async function setup() {
+    const { useAppStore } = await import('../../src/renderer/stores/appStore')
+    const { createAndSelectThread, createAndSelectNoProjectThread } = await import('../../src/renderer/lib/threadActions')
+    const empty = { id: 'empty', name: 'New Chat', createdAt: '', updatedAt: '', order: 0 }
+    useAppStore.setState({
+      profileId: 'default', threads: [empty as never], activeThreadId: null, composerWorkspaceDrafts: {}, composerDrafts: {},
+      lastNewThreadProjectId: null, lastNewThreadNode: null,
+      projects: [{ id: 'mac:p', name: 'mac-proj', path: '/Users/me/mac-proj', createdAt: '', order: 0, node: 'mac' }]
+    })
+    const create = vi.fn(async () => ({ ...empty, id: 'made' }))
+    vi.stubGlobal('window', { mousse: { threads: { create, select: vi.fn(async () => undefined) } } })
+    return { useAppStore, createAndSelectThread, createAndSelectNoProjectThread, create }
+  }
+
+  it('reopens a project of another computer, not a chat here with no project', async () => {
+    const page = await setup()
+    page.useAppStore.setState({ lastNewThreadProjectId: 'mac:p', lastNewThreadNode: 'mac' })
+    await page.createAndSelectThread()
+    expect(page.useAppStore.getState().activeThreadId).toBe('empty')
+    expect(page.useAppStore.getState().composerWorkspaceDrafts.empty).toMatchObject({ projectId: 'mac:p', node: 'mac' })
+  })
+
+  it('reopens that computer with no project while it is listed, and this one once No project is picked here', async () => {
+    const page = await setup()
+    page.useAppStore.setState({ lastNewThreadNode: 'mac' })
+    await page.createAndSelectThread()
+    expect(page.useAppStore.getState().composerWorkspaceDrafts.empty).toEqual({ node: 'mac', worktreeEnabled: false })
+
+    // A computer whose projects are not listed here (offline, unpaired) is not opened.
+    page.useAppStore.setState({ projects: [], composerWorkspaceDrafts: {}, activeThreadId: null })
+    await page.createAndSelectThread()
+    expect(page.useAppStore.getState().composerWorkspaceDrafts.empty).toBeUndefined()
+
+    await page.createAndSelectNoProjectThread()
+    expect(page.useAppStore.getState().lastNewThreadNode).toBeNull()
+  })
+})

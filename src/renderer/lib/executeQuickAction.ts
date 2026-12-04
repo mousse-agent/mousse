@@ -7,6 +7,7 @@ import { holdNewChat } from './pendingThreadRows'
 import { normalizePermissionMode } from '../../shared/permissionMode'
 import type { SendExpectation, Thread } from '../../shared/types'
 import { composerCreatesThread } from './createComposerThread'
+import { newThreadPickFor } from './newThreadPicks'
 import { composerWorkspaceFor, isNewEmptyThread, isWorkspacePending, localWorkspaceFor, rememberedChoiceOf, type ComposerWorkspace } from './newThread'
 import { boundSendRefusal, needsSetup, sameModel, sendIsFirst, setupRefusalLine, type ThreadSetup } from './threadSetup'
 import { computerComposerOptions, readComputerModels } from './computerModels'
@@ -149,7 +150,11 @@ async function preparedThreadForSend(profileId: string, beforeSwitch?: (threadId
     const defaultMode = bind ? normalizePermissionMode((await window.mousse.settings.get()).permissions?.defaultMode) : undefined
     if (!stillVisible()) return null
     const creates = composerCreatesThread(thread, workspace)
-    const permissionMode = workspace.permissionMode ?? rememberedChoiceOf(store.projects, workspace.projectId)?.permissionMode ?? defaultMode
+    // As the composer shows it: picked, else the project's, else the last picked for that computer (unless the project
+    // follows the profile's setting), else the profile's default.
+    const followsProfile = store.projects.find((project) => project.id === workspace.projectId)?.threadDefaults?.permissionMode === null
+    const lastPicked = followsProfile ? undefined : newThreadPickFor(store.newThreadPicks, workspace.node).permissionMode
+    const permissionMode = workspace.permissionMode ?? rememberedChoiceOf(store.projects, workspace.projectId)?.permissionMode ?? lastPicked ?? defaultMode
     let made: Thread | undefined
     const threadId = await prepareComposerThread({
       thread,
