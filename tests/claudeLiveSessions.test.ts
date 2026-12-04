@@ -56,7 +56,7 @@ function fixture(
     runAuth: vi.fn(async () => JSON.stringify({ loggedIn: true, authMethod: 'claude.ai' })),
     ...extra
   })
-  const host = { backgroundWork: vi.fn<(threadId: string, active: boolean) => void>(), continuationStarted: vi.fn<NonNullable<ClaudeLiveHost['continuationStarted']>>(), notice: vi.fn<NonNullable<ClaudeLiveHost['notice']>>() }
+  const host = { backgroundWork: vi.fn<(threadId: string, active: boolean) => void>(), backgroundTasks: vi.fn<NonNullable<ClaudeLiveHost['backgroundTasks']>>(), continuationStarted: vi.fn<NonNullable<ClaudeLiveHost['continuationStarted']>>(), notice: vi.fn<NonNullable<ClaudeLiveHost['notice']>>() }
   service.setLiveHost(host)
   const chat = (extra: Partial<ClaudeSubscriptionChatInput> = {}) =>
     service.chat({ threadId: 'thread', cwd: home, model: 'sonnet', prompt: 'hello', permissionMode: 'full', onText: vi.fn(), ...extra })
@@ -839,6 +839,33 @@ describe('background work', () => {
     // The notification is consumed and committed with the continuation run.
     await vi.waitFor(() => expect(f.service.hasBackgroundWork('thread')).toBe(false))
     expect(f.host.backgroundWork.mock.calls).toEqual([['thread', true], ['thread', false]])
+  })
+
+  it('names each background task from the roster, and reports none once they are done', async () => {
+    const f = fixture()
+    f.cli.reply = (message, process) => {
+      process.emit(roster({ id: 'bash-1' }, { id: 'agent-1', type: 'local_agent' }, { id: 'watch-1', type: 'local_bash', ambient: true }))
+      process.answer(String(message.uuid), 'started them')
+    }
+    await f.turn()
+    // The ambient watcher is not work; the rest are named as Claude described them.
+    expect(f.host.backgroundTasks).toHaveBeenLastCalledWith('thread', [
+      { id: 'bash-1', kind: 'shell', description: 'task bash-1' },
+      { id: 'agent-1', kind: 'agent', description: 'task agent-1' }
+    ])
+    f.cli.reply = (message, process) => {
+      process.emit(notification('bash-1'), notification('agent-1'))
+      process.answer(String(message.uuid), 'read them')
+    }
+    await f.turn()
+    await vi.waitFor(() => expect(f.host.backgroundTasks).toHaveBeenLastCalledWith('thread', []))
+  })
+  it('reports no background task once the process ends with tasks still listed', async () => {
+    const f = fixture()
+    await withHelper(f)
+    expect(f.host.backgroundTasks).toHaveBeenLastCalledWith('thread', [{ id: 'bash-1', kind: 'shell', description: 'task bash-1' }])
+    expect(f.service.stopThread('thread')).toBe('stopped')
+    await vi.waitFor(() => expect(f.host.backgroundTasks).toHaveBeenLastCalledWith('thread', []))
   })
 
   it('an empty roster before the notification does not end the obligation', async () => {

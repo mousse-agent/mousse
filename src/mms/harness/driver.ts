@@ -5,6 +5,7 @@ import type { AddOptionMethod, CustomModel, HarnessCaps, HarnessDriverKind, Inst
 import type { NeutralTool } from '../../shared/harness/tools'
 import type { CodexModelRoute, ModelRouteView } from '../../shared/harness/modelRoute'
 import type { PermissionLimits } from '../../shared/permissionMode'
+import type { ProviderBackgroundTask } from '../../shared/backgroundWork'
 import type { CliProviderConfigPatch, ConfiguredProvider, ProviderLoginResult, ProviderUsage, UseLimitResetResponse, UsageProxyKeyResult } from '../../shared/providerAuth'
 import type { LlmModelOption, LlmProviderOption } from '../../shared/settings'
 import type { UserQuestionService } from '../orchestrator/UserQuestionService'
@@ -187,6 +188,11 @@ export interface DriverContext {
  */
 export interface LiveProcessHost {
   backgroundWork?(threadId: string, active: boolean): void
+  /**
+   * The background tasks the runtime names one by one changed (empty when none are left), so the app can list each
+   * by its description. Only for display: `backgroundWork` alone says whether the thread waits on them.
+   */
+  backgroundTasks?(threadId: string, tasks: ProviderBackgroundTask[]): void
   /** The host runs it as a run of the thread, whose turn names `info.id` as its continuation. */
   continuationStarted?(threadId: string, info: ContinuationInfo): void
   notice?(threadId: string, text: string): void

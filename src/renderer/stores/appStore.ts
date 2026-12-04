@@ -474,6 +474,12 @@ export interface AppState {
   /** The order the Threads tab's rows were last dragged into (thread ids, top first); see `sortThreadFeed`. */
   threadFeedOrder: string[]
   setThreadFeedOrder: (ids: string[]) => void
+  /** The Threads tab's "Group by status": working threads fold into a Working section under the others. */
+  threadFeedByStatus: boolean
+  setThreadFeedByStatus: (on: boolean) => void
+  /** Whether that Working section is open; it starts closed. */
+  threadFeedWorkingOpen: boolean
+  setThreadFeedWorkingOpen: (open: boolean) => void
   /** The active profile's animation and composer preferences from Labs. */
   sidebarAnimations: boolean
   newChatAnimations: boolean
@@ -899,6 +905,7 @@ const personalWorkspaceKeys = [
   'sidebarMode', 'mainAreaWidth', 'threadsSidebarWidth', 'threadsSidebarOpen', 'mainAreaOpen', 'panelByThread', 'chatMode',
   'openedSurfaceKinds', 'viewedPullRequest', 'sideCardCollapsed', 'chatsSidebarCollapsed',
   'composerDrafts', 'composerReferences', 'composerWorkspaceDrafts', 'threadsSidebarView', 'lastThreadListView', 'threadFeedOrder',
+  'threadFeedByStatus', 'threadFeedWorkingOpen',
   'reviewIgnoreWhitespace', 'queueEditDrafts', 'lastNewThreadProjectId', 'newProjectParent'
 ] as const
 let profileActivated = false
@@ -990,6 +997,8 @@ function personalWorkspaceOf(profileId: string, threadId: string | null = null) 
     threadsSidebarView: 'projects' as SidebarTab,
     lastThreadListView: 'projects' as ThreadListTab,
     threadFeedOrder: [] as string[],
+    threadFeedByStatus: false,
+    threadFeedWorkingOpen: false,
     sidebarAnimations: true,
     newChatAnimations: true,
     shimmerAnimations: true,
@@ -1041,6 +1050,8 @@ function personalWorkspaceOf(profileId: string, threadId: string | null = null) 
         next = sanitizeSavedWorkspace({ ...next, ...saved })
       }
       if (!Array.isArray(next.threadFeedOrder)) next.threadFeedOrder = []
+      if (typeof next.threadFeedByStatus !== 'boolean') next.threadFeedByStatus = false
+      if (typeof next.threadFeedWorkingOpen !== 'boolean') next.threadFeedWorkingOpen = false
       if (typeof next.lastNewThreadProjectId !== 'string') next.lastNewThreadProjectId = null
       if (typeof next.newProjectParent !== 'string') next.newProjectParent = null
       if (!next.panelByThread || typeof next.panelByThread !== 'object' || Array.isArray(next.panelByThread)) next.panelByThread = {}
@@ -1275,6 +1286,10 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
   lastThreadListView: 'projects',
   threadFeedOrder: [],
   setThreadFeedOrder: (threadFeedOrder) => set({ threadFeedOrder }),
+  threadFeedByStatus: false,
+  setThreadFeedByStatus: (threadFeedByStatus) => set({ threadFeedByStatus }),
+  threadFeedWorkingOpen: false,
+  setThreadFeedWorkingOpen: (threadFeedWorkingOpen) => set({ threadFeedWorkingOpen }),
   sidebarAnimations: true,
   newChatAnimations: true,
   shimmerAnimations: true,
