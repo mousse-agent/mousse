@@ -110,6 +110,19 @@
       "expiresAt": "2026-12-04T14:58:58.598Z"
     },
     {
+      "task": "issue-2706-browser-session-ownership",
+      "session": "Animatrix-45ada2",
+      "machine": "Animatrix",
+      "branch": "issue-2706-browser-session-ownership",
+      "paths": [
+        "src/mms/browser/viewer/ThreadBrowsers.ts",
+        "src/mms/browser/viewer/WatchedBrowser.ts",
+        "tests/threadBrowsers.test.ts"
+      ],
+      "claimedAt": "2026-12-04T13:15:02.360Z",
+      "expiresAt": "2026-12-04T15:15:02.360Z"
+    },
+    {
       "task": "issue-2706-local-tabs",
       "session": "Animatrix-f254ed",
       "machine": "Animatrix",
