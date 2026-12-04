@@ -676,7 +676,7 @@ export interface LiveSessionHooks {
    * The session sent the process SIGTERM itself (`terminate`): the owner kills it with everything it started if it is
    * still running after the grace, as after Stop.
    */
-  reap?(target: ClaudeProcess): void
+  reap?(target: ClaudeProcess): Promise<boolean> | undefined
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null
@@ -761,6 +761,7 @@ export class LiveSession<Turn = unknown> {
   /** What the owner keyed this query on (model, folder, instructions...); the service compares it. */
   meta: Record<string, unknown> & { hardParts?: readonly unknown[] } = {}
   private query: Query | undefined
+  private readonly helpersToStop = new Set<string>()
   private readonly runs: LiveRun[] = []
   private continuation: LiveRun | undefined
   /** Continuations nobody has taken yet, oldest first. */
@@ -790,7 +791,7 @@ export class LiveSession<Turn = unknown> {
   /** The next close ends the process with SIGTERM rather than by closing its input (`terminate`). */
   private abrupt = false
   /** The session signalled its process and handed it to `hooks.reap`; the owner does not reap it again. */
-  reaped = false
+  reaping: Promise<boolean> | undefined
   private cancelWaiters: Array<{ resolve: () => void; reject: (error: Error) => void }> = []
   private readonly noticeTimers = new Set<ReturnType<typeof setTimeout>>()
   private idleTimer: ReturnType<typeof setTimeout> | undefined
@@ -1550,6 +1551,17 @@ export class LiveSession<Turn = unknown> {
     return this.query ? Promise.resolve(this.query.interrupt()).then(() => undefined) : Promise.resolve()
   }
 
+  async stopHelpers(tasks: ReadonlyArray<{ callId: string; taskId?: string }>): Promise<void> {
+    const query = this.query
+    if (!query || this.dead) return
+    const stops = tasks.flatMap(({ callId, taskId }) => {
+      if (taskId) return [query.stopTask(taskId)]
+      this.helpersToStop.add(callId)
+      return []
+    })
+    await Promise.all(stops)
+  }
+
   // ---- stream ----
 
   private async pump(query: Query): Promise<void> {
@@ -1746,6 +1758,11 @@ export class LiveSession<Turn = unknown> {
 
   private routeSystem(message: SDKMessage & { type: 'system' }): void {
     const frame = message as unknown as Record<string, unknown>
+    if (frame.subtype === 'task_started' && typeof frame.tool_use_id === 'string' && typeof frame.task_id === 'string' && this.helpersToStop.delete(frame.tool_use_id)) {
+      this.stopHelpers([{ callId: frame.tool_use_id, taskId: frame.task_id }]).catch((error: unknown) => {
+        this.hooks.notice?.(`The model changed, but Claude Code could not stop a subagent. ${error instanceof Error ? error.message : String(error)}`)
+      })
+    }
     if (frame.subtype === 'init' && Array.isArray(frame.capabilities)) this.cancelQueuedSupported = frame.capabilities.includes('interrupt_cancel_queued_v1')
     if (frame.subtype === 'background_tasks_changed' && Array.isArray(frame.tasks)) {
       const tasks = (frame.tasks as unknown[]).filter(isRecord).filter((task) => typeof task.task_id === 'string') as Array<{
@@ -1758,7 +1775,10 @@ export class LiveSession<Turn = unknown> {
       return
     }
     if (frame.subtype === 'task_notification' && typeof frame.task_id === 'string') {
-      if (typeof frame.tool_use_id === 'string') this.reportTaskEnd(frame.tool_use_id, frame.task_id, frame)
+      if (typeof frame.tool_use_id === 'string') {
+        this.helpersToStop.delete(frame.tool_use_id)
+        this.reportTaskEnd(frame.tool_use_id, frame.task_id, frame)
+      }
       this.routeNotification(frame.task_id, typeof frame.summary === 'string' ? frame.summary : '', typeof frame.status === 'string' ? frame.status : '')
     }
     // A task's start and end name the call that spawned it: the run that owns the frames shows them on its row.
@@ -2300,6 +2320,7 @@ export class LiveSession<Turn = unknown> {
     this.continuation = undefined
     this.unclaimed.length = 0
     this.cursor = undefined
+    this.helpersToStop.clear()
     // The obligations belonged to this process: they end with it, and the thread is evaluated again.
     const had = this.obligations.clear()
     if (had || this.reportedBackground) {
@@ -2318,10 +2339,7 @@ export class LiveSession<Turn = unknown> {
   private terminate(): void {
     const target = this.query ? claudeQueryProcess(this.query) : undefined
     if (target?.terminate?.()) {
-      if (this.hooks.reap) {
-        this.reaped = true
-        this.hooks.reap(target)
-      }
+      this.reaping = this.hooks.reap?.(target)
       return
     }
     console.warn('[claude-live] could not signal Claude Code; its input is closed instead, and a queued message may start before it exits', {

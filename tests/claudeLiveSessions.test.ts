@@ -1083,6 +1083,24 @@ describe('Stop and process lifetime', () => {
     expect(f.cli.processes).toHaveLength(2)
   })
 
+  it.each(['ended', 'survived'] as const)('confirms a model-switch shutdown only after reaping says %s', async (outcome) => {
+    const cli = new FakeClaudeCli()
+    let finishReaping!: (outcome: 'ended' | 'survived') => void
+    const reaping = new Promise<'ended' | 'survived'>((resolve) => { finishReaping = resolve })
+    const query = (input: Parameters<FakeClaudeCli['query']>[0]) => Object.assign(cli.query(input), { transport: { process: { pid: 4242 } } })
+    const f = fixture({}, cli, undefined, { query, reap: () => reaping })
+    await f.turn()
+    const settled = vi.fn()
+    const stopping = f.service.stopThreadAndWait('thread')
+    void stopping.then(settled, settled)
+    expect(f.cli.last.closed).toBe(true)
+    await Promise.resolve()
+    expect(settled).not.toHaveBeenCalled()
+    finishReaping(outcome)
+    if (outcome === 'ended') await expect(stopping).resolves.toBe('stopped')
+    else await expect(stopping).rejects.toThrow('process exit could not be confirmed')
+  })
+
   describe.skipIf(process.platform === 'win32')('a Claude Code process that does not exit after Stop (issue #417)', () => {
     const spawned: ChildProcess[] = []
     afterEach(() => {

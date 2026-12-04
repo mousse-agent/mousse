@@ -11,6 +11,8 @@ import { CLAUDE_SUBSCRIPTION_CAPABILITIES } from '../../src/mms/harness/drivers/
 import { PI_TEST_CAPABILITIES } from '../support/piStub'
 import type { HandoffItem } from '../../src/mms/run/handoff/budget'
 import type { ProviderRef } from '../../src/mms/run/types'
+import { BACKGROUND_SUMMARY } from '../../src/shared/agentActivity'
+import type { ChatMessage } from '../../src/shared/types'
 import { delegationFixture, type DelegationFixture } from './delegationFixture'
 import { CLAUDE, PI, claudeAdapter, phase6Daemon, piAdapter, waitFor, type Phase6Daemon } from './phase6Fixture'
 
@@ -334,6 +336,63 @@ describe('provider switch through the orchestrator (SPEC §16.1)', () => {
       expect(calls).toContain('revoke')
       await waitFor(() => calls.includes('stop:claude'), 'the old provider to be ended')
     })
+
+    it('stops the idle runtime that owns a bound thread’s helpers even after the inherited default changed', async () => {
+      const { pi, claude, d } = setup()
+      const calls = watch(pi, claude, d)
+      let finishShutdown!: (result: 'stopped') => void
+      const shutdown = new Promise<'stopped'>((resolve) => { finishShutdown = resolve })
+      const stopThreadAndWait = vi.fn(() => shutdown)
+      Object.assign(claude, { stopThreadAndWait })
+      Object.assign(d.settings.provider, CLAUDE)
+      const thread = d.store.createThread('Background helpers')
+      const sent = await d.orch.send('Question', false, { threadId: thread.id, clientRequestId: 'background-helper' })
+      const startedAt = new Date().toISOString()
+      const helper: ChatMessage = {
+        id: 'helper', role: 'assistant', content: '', timestamp: startedAt,
+        activity: { id: 'helper', callId: 'helper-call', nativeId: 'helper-task', kind: 'subagent', toolName: 'Agent', status: 'done', summary: BACKGROUND_SUMMARY, startedAt }
+      }
+      d.orch.getOrCreateSession(thread.id).messages.push(helper)
+      d.orch.bindThread(thread.id, [])
+      d.orch.setProviderBackgroundWork(thread.id, true)
+      Object.assign(d.settings.provider, PI)
+      expect(sent.message).toBe('Claude here.')
+      expect(d.orch.getThreadModelOverride(thread.id)).toBeUndefined()
+
+      d.orch.setThreadModelOverride(thread.id, PI)
+
+      expect(stopThreadAndWait).toHaveBeenCalledExactlyOnceWith(thread.id)
+      expect(d.orch.getMessages(thread.id).find((message) => message.id === helper.id)?.activity?.summary).toBe(BACKGROUND_SUMMARY)
+      finishShutdown('stopped')
+      await waitFor(() => d.orch.getMessages(thread.id).some((message) => message.id === helper.id && message.activity?.status === 'interrupted'), 'the bound helper to show as stopped')
+      expect(calls).toEqual(['revoke'])
+    })
+
+    it.each([
+      { next: { ...CLAUDE, model: 'opus' }, stopsDuringTurn: true, revokes: false },
+      { next: PI, stopsDuringTurn: true, revokes: true },
+      { next: { ...CLAUDE, effort: 'high' }, stopsDuringTurn: false, revokes: false }
+    ])('stops native helpers at the pick, but leaves the host turn alone ($next.model, $next.effort)', async ({ next, stopsDuringTurn, revokes }) => {
+      let calls: string[] = []
+      let helperRunning = true
+      let atPick: boolean | undefined
+      const { d, pi, claude } = setup(async () => {
+        d.orch.setThreadModelOverride(thread.id, next)
+        atPick = helperRunning
+        expect(calls).toEqual([])
+        return 'The host finished.'
+      })
+      Object.assign(claude, { stopNativeHelpers: async () => { helperRunning = false } })
+      calls = watch(pi, claude, d)
+      const thread = d.store.createThread('Running helpers')
+      d.orch.setThreadModelOverride(thread.id, CLAUDE)
+      calls.length = 0
+      helperRunning = true
+      const result = await d.orch.send('Question', false, { threadId: thread.id, clientRequestId: 'native-helper-switch' })
+      expect(result.message).toBe('The host finished.')
+      expect(atPick).toBe(!stopsDuringTurn)
+      expect(calls.includes('revoke')).toBe(revokes)
+    }, 30_000)
   })
 
   it('marks the handoff failed when the adapter throws', async () => {

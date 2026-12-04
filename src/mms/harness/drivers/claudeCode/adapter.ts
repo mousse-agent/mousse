@@ -43,7 +43,7 @@ export interface ClaudeLockedProfile {
 export type ClaudeSubscriptionClient = Pick<
   ClaudeSubscriptionProviderService,
   'chat' | 'commitConversation' | 'standaloneWorkspace' | 'configured'
-> & Partial<Pick<ClaudeSubscriptionProviderService, 'commitInterrupted' | 'commitFailed' | 'stopThread' | 'forkConversation' | 'hasLiveProcess' | 'releaseBotProcess'>>
+> & Partial<Pick<ClaudeSubscriptionProviderService, 'commitInterrupted' | 'commitFailed' | 'stopThread' | 'stopThreadAndWait' | 'stopThreadHelpers' | 'forkConversation' | 'hasLiveProcess' | 'releaseBotProcess'>>
 
 export const CLAUDE_SUBSCRIPTION_CAPABILITIES: ProviderCapabilities = Object.freeze({
   steer: 'interrupt_restart',
@@ -416,6 +416,15 @@ export class ClaudeSubscriptionAdapter implements ProviderAdapter {
   /** Stop: interrupts the turn and closes the thread's Claude process, which ends its background agents and shells. */
   async stopThread(threadId: string): Promise<'stopped' | 'not_active'> {
     return this.service()?.stopThread?.(threadId) ?? 'not_active'
+  }
+
+  async stopThreadAndWait(threadId: string): Promise<'stopped' | 'not_active'> {
+    const service = this.service()
+    return service?.stopThreadAndWait?.(threadId) ?? this.stopThread(threadId)
+  }
+
+  async stopNativeHelpers(threadId: string, tasks: ReadonlyArray<{ callId: string; taskId?: string }>): Promise<void> {
+    await this.service()?.stopThreadHelpers?.(threadId, tasks)
   }
 
   hasLiveProcess(threadId: string): boolean {
