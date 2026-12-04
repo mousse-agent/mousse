@@ -121,6 +121,20 @@
       "expiresAt": "2026-12-04T14:29:30.046Z"
     },
     {
+      "task": "issue-2706-view-frame-transport",
+      "session": "Animatrix-165860",
+      "machine": "Animatrix",
+      "branch": "issue-2706-view-frame-transport",
+      "paths": [
+        "src/mms/bridge/remote/RemoteBotBrowsers.ts",
+        "src/mms/bridge/routed/remoteBotViews.ts",
+        "src/mms/netEngine/session/viewFrames.ts",
+        "tests/netEngine/viewFrames.test.ts"
+      ],
+      "claimedAt": "2026-12-04T13:13:54.183Z",
+      "expiresAt": "2026-12-04T15:13:54.183Z"
+    },
+    {
       "task": "remote-thread-handed-file-open",
       "session": "Animatrix-dbaf2b",
       "machine": "Animatrix",
@@ -133,40 +147,6 @@
       ],
       "claimedAt": "2026-12-04T08:16:08.201Z",
       "expiresAt": "2026-12-04T10:16:08.201Z"
-    },
-    {
-      "task": "remove-wake-watch-monitor-limits",
-      "session": "Animatrix-dd42ce",
-      "machine": "Animatrix",
-      "branch": "remove-wake-watch-monitor-limits",
-      "paths": [
-        "src/mms/bots/activation/BotEngine.ts",
-        "src/mms/wakes/ThreadWakes.ts",
-        "src/mms/git/PullRequestWatchService.ts",
-        "src/mms/git/pullRequestWatch.ts",
-        "src/shared/bots/personal/wakes.ts",
-        "src/mms/monitors/ThreadMonitors.ts",
-        "src/mms/bots/watchers.ts",
-        "src/mms/run/mcp/appTools/monitors.ts",
-        "src/mms/background/BackgroundJobService.ts"
-      ],
-      "claimedAt": "2026-12-03T10:30:09.731Z",
-      "expiresAt": "2026-12-03T13:13:24.524Z"
-    },
-    {
-      "task": "wake-launch-saved-ask-and-turn-tools",
-      "session": "Animatrix-193333",
-      "machine": "Animatrix",
-      "branch": "wake-launch-saved-ask-and-turn-tools",
-      "paths": [
-        "src/mms/bots/activation/turnKinds.ts",
-        "src/mms/bots/activation/BotEngine.ts",
-        "src/mms/bots/grants/compile.ts",
-        "src/mms/run/mcp/appTools/bots.ts",
-        "src/mms/bots/seams.ts"
-      ],
-      "claimedAt": "2026-12-03T11:00:16.835Z",
-      "expiresAt": "2026-12-03T13:00:16.835Z"
     }
   ]
 }
