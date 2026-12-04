@@ -35,6 +35,7 @@ import { markSteerKey, steersOnEnter, type SendMode } from '../lib/steerKey'
 import { useThreadSendMode } from '../lib/sendMode'
 import { BrowserElementPill } from './BrowserElementPill'
 import { FileAttachment } from '../chat/components/agent-elements/input/file-attachment'
+import { viewKindForPath } from '../utils/fileEditor'
 import { ImageGalleryProvider } from '../chat/components/agent-elements/image-gallery'
 import { formatBrowserElementBlock } from '../utils/messageAttachments'
 import { collectFilesFromDataTransfer } from '../utils/imageAttachments'
@@ -919,9 +920,9 @@ export function ChatComposer({
       void previewPastedText(attached.id)
       return
     }
-    // An image opens the preview its tile in the row opens.
+    // An image or video opens the preview its tile in the row opens.
     const tile = attachmentsRowRef.current?.querySelector<HTMLElement>(`[data-attachment-id="${CSS.escape(attached.id)}"]`)
-    const open = tile?.querySelector<HTMLButtonElement>('button[aria-label^="Open"]')
+    const open = tile?.querySelector<HTMLButtonElement>('button[aria-label^="Open "], button[aria-label^="Preview "]')
     if (open) open.click()
     else if (attached.path) openFileInPanel({ path: attached.path })
   }
@@ -1730,8 +1731,13 @@ export function ChatComposer({
             <ImageGalleryProvider images={() => attachedFiles.flatMap(({ id, file, previewUrl }) => (previewUrl && !attachmentStatus?.get(id)?.noPreview ? [{ id, url: previewUrl, filename: file.name }] : []))}>
               {attachedFiles.map((attached) => {
                 const { id, file, path, pastedText } = attached
+                const status = attachmentStatus?.get(id)
                 // An image that can't be read here shows as a file chip, not a broken thumbnail.
-                const previewUrl = attachmentStatus?.get(id)?.noPreview ? undefined : attached.previewUrl
+                const previewUrl = status?.noPreview ? undefined : attached.previewUrl
+                const videoFile = !pastedText && !status?.noPreview && file.size > 0 &&
+                  (file.type.startsWith('video/') || (!file.type.startsWith('image/') && viewKindForPath(file.name) === 'video'))
+                  ? file
+                  : undefined
                 return (
                   <FileAttachment
                     key={id}
@@ -1743,10 +1749,11 @@ export function ChatComposer({
                     title={pastedText ? 'Sent to the agent as a text file. Click to view.' : path}
                     isImage={previewUrl !== undefined}
                     url={previewUrl}
+                    videoFile={videoFile}
                     onOpen={pastedText ? () => void previewPastedText(id) : undefined}
                     onInsertText={pastedText ? () => void insertPastedText(id) : undefined}
                     className={pastedText ? 'max-w-[280px]' : undefined}
-                    status={attachmentStatus?.get(id)}
+                    status={status}
                     onRemove={() => removeFile(id)}
                     onDragStart={(event) => startDragOut(event, {
                       name: file.name,

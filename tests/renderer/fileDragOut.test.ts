@@ -4,7 +4,7 @@
  * `fileDrag` bridge, stubbed here), and the same drag dropped back on the composer still means what the window's own
  * drag meant: a tree row adds its reference, a chip is not attached twice. Any other dropped file is attached.
  */
-import { act, createElement } from 'react'
+import { act, createElement, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { FileTree } from '../../src/renderer/components/FileTree'
@@ -93,7 +93,18 @@ async function mountComposer(attachedFiles: AttachedFile[] = []) {
     onAddReference,
     mentionScope: { scopeKey: 't1', threadId: 't1' }
   }
-  const host = await mount(createElement(ChatComposer, props))
+  function Composer() {
+    const [files, setFiles] = useState(attachedFiles)
+    return createElement(ChatComposer, {
+      ...props,
+      attachedFiles: files,
+      onAttachedFilesChange: (next) => {
+        onAttachedFilesChange(next)
+        setFiles(next)
+      }
+    })
+  }
+  const host = await mount(createElement(Composer))
   return { host, onAttachedFilesChange, onAddReference }
 }
 
@@ -140,6 +151,28 @@ describe('a file tree row', () => {
 })
 
 describe('a composer chip', () => {
+  it.each([
+    ['clip.mp4', 'video/mp4'],
+    ['clip.webm', '']
+  ])('previews a dropped %s before sending', async (name, type) => {
+    const { host } = await mountComposer()
+    const revoke = vi.spyOn(URL, 'revokeObjectURL')
+    await drop(host, [new File(['video'], name, { type })])
+    const preview = host.querySelector<HTMLButtonElement>(`button[aria-label="Preview ${name}"]`)
+    expect(preview).not.toBeNull()
+    expect(preview?.querySelector('video')?.getAttribute('src')).toBe('blob:preview')
+    await act(async () => preview!.click())
+    const player = document.querySelector<HTMLVideoElement>('[role="dialog"] video')
+    expect(player?.controls).toBe(true)
+    expect(player?.getAttribute('src')).toBe('blob:preview')
+
+    await act(async () => document.querySelector<HTMLButtonElement>('[role="dialog"] button[aria-label="Close"]')!.click())
+    expect(document.querySelector('[role="dialog"]')).toBeNull()
+    await act(async () => host.querySelector<HTMLButtonElement>(`button[aria-label="Remove ${name}"]`)!.click())
+    expect(host.querySelector(`button[aria-label="Preview ${name}"]`)).toBeNull()
+    expect(revoke).toHaveBeenCalledWith('blob:preview')
+  })
+
   it('drags its file out, and dropped back on its composer is not attached a second time', async () => {
     const file = new File(['png'], 'shot.png', { type: 'image/png' })
     const composer = await mountComposer([{ id: 'a1', file }])
