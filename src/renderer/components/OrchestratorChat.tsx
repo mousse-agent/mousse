@@ -363,9 +363,10 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     void window.mousse.threads.setWorktreeEnabled(activeThreadId, shownCheckout).catch(() => undefined)
   }, [activeThreadId, shownCheckout, threadCheckout])
   const remembered = createsThread && !workspace.node ? rememberedChoiceOf(projects, workspace.projectId) : undefined
-  const remoteProjectModel = createsThread && workspace.node && workspace.projectId
-    ? projects.find((project) => project.id === workspace.projectId)?.threadDefaults?.model ?? undefined
+  const remoteProjectDefaults = createsThread && workspace.node && workspace.projectId
+    ? projects.find((project) => project.id === workspace.projectId)?.threadDefaults
     : undefined
+  const remoteProjectModel = remoteProjectDefaults?.model ?? undefined
   const permissionMode = createsThread
     ? pickedMode ?? remembered?.permissionMode ?? defaultPermissionMode
     : activeThread?.permissionMode ?? defaultPermissionMode
@@ -2387,9 +2388,11 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   // A thread of another computer runs in that computer's default mode unless it has its own, and never above what
   // that computer lets this device have: show that, not this computer's default.
   const remoteComputer = useComputer(remoteNode)
+  const remoteProjectMode = remoteProjectDefaults?.permissionMode ?? undefined
+  const remoteModeUnread = Boolean(remoteNode && remoteProjectMode && !remoteOptions.loaded)
   const remoteMode = remoteNode
     ? remotePermissionView({
-        threadMode: pickedMode ?? (activeThread && (activeThread.node ?? undefined) === remoteNode ? activeThread.permissionMode : undefined),
+        threadMode: pickedMode ?? (createsThread ? (remoteModeUnread ? undefined : remoteProjectMode) : activeThread?.permissionMode),
         permission: remoteOptions.loaded ? remoteOptions.permission : undefined
       })
     : undefined
@@ -2398,7 +2401,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   // remembered) and that default is not read yet: the chip shows no mode rather than one the thread may not run in, and
   // a first message, which runs only in the mode shown, waits for it.
   const modeUnread = !remoteMode && !defaultModeKnown && (createsThread ? !pickedMode && !remembered?.permissionMode : !activeThread?.permissionMode)
-  const firstSendWaits = modeUnread && (newChat || sendIsFirst(activeThread, turnState?.phase, activeThreadActivity))
+  const firstSendWaits = (remoteModeUnread || modeUnread) && (newChat || sendIsFirst(activeThread, turnState?.phase, activeThreadActivity))
   const shownCeiling = remoteMode
     ? remotePermissionCeiling(activeThread?.lineage ? permissionCeiling : undefined, remoteMode.limit, remoteComputer?.name ?? UNKNOWN_COMPUTER_NAME)
     : { ceiling: activeThread?.lineage ? permissionCeiling : undefined }

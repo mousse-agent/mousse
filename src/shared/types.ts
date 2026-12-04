@@ -1575,6 +1575,7 @@ export interface Project {
   newThread?: NewThreadChoice
   /** Defaults set explicitly in Project Settings. A one-off thread choice never changes them. */
   threadDefaults?: import('./projectThreadDefaults').ProjectThreadDefaults
+  quickActionsVersion?: number
   /** GitHub repositories associated with this project. Absent until configured. */
   repositories?: string[]
   /** The original project this folder was added as a checkout of. */

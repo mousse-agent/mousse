@@ -80,7 +80,8 @@ import { GoalError } from '../orchestrator/threadGoals'
 import type { ModelOverride } from '../../shared/providerInstances'
 import { pickProblemText, turnModelOf } from '../../shared/bots/personal/modelSlots'
 import { REPRESENTATIVE_BOT_POLICY } from '../bots/model/BotModelResolver'
-import { readCheckoutLink, repositoryNames } from '../../shared/projectCheckoutLink'
+import { checkoutLinkWithinPermission, readCheckoutLink, repositoryNames } from '../../shared/projectCheckoutLink'
+import { isQuickActionId, readProjectQuickAction, type ProjectQuickActionChange } from '../../shared/quickActions'
 import { projectThreadChoices, type ProjectSettingsChange } from '../../shared/projectThreadDefaults'
 import { projectRememberingPick, rememberedChoiceFor } from '../data/newThreadChoice'
 import {
@@ -2371,10 +2372,10 @@ async function createThread(ctx: HandlerContext, params: unknown, reservation?: 
   if (namedMode && creatorDevice && isStricter(creatorDevice.maxPermissionMode, namedMode))
     throw new DomainRpcError('permission_mode_above_ceiling', `The computer that runs this thread lets this device set ${describePermissionMode(creatorDevice.maxPermissionMode)} at most.`, { limit: creatorDevice.maxPermissionMode, reason: 'device_limit' })
   const namedThreadModel = answer || p.model === undefined || p.model === null ? undefined : namedModel(ctx, p.model, projectId)
-  // A new chat of a window starts with what the person last picked in this project's threads (what they never picked
-  // follows the profile's defaults). Any other creator keeps the values it passes, or the profile's defaults.
+  // A window uses the project's choices. Agent and CLI creates keep the values they name or the profile defaults.
   const askedForRemembered = asOptionalBoolean(p.rememberedChoices, 'rememberedChoices') === true
-  const remembered = rememberedChoiceFor(ctx.connection, projectId ? ctx.mms.projects.getProject(projectId) : undefined, askedForRemembered, (model) => usableProjectModel(ctx, model, projectId!))
+  const project = projectId ? ctx.mms.projects.getProject(projectId) : undefined
+  const remembered = rememberedChoiceFor(ctx.connection, project, askedForRemembered, (model) => usableProjectModel(ctx, model, projectId!))
   const botAnswer = answer ? await threadAnswerBot(ctx, answer) : undefined
   reservation?.check()
   let thread = ctx.mms.threads.createThread(name, projectId, projectPath, {
@@ -2392,7 +2393,9 @@ async function createThread(ctx: HandlerContext, params: unknown, reservation?: 
   if (model && !botAnswer?.model) {
     thread = ctx.mms.threads.updateThreadMeta(thread.id, { modelOverride: model })
   }
-  const mode = (namedMode as PermissionMode | undefined) ?? remembered.permissionMode
+  const projectMode = project?.threadDefaults?.permissionMode
+  const defaultMode = ctx.connection?.clientType === 'gui' && !creatorDevice && isPermissionMode(projectMode) ? projectMode : undefined
+  const mode = namedMode ?? defaultMode ?? remembered.permissionMode
   if (mode) thread = ctx.mms.orchestrator.setThreadPermissionMode(thread.id, mode, creatorDevice ? { node: creatorDevice.node, maxPermissionMode: creatorDevice.maxPermissionMode } : undefined)
   // A named model becomes the profile's last-used model, as `threads.setModel` makes it.
   if (namedThreadModel && !sameSelection(namedThreadModel, lastUsed)) {
@@ -2799,7 +2802,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const path = asString(p.path, 'path', 4096)
       const link = readCheckoutLink(p.checkoutLink)
       if (p.checkoutLink !== undefined && !link) throw new DomainRpcError('invalid_params', 'Invalid checkout link')
-      const project = ctx.mms.projects.openProject(path, link)
+      const project = ctx.mms.projects.openProject(path, checkoutLinkWithinPermission(link, deviceLimit(ctx)))
       const projects = ctx.mms.projects.listProjects()
       ctx.emitEvent?.('projects.updated', { projects })
       return { project, projects: listedProjectsFor(ctx, projects) }
@@ -2832,13 +2835,44 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       ctx.emitEvent?.('projects.updated', { projects })
       return { project, projects: listedProjectsFor(ctx, projects) }
     }
+    case 'projects.quickActions': {
+      const p = isObject(params) ? params : {}
+      const projectId = asString(p.projectId, 'projectId', 256)
+      const { version, actions } = ctx.mms.projects.getQuickActions(projectId)
+      return { version, actions }
+    }
     case 'projects.setSettings': {
       const p = isObject(params) ? params : {}
       const projectId = asString(p.projectId, 'projectId', 256)
+      if (p.quickAction !== undefined) {
+        rejectUnknownKeys(p, ['projectId', 'quickAction', 'profileId'])
+        const raw = p.quickAction
+        let actionChange: ProjectQuickActionChange | undefined
+        if (isObject(raw)) {
+          if (raw.op === 'remove' && isQuickActionId(raw.id)) actionChange = { op: raw.op, id: raw.id }
+          if (raw.op === 'save' || raw.op === 'edit' || raw.op === 'import') {
+            const action = readProjectQuickAction(raw.action)
+            if (action) actionChange = { op: raw.op, action }
+          }
+        }
+        if (!actionChange) throw new DomainRpcError('invalid_params', 'Invalid quick action')
+        const { version, actions } = ctx.mms.projects.changeQuickAction(projectId, actionChange)
+        ctx.emitEvent?.('projects.updated', { projects: ctx.mms.projects.listProjects() })
+        return { version, actions }
+      }
       const change: ProjectSettingsChange = {}
       if (p.model !== undefined) change.model = p.model === null ? null : namedModel(ctx, p.model, projectId)
       if (p.worktreeEnabled !== undefined) {
         change.worktreeEnabled = p.worktreeEnabled === null ? null : asOptionalBoolean(p.worktreeEnabled, 'worktreeEnabled')
+      }
+      if (p.permissionMode !== undefined) {
+        const mode = p.permissionMode
+        if (mode !== null && !isPermissionMode(mode)) throw new DomainRpcError('invalid_params', `permissionMode must be one of ${PERMISSION_MODES.join(', ')} or null`)
+        const limit = deviceLimit(ctx)
+        if (mode && limit && isStricter(limit, mode)) {
+          throw new DomainRpcError('permission_mode_above_ceiling', `This computer lets this device set ${describePermissionMode(limit)} at most.`, { limit, reason: 'device_limit' })
+        }
+        change.permissionMode = mode
       }
       if (p.repositories !== undefined) {
         const repositories = repositoryNames(p.repositories)

@@ -136,6 +136,27 @@ describe('quick actions store', () => {
     expect(stored('alice')?.filter((action) => action.id === 'agent-1')).toHaveLength(1)
   })
 
+  it('loads linked checkout actions when its list revision changes, including deletions', async () => {
+    const local = { id: 'local', path: '/project', name: 'Project', createdAt: '', order: 0 }
+    const remote = { id: 'nod_remote:remote', node: 'nod_remote', checkoutOf: local.id, path: '/checkout', name: 'Project', createdAt: '', order: 1 }
+    const action = { id: 'test-action', ...input('Run on either checkout'), createdAt: '', updatedAt: '' }
+    const request = vi.fn().mockResolvedValueOnce({ version: 1, actions: [action] })
+      .mockResolvedValueOnce({ version: 2, actions: [] })
+    vi.stubGlobal('window', { mousse: { platformRequest: { request } } })
+    useAppStore.setState({ profileReady: true, projects: [local, { ...remote, quickActionsVersion: 1 }] })
+    const stop = startQuickActionsSync()
+    try {
+      await vi.waitFor(() => expect(useQuickActionsStore.getState().projectActions[remote.id]?.actions).toEqual([action]))
+      expect(request).toHaveBeenCalledWith('projects.quickActions', { projectId: remote.id })
+
+      useAppStore.setState({ projects: [local, { ...remote, quickActionsVersion: 2 }] })
+      await vi.waitFor(() => expect(useQuickActionsStore.getState().projectActions[remote.id]?.actions).toEqual([]))
+    } finally {
+      stop()
+      useAppStore.setState({ profileReady: false, projects: [] })
+    }
+  })
+
   it('feeds onCreated events from the bridge into the store, and follows profile switches', () => {
     let publish!: (raw: unknown) => void
     const unsubscribe = vi.fn()

@@ -1,3 +1,4 @@
+import { isPermissionMode, type PermissionMode } from './permissionMode'
 import type { ModelOverride } from './providerInstances'
 import type { NewThreadChoice, Project } from './types'
 
@@ -5,6 +6,7 @@ import type { NewThreadChoice, Project } from './types'
 export interface ProjectThreadDefaults {
   model?: ModelOverride | null
   worktreeEnabled?: boolean | null
+  permissionMode?: PermissionMode | null
 }
 
 export interface ProjectSettingsChange extends ProjectThreadDefaults {
@@ -14,9 +16,10 @@ export interface ProjectSettingsChange extends ProjectThreadDefaults {
 /** Checks defaults arriving in a checkout link or another computer's lists. */
 export function readProjectThreadDefaults(value: unknown): ProjectThreadDefaults {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return {}
-  const { model, worktreeEnabled } = value as Record<string, unknown>
+  const { model, worktreeEnabled, permissionMode } = value as Record<string, unknown>
   const defaults: ProjectThreadDefaults = {}
   if (worktreeEnabled === null || typeof worktreeEnabled === 'boolean') defaults.worktreeEnabled = worktreeEnabled
+  if (permissionMode === null || isPermissionMode(permissionMode)) defaults.permissionMode = permissionMode
   if (model === null) defaults.model = null
   else if (model && typeof model === 'object' && !Array.isArray(model)) {
     const { llmProvider, model: id, instanceId, effort, name } = model as Record<string, unknown>
@@ -37,6 +40,10 @@ export function projectThreadChoices(project: Pick<Project, 'newThread' | 'threa
   if (!project?.threadDefaults) return project?.newThread
   const defaults = project.threadDefaults
   const choice = { ...project.newThread }
+  if (defaults.permissionMode !== undefined) {
+    if (isPermissionMode(defaults.permissionMode)) choice.permissionMode = defaults.permissionMode
+    else delete choice.permissionMode
+  }
   if (defaults.model !== undefined) {
     if (defaults.model) choice.model = defaults.model
     else delete choice.model

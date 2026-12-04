@@ -92,7 +92,7 @@ export type ListsBot = BotSummary & { activity?: BotChip }
 export interface ListsSnapshot {
   kind: 'mousse.lists'
   version: number
-  projects: Array<Pick<Project, 'id' | 'name' | 'path' | 'order' | 'pinnedAt' | 'repositoryOrigin' | 'checkoutOf' | 'threadDefaults' | 'repositories' | 'iconOff' | 'iconPath'>>
+  projects: Array<Pick<Project, 'id' | 'name' | 'path' | 'order' | 'pinnedAt' | 'repositoryOrigin' | 'checkoutOf' | 'threadDefaults' | 'quickActionsVersion' | 'repositories' | 'iconOff' | 'iconPath'>>
   threads: Array<
     Pick<
       Thread,
@@ -432,6 +432,7 @@ export class MmsListsSource {
             repositoryOrigin: cachedProjectOrigin(project),
             checkoutOf: project.checkoutOf,
             threadDefaults: project.threadDefaults,
+            quickActionsVersion: project.quickActionsVersion,
             repositories: project.repositories,
             iconOff: project.iconOff,
             iconPath: checkoutIconPath(project.iconPath)

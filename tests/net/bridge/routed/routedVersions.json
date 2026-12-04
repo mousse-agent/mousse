@@ -439,6 +439,11 @@
     "digest": "2f201305d9b6a7be",
     "security": "de3ef6c62fff7e7d"
   },
+  "projects.quickActions": {
+    "version": 1,
+    "digest": "0b514123a517746d",
+    "security": "066fa977e9dd8084"
+  },
   "projects.remove": {
     "version": 1,
     "digest": "0b514123a517746d",
@@ -460,8 +465,8 @@
     "security": "dd3394ef8e4f6b34"
   },
   "projects.setSettings": {
-    "version": 1,
-    "digest": "06a7f303fefb8b5a",
+    "version": 2,
+    "digest": "92db4b20d49fbd3d",
     "security": "de3ef6c62fff7e7d"
   },
   "projects.trustGitSettings": {
