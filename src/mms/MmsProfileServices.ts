@@ -76,6 +76,8 @@ import { Reconciler } from './run/Reconciler'
 import { RunEngine } from './run/RunEngine'
 import type { BotEngine } from './bots/activation/BotEngine'
 import { pullRequestStateOf, wakeThreadState, type WakeThreadDeps } from './bots/wakeSources'
+import { RemoteWakeThreads } from './bots/remoteWakeThreads'
+import { isQualifiedId } from '../shared/threadRef'
 import { answeredAsJournalRow, answeredAsPreamble } from './bots/answeredAs'
 import { wakeEventLabel } from '../shared/bots/personal/wakes'
 import { botThreadReach } from './run/mcp/appTools/thread'
@@ -485,6 +487,16 @@ export class MmsProfileServices {
   /** Personal bots (PR 6 §4). */
   /** Null when `bots.db` could not be opened: bots are unavailable, every other thread works. */
   readonly personalBots: BotEngine | null
+  /**
+   * How a bot's wake sees a thread on another computer: followed there through the routed reads, and its run's end told
+   * to the bots as a run's end here is (`RemoteWakeThreads`).
+   */
+  private readonly remoteBotWakes = new RemoteWakeThreads({
+    reads: () => this.orchestrator.remoteWakeSource().reads(),
+    describe: (node, remoteThreadId) => this.orchestrator.remoteWakeSource().describe(node, remoteThreadId),
+    wanted: (threadId) => this.personalBots?.waitsOnThread(threadId) ?? false,
+    ended: (threadId, ended) => this.personalBots?.threadRunEnded(threadId, ended)
+  })
 
   threadAnswerBot(botId: string) {
     const row = this.botStore?.registry(botId)
@@ -954,7 +966,9 @@ export class MmsProfileServices {
       },
       runs: () => this.runEngine,
       // What a bot's wakes wait on: one of the owner's threads it may see, and a pull request of one of their projects.
-      wakeThread: (from, threadId, runId, settled) => wakeThreadState(this.wakeThreadDeps((caller, id) => !('refused' in botThreadReach(this.orchestrator.mcpToolHost(), this.runEngine, caller, id))), from, threadId, runId, settled),
+      // One on another computer is followed there (`remoteBotWakes`) and answered from what was last seen there.
+      wakeThread: (from, threadId, runId, settled) => isQualifiedId(threadId) ? this.remoteBotWakes.state(threadId, runId) : wakeThreadState(this.wakeThreadDeps((caller, id) => !('refused' in botThreadReach(this.orchestrator.mcpToolHost(), this.runEngine, caller, id))), from, threadId, runId, settled),
+      remoteWakeThread: (threadId) => this.remoteBotWakes.prime(threadId),
       pullRequestState: (repo, number, fresh) => this.wakePullRequestState(repo, number, fresh),
       // The threads a bot started, hidden ones too, and how each stands: the bot is busy while any of them works. Of
       // those done, only the ones not archived and updated in the last six hours ("Recent").
@@ -2919,6 +2933,7 @@ export class MmsProfileServices {
     this.bugReports?.dispose()
     this.monitors.close()
     this.threadWakes.close()
+    this.remoteBotWakes.stop()
     this.webhooksClosed = true
     if (this.webhookRetryTimer) clearTimeout(this.webhookRetryTimer)
     this.webhookRetryTimer = null

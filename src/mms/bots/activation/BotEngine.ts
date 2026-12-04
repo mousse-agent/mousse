@@ -411,7 +411,13 @@ export interface BotEngineHost {
    * usage limit; its last run when idle. `runId`: the run a wake waits for (`wakeThreadState`). Absent: no wakes on
    * threads here.
    */
-  wakeThread?(from: string, threadId: string, runId?: string, settled?: boolean): WakeThreadState
+  wakeThread?(from: string, threadId: string, runId?: string, settled?: boolean): WakeThreadState | undefined
+  /**
+   * A thread on another computer a wake is being set on (a qualified id), read there once now; Mousse then follows it there
+   * and answers `wakeThread` from what it saw. `problem`: why it can't be waited on (that computer refused this one).
+   * Absent: no wakes on threads on other computers here.
+   */
+  remoteWakeThread?(threadId: string): Promise<WakeThreadState & { problem?: string }>
   /**
    * A pull request's state, read through a project of the owner's whose repository is `repo` ("owner/name"). `none` when
    * no project is; `problem` when it could not be read. `fresh`: as read from then on. Absent: no wakes on pull requests here.
@@ -13302,6 +13308,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     this.store.db.transaction(() => {
       if (workWait && (this.store.activation(from)?.status !== 'running' || this.store.workWait(from)?.status === 'waiting')) throw new BotEngineError('invalid_params', 'This work already waits or has ended. End your turn.')
       this.wakeAllowance(botId, from, workWait)
+      // The turn that sets it may have ended while its event was read (a thread on another computer is read there): a
+      // reset or Stop then cancelled its wakes, and this one is not set after it.
+      if (!workWait && setting && ENDED_ACTIVATION_STATUSES.has(this.store.activation(from)?.status ?? setting.status)) throw new BotEngineError('invalid_params', 'This turn has ended. Nothing was set.')
       if (!workWait) this.refusePendingWake(botId, brief, event, dueAt, createdAt, ownerAsks)
       this.store.insertReminder({ id: wakeId, botId, dueAt, text: brief, work: null, replyTo: (workWait && setting?.trigger.kind === 'work' ? setting.trigger.replyTo : this.ownerMessageOf(from)) ?? null, createdAt, wake: true, event, chain, exchange: setting ? this.exchangeOf(setting) : 0, ownerSet: false, ...(workWait ? { workId: from } : {}), device: this.deviceOfId(botId, from) })
       if (ownerAsks.length) this.store.run('UPDATE bot_reminders SET owner_asks_json = ? WHERE id = ?', JSON.stringify(ownerAsks), wakeId)
@@ -14375,7 +14384,20 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     let checked: BotWakeEvent | { problem: string }
     if (event.kind === 'thread') {
       const home = this.store.registry(botId)?.homeThreadId
-      checked = threadWakeEvent(event, home ? this.host.wakeThread?.(home, event.threadId, undefined, event.on === 'settled') : undefined, clockTime)
+      // A thread on another computer is read there now (the routed reads are async); Mousse follows it from then on.
+      if (isQualifiedId(event.threadId)) {
+        if (!this.host.remoteWakeThread) throw new BotEngineError('invalid_params', 'Wake-ups on threads on other computers can\'t be set here: use thread_wait.')
+        // An archive there is not seen from here: only a run's end and the thread being done are.
+        if (event.on === 'archived') throw new BotEngineError('invalid_params', 'A wake on a thread on another computer waits for its turn (turn) or for it to be done (settled); its archive there is not seen from here.')
+        let seen: Awaited<ReturnType<NonNullable<BotEngineHost['remoteWakeThread']>>>
+        try {
+          seen = await this.host.remoteWakeThread(event.threadId)
+        } catch (error) {
+          throw new BotEngineError('invalid_params', `Thread ${event.threadId} can't be read now (${error instanceof Error ? error.message : String(error)}). Try again later, or use thread_wait.`)
+        }
+        if (seen.problem) throw new BotEngineError('invalid_params', seen.problem)
+        checked = threadWakeEvent(event, seen, clockTime)
+      } else checked = threadWakeEvent(event, home ? this.host.wakeThread?.(home, event.threadId, undefined, event.on === 'settled') : undefined, clockTime)
     } else {
       if (!this.host.pullRequestState) throw new BotEngineError('invalid_params', 'Wake-ups on pull requests can\'t be set here.')
       if (event.on !== undefined && !['merged', 'checks', 'review'].includes(event.on)) throw new BotEngineError('invalid_params', 'on is merged, checks or review.')
@@ -14394,6 +14416,15 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   async checkWakeEvents(now: Date = new Date(this.now()), only?: WakeCheckOnly): Promise<void> {
     if (!this.startupPassed || this.closed) return
     await this.wakeEvents.check(only, now.getTime())
+  }
+
+  /** Whether a bot's wake still waits on thread `threadId` (a thread on another computer is followed there only while one does). */
+  waitsOnThread(threadId: string): boolean {
+    try {
+      return this.store.waitingEventWakes().some((wake) => wake.event?.kind === 'thread' && wake.event.threadId === threadId)
+    } catch {
+      return true
+    }
   }
 
   /** A thread's run ended (`ended`: its outcome, from its terminal event): the wakes waiting on that thread look now. */
