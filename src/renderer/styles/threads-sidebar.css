@@ -1000,6 +1000,12 @@ html[data-theme='high-contrast'] .threads-sidebar-thread.threads-sidebar-card.pr
   align-items: center;
   gap: 4px;
   min-width: 0;
+  font-size: 10px;
+}
+
+.threads-sidebar-card-device svg {
+  width: 10px;
+  height: 10px;
 }
 
 .threads-sidebar-card-device + svg {
