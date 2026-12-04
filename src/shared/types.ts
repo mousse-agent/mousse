@@ -1426,6 +1426,11 @@ export interface AgentOrigin {
    * was kept.
    */
   bot?: AgentOriginBot
+  /**
+   * A personal bot's message to a thread it started, or that works for a saved ask of its owner: it steers the running
+   * turn as the owner's Steer does (it may cut in at the turn's next step), not as another agent's message, which waits.
+   */
+  asOwner?: true
 }
 
 /** The bot behind a message (`AgentOrigin.bot`). */
