@@ -3075,8 +3075,8 @@ export function registerGuiIpc(
     readHandedFile(threadId, messageId, fileId))
   registerHandler('threads:handedFileStates', async (_e, threadId: string, messageId: string) =>
     guiMms.request<{ files: Array<{ id: string; state: HandedFileState }> }>('thread.handedFileStates', withThreadId({ messageId }, threadId)))
-  registerHandler('threads:saveHandedFile', async (event, threadId: string, messageId: string, fileId: string, name: unknown) =>
-    saveHandedFileCopy(() => readHandedFile(threadId, messageId, fileId), name, BrowserWindow.fromWebContents(event.sender), app.getPath('downloads')))
+  registerHandler('threads:saveHandedFile', async (event, threadId: string, messageId: string, fileId: string, name: unknown, shown?: unknown) =>
+    saveHandedFileCopy(() => readHandedFile(threadId, messageId, fileId), name, BrowserWindow.fromWebContents(event.sender), app.getPath('downloads'), shown))
 
   // What a window has in view may be older than what happened on the other computer once a call there is
   // not confirmed ("may have happened"): read it again.

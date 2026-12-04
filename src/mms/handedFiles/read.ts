@@ -5,6 +5,7 @@ import { REMOTE_BOT_FILE_BYTES } from '../../shared/bots/personal/remoteFiles'
 import type { HandedFile, HandedFileState } from '../../shared/handedFiles'
 import { sniffImage } from '../bridge/remote/botFiles'
 import type { PathGuard } from '../files/pathGuard'
+import { PathContainmentError } from '../files/realPath'
 import { DomainRpcError } from '../protocol/domainRegistry'
 
 /**
@@ -46,10 +47,30 @@ async function located(file: HandedFile): Promise<string | undefined> {
 const changedSince = (file: HandedFile, size: number, mtime: Date): boolean =>
   size !== file.size || mtime.toISOString() !== file.modifiedAt
 
-/** What the file a record names is now (`HandedFileState`). Never throws. */
-export async function handedFileState(file: HandedFile): Promise<HandedFileState> {
+/**
+ * Why `guard` (another computer's) refuses the file at `path`, when it is a place that computer may never read (a
+ * credentials folder of this one); undefined otherwise. Asked of the path as the record spells it and as it leads now,
+ * whether or not a file is there, so a refusal says nothing of whether the file exists or changed.
+ */
+function protectedFrom(guard: PathGuard | undefined, path: string): PathContainmentError | undefined {
+  if (!guard) return undefined
+  try {
+    guard.resolve(dirname(path), basename(path), 'read')
+    return undefined
+  } catch (error) {
+    return error instanceof PathContainmentError && error.code === 'path_protected' ? error : undefined
+  }
+}
+
+/**
+ * What the file a record names is now (`HandedFileState`). For another computer (`guard`), a file in a place it may
+ * never read is `unavailable`, whatever is there. Never throws.
+ */
+export async function handedFileState(file: HandedFile, guard?: PathGuard): Promise<HandedFileState> {
+  if (protectedFrom(guard, file.path)) return 'unavailable'
   const real = await located(file)
   if (!real) return 'gone'
+  if (protectedFrom(guard, real)) return 'unavailable'
   try {
     const now = await stat(real)
     if (!now.isFile()) return 'gone'
@@ -71,7 +92,7 @@ async function openReal(real: string): Promise<{ handle: FileHandle; size: numbe
     return undefined
   }
   try {
-    // Inode numbers in full (igint); the write time as the record took it, from a plain stat, which rounds it the same way.
+    // Inode numbers in full (bigint); the write time as the record took it, from a plain stat, which rounds it the same way.
     const [opened, named, now] = await Promise.all([handle.stat({ bigint: true }), lstat(real, { bigint: true }), handle.stat()])
     if (!opened.isFile() || !named.isFile() || opened.ino !== named.ino || opened.dev !== named.dev) {
       await handle.close()
@@ -88,9 +109,14 @@ const isPdf = (head: Buffer): boolean => head.subarray(0, 5).toString('latin1') 
 
 /**
  * `length` bytes from `offset` of the file a record names, at most `HANDED_FILE_REMOTE_BYTES` of it. `guard`, for a
- * call from another computer, refuses what that computer may not read even so (a credentials folder of this one).
+ * call from another computer, refuses what that computer may not read even so (a credentials folder of this one), and
+ * a record from before `realPath` was kept, whose path can't be told from one a link now leads elsewhere.
  */
 export async function readHandedFilePiece(file: HandedFile, offset: number, length: number, guard?: PathGuard): Promise<HandedFilePiece> {
+  if (guard && !file.realPath)
+    throw new DomainRpcError('file_refused', `${file.name} was handed over before Mousse kept where its path leads, so it opens only on its own computer.`, { reason: 'unchecked' })
+  const refused = protectedFrom(guard, file.path)
+  if (refused) throw refused
   const real = await located(file)
   if (!real) throw gone(file)
   guard?.resolve(dirname(real), basename(real), 'read')
@@ -105,13 +131,17 @@ export async function readHandedFilePiece(file: HandedFile, offset: number, leng
     if (head.length) await handle.read(head, 0, head.length, 0)
     const part = Buffer.alloc(Math.max(0, Math.min(length, size - offset)))
     const { bytesRead } = part.length ? await handle.read(part, 0, part.length, offset) : { bytesRead: 0 }
+    // Written to while it was read: the piece goes out with what the file is now, never new bytes under the old size
+    // and time, so a window joining pieces sees the change and the file is said to have changed.
+    const after = await handle.stat()
+    const moved = after.size !== size || after.mtime.getTime() !== mtime.getTime()
     return {
       mimeType: sniffImage(head) ?? (isPdf(head) ? 'application/pdf' : 'application/octet-stream'),
-      size,
-      mtimeMs: mtime.getTime(),
+      size: after.size,
+      mtimeMs: after.mtime.getTime(),
       offset,
       data: part.subarray(0, bytesRead).toString('base64'),
-      changed: changedSince(file, size, mtime)
+      changed: moved || changedSince(file, after.size, after.mtime)
     }
   } finally {
     await handle.close().catch(() => undefined)

@@ -1,4 +1,4 @@
-import { useCallback, useContext, useEffect, useState } from 'react'
+import { useCallback, useContext, useEffect, useRef, useState } from 'react'
 import { handedFilesOf, type HandedFile, type HandedFileState } from '../../../shared/handedFiles'
 import { isQualifiedId } from '../../../shared/threadRef'
 import { FileAttachment } from '../../chat/components/agent-elements/input/file-attachment'
@@ -43,25 +43,43 @@ function readStates(threadId: string, messageId: string, again: boolean): Promis
   return states
 }
 
-/** What each file of a reply is now; read after the chips are drawn, never holding them up. */
-function useHandedFileStates(threadId: string | null, messageId: string | undefined): [Map<string, HandedFileState>, () => void] {
+/**
+ * What each file of a reply is now; read after the chips are drawn, never holding them up. `refresh` reads it again
+ * and answers with what it read (undefined when it couldn't be read).
+ */
+function useHandedFileStates(threadId: string | null, messageId: string | undefined): [Map<string, HandedFileState>, () => Promise<Map<string, HandedFileState> | undefined>] {
   const [states, setStates] = useState<Map<string, HandedFileState>>(() => new Map())
-  const [asked, setAsked] = useState(0)
+  const live = useRef(true)
   useEffect(() => {
-    if (!threadId || !messageId) return
-    let live = true
-    readStates(threadId, messageId, asked > 0).then((read) => { if (live) setStates(read) }, () => undefined)
-    return () => { live = false }
-  }, [threadId, messageId, asked])
-  return [states, useCallback(() => setAsked((count) => count + 1), [])]
+    live.current = true
+    if (threadId && messageId) readStates(threadId, messageId, false).then((read) => { if (live.current) setStates(read) }, () => undefined)
+    return () => { live.current = false }
+  }, [threadId, messageId])
+  const refresh = useCallback(async () => {
+    if (!threadId || !messageId) return undefined
+    try {
+      const read = await readStates(threadId, messageId, true)
+      if (live.current) setStates(read)
+      return read
+    } catch {
+      return undefined
+    }
+  }, [threadId, messageId])
+  return [states, refresh]
 }
 
 const MARKS: Record<Exclude<HandedFileState, 'ready'>, { tone: 'info' | 'error'; label: string; title: string }> = {
   changed: { tone: 'info', label: 'Changed since', title: 'This file changed after it was handed over.' },
-  gone: { tone: 'error', label: 'No longer there', title: 'This file was moved or deleted, or its worktree was removed.' }
+  gone: { tone: 'error', label: 'No longer there', title: 'This file was moved or deleted, or its worktree was removed.' },
+  unavailable: { tone: 'error', label: 'Can’t open here', title: 'The computer that has this file doesn’t let other computers read it.' }
 }
 
-function HandedFileChip({ file, state, onOpen }: { file: HandedFile; state: HandedFileState | undefined; onOpen(): void }) {
+function HandedFileChip({ file, state, onOpen, refresh }: {
+  file: HandedFile
+  state: HandedFileState | undefined
+  onOpen(): void
+  refresh(): Promise<Map<string, HandedFileState> | undefined>
+}) {
   const { bind, menu } = useFileLinkMenu(file.path)
   const mark = state && state !== 'ready' ? MARKS[state] : undefined
   return (
@@ -76,8 +94,12 @@ function HandedFileChip({ file, state, onOpen }: { file: HandedFile; state: Hand
         title={file.caption ? `${file.caption}\n${file.path}` : file.path}
         {...(mark ? { status: mark } : {})}
         onOpen={() => {
-          if (state === 'gone') showToast({ key: 'handed-file-gone', tone: 'error', message: `${file.name} is no longer there.` })
-          else onOpen()
+          if (state !== 'gone') return onOpen()
+          // It may be back (a worktree restored, a file written again): looked at again before saying it is gone.
+          void refresh().then((now) => {
+            if (now && now.get(file.id) !== 'gone') onOpen()
+            else showToast({ key: 'handed-file-gone', tone: 'error', message: `${file.name} is no longer there.` })
+          })
         }}
       />
       {menu}
@@ -90,7 +112,7 @@ export function HandedFileChips({ files, messageId }: { files: unknown; messageI
   const threadId = useAppStore((state) => transcriptThreadId ?? state.activeThreadId)
   // A thread of another computer: its files are read from there, and open read-only here.
   const remote = useAppStore((state) => Boolean(threadId && (isQualifiedId(threadId) || state.threads.find((thread) => thread.id === threadId)?.node)))
-  const [states, recheck] = useHandedFileStates(threadId, messageId)
+  const [states, refresh] = useHandedFileStates(threadId, messageId)
   const [viewing, setViewing] = useState<HandedFile | null>(null)
   const shown = handedFilesOf(files)
   if (!shown.length) return null
@@ -101,10 +123,10 @@ export function HandedFileChips({ files, messageId }: { files: unknown; messageI
   return (
     <>
       <div className="flex flex-wrap gap-2" role="list" aria-label={shown.length === 1 ? 'Attached file' : 'Attached files'}>
-        {shown.map((file) => <HandedFileChip key={file.id} file={file} state={states.get(file.id)} onOpen={() => open(file)} />)}
+        {shown.map((file) => <HandedFileChip key={file.id} file={file} state={states.get(file.id)} onOpen={() => open(file)} refresh={refresh} />)}
       </div>
       {viewing && threadId && messageId && (
-        <HandedFileViewer threadId={threadId} messageId={messageId} file={viewing} onClose={() => { setViewing(null); recheck() }} />
+        <HandedFileViewer threadId={threadId} messageId={messageId} file={viewing} onClose={() => { setViewing(null); void refresh() }} />
       )}
     </>
   )

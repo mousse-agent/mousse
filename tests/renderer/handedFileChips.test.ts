@@ -106,10 +106,25 @@ describe('what a handed file is now', () => {
     expect(changed).toContain('Changed since')
     expect(gone).toContain('No longer there')
     expect(ready).not.toMatch(/Changed since|No longer there/)
-    act(() => host.querySelector<HTMLButtonElement>('button[aria-label="Open data.csv"]')!.click())
+    // Looked at again first, and still gone: it does not open.
+    await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="Open data.csv"]')!.click() })
+    expect(handedFileStates).toHaveBeenCalledTimes(2)
     expect(opened).toEqual([])
     act(() => host.querySelector<HTMLButtonElement>('button[aria-label="Open report.pdf"]')!.click())
     expect(opened).toEqual([{ path: 'C:\\work\\report.pdf', threadId: 'thread-1' }])
+  })
+
+  it('opens a file that was gone once it is back', async () => {
+    const handedFileStates = vi.fn()
+      .mockResolvedValueOnce({ files: [{ id: 'hf_data.csv', state: 'gone' }] })
+      .mockResolvedValueOnce({ files: [{ id: 'hf_data.csv', state: 'ready' }] })
+    vi.stubGlobal('mousse', { threads: { handedFileStates } })
+    show({ handedFiles: [file('data.csv', 'C:\\work\\data.csv')] })
+    await act(async () => {})
+    expect(chips()[0]?.textContent).toContain('No longer there')
+    await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="Open data.csv"]')!.click() })
+    expect(opened).toEqual([{ path: 'C:\\work\\data.csv', threadId: 'thread-1' }])
+    expect(chips()[0]?.textContent).not.toContain('No longer there')
   })
 
   it('shows every file as handed when the states can\'t be read', async () => {
@@ -125,7 +140,7 @@ describe('a handed file of another computer\'s thread', () => {
   const notes = { ...file('notes.md', '/home/them/notes.md'), type: 'text' as const }
 
   it('opens read-only here, read from that computer by the reply and the file\'s id, and saves a copy', async () => {
-    const handedFile = vi.fn(async () => ({ data: new TextEncoder().encode('# Notes from there'), mimeType: 'application/octet-stream', size: 18, changed: true }))
+    const handedFile = vi.fn(async () => ({ data: new TextEncoder().encode('# Notes from there'), mimeType: 'application/octet-stream', size: 18, mtimeMs: 5, changed: true }))
     const saveHandedFile = vi.fn(async () => 'C:\\Downloads\\notes.md')
     vi.stubGlobal('mousse', { threads: { handedFileStates: vi.fn(async () => ({ files: [] })), handedFile, saveHandedFile } })
     show({ handedFiles: [notes] }, REMOTE)
@@ -138,7 +153,21 @@ describe('a handed file of another computer\'s thread', () => {
     expect(dialog.textContent).toContain('Changed since it was handed over.')
     const save = [...dialog.querySelectorAll('button')].find((button) => button.textContent === 'Save as…')!
     await act(async () => { save.click() })
-    expect(saveHandedFile).toHaveBeenCalledWith(REMOTE, 'r', 'hf_notes.md', 'notes.md')
+    // With the version it showed, so a file that changed since is not saved as if it were this one.
+    expect(saveHandedFile).toHaveBeenCalledWith(REMOTE, 'r', 'hf_notes.md', 'notes.md', { size: 18, mtimeMs: 5 })
+  })
+
+  it('shows a file by its own path\'s type when the model gave it a label with no extension', async () => {
+    const labelled = { ...file('Quarterly numbers', '/home/them/numbers.pdf'), id: 'hf_numbers' }
+    const handedFile = vi.fn(async () => ({ data: new TextEncoder().encode('%PDF-1.7 not really'), mimeType: 'application/pdf', size: 19, changed: false }))
+    vi.stubGlobal('mousse', { threads: { handedFileStates: vi.fn(async () => ({ files: [] })), handedFile } })
+    show({ handedFiles: [labelled] }, REMOTE)
+    act(() => host.querySelector<HTMLButtonElement>('button[aria-label="Open Quarterly numbers"]')!.click())
+    await act(async () => {})
+    const dialog = document.querySelector('[role="dialog"]')!
+    // In the document viewer, not as text and not as a file with no preview.
+    expect(dialog.querySelector('pre')).toBeNull()
+    expect(dialog.textContent).not.toContain('No preview for this file here')
   })
 
   it('says why a file can\'t be opened from here', async () => {

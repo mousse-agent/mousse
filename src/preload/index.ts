@@ -1194,9 +1194,12 @@ const api = {
     /** What each file a reply hands is now: as handed, changed since, or no longer there. */
     handedFileStates: (threadId: string, messageId: string): Promise<{ files: Array<{ id: string; state: HandedFileState }> }> =>
       invoke('threads:handedFileStates', threadId, messageId),
-    /** Saves a copy of a handed file where the person picks; the path saved to, or null when the dialog was closed. */
-    saveHandedFile: (threadId: string, messageId: string, fileId: string, name: string): Promise<string | null> =>
-      invoke('threads:saveHandedFile', threadId, messageId, fileId, name),
+    /**
+     * Saves a copy of a handed file where the person picks; the path saved to, or null when the dialog was closed. `shown`,
+     * the version a preview showed: refused when the file is no longer that version.
+     */
+    saveHandedFile: (threadId: string, messageId: string, fileId: string, name: string, shown?: { size: number; mtimeMs?: number }): Promise<string | null> =>
+      invoke('threads:saveHandedFile', threadId, messageId, fileId, name, shown),
     /** Deletes an archived thread and its subagent threads for good; a thread that is not archived is refused. */
     delete: (threadId: string): Promise<void> => storageInvoke('threads:delete', threadId),
     rename: (threadId: string, name: string): Promise<Thread> =>

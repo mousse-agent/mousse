@@ -20,17 +20,18 @@ const PICTURE_TYPES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/we
 type Read =
   | { state: 'loading' }
   | { state: 'failed'; message: string }
-  | { state: 'ready'; data: Uint8Array; mimeType: string; changed: boolean }
+  | { state: 'ready'; data: Uint8Array; mimeType: string; changed: boolean; size: number; mtimeMs?: number }
 
 function Body({ file, read }: { file: HandedFile; read: Extract<Read, { state: 'ready' }> }) {
-  const kind = viewKindForPath(file.name)
+  // By the file's own path: its name may be a label the model gave, with no extension.
+  const kind = viewKindForPath(file.path)
   const picture = useMemo(
     () => (PICTURE_TYPES.has(read.mimeType) ? URL.createObjectURL(new Blob([read.data as BlobPart], { type: read.mimeType })) : null),
     [read]
   )
   useEffect(() => () => { if (picture) URL.revokeObjectURL(picture) }, [picture])
   if (picture) return <img className="handed-file-viewer-image" src={picture} alt={file.name} draggable={false} />
-  if (isDocumentView(kind)) return <DocumentViewer kind={kind} path={file.name} data={read.data} compact />
+  if (isDocumentView(kind)) return <DocumentViewer kind={kind} path={file.path} data={read.data} compact />
   if (file.type === 'text' || kind === 'text' || kind === 'markdown' || kind === 'html') {
     const text = new TextDecoder().decode(read.data.subarray(0, MAX_TEXT * 4))
     if (!text.includes('\0')) {
@@ -54,7 +55,7 @@ export function HandedFileViewer({ threadId, messageId, file, onClose }: { threa
       (asset) => {
         if (!live) return
         const data = asset.data instanceof Uint8Array ? asset.data : Uint8Array.from(asset.data as ArrayLike<number>)
-        setRead({ state: 'ready', data, mimeType: asset.mimeType, changed: asset.changed })
+        setRead({ state: 'ready', data, mimeType: asset.mimeType, changed: asset.changed, size: asset.size, ...(typeof asset.mtimeMs === 'number' ? { mtimeMs: asset.mtimeMs } : {}) })
       },
       (error: unknown) => { if (live) setRead({ state: 'failed', message: ipcErrorLine(error) || `Couldn’t open ${file.name}.` }) }
     )
@@ -62,7 +63,9 @@ export function HandedFileViewer({ threadId, messageId, file, onClose }: { threa
   }, [threadId, messageId, file.id, file.name])
   const save = () => {
     setSaving(true)
-    window.mousse.threads.saveHandedFile(threadId, messageId, file.id, file.name).then(
+    // The version shown goes with it: a file that changed since is not saved as if it were what the person saw.
+    const shown = read.state === 'ready' ? { size: read.size, ...(read.mtimeMs !== undefined ? { mtimeMs: read.mtimeMs } : {}) } : undefined
+    window.mousse.threads.saveHandedFile(threadId, messageId, file.id, file.name, shown).then(
       (path) => { if (path) showToast({ key: 'handed-file-saved', message: `Saved ${file.name}` }) },
       (error: unknown) => showToast({ key: 'handed-file-saved', tone: 'error', message: ipcErrorLine(error) || `Couldn’t save ${file.name}.` })
     ).finally(() => setSaving(false))

@@ -3364,7 +3364,9 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         if (!file) throw new DomainRpcError('file_not_found', 'That reply hands no such file.', { threadId, messageId, fileId })
         return file
       }
-      const piece = await fileCall(ctx, async () => readHandedFilePiece(await handed(), offset, length, guardFor(ctx)))
+      // Another computer reads only through its guard, and only a record that kept where its path leads.
+      const guard = ctx.connection?.bridgeCaller ? guardFor(ctx) : undefined
+      const piece = await fileCall(ctx, async () => readHandedFilePiece(await handed(), offset, length, guard))
       await handed()
       return piece
     }
@@ -3376,7 +3378,9 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const threadId = asString(p.threadId, 'threadId', 256)
       const messageId = asString(p.messageId, 'messageId', 256)
       const files = handedFilesOf((await replyOf(ctx, threadId, messageId))?.handedFiles)
-      return { files: await Promise.all(files.map(async (file) => ({ id: file.id, state: await handedFileState(file) }))) }
+      // Another computer is told a file in a place it may never read is unavailable, not whether it is there or changed.
+      const guard = ctx.connection?.bridgeCaller ? guardFor(ctx) : undefined
+      return { files: await Promise.all(files.map(async (file) => ({ id: file.id, state: await handedFileState(file, guard) }))) }
     }
     case 'threads.regenerateTitle': {
       const p = isObject(params) ? params : {}

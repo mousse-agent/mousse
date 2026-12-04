@@ -4,7 +4,8 @@
  * id, never by a path the caller sends. Inputs: the file as handed, in pieces; an id the reply does not hold; an id of
  * another reply; a person's message that carries the field; a reply that is not there; a path sent instead of an id;
  * the file changed since; the file deleted; a folder on its path swapped for a link to another folder; the file itself
- * swapped for a link; a file larger than another computer is handed.
+ * swapped for a link; a file larger than another computer is handed; a record from before its real path was kept; a file
+ * in a credentials folder, there and deleted.
  */
 import { mkdir, mkdtemp, rename, rm, symlink, truncate, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -12,6 +13,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { checkHandedFiles } from '../../../../src/mms/handedFiles/attach'
 import { HANDED_FILE_REMOTE_BYTES } from '../../../../src/mms/handedFiles/read'
+import { forgetResolvedSensitiveFolders } from '../../../../src/mms/files/sensitiveFolders'
 import type { HandedFile } from '../../../../src/shared/handedFiles'
 import { cleanup } from '../hub/fixture'
 import { routedOwner } from './routedFixture'
@@ -128,5 +130,39 @@ describe('a file a reply hands over, read from another computer', () => {
   it('is refused when larger than another computer is handed', async () => {
     const { read, big } = await owner()
     expect(await read({ fileId: big.id })).toMatchObject({ ok: false, error: { code: 'file_too_large' } })
+  }, 120_000)
+})
+
+describe('a file a reply hands over that another computer may not read', () => {
+  const before = process.env.GNUPGHOME
+  afterEach(() => {
+    if (before === undefined) delete process.env.GNUPGHOME
+    else process.env.GNUPGHOME = before
+    forgetResolvedSensitiveFolders()
+  })
+
+  it('is refused when its record is from before its real path was kept', async () => {
+    const { call, t, f, file } = await owner()
+    const { realPath: _kept, ...legacy } = (await checkHandedFiles({ files: [{ path: file('out', 'report.md') }] }, { held: [], newId: () => 'hf_old' })).files[0]!
+    f.mms.orchestrator.getOrCreateSession(t.id).messages.push({ id: 'm-3', role: 'assistant', content: 'Old.', handedFiles: [legacy], timestamp: '2026-12-04T01:00:00.000Z' } as never)
+    expect(await call('thread.handedFile', { threadId: t.id, messageId: 'm-3', fileId: 'hf_old' })).toMatchObject({ ok: false, error: { code: 'file_refused' } })
+  }, 120_000)
+
+  it('in a credentials folder is unavailable, whether it is there or not, and its bytes are refused', async () => {
+    const { call, ok, t, f, file } = await owner()
+    // The folder GnuPG is told to use is one another computer never reads.
+    await mkdir(file('keys'))
+    process.env.GNUPGHOME = file('keys')
+    forgetResolvedSensitiveFolders()
+    await writeFile(file('keys', 'here.txt'), SECRET)
+    await writeFile(file('keys', 'deleted.txt'), SECRET)
+    const records = (await checkHandedFiles({ files: [{ path: file('keys', 'here.txt') }, { path: file('keys', 'deleted.txt') }] }, { held: [], newId: () => `hf_key_${Math.random()}` })).files
+    await rm(file('keys', 'deleted.txt'))
+    f.mms.orchestrator.getOrCreateSession(t.id).messages.push({ id: 'm-4', role: 'assistant', content: 'Keys.', handedFiles: records, timestamp: '2026-12-04T01:00:00.000Z' } as never)
+    const states = (await ok('thread.handedFileStates', { threadId: t.id, messageId: 'm-4' })).files as Array<{ state: string }>
+    expect(states.map((entry) => entry.state)).toEqual(['unavailable', 'unavailable'])
+    const read = await call('thread.handedFile', { threadId: t.id, messageId: 'm-4', fileId: records[0]!.id })
+    expect(read).toMatchObject({ ok: false, error: { code: 'path_protected' } })
+    expect(JSON.stringify(read)).not.toContain(SECRET.toString('base64'))
   }, 120_000)
 })

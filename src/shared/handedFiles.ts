@@ -27,9 +27,10 @@ export interface HandedFile {
 
 /**
  * What a handed file is now, against its record: `ready` as handed, `changed` since (another size or write time, still
- * opened), or `gone` (deleted, its worktree removed, or its path now leading to another file; never opened).
+ * opened), `gone` (deleted, its worktree removed, or its path now leading to another file; never opened), or, to another
+ * computer, `unavailable` (in a place that computer may never read, such as a credentials folder, whatever is there).
  */
-export type HandedFileState = 'ready' | 'changed' | 'gone'
+export type HandedFileState = 'ready' | 'changed' | 'gone' | 'unavailable'
 
 /** Files one reply holds. */
 export const MAX_HANDED_FILES = 10
