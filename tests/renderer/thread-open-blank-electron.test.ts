@@ -8,8 +8,8 @@ import electron from 'electron'
 import { expect, it } from 'vitest'
 import { build as viteBuild } from 'vite'
 
-type View = { rowsInView: number; reserve: number; live: number | null; clientHeight: number; windowed: boolean }
-type Evidence = { opens: Record<string, View[]>; pageErrors: string[]; rendererErrors: string[] }
+type View = { rowsInView: number; reserve: number; live: number | null; clientHeight: number; windowed: boolean; promptFolded: boolean }
+type Evidence = { opens: Record<string, View[]>; subagent: View[]; pageErrors: string[]; rendererErrors: string[] }
 
 it('shows the end of a running thread when it opens, never a blank view', async () => {
   const directory = mkdtempSync(join(realpathSync(tmpdir()), 'mousse-thread-open-blank-'))
@@ -29,11 +29,10 @@ it('shows the end of a running thread when it opens, never a blank view', async 
     exited = new Promise<number | null>((done, reject) => { child!.once('error', reject); child!.once('exit', done) })
     expect(await exited, output).toBe(0)
     const result = JSON.parse(readFileSync(join(directory, 'evidence.json'), 'utf8')) as Evidence
-    expect(result.pageErrors).toEqual([])
-    expect(result.rendererErrors).toEqual([])
-    for (const [name, samples] of Object.entries(result.opens)) {
+    for (const samples of Object.values(result.opens)) expect(samples[0]!.windowed).toBe(true)
+    expect(result.subagent.at(-1)?.promptFolded).toBe(true)
+    for (const [name, samples] of Object.entries({ ...result.opens, subagent: result.subagent })) {
       const where = `${name}: ${JSON.stringify(samples)}`
-      expect(samples[0]!.windowed, where).toBe(true)
       // Every frame after the first paint: the reply in progress is on screen, near the bottom, and no empty space
       // stands in for the content.
       for (const sample of samples.slice(1)) {
@@ -44,6 +43,8 @@ it('shows the end of a running thread when it opens, never a blank view', async 
         expect(sample.reserve, where).toBe(0)
       }
     }
+    expect(result.pageErrors).toEqual([])
+    expect(result.rendererErrors).toEqual([])
   } finally {
     if (child?.pid && child.exitCode === null && child.signalCode === null) {
       child.kill('SIGTERM')

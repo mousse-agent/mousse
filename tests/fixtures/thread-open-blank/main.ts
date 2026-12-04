@@ -34,9 +34,10 @@ async function main() {
     // Switching between running threads, each a new transcript, as the app mounts one per thread.
     const opens: Record<string, unknown> = {}
     for (const name of ['first', 'second', 'third']) opens[name] = await execute(`qa.open(${JSON.stringify(name)}, 120, 40)`)
+    const subagent = await execute('qa.openSubagent()')
     if (process.env.MOUSSE_THREAD_OPEN_BLANK_CAPTURE) writeFileSync(process.env.MOUSSE_THREAD_OPEN_BLANK_CAPTURE, (await window.webContents.capturePage()).toPNG())
     await execute('qa.unmount()')
-    writeFileSync(join(directory, 'evidence.json'), JSON.stringify({ opens, pageErrors: await execute('qa.errors()'), rendererErrors }))
+    writeFileSync(join(directory, 'evidence.json'), JSON.stringify({ opens, subagent, pageErrors: await execute('qa.errors()'), rendererErrors }))
   } finally {
     window.destroy()
     server.close()
