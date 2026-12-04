@@ -189,6 +189,17 @@
       ],
       "claimedAt": "2026-12-04T08:16:08.201Z",
       "expiresAt": "2026-12-04T10:16:08.201Z"
+    },
+    {
+      "task": "sidebar-pr-hover-card",
+      "session": "Avarnics-Mac-mini.local-30883c",
+      "machine": "Avarnics-Mac-mini.local",
+      "branch": "sidebar-pr-hover-card",
+      "paths": [
+        "src/renderer/components/ThreadRowExtras.tsx"
+      ],
+      "claimedAt": "2026-12-04T18:02:50.314Z",
+      "expiresAt": "2026-12-04T20:02:50.314Z"
     }
   ]
 }
