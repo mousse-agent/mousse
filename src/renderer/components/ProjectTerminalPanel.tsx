@@ -356,9 +356,10 @@ export function ProjectTerminalPanel() {
           unanswered = true
         }
       }
-      // A terminal found running there whose computer did not answer (offline, a timeout) keeps its tab and terminal:
-      // its stream is read again when the computer is back (`AttachedTerminals`), and the next list finds it in this tab.
-      if (tab.attached && tab.ptyId && unanswered) {
+      // A terminal on another computer that did not answer (offline, a timeout), whether this window opened it or found
+      // it there, keeps its tab and terminal: its stream is read again when the computer is back (`AttachedTerminals`),
+      // and the next list finds it in this tab. Nothing is stopped or started meanwhile.
+      if (terminalRunsElsewhere(tab) && tab.ptyId && unanswered) {
         if (!instancesRef.current.has(tab.ptyId)) mountTerminal(tab.id, tab.ptyId)
         return
       }

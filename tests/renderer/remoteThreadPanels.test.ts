@@ -316,6 +316,30 @@ describe('Terminals already running on the thread’s computer', () => {
     expect(create).not.toHaveBeenCalled()
   })
 
+  it('keeps a shell this window opened there in its tab through a moment its computer does not answer', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const isAlive = vi.fn<() => Promise<boolean>>()
+      .mockRejectedValueOnce(new Error('Mac mini is offline.'))
+      .mockResolvedValue(true)
+    const { list, create, kill, emit } = ownerBridge([[{ ptyId: 'pty-mine', agentId: '__project-shell__:mine' }]], isAlive)
+    showTerminals()
+    // Opened here before (a reload since): its tab names the shell running there.
+    useAppStore.setState({ projectTerminalTabs: [{ id: 'mine', ownerThreadId: REMOTE, ptyId: 'pty-mine', title: 'Terminal', exited: false }] })
+    await act(async () => root.render(createElement(ProjectTerminalPanel)))
+    await flush()
+    expect(isAlive).toHaveBeenCalled()
+    await nextList()
+    expect(list.mock.calls.length).toBeGreaterThanOrEqual(2)
+    emit('pty-mine', 'still here')
+    // The same tab and shell: not stopped, not started again, not listed into a second tab.
+    expect(useAppStore.getState().projectTerminalTabs).toEqual([expect.objectContaining({ id: 'mine', ptyId: 'pty-mine', exited: false })])
+    expect(useAppStore.getState().projectTerminalTabs[0]).not.toHaveProperty('attached')
+    expect(wrappers('pty-mine')).toBe(1)
+    expect(xterm.written.get('pty-mine')).toEqual(['still here'])
+    expect(create).not.toHaveBeenCalled()
+    expect(kill).not.toHaveBeenCalled()
+  })
+
   it('does not start one again from here when it has ended there', async () => {
     // Another terminal than the one closed above: a closed one is not listed again in this window.
     const { create } = ownerBridge([[{ ptyId: 'pty-ended', agentId: OWNER_SHELL.agentId }], []], async () => false)
