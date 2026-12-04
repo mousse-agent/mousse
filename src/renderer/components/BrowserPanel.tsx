@@ -18,6 +18,7 @@ import { isTurnActivePhase, type BrowserElementAttachment, type BrowserTabState 
 import type { BrowserTabRequests } from '../../shared/browser/tabRequests'
 import type { InAppBrowserActivity, InAppBrowserState } from '../../shared/browser/inApp'
 import type { BrowserAgentCursor } from '../../shared/browser/agentCursor'
+import { browserAddressUrl } from '../../shared/browser/address'
 import { AgentCursor } from './browser/AgentCursor'
 import { ThreadBrowserLayer, ThreadBrowserRow } from './browser/ThreadBrowserView'
 import { FloatingPortal, useFloatingPosition } from '../lib/floatingLayer'
@@ -56,32 +57,6 @@ function browserErrorMessage(error: unknown): string {
 // Electron types this as boolean, but React drops boolean attributes on webview.
 // A literal string emits the native attribute and preserves popup navigation.
 const ALLOW_POPUPS_ATTRIBUTE = 'true' as unknown as boolean
-
-/** Treat bare host input as a navigable URL (not a search query). */
-function normalizeUrl(input: string): string {
-  const trimmed = input.trim()
-  if (!trimmed) return BLANK_URL
-  if (/^https?:\/\//i.test(trimmed)) return trimmed
-  if (/\s/.test(trimmed)) {
-    return `https://www.google.com/search?q=${encodeURIComponent(trimmed)}`
-  }
-
-  // localhost / 127.0.0.1 / bare host:port — local dev; prefer http
-  if (
-    /^localhost(?::\d+)?(?:[/?#].*)?$/i.test(trimmed) ||
-    /^\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?(?:[/?#].*)?$/.test(trimmed) ||
-    (/^[\w-]+(?::\d+)(?:[/?#].*)?$/i.test(trimmed) && !trimmed.includes('.'))
-  ) {
-    return `http://${trimmed}`
-  }
-
-  // domain.tld, subdomain.example.com, optionally with port/path
-  if (/^[\w-]+(?:\.[\w-]+)+(?::\d+)?(?:[/?#].*)?$/i.test(trimmed)) {
-    return `https://${trimmed}`
-  }
-
-  return `https://www.google.com/search?q=${encodeURIComponent(trimmed)}`
-}
 
 /**
  * Point-and-click element picker injected into the guest page.
@@ -727,7 +702,7 @@ function ProfileBrowserPanel({ profileId, active }: { profileId: string; active:
   const navigate = () => {
     const webview = getActiveWebview()
     if (!activeTab || !webview) return
-    const url = normalizeUrl(inputUrl)
+    const url = browserAddressUrl(inputUrl)
     editingAddress.current = false
     setNotice(null)
     const navigation = withWebview(webview, (wv) => wv.loadURL(url), undefined)

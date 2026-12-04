@@ -1,5 +1,6 @@
 import { Globe } from '../../lib/icons'
 import type { ThreadBrowserView as View } from '../../../shared/browser/threadView'
+import { browserAddressUrl } from '../../../shared/browser/address'
 import { threadBrowserKit, useThreadBrowser, useThreadBrowserStore } from '../../stores/threadBrowserStore'
 import { WatchedBrowserPane, watchedBrowserStatus, type WatchedBrowserFullScreen, type WatchedBrowserHolding } from './WatchedBrowserPane'
 import './threadBrowser.css'
@@ -65,6 +66,7 @@ export function ThreadBrowserPane({ threadId, view, label, fullScreen }: { threa
   return <WatchedBrowserPane key={threadId} kit={threadBrowserKit} browserKey={threadId} label={label} user="The agent" view={view}
     {...(fullScreen ? { fullScreen } : {})}
     closed={() => <p>No browser open</p>}
+    addressUrl={browserAddressUrl}
     line={line}
     lineDetail={(holding) => holding === 'another-window' && asks ? `${view.asks ? `${view.asks.replace(/[.!?\s]+$/, '')}. ` : ''}Use the page; the agent has it again when you reply.` : undefined} />
 }

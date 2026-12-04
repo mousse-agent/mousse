@@ -296,7 +296,7 @@ export function holdingLine(holding: WatchedBrowserHolding, user: string, blocke
   }
 }
 
-export function WatchedBrowserPane<V extends WatchedBrowserView & { setup?: { percent?: number } }>({ kit, browserKey, label, user, view: given, line, lineDetail, closed, open, fullScreen, className, blocked, remote }: {
+export function WatchedBrowserPane<V extends WatchedBrowserView & { setup?: { percent?: number } }>({ kit, browserKey, label, user, view: given, line, lineDetail, closed, addressUrl, open, fullScreen, className, blocked, remote }: {
   kit: WatchedBrowserKit<V>
   /** The browser's key in its store (a bot's id, a thread's id). */
   browserKey: string
@@ -311,6 +311,8 @@ export function WatchedBrowserPane<V extends WatchedBrowserView & { setup?: { pe
   lineDetail?(holding: WatchedBrowserHolding): string | undefined
   /** What the stage shows while the browser is closed, given the address the person typed. */
   closed(typed: string): ReactNode
+  /** The address to load for what the person typed; without it, a bare address loads over HTTPS. */
+  addressUrl?(typed: string): string
   /** Opens a closed browser at an address (a bot's); without it the address waits for an open browser. */
   open?(url: string | undefined): void
   /** Full screen over the whole centre pane, and back (a bot's browser). */
@@ -485,7 +487,7 @@ export function WatchedBrowserPane<V extends WatchedBrowserView & { setup?: { pe
     editing.current = false
     const text = address.trim()
     if (!text) return
-    const target = /^https?:\/\//i.test(text) ? text : `https://${text}`
+    const target = addressUrl ? addressUrl(text) : /^https?:\/\//i.test(text) ? text : `https://${text}`
     if (usable) act({ kind: 'navigate', url: target })
     else if (!view.open && blocked === undefined) open?.(target)
   }
