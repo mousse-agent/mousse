@@ -72,17 +72,6 @@
       "expiresAt": "2026-12-04T06:34:18.267Z"
     },
     {
-      "task": "fix-native-subagent-panel",
-      "session": "Animatrix-1a63d2",
-      "machine": "Animatrix",
-      "branch": "fix-native-subagent-panel",
-      "paths": [
-        "src/renderer/components/NativeSubagentPage.tsx"
-      ],
-      "claimedAt": "2026-12-04T04:38:38.147Z",
-      "expiresAt": "2026-12-04T06:38:38.147Z"
-    },
-    {
       "task": "fix-remote-applet-load-recovery",
       "session": "Animatrix-f60325",
       "machine": "Animatrix",
