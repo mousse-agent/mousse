@@ -347,14 +347,22 @@ export function ProjectTerminalPanel() {
       if (tab.ownerThreadId !== activeThreadId && tab.ownerThreadId !== null) return
 
       let isAlive = false
+      let unanswered = false
       if (tab.ptyId) {
         try {
           isAlive = await window.mousse.pty.isAlive(tab.ptyId, terminalRoute(tab))
         } catch {
           isAlive = false
+          unanswered = true
         }
       }
-      // A terminal found running there that is gone now ended there: it is not started again from here.
+      // A terminal found running there whose computer did not answer (offline, a timeout) keeps its tab and terminal:
+      // its stream is read again when the computer is back (`AttachedTerminals`), and the next list finds it in this tab.
+      if (tab.attached && tab.ptyId && unanswered) {
+        if (!instancesRef.current.has(tab.ptyId)) mountTerminal(tab.id, tab.ptyId)
+        return
+      }
+      // A terminal found running there that its computer says is gone ended there: it is not started again from here.
       if (tab.attached && tab.ptyId && !isAlive) {
         unmountTerminal(tab.ptyId)
         updateProjectTerminalTab(tabId, { ptyId: null, exited: true })

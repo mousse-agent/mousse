@@ -291,6 +291,31 @@ describe('Terminals already running on the thread’s computer', () => {
     expect(kill).not.toHaveBeenCalled()
   })
 
+  it('keeps it in the same tab through a moment its computer does not answer, and shows its output when it is back', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const shell = { ptyId: 'pty-outage', agentId: OWNER_SHELL.agentId }
+    // The liveness check is lost (offline, a timeout), not answered "gone"; the computer answers again afterwards.
+    const isAlive = vi.fn<() => Promise<boolean>>()
+      .mockRejectedValueOnce(new Error('Mac mini is offline.'))
+      .mockResolvedValue(true)
+    const { list, create, emit } = ownerBridge([[shell]], isAlive)
+    showTerminals()
+    await act(async () => root.render(createElement(ProjectTerminalPanel)))
+    await flush()
+    expect(isAlive).toHaveBeenCalled()
+    expect(tabsOf('pty-outage')).toEqual([expect.objectContaining({ attached: true, exited: false })])
+    const [tab] = tabsOf('pty-outage')
+    await nextList()
+    expect(list.mock.calls.length).toBeGreaterThanOrEqual(2)
+    emit('pty-outage', 'still here')
+    // The same tab, its terminal and its output: nothing marked exited, no second tab, no new shell.
+    expect(useAppStore.getState().projectTerminalTabs).toEqual([expect.objectContaining({ id: tab!.id, ptyId: 'pty-outage', exited: false })])
+    expect(wrappers('pty-outage')).toBe(1)
+    expect(xterm.written.get('pty-outage')).toEqual(['still here'])
+    expect(host.textContent).not.toContain('Shell exited')
+    expect(create).not.toHaveBeenCalled()
+  })
+
   it('does not start one again from here when it has ended there', async () => {
     // Another terminal than the one closed above: a closed one is not listed again in this window.
     const { create } = ownerBridge([[{ ptyId: 'pty-ended', agentId: OWNER_SHELL.agentId }], []], async () => false)
