@@ -348,7 +348,7 @@
 }
 
 .threads-sidebar-thread-name {
-  font-size: calc(1em + 2px);
+  font-size: 12px;
 }
 
 /* A title taken from the first message while the title model works: softly swept by the shared Soft Tide
