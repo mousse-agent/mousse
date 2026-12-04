@@ -99,6 +99,15 @@ describe('TaskControlTools', () => {
     expect((await tools.execute('task_delete', {})).isError).toBe(true)
   })
 
+  it('keeps every task when saving a delete fails', async () => {
+    const queue = new TaskQueue()
+    const task = queue.createTask({ description: 'keep me' })
+    queue.setPersistCallback(() => { throw new Error('disk full') })
+    const result = await new TaskControlTools(queue).execute('task_delete', { id: task.id })
+    expect(result).toEqual({ text: 'disk full', isError: true })
+    expect(queue.list().map((t) => t.id)).toEqual([task.id])
+  })
+
   it('creates and edits an unassigned task through tools', async () => {
     const queue = new TaskQueue()
     const tools = new TaskControlTools(queue)
