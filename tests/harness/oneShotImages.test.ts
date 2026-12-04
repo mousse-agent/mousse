@@ -17,6 +17,7 @@ import { runPiOneShot } from '../../src/mms/harness/drivers/pi/oneShot'
 import { runCodexDirectOneShot } from '../../src/mms/harness/vendors/codex/directOneShot'
 import { codexModelOption } from '../../src/mms/harness/vendors/codex/CodexProviderService'
 import { OneShotInput } from '../../src/mms/harness/vendors/claude/oneShotSpare'
+import { modelsFromListing } from '../../src/mms/harness/opencode/sessions'
 import { ProviderInstanceService } from '../../src/mms/harness/instanceMap'
 import type { ProviderAdapter } from '../../src/mms/harness/adapter'
 import { adapterDriver, testHarness } from '../../src/mms/run/testkit/harness'
@@ -133,7 +134,11 @@ describe('runPlan and Harness.oneShot image gating', () => {
         makeDriver('claude', [{ id: 'haiku' }]),
         makeDriver('codex', [{ id: 'gpt-vision', images: true }, { id: 'gpt-text-only' }]),
         makeDriver('antigravity', [{ id: 'gemini-3.8-flash' }]),
-        makeDriver('opencode', [{ id: 'oc-vision', images: true }]),
+        makeDriver('opencode', modelsFromListing([
+          { providerID: 'fixture', id: 'oc-vision', capabilities: { input: ['text', 'image'] } },
+          { providerID: 'fixture', id: 'oc-text', capabilities: { input: ['text'] } },
+          { providerID: 'fixture', id: 'oc-unknown' }
+        ])),
         makeDriver('acp', [{ id: 'agent-default' }], () => ({
           binary,
           observedAt: Date.now(),
@@ -151,7 +156,11 @@ describe('runPlan and Harness.oneShot image gating', () => {
     expect(harness.supportsOneShotImages('codex', 'gpt-vision')).toBe(true)
     expect(harness.supportsOneShotImages('codex', 'gpt-text-only')).toBe(false)
     expect(harness.supportsOneShotImages('antigravity', 'gemini-3.8-flash')).toBe(true)
-    expect(harness.supportsOneShotImages('opencode', 'oc-vision')).toBe(false)
+    expect(harness.catalog.promptImages('opencode', 'fixture/oc-vision', 'image/png')).toBe(true)
+    expect(harness.catalog.promptImages('opencode', 'fixture/oc-text')).toBe(false)
+    expect(harness.catalog.promptImages('opencode', 'fixture/oc-unknown')).toBe(false)
+    expect(harness.catalog.promptImages('opencode', 'fixture/unlisted')).toBe(false)
+    expect(harness.supportsOneShotImages('opencode', 'fixture/oc-vision')).toBe(false)
     expect(harness.supportsOneShotImages('acp:vision', 'agent-default')).toBe(true)
 
     await harness.oneShot({ selection: { instanceId: 'pi:openai', llmProvider: '', model: 'vision-model' }, purpose: 'title', system: 's', prompt: 'p', maxChars: 80, images: [SVG, PNG, JPEG, WEBP] })
@@ -160,7 +169,7 @@ describe('runPlan and Harness.oneShot image gating', () => {
     await harness.oneShot({ selection: { instanceId: 'codex', llmProvider: '', model: 'gpt-vision' }, purpose: 'title', system: 's', prompt: 'p', maxChars: 80, images: [PNG] })
     await harness.oneShot({ selection: { instanceId: 'codex', llmProvider: '', model: 'gpt-text-only' }, purpose: 'title', system: 's', prompt: 'p', maxChars: 80, images: [PNG] })
     await harness.oneShot({ selection: { instanceId: 'antigravity', llmProvider: '', model: 'gemini-3.8-flash' }, purpose: 'title', system: 's', prompt: 'p', maxChars: 80, images: [PNG] })
-    await harness.oneShot({ selection: { instanceId: 'opencode', llmProvider: '', model: 'oc-vision' }, purpose: 'title', system: 's', prompt: 'p', maxChars: 80, images: [PNG] })
+    await harness.oneShot({ selection: { instanceId: 'opencode', llmProvider: '', model: 'fixture/oc-vision' }, purpose: 'title', system: 's', prompt: 'p', maxChars: 80, images: [PNG] })
     await harness.oneShot({ selection: { instanceId: 'acp:vision', llmProvider: '', model: 'agent-default' }, purpose: 'title', system: 's', prompt: 'p', maxChars: 80, images: [PNG] })
 
     acpImageCap = false

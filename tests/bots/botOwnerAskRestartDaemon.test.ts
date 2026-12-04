@@ -406,6 +406,32 @@ describe('owner screenshots in bot chat', () => {
     expect(prompts[2]).toContain('Included directly in this message: img1.png.')
     expect(prompts[2]).toContain('call view_chat_attachment')
   })
+
+  it('keeps a GIF path-only for a model that accepts WebP but not GIF', async () => {
+    const seen: Array<Pick<TurnInput, 'prompt' | 'images'>> = []
+    const reads: ToolCallResult[] = []
+    const w = await world(async (input, mcp) => {
+      seen.push({ prompt: input.prompt, images: input.images })
+      const path = input.prompt.match(/^- moving[.]gif: (.+)$/m)?.[1]
+      if (path) reads.push(await callTool(mcp, 'view_chat_attachment', { path }))
+      return 'Done.'
+    }, true)
+    const { mms } = await w.boot(1)
+    vi.spyOn(mms.harness.catalog, 'promptImages').mockImplementation((_instanceId, _modelId, mimeType) => mimeType !== 'image/gif')
+    const bots = mms.personalBots!
+    const draft = bots.save(definition)
+    bots.publish(BOT, draft.draftHash)
+    bots.approve(BOT, botManifestDigest(definition.permissions))
+    const path = join(w.folder, 'moving.gif')
+    const gif = Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', 'base64')
+    writeFileSync(path, Buffer.concat([gif, Buffer.alloc(4 * 1024 * 1024)]))
+
+    const sent = await bots.service.chatSend({ botId: BOT, text: 'Look at this GIF.', attachments: [{ name: 'moving.gif', path }], clientRequestId: randomUUID() })
+    await vi.waitFor(() => expect(bots.service.chatList(BOT).messages.some((message) => message.replyTo?.id === sent.message.id)).toBe(true), { timeout: 30_000 })
+    expect(seen[0]?.images).toBeUndefined()
+    expect(seen[0]?.prompt).toContain('call view_chat_attachment')
+    expect(reads[0]?.content).toContainEqual(expect.objectContaining({ type: 'image', mimeType: 'image/webp' }))
+  })
 })
 
 

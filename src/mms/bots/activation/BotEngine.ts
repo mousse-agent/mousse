@@ -4088,8 +4088,11 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     // Where the reply's time goes, marked from here on the bot's thread (`turnTiming`).
     if (row.lane === 'chat' && chatSideOf(row) === 'owner') turnTimingBind(row.botId, payload.threadId)
     const acceptsPromptImage = (mimeType?: string): boolean => this.host.harness.catalog?.promptImages?.(selection.instanceId, selection.model, mimeType) === true
-    const inlineImages = row.lane === 'chat' && !managedReply && prompt.includes('Attached files:\n') && acceptsPromptImage()
-      ? () => this.service.inlineChatAttachments(row.botId, row.id, prompt, (mimeType) => acceptsPromptImage(mimeType))
+    const ownerMessageKey = row.lane === 'chat' && dispatch.kind === 'start' && !managedReply
+      ? /^(?:chat|answer):(.+)$/.exec(row.idempotencyKey)?.[1]
+      : undefined
+    const inlineImages = ownerMessageKey && prompt.includes('Attached files:\n') && acceptsPromptImage()
+      ? (signal: AbortSignal) => this.service.inlineChatAttachments(row.botId, row.id, ownerMessageKey, prompt, acceptsPromptImage, signal)
       : undefined
     return {
       activationId: row.id,

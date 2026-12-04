@@ -1894,10 +1894,10 @@ export class Harness implements HarnessGateway {
     const baseId = parseThinkingSuffixFromModelId(modelId).baseId
     const custom = this.prefs.get(instanceId).custom.find((model) => model.id === modelId || model.id === baseId)
     if (custom) return custom.capabilities.images
-    if (record.driver.kind === 'pi' || record.driver.kind === 'codex') {
+    if (record.driver.kind === 'pi' || record.driver.kind === 'codex' || record.driver.kind === 'opencode') {
       return findListedModel(record.runtime.models(), modelId)?.images === true
     }
-    if (record.driver.kind === 'claude' || record.driver.kind === 'cursor' || record.driver.kind === 'antigravity' || record.driver.kind === 'opencode') return true
+    if (record.driver.kind === 'claude' || record.driver.kind === 'cursor' || record.driver.kind === 'antigravity') return true
     const prompt = this.currentFacts(instanceId)?.agentCapabilities?.promptCapabilities
     return typeof prompt === 'object' && prompt !== null && (prompt as { image?: unknown }).image === true
   }

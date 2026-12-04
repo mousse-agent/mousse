@@ -203,6 +203,7 @@ export function firstMessagePrompt(description: string, nameIt = false): string 
 
 /** Max owner-attached raster images sent inline on one bot chat turn; larger batches stay path-only. */
 export const MAX_INLINE_BOT_CHAT_IMAGES = 2
+const MAX_INLINE_SOURCE_BYTES = 12 * 1024 * 1024
 /** Hint added to owner chat messages with image attachments when images are not sent inline. */
 export const BOT_CHAT_IMAGE_HINT = `To inspect a picture attached here, call ${BOT_CHAT_ATTACHMENT_TOOL} with its saved path. If unavailable, say so in this chat. Never request computer access or start a thread just to inspect an attachment.`
 
@@ -1291,7 +1292,14 @@ export class BotChatService {
   }
 
   /** Checked read of one saved raster image attachment, downscaling large captures to fit the inline/tool budget. */
-  private async readChatAttachmentImage(botId: string, messageId: string, index: number, path: string): Promise<ChatImageAttachment | undefined> {
+  private async readChatAttachmentImage(
+    botId: string,
+    messageId: string,
+    index: number,
+    path: string,
+    inline?: { acceptsMime: (mimeType: string) => boolean; signal: AbortSignal }
+  ): Promise<ChatImageAttachment | undefined> {
+    if (inline?.signal.aborted) return undefined
     try {
       const file = this.attachmentFile(botId, messageId, index)
       const savedPath = join(file.folder, relative(this.engine.filesFolder(botId), path))
@@ -1299,17 +1307,19 @@ export class BotChatService {
       const opened = await openInside(file.folder, savedPath)
       if (!opened) return undefined
       try {
-        if (opened.size > MAX_BOT_CHAT_ATTACHMENT_BYTES) return undefined
+        if (opened.size > (inline ? MAX_INLINE_SOURCE_BYTES : MAX_BOT_CHAT_ATTACHMENT_BYTES)) return undefined
         const head = await readOpened(opened.handle, Math.min(opened.size, 12))
         const mimeType = head && sniffImage(head)
         if (!mimeType) return undefined
+        if (inline && (inline.signal.aborted || !inline.acceptsMime(mimeType))) return undefined
         const bytes = await readOpened(opened.handle, opened.size)
-        if (!bytes) return undefined
+        if (!bytes || inline?.signal.aborted) return undefined
         // Keep large captures within the image budget of a single inline turn or tool reply.
         const maxBytes = 4 * 1024 * 1024
         if (bytes.length <= maxBytes) return { name: file.name, mimeType, data: bytes.toString('base64') }
+        if (inline && !inline.acceptsMime('image/webp')) return undefined
         const smaller = await thumbnail(bytes, 2400)
-        if (smaller && smaller.data.length <= maxBytes) {
+        if (smaller && !inline?.signal.aborted && smaller.data.length <= maxBytes) {
           return { name: file.name, mimeType: 'image/webp', data: smaller.data.toString('base64') }
         }
       } finally {
@@ -1330,33 +1340,29 @@ export class BotChatService {
   async inlineChatAttachments(
     botId: string,
     activationId: string,
+    requestId: string,
     prompt: string,
-    acceptsMime: (mimeType: string) => boolean
+    acceptsMime: (mimeType: string) => boolean,
+    signal: AbortSignal
   ): Promise<{ prompt: string; images: ChatImageAttachment[] } | undefined> {
-    const rows = this.store.all(
-      "SELECT id FROM bot_messages WHERE bot_id = ? AND activation_id = ? AND author = 'owner' AND attachments_json IS NOT NULL ORDER BY rowid ASC",
-      botId,
-      activationId
-    )
-    const candidates: Array<{ messageId: string; index: number; name: string; path: string }> = []
-    const seenPaths = new Set<string>()
-    for (const row of rows) {
-      const messageId = row.id as string
-      const attachments = this.store.message(messageId)?.attachments ?? []
-      for (let index = 0; index < attachments.length; index += 1) {
-        const file = attachments[index]!
-        if (file.applet || !isImageFile(file.name) || seenPaths.has(file.path)) continue
-        const entry = `- ${file.name}: ${file.path}`
-        if (!prompt.includes(`\n${entry}\n`) && !prompt.endsWith(`\n${entry}`)) continue
-        seenPaths.add(file.path)
-        candidates.push({ messageId, index, name: file.name, path: file.path })
-      }
+    const hintAt = prompt.indexOf(BOT_CHAT_IMAGE_HINT)
+    if (signal.aborted || hintAt === -1 || hintAt !== prompt.lastIndexOf(BOT_CHAT_IMAGE_HINT)) return undefined
+    const message = this.store.messageByRequest(requestId)
+    if (!message || message.botId !== botId || message.activationId !== activationId || message.author !== 'owner') return undefined
+    const candidates: Array<{ index: number; path: string }> = []
+    const attachments = message.attachments ?? []
+    for (const [index, file] of attachments.entries()) {
+      if (file.applet || !isImageFile(file.name)) continue
+      const entry = `- ${file.name}: ${file.path}`
+      if (!prompt.includes(`\n${entry}\n`) && !prompt.endsWith(`\n${entry}`)) continue
+      candidates.push({ index, path: file.path })
+      if (candidates.length > MAX_INLINE_BOT_CHAT_IMAGES) return undefined
     }
-    if (!candidates.length || candidates.length > MAX_INLINE_BOT_CHAT_IMAGES) return undefined
     const images: ChatImageAttachment[] = []
     for (const candidate of candidates) {
-      const loaded = await this.readChatAttachmentImage(botId, candidate.messageId, candidate.index, candidate.path)
-      if (!loaded || !acceptsMime(loaded.mimeType) || !providerTakesImage(loaded)) continue
+      const loaded = await this.readChatAttachmentImage(botId, message.id, candidate.index, candidate.path, { acceptsMime, signal })
+      if (signal.aborted) return undefined
+      if (!loaded || !providerTakesImage(loaded)) continue
       images.push(loaded)
     }
     if (!images.length) return undefined

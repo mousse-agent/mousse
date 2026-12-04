@@ -42,7 +42,7 @@ export interface PreparedBotTurn {
    * Optional async loader for small owner-attached raster images on a chat turn: returns the images to send inline
    * alongside the adjusted prompt text (keeping saved paths for tools/handoffs), or undefined when none are inlined.
    */
-  inlineImages?(): Promise<{ prompt: string; images: ChatImageAttachment[] } | undefined>
+  inlineImages?(signal: AbortSignal): Promise<{ prompt: string; images: ChatImageAttachment[] } | undefined>
   /**
    * The bot's system text (who it is, its lane's rules, what its owner allows now): the turn's system prompt, which a
    * compaction keeps. Claude Code's is replaced by it; Codex takes it as developer instructions; Pi adds it to its own.

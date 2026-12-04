@@ -8221,7 +8221,8 @@ export class OrchestratorService extends EventEmitter {
     let messageId: string | undefined
     let unanswered = false
     try {
-      const inline = prepared.inlineImages ? await prepared.inlineImages() : undefined
+      const externalSignal = AbortSignal.any([signal, prepared.authority.time.signal])
+      const inline = prepared.inlineImages ? await prepared.inlineImages(externalSignal) : undefined
       const response = await this.runTurnOnSession(
         session,
         { content: inline?.prompt ?? prepared.prompt, mode: 'agent', ...(inline?.images.length ? { images: inline.images } : {}) },
@@ -8230,7 +8231,7 @@ export class OrchestratorService extends EventEmitter {
         {
           source: 'bot',
           runId: payload.runId,
-          externalSignal: AbortSignal.any([signal, prepared.authority.time.signal]),
+          externalSignal,
           modelOverride: this.harness.instanceMap.overrideFor({ instanceId: prepared.selection.instanceId, model: prepared.selection.model, ...(prepared.selection.effort ? { effort: prepared.selection.effort } : {}) }),
           bot: prepared,
           // What reaches the bot's turn while it runs (the owner's notes, the pack again after a compaction): its own
