@@ -69,6 +69,7 @@ describe('Claude background helpers through the orchestrator (issue #142)', () =
       return () => { signInGate = Promise.resolve(); open() }
     }
     const cli = new FakeClaudeCli()
+    cli.pid = 4242
     cli.reply = (message, process) => {
       const text = process.text(process.inputs.length - 1)
       if (text.includes('Review Builder')) process.emit(roster({ id: 'build-1' }))
@@ -80,6 +81,7 @@ describe('Claude background helpers through the orchestrator (issue #142)', () =
       // setup strips every credential the launching shell has, so the account is a fake key set here.
       baseEnv: () => ({ ...process.env, ANTHROPIC_API_KEY: 'sk-ant-api03-fake-local' }),
       query: cli.query,
+      reap: async () => 'ended',
       // A test can hold the sign-in check every turn makes before it pushes its prompt.
       runAuth: vi.fn(async () => {
         await signInGate

@@ -676,7 +676,7 @@ export interface LiveSessionHooks {
    * The session sent the process SIGTERM itself (`terminate`): the owner kills it with everything it started if it is
    * still running after the grace, as after Stop.
    */
-  reap?(target: ClaudeProcess): void
+  reap?(target: ClaudeProcess): Promise<boolean> | undefined
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null
@@ -791,7 +791,7 @@ export class LiveSession<Turn = unknown> {
   /** The next close ends the process with SIGTERM rather than by closing its input (`terminate`). */
   private abrupt = false
   /** The session signalled its process and handed it to `hooks.reap`; the owner does not reap it again. */
-  reaped = false
+  reaping: Promise<boolean> | undefined
   private cancelWaiters: Array<{ resolve: () => void; reject: (error: Error) => void }> = []
   private readonly noticeTimers = new Set<ReturnType<typeof setTimeout>>()
   private idleTimer: ReturnType<typeof setTimeout> | undefined
@@ -2339,10 +2339,7 @@ export class LiveSession<Turn = unknown> {
   private terminate(): void {
     const target = this.query ? claudeQueryProcess(this.query) : undefined
     if (target?.terminate?.()) {
-      if (this.hooks.reap) {
-        this.reaped = true
-        this.hooks.reap(target)
-      }
+      this.reaping = this.hooks.reap?.(target)
       return
     }
     console.warn('[claude-live] could not signal Claude Code; its input is closed instead, and a queued message may start before it exits', {

@@ -431,7 +431,7 @@ export class CodexAdapter implements ProviderAdapter {
   }
 
   async stopNativeHelpers(threadId: string): Promise<void> {
-    this.service()?.stopThreadHelpers?.(threadId)
+    await this.service()?.stopThreadHelpers?.(threadId)
   }
 
   /** Stop of a native helper's mirror thread: Codex interrupts that helper's own turn (CodexProviderService.stopHelper). */

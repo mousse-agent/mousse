@@ -3802,7 +3802,7 @@ export class OrchestratorService extends EventEmitter {
    */
   private noteProviderTaskEnded(threadId: string, info: ProviderTaskEnd): void {
     try {
-      const session = this.sessions.get(threadId)
+      const session = this.loadedSession(threadId)
       if (!session || session.deleted) return
       this.sessionAls.run(session, () => {
         const index = session.messages.findIndex((message) => message.activity?.callId === info.toolUseId)
@@ -5050,9 +5050,9 @@ export class OrchestratorService extends EventEmitter {
    * Stop's interrupt is killed. True when there was a process to end. What could not be ended is said
    * in the thread, so it never looks stopped while something still runs. Never throws.
    */
-  async stopProviderWork(threadId: string, instanceId?: string): Promise<boolean> {
+  async stopProviderWork(threadId: string, instanceId?: string, waitForExit = false): Promise<boolean> {
     try {
-      return (await this.harness.stopThread(threadId, instanceId)) === 'stopped'
+      return (await this.harness.stopThread(threadId, instanceId, waitForExit)) === 'stopped'
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
       console.warn('provider stop failed', { threadId, error: message })
@@ -11943,13 +11943,19 @@ export class OrchestratorService extends EventEmitter {
     const next = migrated && { ...migrated, name: this.harness.modelName(migrated.instanceId ?? migrated.llmProvider, migrated.model) }
     const previous = session.modelOverride ?? this.defaultAgentModel()
     const target = next ?? this.defaultAgentModel()
-    const previousInstance = previous.instanceId ?? previous.llmProvider
+    const busy = session.isTurnRunning() || session.turnAdmitted
+    const background = this.providerBackground.has(threadId)
+    const engine = this.runEngine
+    const backgroundBinding = !busy && background && engine ? engine.listRuns(threadId)
+      .map((run) => engine.bindingForRun(run.runId))
+      .find((binding) => binding != null) : undefined
+    const previousInstance = backgroundBinding?.instanceId ?? previous.instanceId ?? previous.llmProvider
     const switched = previousInstance !== (target.instanceId ?? target.llmProvider)
-    const modelChanged = switched || upgradeSelection(previous).model !== upgradeSelection(target).model
+    const modelChanged = switched || (backgroundBinding?.model ?? upgradeSelection(previous).model) !== upgradeSelection(target).model
     // SPEC §16.1: one provider switch at a time. A pending handoff belongs to the turn that is delivering it, which
     // is still running: the switch waits for that turn like any other (below), and the turn after it plans its own
     // handoff to the newest choice, so a second switch replaces the first.
-    const turnLive = switched && (session.isTurnRunning() || session.turnAdmitted || Boolean(this.runEngine?.handoffs.pendingForThread(threadId)))
+    const turnLive = switched && (busy || Boolean(engine?.handoffs.pendingForThread(threadId)))
     // The running turn finishes on the provider it started on; ending that provider's process or credentials now would
     // fail its stream and its tool calls. The switch applies to the next turn and the old provider is cleaned up when
     // this one settles (`endSwitchedProvider`). A second switch keeps the instance the turn is really on.
@@ -11961,8 +11967,6 @@ export class OrchestratorService extends EventEmitter {
       this.threadStore.updateThreadMeta(threadId, { modelOverride: stored }, opts.ifRevision !== undefined ? { ifRevision: opts.ifRevision } : {})
     }
     if (modelChanged && live && (turnLive || !switched)) {
-      const background = this.providerBackground.has(threadId)
-      const busy = session.isTurnRunning() || session.turnAdmitted
       if (busy || background) {
         const tasks = session.messages.flatMap(({ activity, hidden }) => !hidden && activity?.kind === 'subagent' &&
           (activity.status === 'running' || (background && activity.summary === BACKGROUND_SUMMARY))
@@ -12012,7 +12016,7 @@ export class OrchestratorService extends EventEmitter {
       activity?.kind === 'subagent' && activity.status === 'done' && activity.summary === BACKGROUND_SUMMARY
         ? [{ toolUseId: activity.callId, taskId: activity.nativeId ?? activity.callId }]
         : []) : []
-    if (await this.stopProviderWork(session.threadId, instanceId)) {
+    if (await this.stopProviderWork(session.threadId, instanceId, pending.length > 0)) {
       for (const task of pending) this.noteProviderTaskEnded(session.threadId, { ...task, status: 'stopped' })
     }
   }

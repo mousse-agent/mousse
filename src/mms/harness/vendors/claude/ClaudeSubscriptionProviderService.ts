@@ -2301,7 +2301,7 @@ export class ClaudeSubscriptionProviderService {
         clearTimeout(timer)
         const target = claudeQueryProcess(query)
         query.close()
-        this.reapClosed(threadId, target)
+        void this.reapClosed(threadId, target)
       }
     })().catch(() => undefined)
     const entry = { query, exited }
@@ -2313,7 +2313,7 @@ export class ClaudeSubscriptionProviderService {
   private closeUnstarted(query: Query, threadId: string): void {
     const target = claudeQueryProcess(query)
     query.close()
-    this.reapClosed(threadId, target)
+    void this.reapClosed(threadId, target)
   }
   /**
    * Gives a kept live process the turn's Mousse credential when it holds another one (a new credential epoch for the
@@ -2812,7 +2812,7 @@ export class ClaudeSubscriptionProviderService {
     const target = live.process()
     live.close(reason)
     if (this.live.get(threadId) === live) this.live.delete(threadId)
-    if (!live.reaped) this.reapClosed(threadId, target)
+    if (!live.reaping) void this.reapClosed(threadId, target)
   }
   /**
    * A bot's warm chat process on `threadId` is closed: its bot was paused or deleted, or its permissions or model changed.
@@ -2831,17 +2831,26 @@ export class ClaudeSubscriptionProviderService {
   }
 
   stopThread(threadId: string): 'stopped' | 'not_active' {
+    return this.stopLiveThread(threadId) ? 'stopped' : 'not_active'
+  }
+
+  async stopThreadAndWait(threadId: string): Promise<'stopped' | 'not_active'> {
+    const stopped = this.stopLiveThread(threadId)
+    if (!stopped) return 'not_active'
+    if (!await stopped.reaping) throw new Error('Claude Code process exit could not be confirmed')
+    return 'stopped'
+  }
+
+  private stopLiveThread(threadId: string): { reaping: Promise<boolean> | undefined } | undefined {
     this.liveCommits.delete(threadId)
     const live = this.live.get(threadId)
-    if (!live || live.dead) return 'not_active'
+    if (!live || live.dead) return undefined
     this.questions.dismissAllForThread(threadId)
     // Taken before the close: what the process is, and its handle, for the kill after the grace.
     const target = live.process()
     live.close('closed')
     this.live.delete(threadId)
-    // A session that ended its process with SIGTERM itself has handed it to `reapClosed` already.
-    if (!live.reaped) this.reapClosed(threadId, target)
-    return 'stopped'
+    return { reaping: live.reaping ?? this.reapClosed(threadId, target) }
   }
   /**
    * Issue #417: a closed Claude Code process normally exits at once, ending the commands it runs. The
@@ -2852,24 +2861,29 @@ export class ClaudeSubscriptionProviderService {
    * every process below it, so no command outlives the Stop or cancel; one that cannot be killed is
    * said in the thread, so it does not look stopped while it still runs.
    */
-  private reapClosed(threadId: string, target: ClaudeProcess | undefined): void {
+  private reapClosed(threadId: string, target: ClaudeProcess | undefined): Promise<boolean> | undefined {
     if (target === undefined) return
     const { pid, root } = target
     // The process is known by its handle and the time it was started, so a pid given to another program meanwhile is never killed.
     const reap = this.dependencies.reap ?? ((at: number, known?: SpawnedRoot) => reapProcessTree(at, { graceMs: CLAUDE_STOP_GRACE_MS, ...(known ? { root: known } : {}) }))
     // Tracked until it settles: `stop` waits for every one.
-    const reaping: Promise<void> = reap(pid, root).then(
+    const reaping: Promise<boolean> = reap(pid, root).then(
       (outcome) => {
         if (outcome === 'killed') console.warn('[claude-subscription] Claude Code did not exit after Stop; its processes were killed', { threadId, pid })
         if (outcome === 'survived')
           this.notifyHost(() => this.liveHost?.notice?.(threadId, `Stop could not end Claude Code's process for this chat (process ${pid}). It, or a command it started, may still be running.`))
+        return outcome !== 'survived'
       },
-      (error: unknown) => console.warn('[claude-subscription] could not end a stopped Claude Code process', { threadId, pid, error: error instanceof Error ? error.message : String(error) })
+      (error: unknown) => {
+        console.warn('[claude-subscription] could not end a stopped Claude Code process', { threadId, pid, error: error instanceof Error ? error.message : String(error) })
+        return false
+      }
     ).finally(() => this.reaping.delete(reaping))
     this.reaping.add(reaping)
+    return reaping
   }
   /** Process trees being ended (`reapClosed`). */
-  private readonly reaping = new Set<Promise<void>>()
+  private readonly reaping = new Set<Promise<boolean>>()
   private readonly windowsTrees = new Set<WindowsProviderTree>()
 
   private trackWindowsTree(tree: WindowsProviderTree): void {
@@ -3562,7 +3576,7 @@ export class ClaudeSubscriptionProviderService {
         if (!target?.terminate?.())
           console.warn('[claude] could not signal the Claude Code process of a stopped steer; it ends with its input, and may still read the steer', { threadId: input.threadId, ...(target ? { pid: target.pid } : {}) })
       } else ending.close()
-      this.reapClosed(input.threadId, target)
+      void this.reapClosed(input.threadId, target)
     }
     input.signal?.addEventListener('abort', cancel, { once: true })
     this.readyToCommit.delete(input.threadId)

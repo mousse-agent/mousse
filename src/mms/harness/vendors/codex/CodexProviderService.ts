@@ -3688,10 +3688,22 @@ export class CodexProviderService {
     return stopped ? 'stopped' : 'not_active'
   }
 
-  stopThreadHelpers(threadId: string): void {
-    for (const run of this.turns.values()) {
-      if (run.mousseThreadId === threadId) this.stopHelpers(run)
-    }
+  async stopThreadHelpers(threadId: string): Promise<void> {
+    const app = this.app
+    const runs = [...this.turns.values()].filter((run) => run.mousseThreadId === threadId)
+    await Promise.all(runs.map(async (run) => {
+      const interrupted = new Set<string>()
+      this.stopHelpers(run, false, interrupted)
+      const conn = run.conn
+      if (!conn || app?.conn !== conn || app.tree !== 'on' || run.bot) return
+      const tree = this.treeOf(run, conn, app)
+      const { snapshot } = await tree.check()
+      if (conn.signal.aborted || this.turns.get(run.codexThreadId) !== run) return
+      const { interrupt } = this.treePorts(conn)
+      for (const id of snapshot.targets) {
+        if (!interrupted.has(id)) interrupt(id, '')
+      }
+    }))
   }
 
   /** Records a command Codex started for a thread Mousse runs, and forgets one that ended. */
@@ -3782,10 +3794,11 @@ export class CodexProviderService {
    * own. With `everyRound`, a sweep also interrupts each running one without a turn id, which stops
    * whatever turn it runs. In tree mode this is the floor under the listed tree.
    */
-  private stopHelpers(run: TurnRun, everyRound = false): void {
+  private stopHelpers(run: TurnRun, everyRound = false, interrupted?: Set<string>): void {
     const conn = run.conn
     if (!conn || conn.signal.aborted) return
     const interrupt = (threadId: string, turnId: string): void => {
+      interrupted?.add(threadId)
       void conn.request('turn/interrupt', { threadId, turnId }, { timeoutMs: INTERRUPT_TIMEOUT_MS }).catch(() => {
         /* the helper ended meanwhile, or the process is gone */
       })
