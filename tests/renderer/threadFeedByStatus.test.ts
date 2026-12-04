@@ -1,0 +1,149 @@
+// @vitest-environment jsdom
+/**
+ * "Group by status" in the Threads list: a right-click on the list/projects swap button turns it on, and then the
+ * threads at work fold into a closed "Working" section under the others, coming back up once their work ends.
+ */
+import { act, createElement } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { Project, Thread, ThreadActivitySnapshot } from '../../src/shared/types'
+
+;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+
+vi.mock('../../src/renderer/lib/threadActions', () => ({
+  selectThread: vi.fn(async () => undefined),
+  createAndSelectThread: vi.fn(async () => undefined),
+  createAndSelectNoProjectThread: vi.fn(async () => undefined),
+  createAndSelectProjectThread: vi.fn(async () => undefined)
+}))
+vi.mock('../../src/renderer/components/profiles/ProfileSwitcher', () => ({ ProfileSwitcher: () => null }))
+vi.mock('../../src/renderer/components/chats/ChatsSidebar', () => ({ ChatsSidebar: () => null }))
+
+const { ThreadsSidebar } = await import('../../src/renderer/components/ThreadsSidebar')
+const { useAppStore } = await import('../../src/renderer/stores/appStore')
+const { useThreadFilterStore } = await import('../../src/renderer/stores/threadFilterStore')
+
+const at = '2026-11-05T10:00:00.000Z'
+const project: Project = { id: 'p1', name: 'Mousse', path: '/p/Mousse', createdAt: at, order: 0 }
+const thread = (id: string, name: string, over: Partial<Thread> = {}): Thread =>
+  ({ id, name, createdAt: at, updatedAt: at, order: 0, startedAt: at, projectId: 'p1', ...over })
+
+function preload(): unknown {
+  const call = (name: string) => (name.startsWith('on') ? () => () => {} : async () => undefined)
+  const group = () => new Proxy({}, { get: (_target, key: string) => call(key) })
+  return new Proxy({ git: new Proxy({ heads: async () => ({ threads: {}, projects: {} }) }, { get: (target, key: string) => (target as Record<string, unknown>)[key] ?? call(key) }) } as Record<string, unknown>, {
+    get: (target, key: string) => target[key] ?? group()
+  })
+}
+
+const appKeys = ['projects', 'threads', 'threadActivity', 'threadFeedOrder', 'activeThreadId', 'threadsSidebarView', 'sidebarMode', 'threadFeedByStatus', 'threadFeedWorkingOpen'] as const
+const appInitial = useAppStore.getInitialState()
+const appOriginal = Object.fromEntries(appKeys.map((key) => [key, appInitial[key]]))
+
+let root: Root
+let host: HTMLElement
+
+beforeEach(() => {
+  ;(window as unknown as { mousse: unknown }).mousse = preload()
+  host = document.createElement('div')
+  document.body.append(host)
+  root = createRoot(host)
+})
+
+afterEach(() => {
+  act(() => root.unmount())
+  host.remove()
+  document.body.innerHTML = ''
+  useAppStore.setState(appOriginal)
+  useThreadFilterStore.setState(useThreadFilterStore.getInitialState(), true)
+})
+
+// Fix and Docs are free; Build works, Watch waits on background work, Review's subagent works, Ask needs the person.
+const threads = [
+  thread('fix', 'Fix'),
+  thread('build', 'Build'),
+  thread('docs', 'Docs'),
+  thread('watch', 'Watch'),
+  thread('review', 'Review'),
+  thread('reviewer', 'Reviewer', { lineage: { parentThreadId: 'review', rootThreadId: 'review', relationship: 'subagent' } }),
+  thread('ask', 'Ask')
+]
+const activity: ThreadActivitySnapshot = { fix: 'completed', build: 'processing', watch: 'waiting', reviewer: 'processing', ask: 'awaiting_input' }
+
+async function show(options: { view?: 'projects' | 'threads'; byStatus?: boolean; activity?: ThreadActivitySnapshot } = {}) {
+  useAppStore.setState({
+    projects: [project],
+    threads,
+    threadActivity: options.activity ?? activity,
+    // The list's own order, top first, as if dragged so.
+    threadFeedOrder: threads.map((entry) => entry.id),
+    activeThreadId: null,
+    threadsSidebarView: options.view ?? 'threads',
+    sidebarMode: 'projects',
+    threadFeedByStatus: options.byStatus ?? false,
+    threadFeedWorkingOpen: false
+  })
+  act(() => root.render(createElement(ThreadsSidebar)))
+  // Until the bridge says who a waiting thread waits on, it counts as at work (useSupervisedWaits).
+  await act(async () => { await Promise.resolve(); await Promise.resolve() })
+}
+
+const swap = () => host.querySelector<HTMLButtonElement>('.thread-filter-swap')!
+const rightClick = (target: Element) => act(() => { target.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })) })
+const groupItem = () => [...document.querySelectorAll<HTMLElement>('[role="menuitemcheckbox"]')].find((item) => item.textContent === 'Group by status')
+const titles = (scope: Element | null) => [...(scope?.querySelectorAll('.threads-sidebar-card-title') ?? [])].map((title) => title.textContent)
+const feedList = () => host.querySelector('.threads-sidebar-feed-list')
+const working = () => host.querySelector<HTMLElement>('section.threads-sidebar-working')
+const workingToggle = () => working()!.querySelector<HTMLButtonElement>('.threads-sidebar-heading-toggle')!
+
+describe('Group by status', () => {
+  it('is offered by a right-click on the swap button in the list, and turns on and off from there', async () => {
+    await show()
+    expect(working()).toBeNull()
+    rightClick(swap())
+    expect(groupItem()?.getAttribute('aria-checked')).toBe('false')
+    act(() => groupItem()!.click())
+    expect(useAppStore.getState().threadFeedByStatus).toBe(true)
+    expect(groupItem()).toBeUndefined()
+    rightClick(swap())
+    expect(groupItem()?.getAttribute('aria-checked')).toBe('true')
+    act(() => groupItem()!.click())
+    expect(useAppStore.getState().threadFeedByStatus).toBe(false)
+  })
+
+  it('is not offered in the Projects tree', async () => {
+    await show({ view: 'projects' })
+    rightClick(swap())
+    expect(groupItem()).toBeUndefined()
+  })
+
+  it('keeps the free threads in the list and folds the working ones into a closed Working section under it', async () => {
+    await show({ byStatus: true })
+    expect(titles(feedList())).toEqual(['Fix', 'Docs'])
+    // The one that needs the person stays in Needs me, at the top.
+    expect(titles(host.querySelector('.threads-sidebar-needs-me'))).toEqual(['Ask'])
+    expect(workingToggle().textContent).toBe('Working · 3')
+    expect(workingToggle().getAttribute('aria-expanded')).toBe('false')
+    expect(titles(working())).toEqual([])
+
+    act(() => workingToggle().click())
+    expect(workingToggle().getAttribute('aria-expanded')).toBe('true')
+    expect(titles(working())).toEqual(['Build', 'Watch', 'Review'])
+    expect(useAppStore.getState().threadFeedWorkingOpen).toBe(true)
+  })
+
+  it('moves a thread back up to its place in the list once its work ends', async () => {
+    await show({ byStatus: true })
+    act(() => useAppStore.setState({ threadActivity: { ...activity, build: 'completed' } }))
+    expect(titles(feedList())).toEqual(['Fix', 'Build', 'Docs'])
+    expect(workingToggle().textContent).toBe('Working · 2')
+  })
+
+  it('shows no Working section when nothing works, and lists every thread as before while it is off', async () => {
+    await show({ byStatus: true, activity: { fix: 'completed' } })
+    expect(working()).toBeNull()
+    await show({ byStatus: false })
+    expect(working()).toBeNull()
+    expect(titles(feedList())).toEqual(['Fix', 'Build', 'Docs', 'Watch', 'Review'])
+  })
+})
