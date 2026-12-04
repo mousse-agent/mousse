@@ -1017,48 +1017,38 @@ describe('the transcript', () => {
     root = createRoot(host)
   })
 
-  it('a quote of a message not loaded yet loads older pages until it is there, then scrolls to it and lights it', async () => {
-    const scrolled: string[] = []
-    const scrollIntoView = vi.fn(function (this: HTMLElement) { scrolled.push(this.getAttribute('data-message-id')!) })
-    Element.prototype.scrollIntoView = scrollIntoView
-    try {
-      fake.chats.inbox = [
-        message(1, { id: 'o-old', author: 'owner', text: 'Research vacuums' }),
-        ...Array.from({ length: 118 }, (_, index) => message(index + 2)),
-        message(120, { id: 'b-late', text: 'The Q7 is the pick.', replyTo: { id: 'o-old', author: 'owner', text: 'Research vacuums' } })
-      ]
-      await open()
-      expect(transcript().querySelector('[data-message-id="o-old"]')).toBeNull()
-      await click(transcript().querySelector('[data-message-id="b-late"] .bot-reply-quote'))
-      await settle()
-      // Two pages back: 71–120 is held, then 21–70, then 1–20 with the quoted message.
-      expect(fake.calls.filter((call) => call[0] === 'messages').slice(1)).toEqual([['messages', 'inbox', { beforeSeq: 71, limit: 50 }], ['messages', 'inbox', { beforeSeq: 21, limit: 50 }]])
-      expect(scrolled).toEqual(['o-old'])
-      expect(transcript().querySelector('[data-message-id="o-old"]')!.classList.contains('is-shown')).toBe(true)
-    } finally {
-      delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView
-    }
+  it('a quote of a message not loaded yet loads older pages until it is there, then lights it and dims the rest', async () => {
+    fake.chats.inbox = [
+      message(1, { id: 'o-old', author: 'owner', text: 'Research vacuums' }),
+      ...Array.from({ length: 118 }, (_, index) => message(index + 2)),
+      message(120, { id: 'b-late', text: 'The Q7 is the pick.', replyTo: { id: 'o-old', author: 'owner', text: 'Research vacuums' } })
+    ]
+    await open()
+    expect(transcript().querySelector('[data-message-id="o-old"]')).toBeNull()
+    await click(transcript().querySelector('[data-message-id="b-late"] .bot-reply-quote'))
+    await settle()
+    // Two pages back: 71–120 is held, then 21–70, then 1–20 with the quoted message.
+    expect(fake.calls.filter((call) => call[0] === 'messages').slice(1)).toEqual([['messages', 'inbox', { beforeSeq: 71, limit: 50 }], ['messages', 'inbox', { beforeSeq: 21, limit: 50 }]])
+    // How the jump scrolls is botMessageJump.test.ts's; here the quote reaches it.
+    expect([...transcript().querySelectorAll('.is-shown')].map((row) => row.getAttribute('data-message-id'))).toEqual(['o-old'])
+    expect(transcript().classList.contains('is-locating')).toBe(true)
   })
 
   it('a quote of a message the chat no longer has loads what there is and does nothing else', async () => {
-    const scrollIntoView = vi.fn()
-    Element.prototype.scrollIntoView = scrollIntoView
-    try {
-      fake.chats.inbox = [
-        ...Array.from({ length: 69 }, (_, index) => message(index + 1)),
-        message(70, { id: 'b-late', text: 'Done.', replyTo: { id: 'deleted', author: 'owner', text: 'Research vacuums' } })
-      ]
-      await open()
-      await click(transcript().querySelector('[data-message-id="b-late"] .bot-reply-quote'))
-      await settle()
-      expect(fake.calls).toContainEqual(['messages', 'inbox', { beforeSeq: 21, limit: 50 }])
-      expect(useBotsStore.getState().chats.inbox?.hasMore).toBe(false)
-      expect(scrollIntoView).not.toHaveBeenCalled()
-      expect(transcript().querySelector('.is-shown')).toBeNull()
-      expect(useBotsStore.getState().error).toBeNull()
-    } finally {
-      delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView
-    }
+    fake.chats.inbox = [
+      ...Array.from({ length: 69 }, (_, index) => message(index + 1)),
+      message(70, { id: 'b-late', text: 'Done.', replyTo: { id: 'deleted', author: 'owner', text: 'Research vacuums' } })
+    ]
+    await open()
+    const top = transcript().scrollTop
+    await click(transcript().querySelector('[data-message-id="b-late"] .bot-reply-quote'))
+    await settle()
+    expect(fake.calls).toContainEqual(['messages', 'inbox', { beforeSeq: 21, limit: 50 }])
+    expect(useBotsStore.getState().chats.inbox?.hasMore).toBe(false)
+    expect(transcript().scrollTop).toBe(top)
+    expect(transcript().querySelector('.is-shown')).toBeNull()
+    expect(transcript().classList.contains('is-locating')).toBe(false)
+    expect(useBotsStore.getState().error).toBeNull()
   })
 })
 
@@ -1076,8 +1066,7 @@ describe('a long chat', () => {
   }
 
   it('draws only the newest rows when opened again; scrolling up draws older ones, and the end draws only the newest again', async () => {
-    const scrolled: string[] = []
-    Element.prototype.scrollIntoView = vi.fn(function (this: HTMLElement) { scrolled.push(this.getAttribute('data-message-id')!) })
+    Element.prototype.scrollIntoView = vi.fn()
     try {
       fake.chats.inbox = [
         ...Array.from({ length: 199 }, (_, index) => message(index + 1)),
@@ -1115,11 +1104,11 @@ describe('a long chat', () => {
       expect(drawn()).toHaveLength(60)
       expect(drawn().at(-1)).toBe('m201')
 
-      // A quote of a loaded message above the rows drawn draws it, then scrolls to it.
+      // A quote of a loaded message above the rows drawn draws it, then takes the reader to it.
       await click(transcript().querySelector('[data-message-id="m200"] .bot-reply-quote'))
       await settle()
       expect(drawn()[0]).toBe('m10')
-      expect(scrolled).toEqual(['m10'])
+      expect(transcript().querySelector('.is-shown')?.getAttribute('data-message-id')).toBe('m10')
       expect(messageCalls()).toBe(calls)
     } finally {
       delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView
@@ -2656,7 +2645,6 @@ describe('pinned above the composer, and New message', () => {
   const fileAsk = { askId: 'k1', title: 'use files on this computer', note: 'Any file or folder.', status: 'open' as const }
 
   it('pins the open ask and the current error, shows the full message on click, and drops each once it is answered or cleared', async () => {
-    const shown = vi.spyOn(Element.prototype, 'scrollIntoView')
     const stuck = { ...inbox, state: 'stuck' as const, error: { text: 'Set up a provider so I can work.', action: { kind: 'open_providers' as const, label: 'Set up' } } }
     fake.chats.inbox = [
       message(1, { id: 'e0', kind: 'error', text: 'Old.', error: { text: 'An old error.' } }),
@@ -2667,10 +2655,11 @@ describe('pinned above the composer, and New message', () => {
     await open(stuck)
     expect(pins().map((pin) => [pin.dataset.kind, pin.textContent])).toEqual([['ask', 'Inbox helper wants to use files on this computer'], ['error', 'Set up a provider so I can work.']])
 
+    const lit = () => [...transcript().querySelectorAll('.is-shown')].map((row) => row.getAttribute('data-message-id'))
     await click(pins()[1])
-    expect(shown.mock.contexts.at(-1)).toBe(transcript().querySelector('[data-message-id="e1"]'))
+    expect(lit()).toEqual(['e1'])
     await click(pins()[0])
-    expect(shown.mock.contexts.at(-1)).toBe(transcript().querySelector('[data-message-id="a1"]'))
+    expect(lit()).toEqual(['a1'])
 
     // While the full error is on screen its pinned line hides; scrolled away, it is back.
     const rect = (top: number, bottom: number) => ({ top, bottom, left: 0, right: 0, width: 0, height: bottom - top, x: 0, y: top, toJSON: () => ({}) }) as DOMRect
@@ -2690,7 +2679,6 @@ describe('pinned above the composer, and New message', () => {
     await act(async () => fake.emit.changed('inbox'))
     await settle()
     expect(host.querySelector('.bot-pins')).toBeNull()
-    shown.mockRestore()
   })
 
   it('pins nothing for answered asks and past errors', async () => {
