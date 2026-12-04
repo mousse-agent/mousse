@@ -72,6 +72,17 @@
       "expiresAt": "2026-12-04T06:34:18.267Z"
     },
     {
+      "task": "fix-quick-action-await-ack",
+      "session": "Animatrix-ce7ae3",
+      "machine": "Animatrix",
+      "branch": "fix-quick-action-await-ack",
+      "paths": [
+        "src/renderer/lib/executeQuickAction.ts"
+      ],
+      "claimedAt": "2026-12-04T04:42:57.327Z",
+      "expiresAt": "2026-12-04T06:42:57.327Z"
+    },
+    {
       "task": "fix-remote-applet-load-recovery",
       "session": "Animatrix-f60325",
       "machine": "Animatrix",
