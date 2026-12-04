@@ -106,19 +106,6 @@
       "expiresAt": "2026-12-04T07:55:49.861Z"
     },
     {
-      "task": "new-thread-project-checkout",
-      "session": "Animatrix-bd691e",
-      "machine": "Animatrix",
-      "branch": "new-thread-project-checkout",
-      "paths": [
-        "src/renderer/components/ThreadsSidebar.tsx",
-        "src/renderer/components/ProjectSettingsDialog.tsx",
-        "src/renderer/lib/projectGroups.ts"
-      ],
-      "claimedAt": "2026-12-03T06:03:19.941Z",
-      "expiresAt": "2026-12-03T08:03:19.941Z"
-    },
-    {
       "task": "raise-bot-ping-pong-limit",
       "session": "Animatrix-51cc8e",
       "machine": "Animatrix",
@@ -151,6 +138,20 @@
       ],
       "claimedAt": "2026-12-03T10:30:33.181Z",
       "expiresAt": "2026-12-03T12:45:39.391Z"
+    },
+    {
+      "task": "remote-thread-handed-file-open",
+      "session": "Animatrix-dbaf2b",
+      "machine": "Animatrix",
+      "branch": "remote-thread-handed-file-open",
+      "paths": [
+        "src/mms/handedFiles",
+        "src/shared/handedFiles.ts",
+        "src/renderer/components/handedFiles",
+        "src/shared/bridge/routed.ts"
+      ],
+      "claimedAt": "2026-12-04T08:16:08.201Z",
+      "expiresAt": "2026-12-04T10:16:08.201Z"
     },
     {
       "task": "remove-schedule-automation-limits",
