@@ -16,20 +16,6 @@
       "expiresAt": "2026-12-03T14:03:44.917Z"
     },
     {
-      "task": "bot-inline-chat-images",
-      "session": "Animatrix-a85ee2",
-      "machine": "Animatrix",
-      "branch": "bot-inline-chat-images",
-      "paths": [
-        "src/mms/bots/chat/BotChatService.ts",
-        "src/mms/bots/activation/BotEngine.ts",
-        "src/mms/bots/activation/dispatcher.ts",
-        "src/mms/orchestrator/OrchestratorService.ts"
-      ],
-      "claimedAt": "2026-12-04T04:33:58.023Z",
-      "expiresAt": "2026-12-04T06:33:58.023Z"
-    },
-    {
       "task": "bot-turn-capabilities-slice-0",
       "session": "Animatrix-e6c09d",
       "machine": "Animatrix",
