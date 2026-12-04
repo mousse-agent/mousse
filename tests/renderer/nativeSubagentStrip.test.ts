@@ -39,7 +39,7 @@ const row = (id: string, seconds: number, activity: Partial<AgentActivityItem> &
   }) as ChatMessage
 
 const explore = (id: string, description: string, status: 'running' | 'done' = 'running') =>
-  row(id, 1, { kind: 'subagent', agentType: 'Explore', description, status, prompt: `Find **${description}**`, ...(status === 'done' ? { summary: 'Found it', endedAt: at(9) } : {}) } as never)
+  row(id, 1, { kind: 'subagent', agentType: 'Explore', description, status, prompt: `Find **${description}**. Read [source thread](mousse://thread/source).`, ...(status === 'done' ? { summary: 'Found it', endedAt: at(9) } : {}) } as never)
 const call = (id: string, seconds: number, parentId: string, status: 'running' | 'done' = 'done') =>
   row(id, seconds, { kind: 'command', toolName: 'Bash', command: `rg ${id}`, output: 'ok', parentId, status } as never)
 
@@ -78,6 +78,7 @@ describe('native subagents in the strip', () => {
 describe('the native subagent page', () => {
   let host: HTMLDivElement
   let root: Root
+  const getThread = vi.fn(async () => null)
   const messages = [
     user('u1', 0, 'Look into the picker'),
     explore('a1', 'picker code'),
@@ -87,6 +88,7 @@ describe('the native subagent page', () => {
   ]
 
   beforeEach(() => {
+    getThread.mockClear()
     ;(globalThis as { ResizeObserver?: unknown }).ResizeObserver ??= class {
       observe() {}
       unobserve() {}
@@ -94,7 +96,7 @@ describe('the native subagent page', () => {
     }
     ;(window as unknown as { mousse: unknown }).mousse = {
       orchestrator: { abort: vi.fn(), getMessages: async () => [] },
-      threads: { stopBackground: vi.fn() }
+      threads: { stopBackground: vi.fn(), get: getThread }
     }
     useAppStore.setState({
       activeThreadId: 't1',
@@ -138,6 +140,9 @@ describe('the native subagent page', () => {
     expect(page()).not.toBeNull()
     expect(page()!.textContent).toContain('Find picker code')
     expect(page()!.querySelector('strong')?.textContent).toBe('picker code')
+    expect(page()!.querySelector('a[href="mousse://thread/source"]')?.textContent).toBe('source thread')
+    await act(async () => {})
+    expect(getThread).not.toHaveBeenCalled()
     // Its own calls at every depth, not another agent's.
     expect(page()!.textContent).toContain('rg c1')
     expect(page()!.textContent).toContain('rg c2')

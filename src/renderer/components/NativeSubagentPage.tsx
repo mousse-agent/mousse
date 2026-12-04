@@ -7,7 +7,7 @@ import { chatStatusFromTurn, mousseToUIMessages } from '../chat/adapters/mousseT
 import { GenericTool } from '../chat/components/agent-elements/tools/generic-tool'
 import { toolRegistry } from '../chat/components/agent-elements/tools/tool-registry'
 import { getToolStatus } from '../chat/components/agent-elements/utils/format-tool'
-import { Markdown } from '../chat/components/agent-elements/markdown'
+import { Markdown, markdownWithPlainThreadLinks } from '../chat/components/agent-elements/markdown'
 import { cardElapsedLabel, cardStatusLabel, cardTitle, isCardRunning } from '../chat/components/agent-elements/tools/subagent-card-logic'
 import { useNativeSubagents } from '../hooks/useNativeSubagents'
 import { threadPath, withProjectLead } from '../lib/threadPath'
@@ -157,7 +157,7 @@ export function NativeSubagentPageView({ card, task, calls, chatStatus, inherite
           {task && (
             <section className="native-subagent-section">
               <h3 className="native-subagent-label">Task</h3>
-              <Markdown className="native-subagent-task" content={task} />
+              <Markdown className="native-subagent-task" content={task} components={markdownWithPlainThreadLinks} />
             </section>
           )}
           <section className="native-subagent-section" aria-live="polite">

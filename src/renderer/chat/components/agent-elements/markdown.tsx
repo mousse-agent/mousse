@@ -425,6 +425,31 @@ function FileLinkAnchor({ href, path, children, ...props }: ComponentProps<"a"> 
   );
 }
 
+function renderMarkdownLink({ href, children, ...props }: ComponentProps<"a">, threadChip = true) {
+  if (!href) return <span>{children}</span>;
+  const routedHref = restoreMousseHref(href);
+  const route = classifyLink(routedHref);
+  if (route.kind === "reject") return <span>{children}</span>;
+  // A thread link is a chip with the thread's title (or the link's own text) and its live status.
+  if (threadChip && route.kind === "thread") return <ThreadChip threadId={route.threadId} label={threadLinkLabel(routedHref, children)} />;
+  // A tagged bot is its face and name, which open its chat.
+  if (route.kind === "bot" && !route.messageId) return <BotTag botId={route.botId}>{children}</BotTag>;
+  // A file link also offers Show in folder and Copy path on right-click.
+  if (route.kind === "file" || route.kind === "relative-file") {
+    return <FileLinkAnchor {...props} href={routedHref} path={route.path}>{children}</FileLinkAnchor>;
+  }
+  return (
+    <a
+      {...props}
+      href={routedHref}
+      onClick={(event) => { event.preventDefault(); routeLink(routedHref); }}
+      className="an-md-link"
+    >
+      <LinkLabel href={routedHref}>{children}</LinkLabel>
+    </a>
+  );
+}
+
 // Hoisted to module scope on purpose: defining these inline per render
 // gives every Markdown a brand-new `components` identity, which forces
 // Streamdown to reconcile + re-run shiki highlighting for ALL code blocks
@@ -483,30 +508,7 @@ const markdownComponents: Components = {
       {children}
     </strong>
   ),
-  a: ({ href, children, ...props }) => {
-    if (!href) return <span>{children}</span>;
-    const routedHref = restoreMousseHref(href);
-    const route = classifyLink(routedHref);
-    if (route.kind === "reject") return <span>{children}</span>;
-    // A thread link is a chip with the thread's title (or the link's own text) and its live status.
-    if (route.kind === "thread") return <ThreadChip threadId={route.threadId} label={threadLinkLabel(routedHref, children)} />;
-    // A tagged bot is its face and name, which open its chat.
-    if (route.kind === "bot" && !route.messageId) return <BotTag botId={route.botId}>{children}</BotTag>;
-    // A file link also offers Show in folder and Copy path on right-click.
-    if (route.kind === "file" || route.kind === "relative-file") {
-      return <FileLinkAnchor {...props} href={routedHref} path={route.path}>{children}</FileLinkAnchor>;
-    }
-    return (
-      <a
-        {...props}
-        href={routedHref}
-        onClick={(event) => { event.preventDefault(); routeLink(routedHref); }}
-        className="an-md-link"
-      >
-        <LinkLabel href={routedHref}>{children}</LinkLabel>
-      </a>
-    );
-  },
+  a: (props) => renderMarkdownLink(props),
   blockquote: ({ children, ...props }) => {
     const alert = splitAlert(children);
     if (alert) {
@@ -555,6 +557,11 @@ const markdownComponents: Components = {
       {children}
     </td>
   ),
+};
+
+/** Assigned tasks open thread links on click without looking them up on render. */
+export const markdownWithPlainThreadLinks: Partial<Components> = {
+  a: (props) => renderMarkdownLink(props, false),
 };
 
 // Inline math arrives as inline code tagged by remarkMousseMath.
