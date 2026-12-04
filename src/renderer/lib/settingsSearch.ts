@@ -4,7 +4,7 @@ import { shortcutAnchor, shortcutRowTitle } from '../commands/shortcutEditing'
 import { STORAGE_RULE_COPY } from './storageCopy'
 
 /** The Settings pages, in nav order. */
-export const SETTINGS_SECTION_IDS = ['general', 'appearance', 'chat', 'speech', 'pill', 'shortcuts', 'providers', 'agents', 'guardrails', 'integrations', 'computer', 'connections', 'this-computer', 'source-control', 'storage', 'activity', 'labs'] as const
+export const SETTINGS_SECTION_IDS = ['general', 'appearance', 'chat', 'speech', 'pill', 'shortcuts', 'providers', 'agents', 'guardrails', 'integrations', 'computer', 'connections', 'this-computer', 'projects', 'source-control', 'storage', 'activity', 'labs'] as const
 export type SettingsSectionId = (typeof SETTINGS_SECTION_IDS)[number]
 
 /**
@@ -29,6 +29,8 @@ export interface SettingsSearchEntry {
 
 /** Every setting the search finds. Rows that exist once per item (a provider, a shortcut, a device) are found by their page. */
 export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
+  { title: 'Default permission mode', section: 'projects', anchor: 'projects-permission-mode', keywords: ['project', 'new threads', 'inherit', 'auto-accept', 'full access'] },
+  { title: 'Quick actions', section: 'projects', anchor: 'projects-quick-actions', keywords: ['project', 'actions', 'commands'] },
   { title: 'Color theme', section: 'appearance', anchor: 'appearance-theme', keywords: ['appearance', 'dark', 'light', 'high contrast', 'custom theme', 'import theme'] },
   { title: 'Wallpaper', section: 'appearance', anchor: 'appearance-wallpaper', keywords: ['image', 'picture', 'photo', 'backdrop', 'theme'] },
   { title: 'Custom CSS', section: 'appearance', anchor: 'appearance-custom-css', keywords: ['theme', 'css', 'stylesheet', 'custom theme'] },

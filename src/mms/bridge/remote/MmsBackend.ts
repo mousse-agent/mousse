@@ -1,4 +1,4 @@
-import { readCheckoutLink } from '../../../shared/projectCheckoutLink'
+import { checkoutLinkWithinPermission, readCheckoutLink } from '../../../shared/projectCheckoutLink'
 import { realpathSync, statSync } from 'node:fs'
 import { isLocalOnlyThread } from '../../../shared/threadLineage'
 import { dirname, isAbsolute, resolve } from 'node:path'
@@ -12,7 +12,7 @@ import { dispatchMethod, prepareNewThreadCheckout } from '../../protocol/handler
 import { DomainRpcError } from '../../protocol/domainRegistry'
 import { NetError, type NodeId } from '../../../shared/net'
 import { REMOTE_MESSAGE_IMAGES_MAX_CHARS } from './RemoteApi'
-import { normalizePermissionMode, type PermissionMode } from '../../../shared/permissionMode'
+import { isPermissionMode, narrowPermissionMode, normalizePermissionMode, type PermissionMode } from '../../../shared/permissionMode'
 import { normalizeContextSettings } from '../../../shared/settings'
 import { keepImagesWithin, messagesBefore, newestPage, type EarlierMessages } from '../../protocol/transcriptPaging'
 import { cursorAt } from '../../../shared/pageCursor'
@@ -311,7 +311,13 @@ export class MmsRemoteBackend implements RemoteBackendPort {
     // A read-only subagent works in the project's own folder, never a worktree of its own.
     if (started?.readOnly) create.worktreeEnabled = false
     const project = typeof create.projectId === 'string' ? this.services.projects.getProject(create.projectId) : undefined
-    if (caller && !started && project?.threadDefaults) create.rememberedChoices = true
+    if (caller && !started && project?.threadDefaults) {
+      create.rememberedChoices = true
+      const mode = project.threadDefaults.permissionMode
+      if (create.permissionMode === undefined && isPermissionMode(mode)) {
+        create.permissionMode = narrowPermissionMode(mode, this.deviceLimit?.(caller.node) ?? 'ask')
+      }
+    }
     const result = (await dispatchMethod({ mms: this.services, globalSequence: this.revision }, 'threads.create', create)) as
       { thread: { id: string } } & Record<string, unknown>
     if (!caller) return result
@@ -423,7 +429,7 @@ export class MmsRemoteBackend implements RemoteBackendPort {
     const link = readCheckoutLink(rawLink)
     if (rawLink !== undefined && !link) return { ok: false, error: 'Invalid checkout link.' }
     try {
-      const project = s.projects.openProject(folder.real, link)
+      const project = s.projects.openProject(folder.real, checkoutLinkWithinPermission(link, caller ? this.deviceLimit?.(caller.node) ?? 'ask' : undefined))
       s.events.broadcast('projects:updated', s.projects.listProjects())
       return { ok: true, project }
     } catch (error) {

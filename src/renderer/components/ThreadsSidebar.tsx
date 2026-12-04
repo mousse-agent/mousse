@@ -1,7 +1,7 @@
 import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal, flushSync } from 'react-dom'
 
-import { attachCheckout } from '../lib/attachCheckout'
+import { openProjectSettings } from '../lib/settingsNavigation'
 import { expiresAtAfter } from '../../shared/threadExpiry'
 import type { ComponentProps, CSSProperties, KeyboardEvent } from 'react'
 
@@ -69,7 +69,6 @@ import { groupComputers, groupOnSeveralComputers, groupProjects, newThreadChecko
 import { projectHueColor, projectHues } from '../lib/projectHues'
 import { ProjectIcon } from './ProjectIcon'
 import { projectTooltip, thisHomeFolder } from '../lib/projectTooltip'
-import { ProjectSettingsDialog } from './ProjectSettingsDialog'
 import { useThreadProjectColors } from '../lib/threadProjectColorsSetting'
 import { threadPullRequestsOf, type ThreadPullRequestSummary } from '../../shared/pullRequests'
 import { ThreadReplyPreview } from './ThreadRowExtras'
@@ -962,7 +961,6 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
   } | null>(null)
 
 
-  const [settingsProjectId, setSettingsProjectId] = useState<string | null>(null)
 
   const [renaming, setRenaming] = useState<RenamingTarget | null>(null)
   // The thread whose card shows beside the row the pointer rests on (`ThreadHoverCard`), and that row.
@@ -1002,7 +1000,6 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
   // match none of this computer's stay groups of their own, named with their computer.
   const { groups: projectGroups, groupOf } = useMemo(() => groupProjects(projects), [projects])
   const groupById = useMemo(() => new Map(projectGroups.map((group) => [group.id, group])), [projectGroups])
-  const settingsGroup = settingsProjectId ? groupById.get(groupOf.get(settingsProjectId) ?? settingsProjectId) : undefined
 
   // The filter row's (ThreadFilterBar): Show, a bot, a project, a computer, Archived and what is typed; the Projects
   // tab's unticked projects. Show and the unticked projects are this profile's.
@@ -1771,9 +1768,9 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
     startRename({ type: target.type, id: target.id, name: target.name, inNeedsMe, returnFocus })
   }
 
-  const openProjectSettings = () => {
+  const showProjectSettings = () => {
     if (contextMenu?.target.type !== 'project') return
-    setSettingsProjectId(contextMenu.target.id)
+    openProjectSettings(contextMenu.target.id)
     closeContextMenu()
   }
 
@@ -2582,7 +2579,7 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
           onRename={handleRename}
 
           onRemove={handleRemove}
-          onProjectSettings={contextMenu.target.type === 'project' ? openProjectSettings : undefined}
+          onProjectSettings={contextMenu.target.type === 'project' ? showProjectSettings : undefined}
           onTrustGitSettings={handleTrustGitSettings}
           onNewThread={handleNewProjectThread}
           onNewThreadFromPullRequest={handleNewThreadFromPullRequest}
@@ -2601,12 +2598,6 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
 
       {tabMenu && <ThreadsTabMenu x={tabMenu.x} y={tabMenu.y} onClose={closeTabMenu} onHideAllBotThreads={handleHideAllBotThreads} />}
       {draftMenu && <UnsentChatMenu x={draftMenu.x} y={draftMenu.y} onClose={closeDraftMenu} onDiscard={handleDiscardDraft} />}
-
-      {settingsGroup && createPortal(<ProjectSettingsDialog
-        group={settingsGroup}
-        onAddCheckout={attachCheckout}
-        onClose={() => setSettingsProjectId(null)}
-      />, document.body)}
 
       {pullRequestProject && (
         <StartFromPullRequestDialog

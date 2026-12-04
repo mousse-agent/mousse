@@ -348,7 +348,9 @@ export async function createAndSelectProjectThread(projectId: string): Promise<v
   const remembered = usableRemembered(rememberedChoiceOf(store.projects, projectId), projectId)
   const followsProfileModel = project?.threadDefaults?.model === null
   const followsProfileCheckout = project?.threadDefaults?.worktreeEnabled === null
-  if (empty && !followsProfileModel && (!followsProfileCheckout || empty.worktreeEnabled === store.newThreadWorktree) &&
+  const followsProfilePermissions = project?.threadDefaults?.permissionMode === null
+  if (empty && !followsProfileModel && (!followsProfilePermissions || !empty.permissionMode) &&
+      (!followsProfileCheckout || empty.worktreeEnabled === store.newThreadWorktree) &&
       matchesRememberedChoices(empty, remembered)) return selectThread(empty.id)
   await openComposerDraft(
     { projectId, worktreeEnabled: newThreadWorktree(store.projects, projectId) },

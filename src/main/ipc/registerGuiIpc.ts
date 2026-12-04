@@ -324,6 +324,7 @@ export const PLATFORM_REQUEST_METHODS: ReadonlySet<PlatformRequestMethod> = new 
   ...COMPUTER_USE_METHODS,
   ...SOURCE_CONTROL_METHODS,
   'projects.setSettings',
+  'projects.quickActions',
   'projects.open',
   ...REMOTE_DEVICES_METHODS,
   ...BUG_REPORT_METHODS,

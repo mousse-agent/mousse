@@ -125,6 +125,59 @@ describe('Clone on another computer', () => {
     }, { timeout: 15_000 })
   }, 60_000)
 
+  it('caps a project permission default on the computer that runs the new thread', async () => {
+    const path = join(folder, 'limited-project')
+    mkdirSync(path)
+    const owned = t.owner.projects.openProject(path)
+    t.owner.projects.setSettings(owned.id, { permissionMode: 'full' })
+    const projectId = t.qualified(owned.id)
+    const policy = (t.insideOwner.routes as unknown as { options: { policy: SqliteNodePolicy } }).options.policy
+    const before = policy.get(t.callerNode)
+    try {
+      policy.set(t.callerNode, { maxPermissionMode: 'accept_edits' })
+      const { thread } = await t.dispatch('threads.create', { name: 'Capped new thread', projectId })
+      expect(thread.permissionMode).toBe('accept_edits')
+      expect(t.owner.projects.getProject(owned.id)?.threadDefaults?.permissionMode).toBe('full')
+      expect((await t.refused(t.dispatch('projects.setSettings', { projectId, permissionMode: 'full' }))).code)
+        .toBe('permission_mode_above_ceiling')
+
+      await t.dispatch('projects.setSettings', { projectId, permissionMode: null })
+      expect((await t.dispatch('threads.create', { name: 'Inherits profile default', projectId })).thread.permissionMode).toBeUndefined()
+    } finally {
+      policy.set(t.callerNode, { maxPermissionMode: before.maxPermissionMode })
+    }
+  }, 60_000)
+
+  it('shares project action changes with a linked computer and keeps a deleted legacy action deleted', async () => {
+    const sourcePath = join(folder, 'action-project-source')
+    const path = join(folder, 'action-project-checkout')
+    mkdirSync(sourcePath)
+    mkdirSync(path)
+    const source = t.caller.projects.openProject(sourcePath)
+    const { project } = await t.dispatch('projects.open', { node: t.node, path, checkoutLink: { id: source.id, name: source.name } })
+    const projectId = project.id
+    const ownerId = t.owner.projects.listProjects().find((entry) => entry.path === path)!.id
+    const action = { id: 'legacy-action', label: 'Review changes', kind: 'send-current', payload: 'Review this diff', createdAt: '2026-12-04', updatedAt: '2026-12-04' }
+
+    await t.dispatch('projects.setSettings', { projectId, quickAction: { op: 'import', action } })
+    const snapshot = () => t.dispatch('projects.quickActions', { projectId })
+    expect((await snapshot()).actions).toEqual([action])
+    const edited = t.owner.projects.changeQuickAction(ownerId, { op: 'edit', action: { ...action, kind: 'send-current', label: 'Review current changes' } })
+    t.owner.events.broadcast('projects:updated', { projects: t.owner.projects.listProjects() })
+    await vi.waitFor(async () => {
+      const { projects } = await t.dispatch('projects.list', {})
+      expect(projectGroupIds(projects).get(projectId)).toBe(source.id)
+      expect(projects.find((entry: { id: string }) => entry.id === projectId)?.quickActionsVersion).toBe(edited.version)
+    }, { timeout: 15_000 })
+    expect((await snapshot()).actions[0]?.label).toBe('Review current changes')
+
+    await t.dispatch('projects.setSettings', { projectId, quickAction: { op: 'remove', id: action.id } })
+    await t.dispatch('projects.setSettings', { projectId, quickAction: { op: 'import', action } })
+    expect((await snapshot()).actions).toEqual([])
+    expect((await t.refused(t.dispatch('projects.setSettings', { projectId, quickAction: { op: 'edit', action } }))).code)
+      .toBe('not_found')
+  }, 60_000)
+
   it('identifies the actual checkout in the first clone reply and their private lists', async () => {
     const sourcePath = join(folder, 'actual-origin-source')
     mkdirSync(sourcePath)

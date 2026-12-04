@@ -1,4 +1,5 @@
 import { useCallback, useId, useState } from 'react'
+import { errorText, ipcErrorLine } from '../lib/errorText'
 import { FloatingPortal } from '../lib/floatingLayer'
 import { validateQuickAction, type QuickAction, type QuickActionKind } from '../lib/quickActions'
 import { useAppStore } from '../stores/appStore'
@@ -19,9 +20,9 @@ const KIND_SELECT_OPTIONS = KIND_OPTIONS.map(({ value, label }) => ({ value, lab
 interface QuickActionEditorProps {
   /** The action to edit, or null to create one. */
   action: QuickAction | null
-  onSave: (input: QuickActionInput) => void
+  onSave: (input: QuickActionInput) => void | Promise<void>
   /** Offered only when editing. */
-  onDelete?: () => void
+  onDelete?: () => void | Promise<void>
   onClose: () => void
 }
 
@@ -46,10 +47,9 @@ export function QuickActionEditorHost() {
       action={editing}
       onSave={(input) => {
         const store = useQuickActionsStore.getState()
-        if (editing) store.update(editing.id, input, profileId)
-        else store.add(input, profileId)
+        return editing ? store.update(editing.id, input, profileId, editing.projectId) : store.add(input, profileId)
       }}
-      onDelete={editing ? () => useQuickActionsStore.getState().remove(editing.id, profileId) : undefined}
+      onDelete={editing ? () => useQuickActionsStore.getState().remove(editing.id, profileId, editing.projectId) : undefined}
       onClose={handleClose}
     />
   )
@@ -70,6 +70,19 @@ export function QuickActionDialog({ action, onSave, onDelete, onClose }: QuickAc
   const [draftKind, setDraftKind] = useState<QuickActionKind>(action?.kind ?? 'send-current')
   const [draftPayload, setDraftPayload] = useState(action?.payload ?? '')
   const [editorError, setEditorError] = useState<string | null>(null)
+  const [saving, setSaving] = useState(false)
+  const finish = async (change: () => void | Promise<void>) => {
+    setSaving(true)
+    setEditorError(null)
+    try {
+      await change()
+      onClose()
+    } catch (error) {
+      setEditorError(ipcErrorLine(error) || errorText(error))
+    } finally {
+      setSaving(false)
+    }
+  }
   const kindLabelId = useId()
 
   const editing = action !== null
@@ -81,8 +94,7 @@ export function QuickActionDialog({ action, onSave, onDelete, onClose }: QuickAc
       setEditorError(error)
       return
     }
-    onSave({ label: draftLabel, kind: draftKind, payload: draftPayload })
-    onClose()
+    void finish(() => onSave({ label: draftLabel, kind: draftKind, payload: draftPayload }))
   }
 
   return (
@@ -90,24 +102,23 @@ export function QuickActionDialog({ action, onSave, onDelete, onClose }: QuickAc
       open
       title={editing ? 'Edit action' : 'Create action'}
       onClose={onClose}
+      closeDisabled={saving}
       footer={
         <>
           {editing && onDelete && (
             <button
               type="button"
               className="btn btn-ghost quick-actions-dialog-delete"
-              onClick={() => {
-                onDelete()
-                onClose()
-              }}
+              disabled={saving}
+              onClick={() => void finish(onDelete)}
             >
               Delete
             </button>
           )}
-          <button type="button" className="btn btn-ghost" onClick={onClose}>
+          <button type="button" className="btn btn-ghost" disabled={saving} onClick={onClose}>
             Cancel
           </button>
-          <button type="button" className="btn btn-primary" onClick={handleSave}>
+          <button type="button" className="btn btn-primary" disabled={saving} onClick={handleSave}>
             {editing ? 'Save changes' : 'Save action'}
           </button>
         </>

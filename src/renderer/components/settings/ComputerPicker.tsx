@@ -18,12 +18,14 @@ export function ComputerPicker({
   value,
   computers,
   onChange,
+  allComputersValue,
   title = 'Changes on this page apply to the chosen computer'
 }: {
   /** The node shown, `''` for this device. */
   value: string
   computers: readonly PickerComputer[]
   onChange: (node: string) => void
+  allComputersValue?: string
   title?: string
 }) {
   if (!computers.length) return null
@@ -36,6 +38,7 @@ export function ComputerPicker({
         value={value}
         onChange={onChange}
         options={[
+          ...(allComputersValue ? [{ value: allComputersValue, label: 'All computers' }] : []),
           { value: '', label: 'This device' },
           ...computers.map((entry) => ({
             value: entry.node,

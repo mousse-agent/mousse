@@ -4,7 +4,8 @@ import { v4 as uuidv4 } from 'uuid'
 import { projectGroupIds } from '../../shared/projectGroups'
 import { withProjectOrigin } from '../sourceControl/projectOrigin'
 import type { ProjectCheckoutLink } from '../../shared/projectCheckoutLink'
-import type { ProjectSettingsChange } from '../../shared/projectThreadDefaults'
+import { readProjectThreadDefaults, type ProjectSettingsChange } from '../../shared/projectThreadDefaults'
+import type { ProjectQuickActionChange, ProjectQuickActions } from '../../shared/quickActions'
 import type { NewThreadChoice, Project, Thread } from '../../shared/types'
 import type { ThreadDataStore } from './ThreadDataStore'
 import { atomicWriteJsonSync, quarantineUnreadableFileSync } from './AtomicFs'
@@ -27,10 +28,14 @@ export class ProjectManager {
   private threadStore: ThreadDataStore | null = null
 
   private readonly projectsPath: string
+  private readonly actionsPath: string
+  private readonly actions: Record<string, ProjectQuickActions>
 
   constructor(private readonly homeDir = getMousseHomeDir()) {
     this.projectsPath = join(homeDir, 'projects.json')
     this.projects = this.loadProjects()
+    this.actionsPath = join(homeDir, 'project-quick-actions.json')
+    this.actions = this.loadActions()
   }
 
   setThreadStore(store: ThreadDataStore): void {
@@ -38,7 +43,10 @@ export class ProjectManager {
   }
 
   listProjects(): Project[] {
-    return this.sortProjects([...this.projects])
+    return this.sortProjects(this.projects.map((project) => {
+      const version = this.actions[project.id]?.version
+      return version === undefined ? project : { ...project, quickActionsVersion: version }
+    }))
   }
 
   getProject(id: string): Project | undefined {
@@ -100,13 +108,8 @@ export class ProjectManager {
     if (link.iconOff) project.iconOff = true
     if (link.iconPath) project.iconPath = link.iconPath
     if (link.repositories) project.repositories = link.repositories
-    if (link.model !== undefined || link.worktreeEnabled !== undefined) {
-      project.threadDefaults = {
-        ...project.threadDefaults,
-        ...(link.model !== undefined ? { model: link.model } : {}),
-        ...(link.worktreeEnabled !== undefined ? { worktreeEnabled: link.worktreeEnabled } : {})
-      }
-    }
+    const defaults = readProjectThreadDefaults(link)
+    if (Object.keys(defaults).length) project.threadDefaults = { ...project.threadDefaults, ...defaults }
   }
 
   private applyCheckoutLink(project: Project, link: ProjectCheckoutLink): void {
@@ -263,6 +266,47 @@ export class ProjectManager {
       if (repositories !== undefined) entry.repositories = repositories
     })
     return project
+  }
+
+  getQuickActions(id: string): ProjectQuickActions {
+    if (!this.getProject(id)) throw new DomainRpcError('project_not_found', 'Project not found', { projectId: id })
+    return this.actions[id] ?? { version: 0, actions: [], imported: [] }
+  }
+
+  changeQuickAction(id: string, change: ProjectQuickActionChange): ProjectQuickActions {
+    const current = this.getQuickActions(id)
+    const actionId = change.op === 'remove' ? change.id : change.action.id
+    const existing = current.actions.find((action) => action.id === actionId)
+    if (change.op === 'remove' && !existing) return current
+    if (change.op === 'edit' && !existing) throw new DomainRpcError('not_found', 'This action was removed')
+    if (change.op === 'import' && (existing || current.imported.includes(actionId))) return current
+    if (change.op === 'save' && existing) return current
+    if (change.op !== 'remove' && !existing && current.actions.length >= 100) {
+      throw new DomainRpcError('invalid_params', 'This checkout already has 100 quick actions')
+    }
+    const actions = change.op === 'remove'
+      ? current.actions.filter((action) => action.id !== actionId)
+      : existing
+        ? current.actions.map((action) => action.id === actionId ? change.action : action)
+        : [...current.actions, change.action]
+    const next = {
+      version: current.version + 1,
+      actions,
+      imported: change.op === 'import' ? [...current.imported, actionId] : current.imported
+    }
+    atomicWriteJsonSync(this.actionsPath, { ...this.actions, [id]: next })
+    this.actions[id] = next
+    return next
+  }
+
+  private loadActions(): Record<string, ProjectQuickActions> {
+    try {
+      if (!existsSync(this.actionsPath)) return {}
+      return JSON.parse(readFileSync(this.actionsPath, 'utf-8')) as Record<string, ProjectQuickActions>
+    } catch (error) {
+      quarantineUnreadableFileSync(this.actionsPath, error)
+      return {}
+    }
   }
 
   reorderProjects(projectIds: string[]): Project[] {

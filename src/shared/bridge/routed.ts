@@ -901,7 +901,8 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
     }
   ),
   'projects.rename': write('project', ['projectId', 'name'], { required: ['name'] }),
-  'projects.setSettings': write('project', ['projectId', 'model', 'worktreeEnabled', 'repositories']),
+  'projects.setSettings': write('project', ['projectId', 'model', 'worktreeEnabled', 'repositories', 'permissionMode', 'quickAction'], { version: 2, since: { permissionMode: 2, quickAction: 2 } }),
+  'projects.quickActions': read('project', ['projectId']),
   'projects.pin': write('project', ['projectId', 'pinned']),
   'projects.remove': write('project', ['projectId']),
   // Trust this repository's Git settings: its own filters (git-crypt, a local Git LFS) as they are now are the person's, and

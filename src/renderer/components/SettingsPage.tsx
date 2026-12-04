@@ -2,7 +2,7 @@ import { findListedModel } from '../../shared/modelChoice'
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { applyAcrylicIntensity, persistLinuxAcrylicIntensity } from '../lib/acrylicIntensity'
 import { applyFrostedComposer, createFrostedComposerSaver } from '../lib/frostedComposer'
-import { Activity, ArrowLeft, Bot, FlaskConical, GitBranch, Keyboard, Laptop, MessagesSquare, Monitor, Network, Palette, PictureInPicture, Plug, Server, Settings, ShieldCheck, Sparkles, VolumeHigh } from '../lib/icons'
+import { Activity, ArrowLeft, Bot, FlaskConical, Folder, GitBranch, Keyboard, Laptop, MessagesSquare, Monitor, Network, Palette, PictureInPicture, Plug, Server, Settings, ShieldCheck, Sparkles, VolumeHigh } from '../lib/icons'
 import { SettingsPageTitle } from './settings/SettingsRow'
 import { ChatWallpaper } from './ChatWallpaper'
 import { SettingsSearch } from './settings/SettingsSearch'
@@ -29,6 +29,7 @@ import { StorageSettings } from './StorageSettings'
 import { AgentsSettings } from './settings/AgentsSettings'
 import { GuardrailsSettings } from './settings/GuardrailsSettings'
 import { ComputerUseSettings } from './settings/ComputerUseSettings'
+import { ProjectsSettings } from './settings/ProjectsSettings'
 import { SourceControlSettings } from './settings/SourceControlSettings'
 import { GeneralSettings } from './settings/GeneralSettings'
 import { LabsSettings } from './settings/LabsSettings'
@@ -58,7 +59,8 @@ const SETTINGS_SECTIONS = [
   { id: 'computer', label: 'Computer use', icon: Monitor, hue: 3, group: 'Agents', keywords: ['computer use', 'cua', 'cua driver', 'desktop', 'apps', 'screen', 'click', 'automation'] },
   { id: 'connections', label: 'Devices', icon: Laptop, hue: 2, group: 'Connections', keywords: ['devices', 'network', 'pair', 'remote', 'invitation', 'ssh'] },
   { id: 'this-computer', label: 'This computer', icon: Network, hue: 6, group: 'Connections', keywords: ['who can connect', 'inbound', 'reach', 'work here', 'sharing', 'permissions', 'tailscale', 'tunnel', 'relay', 'port forward'] },
-  { id: 'source-control', label: 'Source control', icon: GitBranch, hue: 4, group: 'System', keywords: ['github', 'gh', 'git', 'clone', 'repository', 'repositories', 'account', 'sign in', 'login'] },
+  { id: 'projects', label: 'Projects', icon: Folder, hue: 3, group: 'Workspace', keywords: ['project settings', 'checkouts', 'workspace', 'permissions', 'quick actions', 'default model'] },
+  { id: 'source-control', label: 'Source control', icon: GitBranch, hue: 4, group: 'Workspace', keywords: ['github', 'gh', 'git', 'clone', 'repository', 'repositories', 'account', 'sign in', 'login'] },
   { id: 'storage', label: 'Storage', icon: Server, hue: 0, group: 'System', keywords: ['delete', 'retention', 'disk', 'worktree', 'usage', 'cleanup', 'browser', 'space'] },
   { id: 'activity', label: 'Activity', icon: Activity, hue: 5, group: 'System', keywords: ['heatmap', 'lines', 'tokens', 'history'] },
   { id: 'labs', label: 'Labs', icon: FlaskConical, hue: 3, group: 'System', keywords: ['experimental', 'profiler', 'memory', 'ram', 'cpu', 'diagnostics', 'heap', 'leak'] }
@@ -587,6 +589,7 @@ function ProfileSettingsPage({ profileId }: { profileId: string }) {
           {activeSection === 'guardrails' && <GuardrailsSettings settings={settings} updateSettings={updateSettings} />}
 
           {activeSection === 'computer' && <ComputerUseSettings settings={settings} onUpdate={updateSettings} />}
+          {activeSection === 'projects' && <ProjectsSettings />}
           {activeSection === 'source-control' && <SourceControlSettings />}
 
           {activeSection === 'connections' && (

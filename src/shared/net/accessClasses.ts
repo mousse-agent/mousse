@@ -354,6 +354,7 @@ export const METHOD_ACCESS: Readonly<Record<string, AccessClass>> = Object.freez
     'projects.icon': 'work',
     'projects.setIcon': 'work',
     'projects.setSettings': 'work',
+    'projects.quickActions': 'view',
     'projects.setPath': 'work',
     'sourceControl.connect': 'work',
     'sourceControl.cancel': 'work',

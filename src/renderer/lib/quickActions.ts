@@ -1,20 +1,8 @@
 import { profilePreferenceKey } from './profilePreferences'
 
-export type QuickActionKind = 'send-current' | 'send-new-chat' | 'bash'
-
-export interface QuickAction {
-  id: string
-  label: string
-  kind: QuickActionKind
-  payload: string
-  isBuiltIn?: boolean
-  projectId?: string
-  createdAt: string
-  updatedAt: string
-}
-
-
-export const QUICK_ACTION_KINDS: QuickActionKind[] = ['send-current', 'send-new-chat', 'bash']
+import { isValidQuickActionKind, type QuickAction, type QuickActionKind } from '../../shared/quickActions'
+export { QUICK_ACTION_KINDS, validateQuickAction } from '../../shared/quickActions'
+export type { QuickAction, QuickActionKind } from '../../shared/quickActions'
 
 export function quickActionKindLabel(kind: QuickActionKind): string {
   if (kind === 'send-new-chat') return 'New thread + send'
@@ -69,10 +57,6 @@ export function getDefaultSeed(): QuickAction[] {
   ]
 }
 
-function isValidKind(value: unknown): value is QuickActionKind {
-  return value === 'send-current' || value === 'send-new-chat' || value === 'bash'
-}
-
 /**
  * Validate an action from any source (localStorage, agent-created payloads).
  * Returns null for anything malformed — never throws.
@@ -82,7 +66,7 @@ export function sanitizeQuickAction(raw: unknown): QuickAction | null {
   const candidate = raw as Partial<QuickAction>
   if (typeof candidate.label !== 'string' || !candidate.label.trim()) return null
   if (typeof candidate.payload !== 'string' || !candidate.payload.trim()) return null
-  if (!isValidKind(candidate.kind)) return null
+  if (!isValidQuickActionKind(candidate.kind)) return null
   const timestamp = now()
   return {
     id: typeof candidate.id === 'string' && candidate.id ? candidate.id : makeId(),
@@ -131,19 +115,4 @@ export function saveQuickActions(actions: QuickAction[], profileId: string): voi
   } catch {
     /* ignore quota / private mode */
   }
-}
-
-export function validateQuickAction(input: {
-  label: string
-  kind: unknown
-  payload: string
-}): string | undefined {
-  if (!input.label.trim()) return 'Give the action a name.'
-  if (input.label.trim().length > 60) return 'Name must be 60 characters or fewer.'
-  if (!isValidKind(input.kind)) return 'Pick an action type.'
-  if (!input.payload.trim()) {
-    return input.kind === 'bash' ? 'Enter a shell command.' : 'Enter the message to send.'
-  }
-  if (input.payload.length > 4000) return 'Content must be 4000 characters or fewer.'
-  return undefined
 }
