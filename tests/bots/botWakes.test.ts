@@ -152,6 +152,39 @@ describe('a wake on an event', () => {
     expect(prepared.prompt).toContain('Read what it changed and sum it up.')
   })
 
+  it('on a thread on another computer: read there when set, bound to its run there, and fires when that run ends there', async () => {
+    let remote: { state: 'running' | 'idle' | 'unreachable'; title?: string; runId?: string; lastRun?: { status: string }; problem?: string } = { state: 'running', title: 'Build', runId: 'r9' }
+    const primed: string[] = []
+    f.host.remoteWakeThread = async (threadId) => {
+      primed.push(threadId)
+      return remote
+    }
+    // The local read is never asked about a qualified id: it would refuse it (a lifecycle identity has no ':').
+    f.host.wakeThread = (_from, threadId) => (threadId.includes(':') ? (remote.state === 'unreachable' ? undefined : remote) : thread)
+    const turn = await chat('Tell me when the build on the Mac mini ends', 'm1')
+    const set = await wake(turn.activation.id, { brief: 'Read what it built.', event: { kind: 'thread', threadId: 'nod_7xwp4dj8cje2ccefp29rcjnxs4:t1', on: 'turn' } })
+    await finish(f, turn.payload, 'completed', { text: 'I\'ll tell you.' })
+    expect(primed).toEqual(['nod_7xwp4dj8cje2ccefp29rcjnxs4:t1'])
+    expect(f.store.reminder(set.wakeId)!.event).toMatchObject({ kind: 'thread', threadId: 'nod_7xwp4dj8cje2ccefp29rcjnxs4:t1', runId: 'r9' })
+    f.bots.threadRunEnded('nod_7xwp4dj8cje2ccefp29rcjnxs4:t1')
+    await flush()
+    expect(wakeTurn(set.wakeId)).toBeUndefined()
+    remote = { state: 'idle', title: 'Build', lastRun: { status: 'completed' } }
+    f.bots.threadRunEnded('nod_7xwp4dj8cje2ccefp29rcjnxs4:t1', { status: 'completed', runId: 'r9' })
+    await flush()
+    await fireDue()
+    expect(wakeTurn(set.wakeId)).toBeDefined()
+    expect(labelOf(set.wakeId)).toBe('Following up · "Build" finished')
+  })
+
+  it('on a thread on another computer that refuses this one: refused with that computer\'s reason, and nothing is set', async () => {
+    f.host.remoteWakeThread = async () => ({ state: 'unreachable', problem: 'The wait was refused: the person on Mac mini does not let this computer\'s agents change any thread there.' })
+    const turn = await chat('Tell me when the build on the Mac mini ends', 'm1')
+    await expect(wake(turn.activation.id, { brief: 'Read what it built.', event: { kind: 'thread', threadId: 'nod_7xwp4dj8cje2ccefp29rcjnxs4:t1', on: 'turn' } })).rejects.toThrow(/Mac mini/)
+    await finish(f, turn.payload, 'completed', { text: 'I can\'t.' })
+    expect(f.store.waitingEventWakes()).toEqual([])
+  })
+
   it('on a thread\'s archive: set on an idle thread, sleeps through its runs ending, fires when it is archived', async () => {
     const turn = await chat('Tell me when the login thread is archived', 'm1')
     thread = { state: 'idle', title: 'Fix login', lastRun: { status: 'completed' } }

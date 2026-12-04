@@ -7040,6 +7040,21 @@ export class OrchestratorService extends EventEmitter {
   }
 
   /** What the thread tools call for a thread launched on another computer: the service, with the mark built here. */
+  /**
+   * What a personal bot's wake on a thread on another computer is followed with (`RemoteWakeThreads`): the routed reads
+   * `thread_wait` makes, and how this computer names the thread there (its computer, and its title when launched here).
+   */
+  remoteWakeSource(): { reads(): RemoteLaunchedThreads | undefined; describe(node: string, remoteThreadId: string): { computer?: string; title?: string } } {
+    return {
+      reads: () => this.remoteThreads,
+      describe: (node, remoteThreadId) => {
+        const record = this.runEngine?.remoteLaunches.getByRemoteThread(node, remoteThreadId)
+        if (record) return { computer: record.computerName, title: record.title }
+        const computer = this.remoteComputers?.computers()?.find((entry) => entry.node === node)?.name
+        return computer ? { computer } : {}
+      }
+    }
+  }
   private remoteThreadsHost(service: RemoteLaunchedThreads): RemoteThreadsHost {
     return {
       reach: (callerThreadId, threadId) => service.reach(callerThreadId, threadId),

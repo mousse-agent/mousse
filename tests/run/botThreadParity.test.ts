@@ -47,7 +47,7 @@ describe('a bot uses what a thread\'s agent can', () => {
    * adds permissions to the starter grant (default: use your threads); `tools` adds built-ins; `botTools` is what the turn
    * is compiled with (default: work, which may act); `role` is the calling thread's.
    */
-  const world = async (options: { grant?: string[]; tools?: Array<'shell'>; botTools?: CompileInput['botTools']; role?: 'activation' | 'subagent' | 'context'; host?: Partial<AppToolHost> } = {}) => {
+  const world = async (options: { grant?: string[]; tools?: Array<'shell'>; botTools?: CompileInput['botTools']; role?: 'activation' | 'subagent' | 'context'; host?: Partial<AppToolHost>; botHost?: Record<string, unknown> } = {}) => {
     fx = delegationFixture()
     base = realpathSync(mkdtempSync(join(tmpdir(), 'mousse-bot-parity-')))
     const profile = join(base, 'profile')
@@ -79,7 +79,7 @@ describe('a bot uses what a thread\'s agent can', () => {
     ])
     const asked: string[] = []
     const onAppResult = vi.fn()
-    const deps = { host: { activationOf: () => ({ botId: 'b1', activationId: 'act-1', lane: 'run' }) }, activity: { onAppResult, onAllowed: vi.fn(), drain: () => [] } } as unknown as BotAppToolDeps
+    const deps = { host: { activationOf: () => ({ botId: 'b1', activationId: 'act-1', lane: 'run' }), ...options.botHost }, activity: { onAppResult, onAllowed: vi.fn(), drain: () => [] } } as unknown as BotAppToolDeps
     const fake = fakeAppToolHost({
       threadMeta: (id) => threads.get(id),
       listThreads: () => [...threads.values()],
@@ -259,8 +259,23 @@ describe('a bot uses what a thread\'s agent can', () => {
       expect(remoteThreads.computerFor).toHaveBeenCalledWith('work', 'Mac mini')
     })
 
-    it('starts a thread on another computer in the repository of a project it names, or in no project there', async () => {
-      const createRemoteThread = vi.fn(async () => ({ status: 'launched' as const, threadId: 'n2:t9', computer: 'Mac mini', title: 'Build', replayed: false, firstMessage: 'sent' as const }))
+    it('notify on a thread on another computer is a wake on that thread, followed there, not a refusal', async () => {
+      const send = vi.fn(async () => ({ status: 'sent' as const, runId: 'r9', queued: false, replayed: false }))
+      const remoteThreads = {
+        reach: vi.fn(() => ({ ok: true as const, node: 'nod_7xwp4dj8cje2ccefp29rcjnxs4', remoteThreadId: 't1', computer: 'Mac mini', threadId: 'nod_7xwp4dj8cje2ccefp29rcjnxs4:t1' })),
+        send
+      } as unknown as RemoteThreadsHost
+      const add = vi.fn(async () => ({ wakeId: 'rem_1', dueAt: NOW, label: 'when it finishes' }))
+      const { call } = await world({ host: { remoteThreads }, botHost: { wakes: { add } } })
+      const sent = await call('thread_send', { threadId: 'nod_7xwp4dj8cje2ccefp29rcjnxs4:t1', content: 'Build it.', notify: true, clientRequestId: 'n1' })
+      expect(sent).toMatchObject({ error: false })
+      expect(JSON.parse(sent.text).notify).toMatchObject({ wakeId: 'rem_1' })
+      expect(add).toHaveBeenCalledWith('b1', 'act-1', expect.objectContaining({ event: { kind: 'thread', threadId: 'nod_7xwp4dj8cje2ccefp29rcjnxs4:t1' } }))
+      // The bot hears of it in its chat: no settle notice is asked for in the thread its turn runs in.
+      expect((send.mock.calls[0] as unknown as [unknown, unknown, Record<string, unknown>])[2]).not.toHaveProperty('notify')
+    })
+
+    it('starts a thread on another computer in the repository of a project it names, or in no project there', async () => {      const createRemoteThread = vi.fn(async () => ({ status: 'launched' as const, threadId: 'n2:t9', computer: 'Mac mini', title: 'Build', replayed: false, firstMessage: 'sent' as const }))
       const { call } = await world({ host: { createRemoteThread: createRemoteThread as never } })
       const last = () => (createRemoteThread.mock.calls.at(-1) as unknown as [Record<string, unknown>])[0]
       // No project here named: the thread starts in no project there.
