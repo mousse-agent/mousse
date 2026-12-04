@@ -26,8 +26,9 @@ const BUSY_AGENT_STATUSES: ReadonlySet<AgentStatus> = new Set([
 /**
  * A live turn keeps its own state (Working, Waiting on a wait tool, or Input). Once it ends,
  * thread-owned agents, delegated tasks, provider background work (Claude's background agents and
- * shells) or the thread's own monitors, background commands and `keep_working` holds that are still
- * running hold the thread in Waiting instead of Done, since they report back to it.
+ * shells), the thread's own monitors, background commands and `keep_working` holds that are still
+ * running, or a wake-up of its own that comes soon or without a person, hold the thread in Waiting
+ * instead of Done, since they report back to it.
  */
 export function deriveThreadActivity(
   turnActivity: ThreadActivityState,
@@ -40,6 +41,9 @@ export function deriveThreadActivity(
     ? 'waiting'
     : turnActivity
 }
+
+/** How long a thread whose work ended stays Waiting before Done, in the app (`ThreadRuntimeManager.setDoneDelay`). */
+export const THREAD_DONE_DELAY_MS = 8_000
 
 interface RuntimeListenerBundle {
   onAgents: () => void
@@ -62,6 +66,20 @@ export class ThreadRuntimeManager extends EventEmitter {
   private readonly pendingBackgroundWork = new Set<string>()
   /** Threads with a monitor, a background command or a `keep_working` hold running (`ThreadMonitors`). */
   private readonly pendingMonitors = new Set<string>()
+  /**
+   * Threads with a wake-up that keeps them Waiting (`ThreadWakes`, `wakeKeepsThreadWaiting`): one due soon, or one on
+   * an event that comes without a person. Not work that holds the thread's session: nothing runs until it fires.
+   */
+  private readonly pendingWakes = new Set<string>()
+  /**
+   * How long a thread whose work ended stays Waiting before it shows Done (`setDoneDelay`): a notice that starts its
+   * next turn often comes right away, and Done (with its notification) would flash first. 0 shows Done at once.
+   */
+  private doneDelayMs = 0
+  /** Threads whose work ended and that show Done once their delay passes, with the timer that publishes it. */
+  private readonly doneTimers = new Map<string, ReturnType<typeof setTimeout>>()
+  /** Threads whose delay just passed: the publish under way shows Done. */
+  private readonly doneDue = new Set<string>()
   private threadStore: ThreadDataStore | null = null
   private orchestrator: OrchestratorService | null = null
   private ptyManager: PtyManager | null = null
@@ -111,6 +129,11 @@ export class ThreadRuntimeManager extends EventEmitter {
 
   setClock(now: () => number): void {
     this.now = now
+  }
+
+  /** How long a thread whose work ended stays Waiting before it shows Done (`doneDelayMs`). */
+  setDoneDelay(ms: number): void {
+    this.doneDelayMs = Math.max(0, ms)
   }
 
   /**
@@ -275,17 +298,27 @@ export class ThreadRuntimeManager extends EventEmitter {
     this.publishDerivedActivity(threadId, this.getOrHydrate(threadId))
   }
 
+  /** Whether the thread has a wake-up that keeps it Waiting (`pendingWakes`); a far or person's one leaves it Done. */
+  setPendingWakes(threadId: string, pending: boolean): void {
+    if (pending === this.pendingWakes.has(threadId)) return
+    if (pending) this.pendingWakes.add(threadId)
+    else this.pendingWakes.delete(threadId)
+    // A wake dropped with its deleted thread loads nothing back.
+    const rt = pending ? this.getOrHydrate(threadId) : this.runtimes.get(threadId)
+    if (rt) this.publishDerivedActivity(threadId, rt)
+  }
+
   private publishDerivedActivity(
     threadId: string,
     rt: ThreadRuntime,
     force = false
   ): void {
-    const state = deriveThreadActivity(
+    const state = this.settling(threadId, rt, deriveThreadActivity(
       this.turnActivity.get(threadId) ?? rt.activity,
       rt.agents.list(),
       this.pendingDelegations.has(threadId),
-      this.pendingBackgroundWork.has(threadId) || this.pendingMonitors.has(threadId)
-    )
+      this.pendingBackgroundWork.has(threadId) || this.pendingMonitors.has(threadId) || this.pendingWakes.has(threadId)
+    ))
     if (!force && state === rt.activity) return
     if (state !== rt.activity) rt.setActivity(state)
     this.noteDone(threadId, state)
@@ -293,6 +326,40 @@ export class ThreadRuntimeManager extends EventEmitter {
     const activity = this.getActivitySnapshot()
     this.emit('activity', { threadId, state, activity })
     this.emit('activity.snapshot', { activity })
+  }
+
+  /**
+   * `state`, or Waiting while a thread whose work just ended waits out its delay before Done (`doneDelayMs`). Anything
+   * else it turns to meanwhile (a next turn, an answer it waits for, a Stop) cancels the delay; Done already shown stays.
+   */
+  private settling(threadId: string, rt: ThreadRuntime, state: ThreadActivityState): ThreadActivityState {
+    if (state !== 'completed') {
+      this.cancelDone(threadId)
+      return state
+    }
+    if (this.doneDue.has(threadId) || rt.activity === 'completed' || this.doneDelayMs === 0) return state
+    if (!this.doneTimers.has(threadId)) {
+      const timer = setTimeout(() => {
+        this.doneTimers.delete(threadId)
+        if (this.runtimes.get(threadId) !== rt) return
+        this.doneDue.add(threadId)
+        try {
+          this.publishDerivedActivity(threadId, rt)
+        } finally {
+          this.doneDue.delete(threadId)
+        }
+      }, this.doneDelayMs)
+      ;(timer as { unref?: () => void }).unref?.()
+      this.doneTimers.set(threadId, timer)
+    }
+    return 'waiting'
+  }
+
+  private cancelDone(threadId: string): void {
+    const timer = this.doneTimers.get(threadId)
+    if (!timer) return
+    clearTimeout(timer)
+    this.doneTimers.delete(threadId)
   }
 
   /**
@@ -404,6 +471,8 @@ export class ThreadRuntimeManager extends EventEmitter {
     this.pendingDelegations.delete(threadId)
     this.pendingBackgroundWork.delete(threadId)
     this.pendingMonitors.delete(threadId)
+    this.pendingWakes.delete(threadId)
+    this.cancelDone(threadId)
     this.unseenDone?.delete(threadId)
     this.lastUse.delete(threadId)
   }
@@ -522,7 +591,13 @@ export class ThreadRuntimeManager extends EventEmitter {
       // Hydrated first: a runtime made here starts its turn state from its own (idle) activity.
       const rt = this.getOrHydrate(threadId)
       this.turnActivity.set(threadId, 'completed')
-      this.publishDerivedActivity(threadId, rt)
+      // Its work ended before the restart: Done again at once, without the delay a work cycle that just ended waits.
+      this.doneDue.add(threadId)
+      try {
+        this.publishDerivedActivity(threadId, rt)
+      } finally {
+        this.doneDue.delete(threadId)
+      }
     }
   }
 

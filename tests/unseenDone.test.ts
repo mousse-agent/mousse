@@ -25,6 +25,8 @@ describe('Done until seen', () => {
   async function startService(): Promise<void> {
     mms = await MousseMainService.create({ homeDir: home, headless: true, ownerKind: 'test' })
     await mms.start()
+    // Done shows as soon as work ends here; the delay before it is the runtime manager's own (threadActivityOwnership).
+    mms.threadRuntimes.setDoneDelay(0)
     ownerToken = mms.getOwnerLease()!.owner.token
     server = new MmsProtocolServer({ mms, ownerToken, version: 'test' })
     endpoint = await server.start()
