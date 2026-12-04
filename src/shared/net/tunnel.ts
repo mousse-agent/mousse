@@ -70,15 +70,13 @@ export type TunnelReason = (typeof TUNNEL_REASONS)[number]
 export const isTunnelReason = (value: unknown): value is TunnelReason =>
   (TUNNEL_REASONS as readonly unknown[]).includes(value)
 
-/** The reasons that answer an open request with a refusal, as the caller sees them. */
+/** The reasons that answer an editor's open with a refusal, as the caller sees them (a `loopback` open adds its own two). */
 export const TUNNEL_REFUSALS: readonly TunnelReason[] = [
   'net_off',
   'blocked',
   'capability',
   'setting_off',
   'editor_off',
-  'terminal_off',
-  'no_server',
   'no_ssh_server',
   'no_host_key',
   'host_untrusted',
