@@ -25,6 +25,7 @@ Harnesses do not scan `moostack/skills/` automatically unless synced into this c
 | Presenting a final plan or starting a substantial implementation (read-only) | `moostack/skills/check-related-work/SKILL.md` |
 | Diagnosing a bug, failing test, or flaky failure whose cause is not known after a first look, or after a fix failed | `moostack/skills/debug/SKILL.md` |
 | Reviewing a PR, diff, or plan, requesting a review, before merging tier 3–5 work, or answering review findings | `moostack/skills/review/SKILL.md` |
+| Asked to break, stress-test, red-team, or poke holes in a plan, design, architecture, or PR, or briefed as the breaker | `moostack/skills/break-it/SKILL.md` |
 
 ### Specialists (load alongside `work` when matched)
 
