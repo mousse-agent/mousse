@@ -2798,7 +2798,7 @@ export interface BrowserTabState {
   deviceToolbarOpen: boolean
   devicePreset: string
   /**
-   * Opened as this computer's tab in a thread of another computer ("New local browser tab"): it browses here, with this
+   * Opened as this computer's tab in a thread of another computer ("Local browser"): it browses here, with this
    * window's sign-ins, and is private to this window. No agent is offered it, here or on the thread's computer.
    */
   local?: true
@@ -2829,7 +2829,7 @@ export interface ProjectTerminalTab {
   /** The quick action that opened this terminal: its shell is started with it as its label (`PtyCreateRequest.label`). */
   quickAction?: string
   /**
-   * A shell on this computer shown in a thread of another computer ("New local terminal"): it starts in this computer's
+   * A shell on this computer shown in a thread of another computer ("Local terminal"): it starts in this computer's
    * checkout of the thread's repository, or the home folder, and belongs to no thread.
    */
   local?: true

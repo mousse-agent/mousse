@@ -28,7 +28,7 @@ export function surfaceMenuLabel(choice: SurfaceChoice): string {
  * already open say "Open" and focus their tab, except Browser and Terminal which add tabs.
  * No shortcut hints show, since shortcuts only work while the empty picker is on screen.
  *
- * In a thread of another computer (`threadComputer` names it) a terminal runs there and says so; "New local terminal"
+ * In a thread of another computer (`threadComputer` names it) a terminal runs there and says so; "Local terminal"
  * beside it opens one on this computer. A browser tab of such a thread browses on this computer, so its row says local.
  */
 export function SurfaceChoiceList({
@@ -114,7 +114,7 @@ function SurfaceMenuItem({
 
 /** This computer's tab in a thread of another computer. */
 function localMenuLabel(choice: SurfaceChoice): string {
-  return choice.id === 'browser' ? 'New local browser tab' : 'New local terminal'
+  return choice.id === 'browser' ? 'Local browser' : 'Local terminal'
 }
 
 function SurfacePickerRow({ choice }: { choice: SurfaceChoice }) {

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 /**
- * "New local browser tab" in a thread of another computer: the tab browses in this window as any tab does, and is
+ * "Local browser" in a thread of another computer: the tab browses in this window as any tab does, and is
  * offered to no agent. Agents reach an in-app tab only through its registration (`AttachedBrowserHost.registerTab`),
  * and one registered with no thread is free for any agent here to take, so this tab is never registered.
  */

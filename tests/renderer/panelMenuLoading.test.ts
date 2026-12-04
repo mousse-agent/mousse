@@ -257,15 +257,15 @@ describe('the "+" panel menu in a thread of another computer', () => {
   it('offers a terminal on that computer, named, and one on this computer; its browser tab is this computer’s', () => {
     openMenu(REMOTE)
     expect(rows().map((item) => text(item.querySelector('.surface-menu-row-label'))))
-      .toEqual(['New local browser tab', 'New terminal', 'New local terminal', 'Files', 'Changes', 'Pull request', 'Side chats'])
+      .toEqual(['Local browser', 'New terminal', 'Local terminal', 'Files', 'Changes', 'Pull request', 'Side chats'])
     expect(text(row('New terminal').querySelector('.surface-menu-state'))).toBe('Mac mini')
-    expect(row('New local terminal').querySelector('.surface-menu-state')).toBeNull()
+    expect(row('Local terminal').querySelector('.surface-menu-state')).toBeNull()
   })
 
   it.each([
-    ['New local terminal', 'projectTerminalTabs', { ownerThreadId: REMOTE, local: true }],
+    ['Local terminal', 'projectTerminalTabs', { ownerThreadId: REMOTE, local: true }],
     ['New terminal', 'projectTerminalTabs', { ownerThreadId: REMOTE }],
-    ['New local browser tab', 'browserTabs', { ownerThreadId: REMOTE, local: true }]
+    ['Local browser', 'browserTabs', { ownerThreadId: REMOTE, local: true }]
   ] as const)('"%s" adds a tab of the thread that runs where it says', (label, list, expected) => {
     openMenu(REMOTE)
     act(() => row(label).click())

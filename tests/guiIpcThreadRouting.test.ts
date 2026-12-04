@@ -204,7 +204,7 @@ describe('a terminal on another computer', () => {
   })
 
   it('opens a shell of this computer that names no folder in the home folder, and one that names its checkout there', async () => {
-    // "New local terminal" in a thread of another computer: no thread, here or there.
+    // "Local terminal" in a thread of another computer: no thread, here or there.
     presentation.setActiveThreadId(REMOTE)
     await invoke('pty:create', { agentId: '__project-shell__:e', threadId: null })
     await invoke('pty:create', { agentId: '__project-shell__:f', threadId: null, cwd: 'J:\work\app' })
