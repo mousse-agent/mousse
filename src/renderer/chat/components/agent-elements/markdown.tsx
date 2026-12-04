@@ -547,14 +547,21 @@ const markdownComponents: Components = {
     </th>
   ),
   td: ({ children, ...props }) => (
-    <td className={textLength(children) > LONG_CELL_CHARS ? "an-md-td an-md-td-long" : "an-md-td"} {...props}>
+    <td className={`an-md-td${cellWidthClass(textLength(children))}`} {...props}>
       {children}
     </td>
   ),
 };
 
-/** A cell with more text than this keeps a readable width (an-md-td-long) instead of shrinking to a few words. */
+/** A short cell (a name, a status, a number) stays on one line; a cell with long text keeps a readable width. Neither
+ *  shrinks to a word per line when the table is too wide for the reply. */
+const SHORT_CELL_CHARS = 24;
 const LONG_CELL_CHARS = 40;
+
+function cellWidthClass(length: number): string {
+  if (length > LONG_CELL_CHARS) return " an-md-td-long";
+  return length <= SHORT_CELL_CHARS ? " an-md-td-short" : "";
+}
 
 function textLength(node: ReactNode): number {
   if (typeof node === "string" || typeof node === "number") return String(node).length;

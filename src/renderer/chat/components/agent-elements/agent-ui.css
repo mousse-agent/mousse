@@ -631,6 +631,10 @@ html[data-theme='light'] .chat-user-bubble {
   text-wrap: pretty;
 }
 
+.an-markdown .an-md-td-short {
+  white-space: nowrap;
+}
+
 .an-markdown .an-md-td-long {
   min-width: 12rem;
 }

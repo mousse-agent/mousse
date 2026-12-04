@@ -46,11 +46,11 @@ describe('a reply\'s table', () => {
     delete (HTMLElement.prototype as { clientWidth?: number }).clientWidth
   })
 
-  it('keeps a readable width for a cell with long text, and lets short cells size to their words', () => {
+  it('keeps a readable width for a cell with long text, and a short cell on one line', () => {
     draw()
     const [name, goal] = host.querySelectorAll('td')
-    expect(goal.classList.contains('an-md-td-long')).toBe(true)
-    expect(name.classList.contains('an-md-td-long')).toBe(false)
+    expect(goal.className).toBe('an-md-td an-md-td-long')
+    expect(name.className).toBe('an-md-td an-md-td-short')
   })
 
   it('marks no edge when the table fits', () => {
