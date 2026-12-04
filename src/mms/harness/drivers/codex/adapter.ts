@@ -42,7 +42,7 @@ function sinkUsage(usage: CodexTurnUsage): Parameters<TurnSink['usage']>[0] {
 export type CodexClient = Pick<
   CodexProviderService,
   'chat' | 'commitConversation' | 'standaloneWorkspace' | 'configured' | 'interrupt' | 'userSetup'
-> & Partial<Pick<CodexProviderService, 'commitInterrupted' | 'failedThreadKept' | 'stopThread' | 'stopHelper' | 'botSandboxProgram'>>
+> & Partial<Pick<CodexProviderService, 'commitInterrupted' | 'failedThreadKept' | 'stopThread' | 'stopThreadHelpers' | 'stopHelper' | 'botSandboxProgram'>>
 
 /** How Codex 0.162.1 begins the message of a turn its `auth.command` failed (wire test). */
 const TOKEN_COMMAND_FAILED = 'provider auth command '
@@ -428,6 +428,10 @@ export class CodexAdapter implements ProviderAdapter {
    */
   async stopThread(threadId: string): Promise<'stopped' | 'not_active'> {
     return (await this.service()?.stopThread?.(threadId)) ?? 'not_active'
+  }
+
+  async stopNativeHelpers(threadId: string): Promise<void> {
+    this.service()?.stopThreadHelpers?.(threadId)
   }
 
   /** Stop of a native helper's mirror thread: Codex interrupts that helper's own turn (CodexProviderService.stopHelper). */

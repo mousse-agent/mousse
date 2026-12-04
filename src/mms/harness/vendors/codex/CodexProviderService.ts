@@ -3688,6 +3688,12 @@ export class CodexProviderService {
     return stopped ? 'stopped' : 'not_active'
   }
 
+  stopThreadHelpers(threadId: string): void {
+    for (const run of this.turns.values()) {
+      if (run.mousseThreadId === threadId) this.stopHelpers(run)
+    }
+  }
+
   /** Records a command Codex started for a thread Mousse runs, and forgets one that ended. */
   private noteCommand(notification: CodexNotification): void {
     if (notification.method !== 'item/started' && notification.method !== 'item/completed') return

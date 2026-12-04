@@ -681,6 +681,22 @@ describe('Codex children', () => {
       await vi.waitFor(() => expect(interrupts(s)).toEqual([`${HELPER}/h-turn-1`]))
     })
 
+    it('stops only native helpers on a model switch, including a helper whose turn id arrives late', async () => {
+      const events: Parameters<NonNullable<CodexChatInput['onTool']>>[0][] = []
+      const s = server({ onTurnStart: (send) => send(spawned('subAgentActivity')), onInterrupt: interruptReply })
+      const service = create(s)
+      const running = chat(service, { child: SHARED, onTool: (event) => events.push(event) })
+      await vi.waitFor(() => expect(events.some((event) => event.activity?.kind === 'subagent')).toBe(true))
+      service.stopThreadHelpers('other-chat')
+      expect(interrupts(s)).toEqual([])
+      service.stopThreadHelpers('child')
+      s.emit(helperTurn)
+      await vi.waitFor(() => expect(interrupts(s)).toEqual([`${HELPER}/h-turn-1`]))
+      s.emit(completed(PARENT, 'turn-1'))
+      await expect(running).resolves.toMatchObject({ codexThreadId: PARENT })
+      expect(events).toContainEqual(expect.objectContaining({ phase: 'complete', activity: expect.objectContaining({ status: 'interrupted' }) }))
+    })
+
     it("a helper's approval is asked in the hosting thread, about the helper's own item, and names the helper", async () => {
       // The parent and the helper each have an item `patch-1`: item ids are unique per thread only.
       const item = (threadId: string, path: string) => ({ method: 'item/started', params: { threadId, turnId: threadId === HELPER ? 'h-turn-1' : 'turn-1', item: { type: 'fileChange', id: 'patch-1', changes: [{ path, kind: { type: 'update' }, diff: '' }], status: 'inProgress' } } })

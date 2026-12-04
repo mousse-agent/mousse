@@ -106,7 +106,7 @@ export function nativeSubagentModel(
     delegationId: null,
     title: text(input.description) ?? agentType ?? 'Subagent',
     state: launched ? 'idle' : state,
-    provider: null,
+    provider: text(input.launch_provider),
     model: null,
     continued: false,
     latest: true,
@@ -173,18 +173,37 @@ export function backgroundNoticeName(item: BackgroundTaskNoticeItem): string {
   return item.description?.replace(/\s+/g, ' ').trim() || 'Background task'
 }
 
-export function nativeSubagentInput(activity: Extract<AgentActivityItem, { kind: 'subagent' }>): Record<string, unknown> {
+export function nativeSubagentInput(activity: Extract<AgentActivityItem, { kind: 'subagent' }>, provider?: string): Record<string, unknown> {
   return {
     subagent_type: activity.agentType,
     model: activity.model,
     description: activity.description,
     run_in_background: activity.background || undefined,
     task_id: activity.nativeId,
+    launch_provider: provider,
     ...(isAcpSubagentTool(activity.toolName) ? { tool_name: activity.toolName, prompt: activity.prompt } : {})
   }
 }
 
-type SavedMessage = Pick<ChatMessage, 'id' | 'role' | 'hidden' | 'timestamp' | 'activity'>
+type SavedMessage = Pick<ChatMessage, 'id' | 'role' | 'hidden' | 'timestamp' | 'activity' | 'turnId' | 'modelSelection' | 'steered' | 'notSent'>
+
+export function nativeSubagentProviders(messages: readonly SavedMessage[]): Map<string, string> {
+  const byTurn = new Map<string, string>()
+  const providers = new Map<string, string>()
+  let previous: string | undefined
+  for (const message of messages) {
+    if (message.hidden) continue
+    if (message.role === 'user' && !message.steered && !message.notSent && message.modelSelection) {
+      previous = message.modelSelection.provider || undefined
+      if (message.turnId && previous) byTurn.set(message.turnId, previous)
+    }
+    if (message.activity?.kind !== 'subagent') continue
+    const runId = message.activity.runId ?? message.turnId
+    const provider = (runId && byTurn.get(runId)) || previous
+    if (provider) providers.set(message.id, provider)
+  }
+  return providers
+}
 
 /**
  * The native subagents a thread's saved messages started, in order, as card models (the call's message id
@@ -194,6 +213,7 @@ type SavedMessage = Pick<ChatMessage, 'id' | 'role' | 'hidden' | 'timestamp' | '
  */
 export function nativeSubagentsOfMessages(messages: readonly SavedMessage[], backgroundLive: boolean, turnActive = false): SubagentCardModel[] {
   const out: SubagentCardModel[] = []
+  const providers = nativeSubagentProviders(messages)
   // A subagent that made a call of its own has started.
   const withCalls = new Set(messages.flatMap((message) => (message.activity?.parentId ? [message.activity.parentId] : [])))
   for (const message of messages) {
@@ -202,7 +222,7 @@ export function nativeSubagentsOfMessages(messages: readonly SavedMessage[], bac
     const part = {
       toolCallId: message.id,
       state: activity.status === 'failed' ? 'output-error' : activity.status === 'running' ? 'input-available' : 'output-available',
-      input: nativeSubagentInput(activity),
+      input: nativeSubagentInput(activity, providers.get(message.id)),
       output:
         activity.status === 'running'
           ? undefined

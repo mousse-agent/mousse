@@ -2823,6 +2823,10 @@ export class ClaudeSubscriptionProviderService {
     return true
   }
 
+  async stopThreadHelpers(threadId: string, tasks: ReadonlyArray<{ callId: string; taskId?: string }>): Promise<void> {
+    await this.live.get(threadId)?.stopHelpers(tasks)
+  }
+
   stopThread(threadId: string): 'stopped' | 'not_active' {
     this.liveCommits.delete(threadId)
     const live = this.live.get(threadId)

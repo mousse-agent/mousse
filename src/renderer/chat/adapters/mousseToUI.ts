@@ -11,7 +11,7 @@ import {
   parseUserMessageContent,
 } from '../../utils/messageAttachments'
 import { commandLabel, knownToolName, normalizeToolName, type AgentActivityItem } from '../../../shared/agentActivity'
-import { nativeSubagentInput } from './nativeSubagents'
+import { nativeSubagentInput, nativeSubagentProviders } from './nativeSubagents'
 import { subagentToolOfRecord } from '../../../shared/subagentTools'
 import { mousseServerToolOf } from '../../../shared/harness/mcpNames'
 import { splitExitCode } from '../components/agent-elements/utils/bash-output'
@@ -107,7 +107,7 @@ function commandResult(output: string, exitCode: number | null | undefined): { s
 }
 
 /** The card a typed item draws as, with the input and output that card reads; undefined for a generic or unknown kind. */
-function activityPart(msg: ChatMessage, activity: AgentActivityItem): PartShape | undefined {
+function activityPart(msg: ChatMessage, activity: AgentActivityItem, nativeProvider?: string): PartShape | undefined {
   const running = activity.status === 'running'
   switch (activity.kind) {
     case 'command': {
@@ -182,7 +182,7 @@ function activityPart(msg: ChatMessage, activity: AgentActivityItem): PartShape 
       return {
         type: isTask ? 'tool-Task' : 'tool-Agent',
         // The task id and the background flag let the card follow a background agent to its end.
-        input: compact(nativeSubagentInput(activity)),
+        input: compact(nativeSubagentInput(activity, nativeProvider)),
         output: running
           ? undefined
           : withInterruption(activity, compact({ totalDurationMs: activity.durationMs, summary: activity.summary, startedAt: activity.startedAt, endedAt: activity.endedAt })),
@@ -287,12 +287,12 @@ const FILE_ARG_KEYS = ['file_path', 'path', 'filePath', 'file']
 const OTHER_FILE_ARG_KEYS = ['absolute_path', 'AbsolutePath', 'TargetFile', 'target_file', 'notebook_path']
 
 /** The tool part of a timeline tool row. */
-function toolPart(msg: ChatMessage, toolCallId: string): Record<string, unknown> {
+function toolPart(msg: ChatMessage, toolCallId: string, nativeProvider?: string): Record<string, unknown> {
   const toolCall = msg.toolCall!
   const activity = msg.activity
 
   // A typed item names its card; a generic or unknown kind goes the way an untyped row does.
-  const typed = activity ? activityPart(msg, activity) : undefined
+  const typed = activity ? activityPart(msg, activity, nativeProvider) : undefined
   // Mousse's own subagent tools get one row type whatever runtime called them; whether a row
   // becomes a card is decided where the subagent list is known (the renderer shell).
   const subagentTool = subagentToolOfRecord({
@@ -436,6 +436,7 @@ function turnEndOf(msg: ChatMessage): TurnEnd | undefined {
 
 export function mousseToUIMessages(messages: ChatMessage[], senders?: TurnSenders): UIMessage[] {
   const out: UIMessage[] = []
+  const nativeProviders = nativeSubagentProviders(messages)
   // Typed items: each item's parent, and the message a subagent's nested work belongs to.
   const parentOf = new Map<string, string | undefined>()
   const subagentRoots = new Map<string, UIMessage>()
@@ -505,7 +506,7 @@ export function mousseToUIMessages(messages: ChatMessage[], senders?: TurnSender
 
     if (isToolTimelineMessage(msg) && msg.toolCall) {
       const activity = msg.activity
-      const part = toolPart(msg, msg.id)
+      const part = toolPart(msg, msg.id, nativeProviders.get(msg.id))
       // When a generic call (an MCP tool) started and when its result arrived: one that waits on the person
       // (`secret_request`) waited that long. A subagent's call joins its root's message below, so the message's own
       // time is not the call's. Typed cards keep their shape.

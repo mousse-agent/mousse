@@ -291,6 +291,7 @@ export interface HarnessGateway {
    * With `instanceId`, only that instance's process ends (a turn on another instance is left alone).
    */
   stopThread(threadId: string, instanceId?: string): Promise<'stopped' | 'not_active'>
+  stopNativeHelpers(instanceId: string, threadId: string, tasks: ReadonlyArray<{ callId: string; taskId?: string }>): Promise<void> | undefined
   /**
    * Stops one native helper of `hostThreadId`'s run on the instance that runs it (`ProviderAdapter.stopNativeHelper`).
    * `unsupported`: that instance's runtime cannot stop a single helper.
@@ -2328,6 +2329,10 @@ export class Harness implements HarnessGateway {
     if (results.some((result) => result.status === 'fulfilled' && result.value === 'stopped')) return 'stopped'
     if (failed) throw failed.reason
     return 'not_active'
+  }
+
+  stopNativeHelpers(instanceId: string, threadId: string, tasks: ReadonlyArray<{ callId: string; taskId?: string }>): Promise<void> | undefined {
+    return this.recordOrUndefined(instanceId)?.runtime.adapter.stopNativeHelpers?.(threadId, tasks)
   }
 
   async stopNativeHelper(instanceId: string, hostThreadId: string, agentId: string): Promise<'stopped' | 'not_active' | 'unsupported'> {

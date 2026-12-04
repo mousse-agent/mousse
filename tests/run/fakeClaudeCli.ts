@@ -211,6 +211,7 @@ export class FakeClaudeProcess {
   backgroundAnswer: boolean | 'throw' = true
   /** The calls Claude Code runs as a task (`task_started` emitted for them): only these can be moved by id. */
   private readonly taskCalls = new Set<string>()
+  private readonly taskToolIds = new Map<string, string>()
   closed = false
   /** The prompt stream ended (the real process would exit and take its background work with it). */
   inputEnded = false
@@ -277,7 +278,10 @@ export class FakeClaudeProcess {
     for (const frame of frames) {
       if (this.ended) return
       this.trackTasks(frame)
-      if (frame.subtype === 'task_started' && typeof frame.tool_use_id === 'string') this.taskCalls.add(frame.tool_use_id)
+      if (frame.subtype === 'task_started' && typeof frame.tool_use_id === 'string') {
+        this.taskCalls.add(frame.tool_use_id)
+        if (typeof frame.task_id === 'string') this.taskToolIds.set(frame.task_id, frame.tool_use_id)
+      }
       const stamped = frame.user_message_uuids
       if (Array.isArray(stamped)) for (const id of stamped) this.started.add(String(id))
       if (frame.type === 'command_lifecycle' && frame.state === 'started') this.started.add(String(frame.command_uuid))
@@ -413,6 +417,7 @@ export class FakeClaudeProcess {
       stopTask: async (taskId: string) => {
         this.stoppedTasks.push(taskId)
         if (this.stopTaskFails) throw new Error(`no task ${taskId}`)
+        if (this.liveTasks.has(taskId)) this.emit({ ...notification(taskId, 'stopped'), tool_use_id: this.taskToolIds.get(taskId) })
       },
       // Like the real process: a message still in the queue is dropped (true); one a turn already took is not (false).
       cancelAsyncMessage: async (uuid: string) => {

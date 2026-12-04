@@ -334,6 +334,32 @@ describe('provider switch through the orchestrator (SPEC §16.1)', () => {
       expect(calls).toContain('revoke')
       await waitFor(() => calls.includes('stop:claude'), 'the old provider to be ended')
     })
+
+    it.each([
+      { next: { ...CLAUDE, model: 'opus' }, stopsDuringTurn: true, revokes: false },
+      { next: PI, stopsDuringTurn: true, revokes: true },
+      { next: { ...CLAUDE, effort: 'high' }, stopsDuringTurn: false, revokes: false }
+    ])('stops native helpers at the pick, but leaves the host turn alone ($next.model, $next.effort)', async ({ next, stopsDuringTurn, revokes }) => {
+      let calls: string[] = []
+      let helperRunning = true
+      let atPick: boolean | undefined
+      const { d, pi, claude } = setup(async () => {
+        d.orch.setThreadModelOverride(thread.id, next)
+        atPick = helperRunning
+        expect(calls).toEqual([])
+        return 'The host finished.'
+      })
+      Object.assign(claude, { stopNativeHelpers: async () => { helperRunning = false } })
+      calls = watch(pi, claude, d)
+      const thread = d.store.createThread('Running helpers')
+      d.orch.setThreadModelOverride(thread.id, CLAUDE)
+      calls.length = 0
+      helperRunning = true
+      const result = await d.orch.send('Question', false, { threadId: thread.id, clientRequestId: 'native-helper-switch' })
+      expect(result.message).toBe('The host finished.')
+      expect(atPick).toBe(!stopsDuringTurn)
+      expect(calls.includes('revoke')).toBe(revokes)
+    }, 30_000)
   })
 
   it('marks the handoff failed when the adapter throws', async () => {
