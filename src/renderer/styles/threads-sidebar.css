@@ -14,7 +14,7 @@
   --threads-sidebar-row-height: 32px;
   /* The lower line and its gap also set the title-aligned gutter and actions. */
   --threads-sidebar-sub-line: 14px;
-  --threads-sidebar-line-gap: 4px;
+  --threads-sidebar-line-gap: 0px;
   --threads-sidebar-title-offset: calc((var(--threads-sidebar-sub-line) + var(--threads-sidebar-line-gap)) / 2);
   /* Extra space between the last pinned thread and the first regular thread. */
   --threads-sidebar-pinned-gap: 8px;
@@ -398,8 +398,8 @@
 /* A tree row has two lines: the title across the row's full width, and the thread's branch under it, compact. One
    with nothing of its own for the second line has one (below). */
 .threads-sidebar-thread:not(.threads-sidebar-card) {
-  /* Leave 2px more breathing room above and below the two lines. */
-  height: calc(var(--threads-sidebar-row-height) + var(--threads-sidebar-sub-line) + var(--threads-sidebar-line-gap) + 3px);
+  /* Leave 4px more breathing room above and below the two lines. */
+  height: calc(var(--threads-sidebar-row-height) + var(--threads-sidebar-sub-line) + var(--threads-sidebar-line-gap) + 7px);
 }
 
 .threads-sidebar-thread-container {
@@ -600,7 +600,7 @@
   align-items: start;
   height: auto;
   min-height: 0;
-  padding: 8px 8px 9px;
+  padding: 6px 8px 7px;
   gap: 8px;
   border-radius: 10px;
 }
@@ -679,6 +679,10 @@ html[data-theme='high-contrast'] .threads-sidebar-thread.threads-sidebar-card.pr
   color: var(--text-secondary);
   font-size: 10.5px;
   line-height: 1.3;
+}
+
+.threads-sidebar-card-sub {
+  font-size: 11.5px;
 }
 
 /* The first line is a little taller than the text, so the project's icon fits. */
@@ -1724,12 +1728,11 @@ html .threads-context-menu-item[aria-disabled='true']:hover:not(:focus-visible) 
   gap: 6px;
   min-width: 0;
   color: var(--text-secondary);
-  font-size: 10.5px;
+  font-size: 11.5px;
   line-height: 14px;
 }
 
-/* The branch (or what stands in for it) takes the lower line's spare width; the pull requests and the model's logo
-   end it. */
+/* The computer and bots take the lower line's spare width; the pull requests and the model's logo end it. */
 .threads-sidebar-branch {
   display: flex;
   flex: 1;
@@ -1738,19 +1741,6 @@ html .threads-context-menu-item[aria-disabled='true']:hover:not(:focus-visible) 
   min-width: 0;
   overflow: hidden;
   opacity: 0.85;
-}
-
-.threads-sidebar-branch-name {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-/* The branch icon marks a thread on a worktree of its own. */
-.threads-sidebar-branch-icon {
-  flex-shrink: 0;
-  color: var(--accent);
 }
 
 .threads-sidebar-model-icon {
