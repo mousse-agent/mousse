@@ -256,6 +256,12 @@ function startedAsPrompt(messages: readonly ChatMessage[], seenBefore: ReadonlyS
 }
 
 /** Why Continue cannot go out now, said on the "Run interrupted" notice; undefined when it can. */
+function withoutFirstSend(sends: ReadonlyMap<string, PermissionMode>, id: string): ReadonlyMap<string, PermissionMode> {
+  const next = new Map(sends)
+  next.delete(id)
+  return next
+}
+
 function continueUnready(busy: boolean): string | undefined {
   if (busy) return 'Another run is starting. Try again when it has.'
   if (!useAppStore.getState().workspaceReady) return 'Mousse is still starting. Try again in a moment.'
@@ -345,9 +351,12 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   const workspacePending = usePane(isWorkspacePending)
   const workspaceLocked = usePane(isComposerWorkspaceLocked)
   // The first message of a new chat, shown in the transcript from the click while its thread is made and set up
-  // (`handleSend`). Each first send keeps its own prompt while the composer moves between threads.
-  const [firstSendIds, setFirstSendIds] = useState<ReadonlySet<string>>(() => new Set())
-  const firstSendShown = messages.some((message) => firstSendIds.has(message.id))
+  // (`handleSend`). Each first send keeps its own prompt while the composer moves between threads, and the permission
+  // mode shown at its Send, which the chip keeps showing until the new thread takes over.
+  const [firstSendIds, setFirstSendIds] = useState<ReadonlyMap<string, PermissionMode>>(() => new Map())
+  const firstSendMessage = messages.find((message) => firstSendIds.has(message.id))
+  const firstSendShown = firstSendMessage !== undefined
+  const firstSendMode = firstSendMessage ? firstSendIds.get(firstSendMessage.id) : undefined
   const hasAdmittedTurn = isTurnStoppable(turnState)
   const newChat = !sidePanel && !hasAdmittedTurn && !firstSendShown && !ownSubagent && isNewEmptyThread(activeThreadId, activeThread, messages.length)
   // A new chat whose thread a send still has to make (none yet, or the empty one shown is of another project or
@@ -1813,7 +1822,8 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
         firstPrompt = { id: `optimistic:${crypto.randomUUID()}`, at: new Date(pendingRow.at).toISOString(), taken: false }
         pane.getState().addMessage({ id: firstPrompt.id, role: 'user', content: shown, timestamp: firstPrompt.at })
         const shownId = firstPrompt.id
-        setFirstSendIds((current) => new Set(current).add(shownId))
+        const sentMode = shownPermissionMode
+        setFirstSendIds((current) => new Map(current).set(shownId, sentMode))
       }
       // Locking the composer redraws the whole chat, so it waits for the row's frame; the hold above stops a second send.
       await afterNextPaint()
@@ -2183,7 +2193,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     // The composer is clear and the send paints the message from here: the chat is no longer a new one.
     if (firstPrompt) {
       const shownId = firstPrompt.id
-      setFirstSendIds((current) => new Set([...current].filter((id) => id !== shownId)))
+      setFirstSendIds((current) => withoutFirstSend(current, shownId))
     }
     const sent = await sendMessage(text, skillMode ?? chatMode, images, targetThreadId, restoreUnsent, undefined, bound,
       steerShown ? { row: steerShown } : steerQueued, firstPrompt, {
@@ -2213,7 +2223,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
       if (firstPrompt && !firstPrompt.taken) {
         const shownId = firstPrompt.id
         for (const threadId of firstPromptIn) pane.getState().dropMessage(threadId, shownId)
-        setFirstSendIds((current) => new Set([...current].filter((id) => id !== shownId)))
+        setFirstSendIds((current) => withoutFirstSend(current, shownId))
       }
       // Sent (this lasts the first turn) or not: the thread list lists the thread from now on. A send that stopped
       // first (a failed create, a refusal shown above the composer, which keeps the prompt) takes the row away; a
@@ -2397,11 +2407,15 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
       })
     : undefined
   const shownPermissionMode = remoteMode ? remoteMode.mode : permissionMode
+  // While a first message starts, the chip shows the mode it was sent with, not the blank draft's.
+  const chipPermissionMode = firstSendMode ?? shownPermissionMode
   // The mode shown would be this profile's default (the thread has no mode of its own; a new chat has none picked or
   // remembered) and that default is not read yet: the chip shows no mode rather than one the thread may not run in, and
   // a first message, which runs only in the mode shown, waits for it.
   const modeUnread = !remoteMode && !defaultModeKnown && (createsThread ? !pickedMode && !remembered?.permissionMode : !activeThread?.permissionMode)
-  const firstSendWaits = (remoteModeUnread || modeUnread) && (newChat || sendIsFirst(activeThread, turnState?.phase, activeThreadActivity))
+  const sendingFirst = sendIsFirst(activeThread, turnState?.phase, activeThreadActivity)
+  const firstSendWaits = (remoteModeUnread || modeUnread) && (newChat || sendingFirst)
+  const permissionPickDisabled = firstSendShown || workspacePending || (composerWorking && sendingFirst)
   const shownCeiling = remoteMode
     ? remotePermissionCeiling(activeThread?.lineage ? permissionCeiling : undefined, remoteMode.limit, remoteComputer?.name ?? UNKNOWN_COMPUTER_NAME)
     : { ceiling: activeThread?.lineage ? permissionCeiling : undefined }
@@ -2435,7 +2449,6 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   // A thread whose transcript is still loading is not empty: it shows the plain chat (no headline, logo or glow) until it lands.
   // A subagent thread is never the new-chat empty screen either.
   const newChatAnimations = usePane((s) => s.newChatAnimations)
-  const hidePermissionsWhileRunning = usePane((s) => s.hidePermissionsWhileRunning)
   // A started thread of another computer with nothing to show (its computer offline) is that thread, not a new chat.
   const emptyThread = !sidePanel && !isSubagent && !isOtherComputersThread(activeThreadId, activeThread) && shownMessages.length === 0 && !transcriptPending && !openFailed && !turnActive && !loading && !showQuestions && !sendError && !connectionFailed
   // A new thread's settings (project above the composer, where it runs and Private / Archive after below) leave once the first send starts.
@@ -2730,7 +2743,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
               </>}
               searchMentions={searchMentions}
               mentionScope={mentionScope}
-              permission={(hidePermissionsWhileRunning && firstSendShown) || modeUnread ? undefined : { mode: shownPermissionMode, ceiling: shownCeiling.ceiling, ceilingReason: shownCeiling.reason, onSelect: (mode) => void handlePermissionSelect(mode) }}
+              permission={modeUnread && !firstSendMode ? undefined : { mode: chipPermissionMode, disabled: permissionPickDisabled, ceiling: shownCeiling.ceiling, ceilingReason: shownCeiling.reason, onSelect: (mode) => void handlePermissionSelect(mode) }}
               sendModeThreadId={activeThreadId ?? undefined}
               replyFocusKey={replyFocusKey}
               reply={composerReply && activeThreadId && !composerHeld ? {

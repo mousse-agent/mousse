@@ -481,11 +481,10 @@ export interface AppState {
   /** Whether that Working section is open; it starts closed. */
   threadFeedWorkingOpen: boolean
   setThreadFeedWorkingOpen: (open: boolean) => void
-  /** The active profile's animation and composer preferences from Labs. */
+  /** The active profile's animation preferences from Labs. */
   sidebarAnimations: boolean
   newChatAnimations: boolean
   shimmerAnimations: boolean
-  hidePermissionsWhileRunning: boolean
   /** The workspace beside the sidebar: the thread workspace, or `ChatWorkspace` once a bot or chat is opened. */
   sidebarMode: WorkspaceMode
   setSidebarMode: (sidebarMode: WorkspaceMode) => void
@@ -1003,7 +1002,6 @@ function personalWorkspaceOf(profileId: string, threadId: string | null = null) 
     sidebarAnimations: true,
     newChatAnimations: true,
     shimmerAnimations: true,
-    hidePermissionsWhileRunning: true,
     composerWorkspaceDrafts: {},
     lastNewThreadProjectId: null as string | null,
     newProjectParent: null as string | null,
@@ -1294,7 +1292,6 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
   sidebarAnimations: true,
   newChatAnimations: true,
   shimmerAnimations: true,
-  hidePermissionsWhileRunning: true,
   composerWorkspaceDrafts: {},
   lastNewThreadProjectId: null,
   setLastNewThreadProjectId: (lastNewThreadProjectId) => set({ lastNewThreadProjectId }),

@@ -225,8 +225,12 @@ const PERMISSION_MENU_MAX_HEIGHT = 480
  * opens the modes just above the chip, one row each with its name and what it does. Only Full access
  * is tinted (amber). The menu keeps focus inside; Escape closes it back to the chip.
  */
-export function PermissionChip({ control }: { control: PermissionControl }) {
-  const [open, setOpen] = useState(false)
+export function PermissionChip({ control, disabled = false, nextTurn }: { control: PermissionControl; disabled?: boolean; nextTurn: boolean }) {
+  const [menuOpen, setOpen] = useState(false)
+  const open = menuOpen && !disabled
+  useEffect(() => {
+    if (disabled) setOpen(false)
+  }, [disabled])
   const buttonRef = useRef<HTMLButtonElement>(null)
   const menuRef = useRef<HTMLDivElement>(null)
   const openedByKeyboard = useRef(false)
@@ -275,7 +279,8 @@ export function PermissionChip({ control }: { control: PermissionControl }) {
     }
     moveFocus(event)
   }
-  const label = `Permissions: ${name}`
+  const label = limit ? `Permissions: ${name}. ${limit}` : `Permissions: ${name}`
+  const hint = disabled ? 'Sending the first message.' : nextTurn ? 'Changes apply from the next turn.' : undefined
   return <>
     <button
       ref={buttonRef}
@@ -283,8 +288,10 @@ export function PermissionChip({ control }: { control: PermissionControl }) {
       className={`composer-icon-btn composer-permission-chip${open ? ' open' : ''}`}
       aria-haspopup="menu"
       aria-expanded={open}
-      aria-label={limit ? `${label}. ${limit}` : label}
-      title={limit ? `${label}. ${limit}` : label}
+      aria-label={label}
+      aria-description={hint}
+      title={hint ? `${label} · ${hint}` : label}
+      disabled={disabled}
       onClick={(event) => {
         // A click from Enter or Space has no pointer detail.
         openedByKeyboard.current = event.detail === 0
