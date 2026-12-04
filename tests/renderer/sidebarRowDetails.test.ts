@@ -93,15 +93,11 @@ const row = (id: string) => host.querySelector<HTMLButtonElement>(`.threads-side
 const preview = (id: string) => row(id).querySelector('.threads-sidebar-reply-preview')?.textContent ?? null
 const count = (id: string) => row(id).querySelector('[role="img"][aria-label$="pull request"], [role="img"][aria-label$="pull requests"]')
 
-it('a Projects tree row shows its branch under the title: its own worktree\'s, or its project folder\'s', async () => {
+it('a Projects tree row never names its branch; its hover card does', async () => {
   show('projects')
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)) })
-  const branch = (id: string) => row(id).querySelector('.threads-sidebar-thread-sub .threads-sidebar-branch-name')?.textContent ?? null
-  const ownWorktree = (id: string) => row(id).querySelector('.threads-sidebar-thread-sub .threads-sidebar-branch-icon') !== null
-  expect(branch('a')).toBe('mousse/a')
-  expect(ownWorktree('a')).toBe(true)
-  expect(branch('d')).toBe('master')
-  expect(ownWorktree('d')).toBe(false)
+  expect(row('a').textContent).not.toContain('mousse/a')
+  expect(row('d').textContent).not.toContain('master')
 })
 
 describe.each(['projects', 'threads'] as const)('the model a thread in the %s view runs on', (view) => {
@@ -155,6 +151,8 @@ it('shows the instance badge and account name in the thread hover card', async (
       : entry)))
     act(() => { row('d').dispatchEvent(new PointerEvent('pointerover', { bubbles: true, pointerType: 'mouse' })) })
     await act(async () => { await vi.advanceTimersByTimeAsync(600) })
+    // Let the card's branch read finish, so no read is left waiting on a fake timer after this test.
+    for (let i = 0; i < 4; i++) await act(async () => { await vi.advanceTimersByTimeAsync(10) })
     const card = document.querySelector('.threads-sidebar-hover-card')!
     expect(card.querySelector('.provider-icon-badge')?.textContent).toBe('W')
     expect(card.textContent).toContain('Antigravity Work')
@@ -172,6 +170,8 @@ it('a thread rested on opens its card beside it with the whole title, the projec
     act(() => { row('d').dispatchEvent(new PointerEvent('pointerover', { bubbles: true, pointerType: 'mouse' })) })
     expect(card()).toBeNull()
     await act(async () => { await vi.advanceTimersByTimeAsync(600) })
+    // The row does not name the branch, so the card reads it once it opens.
+    for (let i = 0; i < 4; i++) await act(async () => { await vi.advanceTimersByTimeAsync(10) })
     expect([...card()!.querySelectorAll('.threads-sidebar-hover-card-item')].map((item) => item.textContent)).toEqual(['Mousse', 'Studio', 'master', 'Default model'])
     expect(card()!.querySelector('.threads-sidebar-hover-card-title')?.textContent).toBe('In the folder')
     const badge = row('d').querySelector('.thread-private-icon')
