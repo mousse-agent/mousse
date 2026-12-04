@@ -223,7 +223,9 @@ async function sendToActiveThread(content: string, profileId: string): Promise<v
     const result = await window.mousse.orchestrator.sendToThread(activeThreadId, {
       content: trimmed,
       mode,
-      ...(prepared.expect ? { expect: prepared.expect } : {})
+      ...(prepared.expect ? { expect: prepared.expect } : {}),
+      // Resolve once the send is accepted or queued, not when the turn ends: the action's run belongs to the click.
+      await: 'ack'
     })
     // A send the daemon refused ran nothing (a bound one whose thread's settings changed meanwhile, among others).
     if (result.error && result.requestAcknowledged === false) throw result.error
@@ -271,7 +273,8 @@ export async function executeSendInNewChat(action: QuickAction, profileId: strin
     const current = requireActiveProfile(profileId)
     // createAndSelect broadcasts selection; mirror it locally for instant feedback.
     current.switchToThread(thread.id)
-    await window.mousse.orchestrator.sendToThread(thread.id, { content: trimmed, mode })
+    const result = await window.mousse.orchestrator.sendToThread(thread.id, { content: trimmed, mode, await: 'ack' })
+    if (result.error && result.requestAcknowledged === false) throw result.error
     requireActiveProfile(profileId)
     const stillActive = await window.mousse.orchestrator
       .isTurnActive(thread.id)
