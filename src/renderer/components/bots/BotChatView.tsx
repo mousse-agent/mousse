@@ -69,7 +69,7 @@ import { ComposerNoticeProvider, ComposerNoticeSlot, ComposerNoticeSource } from
 import { BotChainHoldNotice } from './BotChainHoldNotice'
 import { BotThreadApprovals } from './BotThreadApprovals'
 import { botGroupTime, placeMessages } from './messageGroups'
-import { botDoingLine, botExchanges, chatRows, resumedWork, resumedWorkLine, watcherInSteps, withNotes, type BotChatRow, type BotExchange, type OwnerMarks } from './botChatShape'
+import { botDoingLine, botExchanges, chatRows, resumedWork, resumedWorkLine, threadSenderOf, watcherInSteps, withNotes, type BotChatRow, type BotExchange, type OwnerMarks } from './botChatShape'
 import { BOT_CHAT_WINDOW_STEP, rowIndex, rowKey, windowStart } from './botChatWindow'
 import { jumpToMessage } from './botMessageJump'
 import { botCommandSuggestions } from './botCommands'
@@ -389,7 +389,7 @@ function useReclampOpenTools(transcript: RefObject<HTMLDivElement | null>) {
 
 /** Who wrote a message, for its groups: the owner, the bot, or another of the owner's bots that sent it a message. */
 function senderOf(message: BotChatMessage): string {
-  const thread = message.fromThread ?? message.question?.thread
+  const thread = threadSenderOf(message)
   if (thread) return `thread:${thread.threadId}`
   const from = message.author === 'bot' ? botMessageFrom(message) : undefined
   return from ? `bot:${from.botId ?? from.name}` : message.author
@@ -439,7 +439,7 @@ const BotMessage = memo(function BotMessage({ bot, message: row, onAction, settl
   const quoted = quote && message.replyTo
   // Another of the owner's bots sent it: drawn as that bot's own bubble, its face beside it and its name on top.
   const from = useMemo(() => botMessageFrom(row), [row])
-  const fromThread = row.fromThread ?? row.question?.thread
+  const fromThread = threadSenderOf(row)
   // The sender as the owner's bots list has it now (its look, its name), by its id; an older row names it only.
   const sender = useBotsStore((s) => (from ? s.bots.find((other) => (from.botId ? other.id === from.botId : other.name === from.name)) : undefined))
   const [stepsOpen, setStepsOpen] = useState(false)
