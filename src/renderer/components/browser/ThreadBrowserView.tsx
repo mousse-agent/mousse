@@ -1,4 +1,4 @@
-import { useLayoutEffect, useState, type RefObject } from 'react'
+import { useEffect, useState, type RefObject } from 'react'
 import { Globe } from '../../lib/icons'
 import type { ThreadBrowserView as View } from '../../../shared/browser/threadView'
 import { WATCHED_BROWSER_PREVIEW } from '../../../shared/browser/watched'
@@ -91,10 +91,13 @@ function pageAddress(url: string | undefined): URL | undefined {
   }
 }
 
-/** Where the transcript ends: the composer's top, from the bottom of the chat (`area`). */
+/**
+ * Where the transcript ends: the composer's top, from the bottom of the chat (`area`). Read after the commit: the chat
+ * holds the preview, so its own ref is set only after the preview's layout effects ran.
+ */
 function useComposerTop(area: RefObject<HTMLElement | null>, composer: RefObject<HTMLElement | null>): number {
   const [bottom, setBottom] = useState(0)
-  useLayoutEffect(() => {
+  useEffect(() => {
     const chat = area.current
     const input = composer.current
     if (!chat || !input) return

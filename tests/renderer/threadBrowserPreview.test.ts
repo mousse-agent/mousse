@@ -26,6 +26,11 @@ const appInitial = useAppStore.getState()
 
 beforeEach(() => {
   localStorage.clear()
+  // The chat ends at 640 px and its composer starts at 552.
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+    const at = this.classList.contains('chat') ? { top: 0, bottom: 640 } : this.classList.contains('chat-input-area') ? { top: 552, bottom: 640 } : { top: 0, bottom: 0 }
+    return { ...at, left: 0, right: 0, width: 0, height: at.bottom - at.top, x: 0, y: at.top, toJSON: () => at } as DOMRect
+  })
   views = {
     [REMOTE]: { open: true, control: 'bot', tab: { url: 'http://localhost:5173/', title: 'Dev server' }, frame: FRAME },
     thread_local: { open: true, control: 'bot', tab: { url: 'https://shop.example.com/cart', title: 'Cart' }, frame: FRAME },
@@ -45,6 +50,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  vi.restoreAllMocks()
   act(() => root.unmount())
   host.remove()
   setThreadBrowserTransport(null)
@@ -69,6 +75,8 @@ describe('the agent\'s browser previewed over a thread\'s chat', () => {
   it('shows a thread on another computer\'s browser live, small, without asking its page for an icon, and Expand opens it in the Browser panel', async () => {
     await act(async () => root.render(createElement(Chat, { threadId: REMOTE, remote: true })))
     await settle()
+    // It sits over the transcript, above the composer (the chat ends at 640 px, its composer starts at 552).
+    expect(host.querySelector<HTMLElement>('.thread-browser-preview-area')!.style.bottom).toBe('88px')
     const preview = host.querySelector<HTMLElement>('.thread-browser-preview-area .browser-preview')!
     expect(preview.getAttribute('aria-label')).toBe('The agent\'s browser')
     expect(preview.querySelector('figcaption')?.textContent).toContain('Dev server')
