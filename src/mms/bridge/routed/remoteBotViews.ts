@@ -201,6 +201,8 @@ export class RemoteBotViews {
   private heard(view: View, message: EngineMessage): void {
     if (view.ended) return
     const header = message.header as BotViewMessage
+    // A picture's parts come right after its head: any other message means the one in progress is not whole.
+    if (header.t !== 'part') view.assembling.reset()
     switch (header.t) {
       case 'view': {
         view.resumes = 0

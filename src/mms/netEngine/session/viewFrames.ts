@@ -59,10 +59,14 @@ interface Assembling<T> {
 }
 
 /**
- * One stream's pictures put back together, one at a time and within its limits. Only a whole picture comes out: a
- * new head drops the picture before it, `reset` (the stream ended or reset, access revoked) drops one in progress, and
- * one whose head says too many parts, or whose parts go over the bytes, is dropped with the parts still to come. A
- * part with no picture in progress is ignored.
+ * One stream's pictures put back together, one at a time and within its limits. Only a whole picture comes out.
+ *
+ * A sender writes a picture's head and parts back to back (`sendFrame`), so any other message between them means the
+ * picture is not whole: the receiver calls `reset` on every message that is not a part (an update without a picture
+ * too), and when the stream ends or resets or access is revoked. A new head drops the picture before it as well. A
+ * head or part without its bytes (a message with no binary part, unlike an empty one) drops the picture, as does a
+ * head that says too many parts or parts that go over the bytes; the parts still to come complete nothing. A part
+ * with no picture in progress is ignored.
  */
 export class FrameAssembler<T> {
   private current?: Assembling<T>
@@ -73,14 +77,18 @@ export class FrameAssembler<T> {
   start(meta: T, pieces: number, first: Uint8Array | undefined): AssembledFrame<T> | undefined {
     this.current = undefined
     if (!Number.isInteger(pieces) || pieces < 1 || pieces > this.limits.maxParts) return undefined
+    if (!first) return undefined
     this.current = { meta, left: pieces, bytes: 0, parts: [] }
-    // A head without its first part counts it as an empty one.
-    return this.add(first ?? new Uint8Array())
+    return this.add(first)
   }
 
   /** The next part of the picture in progress; the whole picture with its last part. */
   push(part: Uint8Array | undefined): AssembledFrame<T> | undefined {
-    if (!this.current || !part) return undefined
+    if (!this.current) return undefined
+    if (!part) {
+      this.current = undefined
+      return undefined
+    }
     return this.add(part)
   }
 

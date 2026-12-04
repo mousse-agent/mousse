@@ -69,6 +69,26 @@ describe('a picture that is not whole', () => {
     expect(receive(assembler, wire.slice(2))).toEqual([])
   })
 
+  // A message with no binary part is not an empty part: the picture it belongs to is dropped, with its parts to come.
+  it.each([
+    ['its only part', 1],
+    ['its first of three', 3]
+  ])('is dropped when its head comes without %s', (_case, pieces) => {
+    const assembler = new FrameAssembler<number>(LIMITS)
+    expect(assembler.start(1, pieces, undefined)).toBeUndefined()
+    expect(assembler.assembling).toBe(false)
+    expect(receive(assembler, sent(bytesOf(3 * PART)).slice(1))).toEqual([])
+  })
+
+  it('is dropped when one of its parts comes without its bytes, and the parts after it complete nothing', () => {
+    const assembler = new FrameAssembler<number>(LIMITS)
+    const wire = sent(bytesOf(3 * PART), 1)
+    expect(receive(assembler, wire.slice(0, 2))).toEqual([])
+    expect(assembler.push(undefined)).toBeUndefined()
+    expect(assembler.assembling).toBe(false)
+    expect(receive(assembler, wire.slice(2))).toEqual([])
+  })
+
   it('ignores a part with no picture in progress', () => {
     const assembler = new FrameAssembler<number>(LIMITS)
     expect(assembler.push(bytesOf(PART))).toBeUndefined()

@@ -311,6 +311,26 @@ describe('a device the bot’s computer lets go of', () => {
     expect(shown.at(-1)!.frame!.data).toBe(picture(2).frame!.data)
   })
 
+  // What a bot's computer could write that is not a whole picture (its own pictures go head and parts back to back).
+  const META = { mimeType: 'image/jpeg', width: 480, height: 300, at: 1 }
+  const head = (pieces: number, first?: Uint8Array) => encodeMessage({ t: 'update', event: { watchId: 'w1', frame: META }, pieces }, first ? [first] : [])
+  const part = (bytes?: Uint8Array) => encodeMessage({ t: 'part' }, bytes ? [bytes] : [])
+  const some = () => Buffer.alloc(100, 1)
+  it.each([
+    ['a one-part head without its bytes', [head(1)], 0],
+    ['a head without its first part, then the rest', [head(2), part(some())], 0],
+    ['a part without its bytes, then the last', [head(2, some()), part(), part(some())], 0],
+    ['an update without a picture, then the rest of the one before', [head(3, some()), encodeMessage({ t: 'update', event: { watchId: 'w1', control: 'bot', holder: 'bot' } }), part(some()), part(some())], 1]
+  ] as const)('shows no picture for %s, and the next whole one alone', async (_case, messages, updates) => {
+    const { owner, viewer, window, shown, ownerNode, streams } = setup()
+    await viewer.watch(window, ownerNode, BOT, { watchId: 'w1', width: 480, fps: 5 })
+    for (const message of messages) streams[0]!.write(message)
+    await owner.watches[0]!.emit(picture(2))
+    await vi.waitFor(() => expect(shown.some((event) => event.frame)).toBe(true))
+    expect(shown.map((event) => event.frame?.at)).toEqual([...Array(updates).fill(undefined), 2])
+    expect(shown.at(-1)!.frame!.data).toBe(picture(2).frame!.data)
+  })
+
   it('says its computer is offline, so the window drops its hold, only when it is', async () => {
     const { link, viewer, window, shown, ownerNode, viewerNode, host } = setup({ level: 'full' })
     await viewer.watch(window, ownerNode, BOT, { watchId: 'w1', width: 480, fps: 5, viewId: 'v1' })
