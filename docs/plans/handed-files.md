@@ -1,6 +1,6 @@
 # Files a model hands the user
 
-Design level 2, crossing the run engine's tools, thread and bot storage, the remote routes and the window. Two proposals were written independently; this one (B below) was chosen. Written against master `fb14a9e29`. Slice 1 is built; the rest is planned in section 8.
+Design level 2, crossing the run engine's tools, thread and bot storage, the remote routes and the window. Two proposals were written independently; this one (B below) was chosen. Written against master `fb14a9e29`. Slices 1 (threads) and 2 (bots) are built; the rest is planned in section 8.
 
 ## 1. Problem
 
@@ -120,7 +120,7 @@ interface HandedFile {
 ```
 
 - **Thread:** `ChatMessage.handedFiles?: HandedFile[]` on the turn's final assistant row, next to `presentationParts`.
-- **Bot:** the chat row's existing `attachments` (`{ name, path }`), which already reach older apps, other devices and the journal. The bot row gains the optional `size`, `modifiedAt`, `type` and `caption` fields; older apps ignore them.
+- **Bot:** the chat row's existing `attachments` (`{ name, path }`), which already reach older apps, other devices and the journal. Slice 2 keeps them as `{ name, path }` only, so a bot's caption is not shown yet; `size`, `type` and `caption` can be added later as optional fields that older apps ignore.
 
 At most 10 handed files per message (`MAX_BOT_CHAT_ATTACHMENTS`), counting a bot's tool pictures.
 
@@ -197,7 +197,7 @@ Answer: `{ attached: [{ id, name, size }], refused: [{ path, reason }] }` plus o
 
 ## 7. Open questions for the person
 
-Slice 1 builds the recommended answers to 1, 2 and 4; each can still change before the slices that depend on it.
+Slice 1 builds the recommended answers to 1, 2 and 4, and slice 2 the answer to 3 (50 MB); each can still change.
 
 1. **Live file or copy, for threads?** Recommended: point at the live file, so edits show and the Files panel edits the real file; a removed worktree then means "No longer there". The other choice is a copy per hand-over (more disk, never lost).
 2. **Folders.** Recommended: not in the first version (a folder opens in Files or Show in folder only). Say if models should hand folders.
