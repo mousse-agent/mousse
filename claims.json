@@ -13,6 +13,19 @@
       "expiresAt": "2026-12-04T07:54:25.008Z"
     },
     {
+      "task": "bot-live-work-bubble",
+      "session": "Animatrix-d5c3f6",
+      "machine": "Animatrix",
+      "branch": "bot-live-work-bubble",
+      "paths": [
+        "src/renderer/components/bots",
+        "src/mms/bots/activation/BotEngine.ts",
+        "src/mms/bots/chat"
+      ],
+      "claimedAt": "2026-12-04T17:59:17.814Z",
+      "expiresAt": "2026-12-04T19:59:17.814Z"
+    },
+    {
       "task": "fix-bot-file-links",
       "session": "Animatrix-27328b",
       "machine": "Animatrix",
