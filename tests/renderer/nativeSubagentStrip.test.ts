@@ -126,6 +126,25 @@ describe('the provider background tasks, by name', () => {
     expect(lines.find((line) => line.title === 'run b1')!.stop).toBeDefined()
   })
 
+  it('a native subagent whose task the provider can stop alone gets that Stop on its own line, shown once', () => {
+    const stopItem = vi.fn()
+    const card = { ...nativeCard('n1', 'working'), native: { ...nativeCard('n1', 'working').native!, taskId: 'a1' } }
+    const lines = backgroundLines([], named([{ ...agent('a1'), stoppable: true }]), { ...actions, stopItem }, { native: [card], inheritedProvider: 'claude' })
+    expect(lines.map((line) => line.title)).toEqual(['Agent n1'])
+    lines[0]!.stop!()
+    expect(stopItem).toHaveBeenCalledExactlyOnceWith(providerTaskStopId('a1'))
+    // Once its stop is on its way, it says so and offers no second Stop.
+    const [stopping] = backgroundLines([], named([{ ...agent('a1'), stopping: true }]), actions, { native: [card], inheritedProvider: 'claude' })
+    expect(stopping!.note).toBe('Stopping')
+    expect(stopping!.stop).toBeUndefined()
+  })
+
+  it('a task whose stop is on its way says so and has no Stop', () => {
+    const [line] = backgroundLines([], named([{ ...shell('b1'), stopping: true }, shell('b2')]), actions)
+    expect(line!.note).toBe('Stopping')
+    expect(line!.stop).toBeUndefined()
+  })
+
   it('a finished task says it waits to be read, stops spinning, and has no Stop', () => {
     const [line] = backgroundLines([], named([{ ...shell('b1'), ended: true }]), actions)
     expect(line!.note).toBe('Finished, not read yet')

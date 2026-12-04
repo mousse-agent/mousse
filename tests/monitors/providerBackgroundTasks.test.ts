@@ -90,4 +90,14 @@ describe('the provider background tasks in a thread\'s background work', () => {
     expect(stopBackgroundTask).toHaveBeenCalledTimes(1)
     expect(stopThread).not.toHaveBeenCalled()
   })
+
+  it('a stop the provider fails says so in the thread, as a warning', async () => {
+    const { orch, host, stopBackgroundTask } = orchestrator()
+    const noted = vi.spyOn(orch, 'noteThreadUpdate').mockResolvedValue('delivered')
+    stopBackgroundTask.mockRejectedValueOnce(new Error('Claude Code did not answer the stop in time.'))
+    host().backgroundWork!('t1', true)
+    host().backgroundTasks!('t1', [{ id: 'b1', kind: 'shell', description: 'Run the tests', stoppable: true }])
+    expect(await orch.stopBackground('t1', providerTaskStopId('b1'))).toBe(false)
+    expect(noted).toHaveBeenCalledExactlyOnceWith('t1', expect.stringContaining('did not answer the stop in time'), expect.objectContaining({ kind: 'warning' }))
+  })
 })

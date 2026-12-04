@@ -71,6 +71,8 @@ export interface ProviderBackgroundTask {
   ended?: true
   /** It can be stopped on its own (`providerTaskStopId`), leaving the provider's other work running. */
   stoppable?: true
+  /** Its stop was asked for and the provider took it; it has not reported the task stopped yet. */
+  stopping?: true
 }
 
 /** The id `threads.stopBackground` takes to stop one provider task, leaving the provider's other work running. */

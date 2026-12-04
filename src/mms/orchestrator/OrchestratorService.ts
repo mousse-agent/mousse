@@ -5074,7 +5074,8 @@ export class OrchestratorService extends EventEmitter {
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
       console.warn('provider task stop failed', { threadId, taskId, error: message })
-      this.noteProviderNotice(threadId, `A background task could not be stopped. ${message}`)
+      void this.noteThreadUpdate(threadId, `A background task could not be stopped. ${message}`, { messageId: `provider-task-stop-${randomUUID()}`, kind: 'warning' })
+        .catch((noteError: unknown) => console.warn('provider task stop notice could not be written', { threadId, error: noteError instanceof Error ? noteError.message : String(noteError) }))
       return false
     }
   }

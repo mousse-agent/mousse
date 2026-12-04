@@ -818,6 +818,8 @@ export class LiveSession<Turn = unknown> {
   /** When the process first had background work to wait for; the cap counts from here and activity does not move it. */
   private capTimer: ReturnType<typeof setTimeout> | undefined
   private reportedBackground = false
+  /** Tasks whose stop the person asked for and Claude has not yet reported (`stopTask`). */
+  private readonly stopping = new Set<string>()
   /** The task list last reported to `hooks.backgroundTasks`, as JSON; empty when none was. */
   private reportedTasks = '[]'
   lastUsed = Date.now()
@@ -2242,11 +2244,19 @@ export class LiveSession<Turn = unknown> {
     if (!this.busy) this.armIdle()
   }
 
-  /** The obligations' tasks; those still running can be stopped one by one when this Claude Code can (`stopTask`). */
+  /**
+   * The obligations' tasks. Those still running can be stopped one by one when this Claude Code can (`stopTask`); one
+   * whose stop Claude took is `stopping` until it reports the outcome, and is not offered again.
+   */
   private currentTasks(): ProviderBackgroundTask[] {
     const tasks = this.obligations.list()
-    if (typeof this.stopTaskOf() !== 'function') return tasks
-    return tasks.map((task) => (task.ended ? task : { ...task, stoppable: true as const }))
+    for (const id of this.stopping) if (!tasks.some((task) => task.id === id && !task.ended)) this.stopping.delete(id)
+    const canStop = typeof this.stopTaskOf() === 'function'
+    return tasks.map((task) => {
+      if (task.ended) return task
+      if (this.stopping.has(task.id)) return { ...task, stopping: true as const }
+      return canStop ? { ...task, stoppable: true as const } : task
+    })
   }
 
   private stopTaskOf(): ((taskId: string) => Promise<void>) | undefined {
@@ -2255,14 +2265,24 @@ export class LiveSession<Turn = unknown> {
   }
 
   /**
-   * The person stops one background task from the app, leaving the process and its other work running. Claude reports
-   * it `stopped` (`routeNotification`), which ends its obligation. False when it is not a running task of this
-   * process, or this Claude Code cannot stop one task.
+   * The person stops one background task from the app, leaving the process and its other work running. True once
+   * Claude took the stop: the task is `stopping` until Claude reports it `stopped` (`routeNotification`), which ends its
+   * obligation. False when it is not a running task of this process, or this Claude Code cannot stop one task. Throws
+   * when Claude refuses the stop or does not answer within `interruptTimeoutMs`; the task then stays as it was.
    */
   async stopTask(taskId: string): Promise<boolean> {
     const stopTask = this.stopTaskOf()
     if (this.dead || !stopTask || !this.currentTasks().some((task) => task.id === taskId && task.stoppable)) return false
-    await stopTask(taskId)
+    // Shown as stopping at once, so a second click sends nothing more while the first is on its way.
+    this.stopping.add(taskId)
+    this.reportTasks(this.currentTasks())
+    try {
+      await this.bounded(Promise.resolve(stopTask(taskId)))
+    } catch (error) {
+      this.stopping.delete(taskId)
+      this.reportTasks(this.currentTasks())
+      throw error instanceof CancelTimedOut ? new Error('Claude Code did not answer the stop in time.') : error
+    }
     return true
   }
 

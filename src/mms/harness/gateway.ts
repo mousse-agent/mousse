@@ -2336,7 +2336,8 @@ export class Harness implements HarnessGateway {
   }
 
   async stopBackgroundTask(threadId: string, taskId: string): Promise<'stopped' | 'not_active'> {
-    const results = await Promise.allSettled([...this.records.values()].map((record) => record.runtime.adapter.stopBackgroundTask?.(threadId, taskId)))
+    // A runtime replaced by a settings change keeps running what it started: its tasks are stopped there.
+    const results = await Promise.allSettled([...this.records.values(), ...this.retired].map((record) => record.runtime.adapter.stopBackgroundTask?.(threadId, taskId)))
     if (results.some((result) => result.status === 'fulfilled' && result.value === 'stopped')) return 'stopped'
     const failed = results.find((result): result is PromiseRejectedResult => result.status === 'rejected')
     if (failed) throw failed.reason

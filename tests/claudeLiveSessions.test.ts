@@ -888,6 +888,21 @@ describe('background work', () => {
     expect(f.service.hasBackgroundWork('thread')).toBe(true)
   })
 
+  it('a stop Claude refuses, or does not answer in time, fails and leaves the task as it was', async () => {
+    const f = fixture({ interruptTimeoutMs: 30 })
+    await withHelper(f)
+    const process = f.cli.last
+    process.stopTaskFails = true
+    await expect(f.service.stopBackgroundTask('thread', 'bash-1')).rejects.toThrow(/no task bash-1/)
+    expect(f.host.backgroundTasks).toHaveBeenLastCalledWith('thread', [{ id: 'bash-1', kind: 'shell', description: 'task bash-1', stoppable: true }])
+    // Claude never answers: the stop gives up at the deadline, and the process and its task go on.
+    process.stopTaskFails = false
+    process.stopTaskGate = new Promise(() => undefined)
+    await expect(f.service.stopBackgroundTask('thread', 'bash-1')).rejects.toThrow(/did not answer the stop in time/)
+    expect(f.host.backgroundTasks).toHaveBeenLastCalledWith('thread', [{ id: 'bash-1', kind: 'shell', description: 'task bash-1', stoppable: true }])
+    expect(f.service.hasLiveProcess('thread')).toBe(true)
+  })
+
   it('stops one background task by Claude\'s own stop, leaving the process and the other task running', async () => {
     const f = fixture()
     f.cli.reply = (message, process) => {
@@ -897,6 +912,13 @@ describe('background work', () => {
     await f.turn()
     const process = f.cli.last
     expect(await f.service.stopBackgroundTask('thread', 'bash-1')).toBe('stopped')
+    expect(process.stoppedTasks).toEqual(['bash-1'])
+    // Until Claude reports it, it shows as stopping and is not offered again: a second click sends nothing.
+    expect(f.host.backgroundTasks.mock.lastCall?.[1]).toEqual([
+      { id: 'bash-1', kind: 'shell', description: 'task bash-1', stopping: true },
+      { id: 'bash-2', kind: 'shell', description: 'task bash-2', stoppable: true }
+    ])
+    expect(await f.service.stopBackgroundTask('thread', 'bash-1')).toBe('not_active')
     expect(process.stoppedTasks).toEqual(['bash-1'])
     // Claude reports it stopped: it is no longer owed; the other task and the process go on.
     process.emit(notification('bash-1', 'stopped'), roster({ id: 'bash-2' }))

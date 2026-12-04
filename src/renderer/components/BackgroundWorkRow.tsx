@@ -66,7 +66,10 @@ export interface BackgroundLine {
   asks?: true
   /** Opens its own view: a subagent's thread, a native subagent's page. */
   open?: () => void
-  /** Stops only it; none for a native subagent, which only its agent (or the thread's Stop) can end. */
+  /**
+   * Stops only it. A native subagent has one only when the provider can stop its task alone; otherwise only its agent
+   * (or the thread's Stop) can end it.
+   */
   stop?: () => void
 }
 
@@ -153,16 +156,20 @@ export function backgroundLines(
     }),
     ...native.map((card): BackgroundLine => {
       const detail = nativeSubagentLabel(card.native)
+      // The provider's task this agent is, when the provider can stop it alone: its Stop is on this line, which stands for it.
+      const task = card.native?.taskId && work?.providerWork ? work.providerTasks?.find((entry) => entry.id === card.native!.taskId) : undefined
+      const stoppable = task?.stoppable && !task.ended && !task.stopping ? task : undefined
       return {
         key: `native:${card.toolCallId}`,
         title: lineageSubagentName(card),
         kind: 'Native subagent',
         tooltip: `Watch ${lineageSubagentName(card)}`,
         mark: { kind: 'avatar', providerId: subagentIconId(card.provider, inherited), tone: subagentBadgeTone(card) },
-        note: 'Working',
+        note: task?.stopping ? 'Stopping' : 'Working',
         ...(detail ? { detail } : {}),
         ...(card.createdAt !== null ? { since: card.createdAt } : {}),
-        ...(actions.openNative ? { open: () => actions.openNative!(card.toolCallId) } : {})
+        ...(actions.openNative ? { open: () => actions.openNative!(card.toolCallId) } : {}),
+        ...(stoppable ? { stop: () => actions.stopItem(providerTaskStopId(stoppable.id)) } : {})
       }
     }),
     ...(work?.items ?? []).filter(isKnownItem).map((item): BackgroundLine => {
@@ -240,7 +247,7 @@ function providerLines(work: ThreadBackgroundWork | undefined, nativeListed: boo
     // A kind a newer version (on another computer) added reads as a plain task.
     const words = PROVIDER_TASK_WORDS[task.kind] ?? PROVIDER_TASK_WORDS.other
     const description = typeof task.description === 'string' ? task.description.replace(/\s+/g, ' ').trim() : ''
-    const stop = task.ended
+    const stop = task.ended || task.stopping
       ? undefined
       : task.stoppable
         ? () => actions.stopItem(providerTaskStopId(task.id))
@@ -253,7 +260,7 @@ function providerLines(work: ThreadBackgroundWork | undefined, nativeListed: boo
       kind: words.kind,
       mark: { kind: 'command' },
       tooltip: task.ended ? `${words.tooltip}. It finished; the agent has not read its result yet` : words.tooltip,
-      ...(task.ended ? { note: 'Finished, not read yet', finished: true as const } : {}),
+      ...(task.ended ? { note: 'Finished, not read yet', finished: true as const } : task.stopping ? { note: 'Stopping' } : {}),
       ...(stop ? { stop } : {})
     }
   })
