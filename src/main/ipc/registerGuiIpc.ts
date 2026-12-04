@@ -51,6 +51,8 @@ import { SPACE_ARCHIVE_METHODS } from '../../shared/spaces/archive'
 import { app, BrowserWindow, dialog, ipcMain, nativeTheme, Notification, powerMonitor, screen, session, shell } from 'electron'
 import { SAVE_TOO_LARGE_MESSAGE, saveExceedsRequest } from '../../shared/fileAssets'
 import { readAssetInPieces, readAssetStamp, type AssetPiece } from './assetPieces'
+import { readHandedFileInPieces, saveHandedFileCopy, type HandedFilePieceReply } from './handedFiles'
+import type { HandedFileState } from '../../shared/handedFiles'
 import { attachMediaProtocol, MediaStreamRegistry } from './mediaStream'
 import { browsedRootParams, browseSupport } from './browsedRoot'
 import { daemonGitParams, daemonGitReadParams } from './daemonGitParams'
@@ -3064,6 +3066,17 @@ export function registerGuiIpc(
       guiMms.request<AssetPiece>('thread.replyImage', withThreadId({ messageId, src, offset, length }, threadId))
     )
   )
+  // A file a reply hands the person (`files_attach`), read on the thread's computer (this one or another) by the reply
+  // and the file's id; `changed` says it is no longer as it was handed. Save as… writes the same bytes where the person picks.
+  const readHandedFile = (threadId: string, messageId: string, fileId: string) => readHandedFileInPieces((offset, length) =>
+    guiMms.request<HandedFilePieceReply>('thread.handedFile', withThreadId({ messageId, fileId, offset, length }, threadId))
+  )
+  registerHandler('threads:handedFile', async (_e, threadId: string, messageId: string, fileId: string) =>
+    readHandedFile(threadId, messageId, fileId))
+  registerHandler('threads:handedFileStates', async (_e, threadId: string, messageId: string) =>
+    guiMms.request<{ files: Array<{ id: string; state: HandedFileState }> }>('thread.handedFileStates', withThreadId({ messageId }, threadId)))
+  registerHandler('threads:saveHandedFile', async (event, threadId: string, messageId: string, fileId: string, name: unknown, shown?: unknown) =>
+    saveHandedFileCopy(() => readHandedFile(threadId, messageId, fileId), name, BrowserWindow.fromWebContents(event.sender), app.getPath('downloads'), shown))
 
   // What a window has in view may be older than what happened on the other computer once a call there is
   // not confirmed ("may have happened"): read it again.

@@ -643,7 +643,8 @@ export function mousseToUIMessages(messages: ChatMessage[], senders?: TurnSender
 
     // Files the turn handed the person (`files_attach`) follow the reply's words as chips.
     const handed = msg.role === 'assistant' ? handedFilesOf(msg.handedFiles) : []
-    const handedPart = handed.length ? [{ type: 'data-handed-files', data: handed } as unknown as UIMessage['parts'][number]] : []
+    // Its id is the reply's, which a read of a file on another computer names (`thread.handedFile`).
+    const handedPart = handed.length ? [{ type: 'data-handed-files', id: msg.id, data: handed } as unknown as UIMessage['parts'][number]] : []
 
     // Only durable, completed assistant references become executable presentation.
     if (msg.role === 'assistant' && !msg.streaming && !msg.incomplete && msg.presentationParts?.length) {

@@ -156,6 +156,7 @@ Answer: `{ attached: [{ id, name, size }], refused: [{ path, reason }] }` plus o
 
 - **Bot:** unchanged. Every handed file is in the files folder, so `bots.chat.file` reads it, with the access gate it has.
 - **Thread:** a new routed read, `thread.handedFile { threadId, messageId, fileId, offset, length }`. It reads the message (loaded or from the thread database, as `thread.replyImage` does), finds the record, checks the real path and fingerprint, reads a piece through `fileService.readAssetRange`, and reads the message again after the piece, so a deleted thread hands nothing over. Same piece size and 25 MB limit as other remote reads. A file whose fingerprint changed is still read and marked changed.
+- As built (slice 4): the record also keeps `realPath`, where its path led when it was handed; a read refuses the path once it leads elsewhere, which catches a folder on the way swapped for a link as well as the file itself. The read is its own code rather than `fileService.readAssetRange`, which takes only preview types; it still applies the routed guard. A second read, `thread.handedFileStates { threadId, messageId }`, says for every file of one reply whether it is as handed, changed since or gone, so chips ask once per reply.
 - A viewer from before this change does not show thread chips; the reply's words still stand. Known limit until it updates, as with web pictures.
 
 ### Window

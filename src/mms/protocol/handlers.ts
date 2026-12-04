@@ -2,6 +2,8 @@ import { repositoryIdentitiesFor } from '../bridge/remote/repositoryIdentity'
 import { refreshProjectOrigin, withProjectOrigin } from '../sourceControl/projectOrigin'
 import { readProjectRemotes } from '../sourceControl/projectSource'
 import { readThreadFilePage } from '../bridge/routed/threadFiles'
+import { HANDED_FILE_REMOTE_BYTES, handedFileState, readHandedFilePiece } from '../handedFiles/read'
+import { handedFilesOf } from '../../shared/handedFiles'
 import { REMOTE_BOT_FILE_BYTES } from '../../shared/bots/personal/remoteFiles'
 import { BOT_MARK_KINDS, type BotMark } from '../../shared/bots/personal/marks'
 import { MAX_OFFER_CHARS } from '../../shared/bots/personal/offers'
@@ -1015,6 +1017,18 @@ function replyTexts(message: ChatMessage): string[] {
   const texts = [message.content]
   for (const part of message.presentationParts ?? []) if (part.type === 'text') texts.push(part.text)
   return texts
+}
+
+/**
+ * A thread's stored reply (an assistant message), from the loaded session or else from the thread's database; refused
+ * for a thread that is not (or no longer) there. Undefined for a message that is gone or is not a reply.
+ */
+async function replyOf(ctx: HandlerContext, threadId: string, messageId: string): Promise<ChatMessage | undefined> {
+  if (!ctx.mms.threads.getThread(threadId)) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
+  const message = !ctx.mms.orchestrator.hasSession(threadId) && ctx.mms.threads.usesThreadDb(threadId)
+    ? await ctx.mms.threads.readMessage(threadId, messageId)
+    : ctx.mms.orchestrator.getMessages(threadId).find((item) => item.id === messageId)
+  return message?.role === 'assistant' ? message : undefined
 }
 
 /**
@@ -3333,6 +3347,40 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
           : await ctx.mms.fileService.readAssetRange(root, name, offset, length, guard)
         return { mimeType, size, ...(typeof mtimeMs === 'number' ? { mtimeMs } : {}), offset, data: Buffer.from(data).toString('base64') }
       })
+    }
+    case 'thread.handedFile': {
+      // A file a reply hands the person (`files_attach`), in pieces: found only by the stored reply and the file's id,
+      // never by a path the caller names, and read only while its path still leads to that file (`handedFiles/read.ts`).
+      // The reply is read again once the piece is read, so a thread deleted or cleared meanwhile hands nothing over.
+      const p = isObject(params) ? params : {}
+      rejectUnknownKeys(p, ['threadId', 'messageId', 'fileId', 'offset', 'length'])
+      const threadId = asString(p.threadId, 'threadId', 256)
+      const messageId = asString(p.messageId, 'messageId', 256)
+      const fileId = asString(p.fileId, 'fileId', 256)
+      const offset = asOptionalBoundedInt(p.offset, 'offset', { min: 0, max: HANDED_FILE_REMOTE_BYTES }) ?? 0
+      const length = asOptionalBoundedInt(p.length, 'length', { min: 1, max: FILE_ASSET_PIECE_BYTES }) ?? FILE_ASSET_PIECE_BYTES
+      const handed = async () => {
+        const file = handedFilesOf((await replyOf(ctx, threadId, messageId))?.handedFiles).find((item) => item.id === fileId)
+        if (!file) throw new DomainRpcError('file_not_found', 'That reply hands no such file.', { threadId, messageId, fileId })
+        return file
+      }
+      // Another computer reads only through its guard, and only a record that kept where its path leads.
+      const guard = ctx.connection?.bridgeCaller ? guardFor(ctx) : undefined
+      const piece = await fileCall(ctx, async () => readHandedFilePiece(await handed(), offset, length, guard))
+      await handed()
+      return piece
+    }
+    case 'thread.handedFileStates': {
+      // What each file a reply hands is now (as handed, changed since, or no longer there), for its chips: one call per
+      // reply, by the stored records only.
+      const p = isObject(params) ? params : {}
+      rejectUnknownKeys(p, ['threadId', 'messageId'])
+      const threadId = asString(p.threadId, 'threadId', 256)
+      const messageId = asString(p.messageId, 'messageId', 256)
+      const files = handedFilesOf((await replyOf(ctx, threadId, messageId))?.handedFiles)
+      // Another computer is told a file in a place it may never read is unavailable, not whether it is there or changed.
+      const guard = ctx.connection?.bridgeCaller ? guardFor(ctx) : undefined
+      return { files: await Promise.all(files.map(async (file) => ({ id: file.id, state: await handedFileState(file, guard) }))) }
     }
     case 'threads.regenerateTitle': {
       const p = isObject(params) ? params : {}

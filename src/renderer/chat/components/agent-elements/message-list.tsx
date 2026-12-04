@@ -3570,7 +3570,7 @@ const AssistantParts = memo(function AssistantParts({
         continue;
       }
       if (isHandedFilesPart(part)) {
-        elems.push(<HandedFileChips key={`${msg.id}-handed-files`} files={part.data} />);
+        elems.push(<HandedFileChips key={`${msg.id}-handed-files`} files={part.data} messageId={part.id ?? msg.id} />);
         i++;
         continue;
       }

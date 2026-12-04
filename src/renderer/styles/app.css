@@ -6938,6 +6938,9 @@ html[data-theme='high-contrast'] .composer-input::placeholder {
 }
 .pasted-text-preview-body:focus-visible { outline: none; }
 .modal-body > .pasted-text-preview-cut { margin: 12px 0 0; color: var(--text-tertiary, var(--text-secondary)); font-size: 12px; }
+/* A file a reply of another computer's thread hands over, opened read-only from its chip. */
+.handed-file-viewer-state { margin: 0 0 12px; color: var(--text-secondary); font-size: 12.5px; }
+.handed-file-viewer-image { display: block; max-width: 100%; max-height: 70vh; margin: 0 auto; object-fit: contain; }
 
 /* The private card an agent's secret request puts above the composer (#595); it shares the question card's surface. */
 .secret-request-meta {
