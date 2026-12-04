@@ -330,3 +330,43 @@ div.files-video-preview {
   object-fit: contain;
   outline: none;
 }
+
+/* Reading options for a rendered Markdown file: label left, one control right, per row. */
+.files-reading-menu {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: max-content;
+  padding: 8px 8px 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--floating-surface, rgb(var(--surface-elevated-rgb)));
+  color: var(--text-primary);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.32);
+  font-size: 12.5px;
+}
+.files-reading-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 28px; }
+.files-reading-label { color: var(--text-secondary); white-space: nowrap; }
+.files-reading-stepper,
+.files-reading-seg { display: flex; align-items: center; gap: 2px; }
+.files-reading-menu .files-reading-btn {
+  display: inline-grid;
+  place-items: center;
+  min-width: 28px;
+  height: 28px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+.files-reading-menu .files-reading-btn svg { display: block; width: 14px; height: 14px; }
+.files-reading-menu .files-reading-stepper .files-reading-btn:not(.files-reading-value) { padding: 0; }
+.files-reading-menu .files-reading-value { min-width: 48px; color: var(--text-primary); }
+.files-reading-menu .files-reading-btn:hover:not(:disabled),
+.files-reading-menu .files-reading-btn:focus-visible { outline: none; color: var(--text-primary); background: var(--ui-hover); }
+.files-reading-menu .files-reading-btn.on { color: var(--text-primary); background: color-mix(in srgb, var(--text-primary) 9%, transparent); }
+.files-reading-menu .files-reading-btn:disabled { opacity: 0.4; cursor: default; }

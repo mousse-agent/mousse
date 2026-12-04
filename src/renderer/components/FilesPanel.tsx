@@ -24,6 +24,8 @@ import { isAssetView, isBinaryContent, isDocumentView, languageForPath, viewKind
 import { DocumentViewer } from './documents/DocumentViewer'
 import { applyEditorTheme, MOUSSE_EDITOR_THEME } from '../utils/monacoTheme'
 import { MarkdownDocumentEditor } from './editors/MarkdownDocumentEditor'
+import { clampReadingZoom, parseReadingMargin, parseReadingZoom, READING_MARGIN_SIZE, stepReadingZoom } from './editors/markdownReading'
+import { MarkdownReadingMenu } from './MarkdownReadingMenu'
 import type { MarkdownEditorViewMode } from './editors/markdownEditorState'
 import { FileTree, FileTreeToolbar } from './FileTree'
 import { FileTreeMemories } from './fileTreeState'
@@ -181,16 +183,22 @@ function assetSignature(data: ArrayLike<number>, mimeType: string): string {
   return `${mimeType}:${data.length}:${hash}`
 }
 
-/** An on/off choice kept in this computer's storage under `key`; a new key reads its own stored value. */
-function useStoredFlag(key: string, fallback: boolean): [boolean, (value: boolean) => void] {
-  const [chosen, setChosen] = useState<Record<string, boolean>>({})
-  const stored = window.localStorage.getItem(key)
-  const value = chosen[key] ?? (stored === null ? fallback : stored === '1')
-  const set = useCallback((next: boolean) => {
-    window.localStorage.setItem(key, next ? '1' : '0')
+/** A choice kept in this computer's storage under `key`, or null when none is stored; a new key reads its own. */
+function useStoredText(key: string): [string | null, (value: string) => void] {
+  const [chosen, setChosen] = useState<Record<string, string>>({})
+  const value = chosen[key] ?? window.localStorage.getItem(key)
+  const set = useCallback((next: string) => {
+    window.localStorage.setItem(key, next)
     setChosen((current) => ({ ...current, [key]: next }))
   }, [key])
   return [value, set]
+}
+
+/** An on/off choice kept in this computer's storage under `key`. */
+function useStoredFlag(key: string, fallback: boolean): [boolean, (value: boolean) => void] {
+  const [stored, setStored] = useStoredText(key)
+  const set = useCallback((next: boolean) => setStored(next ? '1' : '0'), [setStored])
+  return [stored === null ? fallback : stored === '1', set]
 }
 
 /** The folders and name of an open file, from the thread's folder name down; an absolute path is named in full. */
@@ -270,6 +278,15 @@ export function FilesPanel({ showing = true }: FilesPanelProps) {
   const [markdownViews, setMarkdownViews] = useState<Record<string, MarkdownEditorViewMode>>({})
   /** The file tree beside an open file. Off by default: the file gets the panel's whole width. */
   const [wordWrap, setWordWrap] = useStoredFlag(profilePreferenceKey(profileId, 'mousse:files-word-wrap'), true)
+  const [storedReadingZoom, setStoredReadingZoom] = useStoredText(profilePreferenceKey(profileId, 'mousse:files-markdown-zoom'))
+  const [storedReadingMargin, setStoredReadingMargin] = useStoredText(profilePreferenceKey(profileId, 'mousse:files-markdown-margin'))
+  const readingZoom = parseReadingZoom(storedReadingZoom)
+  const readingMargin = parseReadingMargin(storedReadingMargin)
+  const setReadingZoom = (zoom: number) => setStoredReadingZoom(String(clampReadingZoom(zoom)))
+  // Ctrl and the wheel step from the zoom of this render; one stable callback keeps the preview's listener in place.
+  const stepZoomRef = useRef<(direction: 1 | -1) => void>(() => {})
+  stepZoomRef.current = (direction) => setReadingZoom(stepReadingZoom(readingZoom, direction))
+  const onReadingZoomStep = useCallback((direction: 1 | -1) => stepZoomRef.current(direction), [])
   /** Images show at their own size instead of fitted to the panel. */
   const [imageActualSize, setImageActualSize] = useState(false)
   const [imageSizes, setImageSizes] = useState<Record<string, { width: number; height: number }>>({})
@@ -1015,6 +1032,7 @@ export function FilesPanel({ showing = true }: FilesPanelProps) {
     else setPreview((state) => ({ ...state, [selectedKey]: next }))
   }
   const showsSource = ready && rendered !== true && !isAssetView(selected!.kind)
+  const readsMarkdown = rendered === true && selected?.kind === 'markdown'
   const imageSize = selected?.kind === 'image' && selectedKey ? imageSizes[selectedKey] : undefined
   const selectedLocation = selected && !selected.target.root && isAbsolutePath(selected.target.path)
     ? selected.target.path : selectedPath
@@ -1107,7 +1125,9 @@ export function FilesPanel({ showing = true }: FilesPanelProps) {
             {rendered !== null && <BarButton label={rendered ? 'Show source' : 'Show preview'} onClick={() => setRendered(!rendered)}>
               {rendered ? <Code2 size={14} strokeWidth={2} /> : <Eye size={14} strokeWidth={2} />}
             </BarButton>}
-            {showsSource && <BarButton label="Wrap lines" pressed={wordWrap} onClick={() => setWordWrap(!wordWrap)}>
+            {readsMarkdown && <MarkdownReadingMenu zoom={readingZoom} margin={readingMargin}
+              onZoomChange={setReadingZoom} onMarginChange={setStoredReadingMargin} />}
+            {(showsSource || readsMarkdown) && <BarButton label="Wrap lines" pressed={wordWrap} onClick={() => setWordWrap(!wordWrap)}>
               <WrapText size={14} strokeWidth={2} />
             </BarButton>}
             {folderPath && <BarButton label="Show in folder" onClick={showInFolder}><FolderOpen size={14} strokeWidth={2} /></BarButton>}
@@ -1150,7 +1170,7 @@ export function FilesPanel({ showing = true }: FilesPanelProps) {
           </div>
           : selected && selected.kind === 'video' && selected.assetUrl ? <div className="files-asset-preview files-video-preview"><video key={selected.assetUrl} src={selected.assetUrl} controls playsInline preload="metadata" /></div>
           : selected?.binary ? <div className="files-editor-empty">Binary files cannot be edited.</div>
-          : selected && selected.kind === 'markdown' && !(selectedKey && positions[selectedKey]) ? <MarkdownDocumentEditor key={selectedKey} path={selectedKey ?? selected.path} keepModel value={selected.content} readOnly={lacksWorkspaceBinding(selected)} onChange={updateContent} onSave={() => void flushPath(selectedKey)} onEditorMount={onMarkdownMount} showViewTabs={false} wordWrap={wordWrap} minimap={false} viewMode={(selectedKey && markdownViews[selectedKey]) || 'preview'} onViewModeChange={(mode) => selectedKey && setMarkdownViews((views) => ({ ...views, [selectedKey]: mode }))} aria-label={selected.path} />
+          : selected && selected.kind === 'markdown' && !(selectedKey && positions[selectedKey]) ? <MarkdownDocumentEditor key={selectedKey} path={selectedKey ?? selected.path} keepModel value={selected.content} readOnly={lacksWorkspaceBinding(selected)} onChange={updateContent} onSave={() => void flushPath(selectedKey)} onEditorMount={onMarkdownMount} showViewTabs={false} wordWrap={wordWrap} previewZoom={readingZoom} onPreviewZoomStep={onReadingZoomStep} previewMargin={READING_MARGIN_SIZE[readingMargin]} minimap={false} viewMode={(selectedKey && markdownViews[selectedKey]) || 'preview'} onViewModeChange={(mode) => selectedKey && setMarkdownViews((views) => ({ ...views, [selectedKey]: mode }))} aria-label={selected.path} />
           : selected && selected.kind === 'html' && selectedPreview ? <iframe className="files-asset-preview files-html-preview" srcDoc={selected.content} sandbox="" title={`HTML preview: ${selected.path}`} />
           : selected ? <div className="files-monaco-editor"><Editor path={selectedKey ?? selected.path} value={selected.content} language={languageForPath(selected.path, availableLanguageIds)} theme={MOUSSE_EDITOR_THEME} keepCurrentModel beforeMount={beforeMount} onMount={onMount} onChange={(value) => updateContent(value ?? '')} options={{ readOnly: lacksWorkspaceBinding(selected), automaticLayout: true, bracketPairColorization: { enabled: true }, matchBrackets: 'always', minimap: { enabled: false }, lineNumbers: 'on', scrollBeyondLastLine: false, fontFamily: codeFont, ariaLabel: selected.path, fontSize: 13, tabSize: 2, detectIndentation: true, wordWrap: wordWrap ? 'on' : 'off' }} /></div>
           : !filesRoot && !filesRootLoading && (filesRootUnavailable || (!remote && projectId)) ?<div className="files-editor-empty">The thread’s folder is unavailable.</div>
