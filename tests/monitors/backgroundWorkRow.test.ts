@@ -237,6 +237,8 @@ describe('the island', () => {
     // Folded, the command stays in place (hidden) so it can grow open and fold shut.
     const full = (title: string) => lineOf(title).querySelector('.bgi-line-full[data-open]')
     expect(full('Measure folder sizes')).toBeNull()
+    // Nothing is built for a command until it is first opened.
+    expect(lineOf('Measure folder sizes').querySelector('.bgi-line-full')!.textContent).toBe('')
     // A hold runs no command: nothing to open.
     expect(lineOf('review').querySelector('button.bgi-line-main')).toBeNull()
 

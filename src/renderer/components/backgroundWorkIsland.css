@@ -455,7 +455,7 @@ button.bgi-line-main:active {
   min-width: 0;
 }
 
-/* Wraps rather than cut a name short; past two lines, the line's tooltip has the rest. */
+/* Wraps rather than cut a name short; past two lines, its tooltip has the rest. */
 .bgi-line-title {
   display: -webkit-box;
   min-width: 0;

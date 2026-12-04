@@ -186,12 +186,15 @@ function IslandLine({ line, now, expanded, onExpand }: { line: BackgroundLine; n
   const status = lineStatus(line)
   const expands = !line.open && !!line.command
   const commandId = `bgi-command-${line.key}`
+  // The whole command is built (and coloured) only once it is first opened; it then stays, so it can fold shut.
+  const [opened, setOpened] = useState(expanded)
+  if (expanded && !opened) setOpened(true)
   const body = (
     <>
       <WorkRing line={line} size={30} now={now} />
       <span className="bgi-line-text">
         <span className="bgi-line-heading">
-          <span className="bgi-line-title">{line.title}</span>
+          <span className="bgi-line-title" title={line.title}>{line.title}</span>
           {line.detail && <span className="bgi-line-detail">{line.detail}</span>}
         </span>
         {line.command && !expanded
@@ -243,7 +246,7 @@ function IslandLine({ line, now, expanded, onExpand }: { line: BackgroundLine; n
       {expands && (
         <div className="bgi-line-full" id={commandId} data-open={expanded || undefined}>
           <div className="bgi-line-full-inner">
-            <BackgroundCommandBlock command={line.command!} copy={false} />
+            {opened && <BackgroundCommandBlock command={line.command!} copy={false} />}
           </div>
         </div>
       )}
