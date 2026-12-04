@@ -4,7 +4,9 @@ import { DomainRpcError } from '../../protocol/domainRegistry'
 import { Channel, fromWireError, type EngineStream } from '../../netEngine/session/transport'
 import { engineLimits } from '../../netEngine/limits'
 import type { EngineMessage } from '../../netEngine/session/frame'
-import type { BotViewMessage, BotViewWatch } from '../remote/RemoteBotBrowsers'
+import { REMOTE_VIEW_PART_BYTES, type BotViewMessage, type BotViewWatch } from '../remote/RemoteBotBrowsers'
+import { FrameAssembler, type AssembledFrame } from '../../netEngine/session/viewFrames'
+import { MMS_PROTOCOL_MAX_FRAME_EVENT_BYTES } from '../../protocol/types'
 import { qualifyBotResult } from './botIds'
 import { computerConnecting, computerOffline, statusRefusal, type ComputerRef } from './computerErrors'
 import type { ComputerStatus } from '../../../shared/netEngine/computerStatus'
@@ -33,11 +35,13 @@ export interface BotViewWindow {
   lifetime?: AbortSignal
 }
 
-interface Assembling {
-  event: Extract<BotViewMessage, { t: 'update' }>['event']
-  left: number
-  parts: Uint8Array[]
-}
+type UpdateEvent = Extract<BotViewMessage, { t: 'update' }>['event']
+
+/**
+ * The most a picture may take while it is put back together: no more than a window's frame event carries (in base64
+ * that is a third more, so nothing a window could show is cut), in parts of the bot's computer's size.
+ */
+const ASSEMBLY_LIMITS = { maxBytes: MMS_PROTOCOL_MAX_FRAME_EVENT_BYTES, maxParts: Math.ceil(MMS_PROTOCOL_MAX_FRAME_EVENT_BYTES / REMOTE_VIEW_PART_BYTES) }
 
 interface View {
   key: string
@@ -48,7 +52,8 @@ interface View {
   window: BotViewWindow
   channel: Channel
   answers: Array<{ resolve(view: { browser: BotBrowserView }): void; reject(error: unknown): void; timer: ReturnType<typeof setTimeout> }>
-  assembling?: Assembling
+  /** The picture coming in parts; a view that opens again starts with none. */
+  assembling: FrameAssembler<UpdateEvent>
   ended: boolean
   /** Ended by this side (unwatched, the window gone): the window is not told it stalled. */
   closing: boolean
@@ -179,7 +184,7 @@ export class RemoteBotViews {
   }
 
   private start(key: string, window: BotViewWindow, node: NodeId, botId: string, watchId: string, stream: EngineStream): View {
-    const view: View = { key, node, botId, watchId, window, channel: new Channel(stream), answers: [], ended: false, closing: false, resumes: 0, frames: 0, bytes: 0, startedAt: Date.now() }
+    const view: View = { key, node, botId, watchId, window, channel: new Channel(stream), answers: [], assembling: new FrameAssembler(ASSEMBLY_LIMITS), ended: false, closing: false, resumes: 0, frames: 0, bytes: 0, startedAt: Date.now() }
     this.views.set(key, view)
     view.channel.onMessage((message) => this.heard(view, message))
     view.channel.onEnd((reason) => this.end(view, reason ?? view.endReason ?? 'peer_offline'))
@@ -196,6 +201,8 @@ export class RemoteBotViews {
   private heard(view: View, message: EngineMessage): void {
     if (view.ended) return
     const header = message.header as BotViewMessage
+    // A picture's parts come right after its head: any other message means the one in progress is not whole.
+    if (header.t !== 'part') view.assembling.reset()
     switch (header.t) {
       case 'view': {
         view.resumes = 0
@@ -223,33 +230,25 @@ export class RemoteBotViews {
           this.deliver(view, event)
           return
         }
-        view.assembling = { event: header.event, left: parts - 1, parts: [...message.parts.slice(0, 1)] }
-        if (view.assembling.left <= 0) this.assembled(view)
+        this.assembled(view, view.assembling.start(header.event, parts, message.parts[0]))
         return
       }
       case 'end':
         view.endReason = typeof header.reason === 'string' ? header.reason : undefined
         return
-      case 'part': {
-        const assembling = view.assembling
-        if (!assembling || !message.parts[0]) return
-        assembling.parts.push(message.parts[0])
-        assembling.left -= 1
-        if (assembling.left <= 0) this.assembled(view)
+      case 'part':
+        this.assembled(view, view.assembling.push(message.parts[0]))
         return
-      }
       default:
         return
     }
   }
 
-  private assembled(view: View): void {
-    const assembling = view.assembling!
-    view.assembling = undefined
-    const bytes = Buffer.concat(assembling.parts.map((part) => Buffer.from(part.buffer, part.byteOffset, part.byteLength)))
+  private assembled(view: View, frame: AssembledFrame<UpdateEvent> | undefined): void {
+    if (!frame) return
     view.frames += 1
-    view.bytes += bytes.length
-    this.deliver(view, { ...assembling.event, frame: { ...assembling.event.frame!, data: bytes.toString('base64') } })
+    view.bytes += frame.bytes.length
+    this.deliver(view, { ...frame.meta, frame: { ...frame.meta.frame!, data: frame.bytes.toString('base64') } })
   }
 
   private deliver(view: View, event: Omit<BotBrowserFrameEvent, 'botId'>): void {
@@ -264,6 +263,8 @@ export class RemoteBotViews {
   private end(view: View, reason?: string): void {
     if (view.ended) return
     view.ended = true
+    // A picture still in parts is dropped: only a whole one is ever shown.
+    view.assembling.reset()
     if (this.views.get(view.key) === view) this.views.delete(view.key)
     view.release?.()
     // The other side ended the view: this side's half ends too, so neither helper keeps the stream's place.
