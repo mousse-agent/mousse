@@ -29,7 +29,8 @@ function lane(top: number) {
   element.getBoundingClientRect = () => ({ top: 0, bottom: 500, height: 500, left: 0, right: 400, width: 400, x: 0, y: 0, toJSON: () => ({}) })
   element.scrollTop = top
   const smooth: number[] = []
-  element.scrollTo = ((options: ScrollToOptions) => { smooth.push(options.top!) }) as typeof element.scrollTo
+  const instant: number[] = []
+  element.scrollTo = ((options: ScrollToOptions) => { (options.behavior === 'smooth' ? smooth : instant).push(options.top!) }) as typeof element.scrollTo
   /** A row at `at` px from the transcript's top, 40px tall. */
   const row = (at: number) => {
     const child = document.createElement('article')
@@ -46,7 +47,7 @@ function lane(top: number) {
     element.scrollTop = smooth.at(-1)!
     element.dispatchEvent(new Event('scrollend'))
   }
-  return { element, smooth, row, arrive }
+  return { element, smooth, instant, row, arrive }
 }
 
 const flush = () => new Promise<void>((resolve) => { setTimeout(resolve, 0) })
@@ -103,6 +104,21 @@ describe('jumpToMessage', () => {
     await Promise.all([older, newer])
     expect(first.classList.contains(SHOWN_CLASS)).toBe(false)
     expect(second.classList.contains(SHOWN_CLASS)).toBe(true)
+  })
+
+  it('a newer jump to a message already in place stops the older smooth scroll, so it stays in view', async () => {
+    const chat = lane(30_000)
+    const far = chat.row(2_000)
+    const older = jumpToMessage(chat.element, far)
+    await flush()
+    // The older jump hopped to 2,270 and is scrolling on; a row centred there needs no scroll of its own.
+    const here = chat.row(2_500)
+    await jumpToMessage(chat.element, here)
+    expect(chat.instant).toEqual([2_270])
+    expect(here.classList.contains(SHOWN_CLASS)).toBe(true)
+    chat.element.dispatchEvent(new Event('scrollend'))
+    await older
+    expect(far.classList.contains(SHOWN_CLASS)).toBe(false)
   })
 
   it('the light and the dimming go out on their own', async () => {

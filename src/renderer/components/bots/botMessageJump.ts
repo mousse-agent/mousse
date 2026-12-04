@@ -112,6 +112,9 @@ export async function jumpToMessage(lane: HTMLElement, element: HTMLElement): Pr
       lane.scrollTo({ top: target, behavior: 'smooth' })
       await settled
     }
+  } else if (typeof lane.scrollTo === 'function') {
+    // Already in place: stops an older jump's smooth scroll, which would carry this message away.
+    lane.scrollTo({ top: lane.scrollTop, behavior: 'instant' })
   }
   if (jumps.get(lane) !== jump || !element.isConnected) return
   light(lane, element)
