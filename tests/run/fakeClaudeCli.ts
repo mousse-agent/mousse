@@ -142,6 +142,10 @@ export class FakeClaudeProcess {
   stoppedTasks: string[] = []
   /** `stopTask` rejects (the task ended or is unknown to Claude Code). */
   stopTaskFails = false
+  /** `stopTask` answers once this settles; a promise that never settles is a stop Claude Code never answers. */
+  stopTaskGate: Promise<void> = Promise.resolve()
+  /** A task `stopTask` stopped is reported `stopped`, as Claude Code does; false: Claude Code took the stop but never reports it. */
+  stopTaskReports = true
   /** The ids `cancelAsyncMessage` was asked to drop, in order. */
   readonly cancelAsyncCalls: string[] = []
   /** Whether the process has `cancelAsyncMessage` (an older Claude Code has no per-message cancel). */
@@ -416,8 +420,9 @@ export class FakeClaudeProcess {
       },
       stopTask: async (taskId: string) => {
         this.stoppedTasks.push(taskId)
+        await this.stopTaskGate
         if (this.stopTaskFails) throw new Error(`no task ${taskId}`)
-        if (this.liveTasks.has(taskId)) this.emit({ ...notification(taskId, 'stopped'), tool_use_id: this.taskToolIds.get(taskId) })
+        if (this.stopTaskReports && this.liveTasks.has(taskId)) this.emit({ ...notification(taskId, 'stopped'), tool_use_id: this.taskToolIds.get(taskId) })
       },
       // Like the real process: a message still in the queue is dropped (true); one a turn already took is not (false).
       cancelAsyncMessage: async (uuid: string) => {

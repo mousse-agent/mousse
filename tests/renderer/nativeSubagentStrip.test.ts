@@ -13,7 +13,8 @@ import { TitleBarNav } from '../../src/renderer/components/TitleBarNav'
 import { setThreadPathInTitleBar } from '../../src/renderer/lib/threadPathSetting'
 import { useAppStore } from '../../src/renderer/stores/appStore'
 import { useNativeSubagentViewStore } from '../../src/renderer/stores/nativeSubagentViewStore'
-import { PROVIDER_BACKGROUND_ID, backgroundHeadline, type ProviderBackgroundTask, type ThreadBackgroundWork } from '../../src/shared/backgroundWork'
+import { PROVIDER_BACKGROUND_ID, backgroundHeadline, providerTaskStopId, type ProviderBackgroundTask, type ThreadBackgroundWork } from '../../src/shared/backgroundWork'
+import { islandNote, lineRing } from '../../src/renderer/components/BackgroundWorkIsland'
 import type { SubagentCardModel } from '../../src/renderer/chat/adapters/subagentCards'
 import type { AgentActivityItem } from '../../src/shared/agentActivity'
 import type { ChatMessage, Project, Thread } from '../../src/shared/types'
@@ -114,6 +115,61 @@ describe('the provider background tasks, by name', () => {
     // Stopping it would end the native subagent too.
     const withNative = backgroundLines([], named([shell('b1')]), actions, { native: [nativeCard('n1', 'working')], inheritedProvider: 'claude' })
     expect(withNative.find((line) => line.title === 'run b1')!.stop).toBeUndefined()
+  })
+
+  it('a task the provider can stop on its own has its own Stop, whatever else runs', () => {
+    const stopItem = vi.fn()
+    const stoppable = (id: string): ProviderBackgroundTask => ({ ...shell(id), stoppable: true })
+    const lines = backgroundLines([], named([stoppable('b1'), stoppable('b2')]), { ...actions, stopItem }, { native: [nativeCard('n1', 'working')], inheritedProvider: 'claude' })
+    lines.find((line) => line.title === 'run b2')!.stop!()
+    expect(stopItem).toHaveBeenCalledExactlyOnceWith(providerTaskStopId('b2'))
+    expect(lines.find((line) => line.title === 'run b1')!.stop).toBeDefined()
+  })
+
+  it('a native subagent whose task the provider can stop alone gets that Stop on its own line, shown once', () => {
+    const stopItem = vi.fn()
+    const card = { ...nativeCard('n1', 'working'), native: { ...nativeCard('n1', 'working').native!, taskId: 'a1' } }
+    const lines = backgroundLines([], named([{ ...agent('a1'), stoppable: true }]), { ...actions, stopItem }, { native: [card], inheritedProvider: 'claude' })
+    expect(lines.map((line) => line.title)).toEqual(['Agent n1'])
+    lines[0]!.stop!()
+    expect(stopItem).toHaveBeenCalledExactlyOnceWith(providerTaskStopId('a1'))
+    // Once its stop is on its way, it says so and offers no second Stop.
+    const [stopping] = backgroundLines([], named([{ ...agent('a1'), stopping: true }]), actions, { native: [card], inheritedProvider: 'claude' })
+    expect(stopping!.note).toBe('Stopping')
+    expect(stopping!.stop).toBeUndefined()
+  })
+
+  it('a native subagent whose task finished says so, and a finished agent no native line stands for keeps its own line', () => {
+    const running = { ...nativeCard('n2', 'working'), native: { ...nativeCard('n2', 'working').native!, taskId: 'a2' } }
+    const ended = { ...nativeCard('n1', 'working'), native: { ...nativeCard('n1', 'working').native!, taskId: 'a1' } }
+    const work = named([{ ...agent('a1'), ended: true }, agent('a2')])
+    // a1's tool call has not settled yet, but Claude says its task ended.
+    const both = backgroundLines([], work, actions, { native: [ended, running], inheritedProvider: 'claude' })
+    expect(both.map((line) => [line.title, line.note, line.finished])).toEqual([['Agent n1', 'Finished, not read yet', true], ['Agent n2', 'Working', undefined]])
+    // Only a2's native line runs: a1 is kept on its own line, a2 is shown once.
+    const lines = backgroundLines([], work, actions, { native: [running], inheritedProvider: 'claude' })
+    expect(lines.map((line) => [line.title, line.note])).toEqual([['Agent n2', 'Working'], ['look into a1', 'Finished, not read yet']])
+    expect(backgroundHeadline(stripCounts(work, 0, 1, ['a2']))).toBe('Waiting on 2 subagents')
+    // A native line with no task id could be any agent task: they are all taken as listed.
+    const unknown = backgroundLines([], work, actions, { native: [nativeCard('n3', 'working')], inheritedProvider: 'claude' })
+    expect(unknown.map((line) => line.title)).toEqual(['Agent n3'])
+    expect(backgroundHeadline(stripCounts(work, 0, 1))).toBe('Waiting on 1 subagent')
+  })
+
+  it('a task whose stop is on its way says so and has no Stop', () => {
+    const [line] = backgroundLines([], named([{ ...shell('b1'), stopping: true }, shell('b2')]), actions)
+    expect(line!.note).toBe('Stopping')
+    expect(line!.stop).toBeUndefined()
+  })
+
+  it('a finished task says it waits to be read, stops spinning, and has no Stop', () => {
+    const [line] = backgroundLines([], named([{ ...shell('b1'), ended: true }]), actions)
+    expect(line!.note).toBe('Finished, not read yet')
+    expect(islandNote(line!)).toBe('Finished, not read yet')
+    expect(lineRing(line!, Date.now()).spin).toBe(false)
+    expect(line!.stop).toBeUndefined()
+    // Still owed: the thread waits for it, so it still counts.
+    expect(backgroundHeadline(stripCounts(named([{ ...shell('b1'), ended: true }]), 0, 0))).toBe('Waiting on 1 command')
   })
 
   it('the island above the composer lists each task by its description', async () => {

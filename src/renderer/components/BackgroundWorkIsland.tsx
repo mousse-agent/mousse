@@ -30,6 +30,8 @@ export function lineRing(line: BackgroundLine, now: number): { tone: RingTone; s
     return { tone: 'wake', spin: false, left: Math.min(1, Math.max(0, left)) }
   }
   if (mark.kind === 'schedule') return { tone: 'schedule', spin: false }
+  // Nothing of it runs any more: a still, full ring.
+  if (line.finished) return { tone: mark.kind === 'command' ? 'command' : 'monitor', spin: false }
   return { tone: mark.kind === 'command' ? 'command' : 'monitor', spin: true }
 }
 
@@ -49,9 +51,12 @@ export function lineTime(line: BackgroundLine, now: number | undefined): string 
   return null
 }
 
-/** The words after a line's title on the closed island: a subagent's state, a wake-up's or a job's time, else its kind. */
+/**
+ * The words after a line's title on the closed island: a subagent's state, a wake-up's or a job's time, that a task
+ * finished, else its kind.
+ */
 export function islandNote(line: BackgroundLine): string {
-  return (line.mark.kind === 'avatar' || line.mark.kind === 'wake' || line.mark.kind === 'schedule') && line.note ? line.note : line.kind
+  return (line.mark.kind === 'avatar' || line.mark.kind === 'wake' || line.mark.kind === 'schedule' || line.finished) && line.note ? line.note : line.kind
 }
 
 /** Most subagents the open list shows before a "N more subagents" line that shows the rest. */

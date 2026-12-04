@@ -118,7 +118,7 @@ import { runningListText, runningNote, type RunningRegistry, type RunningScope, 
 import type { MonitorSummary, ThreadMonitors } from '../monitors/ThreadMonitors'
 import type { ThreadWakes } from '../wakes/ThreadWakes'
 import { PR_WATCH_BACKGROUND_PREFIX, type PullRequestWatchService } from '../git/PullRequestWatchService'
-import { PROVIDER_BACKGROUND_ID, type BackgroundScheduledJob, type ProviderBackgroundTask, type ThreadBackgroundWork } from '../../shared/backgroundWork'
+import { PROVIDER_BACKGROUND_ID, providerTaskOfStopId, type BackgroundScheduledJob, type ProviderBackgroundTask, type ThreadBackgroundWork } from '../../shared/backgroundWork'
 import { oneLineLabel, type ArchiveBlocker, type ArchiveBlockerKind } from '../../shared/archiveBlockers'
 import { agentMessage, AppToolTurns, createAppToolRegistry, type AgentAccessResult, type LacksReport, McpToolError, type BotAppToolDeps, type BotMemoryToolHost, type AgentApprovalResult, type OwnerReplyResult, type AgentArchiveResult, type AgentArchiveOwnResult, type AgentCreatedThread, type AgentRemoteThreadRequest, type AgentRemoteThreadResult, type RemoteProjectCandidate, type AgentQueueCommand, type AgentQueueResult, type AgentScheduleHost, type AgentRunCommandResult, type AgentSendResult, type AgentThreadRequest, type ApprovalRequestInfo, type AppToolHost, type RemoteThreadsHost, type AppToolTurn, type McpCaller, type QueueSnapshot, type ToolRegistry, userMcpProxy } from '../run/mcp/appTools'
 import { AGENT_THREAD_COMMAND, AGENT_THREAD_CREATED_ACTION, AGENT_THREAD_REPAIR_WINDOW_MS, agentThreadFingerprint, readAgentThreadReceipt, type AgentThreadIntent } from './agentThreadIntent'
@@ -2329,6 +2329,8 @@ export class OrchestratorService extends EventEmitter {
    */
   async stopBackground(threadId: string, id: string): Promise<boolean> {
     if (id === PROVIDER_BACKGROUND_ID) return this.providerBackground.has(threadId) ? this.stopProviderWork(threadId) : false
+    const taskId = providerTaskOfStopId(id)
+    if (taskId !== undefined) return this.stopProviderTask(threadId, taskId)
     if (id === `${PR_WATCH_BACKGROUND_PREFIX}${threadId}`) return Boolean(this.pullRequestWatch?.stopAgentWatch(threadId).wasWatching)
     if (this.threadWakes?.cancel(threadId, id)) return true
     return Boolean(this.monitors?.stopByPerson(threadId, id))
@@ -5059,6 +5061,23 @@ export class OrchestratorService extends EventEmitter {
       const message = error instanceof Error ? error.message : String(error)
       console.warn('provider stop failed', { threadId, error: message })
       this.noteProviderNotice(threadId, `Stop could not end everything this chat started. ${message}`)
+      return false
+    }
+  }
+
+  /**
+   * Stops one of the provider's background tasks for the thread, one it listed as stoppable, leaving its process and
+   * other work running. False when it is not such a task now, or the stop failed (said in the thread). Never throws.
+   */
+  private async stopProviderTask(threadId: string, taskId: string): Promise<boolean> {
+    if (!this.providerBackgroundTasks.get(threadId)?.some((task) => task.id === taskId && task.stoppable)) return false
+    try {
+      return (await this.harness.stopBackgroundTask?.(threadId, taskId)) === 'stopped'
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      console.warn('provider task stop failed', { threadId, taskId, error: message })
+      void this.noteThreadUpdate(threadId, `A background task could not be stopped. ${message}`, { messageId: `provider-task-stop-${randomUUID()}`, kind: 'warning' })
+        .catch((noteError: unknown) => console.warn('provider task stop notice could not be written', { threadId, error: noteError instanceof Error ? noteError.message : String(noteError) }))
       return false
     }
   }

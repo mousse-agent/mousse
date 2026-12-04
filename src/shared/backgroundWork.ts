@@ -67,6 +67,23 @@ export interface ProviderBackgroundTask {
   kind: ProviderTaskKind
   /** The provider's short description of it ("Run the tests"); may be empty. */
   description: string
+  /** It finished, but its agent has not read its result yet: the thread still waits for that. */
+  ended?: true
+  /** It can be stopped on its own (`providerTaskStopId`), leaving the provider's other work running. */
+  stoppable?: true
+  /** Its stop was asked for and the provider took it; it has not reported the task stopped yet. */
+  stopping?: true
+}
+
+/** The id `threads.stopBackground` takes to stop one provider task, leaving the provider's other work running. */
+export function providerTaskStopId(taskId: string): string {
+  return `${PROVIDER_BACKGROUND_ID}:${taskId}`
+}
+
+/** The provider task a `threads.stopBackground` id names, or undefined when it names none. */
+export function providerTaskOfStopId(id: string): string | undefined {
+  const prefix = `${PROVIDER_BACKGROUND_ID}:`
+  return id.startsWith(prefix) && id.length > prefix.length ? id.slice(prefix.length) : undefined
 }
 
 /** The kind of a provider task from the provider's own type name (`local_bash`, `local_agent`, ...). */

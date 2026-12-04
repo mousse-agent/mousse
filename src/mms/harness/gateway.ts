@@ -293,6 +293,11 @@ export interface HarnessGateway {
   stopThread(threadId: string, instanceId?: string, waitForExit?: boolean): Promise<'stopped' | 'not_active'>
   stopNativeHelpers(instanceId: string, threadId: string, tasks: ReadonlyArray<{ callId: string; taskId?: string }>): Promise<void> | undefined
   /**
+   * Stops one background task of a thread's process (`ProviderAdapter.stopBackgroundTask`) on whichever instance runs
+   * it, leaving the process and its other work running. 'stopped' when one did.
+   */
+  stopBackgroundTask?(threadId: string, taskId: string): Promise<'stopped' | 'not_active'>
+  /**
    * Stops one native helper of `hostThreadId`'s run on the instance that runs it (`ProviderAdapter.stopNativeHelper`).
    * `unsupported`: that instance's runtime cannot stop a single helper.
    */
@@ -2328,6 +2333,15 @@ export class Harness implements HarnessGateway {
       waitForExit && adapter.stopThreadAndWait ? adapter.stopThreadAndWait(threadId) : adapter.stopThread?.(threadId)))
     const failed = results.find((result): result is PromiseRejectedResult => result.status === 'rejected')
     if (results.some((result) => result.status === 'fulfilled' && result.value === 'stopped')) return 'stopped'
+    if (failed) throw failed.reason
+    return 'not_active'
+  }
+
+  async stopBackgroundTask(threadId: string, taskId: string): Promise<'stopped' | 'not_active'> {
+    // A runtime replaced by a settings change keeps running what it started: its tasks are stopped there.
+    const results = await Promise.allSettled([...this.records.values(), ...this.retired].map((record) => record.runtime.adapter.stopBackgroundTask?.(threadId, taskId)))
+    if (results.some((result) => result.status === 'fulfilled' && result.value === 'stopped')) return 'stopped'
+    const failed = results.find((result): result is PromiseRejectedResult => result.status === 'rejected')
     if (failed) throw failed.reason
     return 'not_active'
   }
