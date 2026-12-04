@@ -111,12 +111,12 @@ function render(px: number) {
     }
     return { total: buttons.length, overLater, misses }
   },
-  /** The reply's width, its applet's, and the widest bubble's (the table reply). */
+  /** The reply's width, its applet's, and a bubble that fills its width (the long text reply; a table reply may take the whole width). */
   addApplet: async () => { shown = [...MESSAGES, WITH_APPLET]; await useBotsStore.getState().loadChat(bot.id) },
   applet: () => ({
     reply: article('m6').getBoundingClientRect().width,
     applet: article('m6').querySelector('.mousse-applet-preview')!.getBoundingClientRect().width,
-    bubble: article('m4').querySelector('.bot-bubble')!.getBoundingClientRect().width
+    bubble: article('m2').querySelector('.bot-bubble')!.getBoundingClientRect().width
   }),
   errors: () => errors,
   unmount: () => root.unmount()
