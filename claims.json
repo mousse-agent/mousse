@@ -180,20 +180,6 @@
       "expiresAt": "2026-12-03T13:13:24.524Z"
     },
     {
-      "task": "sidebar-group-by-status",
-      "session": "Animatrix-afb3d6",
-      "machine": "Animatrix",
-      "branch": "sidebar-group-by-status",
-      "paths": [
-        "src/renderer/components/ThreadsSidebar.tsx",
-        "src/renderer/components/sidebar/ThreadFilterBar.tsx",
-        "src/renderer/stores/appStore.ts",
-        "src/renderer/styles/threads-sidebar.css"
-      ],
-      "claimedAt": "2026-12-04T05:38:16.839Z",
-      "expiresAt": "2026-12-04T07:38:16.839Z"
-    },
-    {
       "task": "stop-native-helpers-on-model-change",
       "session": "Animatrix-b3f991",
       "machine": "Animatrix",
