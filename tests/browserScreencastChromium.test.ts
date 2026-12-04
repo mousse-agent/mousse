@@ -80,11 +80,13 @@ describe.skipIf(!chrome.ok)('what a page that repaints a little costs a watched 
       expect(caret.afterFirstFiveSeconds).toBeLessThanOrEqual(3)
       expect(caret.pictures).toBeLessThanOrEqual(15)
       expect(caret.base64CharsPerSecond).toBeLessThan(caret.averagePictureChars)
-      // The clock: one picture a tick, the screencast never started again, and stills only after the first ticks.
+      // The clock: one picture a tick, the screencast never started again, and stills only after the first ticks. The
+      // first still waits 150 ms and each replaced one doubles the wait, so it takes one more still than a 300 ms start
+      // before the wait outgrows a tick.
       expect(clock.screencastStarts).toBe(1)
       expect(clock.pictures).toBeGreaterThanOrEqual(15)
-      expect(clock.pictures).toBeLessThanOrEqual(20 + 4)
-      expect(clock.sharp).toBeLessThanOrEqual(3)
+      expect(clock.pictures).toBeLessThanOrEqual(20 + 5)
+      expect(clock.sharp).toBeLessThanOrEqual(4)
       expect(clock.afterFirstFiveSeconds).toBeLessThanOrEqual(16)
       // Each still is checked against its echo with up to three more screenshots, none of them sent.
       expect(clock.screenshots).toBeLessThanOrEqual(3 * 4)
