@@ -1,9 +1,10 @@
-import { useEffect, useState, type RefObject } from 'react'
+import { useEffect, useRef, useState, type RefObject } from 'react'
 import { Globe } from '../../lib/icons'
 import type { ThreadBrowserView as View } from '../../../shared/browser/threadView'
 import { WATCHED_BROWSER_PREVIEW } from '../../../shared/browser/watched'
 import { threadBrowserKit, useThreadBrowser, useThreadBrowserStore, useThreadBrowserStream, useThreadBrowserWatch } from '../../stores/threadBrowserStore'
 import { openSurface } from '../../lib/surfaces'
+import { useAppStore } from '../../stores/appStore'
 import { BrowserPreview } from './BrowserPreview'
 import { WatchedBrowserPane, watchedBrowserStatus, type WatchedBrowserFullScreen, type WatchedBrowserHolding } from './WatchedBrowserPane'
 import './threadBrowser.css'
@@ -43,10 +44,24 @@ export function ThreadBrowserRow({ threadId, active }: { threadId: string; activ
   </div>
 }
 
-/** The open view of the thread's browser, over the panel's tabs, until the person closes it. */
+/**
+ * The open view of the thread's browser, over the panel's tabs, until the person closes it or turns to one of the
+ * panel's own tabs: a tab they pick, or a new one they add, shows its own page, and the agent's view closes.
+ */
 export function ThreadBrowserLayer({ threadId }: { threadId: string }) {
   const paneOpen = useThreadBrowserStore((state) => state.pane === threadId)
   const view = useThreadBrowserStore((state) => state.views[threadId])
+  const activeTab = useAppStore((state) => state.browserActiveTabByThread[threadId] ?? null)
+  // The panel's tab when the agent's view opened over it (Expand may add one first).
+  const openedOver = useRef<string | null | undefined>(undefined)
+  useEffect(() => {
+    if (!paneOpen) {
+      openedOver.current = undefined
+      return
+    }
+    if (openedOver.current === undefined) openedOver.current = activeTab
+    else if (activeTab !== openedOver.current) useThreadBrowserStore.getState().closePane(threadId)
+  }, [paneOpen, activeTab, threadId])
   if (!paneOpen || !view) return null
   return <div className="thread-browser-layer">
     <ThreadBrowserPane threadId={threadId} view={view} label="The agent's browser" />

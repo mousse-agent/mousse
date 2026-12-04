@@ -7,7 +7,7 @@
 import { act, createElement, useRef } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { ThreadBrowserPreview } from '../../src/renderer/components/browser/ThreadBrowserView'
+import { ThreadBrowserLayer, ThreadBrowserPreview } from '../../src/renderer/components/browser/ThreadBrowserView'
 import { surfaceTabItems } from '../../src/renderer/lib/surfaces'
 import { useAppStore } from '../../src/renderer/stores/appStore'
 import { setThreadBrowserTransport, useThreadBrowserStore } from '../../src/renderer/stores/threadBrowserStore'
@@ -115,5 +115,30 @@ describe('the agent\'s browser previewed over a thread\'s chat', () => {
     expect(host.querySelector('.thread-browser-preview-area')).toBeNull()
     expect(watches()).toEqual([])
     expect(calls.map((call) => call.method)).toContain('browser.view.get')
+  })
+
+  it('steps aside for a tab of the panel’s own the person adds or picks, which shows its own page', async () => {
+    useAppStore.setState({ activeThreadId: REMOTE, mainView: 'browser', mainAreaOpen: true, openedSurfaceKinds: ['browser'], browserTabs: [] })
+    // The chat with its preview, and the Browser panel's layer where the agent's browser opens.
+    await act(async () => root.render(createElement('div', null,
+      createElement(Chat, { threadId: REMOTE, remote: true }),
+      createElement(ThreadBrowserLayer, { threadId: REMOTE }))))
+    await settle()
+    await act(async () => button("Expand The agent's browser")!.click())
+    await settle()
+    expect(host.querySelector('.thread-browser-layer')).not.toBeNull()
+    // Add panel, New browser tab: that tab is the person's own, and its page shows, not the agent's.
+    await act(async () => { useAppStore.getState().addBrowserTab(REMOTE) })
+    await settle()
+    expect(host.querySelector('.thread-browser-layer')).toBeNull()
+    expect(useThreadBrowserStore.getState().pane).toBeNull()
+    // Opened again over that tab, then the tab Expand added is picked: it steps aside again.
+    await act(async () => useThreadBrowserStore.getState().openPane(REMOTE))
+    await settle()
+    expect(host.querySelector('.thread-browser-layer')).not.toBeNull()
+    const first = useAppStore.getState().browserTabs.find((tab) => tab.ownerThreadId === REMOTE)!.id
+    await act(async () => useAppStore.getState().setActiveBrowserTab(REMOTE, first))
+    await settle()
+    expect(host.querySelector('.thread-browser-layer')).toBeNull()
   })
 })
