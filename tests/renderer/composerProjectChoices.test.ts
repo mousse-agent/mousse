@@ -421,6 +421,34 @@ describe('the first send of a new chat runs with what the composer shows', () =>
     expect(daemon.calls.some((call) => call[0] === 'setPermissionMode')).toBe(false)
   })
 
+  it('while its thread is made, the chip keeps the mode picked at Send, not the profile default', async () => {
+    await listModels(['remembers'])
+    const { useAppStore } = await import('../../src/renderer/stores/appStore')
+    useAppStore.setState({
+      projects: [project('remembers', { permissionMode: 'full' })],
+      threads: [], activeThreadId: null, messages: [],
+      composerWorkspaceDrafts: { __blank__: { projectId: 'remembers', worktreeEnabled: true } }
+    })
+    const daemon = daemonForSend(threadRow('made', { worktreeEnabled: true, modelOverride: OPUS }))
+    // The thread is made only when the test lets it.
+    const create = bridge.threads.create as (...args: unknown[]) => Promise<Thread>
+    let made!: () => void
+    const held = new Promise<void>((resolve) => { made = resolve })
+    bridge.threads.create = async (...args: unknown[]) => { await held; return create(...args) }
+    await mountComposer()
+    expect(permissionChip()).toBe('Permissions: Full access')
+
+    await send('Fix the parser')
+    // The profile default is Auto-accept edits; the chip still names what this send runs in, and cannot change it.
+    expect(permissionChip()).toBe('Permissions: Full access')
+    expect(host.querySelector<HTMLButtonElement>('.composer-permission-chip')!.disabled).toBe(true)
+
+    made()
+    await settle()
+    expect(daemon.sentWith()).toEqual(['full', 'opus'])
+    expect(permissionChip()).toBe('Permissions: Full access')
+  })
+
   it('a remembered model that is hidden is not shown, and the first send keeps the daemon fallback instead of stamping it back', async () => {
     // Sonnet was remembered, then hidden in Settings → Providers; Claude Code itself is still on.
     await listModels(['remembers'], { sonnetHidden: true })
