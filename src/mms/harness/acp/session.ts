@@ -42,10 +42,16 @@ import type { BotAuthority } from '../../../shared/bots/personal/authority'
 import { acpAgentError, acpQuotaReply, agentCancelledError, promptStopOutcome } from './stopReason'
 import { ONE_SHOT_INSTRUCTION } from '../oneShot/runner'
 
+/** A subagent's role from its launch arguments; empty when they name none. */
+function subagentRole(rawInput: unknown): string {
+  const args = rawInput && typeof rawInput === 'object' ? rawInput as Record<string, unknown> : {}
+  return typeof args.Role === 'string' ? args.Role.trim() : ''
+}
+
 /** The title is generic on agy: its launch arguments name the role and describe the work. */
 function subagentActivity(rawInput: unknown, title: string | undefined, background = false) {
   const args = rawInput && typeof rawInput === 'object' ? rawInput as Record<string, unknown> : {}
-  const role = typeof args.Role === 'string' ? args.Role.trim() : ''
+  const role = subagentRole(rawInput)
   const agentType = typeof args.TypeName === 'string' ? args.TypeName.trim().slice(0, ACTIVITY_DESCRIPTION_CHARS) : ''
   const prompt = typeof args.Prompt === 'string' ? args.Prompt.trim() : ''
   return {
@@ -57,15 +63,19 @@ function subagentActivity(rawInput: unknown, title: string | undefined, backgrou
   }
 }
 
-/** Command activity for ACP shell tools (`run_command`), so backgrounded commands can settle in place. */
-function commandActivity(rawInput: unknown, title: string | undefined) {
+/** A shell tool's command line from its arguments; empty when they carry none. */
+function commandLine(rawInput: unknown): string {
   const args = rawInput && typeof rawInput === 'object' ? rawInput as Record<string, unknown> : {}
-  const raw = typeof args.CommandLine === 'string' ? args.CommandLine.trim()
+  return typeof args.CommandLine === 'string' ? args.CommandLine.trim()
     : typeof args.command === 'string' ? args.command.trim()
       : ''
+}
+
+/** Command activity for ACP shell tools (`run_command`), so backgrounded commands can settle in place. */
+function commandActivity(rawInput: unknown, title: string | undefined) {
   return {
     kind: 'command' as const,
-    command: (raw || title || 'command').slice(0, 1000)
+    command: (commandLine(rawInput) || title || 'command').slice(0, 1000)
   }
 }
 
@@ -1943,7 +1953,14 @@ export class AcpSessions {
       if (event.sessionUpdate === 'tool_call_update' && event.toolCallId && openTools.has(event.toolCallId) && event.status !== 'completed' && event.status !== 'failed') {
         const tracked = openTools.get(event.toolCallId)!
         // A call opened with no arguments (or `{}`) gets them from its first update that has some.
-        if (event.rawInput !== undefined && acpArgs(tracked.rawInput) === undefined) tracked.rawInput = event.rawInput
+        if (event.rawInput !== undefined && acpArgs(tracked.rawInput) === undefined) {
+          tracked.rawInput = event.rawInput
+          // A background command or subagent is named by its command line or role once they arrive.
+          const named = tracked.isInvokeSubagent
+            ? subagentRole(tracked.rawInput).slice(0, ACTIVITY_DESCRIPTION_CHARS)
+            : quirks.backgroundWork === true && tracked.name === 'run_command' ? commandLine(tracked.rawInput).slice(0, 1000) : ''
+          if (named) tracked.description = named
+        }
         // Arguments that arrive late say which tool a use_tool runs, and what a computer use call keeps of them.
         tracked.useToolTarget ??= acpUseToolTarget(tracked.name, tracked.rawInput)
         const cua = acpCuaFields(tracked.name, tracked.rawInput, tracked.useToolTarget)

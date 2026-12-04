@@ -1529,6 +1529,34 @@ describe('ACP sessions', () => {
       expect(sessions.stopThread('t-stop')).toBe('not_active')
     })
 
+    it('names a background command and subagent by the arguments that arrive after their call opened, and by the title when none do', async () => {
+      // Rows: a command and a subagent whose arguments come in a later update, and a command whose arguments never come.
+      const agent = scriptedAgent({
+        prompt: async (_text, ctx) => {
+          await ctx.update({ sessionUpdate: 'tool_call', toolCallId: 'cmd-late', name: 'run_command', title: 'Run command', status: 'pending' })
+          await ctx.update({ sessionUpdate: 'tool_call_update', toolCallId: 'cmd-late', status: 'in_progress', rawInput: { CommandLine: 'npm test' } })
+          await ctx.update({ sessionUpdate: 'tool_call', toolCallId: 'cmd-bare', name: 'run_command', title: 'Run command', status: 'in_progress' })
+          await ctx.update({ sessionUpdate: 'tool_call', toolCallId: 'sub-late', name: 'invoke_subagent', title: 'Run invoke_subagent', status: 'pending' })
+          await ctx.update({ sessionUpdate: 'tool_call_update', toolCallId: 'sub-late', status: 'in_progress', rawInput: { Role: 'Reviewer', Prompt: 'Review it' } })
+          await ctx.update({ sessionUpdate: 'tool_call_update', toolCallId: 'sub-late', status: 'completed' })
+          await ctx.notify('Working in the background.')
+          return 'end_turn'
+        }
+      })
+      const { sessions } = core(agent.connect, { backgroundWork: true })
+      const namedTasks: Array<[string, ProviderBackgroundTask[]]> = []
+      sessions.setLiveHost({ backgroundTasks: (threadId, tasks) => namedTasks.push([threadId, tasks]) })
+
+      await sessions.chat({ threadId: 't-late', cwd: process.cwd(), model: 'default', prompt: 'go', onText: vi.fn() })
+      expect(namedTasks).toEqual([['t-late', expect.arrayContaining([
+        { id: 'cmd-late', kind: 'shell', description: 'npm test' },
+        { id: 'cmd-bare', kind: 'shell', description: 'Run command' },
+        { id: 'sub-late', kind: 'agent', description: 'Reviewer' }
+      ])]])
+      expect(namedTasks[0]![1]).toHaveLength(3)
+      sessions.stopThread('t-late')
+    })
+
     it('records bounded subagent call metadata for Antigravity mcp_mousse_delegate_task calls and keeps drained_turn settled for native background tools', async () => {
       const agent = scriptedAgent({
         prompt: async (_text, ctx) => {
