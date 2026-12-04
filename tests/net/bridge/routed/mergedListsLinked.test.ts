@@ -151,7 +151,7 @@ describe('another computer’s lists over a real link', () => {
               (event) => event.type === 'activity' && event.threadId === t.qualified(thread.id)
             )
             .map((event) => event.data.state)
-        ).toEqual(['completed']),
+        ).toEqual(['waiting', 'completed']),
       { timeout: 20_000 }
     )
   }, 90_000)
