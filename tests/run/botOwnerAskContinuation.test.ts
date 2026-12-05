@@ -13,6 +13,7 @@
  *   second recovery under another key, the same request again.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { ownerChatTurn } from '../../src/mms/bots/activation/BotEngine'
 import { botManifestDigest } from '../../src/mms/bots/grants/compile'
 import { BotMemoryStore } from '../../src/mms/bots/memory/BotMemoryStore'
 import { botItems, saveBotItem } from '../../src/mms/bots/memory/items'
@@ -417,7 +418,7 @@ describe('continuing an owner ask (issue #2541)', () => {
     expect(w.sends).toHaveLength(0)
   })
 
-  it('another bot\'s plain message saves no ask; the owner\'s tap hands that bot\'s saved ask to the named bot, which then does that work', async () => {
+  it('another of the owner\'s bots\' message is the owner\'s; the owner\'s tap hands that bot\'s saved ask to the named bot, which then does that work', async () => {
     const w = await world()
     const ui = (await w.otherBot('UIeeyyy')).botId
     const alpha = w.botId
@@ -443,9 +444,9 @@ describe('continuing an owner ask (issue #2541)', () => {
     await finish(w.f, owner.turn.payload, 'completed', { text: 'Shall I?' })
 
     const report = await w.queuedTurn('botmsg:', alpha)
-    // It acts on the owner's threads as a wake does (docs/plans/bot-turn-capabilities.md, rule 3), but saves no ask of
-    // the owner's: their ask reaches it only by a handoff.
-    expect(refused(await report.call('asks_save', { asks: ['Fix the stop labels'] }))).toMatch(/hands you its saved ask/)
+    // A message from the owner's own bot is handled as the owner's own (docs/bots.md, a message from one of the owner's
+    // own bots); an ask the owner already saved still reaches it only by a handoff.
+    expect(ownerChatTurn(w.f.store.activation(report.id)!)).toBe(true)
     await finish(w.f, report.turn.payload, 'completed', { text: '[SILENT]' })
 
     // A tap on the other choice hands nothing.

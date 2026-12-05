@@ -16,8 +16,12 @@ import { guardMemoryText } from './guard'
  * (`BotMemoryStore.forget`). No table of their own: an item is small, read whole, and never joined.
  */
 
-/** A chat row an item may point to: something the owner or the bot said in the chat. */
+/**
+ * A chat row an item may point to: something the owner or the bot said in the chat, or the row of another of the
+ * owner's own bots' message (`BotOwnerBotMark`), where an ask saved from it comes from.
+ */
 const SOURCE_KINDS = new Set(['owner_msg', 'bot_msg', 'ask', 'run_report'])
+const isSourceRow = (row: { kind: string; sourceKey: string }) => SOURCE_KINDS.has(row.kind) || (row.kind === 'notice' && row.sourceKey.startsWith('bm:bm_botmsg_'))
 
 const oneLine = (text: string) => text.replace(/\s+/g, ' ').trim()
 const sameText = (a: string, b: string) => oneLine(a).toLowerCase() === oneLine(b).toLowerCase()
@@ -121,7 +125,7 @@ export function saveBotItem(store: BotMemoryStore, botId: string, input: BotItem
   if (input.source !== undefined) {
     source = parseJournalRef(input.source)
     const row = source === undefined ? undefined : store.journalRow(botId, source)
-    if (!row || row.redactedAt || !SOURCE_KINDS.has(row.kind)) return refuse(`${String(input.source)} is not a row of your chat. memory_search finds the message it came from; its ref looks like j123.`)
+    if (!row || row.redactedAt || !isSourceRow(row)) return refuse(`${String(input.source)} is not a row of your chat. memory_search finds the message it came from; its ref looks like j123.`)
   }
   return store.write((): BotItemSaveResult => {
     const all = botItems(store, botId)

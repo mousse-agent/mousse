@@ -11,6 +11,7 @@ import {
   ROUTED_SECRET_KEYS,
   ROUTED_AGENT_CHAIN_KEY,
   ROUTED_AGENT_KEY,
+  ROUTED_SEND_PERSON_KEYS,
   routedKeyForbidden,
   ROUTED_INBOX_ID_KEYS,
   ROUTED_JOB_ID_KEYS,
@@ -320,6 +321,11 @@ export function validateRoutedParams(
   // So does the sender's chain, which only lets an agent's message be held there instead of refused.
   if (value[ROUTED_AGENT_CHAIN_KEY] !== undefined && value[ROUTED_AGENT_KEY] === undefined)
     throw new NetError('bad_request', `${ROUTED_AGENT_CHAIN_KEY} comes only with ${ROUTED_AGENT_KEY}.`)
+  // A person's Steer and a voice chat's message come from a window: an agent's message never carries them.
+  if (method === 'orchestrator.send' && value[ROUTED_AGENT_KEY] !== undefined) {
+    const personal = ROUTED_SEND_PERSON_KEYS.find((key) => value[key] !== undefined)
+    if (personal) throw new NetError('bad_request', `${personal} never comes with ${ROUTED_AGENT_KEY}.`)
+  }
   const threadKey = row.threadIds?.[0] ?? 'threadId'
   switch (row.target) {
     case 'thread':

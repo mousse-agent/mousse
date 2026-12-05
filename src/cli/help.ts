@@ -43,7 +43,8 @@ Global options:
   --api-key <key>             With --provider: replace the saved key of that added model provider
                               (shared by every profile on this device). Add one with config providers
   -c, --continue              Continue the most recent thread session
-  --session <id>              Use a specific thread/session id
+  --session <id>              Use a specific thread/session id. A thread on another of your
+                              computers is named <computer id>:<thread id>
   --home <dir>                MOUSSE_HOME directory (default: ~/.mousse)
   --profile <id|slug>         Bind this invocation to a profile (providers stay shared)
   -v, --version               Show version (with --json, also contract versions)
@@ -53,7 +54,8 @@ Interactive chat (default on a TTY without -p):
   Ongoing transcript + input (pi-style TUI when pi-tui is available).
   Messages while busy stack FIFO. Ctrl+C stops a turn; twice or /exit quits.
 
-  /threads [id|index|name]    List or select a thread (history preserved)
+  /threads [id|index|name]    List or select a thread (history preserved); other computers'
+                              threads are listed by <computer id>:<thread id>
   /thread …                   Alias of /threads
   /models [name]              List or switch models (* marks current)
   /model [name]               Same as /models
@@ -186,6 +188,9 @@ export const THREAD_ACTION_HELP = `Usage:
   mousse-cli fork --session <thread> --action <action> [--name <name>]
   mousse-cli operation abort <operation> --session <thread>
   mousse-cli operation recover --session <thread>
+
+A thread on another of your computers is named <computer id>:<thread id>; that computer does the
+action, with its own checks.
 `
 
 export const CONFIG_HELP = `Usage:
@@ -319,7 +324,7 @@ export function commandHelp(command: string): string | null {
 
 export const APPROVALS_HELP = `Usage:
   mousse-cli approvals [--thread <id>]
-  mousse-cli approvals answer <requestId> <optionId> [--feedback <text>]
+  mousse-cli approvals answer <requestId> <optionId> [--thread <id>] [--feedback <text>]
   mousse-cli approvals rules <threadId>
   mousse-cli approvals reset <threadId> [ruleId]
 
@@ -331,6 +336,9 @@ A request may offer the option allow_always ("Always for this thread"): answer i
 this exact request again, in this thread only, without asking. Other commands, folders and tools still
 ask, and the rule is ignored while the thread's permission mode is stricter than when it was made.
 "rules" lists a thread's rules; "reset" revokes one (by the start of its id) or all of them.
+
+Without --thread, only this computer's requests are listed and answered. For a thread on another of
+your computers, give --thread <computer id>:<thread id>: that computer lists and answers them.
 `
 
 export const BOTS_HELP = `Usage:
