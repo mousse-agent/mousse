@@ -181,6 +181,7 @@ const CLONE: Phrase = phrase('Cloned a repository as a project', 'cloned a repos
 const SOURCE_CONTROL: Phrase = phrase('Connected GitHub', 'connected GitHub', 'connected GitHub {n} times')
 const AUTOMATION: Phrase = phrase('Changed an automation', 'changed an automation', 'changed automations {n} times')
 const AUTOMATION_RUN: Phrase = phrase('Ran an automation', 'ran an automation', 'ran automations {n} times')
+const AUTOMATION_INBOX: Phrase = phrase('Resolved or tuned an automation’s runs', 'resolved or tuned an automation’s runs', 'resolved or tuned automation runs {n} times')
 const PROVIDER: Phrase = phrase('Changed a provider', 'changed a provider', 'changed providers {n} times')
 const PROVIDER_KEY: Phrase = phrase("Saved a provider's key", "saved a provider's key", 'saved provider keys {n} times')
 const PROVIDER_SIGN_IN: Phrase = phrase('Signed a provider in or out', 'signed a provider in or out', 'signed providers in or out {n} times')
@@ -339,6 +340,10 @@ const PHRASES: Record<string, Phrase> = {
   'scheduled.run': AUTOMATION_RUN,
   'automations.keep': AUTOMATION,
   'automations.request.resend': AUTOMATION_RUN,
+  'automations.inbox.resolve': AUTOMATION_INBOX,
+  'automations.inbox.undo': AUTOMATION_INBOX,
+  'automations.inbox.calibrate': AUTOMATION_INBOX,
+  'automations.tuning.remove': AUTOMATION_INBOX,
   'providers.instances.add': PROVIDER,
   'providers.instances.remove': PROVIDER,
   'providers.instances.configure': PROVIDER,
