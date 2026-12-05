@@ -50,8 +50,11 @@ export interface AutomationsDomain {
     counts(viewer: 'window' | 'computer' | 'local', signal?: AbortSignal): InboxCounts | Promise<InboxCounts>
     /** Resolve: every open item of the run. Opening a run never does this. */
     resolve(runId: string): number
-    /** Undo the person's last Resolve; the run it reopened. `forComputer`: only a Resolve of a run that computer may see. */
-    undo(forComputer?: boolean): string | undefined
+    /**
+     * Undo the person's last Resolve; the run it reopened. `runId`: only when the last Resolve is that run's (the one the
+     * page offered). `forComputer`: only a Resolve of a run that computer may see.
+     */
+    undo(runId?: string, forComputer?: boolean): string | undefined
     /** Too noisy / Should have told me: a Tuning note, or taken back when given again. */
     calibrate(runId: string, kind: TuningNote['kind']): TuningNote | undefined
     removeTuning(noteId: string): boolean
@@ -325,11 +328,16 @@ export function registerAutomationMethods(
     method: 'automations.inbox.undo',
     scope: 'profile',
     capability: AUTOMATIONS_CAPABILITY,
-    validate: (params) => domainObject(params ?? {}, ['profileId']),
-    async handle(context, _params, binding) {
+    validate: (params) => {
+      const p = domainObject(params ?? {}, ['profileId', 'runId'])
+      if (p.runId !== undefined) runIdOf(params)
+      return p
+    },
+    async handle(context, params, binding) {
       notBridge(context.connection)
-      // Another computer names no run: its Undo takes back the last Resolve only when that run is one it may see.
-      const runId = (await bound(binding)).inbox.undo(Boolean(context.connection?.bridgeCaller))
+      // The Resolve the page offered, when it names it; from another computer, only one of a run it may see.
+      const offered = typeof params.runId === 'string' ? params.runId : undefined
+      const runId = (await bound(binding)).inbox.undo(offered, Boolean(context.connection?.bridgeCaller))
       return runId ? { runId } : {}
     }
   })

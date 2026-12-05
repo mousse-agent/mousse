@@ -3,14 +3,21 @@
 import { useEffect } from 'react'
 import { dotLabel, projectDotCount } from './inboxModel'
 import { openProjectRuns, refreshCounts, useInboxStore } from './inboxStore'
+import { useComputersStore } from '../../../lib/computers'
 import './inbox.css'
 
 /** How often the dots are read again while other computers count: nothing tells this one when theirs change. */
 export const REMOTE_COUNTS_MS = 60_000
 
+/** Whether other computers' runs may count: they are linked here, or the last counts came partly from them. */
+function otherComputersCount(): boolean {
+  const computers = useComputersStore.getState()
+  return (computers.routed && Object.keys(computers.byNode).length > 0) || Boolean(useInboxStore.getState().counts?.remote)
+}
+
 /**
  * The dots read their counts once per window, and again when the scheduler or the inbox changes; and every minute
- * while the counts include other computers' runs.
+ * while other computers are linked, even when a read failed.
  */
 let subscribed = false
 function subscribeCounts(): void {
@@ -18,7 +25,7 @@ function subscribeCounts(): void {
   subscribed = true
   void refreshCounts()
   window.mousse.scheduled.onUpdated(() => { void refreshCounts() })
-  setInterval(() => { if (useInboxStore.getState().counts?.remote) void refreshCounts() }, REMOTE_COUNTS_MS)
+  setInterval(() => { if (otherComputersCount()) void refreshCounts() }, REMOTE_COUNTS_MS)
 }
 
 export function ProjectRunsDot({ name, projectIds }: { name: string; projectIds: string[] }) {

@@ -680,7 +680,8 @@ describe('another computer’s runs', () => {
     await press('e')
     expect(calls(mousse, 'automations.inbox.resolve')).toEqual([['automations.inbox.resolve', { runId: remote.id }]])
     await press('u')
-    expect(calls(mousse, 'automations.inbox.undo')).toEqual([['automations.inbox.undo', { node: LAPTOP }]])
+    // Undo names the Resolve the page offered, by its qualified id: it is undone on Laptop.
+    expect(calls(mousse, 'automations.inbox.undo')).toEqual([['automations.inbox.undo', { runId: remote.id }]])
   })
 })
 

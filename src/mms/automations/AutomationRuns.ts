@@ -469,12 +469,14 @@ export class AutomationRuns {
   /**
    * Undo: the person's last Resolve is taken back; its items are open again. Returns the run, or undefined. `only`
    * (another computer's Undo) decides on that last Resolve's run, in the same transaction: a run it may not see is left
-   * resolved, and nothing older is undone in its place.
+   * resolved, and nothing older is undone in its place. `runId` is the Resolve the page offered: when a newer one came
+   * since, nothing is undone (the page then offers that one).
    */
-  undo(options: { only?: (runId: string) => boolean } = {}): string | undefined {
+  undo(options: { only?: (runId: string) => boolean; runId?: string } = {}): string | undefined {
     const runId = this.db.transaction(() => {
       const last = this.row(`SELECT resolve_batch, run_id FROM items WHERE resolved_by = 'person' AND resolve_batch IS NOT NULL ORDER BY resolve_batch DESC LIMIT 1`)
       if (!last) return undefined
+      if (options.runId && String(last.run_id) !== options.runId) return undefined
       if (options.only && !options.only(String(last.run_id))) return undefined
       this.run('UPDATE items SET resolved_at = NULL, resolved_by = NULL, resolve_batch = NULL WHERE resolve_batch = ?', Number(last.resolve_batch))
       return String(last.run_id)
@@ -484,11 +486,11 @@ export class AutomationRuns {
   }
 
   /** The person's last Resolve, while it is recent enough for the page to offer Undo under the list. */
-  private lastResolved(): { runId: string; jobName: string } | undefined {
+  private lastResolved(): { runId: string; jobName: string; at: string } | undefined {
     const since = new Date(this.clock() - UNDO_OFFER_MS).toISOString()
     const row = this.row(`SELECT items.run_id AS run_id, runs.job_name AS job_name, items.resolved_at AS resolved_at FROM items JOIN runs ON runs.id = items.run_id WHERE items.resolved_by = 'person' AND items.resolve_batch IS NOT NULL ORDER BY items.resolve_batch DESC LIMIT 1`)
     if (row && String(row.resolved_at) < since) return undefined
-    return row ? { runId: String(row.run_id), jobName: String(row.job_name) } : undefined
+    return row ? { runId: String(row.run_id), jobName: String(row.job_name), at: String(row.resolved_at) } : undefined
   }
 
   // ── Tuning ──────────────────────────────────────────────────────────────────────────────────────
@@ -657,14 +659,7 @@ export class AutomationRuns {
     const items = this.itemsOf(rows.map((row) => String(row.id)))
     const runs = rows.map((row) => this.runOf(row, items.get(String(row.id)) ?? [])).sort((a, b) => b.startedAt.localeCompare(a.startedAt))
     const month = this.month()
-    const byJob: AutomationInbox['month']['byJob'] = {}
-    for (const row of this.rows('SELECT job_id, usage FROM runs WHERE started_at >= ?', month.since)) {
-      const entry = (byJob[String(row.job_id)] ??= { tokens: 0, costUsd: 0 })
-      for (const line of usageOf(row.usage)) {
-        entry.tokens += line.input + line.output
-        entry.costUsd += line.costUsd ?? 0
-      }
-    }
+    const byJob = this.monthUsage()
     const meta = this.rows('SELECT * FROM meta').map((row) => ({
       jobId: String(row.job_id),
       ...(str(row.origin_thread_id) ? { originThreadId: String(row.origin_thread_id) } : {}),
@@ -672,6 +667,24 @@ export class AutomationRuns {
     }))
     const undo = this.lastResolved()
     return { runs, tuning: this.tuning(), meta, month: { key: month.key, label: month.label, byJob }, ...(undo ? { undo } : {}), generatedAt: this.now() }
+  }
+
+  /**
+   * This month's usage by automation, in this computer's clock. `include` (another computer's view) counts only the runs
+   * it may see.
+   */
+  monthUsage(include?: (run: { jobId: string; threadId?: string }) => boolean): AutomationInbox['month']['byJob'] {
+    const byJob: AutomationInbox['month']['byJob'] = {}
+    for (const row of this.rows('SELECT job_id, thread_id, usage FROM runs WHERE started_at >= ?', this.month().since)) {
+      const jobId = String(row.job_id)
+      if (include && !include({ jobId, ...(str(row.thread_id) ? { threadId: String(row.thread_id) } : {}) })) continue
+      const entry = (byJob[jobId] ??= { tokens: 0, costUsd: 0 })
+      for (const line of usageOf(row.usage)) {
+        entry.tokens += line.input + line.output
+        entry.costUsd += line.costUsd ?? 0
+      }
+    }
+    return byJob
   }
 
   /** The project dots: unresolved items assigned to the person, by the project of their run. */

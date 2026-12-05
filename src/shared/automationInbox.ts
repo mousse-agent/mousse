@@ -141,8 +141,11 @@ export interface AutomationInbox {
     label: string
     byJob: Record<string, InboxMonthUsage>
   }
-  /** The last Resolve the person made, for Undo (`u`). A run of another computer is undone there. */
-  undo?: { runId: string; jobName: string }
+  /**
+   * The last Resolve the person made, for Undo (`u`), and when it was made (`at`): the window offers the newest of every
+   * computer's. A run of another computer is undone there.
+   */
+  undo?: { runId: string; jobName: string; at?: string }
   /** Other computers whose runs are not in this list now (a window's list only). */
   unavailable?: InboxUnavailable[]
   generatedAt: string

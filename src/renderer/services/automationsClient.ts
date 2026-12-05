@@ -40,8 +40,11 @@ export interface AutomationsClient {
   counts(): Promise<InboxCounts>
   /** Resolve every open item of a run (`automations.inbox.resolve`). */
   resolve(runId: string): Promise<void>
-  /** Undo the last Resolve (`automations.inbox.undo`); the run it reopened. `node`: the computer that keeps that run. */
-  undo(node?: string): Promise<string | undefined>
+  /**
+   * Undo the last Resolve (`automations.inbox.undo`); the run it reopened. `runId`: the run whose Resolve the page
+   * offered (another computer's by qualified id, so it is undone there); a newer Resolve since leaves it.
+   */
+  undo(runId?: string): Promise<string | undefined>
   /** Too noisy / Should have told me (`automations.inbox.calibrate`); undefined when it was taken back. */
   calibrate(runId: string, kind: TuningNote['kind']): Promise<TuningNote | undefined>
   /** Remove a Tuning note (`automations.tuning.remove`). */
@@ -70,7 +73,7 @@ export function createAutomationsClient(transport: PlatformRequestApi): Automati
     inbox: () => transport.request<AutomationInbox>('automations.inbox.list', {}),
     counts: () => transport.request<InboxCounts>('automations.inbox.counts', {}),
     resolve: async (runId) => { await transport.request('automations.inbox.resolve', { runId }) },
-    undo: async (node) => (await transport.request<{ runId?: string }>('automations.inbox.undo', node ? { node } : {})).runId,
+    undo: async (runId) => (await transport.request<{ runId?: string }>('automations.inbox.undo', runId ? { runId } : {})).runId,
     calibrate: async (runId, kind) => (await transport.request<{ note?: TuningNote }>('automations.inbox.calibrate', { runId, kind })).note,
     removeTuning: async (noteId) => { await transport.request('automations.tuning.remove', { noteId }) }
   }

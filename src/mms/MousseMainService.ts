@@ -398,7 +398,7 @@ export class MousseMainService extends MmsProfileServices {
           list: (viewer, signal) => viewer === 'window' ? services.automationInboxForWindow(signal) : viewer === 'computer' ? services.automationInboxForComputer() : services.automationInbox(),
           counts: (viewer, signal) => viewer === 'window' ? services.automationInboxCountsForWindow(signal) : viewer === 'computer' ? services.automationInboxCountsForComputer() : services.automationInboxCounts(),
           resolve: (runId) => services.automationRuns?.resolve(runId) ?? 0,
-          undo: (forComputer) => services.automationRuns?.undo(forComputer ? { only: (runId) => services.inboxRunShared(runId) } : {}),
+          undo: (runId, forComputer) => services.automationRuns?.undo({ ...(runId ? { runId } : {}), ...(forComputer ? { only: (run: string) => services.inboxRunShared(run) } : {}) }),
           calibrate: (runId, kind) => {
             if (!services.automationRuns) throw new Error('The automations inbox is not available in this profile.')
             return services.automationRuns.calibrate(runId, kind)

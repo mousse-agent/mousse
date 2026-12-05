@@ -23,7 +23,8 @@ export function mergeRemoteInboxes(local: AutomationInbox, parts: readonly Remot
   for (const inbox of inboxes) {
     if (!inbox.undo) continue
     const runId = inbox.undo.runId
-    const at = resolvedByPersonAt(inbox.runs.find((run) => run.id === runId))
+    // When it was resolved comes with the offer: its run may be older than the runs the list carries.
+    const at = inbox.undo.at ?? resolvedByPersonAt(inbox.runs.find((run) => run.id === runId))
     if (!undo || at > undoAt) {
       undo = inbox.undo
       undoAt = at

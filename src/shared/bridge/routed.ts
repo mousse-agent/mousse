@@ -1066,12 +1066,12 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   'automations.request.resend': chat('computer', ['jobId', 'occurrenceId'], { via: 'domain', required: ['jobId', 'occurrenceId'] }),
   // The inbox stays with the computer that ran the runs: another computer reads its runs, Needs you and Tuning notes
   // (only those of automations it may see, `automationInboxForComputer`) and resolves, calibrates and undoes there, by
-  // the run's or note's qualified id. Undo names no run: the window names the computer (`node`), and the owner takes
-  // back its last Resolve only when that run is one the caller may see.
+  // the run's or note's qualified id. Undo names the run whose Resolve the window offered: the owner takes back its last
+  // Resolve only when it is that run's, and one the caller may see.
   'automations.inbox.list': read('computer', [], { via: 'domain' }),
   'automations.inbox.counts': read('computer', [], { via: 'domain' }),
   'automations.inbox.resolve': write('computer', ['runId'], { via: 'domain', required: ['runId'] }),
-  'automations.inbox.undo': write('computer', [], { via: 'domain' }),
+  'automations.inbox.undo': write('computer', ['runId'], { via: 'domain' }),
   'automations.inbox.calibrate': write('computer', ['runId', 'kind'], { via: 'domain', required: ['runId', 'kind'] }),
   'automations.tuning.remove': write('computer', ['noteId'], { via: 'domain', required: ['noteId'] })
 } as Record<string, RoutedRow>)

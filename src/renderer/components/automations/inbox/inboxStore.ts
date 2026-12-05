@@ -9,7 +9,6 @@ import { useAppStore } from '../../../stores/appStore'
 import { selectOrSettle } from '../../../lib/threadActions'
 import { quietThreadToasts, threadToastKey } from '../../../lib/threadToasts'
 import { dismissToastByKey } from '../../ui/Toast'
-import { parseQualifiedId } from '../../../../shared/threadRef'
 
 /** What narrows the Runs list: one automation, one project group, words. */
 export interface InboxFilter {
@@ -428,8 +427,8 @@ export function toggleFold(fold: 'bots' | 'quiet'): void {
 }
 
 export const resolveRun = (runId: string) => act((api) => api.resolve(runId))
-/** Undo the Resolve the page offers: on the computer that keeps its run. */
-export const undoResolve = () => act((api) => api.undo(parseQualifiedId(useInboxStore.getState().inbox?.undo?.runId)?.node))
+/** Undo the Resolve the page offers, on the computer that keeps its run; a newer Resolve there since is left alone. */
+export const undoResolve = () => act((api) => api.undo(useInboxStore.getState().inbox?.undo?.runId))
 export const calibrateRun = (runId: string, kind: TuningNote['kind']) => act((api) => api.calibrate(runId, kind))
 export const removeTuning = (noteId: string) => act((api) => api.removeTuning(noteId))
 export const runAutomationNow = (jobId: string) => act(() => window.mousse.scheduled.run(jobId))

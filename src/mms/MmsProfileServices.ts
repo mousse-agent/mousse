@@ -201,7 +201,7 @@ import { releaseThreadSnapshots } from './actions/SnapshotRefReleaseService'
 import { PullRequestWatchService, type PullRequestWatchRead, type PullRequestWatchUpdate } from './git/PullRequestWatchService'
 import { ThreadEventTriggers } from './automations/threadEventTriggers'
 import { buildAutomationIndex, mergeRemoteAutomations } from './automations/AutomationIndex'
-import { jobSharedWithComputers, privateThreadOf, runSharedWithComputers } from './automations/sharedAutomations'
+import { jobSharedWithComputers, noteSharedWithComputers, privateThreadOf, runSharedWithComputers } from './automations/sharedAutomations'
 import { mergeRemoteCounts, mergeRemoteInboxes } from './automations/remoteInbox'
 import type { RemoteAutomationsPart, RemoteAutomationsPort, RemoteInboxPart } from './protocol/remoteAutomationsPort'
 import { usedWallpapers, WallpaperStore } from './appearance/WallpaperStore'
@@ -2717,8 +2717,10 @@ export class MmsProfileServices {
     const jobs = new Map(this.scheduled.listJobs().filter((job) => jobSharedWithComputers(job, isPrivate)).map((job) => [job.id, job]))
     const shared = new Set(jobs.keys())
     const runs = inbox.runs.filter((run) => runSharedWithComputers(run, jobs.get(run.jobId), isPrivate))
-    const shown = new Set(runs.map((run) => run.id))
-    const byJob = Object.fromEntries(Object.entries(inbox.month.byJob).filter(([jobId]) => shared.has(jobId)))
+    const store = this.automationRuns!
+    // Usage counts only the runs it may see; a note only when its run is one too (its text quotes that run's report).
+    const byJob = store.monthUsage((run) => runSharedWithComputers(run, jobs.get(run.jobId), isPrivate))
+    const tuning = inbox.tuning.filter((note) => noteSharedWithComputers(note, jobs.get(note.jobId), note.runId ? store.get(note.runId) : undefined, isPrivate))
     const meta = inbox.meta.filter((entry) => shared.has(entry.jobId)).map((entry) => {
       if (!entry.originThreadId || !isPrivate(entry.originThreadId)) return entry
       const { originThreadId: _private, ...rest } = entry
@@ -2728,10 +2730,11 @@ export class MmsProfileServices {
     return {
       ...rest,
       runs,
-      tuning: inbox.tuning.filter((note) => shared.has(note.jobId)),
+      tuning,
       meta,
       month: { ...inbox.month, byJob },
-      ...(undo && shown.has(undo.runId) ? { undo } : {})
+      // The Resolve offered here, whether or not its run is among the newest listed.
+      ...(undo && this.inboxRunShared(undo.runId) ? { undo } : {})
     }
   }
 
@@ -2748,11 +2751,12 @@ export class MmsProfileServices {
     return runSharedWithComputers(run, this.scheduled.getJob(run.jobId), privateThreadOf(this.threads))
   }
 
-  /** Whether another computer may remove this Tuning note: one of an automation it may see. */
+  /** Whether another computer may remove this Tuning note: one it is shown (`noteSharedWithComputers`). */
   inboxNoteShared(noteId: string): boolean {
-    const note = this.automationRuns?.tuning().find((entry) => entry.id === noteId)
-    const job = note ? this.scheduled.getJob(note.jobId) : undefined
-    return Boolean(job && jobSharedWithComputers(job, privateThreadOf(this.threads)))
+    const runs = this.automationRuns
+    const note = runs?.tuning().find((entry) => entry.id === noteId)
+    if (!runs || !note) return false
+    return noteSharedWithComputers(note, this.scheduled.getJob(note.jobId), note.runId ? runs.get(note.runId) : undefined, privateThreadOf(this.threads))
   }
 
   /** The inbox a window of this computer is given: this computer's runs, then the other computers' (`mergeRemoteInboxes`). */
