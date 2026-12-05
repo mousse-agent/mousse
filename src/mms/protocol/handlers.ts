@@ -2,7 +2,7 @@ import { repositoryIdentitiesFor } from '../bridge/remote/repositoryIdentity'
 import { refreshProjectOrigin, withProjectOrigin } from '../sourceControl/projectOrigin'
 import { readProjectRemotes } from '../sourceControl/projectSource'
 import { readThreadFilePage } from '../bridge/routed/threadFiles'
-import { HANDED_FILE_REMOTE_BYTES, handedFileState, readHandedFilePiece } from '../handedFiles/read'
+import { handedFileState, readHandedFilePiece } from '../handedFiles/read'
 import { handedFilesOf } from '../../shared/handedFiles'
 import { REMOTE_BOT_FILE_BYTES } from '../../shared/bots/personal/remoteFiles'
 import { BOT_MARK_KINDS, type BotMark } from '../../shared/bots/personal/marks'
@@ -3405,7 +3405,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const threadId = asString(p.threadId, 'threadId', 256)
       const messageId = asString(p.messageId, 'messageId', 256)
       const fileId = asString(p.fileId, 'fileId', 256)
-      const offset = asOptionalBoundedInt(p.offset, 'offset', { min: 0, max: HANDED_FILE_REMOTE_BYTES }) ?? 0
+      const offset = asOptionalBoundedInt(p.offset, 'offset', { min: 0, max: Number.MAX_SAFE_INTEGER }) ?? 0
       const length = asOptionalBoundedInt(p.length, 'length', { min: 1, max: FILE_ASSET_PIECE_BYTES }) ?? FILE_ASSET_PIECE_BYTES
       const handed = async () => {
         const file = handedFilesOf((await replyOf(ctx, threadId, messageId))?.handedFiles).find((item) => item.id === fileId)

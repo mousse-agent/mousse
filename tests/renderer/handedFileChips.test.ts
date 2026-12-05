@@ -11,8 +11,24 @@ import { forgetHandedFileStates } from '../../src/renderer/components/handedFile
 import { mousseToUIMessages } from '../../src/renderer/chat/adapters/mousseToUI'
 import type { ChatMessage } from '../../src/shared/types'
 import type { HandedFile } from '../../src/shared/handedFiles'
+import { useComputersStore } from '../../src/renderer/lib/computers'
+import { showToast } from '../../src/renderer/components/ui/Toast'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+
+vi.mock('../../src/renderer/components/ui/Toast', async (original) => ({ ...(await original<object>()), showToast: vi.fn(() => 1) }))
+
+// The code editor, as far as jsdom can show it: the text it is given, and the language it colours it as.
+vi.mock('@monaco-editor/react', async () => {
+  const { createElement: h, useEffect } = await import('react')
+  const monaco = { languages: { getLanguages: () => [{ id: 'plaintext' }, { id: 'typescript' }, { id: 'markdown' }] }, editor: { defineTheme: () => undefined, setTheme: () => undefined } }
+  return {
+    default: (props: { value?: string; language?: string; beforeMount?: (m: unknown) => void; options?: { ariaLabel?: string } }) => {
+      useEffect(() => { props.beforeMount?.(monaco) }, [])
+      return h('div', { 'data-editor': props.language, 'aria-label': props.options?.ariaLabel }, props.value)
+    }
+  }
+})
 
 let host: HTMLDivElement
 let root: Root
@@ -21,6 +37,7 @@ const listen = (event: Event) => opened.push((event as CustomEvent).detail)
 
 beforeEach(() => {
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+  vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener: () => {}, removeEventListener: () => {} }))
   forgetHandedFileStates()
   opened = []
   window.addEventListener('mousse:open-file', listen)
@@ -136,25 +153,38 @@ describe('what a handed file is now', () => {
 })
 
 describe('a handed file of another computer\'s thread', () => {
-  const REMOTE = 'nod_0123456789abcdefghjkmnpqrs:thread-1'
+  const NODE = 'nod_0123456789abcdefghjkmnpqrs'
+  const REMOTE = `${NODE}:thread-1`
   const notes = { ...file('notes.md', '/home/them/notes.md'), type: 'text' as const }
+  const dialog = () => document.querySelector('[role="dialog"]')!
+  const saveButton = () => [...dialog().querySelectorAll('button')].find((button) => button.textContent === 'Save as…')
+  beforeEach(() => useComputersStore.setState({ byNode: { [NODE]: { node: NODE, name: 'Studio PC' } as never } }))
+  afterEach(() => useComputersStore.setState({ byNode: {} }))
 
-  it('opens read-only here, read from that computer by the reply and the file\'s id, and saves a copy', async () => {
-    const handedFile = vi.fn(async () => ({ data: new TextEncoder().encode('# Notes from there'), mimeType: 'application/octet-stream', size: 18, mtimeMs: 5, changed: true }))
+  it('renders Markdown as the Files panel does, from the copy here, and saves a copy of the version shown', async () => {
+    const handedFile = vi.fn(async () => ({ data: new TextEncoder().encode('# Notes from there\n\nThe *numbers*.'), mimeType: 'application/octet-stream', size: 32, mtimeMs: 5, changed: true }))
     const saveHandedFile = vi.fn(async () => 'C:\\Downloads\\notes.md')
     vi.stubGlobal('mousse', { threads: { handedFileStates: vi.fn(async () => ({ files: [] })), handedFile, saveHandedFile } })
     show({ handedFiles: [notes] }, REMOTE)
     act(() => host.querySelector<HTMLButtonElement>('button[aria-label="Open notes.md"]')!.click())
-    await act(async () => {})
+    await vi.waitFor(() => expect(dialog().querySelector('h1')?.textContent).toBe('Notes from there'))
     expect(opened).toEqual([])
     expect(handedFile).toHaveBeenCalledWith(REMOTE, 'r', 'hf_notes.md')
-    const dialog = document.querySelector('[role="dialog"]')!
-    expect(dialog.textContent).toContain('# Notes from there')
-    expect(dialog.textContent).toContain('Changed since it was handed over.')
-    const save = [...dialog.querySelectorAll('button')].find((button) => button.textContent === 'Save as…')!
-    await act(async () => { save.click() })
+    expect(dialog().querySelector('em')?.textContent).toBe('numbers')
+    expect(dialog().textContent).toContain('Changed since it was handed over.')
+    await act(async () => { saveButton()!.click() })
     // With the version it showed, so a file that changed since is not saved as if it were this one.
-    expect(saveHandedFile).toHaveBeenCalledWith(REMOTE, 'r', 'hf_notes.md', 'notes.md', { size: 18, mtimeMs: 5 })
+    expect(saveHandedFile).toHaveBeenCalledWith(REMOTE, 'r', 'hf_notes.md', 'notes.md', { size: 32, mtimeMs: 5 })
+  })
+
+  it('shows code in the code editor, coloured by its own path\'s language', async () => {
+    const code = { ...file('A helper', '/home/them/src/helper.ts'), id: 'hf_helper', type: 'text' as const }
+    const handedFile = vi.fn(async () => ({ data: new TextEncoder().encode('export const two = 2\n'), mimeType: 'application/octet-stream', size: 21, mtimeMs: 5, changed: false }))
+    vi.stubGlobal('mousse', { threads: { handedFileStates: vi.fn(async () => ({ files: [] })), handedFile } })
+    show({ handedFiles: [code] }, REMOTE)
+    act(() => host.querySelector<HTMLButtonElement>('button[aria-label="Open A helper"]')!.click())
+    await vi.waitFor(() => expect(dialog().querySelector('[data-editor="typescript"]')?.textContent).toBe('export const two = 2\n'))
+    expect(dialog().querySelector('pre')).toBeNull()
   })
 
   it('shows a file by its own path\'s type when the model gave it a label with no extension', async () => {
@@ -164,18 +194,60 @@ describe('a handed file of another computer\'s thread', () => {
     show({ handedFiles: [labelled] }, REMOTE)
     act(() => host.querySelector<HTMLButtonElement>('button[aria-label="Open Quarterly numbers"]')!.click())
     await act(async () => {})
-    const dialog = document.querySelector('[role="dialog"]')!
     // In the document viewer, not as text and not as a file with no preview.
-    expect(dialog.querySelector('pre')).toBeNull()
-    expect(dialog.textContent).not.toContain('No preview for this file here')
+    expect(dialog().querySelector('pre, [data-editor]')).toBeNull()
+    expect(dialog().textContent).not.toContain('No preview for this file here')
   })
 
-  it('says why a file can\'t be opened from here', async () => {
-    const handedFile = vi.fn(async () => { throw new Error("Error invoking remote method 'threads:handedFile': Error: notes.md is too large to open from another computer.") })
+  it('plays a video in the chat\'s player from its copy here, offers Save as, and lets the stream go on close', async () => {
+    const clip = { ...file('clip.mp4', '/home/them/out/clip.mp4'), type: 'other' as const }
+    const handedFileMedia = vi.fn(async () => ({ url: 'mousse-media://clip', mimeType: 'video/mp4', size: 4096, mtimeMs: 9 }))
+    const releaseMediaUrl = vi.fn(async () => undefined)
+    const saveHandedFile = vi.fn(async () => null)
+    const handedFile = vi.fn()
+    vi.stubGlobal('mousse', { fs: { releaseMediaUrl }, threads: { handedFileStates: vi.fn(async () => ({ files: [] })), handedFile, handedFileMedia, saveHandedFile } })
+    show({ handedFiles: [clip] }, REMOTE)
+    await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="Open clip.mp4"]')!.click() })
+    expect(handedFileMedia).toHaveBeenCalledWith(REMOTE, 'r', 'hf_clip.mp4', '/home/them/out/clip.mp4')
+    expect(handedFile).not.toHaveBeenCalled()
+    expect(dialog().querySelector('video[aria-label="clip.mp4"]')?.getAttribute('src')).toBe('mousse-media://clip')
+    await act(async () => { saveButton()!.click() })
+    expect(saveHandedFile).toHaveBeenCalledWith(REMOTE, 'r', 'hf_clip.mp4', 'clip.mp4', { size: 4096, mtimeMs: 9 })
+    await act(async () => { dialog().querySelector<HTMLButtonElement>('button[aria-label="Close"]')!.click() })
+    expect(releaseMediaUrl).toHaveBeenCalledWith('mousse-media://clip')
+  })
+
+  it('says, by the computer\'s name, why a video can\'t be played here', async () => {
+    const clip = { ...file('clip.mp4', '/home/them/out/clip.mp4'), type: 'other' as const }
+    const handedFileMedia = vi.fn(async () => { throw Object.assign(new Error('clip.mp4 is no longer there.'), { code: 'file_gone' }) })
+    vi.stubGlobal('mousse', { fs: { releaseMediaUrl: vi.fn() }, threads: { handedFileStates: vi.fn(async () => ({ files: [] })), handedFileMedia } })
+    show({ handedFiles: [clip] }, REMOTE)
+    await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="Open clip.mp4"]')!.click() })
+    expect(dialog().querySelector('[role="status"]')?.textContent).toBe('clip.mp4 is no longer on Studio PC.')
+    expect(saveButton()).toBeUndefined()
+  })
+
+  it('still offers Save as for a file too large to open here, and names the computer', async () => {
+    const handedFile = vi.fn(async () => { throw Object.assign(new Error('notes.md is too large to open here.'), { code: 'file_too_large' }) })
+    const saveHandedFile = vi.fn(async () => { throw Object.assign(new Error('notes.md is too large to open from another computer.'), { code: 'file_too_large' }) })
+    vi.stubGlobal('mousse', { threads: { handedFileStates: vi.fn(async () => ({ files: [] })), handedFile, saveHandedFile } })
+    show({ handedFiles: [notes] }, REMOTE)
+    act(() => host.querySelector<HTMLButtonElement>('button[aria-label="Open notes.md"]')!.click())
+    await act(async () => {})
+    expect(dialog().querySelector('[role="alert"]')?.textContent).toBe('notes.md is too large to open here. Save a copy, or open it on Studio PC.')
+    await act(async () => { saveButton()!.click() })
+    // Nothing was shown, so no version goes with it. A computer from before Save as… read pieces refuses the file.
+    expect(saveHandedFile).toHaveBeenCalledWith(REMOTE, 'r', 'hf_notes.md', 'notes.md', undefined)
+    expect(showToast).toHaveBeenCalledWith(expect.objectContaining({ tone: 'error', message: 'notes.md is too large to save from Studio PC until Mousse is updated there. Or save it on Studio PC.' }))
+  })
+
+  it('offers no Save as for a file that is no longer there', async () => {
+    const handedFile = vi.fn(async () => { throw Object.assign(new Error('notes.md is no longer there.'), { code: 'file_gone' }) })
     vi.stubGlobal('mousse', { threads: { handedFileStates: vi.fn(async () => ({ files: [] })), handedFile } })
     show({ handedFiles: [notes] }, REMOTE)
     act(() => host.querySelector<HTMLButtonElement>('button[aria-label="Open notes.md"]')!.click())
     await act(async () => {})
-    expect(document.querySelector('[role="dialog"] [role="alert"]')?.textContent).toBe('notes.md is too large to open from another computer.')
+    expect(dialog().querySelector('[role="alert"]')?.textContent).toBe('notes.md is no longer on Studio PC.')
+    expect(saveButton()).toBeUndefined()
   })
 })

@@ -4,7 +4,7 @@
  * id, never by a path the caller sends. Inputs: the file as handed, in pieces; an id the reply does not hold; an id of
  * another reply; a person's message that carries the field; a reply that is not there; a path sent instead of an id;
  * the file changed since; the file deleted; a folder on its path swapped for a link to another folder; the file itself
- * swapped for a link; a file larger than another computer is handed; a record from before its real path was kept; a file
+ * swapped for a link; a file larger than a preview, read past 25 MiB for Save as; a record from before its real path was kept; a file
  * in a credentials folder, there and deleted.
  */
 import { mkdir, mkdtemp, rename, rm, symlink, truncate, writeFile } from 'node:fs/promises'
@@ -12,7 +12,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { checkHandedFiles } from '../../../../src/mms/handedFiles/attach'
-import { HANDED_FILE_REMOTE_BYTES } from '../../../../src/mms/handedFiles/read'
+import { REMOTE_BOT_FILE_BYTES } from '../../../../src/shared/bots/personal/remoteFiles'
 import { forgetResolvedSensitiveFolders } from '../../../../src/mms/files/sensitiveFolders'
 import type { HandedFile } from '../../../../src/shared/handedFiles'
 import { cleanup } from '../hub/fixture'
@@ -39,7 +39,7 @@ async function owner() {
   await writeFile(file('elsewhere', 'report.md'), SECRET)
   await writeFile(file('secret.txt'), SECRET)
   await writeFile(file('big.bin'), '')
-  await truncate(file('big.bin'), HANDED_FILE_REMOTE_BYTES + 1)
+  await truncate(file('big.bin'), REMOTE_BOT_FILE_BYTES + 1)
   let ids = 0
   const hand = async (path: string): Promise<HandedFile> =>
     (await checkHandedFiles({ files: [{ path }] }, { held: [], newId: () => `hf_${++ids}` })).files[0]!
@@ -127,9 +127,11 @@ describe('a file a reply hands over, read from another computer', () => {
     expect(await states()).toMatchObject({ [report.id]: 'gone' })
   }, 120_000)
 
-  it('is refused when larger than another computer is handed', async () => {
+  it('is read a piece at a time past the 25 MiB a preview takes, so Save as… can write it whole', async () => {
     const { read, big } = await owner()
-    expect(await read({ fileId: big.id })).toMatchObject({ ok: false, error: { code: 'file_too_large' } })
+    const last = await read({ fileId: big.id, offset: REMOTE_BOT_FILE_BYTES, length: 16 })
+    expect(last).toMatchObject({ ok: true, result: { size: REMOTE_BOT_FILE_BYTES + 1, offset: REMOTE_BOT_FILE_BYTES, changed: false } })
+    expect(bytesOf(last)).toEqual(Buffer.alloc(1))
   }, 120_000)
 })
 
