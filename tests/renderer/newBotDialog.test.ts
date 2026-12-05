@@ -648,6 +648,43 @@ describe('Runs on with rows (#673)', () => {
     expect(rowPicker('Talk')?.getAttribute('aria-label')).toBe('New bot\'s Talk model: Opus · Medium')
     expect(createButton()?.disabled).toBe(true)
   })
+
+  // A refused pick reads this computer's choices again: until that read answers, the picks read before (the refused one
+  // among them) are not sent, by click or Ctrl+Enter, and a read that fails says so. An older service, which never had
+  // choices to read, is a different case: it still creates by usage (the two-step test above).
+  it('after a refused pick, this computer\'s choices are read again before Create bot or Ctrl+Enter sends anything, and a failed read says so', async () => {
+    withRows()
+    await open([])
+    await toRunsOn('Remind me to water the plants.')
+    await pick('Talk', 'Claude Code')
+    await pick('Work', 'Claude Code')
+    vi.mocked(fake.client.create).mockRejectedValueOnce(Object.assign(new Error('The model you picked is not available now. Pick another one.'), { code: 'model_unavailable' }))
+    const again = deferred<never>()
+    vi.mocked(fake.client.modelChoices).mockImplementationOnce(() => again.promise)
+    await click(createButton())
+    await act(async () => {})
+    expect(stepNow()).toBe('runsOn')
+    // The read is on its way: the rows still show what was picked, and nothing goes.
+    expect(rowPicker('Talk')?.getAttribute('aria-label')).toContain('Opus')
+    expect(createButton()?.disabled).toBe(true)
+    await keyDown(dialog()!.querySelector('form')!, { key: 'Enter', ctrlKey: true })
+    await act(async () => {})
+    expect(vi.mocked(fake.client.create).mock.calls).toHaveLength(1)
+    // It fails: said, with Try again, and still nothing goes.
+    await act(async () => again.reject(Object.assign(new Error('No answer'), { code: 'service_timeout' })))
+    await act(async () => {})
+    expect(dialog()!.textContent).toContain('This computer’s models couldn’t be read. Create bot waits until they are.')
+    await keyDown(dialog()!.querySelector('form')!, { key: 'Enter', ctrlKey: true })
+    await act(async () => {})
+    expect(vi.mocked(fake.client.create).mock.calls).toHaveLength(1)
+    // Read again: Create bot goes with what this computer offers now.
+    await click(buttonNamed('Try again'))
+    await act(async () => {})
+    expect(createButton()?.disabled).toBe(false)
+    await click(createButton())
+    await act(async () => {})
+    expect(vi.mocked(fake.client.create).mock.calls).toHaveLength(2)
+  })
 })
 
 describe('What should bots call you?', () => {
@@ -1192,7 +1229,7 @@ describe('A create the other computer did not confirm (#2746)', () => {
     // It says so, with what was sent in place of the steps, and its button asks again instead of making a bot.
     expect(stepNow()).toBe('sent')
     expect(stepLabels()).toEqual([])
-    expect(sentRows()).toMatchObject({ Name: 'Garden', 'What it does': 'Remind me to water the plants.', 'Lives on': 'Laptop', Talk: expect.stringContaining('Opus'), Work: expect.stringContaining('Opus') })
+    expect(sentRows()).toMatchObject({ Name: 'Garden', 'What it does': 'Remind me to water the plants.', 'Lives on': 'Laptop', Talk: expect.stringContaining('Opus'), Work: expect.stringContaining('Opus'), Devices: 'Laptop and this computer' })
     expect(sentNote()).toBe('Laptop didn’t confirm the new bot, so it may already be there. Mousse asks again once Laptop answers.')
     expect(createButton()).toBeUndefined()
     expect(buttonNamed('Try again')?.disabled).toBe(false)
@@ -1314,7 +1351,7 @@ describe('A create the other computer did not confirm (#2746)', () => {
     await act(async () => useBotsStore.setState({ remoteComputers: [{ ...LAPTOP, offline: true }] }))
     await act(async () => useBotsStore.getState().openNewBot())
     await settle()
-    expect(sentRows()).toMatchObject({ 'Lives on': 'Laptop', Devices: 'This computer and 1 other device' })
+    expect(sentRows()).toMatchObject({ 'Lives on': 'Laptop', Devices: 'Laptop, this computer and 1 other device' })
     expect(sentRows().Talk).toContain('pus')
     // Back, offering Sonnet only: its read changes the draft's rows, not what was sent or what is shown.
     vi.mocked(fake.client.modelChoices).mockImplementation(async () => ({ models: [], providers: provider('Laptop', 'sonnet'), computer: 'this_computer', computers: [{ id: 'this_computer', name: 'Laptop' }] }) as never)
@@ -1391,6 +1428,25 @@ describe('A create the other computer did not confirm (#2746)', () => {
     await settle()
     expect(sentCalls()).toHaveLength(1)
     expect(useBotsStore.getState().newBotSent?.phase).toBe('unresolved')
+  })
+
+  it('the ask by itself refused before it was sent (offline again by then) waits again, and asks with the same request once the computer is back', async () => {
+    setNewBotRecheckForTests({ everyMs: 5, forMs: 2_000 })
+    await sentUnconfirmed()
+    const [first] = sentCalls()
+    // The list says the laptop is back, but it is gone again when the ask goes: refused before anything is sent.
+    vi.mocked(fake.client.create).mockImplementationOnce(async () => {
+      fake.remoteComputers = [{ ...LAPTOP, offline: true }]
+      throw Object.assign(new Error('Laptop is offline.'), { code: 'computer_offline' })
+    })
+    fake.remoteComputers = [LAPTOP]
+    await until(() => sentCalls().length === 2 && useBotsStore.getState().newBotSent?.phase === 'waiting')
+    expect(sentNote()).toContain('Mousse asks again once Laptop answers')
+    // Back for good, within the same wait: the same request again, which makes the bot.
+    fake.remoteComputers = [LAPTOP]
+    await until(() => sentCalls().length === 3 && useBotsStore.getState().newBotSent === null)
+    for (const again of sentCalls().slice(1)) expect(again).toEqual(first)
+    expect(useBotsStore.getState().bots.map((bot) => bot.id)).toContain('new1')
   })
 
   describe('opened from Automations: a bot goes back only to the automation it was sent for', () => {

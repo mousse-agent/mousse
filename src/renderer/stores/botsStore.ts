@@ -656,7 +656,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
    * Sends a create with its request id: the first time (`again` null), or once more as the unconfirmed one (`again`),
    * which is never rebuilt from the draft, the computers or their models.
    */
-  const sendCreate = (input: NewBotCreateInput, clientRequestId: string, again: NewBotSent | null, from?: string): Promise<BotSummary | null> => {
+  const sendCreate = (input: NewBotCreateInput, clientRequestId: string, again: NewBotSent | null, from?: string, auto = false): Promise<BotSummary | null> => {
     const owner = epoch
     stopRecheck()
     set({ busy: true, newBotSending: true, error: null, errorBotId: null, ...(again ? { newBotSent: withoutLastError({ ...again, phase: 'checking' }) } : {}) })
@@ -691,6 +691,12 @@ export const useBotsStore = create<BotsState>((set, get) => {
           // ordinary refusal, and the same words sent again keep the request id.
           pendingCreate = { key: JSON.stringify(input), clientRequestId }
           refused(cause)
+        } else if (again && auto && code === 'computer_offline' && Date.now() < again.until) {
+          // The ask that runs by itself, refused before anything was sent (that computer went again between its list and
+          // this ask; a send that was on its way is `outcome_uncertain` instead): it waits for that computer once more,
+          // until the same deadline, and asks again with the same request.
+          set({ newBotSent: { ...withoutLastError(again), phase: 'waiting' }, busy: false, newBotSending: false })
+          watchSent(owner)
         } else if (again) {
           // No answer again, offline again, or refused before it was read (access lowered meanwhile): the first request
           // is still unknown. Only Try again asks next.
@@ -712,6 +718,12 @@ export const useBotsStore = create<BotsState>((set, get) => {
     createOperation = operation
     void operation.finally(() => { if (createOperation === operation) createOperation = undefined })
     return operation
+  }
+  /** Asks again with the unconfirmed create as it was sent: by itself once its computer answers (`auto`), or Try again. */
+  const resend = (auto: boolean): Promise<BotSummary | null> => {
+    if (createOperation) return createOperation
+    const sent = get().newBotSent
+    return sent ? sendCreate(sent.input, sent.clientRequestId, sent, undefined, auto) : Promise.resolve(null)
   }
   /**
    * An unconfirmed create waits for its computer to answer a list again (this computer's own list for a bot made
@@ -737,7 +749,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
       clearTimeout(deadline)
       if (owner !== epoch || get().newBotSent !== sent) return
       if (Date.now() >= sent.until) { expire(); return }
-      if (answers) { void get().retryCreate(); return }
+      if (answers) { void resend(true); return }
       recheckTimer = setTimeout(() => { void tick() }, Math.min(newBotRecheck.everyMs, sent.until - Date.now()))
     }
     recheckTimer = setTimeout(() => { void tick() }, Math.min(newBotRecheck.everyMs, newBotRecheck.forMs))
@@ -1418,9 +1430,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
     },
 
     retryCreate() {
-      if (createOperation) return createOperation
-      const sent = get().newBotSent
-      return sent ? sendCreate(sent.input, sent.clientRequestId, sent) : Promise.resolve(null)
+      return resend(false)
     },
 
     createAnew() {

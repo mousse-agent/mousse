@@ -14,6 +14,8 @@ import { atomicWriteJsonSync } from '../../../../src/mms/data/AtomicFs'
 import { ThreadWorkspaceManager } from '../../../../src/mms/workspace/ThreadWorkspaceManager'
 import * as worktreeCheckout from '../../../../src/mms/worktree/worktreeCheckout'
 import type { GitStatusSnapshot } from '../../../../src/shared/types'
+import { BotEngineError } from '../../../../src/mms/bots/activation/BotEngine'
+import { MODEL_UNAVAILABLE_TEXT } from '../../../../src/mms/bots/setupRefusals'
 import { cleanupAll, linked } from './routerFixture'
 
 afterAll(cleanupAll)
@@ -774,6 +776,48 @@ describe('a call that takes too long', () => {
       await expect(slow.callBot(t.node, method, params, { write: true })).rejects.toMatchObject(refusal)
       expect(send).toHaveBeenCalledTimes(1)
       expect(bots.service.fileAccessGet(bot.id).setting.revision).toBe(0)
+    } finally {
+      await t.owner.net.request('bridge.policy', { node: t.callerNode, bots: 'use' })
+    }
+  }, 60_000)
+
+  // #2746: a create the bot's computer refused for its model before it made anything is certain, on its first answer,
+  // its kept result, a late reply and through the router; anything else thrown there stays an unknown outcome.
+  it('keeps a bot create refused for its model a certain refusal, also when asked again, and leaves any other failure unknown', async () => {
+    const bots = t.owner.personalBots!
+    await t.owner.net.request('bridge.policy', { node: t.callerNode, bots: 'full' })
+    const gone = { instanceId: 'gone', model: 'gone' }
+    const params = (clientRequestId: string) => ({ look: { colour: 'teal', accessory: 'cap' }, description: 'Fixture', clientRequestId, slots: { talk: gone, light: gone, medium: gone, hard: gone } })
+    const session = t.caller.net.session(t.node)
+    const refusal = { code: 'conflict', details: { reason: 'model_unavailable' } }
+    const made = () => bots.service.list().bots.length
+    const before = made()
+    try {
+      // The first answer, then the same request's kept result.
+      const id = newId('rpc')
+      await expect(session.rpc('bots.create', params('refused-first'), { id, idem: id, deadlineMs: 15_000 })).rejects.toMatchObject(refusal)
+      await expect(session.rpcResult(id, { deadlineMs: 15_000 })).rejects.toMatchObject(refusal)
+      // A reply that came after the caller's wait ran out: the result asked for is the kept refusal.
+      const send = vi.fn(async (name: string, given: unknown, options: { id: RpcId }) => {
+        await expect(session.rpc(name, given, { ...options, idem: options.id, deadlineMs: 15_000 })).rejects.toMatchObject(refusal)
+        throw new NetError('deadline_exceeded')
+      })
+      await expect(clientWith(() => ({ rpc: send })).callBot(t.node, 'bots.create', params('refused-late'), { write: true })).rejects.toMatchObject(refusal)
+      expect(send).toHaveBeenCalledTimes(1)
+      // As a window asks, through the router: the window's own code and words, the same for a repeat of its request.
+      for (let ask = 0; ask < 2; ask += 1)
+        expect(await t.refused(t.dispatch('bots.create', { ...params('refused-window'), node: t.node }))).toMatchObject({ code: 'model_unavailable', message: MODEL_UNAVAILABLE_TEXT })
+      expect(made()).toBe(before)
+      // Anything else thrown once the call is taken, even a plain engine error with the same code, stays unknown.
+      const failing = vi.spyOn(bots.service, 'create').mockRejectedValueOnce(new BotEngineError('model_unavailable', MODEL_UNAVAILABLE_TEXT))
+      try {
+        const other = newId('rpc')
+        await expect(session.rpc('bots.create', params('failed-later'), { id: other, idem: other, deadlineMs: 15_000 })).rejects.toMatchObject({ code: 'outcome_uncertain' })
+        await expect(session.rpcResult(other, { deadlineMs: 15_000 })).rejects.toMatchObject({ code: 'outcome_uncertain' })
+        expect(failing).toHaveBeenCalledTimes(1)
+      } finally {
+        failing.mockRestore()
+      }
     } finally {
       await t.owner.net.request('bridge.policy', { node: t.callerNode, bots: 'use' })
     }

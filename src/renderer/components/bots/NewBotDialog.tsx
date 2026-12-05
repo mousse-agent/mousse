@@ -110,22 +110,26 @@ export function NewBotDialog({ initialDescription = '', onCreated, onClose }: { 
   if (target) lastHome.current = target.name
   const home = node ? target?.name ?? lastHome.current ?? 'The computer picked' : undefined
   const reachable = !node || Boolean(target && !target.offline)
+  // The computer picked as the reads below name it: its node, or '' for this computer.
+  const here = node ?? ''
   // The computer picked whose models could not be read just now.
   const [unanswered, setUnanswered] = useState<string | null>(null)
   // undefined while asked; null from an older service, which has no `bots.model.choices`: no Runs on step, by usage as before.
   const [choices, setChoices] = useState<BotsPersonalV2Result<'bots.model.choices'> | null | undefined>(undefined)
   // The computer whose offer `choices` is (null: this one's), for the pickers: another's is shown as it lists it.
   const [choicesOf, setChoicesOf] = useState<string | null>(null)
-  // The other computer whose choices were read since it was last picked, went offline or was asked again: Create bot
-  // goes there only then. What was read before stays shown meanwhile.
-  const [readFrom, setReadFrom] = useState<string | null>(null)
+  // The computer (this one too, as '') whose choices were read since it was last picked, went offline or was asked
+  // again, a refused create among them: Create bot goes there only then. What was read before stays shown meanwhile.
+  const [readFrom, setReadFrom] = useState<string | undefined>(undefined)
+  const choicesNow = useRef(choices)
+  choicesNow.current = choices
   // Each read of the choices, numbered: only the newest, for the computer still picked, is applied, whether it is the
   // read on picking, Try again, or the read after a refused create, and whatever order the answers come in.
   const choicesRead = useRef(0)
   const loadChoices = useCallback(() => {
     const read = ++choicesRead.current
     const live = () => read === choicesRead.current && useBotsStore.getState().newBotDraft.node === node
-    setReadFrom(null)
+    setReadFrom(undefined)
     // A computer that is offline or gone is not asked; it is asked again once it is back.
     if (!reachable) return
     // Another computer's choices are its own: its models, and its devices.
@@ -134,7 +138,7 @@ export function NewBotDialog({ initialDescription = '', onCreated, onClose }: { 
       setUnanswered(null)
       setChoices(next)
       setChoicesOf(node)
-      setReadFrom(node)
+      setReadFrom(node ?? '')
       // The rows start from the draft's, else the owner's last bot's picks; a pick no longer offered is empty again.
       const providers = next.providers
       if (providers) useBotsStore.getState().seedNewBotRows(next.last, (pick) => Boolean(offeredListing(providers, pick)))
@@ -143,9 +147,11 @@ export function NewBotDialog({ initialDescription = '', onCreated, onClose }: { 
       if (image && !offeredListing(next.imageProviders ?? [], image)) useBotsStore.setState((state) => ({ newBotDraft: { ...state.newBotDraft, image: null } }))
     }, () => {
       if (!live()) return
-      if (!node) { setChoices((known) => known ?? null); return }
-      // The other computer did not answer: it stays picked, and Create bot waits until its models are read.
-      setUnanswered(node)
+      // This computer's service from before `bots.model.choices` (none read yet): no Runs on step, by usage as before.
+      if (!node && !choicesNow.current) { setChoices(null); setChoicesOf(null); setReadFrom(''); return }
+      // The computer did not answer: it stays picked, what it offered before stays shown, and Create bot waits until its
+      // models are read again.
+      setUnanswered(node ?? '')
     })
   }, [node, reachable])
   // Another computer picked, or this one going offline, leaves any read on its way unapplied.
@@ -159,16 +165,16 @@ export function NewBotDialog({ initialDescription = '', onCreated, onClose }: { 
     loadChoices()
   }, [refusals, loadChoices])
   // Create bot goes to the computer picked only once it is online and its own models were read since.
-  const homeReady = !node || (reachable && readFrom === node)
-  const homeNote = !node || homeReady ? null
-    : !target ? `${home} no longer gives this computer Full bot access. Pick another computer to create the bot.`
-      : target.offline ? `${home} is offline. Create bot waits until it’s back, or pick another computer.`
-        : unanswered === node ? `${home} didn’t answer. Create bot waits until it does, or pick another computer.` : null
+  const homeReady = reachable && readFrom === here
+  const homeNote = homeReady ? null
+    : node && !target ? `${home} no longer gives this computer Full bot access. Pick another computer to create the bot.`
+      : target?.offline ? `${home} is offline. Create bot waits until it’s back, or pick another computer.`
+        : unanswered === here ? (node ? `${home} didn’t answer. Create bot waits until it does, or pick another computer.` : 'This computer’s models couldn’t be read. Create bot waits until they are.') : null
   const pickHome = (next: string | null) => {
     const state = useBotsStore.getState()
     if (next === node || state.busy || state.newBotSending || state.newBotSent) return
     setUnanswered(null)
-    setReadFrom(null)
+    setReadFrom(undefined)
     setChoices(undefined)
     editDraft({ node: next, slots: null, image: null, model: null, devices: [] })
   }
@@ -228,7 +234,7 @@ export function NewBotDialog({ initialDescription = '', onCreated, onClose }: { 
     // Only to the computer picked, and only once it is online with its own models read: never elsewhere instead. The
     // choices must have answered (null: an older service without them, which sends no models, as before).
     const dest = state.newBotDraft.node
-    if (choices === undefined || dest !== node || (dest && (!state.remoteComputers.some((computer) => computer.node === dest && !computer.offline) || !homeReady))) return
+    if (choices === undefined || dest !== node || !homeReady || (dest && !state.remoteComputers.some((computer) => computer.node === dest && !computer.offline))) return
     const name = state.newBotDraft.name.trim()
     // Rows only to a service whose choices carry them, one model only with Runs on shown: an older service refuses the keys.
     const drafted = choices?.providers ? state.newBotDraft.slots : null
@@ -317,7 +323,7 @@ export function NewBotDialog({ initialDescription = '', onCreated, onClose }: { 
         {/* Why Create bot waits, on Runs on and every step after it, so the last one says it too. */}
         {!sent && homeNote && step !== 'look' && step !== 'about' && <p className="bot-about-next" role="status">
           {homeNote}
-          {unanswered === node && reachable && <button type="button" className="bot-ghost-button" onClick={() => loadChoices()}>Try again</button>}
+          {unanswered === here && reachable && <button type="button" className="bot-ghost-button" onClick={() => loadChoices()}>Try again</button>}
         </p>}
         {error && <p role="alert" className="chat-error bot-new-error">{error}</p>}
         {error && <ReportButton className="bot-new-report" error={{ title: 'New bot could not be created', message: error, surface: 'New bot dialog' }} />}
@@ -362,6 +368,12 @@ function NewBotSentSummary({ sent, providers }: { sent: NewBotSent; providers?: 
   const same = (one?: BotModelPick | null, other?: BotModelPick | null) => one?.instanceId === other?.instanceId && one?.model === other?.model && one?.effort === other?.effort
   const slots = input.slots
   const others = input.access?.mode === 'chosen' ? input.access.nodes.length : 0
+  const more = others ? ` and ${others} other device${others === 1 ? '' : 's'}` : ''
+  // Who reaches it: made on another computer, that computer and this one always (its `bots.create` keeps the caller),
+  // then the devices ticked; made here, this computer and those, said only when Devices was sent.
+  const reach = input.access?.mode === 'all' ? 'Every device'
+    : sent.where ? (others ? `${sent.where}, this computer${more}` : `${sent.where} and this computer`)
+      : input.access ? (others ? `This computer${more}` : 'This computer only') : undefined
   const rows: Array<[string, string]> = [
     ['Name', input.name ?? 'It names itself'],
     ['What it does', input.description],
@@ -370,7 +382,7 @@ function NewBotSentSummary({ sent, providers }: { sent: NewBotSent; providers?: 
       ? [['Talk', named(slots.talk)], ['Work', named(slots.medium)], ...(same(slots.light, slots.medium) ? [] : [['Light work', named(slots.light)]]), ...(same(slots.hard, slots.medium) ? [] : [['Hard work', named(slots.hard)]])] as Array<[string, string]>
       : [['Model', input.model ?? 'By usage'] as [string, string]]),
     ...(input.image ? [['Images', named(input.image)] as [string, string]] : []),
-    ...(input.access ? [['Devices', input.access.mode === 'all' ? 'Every device' : others ? `This computer and ${others} other device${others === 1 ? '' : 's'}` : 'This computer only'] as [string, string]] : []),
+    ...(reach ? [['Devices', reach] as [string, string]] : []),
     ...(input.sandbox ? [['Sandbox', input.sandbox.sandbox === 'on' ? 'On' : 'Off'] as [string, string]] : [])
   ]
   return <dl className="bot-new-sent-summary" aria-label="What was sent">

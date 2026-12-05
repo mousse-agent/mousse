@@ -680,6 +680,9 @@ export class BotRouter implements BotRouterPort {
       if (reason === 'bots_full_needed') this.options.registry.levelRefused?.(node)
       if (method === 'bots.fileAccess.set' && error instanceof DomainRpcError && error.code === 'conflict' && isBotFileAccessRefusalReason(reason))
         throw new DomainRpcError(error.code, BOT_FILE_ACCESS_REFUSALS[reason], error.details)
+      // A pick that computer refused before it made anything (`BotCreateModelRefused`): certain, as for a bot made here.
+      if (method === 'bots.create' && reason === 'model_unavailable' && error instanceof DomainRpcError && error.code === 'conflict')
+        throw new DomainRpcError('model_unavailable', BOT_SETUP_REFUSALS.model_unavailable(), error.details)
       // A browser hold that ended there: the window's own words for it, as for a bot of this computer.
       if (reason === 'hold_ended') throw new DomainRpcError('hold_ended', "You don't hold this browser now.")
       // Held bot messages already answered there: the same refusal as for a bot of this computer.
