@@ -62,6 +62,25 @@ function onOtherComputer(host: AppToolHost, threadId: unknown): boolean {
   return Boolean(ref && ref.node !== host.remoteThreads?.self?.())
 }
 
+/**
+ * The changes of a status there as the local tool names them: relative to the thread's folder, which is what `git_diff`
+ * takes, and only those inside it. A rename whose source is outside shows as an added file, without its source. An
+ * older computer does not say where the folder sits: its paths stay relative to the repository's top.
+ */
+function folderChanges(status: GitStatusSnapshot): Array<Record<string, unknown>> {
+  const changes = status.changes ?? []
+  const folder = status.folder
+  if (folder === undefined || folder === '') return changes.map((change) => ({ path: change.path, status: change.status, staged: change.staged, ...(change.originalPath ? { originalPath: change.originalPath } : {}) }))
+  const inside = (path: string): string | null => (path.startsWith(`${folder}/`) ? path.slice(folder.length + 1) : null)
+  return changes.flatMap((change) => {
+    const path = inside(change.path)
+    if (path === null) return []
+    const from = change.originalPath === undefined ? undefined : inside(change.originalPath)
+    if (from === null) return [{ path, status: 'added', staged: change.staged }]
+    return [{ path, status: change.status, staged: change.staged, ...(from ? { originalPath: from } : {}) }]
+  })
+}
+
 /** What `git_status` on a thread there returns: the local tool's fields, with the branch's upstream state beside them. */
 function remoteStatusView(status: GitStatusSnapshot, target: { threadId: string; computer: string }): Record<string, unknown> {
   return {
@@ -74,7 +93,7 @@ function remoteStatusView(status: GitStatusSnapshot, target: { threadId: string;
     ahead: status.ahead,
     behind: status.behind,
     ...(status.inProgress ? { inProgress: status.inProgress } : {}),
-    changes: (status.changes ?? []).map((change) => ({ path: change.path, status: change.status, staged: change.staged, ...(change.originalPath ? { originalPath: change.originalPath } : {}) }))
+    changes: folderChanges(status)
   }
 }
 

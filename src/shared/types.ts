@@ -2412,6 +2412,11 @@ export interface GitStatusSnapshot {
   missing?: boolean
   /** How long a Discard here keeps a copy of what it removes: its owner's Undo window. Set by the daemon. */
   discardKeptForMs?: number
+  /**
+   * Where the folder sits in its repository, with forward slashes ('' at its top): change paths are relative to the
+   * repository's top, so a change in this folder starts with it. Absent from an older computer's answer.
+   */
+  folder?: string
 }
 
 /**

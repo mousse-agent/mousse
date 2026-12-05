@@ -13,7 +13,7 @@
  * - what that computer allows: work access off for this device (the Git panel's own check); that computer offline.
  */
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
@@ -30,10 +30,18 @@ let policy: SqliteNodePolicy
 /** The caller's own repository, and the owner's (a separate checkout with a changed file). */
 let here: string
 let there: { path: string; projectId: string }
+/** A project of the owner that is a folder below its repository's top (`sub`), with changes inside and outside it. */
+let nested: { path: string; projectId: string }
 let seq = 0
 
+/** Git for the fixture's own repositories: never one a `GIT_*` variable of the test's shell points at. */
+const gitEnv = (): NodeJS.ProcessEnv => {
+  const env = { ...process.env }
+  for (const key of Object.keys(env)) if (/^GIT_(DIR|WORK_TREE|INDEX_FILE)$/i.test(key)) delete env[key]
+  return env
+}
 const git = (cwd: string, ...args: string[]): string =>
-  execFileSync('git', ['-c', 'user.name=T', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', ...args], { cwd, encoding: 'utf8' }).trim()
+  execFileSync('git', ['-c', 'user.name=T', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', ...args], { cwd, encoding: 'utf8', env: gitEnv() }).trim()
 const folder = (): string => {
   const path = realpathSync(mkdtempSync(join(tmpdir(), 'remote-git-tools-')))
   cleanups.push(() => rmSync(path, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }))
@@ -60,6 +68,15 @@ beforeAll(async () => {
   writeFileSync(join(path, 'notes.txt'), 'two\n')
   writeFileSync(join(path, 'staged.txt'), 'staged\n')
   git(path, 'add', 'staged.txt')
+  const top = repo('top.txt', 'top\n')
+  mkdirSync(join(top, 'sub'))
+  writeFileSync(join(top, 'sub', 'a.txt'), 'one\n')
+  git(top, 'add', '.')
+  git(top, 'commit', '-q', '-m', 'sub')
+  writeFileSync(join(top, 'top.txt'), 'top, changed\n')
+  writeFileSync(join(top, 'sub', 'a.txt'), 'two\n')
+  writeFileSync(join(top, 'sub', 'new.txt'), 'brand new\n')
+  nested = { path: join(top, 'sub'), projectId: t.owner.projects.openProject(join(top, 'sub')).id }
   there = { path, projectId: t.owner.projects.openProject(path).id }
 }, 120_000)
 afterAll(cleanupAll)
@@ -118,6 +135,20 @@ describe('git_status and git_diff on a thread of another computer (#2202)', () =
     expect(diff.text).toContain('+two')
     const staged = await tool('git_diff', { threadId: id, path: 'staged.txt', staged: true })
     expect(staged.text).toContain('+staged')
+  }, 120_000)
+
+  it('in a project below its repository\'s top: paths are the folder\'s, as git_diff takes them, and nothing outside it', async () => {
+    const { tool } = await caller()
+    const id = t.qualified(t.owner.threads.createThread(`Nested ${++seq}`, nested.projectId, nested.path, { started: true } as never).id)
+    const status = await tool('git_status', { threadId: id })
+    expect(status.isError, status.text).toBeUndefined()
+    expect(status.body.changes.map((change: Loose) => change.path).sort()).toEqual(['a.txt', 'new.txt'])
+    // The path as listed is the file's: no second sub/ in front of it.
+    expect((await tool('git_diff', { threadId: id, path: 'a.txt' })).text).toContain('+two')
+    expect((await tool('git_diff', { threadId: id, path: 'new.txt' })).text).toContain('+brand new')
+    // A name is a file name, never a pathspec: `:(top)` does not reach the change above the folder.
+    for (const path of [':(top)top.txt', ':(top)', '*'])
+      expect((await tool('git_diff', { threadId: id, path })).text, path).not.toContain('top, changed')
   }, 120_000)
 
   it('without threadId, or with the caller\'s own, reads this computer\'s project as before; another thread here is refused', async () => {
