@@ -5,6 +5,7 @@
  */
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { parseQualifiedId } from '../../../../src/shared/threadRef'
+import { localOnlyRefusal } from '../../../../src/shared/bridge/computerErrors'
 import { cleanupAll, linked } from './routerFixture'
 
 let t: Awaited<ReturnType<typeof linked>>
@@ -72,10 +73,13 @@ describe('what a window sends', () => {
     expect(
       await t.refused(t.dispatch('pullRequests.create', { threadId: id, originThreadId: local.id, title: 't' }))
     ).toMatchObject({ code: 'mixed_computers' })
-    // Permanent delete stays on the computer that runs the thread.
-    expect(await t.refused(t.dispatch('threads.purge', { threadId: id }))).toMatchObject({
-      code: 'not_available_remotely'
-    })
+    // Permanent delete stays on the computer that runs the thread. The refusal is the one a window shows as a message
+    // naming that computer (`localOnlyRefusal`).
+    const purge = await t.refused(t.dispatch('threads.purge', { threadId: id }))
+    expect(purge).toMatchObject({ code: 'not_available_remotely' })
+    const refusal = localOnlyRefusal(purge)
+    expect(refusal).toMatchObject({ node: t.node, method: 'threads.purge' })
+    expect(refusal!.message).toBe(`This happens on ${refusal!.name}, not from here.`)
     // A thread of this computer is not routed to itself.
     expect(
       await t.refused(t.dispatch('threads.rename', { threadId: `${t.callerNode}:${local.id}`, name: 'x' }))
