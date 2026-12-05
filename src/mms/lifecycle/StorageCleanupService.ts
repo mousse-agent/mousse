@@ -6,7 +6,7 @@ import { chosenFolderPlace, disconnectedWorktreeFolder, driveNotConnectedText, i
 import { appendFileSync, existsSync, lstatSync, readFileSync, readdirSync, realpath as realpathCallback, realpathSync, renameSync, rmdirSync, statSync, unlinkSync, type Dirent } from 'node:fs'
 import { access, lstat, readdir, stat } from 'node:fs/promises'
 import { promisify } from 'node:util'
-import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import type { TaskLifecycleRecord } from '../../shared/resourceLifecycle'
 import { REPORT_ENTRY_LIMIT, storagePolicyHasRule, STORAGE_PLAN_TTL_MS, type StorageCleanupItem, type StorageCleanupPlanItem, type StorageCleanupPlanToken, type StorageCleanupReport, type StoragePolicy } from '../../shared/storage'
 import type { Thread } from '../../shared/types'
@@ -22,6 +22,7 @@ import { acquireRepositoryLease } from '../git/RepositoryLease'
 import { resolveRepositoryIdentityAsync } from '../git/RepositoryIdentity'
 import { isExecutionLeaseHeld, releaseExecutionLeaseHandle, STORAGE_CLEANUP_LEASE_SOURCE, tryAcquireExecutionLease } from '../queue/ThreadExecutionLease'
 import { MOUSSE_CONTROL_FILE_PATHS } from '../worktree/controlFiles'
+import { IGNORED_COPY_LIMITS, IGNORED_LISTING_ARGS, isRebuildableFolderEntry, measureIgnoredAsync, parseIgnoredListing, sizeText } from '../worktree/ignoredContent'
 import { measureTree, type Measurement } from './diskMeasure'
 import { claimOverlapsPath, getExternalResourceClaims, repositoryTargetAsync, unverifiedOwnerOver } from './LifecycleClaims'
 import { canonicalPathAsync, gitCommonDirAsync, pathsOverlap } from './canonicalPath'
@@ -189,6 +190,24 @@ function within(root: string, path: string): boolean {
   return rel === '' || (!isAbsolute(rel) && rel !== '..' && !rel.startsWith(`..${process.platform === 'win32' ? '\\' : '/'}`))
 }
 
+/**
+ * A report's or a dry run's rows with each thread named once: a row repeated exactly is dropped, and threads that share a
+ * name are told apart by the start of their id, so two threads never read as one listed twice.
+ */
+export function distinctRows<T extends { threadId?: string; rule: string; label: string; reason?: string }>(rows: readonly T[], outcome: (row: T) => string): T[] {
+  const seen = new Set<string>()
+  const unique = rows.filter((row) => {
+    if (!row.threadId) return true
+    const key = JSON.stringify([row.threadId, row.rule, row.label, outcome(row), row.reason])
+    if (seen.has(key)) return false
+    seen.add(key)
+    return true
+  })
+  const threadsByLabel = new Map<string, Set<string>>()
+  for (const row of unique) if (row.threadId) threadsByLabel.set(row.label, (threadsByLabel.get(row.label) ?? new Set()).add(row.threadId))
+  return unique.map((row) => row.threadId && threadsByLabel.get(row.label)!.size > 1 ? { ...row, label: `${row.label} (${row.threadId.slice(0, 8)})` } : row)
+}
+
 function readWorkspaceFile(location: string): ThreadWorkspaceMetadata | undefined {
   const path = join(location, 'workspace.json')
   if (!existsSync(path)) return undefined
@@ -207,7 +226,7 @@ const yieldToLoop = (): Promise<void> => new Promise<void>((resolveYield) => set
 /** Entries examined between two turns of the event loop, so a long walk never holds up a request. */
 const WALK_YIELD_ENTRIES = 500
 
-export async function findNestedRepository(root: string): Promise<{ nested?: string; truncated: boolean }> {
+export async function findNestedRepository(root: string, skip: ReadonlySet<string> = new Set()): Promise<{ nested?: string; truncated: boolean }> {
   let visited = 0, sinceYield = 0
   const stack: Array<{ path: string; depth: number }> = [{ path: root, depth: 0 }]
   while (stack.length) {
@@ -220,7 +239,7 @@ export async function findNestedRepository(root: string): Promise<{ nested?: str
     for (const entry of entries) {
       if (++visited > 100_000) return { truncated: true }
       if (entry.name === '.git') { if (path !== root) return { nested: relative(root, path).split('\\').join('/'), truncated: false }; continue }
-      if (entry.isDirectory() && !entry.isSymbolicLink()) stack.push({ path: join(path, entry.name), depth: depth + 1 })
+      if (entry.isDirectory() && !entry.isSymbolicLink() && !skip.has(relative(root, join(path, entry.name)).split(sep).join('/'))) stack.push({ path: join(path, entry.name), depth: depth + 1 })
     }
   }
   return { truncated: false }
@@ -425,7 +444,7 @@ export class StorageCleanupService {
     try {
       for (const orphan of await this.orphanItems()) planned.push({ rule: orphan.rule, label: orphan.label, action: 'keep', reason: orphan.reason, bytes: orphan.bytes, ...(orphan.bytesApproximate ? { bytesApproximate: true as const } : {}), ...(orphan.bytesLowerBound ? { bytesLowerBound: true as const } : {}) })
     } catch { /* Ownership could not be proven; a run reports nothing here either. */ }
-    return planned
+    return distinctRows(planned, (row) => row.action)
   }
 
   private async planDeletedThreadWorktrees(snapshot: PolicySnapshot): Promise<PlannedCleanup[]> {
@@ -555,6 +574,17 @@ export class StorageCleanupService {
 
   private get reportPath(): string { return join(this.deps.store.root, 'storage-cleanup-last-run.json') }
 
+  /**
+   * Why a live thread is busy, or undefined. A thread the live thread index does not list (its project was removed and
+   * added again, say) has nothing running: the lookups behind `idle` fail with "Thread not found" for it, which is no
+   * reason to keep its worktree. Its worktree is judged by the same rules, and the thread lease a retirement takes still
+   * guards it.
+   */
+  private busyReason(taskId: string): string | undefined {
+    try { return this.deps.idle(taskId) }
+    catch (error) { if (!this.deps.threads.getThread(taskId)) return undefined; throw error }
+  }
+
   private labelFor(taskId: string): { label: string; projectId?: string } {
     const thread = this.deps.threads.getThread(taskId)
     if (thread) return { label: thread.name || taskId, ...(thread.projectId ? { projectId: thread.projectId } : {}) }
@@ -659,7 +689,8 @@ export class StorageCleanupService {
     } catch { /* The report still lists the outcomes. */ }
   }
 
-  private buildReport(trigger: StorageCleanupReport['trigger'], startedMs: number, items: StorageCleanupItem[], suspended?: string, clockNote?: string): StorageCleanupReport {
+  private buildReport(trigger: StorageCleanupReport['trigger'], startedMs: number, allItems: StorageCleanupItem[], suspended?: string, clockNote?: string): StorageCleanupReport {
+    const items = distinctRows(allItems, (row) => row.outcome)
     const rank = { failed: 0, removed: 1, kept: 2 } as const
     const sorted = [...items].sort((a, b) => rank[a.outcome] - rank[b.outcome])
     const removed = sorted.filter((item) => item.outcome === 'removed')
@@ -852,7 +883,7 @@ export class StorageCleanupService {
     const kept: TaskLifecycleRecord[] = []
     for (const record of candidates) {
       let keep: boolean
-      try { const workspace = readWorkspaceFile(record.location); keep = workspace === undefined ? false : await present(workspace.worktreePath) || workspace.lifecycle !== 'ready' || Boolean(await disconnectedWorktreeFolder(workspace.worktreePath)) }
+      try { const workspace = readWorkspaceFile(record.location); keep = workspace === undefined ? false : await present(workspace.worktreePath) || Boolean(await disconnectedWorktreeFolder(workspace.worktreePath)) }
       catch { keep = true }
       if (keep) kept.push(record)
     }
@@ -914,7 +945,7 @@ export class StorageCleanupService {
    * another repository inside it, and commits that are not in the default branch. Reads only. A Git
    * failure throws and the caller keeps the worktree with its message.
    */
-  private async inspectCheckout(record: TaskLifecycleRecord, workspace: ThreadWorkspaceMetadata): Promise<{ keep: string } | CheckoutFacts> {
+  private async inspectCheckout(record: TaskLifecycleRecord, workspace: ThreadWorkspaceMetadata, options: { keepIgnored?: boolean } = {}): Promise<{ keep: string } | CheckoutFacts> {
     const path = workspace.worktreePath
     if (!await present(join(path, '.git'))) return { keep: 'Worktree is partly removed; it is rebuilt the next time the thread is used' }
     const placement = await this.placementProblem(workspace, record.taskId)
@@ -931,14 +962,25 @@ export class StorageCleanupService {
     const staged = (await readOnlyGitAsync(path, ['diff', '--cached', '--name-only'], LISTING_MAX_BUFFER)).split(/\r?\n/).filter(Boolean).length
     if (staged) return { keep: `Has staged changes (${plural(staged, 'file')})` }
     if (changed && (await runReadOnlyGitAsync(path, ['config', '--bool', 'core.sparseCheckout'])).stdout.trim() === 'true') return { keep: `Has uncommitted changes in a sparse checkout (${plural(changed, 'file')})` }
-    // Cheap checks first: a worktree with ignored files (node_modules, .env) is kept without walking it for another repository.
+    // Cheap checks first: a worktree with ignored files that keep it is kept without walking it for another repository.
     const ignored: string[] = []
-    for (const entry of (await readOnlyGitAsync(path, ['ls-files', '--others', '--ignored', '--exclude-standard', '--directory', '-z'], LISTING_MAX_BUFFER)).split('\0').filter(Boolean)) {
-      if (!await onlyControlFiles(path, entry)) ignored.push(entry)
+    const rebuildable = new Set<string>()
+    for (const entry of parseIgnoredListing(await readOnlyGitAsync(path, [...IGNORED_LISTING_ARGS], LISTING_MAX_BUFFER))) {
+      if (await onlyControlFiles(path, entry)) continue
+      // The live rules' retirement deletes what can be rebuilt and keeps a copy of small ignored files, which Restore
+      // writes back (`WorktreeRetirementService.prepare` with `keepIgnored`). A deleted thread's worktree is retired by its
+      // delete's own record, which keeps no ignored files, so there every ignored file keeps it.
+      if (options.keepIgnored && isRebuildableFolderEntry(entry)) { rebuildable.add(entry.slice(0, -1)); continue }
+      ignored.push(entry)
     }
-    if (ignored.length) return { keep: `Has ignored files (${ignored[0]})` }
+    if (ignored.length && !options.keepIgnored) return { keep: `Has ignored files (${ignored[0]})` }
+    if (ignored.length) {
+      const measured = await measureIgnoredAsync(path, ignored)
+      if ('refused' in measured) return { keep: `Has ignored files that cannot be copied (${measured.refused})` }
+      if ('tooLarge' in measured) return { keep: `Has ignored files (${ignored[0]}), more than ${measured.files > IGNORED_COPY_LIMITS.files ? plural(IGNORED_COPY_LIMITS.files, 'file') : sizeText(IGNORED_COPY_LIMITS.bytes)} to keep a copy of` }
+    }
     await yieldToLoop()
-    const nested = await findNestedRepository(path)
+    const nested = await findNestedRepository(path, rebuildable)
     if (nested.nested) return { keep: 'Contains another repository' }
     if (nested.truncated) return { keep: 'Worktree is too large to check for another repository' }
     const target = workspace.integrationTarget
@@ -968,17 +1010,18 @@ export class StorageCleanupService {
     const policy = snapshot.policy
     const workspace = readWorkspaceFile(record.location)
     if (!workspace) return undefined
-    if (workspace.lifecycle !== 'ready' || workspace.rebuilding) return { keep: 'Workspace is not ready' }
     const path = workspace.worktreePath
     const offline = await disconnectedWorktreeFolder(path)
     if (offline) return { keep: driveNotConnectedText(offline) }
+    // A worktree folder that is gone has nothing to clean up, whatever its record says (a setup that never finished).
     if (!await present(path)) return undefined
-    const busy = this.deps.idle(record.taskId)
+    if (workspace.lifecycle !== 'ready' || workspace.rebuilding) return { keep: 'Workspace is not ready' }
+    const busy = this.busyReason(record.taskId)
     if (busy) return { keep: busy }
     const shared = this.deps.otherWork?.(path, record.taskId)
     if (shared) return { keep: shared }
     if (isExecutionLeaseHeld(record.location)) return { keep: 'Thread is in use' }
-    const facts = await this.inspectCheckout(record, workspace)
+    const facts = await this.inspectCheckout(record, workspace, { keepIgnored: true })
     if ('keep' in facts) return facts
     const { head, beyondBase, integrated, uncommitted } = facts
     let rule: 'worktree-inactive' | 'worktree-merged' | undefined
@@ -1026,7 +1069,7 @@ export class StorageCleanupService {
       catch { return kept('Repository is busy') }
       try {
         if (this.deps.policy.digest() !== verdict.policyDigest) return kept('Settings changed since check')
-        const busy = this.deps.idle(record.taskId)
+        const busy = this.busyReason(record.taskId)
         if (busy) return kept('Thread became busy')
         const shared = this.deps.otherWork?.(workspace.worktreePath, record.taskId)
         if (shared) return kept(shared)
@@ -1040,7 +1083,7 @@ export class StorageCleanupService {
         // The reads above wait: the policy is checked again. The thread cannot start work meanwhile, since cleanup holds its lease.
         if (this.deps.policy.digest() !== verdict.policyDigest) return kept('Settings changed since check')
         const retirement = new WorktreeRetirementService(this.deps.store, { taskLease, repositoryLease })
-        await retirement.prepare({ taskId: record.taskId, worktreePath: workspace.worktreePath, branch: workspace.branch, sourcePath: join(record.location, 'workspace.json'), repositoryId: workspace.repositoryId, baseSha: workspace.baseSha, resultSha: head })
+        await retirement.prepare({ taskId: record.taskId, worktreePath: workspace.worktreePath, branch: workspace.branch, sourcePath: join(record.location, 'workspace.json'), repositoryId: workspace.repositoryId, baseSha: workspace.baseSha, resultSha: head }, { keepIgnored: true })
         let inUse: string | undefined
         try { inUse = this.probeRemoval(workspace.worktreePath) } catch (error) { return failed((error as Error).message) }
         if (inUse) return kept(inUse)
@@ -1050,7 +1093,7 @@ export class StorageCleanupService {
         const stop = (item: StorageCleanupItem): never => { stopped = item; throw new Error(item.reason ?? 'Kept') }
         const beforeMove = (): void => {
           if (this.deps.policy.digest() !== verdict.policyDigest) stop(kept('Settings changed since check'))
-          const busyNow = this.deps.idle(record.taskId)
+          const busyNow = this.busyReason(record.taskId)
           if (busyNow) stop(kept('Thread became busy'))
           const sharedNow = this.deps.otherWork?.(workspace.worktreePath, record.taskId)
           if (sharedNow) stop(kept(sharedNow))
