@@ -63,6 +63,13 @@ const latest = () => document.querySelector<HTMLElement>(`[data-message-id="${LA
   pending: (count: number) => { approvals.requests = Array.from({ length: count }, (_, index) => request(index + 1)); approvals.pending(WORKER) },
   /** Something in the newest reply grows after it was drawn, as an image that loads does. */
   grow: () => { latest().querySelector<HTMLElement>('.bot-bubble')!.style.paddingBottom = '160px' },
+  /** A closed fold at the end of the newest reply, as an expired action reviews group is at the chat's end. */
+  fold: () => {
+    const fold = latest().querySelector('.bot-bubble')!.appendChild(document.createElement('details'))
+    fold.innerHTML = '<summary>Expired action reviews</summary><div style="height:600px">Reviews</div>'
+  },
+  /** The reader opens it, with a click on its summary. */
+  openFold: () => latest().querySelector<HTMLElement>('details > summary')!.click(),
   /** The reader scrolls the chat to `top`. */
   scroll: (top: number) => { transcript().scrollTop = top },
   /** Where the chat is: its scroll, how far from its end, whether the newest reply shows whole, and the cards shown. */

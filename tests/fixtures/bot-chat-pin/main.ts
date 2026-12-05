@@ -55,6 +55,13 @@ async function main() {
     await execute('qa.grow()')
     await settle()
     const grown = await execute<View>('qa.view()')
+    // A fold at the end: the chat stays at its end as it appears, and stays where the reader opened it.
+    await execute('qa.fold()')
+    await settle()
+    const folded = await execute<View>('qa.view()')
+    await execute('qa.openFold()')
+    await settle()
+    const unfolded = await execute<View>('qa.view()')
     // The reader scrolls up, then another approval comes in: they stay where they are.
     await execute('qa.scroll(200)')
     await settle()
@@ -65,7 +72,7 @@ async function main() {
     const stayed = await execute<View>('qa.view()')
     const pageErrors = await execute<string[]>('qa.errors()')
     await execute('qa.unmount()')
-    writeFileSync(join(directory, 'evidence.json'), JSON.stringify({ opened, approved, grown, scrolled, stayed, pageErrors, rendererErrors }))
+    writeFileSync(join(directory, 'evidence.json'), JSON.stringify({ opened, approved, grown, folded, unfolded, scrolled, stayed, pageErrors, rendererErrors }))
   } finally {
     window.destroy()
     server.close()

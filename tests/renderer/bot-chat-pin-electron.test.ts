@@ -1,7 +1,7 @@
 /**
  * A bot chat at its end in a real Chromium window, with the app's CSS: a worker's approvals read after the chat opened
  * show below it and take some of its height, and the newest reply stays in view; so does a reply that grows after it
- * was drawn. A reader who scrolled up stays where they are when the approvals change.
+ * was drawn. A fold the reader opens at the end opens where they are. A reader who scrolled up stays where they are when the approvals change.
  */
 import { spawn, type ChildProcess } from 'node:child_process'
 import { mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
@@ -21,7 +21,7 @@ const NO_MICROPHONE: Plugin = { name: 'no-microphone', setup(builder) {
 } }
 
 type View = { top: number; fromEnd: number; clientHeight: number; latestInView: boolean; cards: number }
-type Evidence = { opened: View; approved: View; grown: View; scrolled: View; stayed: View; pageErrors: string[]; rendererErrors: string[] }
+type Evidence = { opened: View; approved: View; grown: View; folded: View; unfolded: View; scrolled: View; stayed: View; pageErrors: string[]; rendererErrors: string[] }
 
 it('keeps a bot chat at its end when approvals load below it or its newest reply grows, and leaves a reader who scrolled up where they are', async () => {
   const directory = mkdtempSync(join(realpathSync(tmpdir()), 'mousse-bot-chat-pin-'))
@@ -52,6 +52,10 @@ it('keeps a bot chat at its end when approvals load below it or its newest reply
     expect(evidence.approved.fromEnd, all).toBeLessThan(2)
     // The newest reply grew: the chat is still at its end.
     expect(evidence.grown.fromEnd, all).toBeLessThan(2)
+    // A fold at the end keeps the chat at its end as it appears; opened by the reader, it opens where they are.
+    expect(evidence.folded.fromEnd, all).toBeLessThan(2)
+    expect(evidence.unfolded.top, all).toBe(evidence.folded.top)
+    expect(evidence.unfolded.fromEnd, all).toBeGreaterThan(500)
     // Scrolled up, a new approval narrows the chat again and the reader stays where they were.
     expect(evidence.scrolled.top, all).toBe(200)
     expect(evidence.stayed.cards, all).toBe(3)

@@ -1399,12 +1399,30 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
     if (!held.heading) setAway(!held.atEnd)
   }, [openExchanges, expandedMessages])
   // Anything that changes size after it is drawn (approval cards below the chat narrowing it, an image or applet loading
-  // in a message) moves the end without a scroll: a reader at the end stays there, one who scrolled up stays put.
+  // in a message) moves the end without a scroll: a reader at the end stays there, one who scrolled up stays put. A fold
+  // the reader opens themselves (a `details` group, such as expired action reviews) is read as the folds above are: they
+  // stay where they opened it.
   useLayoutEffect(() => {
     const element = transcript.current
     if (!element || typeof ResizeObserver === 'undefined') return
+    let opening = 0
+    const opened = (event: Event) => {
+      if (!(event.target instanceof Element) || !event.target.closest('summary')) return
+      // The fold draws in the next frame; a click that changed no size stops counting a frame later.
+      cancelAnimationFrame(opening)
+      opening = requestAnimationFrame(() => { opening = requestAnimationFrame(() => { opening = 0 }) })
+    }
+    element.addEventListener('click', opened, true)
     const sizes = new ResizeObserver(() => {
       const held = anchor.current
+      if (opening) {
+        cancelAnimationFrame(opening)
+        opening = 0
+        held.atEnd = !held.landing && element.scrollHeight - element.scrollTop - element.clientHeight < 40
+        held.height = element.scrollHeight
+        if (!held.heading) setAway(!held.atEnd)
+        return
+      }
       if (!held.atEnd || held.landing) return
       if (element.scrollHeight - element.scrollTop - element.clientHeight >= 1) element.scrollTop = element.scrollHeight
       held.height = element.scrollHeight
@@ -1418,7 +1436,7 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
       }
     })
     rows.observe(element, { childList: true })
-    return () => { rows.disconnect(); sizes.disconnect() }
+    return () => { element.removeEventListener('click', opened, true); cancelAnimationFrame(opening); rows.disconnect(); sizes.disconnect() }
   }, [])
   const toEnd = () => {
     const element = transcript.current
