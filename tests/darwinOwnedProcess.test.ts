@@ -107,7 +107,9 @@ describe.runIf(process.platform === 'darwin')('Darwin kernel birth identity and 
 })
 
 describe('Darwin capture fails closed before any signal', () => {
-  const root = { pid: 80001, parent: 1, startedAt: '100:17' }, child = { pid: 80002, parent: 80001, startedAt: '100:18' }
+  // Made-up PIDs, moved clear of the test's own process: capture treats its own PID as a cycle (or an invalid root).
+  const base = process.pid >= 80000 && process.pid < 91000 ? 100000 : 80000
+  const root = { pid: base + 1, parent: 1, startedAt: '100:17' }, child = { pid: base + 2, parent: base + 1, startedAt: '100:18' }
   function adapter(overrides: Partial<DarwinProcessModule> = {}): DarwinProcessModule {
     return { read: pid => pid === root.pid ? root : pid === child.pid ? child : null, children: pid => pid === root.pid ? [child.pid] : [], signal: () => { throw new Error('No signal permitted') }, ...overrides }
   }
@@ -118,7 +120,7 @@ describe('Darwin capture fails closed before any signal', () => {
   })
   it('retains unknown native identity errors and bounds capture inventory', () => {
     expect(() => captureDarwinProcessTree(root.pid, adapter({ children: () => { throw new Error('EPERM') } }))).toThrow('EPERM')
-    const wide = adapter({ children: pid => pid === root.pid ? Array.from({ length: 256 }, (_, index) => 90000 + index) : [], read: pid => pid === root.pid ? root : { pid, parent: root.pid, startedAt: `100:${pid}` } })
+    const wide = adapter({ children: pid => pid === root.pid ? Array.from({ length: 256 }, (_, index) => base + 10000 + index) : [], read: pid => pid === root.pid ? root : { pid, parent: root.pid, startedAt: `100:${pid}` } })
     expect(() => captureDarwinProcessTree(root.pid, wide)).toThrow(/exceeded 256/)
     let unavailable = false
     const captured = captureDarwinProcessTree(root.pid, adapter({ read: pid => {
