@@ -2613,7 +2613,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         'threads.get',
         // These name the thread only so a router can find its computer; they worked for a thread being trashed before.
         'orchestrator.answerQuestions', 'orchestrator.dismissQuestions', 'runs.get', 'runs.resumeNow', 'runs.cancelPause',
-        'git.cancelOperation', 'pty.isAlive', 'pty.lookup', 'pty.write', 'pty.resize', 'pty.kill'].includes(method) &&
+        'git.cancelOperation', 'pty.isAlive', 'pty.lookup', 'pty.write', 'pty.resize', 'pty.kill', 'pty.detach'].includes(method) &&
       ctx.mms.threads?.lifecycleStore?.get(params.threadId)) {
     ctx.mms.threads.assertThreadAdmission(params.threadId)
   }
@@ -2671,7 +2671,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
     case 'bots.remote.file': {
       // A picture or file another computer's bot has in its chat, copied here for the window to show.
       const p = isObject(params) ? params : {}
-      rejectUnknownKeys(p, ['profileId', 'botId', 'path', 'hash', 'width'])
+      rejectUnknownKeys(p, ['profileId', 'botId', 'path', 'hash', 'width', 'messageId'])
       const botId = asString(p.botId, 'botId', 256)
       const path = asString(p.path, 'path', 1024)
       // The content hash the message gives: a copy here with those bytes is answered without asking the bot's computer.
@@ -2680,7 +2680,10 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       // The box the picture is shown in, in device pixels: its copy drawn that wide, when that computer draws one.
       const width = asOptionalBoundedInt(p.width, 'width', { min: BOT_FILE_MIN_WIDTH, max: BOT_FILE_MAX_WIDTH })
       if (!ctx.mms.botRouter) throw new DomainRpcError('computer_offline', 'Your other computers are not connected. Turn on networking in Settings, Devices.')
-      return ctx.mms.botRouter.file(ctx, botId, path, hash, width)
+      // The message that hands the file, to open it from there: a copy read for another message is read again, since the
+      // bot may have handed other bytes under the same name since.
+      const messageId = p.messageId === undefined ? undefined : asString(p.messageId, 'messageId', 256)
+      return ctx.mms.botRouter.file(ctx, botId, path, hash, width, messageId)
     }
     case 'bots.remote.webPicture': {
       // A picture from the web another computer's bot's message shows, kept here by the content hash the message gives.
@@ -4396,6 +4399,13 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       if (lookup.alive) {
         ctx.mms.threadRuntimes.unregisterPty(lookup.threadId, ptyId)
       }
+      return { ok: true }
+    }
+    case 'pty.detach': {
+      // Letting go of a terminal found on another computer is the router's (`ThreadRouter`); a terminal of this computer
+      // is read without a stream of its own, so there is nothing to let go of.
+      const p = isObject(params) ? params : {}
+      asString(p.ptyId, 'ptyId', 256)
       return { ok: true }
     }
     case 'pty.isAlive': {

@@ -1210,8 +1210,13 @@ export class OwnerRoutes {
       const record = services.threads.lifecycleStore?.get(id)
       return Boolean(record) && !threadFolderIsLocalOnly(record!.location, true)
     }
-    if (typeof threadId === 'string' && !known(threadId))
-      throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
+    if (typeof threadId === 'string' && !known(threadId)) {
+      // As this computer's own read says it: a thread whose delete is under way (not yet purged) may still be put back,
+      // so a window showing it waits instead of leaving it. A private one stays unknown.
+      const record = method === 'threads.get' ? services.threads.lifecycleStore?.get(threadId) : undefined
+      const deleting = Boolean(record) && record!.state !== 'active' && record!.state !== 'purged' && !threadFolderIsLocalOnly(record!.location, true)
+      throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId, ...(deleting ? { deleting: true } : {}) })
+    }
     // Every other thread the call names must be one another computer may see as well.
     for (const key of row.threadIds?.slice(1) ?? []) {
       const other = params[key]

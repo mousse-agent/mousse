@@ -31,6 +31,7 @@ import { devicePictureFiles, looksLikeSvg, openInside } from '../../../../src/mm
 import { botStreamSource, type BotStreamsBotsPort } from '../../../../src/mms/bridge/remote/BotStreamSources'
 import { pictureInfos } from '../../../../src/mms/pictures/PictureInfos'
 import { isSvgName } from '../../../../src/shared/bots/personal/remoteFiles'
+import { MAX_BOT_CHAT_ATTACHMENT_BYTES } from '../../../../src/shared/bots/personal/methods'
 import type { BotChatMessage, BotLaunchedThread, BotSummary } from '../../../../src/shared/bots/personal/chat'
 import { qualifyId } from '../../../../src/shared/threadRef'
 import type { PermissionMode } from '../../../../src/shared/permissionMode'
@@ -178,13 +179,28 @@ describe('bot method params', () => {
     bad('bots.stage', { botId: BOT, clientRequestId: 's1', offset: 0, dataB64: 'aGk=' })
     bad('bots.stage', { botId: BOT, clientRequestId: 's1', offset: 2, dataB64: 'aGk=', name: 'a.png', size: 2 })
     bad('bots.stage', { botId: BOT, clientRequestId: 's1', offset: 2, dataB64: 'aGk=', stage: STAGE, name: 'a.png' })
-    bad('bots.stage', { botId: BOT, clientRequestId: 's1', offset: 0, dataB64: 'aGk=', name: 'a.png', size: 25 * 1024 * 1024 + 1 })
     bad('bots.stage', { botId: BOT, clientRequestId: 's1', offset: 0, dataB64: 'not base64!', name: 'a.png', size: 2 })
     bad('bots.stage', { botId: BOT, clientRequestId: 's1', offset: 0, dataB64: 'A'.repeat(43_692), name: 'a.png', size: 32_769 })
     // Every part carries bytes, and a first part is no longer than the file it names: refused before the call is taken.
     bad('bots.stage', { botId: BOT, clientRequestId: 's1', offset: 0, dataB64: '', name: 'a.png', size: 2 })
     bad('bots.stage', { botId: BOT, clientRequestId: 's2', offset: 2, dataB64: '', stage: STAGE })
     bad('bots.stage', { botId: BOT, clientRequestId: 's1', offset: 0, dataB64: 'aGk=', name: 'a.png', size: 1 })
+  })
+
+  it('takes a bot\'s file as large as one attached on its computer (50 MiB), sent or read, and nothing larger', () => {
+    const STAGE = `bst_${'a'.repeat(32)}`
+    const BLOB = `blb_${'c'.repeat(64)}`
+    // Each method's file size or offset: over the 25 MiB a computer took before, at the limit, and past it.
+    const rows: Array<[RemoteBotMethod, (bytes: number) => Record<string, unknown>]> = [
+      ['bots.stage', (size) => ({ botId: BOT, clientRequestId: 's1', offset: 0, dataB64: 'aGk=', name: 'a.png', size })],
+      ['bots.stage', (offset) => ({ botId: BOT, clientRequestId: 's2', offset, dataB64: 'aGk=', stage: STAGE })],
+      ['bots.send.open', (size) => ({ botId: BOT, send: `snd_${'b'.repeat(32)}`, items: [{ size, blob: BLOB }] })],
+      ['bots.chat.file', (offset) => ({ botId: BOT, path: 'clip.mov', offset })]
+    ]
+    for (const [method, params] of rows) {
+      for (const bytes of [25 * 1024 * 1024 + 1, MAX_BOT_CHAT_ATTACHMENT_BYTES]) expect(validateRemoteBotParams(method, params(bytes))).toBeTruthy()
+      bad(method, params(MAX_BOT_CHAT_ATTACHMENT_BYTES + 1))
+    }
   })
 
   it('takes the files of a send by their ids and names, and a send of up to ten files of a size and digest each', () => {
@@ -205,7 +221,6 @@ describe('bot method params', () => {
     bad('bots.send.open', { botId: BOT, send: 'snd_1', items: [{ size: 2, blob: BLOB }] })
     bad('bots.send.open', { botId: BOT, send: SEND, items: [] })
     bad('bots.send.open', { botId: BOT, send: SEND, items: [{ size: 0, blob: BLOB }] })
-    bad('bots.send.open', { botId: BOT, send: SEND, items: [{ size: 25 * 1024 * 1024 + 1, blob: BLOB }] })
     bad('bots.send.open', { botId: BOT, send: SEND, items: [{ size: 2, blob: 'blb_short' }] })
     bad('bots.send.open', { botId: BOT, send: SEND, items: [{ size: 2, blob: BLOB, name: 'a.png' }] })
     bad('bots.send.open', { botId: BOT, send: SEND, items: Array.from({ length: 11 }, () => ({ size: 2, blob: BLOB })) })
@@ -1050,10 +1065,14 @@ describe('files and About from another device', () => {
     writeFileSync(join(folder, 'fake.png'), '<svg onload="x()"/>')
     expect(await refused(() => call(methods, 'bots.chat.file', { botId, path: 'pic.svg' }))).toMatchObject({ code: 'conflict', details: { reason: 'svg' } })
     expect(await refused(() => call(methods, 'bots.chat.file', { botId, path: 'fake.png' }))).toMatchObject({ code: 'conflict', details: { reason: 'svg' } })
-    // Over 25 MiB is refused before anything is read.
+    // Over 25 MiB is read, as large as a file attached here; over that is refused before anything is read.
+    const large = join(folder, 'large.bin')
+    writeFileSync(large, '')
+    truncateSync(large, 25 * 1024 * 1024 + 1)
+    expect(await call(methods, 'bots.chat.file', { botId, path: 'large.bin' })).toMatchObject({ size: 25 * 1024 * 1024 + 1, offset: 0 })
     const big = join(folder, 'big.bin')
     writeFileSync(big, '')
-    truncateSync(big, 25 * 1024 * 1024 + 1)
+    truncateSync(big, MAX_BOT_CHAT_ATTACHMENT_BYTES + 1)
     expect(await code('big.bin')).toBe('too_large')
     expect(await code('gone.png')).toBe('stream_unknown')
   })

@@ -30,7 +30,7 @@ import { BOT_DEVICES_REFUSALS, MAX_BOT_DEVICES, REMOTE_BOT_REACH, botDeviceAcces
 import { modelPickProblem, modelRowsProblem } from '../../../shared/bots/personal/modelSlots'
 import type { BotModelPick, BotModelSlots } from '../../../shared/bots/personal/definition'
 import { botDevicesView, type BotDevicesSource } from '../../bots/deviceMethods'
-import { BOT_FILE_MAX_WIDTH, BOT_FILE_MIN_WIDTH, BOT_STAGE_PART_BYTES, REMOTE_BOT_FILE_BYTES, REMOTE_BOT_FILE_PAGE_BYTES, isBotFileRef, isBotStageId } from '../../../shared/bots/personal/remoteFiles'
+import { BOT_FILE_MAX_WIDTH, BOT_FILE_MIN_WIDTH, BOT_STAGE_PART_BYTES, REMOTE_BOT_FILE_PAGE_BYTES, REMOTE_BOT_LARGE_FILE_BYTES, isBotFileRef, isBotStageId } from '../../../shared/bots/personal/remoteFiles'
 import { WEB_PICTURE_MAX_BYTES } from '../../net-public/publicImageFetch'
 import { botFileRef, devicePictureFiles, openInside, readBotFilePage, remoteFileType, sniffImage } from './botFiles'
 import type { PictureInfo } from '../../../shared/pictureInfo'
@@ -274,7 +274,7 @@ export function validateRemoteBotParams(method: RemoteBotMethod, value: unknown)
       break
     case 'bots.chat.file':
       ok(isBotFileRef(p.path))
-      if (p.offset !== undefined) ok(whole(p.offset, 0, REMOTE_BOT_FILE_BYTES))
+      if (p.offset !== undefined) ok(whole(p.offset, 0, REMOTE_BOT_LARGE_FILE_BYTES))
       if (p.width !== undefined) ok(whole(p.width, BOT_FILE_MIN_WIDTH, BOT_FILE_MAX_WIDTH))
       if (p.describe !== undefined) ok(p.describe === true)
       break
@@ -295,13 +295,13 @@ export function validateRemoteBotParams(method: RemoteBotMethod, value: unknown)
       }
       break
     case 'bots.stage': {
-      ok(whole(p.offset, 0, REMOTE_BOT_FILE_BYTES))
+      ok(whole(p.offset, 0, REMOTE_BOT_LARGE_FILE_BYTES))
       ok(typeof p.dataB64 === 'string' && p.dataB64.length <= STAGE_PART_B64 && p.dataB64.length % 4 === 0 && BASE64.test(p.dataB64))
       const length = ((p.dataB64 as string).length / 4) * 3 - ((p.dataB64 as string).endsWith('==') ? 2 : (p.dataB64 as string).endsWith('=') ? 1 : 0)
       // Every part carries bytes, never more than one part's worth.
       ok(length >= 1 && length <= BOT_STAGE_PART_BYTES)
       // The first part names the file and its size, and is no longer than that size; each later one the file it adds to.
-      if (p.stage === undefined) ok(p.offset === 0 && text(p.name, 255) && whole(p.size, 1, REMOTE_BOT_FILE_BYTES) && length <= (p.size as number))
+      if (p.stage === undefined) ok(p.offset === 0 && text(p.name, 255) && whole(p.size, 1, REMOTE_BOT_LARGE_FILE_BYTES) && length <= (p.size as number))
       else ok(isBotStageId(p.stage) && p.name === undefined && p.size === undefined)
       break
     }
@@ -336,7 +336,7 @@ export function validateRemoteBotParams(method: RemoteBotMethod, value: unknown)
           items.length <= MAX_BOT_CHAT_ATTACHMENTS &&
           items.every((item: unknown) => {
             const file = (item && typeof item === 'object' && !Array.isArray(item) ? item : {}) as Record<string, unknown>
-            return Object.keys(file).sort().join() === 'blob,size' && whole(file.size, 1, REMOTE_BOT_FILE_BYTES) && isBlobId(file.blob)
+            return Object.keys(file).sort().join() === 'blob,size' && whole(file.size, 1, REMOTE_BOT_LARGE_FILE_BYTES) && isBlobId(file.blob)
           })
       )
       break
@@ -1156,10 +1156,12 @@ export function remoteBotMethods(options: {
     if (!options.sends) throw new NetError('stream_unknown', 'That file is no longer held. Send it again.', { details: { reason: 'stage_not_found' } })
     return options.sends
   }
-  const sendOpening = (p: Record<string, unknown>): { send: string; method: string; items: Array<{ size: number; blob: BlobId }> } => ({
+  // A bot's file may be as large as one attached here, larger than a thread call's value.
+  const sendOpening = (p: Record<string, unknown>): { send: string; method: string; items: Array<{ size: number; blob: BlobId }>; item: number } => ({
     send: p.send as string,
     method: botSendMethod(botId(p)),
-    items: p.items as Array<{ size: number; blob: BlobId }>
+    items: p.items as Array<{ size: number; blob: BlobId }>,
+    item: REMOTE_BOT_LARGE_FILE_BYTES
   })
   const sentIds = (p: Record<string, unknown>): string[] => ((p.sent as Array<{ stage: string }> | undefined) ?? []).map((file) => file.stage)
   /**
@@ -1320,8 +1322,9 @@ export function remoteBotMethods(options: {
     ),
     // A file of the bot's files folder, a page at a time: only inside that folder, never SVG (`readBotFilePage`).
     // Version 2: `width` reads the picture drawn that wide (a few pages, not the whole file), `describe` has its first page
-    // say what it is; a device sends either only to a computer that says it takes them.
+    // say what it is; a device sends either only to a computer that says it takes them. Version 3: up to 50 MiB.
     method('bots.chat.file', async (p, port) => readBotFilePage(port.filesFolderOf(botId(p)), p.path as string, (p.offset as number | undefined) ?? 0, {
+      limit: REMOTE_BOT_LARGE_FILE_BYTES,
       infos: pictureInfos,
       thumbs: pictureThumbs,
       ...(typeof p.width === 'number' ? { width: p.width } : {}),

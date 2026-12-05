@@ -435,6 +435,7 @@ export const PROTOCOL_METHODS = [
   'pty.write',
   'pty.resize',
   'pty.kill',
+  'pty.detach',
   'pty.isAlive',
   'pty.lookup',
   'pty.scrollback',

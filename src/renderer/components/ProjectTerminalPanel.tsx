@@ -12,6 +12,7 @@ import { useAppStore } from '../stores/appStore'
 import {
   clearStalePtyBinding,
   resolveTerminalShellAction,
+  terminalListNoticeFor,
   terminalNoticeFor,
   type TerminalNotice
 } from '../utils/terminalSession'
@@ -91,6 +92,10 @@ export function ProjectTerminalPanel() {
   const [holders, setHolders] = useState<Array<{ ptyId: string; name: string }>>([])
   // Stops in flight or failed, by terminal. A holder leaves the list only when its Stop succeeds.
   const [holderStops, setHolderStops] = useState<Record<string, { busy: boolean; error?: string }>>({})
+  // Why the terminals already running on the thread's computer are not shown (the list was refused or not answered).
+  const [listNotice, setListNotice] = useState<TerminalNotice | null>(null)
+  // Lists them again now (Retry); a no-op while no thread of another computer is on screen.
+  const listOwnerRef = useRef<() => void>(() => {})
 
   useEffect(() => {
     if (mainView !== 'terminal' || !mainAreaOpen || !activeThreadId || isQualifiedId(activeThreadId)) {
@@ -122,15 +127,27 @@ export function ProjectTerminalPanel() {
     if (mainView !== 'terminal' || !mainAreaOpen || !activeThreadId || !isQualifiedId(activeThreadId)) return
     const threadId = activeThreadId
     let cancelled = false
+    // Each list (a poll, a Retry) takes the next number; an answer to an older one than the newest answered is stale.
+    let started = 0
+    let answered = 0
     const load = async (): Promise<void> => {
+      const mine = ++started
+      const current = (): boolean => {
+        if (cancelled || mine < answered || useAppStore.getState().activeThreadId !== threadId) return false
+        answered = mine
+        return true
+      }
       let list: Awaited<ReturnType<typeof window.mousse.pty.list>>
       try {
         list = await window.mousse.pty.list(threadId)
-      } catch {
-        /* The list is a courtesy: an offline computer, or one whose terminal switch is off, shows nothing more. */
+      } catch (error) {
+        // An offline computer, or one whose terminal switch is off: the terminals opened here still work, and a line
+        // says why the ones running there are missing, with Retry. The next list tries again on its own too.
+        if (current()) setListNotice(terminalListNoticeFor(error))
         return
       }
-      if (cancelled || useAppStore.getState().activeThreadId !== threadId) return
+      if (!current()) return
+      setListNotice(null)
       const found = list
         .filter((entry) => isProjectShellAgentId(entry.agentId) && !attachedTerminalClosed(threadId, entry.ptyId))
         .map((entry) => entry.ptyId)
@@ -140,10 +157,13 @@ export function ProjectTerminalPanel() {
       }
     }
     void load()
+    listOwnerRef.current = () => void load()
     const timer = setInterval(() => void load(), OWNER_TERMINALS_POLL_MS)
     return () => {
       cancelled = true
       clearInterval(timer)
+      listOwnerRef.current = () => {}
+      setListNotice(null)
     }
   }, [mainView, mainAreaOpen, activeThreadId])
 
@@ -280,8 +300,10 @@ export function ProjectTerminalPanel() {
 
       try {
         if (tab.ptyId) {
-          // A terminal found running there is let go of here, never stopped: its Restart opens a new one of this window.
+          // A terminal found running there is let go of here, never stopped: its Restart opens a new one of this window,
+          // and this computer stops reading the old one.
           if (!tab.attached) await window.mousse.pty.kill(tab.ptyId, terminalRoute(tab)).catch(() => {})
+          else void window.mousse.pty.detach(tab.ptyId, terminalRoute(tab)).catch(() => {})
           unmountTerminal(tab.ptyId)
           updateProjectTerminalTab(tabId, clearStalePtyBinding(tab))
         }
@@ -515,6 +537,14 @@ export function ProjectTerminalPanel() {
           </div>
         )
       })}
+      {listNotice && (
+        <div className="terminal-remote-holder" role="status">
+          <span>{listNotice.hint ? `${listNotice.message} ${listNotice.hint}` : listNotice.message}</span>
+          <button type="button" className="btn" onClick={() => listOwnerRef.current()}>
+            Retry
+          </button>
+        </div>
+      )}
       <div
         className={`terminal-container${visibleTabs.length === 0 ? ' terminal-container-empty' : ''}`}
         ref={containerRef}

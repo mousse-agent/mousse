@@ -151,7 +151,10 @@ const ERROR_DETAIL_KEYS = new Set(['supportId', 'operation', 'operationId', 'req
   'blockers', 'at',
   // The computer a call to another computer failed on (`mms/bridge/routed/computerErrors.ts`): its node and name, when
   // it was last seen, which side needs a Mousse update, and the action it did not have.
-  'node', 'name', 'lastSeen', 'needsUpdate', 'method'])
+  'node', 'name', 'lastSeen', 'needsUpdate', 'method',
+  // A thread not found because its delete is still under way and may yet put it back (`threads.get`), also when the
+  // computer that has it answers another computer's read.
+  'deleting'])
 
 /** Explicit safe detail vocabulary. New domain fields need an audited addition. */
 export function safeErrorDetails(value: unknown): unknown {

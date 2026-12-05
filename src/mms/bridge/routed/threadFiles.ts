@@ -62,7 +62,104 @@ export function bytesMatchKind(kind: ThreadFileKind, bytes: Buffer): boolean {
       return bytes.length >= 512 && bytes.subarray(257, 262).toString('latin1') === 'ustar'
     case 'text':
       return isText(bytes) && !looksLikeSvg(bytes, true)
+    case 'mp4':
+      return isVideoFtyp(bytes)
+    case 'mov':
+      // Newer QuickTime files start like MP4; older ones with their movie, media data or padding atom.
+      return isVideoFtyp(bytes) || firstBox(bytes, ['moov', 'mdat', 'wide']) !== undefined
+    case 'webm':
+      // The document type of the EBML header, whole: not another Matroska file.
+      return ebmlDocType(bytes) === 'webm'
+    case 'ogg':
+      return bytes.subarray(0, 4).toString('latin1') === 'OggS'
   }
+}
+
+/**
+ * The ISO base media / QuickTime box `bytes` start with, if it is one of `types` and fits in the file: a 32-bit
+ * big-endian size of at least its 8-byte header, 1 for a 64-bit size after the type, or 0 for "to the end".
+ */
+function firstBox(bytes: Buffer, types: readonly string[]): { header: number; size: number } | undefined {
+  if (bytes.length < 8 || !types.includes(bytes.subarray(4, 8).toString('latin1'))) return undefined
+  const size = bytes.readUInt32BE(0)
+  if (size === 0) return { header: 8, size: bytes.length }
+  if (size === 1) {
+    if (bytes.length < 16) return undefined
+    const large = bytes.readBigUInt64BE(8)
+    return large >= 16n && large <= BigInt(bytes.length) ? { header: 16, size: Number(large) } : undefined
+  }
+  return size >= 8 && size <= bytes.length ? { header: 8, size } : undefined
+}
+
+/** The `ftyp` brands of MP4, M4V and QuickTime video, and the ISO base media ones they are written with. */
+const VIDEO_BRANDS: ReadonlySet<string> = new Set(
+  ['isom', 'iso2', 'iso3', 'iso4', 'iso5', 'iso6', 'iso7', 'iso8', 'iso9', 'mp41', 'mp42', 'mp71', 'avc1', 'dash', 'M4V ', 'M4VH', 'M4VP', 'qt  ', 'mmp4', 'msnv', 'MSNV', 'XAVC', 'f4v ', '3gp4', '3gp5', '3gp6', '3g2a']
+)
+/** The brands of still images and image sequences in the same box layout (HEIF, HEIC, AVIF). */
+const IMAGE_BRANDS: ReadonlySet<string> = new Set(['mif1', 'mif2', 'msf1', 'miaf', 'heic', 'heix', 'heim', 'heis', 'hevc', 'hevx', 'hevm', 'hevs', 'avif', 'avis', 'avio'])
+
+/**
+ * Whether `bytes` start with the `ftyp` box of a video: its major brand is not an image's, and it or one of the
+ * compatible brands is a video brand. An AVIF or HEIC image named as a video is refused.
+ */
+function isVideoFtyp(bytes: Buffer): boolean {
+  const box = firstBox(bytes, ['ftyp'])
+  // The major brand and minor version come first.
+  if (!box || box.size < box.header + 8) return false
+  const brandAt = (at: number) => bytes.subarray(at, at + 4).toString('latin1')
+  const major = brandAt(box.header)
+  if (IMAGE_BRANDS.has(major)) return false
+  if (VIDEO_BRANDS.has(major)) return true
+  for (let at = box.header + 8; at + 4 <= box.size; at += 4) if (VIDEO_BRANDS.has(brandAt(at))) return true
+  return false
+}
+
+/**
+ * The EBML variable-length integer at `at`, at most `maxLength` bytes: its length and value. An element id keeps its
+ * length marker (`keepMarker`); a size does not, and all ones there means "unknown".
+ */
+function ebmlVint(bytes: Buffer, at: number, maxLength: number, keepMarker = false): { length: number; value: number; unknown: boolean } | undefined {
+  const first = bytes[at]
+  if (first === undefined || first === 0) return undefined
+  const length = Math.clz32(first) - 23
+  if (length > maxLength || at + length > bytes.length) return undefined
+  const rest = first & (0xff >> length)
+  let value = keepMarker ? first : rest
+  let ones = rest === 0xff >> length
+  for (let i = 1; i < length; i++) {
+    const byte = bytes[at + i]!
+    value = value * 256 + byte
+    ones = ones && byte === 0xff
+  }
+  return { length, value, unknown: !keepMarker && ones }
+}
+
+/** The longest EBML header read: real ones are a few dozen bytes. */
+const EBML_HEADER_MAX = 4096
+const EBML_DOC_TYPE = 0x4282
+
+/**
+ * The document type the EBML header `bytes` start with names (`webm`, `matroska`), or undefined when they do not
+ * start with a whole EBML header of bounded size that names one. Only the header is read, element by element.
+ */
+function ebmlDocType(bytes: Buffer): string | undefined {
+  if (bytes.length < 4 || bytes.readUInt32BE(0) !== 0x1a45dfa3) return undefined
+  const header = ebmlVint(bytes, 4, 8)
+  if (!header || header.unknown || header.value > EBML_HEADER_MAX) return undefined
+  let at = 4 + header.length
+  const end = at + header.value
+  if (end > bytes.length) return undefined
+  while (at < end) {
+    const id = ebmlVint(bytes, at, 4, true)
+    const size = id && ebmlVint(bytes, at + id.length, 8)
+    if (!id || !size || size.unknown) return undefined
+    const data = at + id.length + size.length
+    if (data + size.value > end) return undefined
+    // A string element may be padded with zero bytes.
+    if (id.value === EBML_DOC_TYPE) return bytes.subarray(data, data + size.value).toString('latin1').replace(/\0+$/, '')
+    at = data + size.value
+  }
+  return undefined
 }
 
 /** One file of a message as a device sent it, checked: its safe name and its bytes. */
@@ -185,7 +282,7 @@ const shownName = (stored: string): string => stored.replace(/^[0-9a-f]{8}-/, ''
  * `<root>/<threadId>` (a file pasted into the thread here, or one a device sent with a message), reached by its real
  * path, never through a link, never SVG, at most `REMOTE_BOT_FILE_BYTES`, in pages of `REMOTE_BOT_FILE_PAGE_BYTES`.
  */
-export async function readThreadFilePage(threadId: string, path: string, offset = 0, root = threadAttachmentsRoot()): Promise<BotFilePage> {
+export async function readThreadFilePage(threadId: string, path: string, offset = 0, root = threadAttachmentsRoot()): Promise<BotFilePage & { mtimeMs?: number }> {
   const missing = () => refused('file_not_found', 'That file is no longer on the computer.')
   if (!THREAD_ATTACHMENTS_THREAD.test(threadId) || !isAbsolute(path)) throw missing()
   const folder = join(root, threadId)
@@ -196,9 +293,19 @@ export async function readThreadFilePage(threadId: string, path: string, offset 
     throw missing()
   }
   if (!same) throw missing()
+  // Each page says when the file was written, so a reader can tell a changed file from the copy it keeps, and pages of
+  // two versions apart. The file at the path before the read, the file the read opened, and the file at the path after
+  // it must be one file in one version, or the page is refused: its bytes are never sent with another version's time,
+  // even when a file is swapped in and back during the read.
+  const named = join(folder, basename(path))
+  const version = () => lstat(named, { bigint: true }).then((info) => `${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}`, () => undefined)
   try {
-    const page = await readBotFilePage(folder, basename(path), offset)
-    return { ...page, name: shownName(page.name) }
+    const before = await version()
+    const { version: opened, ...page } = await readBotFilePage(folder, basename(path), offset, { version: true })
+    const mtimeMs = await lstat(named).then((info) => info.mtimeMs, () => undefined)
+    if (before === undefined || mtimeMs === undefined || opened !== before || (await version()) !== before)
+      throw refused('file_changed', 'The file changed while it was read. Try again.')
+    return { ...page, name: shownName(page.name), mtimeMs }
   } catch (error) {
     if (!(error instanceof NetError)) throw error
     if (error.code === 'stream_unknown') throw missing()

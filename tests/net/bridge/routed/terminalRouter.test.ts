@@ -141,6 +141,8 @@ describe('with the terminal switch on', () => {
     expect(listed.ptys.map((entry: { ptyId: string; agentId: string }) => [entry.ptyId, entry.agentId]))
       .toEqual([[owned.ptyId, `${PROJECT_SHELL_AGENT_ID}:owner-tab`]])
     await t.dispatch('pty.list', { threadId: q })
+    // A list reads nothing: the window reads only the terminals it shows, which it asks about one by one.
+    expect(t.router.terminals.state().some((term) => term.ptyId === owned.ptyId)).toBe(false)
     await t.dispatch('pty.isAlive', { threadId: q, ptyId: owned.ptyId })
     await eventually(() => expect(attached(owned.ptyId)).toBe(true), { timeout: 20_000 })
     expect(t.router.terminals.state().filter((term) => term.ptyId === owned.ptyId)).toHaveLength(1)
@@ -152,6 +154,35 @@ describe('with the terminal switch on', () => {
     await eventually(() => expect(output(owned.ptyId)).toBe('owner$ '), { timeout: 10_000 })
     shell.pty.say('next line')
     await eventually(() => expect(output(owned.ptyId)).toBe('owner$ next line'), { timeout: 10_000 })
+    // Its tab closes here: this computer stops reading it, and it keeps running there.
+    await t.dispatch('pty.detach', { threadId: q, ptyId: owned.ptyId })
+    const term = () => t.router.terminals.state().find((entry) => entry.ptyId === owned.ptyId)
+    expect(term()).toMatchObject({ attached: false, detached: true })
+    expect(shell.pty.killed).toBe(false)
+    expect(t.owner.ptyManager.isAlive(owned.ptyId)).toBe(true)
+    expect(terminalEvents('pty.exit').some((event) => event.data.ptyId === owned.ptyId)).toBe(false)
+    // Another window still shows it and resizes: it is read again.
+    await t.dispatch('pty.resize', { threadId: q, ptyId: owned.ptyId, cols: 80, rows: 20 })
+    await eventually(() => expect(term()).toMatchObject({ attached: true, detached: false }), { timeout: 20_000 })
+    // A liveness check asked before its tab closes, answered "alive" after: the closed tab is not read again.
+    const client = (t.router as unknown as { client: { call: (...args: unknown[]) => Promise<unknown> } }).client
+    const call = client.call.bind(client)
+    let answer: () => void = () => undefined
+    const held = new Promise<void>((resolve) => (answer = resolve))
+    const spy = vi.spyOn(client, 'call').mockImplementation(async (...args: unknown[]) => {
+      if (args[1] === 'pty.isAlive') await held
+      return call(...args)
+    })
+    try {
+      const checking = t.dispatch('pty.isAlive', { threadId: q, ptyId: owned.ptyId })
+      await eventually(() => expect(spy.mock.calls.some((args) => args[1] === 'pty.isAlive')).toBe(true))
+      await t.dispatch('pty.detach', { threadId: q, ptyId: owned.ptyId })
+      answer()
+      expect(await checking).toMatchObject({ alive: true })
+      expect(term()).toMatchObject({ attached: false, detached: true })
+    } finally {
+      spy.mockRestore()
+    }
     await t.dispatch('pty.kill', { threadId: q, ptyId: owned.ptyId })
   }, 120_000)
 

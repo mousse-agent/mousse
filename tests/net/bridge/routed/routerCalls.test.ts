@@ -463,6 +463,51 @@ describe('what a computer refused, in words', () => {
     })
   }, 60_000)
 
+  it('says to update a computer that takes files but not videos, before any of a video is uploaded', async () => {
+    const thread = t.thread()
+    const id = t.qualified(thread.id)
+    const asked: string[] = []
+    const older = clientWith((real) => ({
+      rpc: async (method: string, params: unknown, options: unknown) => {
+        asked.push(method)
+        const answer = await real.rpc(method, params, options)
+        if (method !== 'net.info') return answer
+        const info = answer as { routed: Record<string, number> }
+        // The versions that took `files` before videos.
+        return { ...info, routed: { ...info.routed, 'orchestrator.send': 11, 'queue.enqueue': 4 } }
+      },
+      putStaged: async (...args: unknown[]) => {
+        asked.push('putStaged')
+        return real.putStaged(...args)
+      }
+    }))
+    const send = vi.spyOn(t.owner.orchestrator, 'send').mockResolvedValue({ accepted: true } as never)
+    try {
+      await withClient(older, async () => {
+        // Large enough to be uploaded before the call.
+        const mp4 = Buffer.concat([Buffer.from('000000186674797069736f6d0000000069736f6d6d703432', 'hex'), Buffer.alloc(200 * 1024, 1)])
+        const video = { name: 'screen.mp4', data: mp4.toString('base64') }
+        for (const [method, params] of [
+          ['orchestrator.send', { threadId: id, content: 'the bug', files: [video], requestId: 'video-1' }],
+          ['queue.enqueue', { threadId: id, content: 'the bug', files: [video] }]
+        ] as const) {
+          asked.length = 0
+          const refusal = await t.refused(t.dispatch(method, params))
+          expect(refusal, method).toMatchObject({ code: 'computer_outdated', details: { method, key: 'files' } })
+          expect(refusal.message).toMatch(/^Update Mousse on .* to do this\.$/)
+          expect(asked.filter((name) => name !== 'net.info'), method).toEqual([])
+        }
+        expect(send).not.toHaveBeenCalled()
+        // A document still goes to that computer.
+        const notes = { name: 'notes.md', data: Buffer.from('# Notes\n').toString('base64') }
+        await expect(t.dispatch('orchestrator.send', { threadId: id, content: 'notes', files: [notes], requestId: 'doc-1' })).resolves.toBeDefined()
+        expect(send).toHaveBeenCalledTimes(1)
+      })
+    } finally {
+      send.mockRestore()
+    }
+  }, 60_000)
+
   it('refuses a chosen commit to a computer that would commit everything instead', async () => {
     const thread = t.thread()
     const id = t.qualified(thread.id)
