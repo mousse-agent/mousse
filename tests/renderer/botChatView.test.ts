@@ -4132,6 +4132,34 @@ describe('a message from another of the owner\'s bots', () => {
     expect(writeText).toHaveBeenCalledWith('The Mac nightly passed.\n\nThe DMG is in `nightly/`.')
   })
 
+  // A bot of another computer names the bots of its computer by their own ids there: in the row a peer's message leaves
+  // in its chat and in the links it writes. This window lists them as `<node>:<id>`.
+  it('in the chat of another computer\'s bot, a sender and a plain link of that computer are that computer\'s bot: its face, its tag, its chat', async () => {
+    const DESK = 'nod_00000000000000000000000001'
+    const keeper = summary(`${DESK}:keeper`, { name: 'Keeper', lives: { node: DESK, name: 'Desk' } })
+    const deskAlpha = summary(`${DESK}:bot-alpha`, { name: 'Alpha', look: { colour: 'green', accessory: 'beret' }, lives: { node: DESK, name: 'Desk' } })
+    fake.bots = [keeper, deskAlpha]
+    fake.chats[keeper.id] = [
+      message(1, { author: 'owner', text: 'Ask Alpha about the nightly.' }),
+      message(2, { id: ID, kind: 'notice', text }),
+      message(3, { id: 'answer', text: 'Ask [@Alpha](mousse://bot/bot-alpha), or read [its note](mousse://bot/bot-alpha/message/m1).' })
+    ]
+    await act(async () => useChatsStore.getState().activate('p1'))
+    await act(async () => root.render(createElement(ChatWorkspace)))
+    await act(async () => useChatsStore.getState().openBot(keeper.id))
+    // Alpha's own face, not the default one, on the fold and on its message.
+    expect(host.querySelector('.bot-exchange-faces [data-colour]')?.getAttribute('data-colour')).toBe('green')
+    await click(fold())
+    expect(sent(ID).querySelector('.bot-from-row [data-colour]')?.getAttribute('data-colour')).toBe('green')
+    const answer = sent('answer')
+    const tag = answer.querySelector<HTMLElement>('.bot-tag')!
+    expect(tag.tagName).toBe('BUTTON')
+    expect(tag.querySelector('.bot-tag-name')?.textContent).toBe('Alpha')
+    await click([...answer.querySelectorAll<HTMLAnchorElement>('a')].find((link) => link.textContent === 'its note'))
+    await settle()
+    expect(useChatsStore.getState().activeBotId).toBe(deskAlpha.id)
+  })
+
   it('names the sender as it is called now', async () => {
     const id = 'bm_botmsg_bot-alpha_6f1c2a3b-0d4e-4f5a-9b6c-7d8e9f0a1b2c'
     await openWith({ id, text }, { ...alpha, name: 'Alpha Two' })
