@@ -133,22 +133,6 @@
       "expiresAt": "2026-12-04T14:29:30.046Z"
     },
     {
-      "task": "issue-2706-thread-browser-remote",
-      "session": "Animatrix-65a9c6",
-      "machine": "Animatrix",
-      "branch": "issue-2706-thread-browser-remote",
-      "paths": [
-        "src/mms/bridge/remote",
-        "src/mms/bridge/routed",
-        "src/mms/browser/viewer",
-        "src/mms/netEngine/session",
-        "src/shared/bridge/routed.ts",
-        "src/renderer/components/browser"
-      ],
-      "claimedAt": "2026-12-04T18:08:09.401Z",
-      "expiresAt": "2026-12-04T21:03:57.896Z"
-    },
-    {
       "task": "issue-2706-view-frame-transport",
       "session": "Animatrix-165860",
       "machine": "Animatrix",
