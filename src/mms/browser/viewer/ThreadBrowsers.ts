@@ -139,6 +139,15 @@ export class ThreadBrowsers {
     return this.stateFor(threadId).viewer.chooseFiles(viewId, holdId, paths, connectionId)
   }
 
+  /**
+   * Every hold of `connectionId`'s ends, as if its lease ran out: another computer may no longer use the threads'
+   * browsers here (`RemoteThreadBrowsers.reconcile`). With `threadIds`, only those threads' holds end.
+   */
+  async endHoldsOf(connectionId: string, threadIds?: Iterable<string>): Promise<void> {
+    const states = threadIds ? [...threadIds].flatMap((threadId) => this.threads.get(threadId) ?? []) : [...this.threads.values()]
+    await Promise.all(states.map((state) => state.viewer.endHoldOf(connectionId)))
+  }
+
   /** Every view stops watching and every hold ends with the browser (the profile is stopping). */
   dispose(): void {
     for (const state of this.threads.values()) {

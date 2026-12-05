@@ -94,6 +94,21 @@
     "digest": "e1b2634dfa7c5469",
     "security": "412a1de3adf5afef"
   },
+  "browser.view.get": {
+    "version": 1,
+    "digest": "e65b8538fa7d816f",
+    "security": "60219ce49c8ee245"
+  },
+  "browser.view.hold": {
+    "version": 1,
+    "digest": "c92eb16b0510865c",
+    "security": "bd61f8ed269941e4"
+  },
+  "browser.view.send": {
+    "version": 1,
+    "digest": "ef56c7640a09e8f8",
+    "security": "bd61f8ed269941e4"
+  },
   "chatReferences.resolve": {
     "version": 1,
     "digest": "55286740fccc87da",

@@ -84,6 +84,12 @@ export interface RoutedRow {
    * not durable, so a lost reply is answered by sending the same number again, never by a fresh request.
    */
   sequenced?: true
+  /**
+   * A change kept nowhere and safe to send again as it is, so it stays out of the ledger like a read: a thread browser's
+   * hold (renewed every few seconds and answered with where it is) and its input (each carries its own number, which the
+   * browser applies once), as a bot's browser's are.
+   */
+  live?: true
   /** Only a call that names an absolute `path` of the owner (`projects.open`, a clone's folder, browsing folders) may. */
   absolutePath?: true
   /**
@@ -484,6 +490,9 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
     owned: { runId: 'workflowRun' },
     routeOnly: ['threadId']
   }),
+  // A thread agent's browser without a window (`shared/browser/threadView.ts`): its state as view `viewId` sees it.
+  // Its pictures are not here: they travel on a view stream of their own (`RemoteThreadBrowsers`), held to this row.
+  'browser.view.get': read('thread', ['threadId', 'viewId'], { via: 'domain' }),
   // Terminals: all of them are also behind the device's terminal switch on the owner. Output is not here: it travels
   // on the terminal's own stream (`routed.stream.open { kind: 'terminal' }`), one record per chunk.
   'pty.list': read('thread', ['threadId'], { terminal: true }),
@@ -862,6 +871,11 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
     required: ['ptyId', 'seq'],
     owned: { ptyId: 'pty' }
   }),
+  // A thread agent's browser: the device's hold of it, and the numbered input of that hold. Neither is kept in the ledger:
+  // a hold is renewed every few seconds and answered with where it is, and each input carries its own number, which the
+  // browser applies once (`WatchedBrowser.send`).
+  'browser.view.hold': write('thread', ['threadId', 'viewId', 'request'], { via: 'domain', durable: false, live: true, required: ['viewId', 'request'] }),
+  'browser.view.send': write('thread', ['threadId', 'viewId', 'holdId', 'inputs'], { via: 'domain', durable: false, live: true, required: ['viewId', 'holdId', 'inputs'] }),
   // A bot's terminal (`shared/bots/personal/terminal.ts`): a shell in the bot's files folder here, which the owner
   // resolves and makes itself. The caller names the bot and nothing else about where or how it runs: no folder,
   // command, shell arguments or variables. The rest is a thread's terminal's, held to the bot's terminals instead of a

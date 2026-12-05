@@ -19,6 +19,7 @@ import { focusInitialMenuItem, useMenuKeyboard } from '../hooks/useMenuKeyboard'
 import { terminalLocations } from '../lib/folderLabel'
 import { UNKNOWN_COMPUTER_NAME, useComputers } from '../lib/computers'
 import { SurfaceChoiceList } from './OpenSurfaceMenu'
+import { useThreadBrowserStore } from '../stores/threadBrowserStore'
 
 const TAB_ICONS = {
   browser: Globe,
@@ -43,6 +44,8 @@ export function MainViewTabs() {
   const documents = documentTabsForThread(documentTabs, activeThreadId)
   const activeTerminalId = useAppStore((state) => state.activeProjectTerminalTabByThread[state.activeThreadId ?? '__standalone__'])
   const activeBrowserId = useAppStore((state) => state.browserActiveTabByThread[state.activeThreadId ?? '__standalone__'])
+  // The thread agent's browser shows over the Browser view's tabs: none of the person's own tabs is the one on screen.
+  const agentView = useThreadBrowserStore((state) => activeThreadId !== null && state.pane === activeThreadId && Boolean(state.views[activeThreadId]))
   const activeDocumentId = useAppStore((state) => shownDocumentTab(state)?.id)
   const openSideChat = useOpenSideChat(activeThreadId)
   const openSubagent = useOpenSubagent(activeThreadId)
@@ -140,6 +143,8 @@ export function MainViewTabs() {
       store.setActiveProjectTerminalTab(store.activeThreadId, item.resourceId)
     }
     if (item.view === 'browser' && item.resourceId) {
+      // Any tab, the one last shown too, comes out from under the agent's browser.
+      if (activeThreadId && useThreadBrowserStore.getState().pane === activeThreadId) useThreadBrowserStore.getState().closePane(activeThreadId)
       store.setActiveBrowserTab(store.activeThreadId, item.resourceId)
     }
     if (item.view === 'documents' && item.resourceId) {
@@ -195,7 +200,7 @@ export function MainViewTabs() {
   const active = (item: SurfaceTabItem) => {
     if (item.view !== mainView) return false
     if (item.view === 'terminal') return item.resourceId === activeTerminalId || (!activeTerminalId && item === items.find((entry) => entry.view === 'terminal'))
-    if (item.view === 'browser') return item.resourceId === activeBrowserId || (!activeBrowserId && item === items.find((entry) => entry.view === 'browser'))
+    if (item.view === 'browser') return !agentView && (item.resourceId === activeBrowserId || (!activeBrowserId && item === items.find((entry) => entry.view === 'browser')))
     if (item.view === 'files') return (item.resourceId ?? null) === (workspace?.activePath ?? null)
     if (item.view === 'documents') return item.resourceId === activeDocumentId
     return true
