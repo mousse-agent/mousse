@@ -46,6 +46,7 @@ export class WorkerLanFront {
       onBound: (answer: Fields, port: number | undefined) => void
       onFailure: () => void
       script?: string
+      pid?: number
     }
   ) {}
 
@@ -61,7 +62,8 @@ export class WorkerLanFront {
   async attach(helper: FrontHelper, info: FrontInfo): Promise<void> {
     if (this.closed) return
     const worker = new Worker(this.options.script ?? workerScript(), {
-      env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }
+      env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
+      workerData: this.options.pid
     })
     this.worker = worker
     this.exited = new Promise((resolve) => worker.once('exit', () => resolve()))
@@ -83,7 +85,7 @@ export class WorkerLanFront {
       this.closed = true
       this.unsubscribe?.()
       this.early = []
-      this.attached?.resolve()
+      this.attached?.reject(new Error('LAN front closed before it attached'))
       this.attached = undefined
       this.worker?.unref()
       this.worker = undefined

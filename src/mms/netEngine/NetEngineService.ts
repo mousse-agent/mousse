@@ -2538,7 +2538,7 @@ export class NetEngineService implements EngineDirectoryPort {
     this.problem = undefined
     this.supervisor ??= new HelperSupervisor({
       launch: () => (this.launcher ?? (() => this.launchBuilt()))(),
-      use: (pipe) => this.useHelper(pipe),
+      use: (pipe, pid) => this.useHelper(pipe, pid),
       // An installed app runs only the helper it was packaged with (`launchBuilt` reads which).
       expectedBuild: () => (this.launcher ? undefined : this.packagedCommit),
       mismatch: () => {
@@ -2745,7 +2745,7 @@ export class NetEngineService implements EngineDirectoryPort {
    * Runs this profile's connections through a helper over `pipe` (its stdio): every connection it reports up for a
    * pairing is attached, and every one closes when it exits. A helper started again replaces the last one.
    */
-  async useHelper(pipe: AppPipe): Promise<EngineHelper> {
+  async useHelper(pipe: AppPipe, pid?: number): Promise<EngineHelper> {
     const started = this.require()
     this.helper?.close()
     const helper = new EngineHelper(new AppChannel(pipe), {
@@ -2801,14 +2801,16 @@ export class NetEngineService implements EngineDirectoryPort {
     // The helper listens on loopback only: this service opens its LAN-facing sockets and mDNS (`front.ts`), before
     // anything reads its routes, and closes them when it exits. It follows the helper's events from before the hello,
     // so a plan that changes while the hello is on its way is applied after it, not lost.
-    const front = this.frontFor(helper)
+    const front = this.frontFor(helper, pid)
     await helper.hello()
     await this.useFront(helper, front)
-    if (this.helper === helper && replaced) this.keyReplaced(recovery)
+    if (this.helper !== helper) throw new NetError('peer_offline')
+    if (replaced) this.keyReplaced(recovery)
     // Straight after the hello, before the helper reads as running: every grant's role follows its device's level
     // (a role an older build made `owner` under a lower level, or a write that failed). One not applied stays
     // pending on its row and is tried again until it is.
-    if (this.helper === helper) await started.roles.followAll().catch(() => undefined)
+    await started.roles.followAll().catch(() => undefined)
+    if (this.helper !== helper) throw new NetError('peer_offline')
     this.plus.attach(helper)
     this.toldName = told
     this.changed()
@@ -2850,9 +2852,10 @@ export class NetEngineService implements EngineDirectoryPort {
    * this service so the OS names Mousse, never `mousse-helper`. Closed when the helper's channel closes. A helper that
    * does not list `front` listens by itself, as before.
    */
-  private frontFor(helper: EngineHelper): WorkerLanFront {
+  private frontFor(helper: EngineHelper, pid?: number): WorkerLanFront {
     const front = new WorkerLanFront({
       script: this.frontWorkerScript,
+      pid,
       log: (line) => console.warn(line),
       onFailure: () => helper.channel.close(),
       onBound: (answer, listenPort) => {

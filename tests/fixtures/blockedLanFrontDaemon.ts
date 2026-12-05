@@ -3,11 +3,12 @@ import type { FrontHelper, FrontInfo } from '../../src/mms/netEngine/helper/fron
 import { WorkerLanFront } from '../../src/mms/netEngine/helper/frontWorker'
 
 const port = parentPort!
-const { info, script, gate } = workerData as { info: FrontInfo; script: string; gate: SharedArrayBuffer }
+const { info, script, gate, pid } = workerData as { info: FrontInfo; script: string; gate: SharedArrayBuffer; pid: number }
 const blocked = new Int32Array(gate)
 const helper: FrontHelper = { onEvent: () => () => undefined, request: async () => ({}) }
 const front = new WorkerLanFront({
   script,
+  pid,
   log: () => undefined,
   onBound: () => undefined,
   onFailure: () => { throw new Error('LAN front failed') }
