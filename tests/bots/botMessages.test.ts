@@ -122,6 +122,8 @@ describe('a message to another bot', () => {
     expect(got.prepared.prompt).toContain('<quoted from="bot Plusy">\nThe login page returns a 500.\nSeen at 09:00.\n</quoted>')
     expect(f.bots.service.summary(alpha).chat).toMatchObject({ activationId: got.activation.id, fromBot: true, threadId: got.payload.threadId })
     expect(f.bots.service.chatList(alpha).live?.activationId).toBe(got.activation.id)
+    expect(f.bots.botMessageReplySource(got.payload.threadId, got.payload.runId)).toEqual({ botId: alpha, botMessageActivationId: got.activation.id })
+    expect(f.bots.botMessageReplySource(turn.payload.threadId, turn.payload.runId)).toBeUndefined()
     // Alpha's reply goes to its own chat, for the owner.
     await finish(f, got.payload, 'completed', { text: 'Plusy found a bug on the login page. I logged it.' })
     expect(chatOf(f, alpha).at(-1)).toMatchObject({ author: 'bot', kind: 'text', text: 'Plusy found a bug on the login page. I logged it.' })

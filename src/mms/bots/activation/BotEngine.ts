@@ -778,6 +778,8 @@ interface RoomSettled {
 }
 
 interface LiveDispatch {
+  /** The bot and thread serving a live reply to another bot. */
+  botMessageSource?: { botId: string; threadId: string }
   /** Whether this turn keeps its activity out of the chat. */
   outOfSight?: true
   controller: AbortController
@@ -4050,6 +4052,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       lastProgressMono: startedMono, workedMono: startedMono, offlineChecks: 0, steering: new Map(), steerSeq: 0, compactions: 0, regiven: 0,
       powers: powersOf(compiled.permissions), consultPowers: new Map(),
       held: effective, subagentStarts: new Map(), subagentsRead: new Set(),
+      ...(noticeClass(row) === 'botmsg' ? { botMessageSource: { botId: row.botId, threadId: payload.threadId } } : {}),
       ...(hiddenChatActivity(row) ? { outOfSight: true as const } : {})
     })
     this.liveRuns.set(payload.runId, row.id)
@@ -10100,6 +10103,13 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     // A turn out of sight (a wake-up, a thread's notice) shows no chip and no status line in any window.
     if (this.live.get(event.activationId)?.outOfSight) return
     try { this.events.emit('activity', { ...event, ...(status ? { status } : {}) }) } catch { /* a listener never stops a call */ }
+  }
+
+  /** Identify the producing activation even if the window has not refreshed its bot summary yet. */
+  botMessageReplySource(threadId: string, runId: string | undefined): { botId: string; botMessageActivationId: string } | undefined {
+    const activationId = runId && this.liveRuns.get(runId)
+    const source = activationId ? this.live.get(activationId)?.botMessageSource : undefined
+    if (activationId && source?.threadId === threadId) return { botId: source.botId, botMessageActivationId: activationId }
   }
 
   private clearLiveChip(row: BotActivationRow): void {

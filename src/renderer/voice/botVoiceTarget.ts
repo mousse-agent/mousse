@@ -1,6 +1,6 @@
 import type { BotChatMessage } from '../../shared/bots/personal/chat'
 import { submitBotChat } from '../components/bots/runBotCommand'
-import { getBotLiveReply, liveReplyText, subscribeBotLiveReply } from '../stores/botLiveReplies'
+import { getOwnerBotLiveReply, liveReplyText, subscribeBotLiveReply } from '../stores/botLiveReplies'
 import { useBotsStore } from '../stores/botsStore'
 import { observeVoiceTarget } from './observeVoiceTarget'
 import type { VoiceReply, VoiceTarget } from './voiceTarget'
@@ -36,8 +36,7 @@ export function createBotVoiceTarget(botId: string): VoiceTarget {
       const state = useBotsStore.getState()
       const bot = state.bots.find((entry) => entry.id === botId)
       if (state.profileId !== profileId || !bot) return { activeTurnId: null, rows: [] }
-      const reply = getBotLiveReply(botId)
-      const live = reply?.fromBot ? undefined : reply
+      const live = getOwnerBotLiveReply(botId)
       const legacyWorking = bot.chat === undefined && bot.work === undefined && bot.threads === undefined && bot.state === 'working'
       // The live store allows the final row to arrive after the bot's status settles.
       const activeTurnId = (bot.chat?.fromBot ? undefined : bot.chat?.activationId) ?? (legacyWorking ? state.live[botId]?.activationId : undefined) ??

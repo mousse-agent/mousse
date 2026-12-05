@@ -1312,8 +1312,12 @@ describe('a reply as it is written', () => {
   const writer = summary('inbox', { name: 'Inbox helper', state: 'working', stateText: 'Working…', homeThreadId: 'home1', chat: { activationId: 'act_c1' } })
   const frame = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 40)) })
   const add = async (message: object, threadId = 'home1') => { await act(async () => { for (const cb of thread.added) cb({ threadId, message }) }); await frame() }
-  const write = async (content: string, over: object = {}, threadId = 'home1') => {
-    await act(async () => { for (const cb of thread.updated) cb({ threadId, message: { id: 'r1', role: 'assistant', content, timestamp: AT, streaming: true, ...over } }) })
+  const write = async (content: string, over: object = {}) => {
+    await act(async () => { for (const cb of thread.updated) cb({ threadId: 'home1', message: { id: 'r1', role: 'assistant', content, timestamp: AT, streaming: true, ...over } }) })
+    await frame()
+  }
+  const writeBotMessageReply = async (text: string) => {
+    await act(async () => fake.emit.reply({ botId: 'inbox', botMessageActivationId: 'act_notice', messageId: 'notice-reply', role: 'assistant', text, added: false, timestamp: AT }))
     await frame()
   }
   // The reply's words; the typing row it took over from stays in its bubble, unseen.
@@ -1347,22 +1351,48 @@ describe('a reply as it is written', () => {
 
     await write('Reply from the home thread.\n\n')
     expect(live()).toBeNull()
-    await write('Reply to the other bot.\n\n', {}, 'notices1')
+    await writeBotMessageReply('Reply to the other bot.\n\n')
     expect(live()?.textContent).toContain('Reply to the other bot.')
+  })
+
+  it('shows the bot reply once its summary arrives, even when the only text update came first', async () => {
+    await openWriting({ ...writer, state: 'idle', chat: undefined })
+    await writeBotMessageReply('A short reply.\n\n')
+    expect(live()).toBeNull()
+
+    fake.bots = [{ ...writer, chat: { activationId: 'act_notice', fromBot: true, threadId: 'notices1' } }]
+    await act(async () => { await useBotsStore.getState().refresh() })
+    await frame()
+    expect(live()?.textContent).toContain('A short reply.')
+  })
+
+  it('clears an ended bot reply when the owner starts a turn', async () => {
+    await openWriting({ ...writer, chat: { activationId: 'act_notice', fromBot: true, threadId: 'notices1' } })
+    await writeBotMessageReply('A bot reply about to post.\n\n')
+    expect(live()).not.toBeNull()
+
+    fake.bots = [{ ...writer, state: 'idle', chat: undefined }]
+    await act(async () => { await useBotsStore.getState().refresh() })
+    expect(live()).not.toBeNull()
+
+    fake.bots = [writer]
+    await act(async () => { await useBotsStore.getState().refresh() })
+    expect(live()).toBeNull()
+    expect(transcript().querySelector('[role="status"][aria-label="Inbox helper is typing"]')).not.toBeNull()
   })
 
   it('brings back the latest bot-message reply when the owner’s turn finishes first', async () => {
     const notice = { activationId: 'act_notice', threadId: 'notices1' }
     const bot = { ...writer, chat: { ...notice, fromBot: true as const } }
     await openWriting(bot)
-    await write('Starting the bot reply.\n\n', { id: 'notice-reply' }, notice.threadId)
+    await writeBotMessageReply('Starting the bot reply.\n\n')
     expect(live()?.textContent).toContain('Starting the bot reply.')
 
     fake.bots = [{ ...writer, botMessageChat: notice }]
     await act(async () => { await useBotsStore.getState().refresh() })
     await write('Here is the owner reply.\n\n')
     expect(live()?.textContent).toContain('Here is the owner reply.')
-    await write('Finishing the bot reply.\n\n', { id: 'notice-reply' }, notice.threadId)
+    await writeBotMessageReply('Finishing the bot reply.\n\n')
     expect(live()?.textContent).toContain('Here is the owner reply.')
 
     fake.bots = [bot]

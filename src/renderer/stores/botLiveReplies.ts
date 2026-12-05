@@ -77,6 +77,8 @@ type ReplyUpdate = Pick<LiveReply, 'messageId' | 'text' | 'afterSeq' | 'activati
 const held = new Map<string, ReplyUpdate>()
 // A bot-message reply can advance on the notices thread while the owner’s turn is shown.
 const botMessageReplies = new Map<string, ReplyUpdate>()
+// Voice can finish an owner reply after the screen moves on to a bot-message turn.
+const pendingOwnerReplies = new Map<string, { reply: LiveReply; timer: ReturnType<typeof setTimeout> }>()
 /** The last replies, by bot, whose message was posted or that settled: a late update of one never shows it again. */
 const finished = new Map<string, string[]>()
 const FINISHED_KEPT = 8
@@ -92,10 +94,6 @@ let sources: Sources = { bots: () => [], messages: () => [] }
 
 function notify(botId: string): void {
   for (const listener of listeners.get(botId) ?? []) listener()
-}
-
-function botMessageChatOf(bot: BotSummary) {
-  return bot.chat?.fromBot ? bot.chat : bot.botMessageChat
 }
 
 /** What of a home-thread reply the chat may show: its words, without a Stop's mark, an applet's source or the runtime's placeholder. */
@@ -199,22 +197,12 @@ function schedule(): void {
 /** A message of a thread was added or updated (`orchestrator:thread-message`, `-updated`). */
 export function noteThreadMessage(threadId: string, message: ChatMessage | undefined, added: boolean): void {
   if (!message) return
-  for (const bot of sources.bots()) {
-    const notice = botMessageChatOf(bot)
-    if (notice?.threadId === threadId) {
-      noteBotMessageReply(bot, notice.activationId, message, added)
-      return
-    }
-    if (!bot.chat?.fromBot && bot.homeThreadId === threadId) {
-      noteReply(bot, message, added)
-      return
-    }
-  }
+  const bot = sources.bots().find((entry) => !entry.chat?.fromBot && entry.homeThreadId === threadId)
+  if (bot) noteReply(bot, message, added)
 }
 
 /**
- * A bot of another computer wrote its reply, while this window shows its chat (`bots.reply`): its home thread lives on
- * that computer, which sends what of its messages the reply needs. Read as a home-thread message here is.
+ * A bot reply that arrives with its source already named. The window can keep it while its summary catches up.
  */
 export function noteBotReply(event: BotReplyEvent | undefined): void {
   if (!event?.botId || typeof event.messageId !== 'string') return
@@ -291,14 +279,29 @@ export function noteBots(): void {
     }
     const chat = sources.bots().find((bot) => bot.id === botId)?.chat
     if (!reply.activationId && chat) replies.set(botId, { ...reply, activationId: chat.activationId })
-    else if (reply.activationId && chat?.activationId !== reply.activationId && !reply.ended) {
-      // The other side of the chat took over. It has its own typing row and reply.
+    else if (reply.activationId && chat?.activationId !== reply.activationId) {
       if (chat && chat.fromBot !== reply.fromBot) {
+        if (!reply.fromBot) {
+          const previous = pendingOwnerReplies.get(botId)
+          if (previous) clearTimeout(previous.timer)
+          const timer = setTimeout(() => {
+            pendingOwnerReplies.delete(botId)
+            notify(botId)
+          }, SETTLE_MS)
+          pendingOwnerReplies.set(botId, { reply, timer })
+        }
         drop(botId)
         continue
       }
+      if (reply.ended) continue
       replies.set(botId, { ...reply, ended: true })
       timers.set(botId, setTimeout(() => settle(botId, reply.messageId), SETTLE_MS))
+    }
+  }
+  for (const [botId, { reply, timer }] of pendingOwnerReplies) {
+    if (answered(botId, reply) || failed(botId, reply)) {
+      clearTimeout(timer)
+      pendingOwnerReplies.delete(botId)
     }
   }
   for (const [botId, update] of botMessageReplies) {
@@ -357,6 +360,8 @@ export function clearBotLiveReplies(): void {
   const bots = new Set([...replies.keys(), ...cuts.keys()])
   for (const timer of timers.values()) clearTimeout(timer)
   timers.clear()
+  for (const { timer } of pendingOwnerReplies.values()) clearTimeout(timer)
+  pendingOwnerReplies.clear()
   held.clear()
   botMessageReplies.clear()
   finished.clear()
@@ -375,8 +380,9 @@ export function subscribeBotLiveReply(botId: string, listener: () => void): () =
   }
 }
 
-export function getBotLiveReply(botId: string): Readonly<LiveReply> | undefined {
-  return replies.get(botId)
+export function getOwnerBotLiveReply(botId: string): Readonly<LiveReply> | undefined {
+  const reply = replies.get(botId)
+  return (reply?.fromBot ? undefined : reply) ?? pendingOwnerReplies.get(botId)?.reply
 }
 
 function useBot<T>(botId: string, read: () => T): T {

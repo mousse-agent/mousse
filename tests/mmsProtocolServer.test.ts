@@ -1108,6 +1108,28 @@ describe('MmsProtocolServer + LocalMmsClient', () => {
     } finally { await Promise.all(clients.map(c => c.close())) }
   })
 
+  it('delivers an attributed local bot reply before the window has received a bot summary', async () => {
+    const services = await mms.getProfileServices(mms.profileId)
+    const source = { botId: 'receiving-bot', botMessageActivationId: 'act_notice' }
+    const lookup = vi.spyOn(services.personalBots!, 'botMessageReplySource').mockImplementation((threadId, runId) =>
+      threadId === 'notices' && runId === 'run_notice' ? source : undefined)
+    const gui = new LocalMmsClient({ homeDir: home, ownerToken, endpoint, clientType: 'gui' })
+    try {
+      const replies: unknown[] = []
+      await gui.connect()
+      gui.onEvent((event) => { if (event.type === 'bots.reply') replies.push(event.data) })
+      await gui.subscribe(0)
+      const message = { id: 'msg', role: 'assistant', content: 'Starting my reply.', turnId: 'run_notice' }
+      services.orchestrator.emit('thread-message-updated', { threadId: 'notices', message })
+      services.orchestrator.emit('thread-message-updated', { threadId: 'notices', message: { ...message, turnId: 'run_wake' } })
+      await gui.request('capabilities')
+      expect(replies).toEqual([{ ...source, messageId: 'msg', role: 'assistant', text: 'Starting my reply.', added: false }])
+    } finally {
+      lookup.mockRestore()
+      await gui.close()
+    }
+  })
+
   it('replays a chat with a bot of another computer to a window only, as it is delivered live', async () => {
     const services = await mms.getProfileServices(mms.profileId)
     const botId = qualifyId('nod_6h8qvnjq3drmygp263madh9dv7', 'bot_remote')
