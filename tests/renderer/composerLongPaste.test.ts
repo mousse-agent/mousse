@@ -3,7 +3,7 @@ import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ATTACHMENT_LINES_ROOM, LONG_PASTE_BYTES } from '../../src/renderer/lib/longPaste'
-import { MESSAGE_TOO_LONG } from '../../src/renderer/lib/composerFilePaths'
+import { MESSAGE_TOO_LONG, REMOTE_PASTE_TOO_LONG } from '../../src/renderer/lib/composerFilePaths'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -27,6 +27,8 @@ let root: Root
 let host: HTMLElement
 let orchestrator: Record<string, unknown>
 let threads: Record<string, unknown>
+/** What the thread's computer takes as files on a message (`computers.threadFiles`). */
+let threadFilesSupport: { files: boolean; videos: boolean }
 
 /** `window.mousse` for the chat: `orchestrator` and `threads` overrides answer; any other call stays pending. */
 function stubBridge(): void {
@@ -43,7 +45,10 @@ function stubBridge(): void {
   const sections: Record<string, unknown> = {
     orchestrator: section(orchestrator),
     threads: section(threads),
-    skills: section({ list: () => Promise.resolve({ skills: [] }) })
+    skills: section({ list: () => Promise.resolve({ skills: [] }) }),
+    platformRequest: section({
+      request: (method: string) => method === 'computers.threadFiles' ? Promise.resolve(threadFilesSupport) : pending()
+    })
   }
   ;(window as unknown as { mousse: unknown }).mousse = new Proxy(sections, {
     get: (target, key) => {
@@ -96,6 +101,7 @@ const chipNames = () => [...host.querySelectorAll('.composer-attachments [title]
 beforeEach(async () => {
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
   vi.stubGlobal('URL', Object.assign(URL, { createObjectURL: vi.fn(() => 'blob:preview'), revokeObjectURL: vi.fn() }))
+  threadFilesSupport = { files: true, videos: true }
   orchestrator = {
     sendToThread: vi.fn(async () => ({ message: '', actions: [] })),
     isTurnActive: vi.fn(async () => false)
@@ -290,6 +296,52 @@ describe('files to a thread whose agent runs on another computer', () => {
     await paste(notes)
     expect(notice()).toContain("notes-10.md wasn't attached: a message to another computer takes at most 10 files.")
     expect(chipNames()).toHaveLength(10)
+  })
+
+  it('writes a long paste into the message as text for a computer whose Mousse takes no files', async () => {
+    threadFilesSupport = { files: false, videos: false }
+    await onAnotherComputer()
+    const log = longLog(300) + '\n```js\nconst a = 1\n```'
+    await paste([], log)
+    await type('read this')
+    await pressEnter()
+    expect(threads.attachmentPath).not.toHaveBeenCalled()
+    // The log holds a three-backtick fence, so the block uses four.
+    const fence = '`'.repeat(4)
+    expect(lastSent()?.content).toBe(`read this\n\nPasted text, 303 lines:\n${fence}\n${log}\n${fence}`)
+    expect(lastSent()?.files).toBeUndefined()
+  })
+
+  it('refuses any other file to that computer before anything is set up or sent, keeping the message', async () => {
+    threadFilesSupport = { files: false, videos: false }
+    await onAnotherComputer()
+    await paste([new File(['%PDF-1.7 report'], 'report.pdf', { type: 'application/pdf' })])
+    await type('the report')
+    await pressEnter()
+    expect(orchestrator.sendToThread).not.toHaveBeenCalled()
+    expect(notice()).toContain('to send it files.')
+    expect(chipNames()).toEqual(['report.pdf'])
+    expect(box().value).toBe('the report')
+  })
+
+  it('refuses a video to a computer that takes documents but not videos', async () => {
+    threadFilesSupport = { files: true, videos: false }
+    await onAnotherComputer()
+    await paste([new File(['....ftypisom'], 'screen.mp4', { type: 'video/mp4' })])
+    await type('the bug')
+    await pressEnter()
+    expect(orchestrator.sendToThread).not.toHaveBeenCalled()
+    expect(notice()).toContain('to send it files.')
+  })
+
+  it('says a pasted text written into the message is too long for that computer', async () => {
+    threadFilesSupport = { files: false, videos: false }
+    await onAnotherComputer()
+    await paste([], 'x'.repeat(600 * 1024))
+    await type('read this')
+    await pressEnter()
+    expect(orchestrator.sendToThread).not.toHaveBeenCalled()
+    expect(notice()).toContain(REMOTE_PASTE_TOO_LONG)
   })
 })
 

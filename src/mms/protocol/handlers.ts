@@ -2625,6 +2625,15 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       if (!parseQualifiedId(botId)) return { routed: false, focused: false }
       return ctx.mms.botRouter?.focus(ctx, botId, focused) ?? { routed: false, focused: false }
     }
+    case 'computers.threadFiles': {
+      // What a message to a thread of another computer may carry as files, asked by a window before it sends one.
+      const p = isObject(params) ? params : {}
+      rejectUnknownKeys(p, ['node'])
+      const node = asString(p.node, 'node', 256)
+      if (!ctx.mms.threadRouter?.threadFiles)
+        throw new DomainRpcError('computer_offline', 'Your other computers are not connected. Turn on networking in Settings, Devices.', { node })
+      return ctx.mms.threadRouter.threadFiles(ctx, node)
+    }
     case 'bots.remote.list': {
       // The other computers' bots a window lists beside this computer's own; none without Bridge.
       rejectUnknownKeys(isObject(params) ? params : {}, ['profileId'])

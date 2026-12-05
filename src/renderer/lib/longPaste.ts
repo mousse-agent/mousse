@@ -37,3 +37,14 @@ export function pastedTextName(text: string): string {
 export function longPasteFile(text: string, now = Date.now()): File {
   return new File([text], `pasted-text-${now}.txt`, { type: 'text/plain' })
 }
+
+/**
+ * A long paste written into the message itself, for a thread on another computer whose Mousse takes no files with a
+ * message: its name, then the text in a fence longer than any run of backticks in it.
+ */
+export function pastedTextBlock(name: string, text: string): string {
+  let longest = 0
+  for (const run of text.matchAll(/`+/g)) longest = Math.max(longest, run[0].length)
+  const fence = '`'.repeat(Math.max(3, longest + 1))
+  return `${name}:\n${fence}\n${text}${text.endsWith('\n') ? '' : '\n'}${fence}`
+}

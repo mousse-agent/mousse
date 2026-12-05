@@ -1,4 +1,5 @@
 import type { HandlerContext } from './handlers'
+import type { RoutedFilesSupport } from '../../shared/bridge/threadFiles'
 
 /**
  * What the protocol handlers need from the router that sends the actions of a thread on another of
@@ -25,4 +26,9 @@ export interface ThreadRouterPort {
     threadId: string,
     focused: boolean
   ): Promise<{ routed: boolean; focused: boolean }>
+  /**
+   * What a message to a thread of computer `node` may carry as files, from the versions it advertises: a window asks
+   * before a send, so a file that computer refuses is said before anything is set up or uploaded.
+   */
+  threadFiles?(ctx: HandlerContext, node: string): Promise<RoutedFilesSupport>
 }

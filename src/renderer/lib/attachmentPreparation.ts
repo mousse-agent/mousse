@@ -1,6 +1,7 @@
 import { MAX_STAGED_FILE_BYTES, stagedFileTooLargeText } from '../../shared/attachedFilesMarker'
 import { MESSAGE_MAX_IMAGES, REMOTE_MESSAGE_IMAGES_MAX_DATA_CHARS } from '../../shared/imageLimits'
 import { THREAD_FILES_MAX, THREAD_FILES_MAX_BYTES, threadFileTypeTaken } from '../../shared/bridge/threadFiles'
+import { attachmentFileName } from '../../shared/bots/personal/attachments'
 import type { ImageAttachmentPayload } from '../utils/imageAttachments'
 import {
   fitImages,
@@ -239,11 +240,13 @@ export function chipStatus(state: ImagePreparation | undefined, remote: boolean)
 
 /**
  * The name a file goes by to a thread on another computer: what the message calls it, or its file name when that name
- * has no type the thread takes (a long paste is called "Pasted text, 12 lines" but is `pasted-text-<time>.txt`).
+ * has no type the thread takes (a long paste is called "Pasted text, 12 lines" but is `pasted-text-<time>.txt`). Made
+ * safe as that computer makes it (`attachmentFileName`, so it keeps the name as sent), with no comma, so the files
+ * shown until the message is saved name each file as that computer names it.
  */
 export function routedFileName(attached: Pick<PreparableFile, 'file' | 'label'>): string {
   const name = attached.label ?? attached.file.name
-  return threadFileTypeTaken(name) ? name : attached.file.name
+  return attachmentFileName(threadFileTypeTaken(name) ? name : attached.file.name).replace(/,/g, '_')
 }
 
 /**

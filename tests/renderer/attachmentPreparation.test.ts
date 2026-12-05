@@ -184,6 +184,7 @@ describe('refusing attachments a message cannot take', () => {
     ['a long paste for a thread on another computer', [], [{ file: file('pasted-text-1.txt', 10, 'text/plain'), label: 'Pasted text, 3 lines', pastedText: true }], true, undefined],
     ['a file given back from a message queued there', [], [{ file: file('notes.md', 0, ''), path: '/tmp/mousse-attachments/t-1/1a2b3c4d-notes.md' }], true, undefined],
     ['a program for a thread on another computer', [], [{ file: file('setup.exe', 10, 'application/octet-stream') }], true, "setup.exe wasn't attached: a thread on another computer doesn't take this type of file."],
+    ['a name whose extension is an inherited property', [], [{ file: file('notes.constructor', 10, 'text/plain') }], true, "notes.constructor wasn't attached: a thread on another computer doesn't take this type of file."],
     ['an SVG for a thread on another computer', [], [{ file: file('logo.svg', 10, 'image/svg+xml') }], true, "logo.svg wasn't attached: a thread on another computer doesn't take this type of file."],
     ['an empty file for a thread on another computer', [], [{ file: file('empty.txt', 0, 'text/plain') }], true, "empty.txt wasn't attached: it's empty."],
     ['a file past the files of one message there', Array.from({ length: THREAD_FILES_MAX }, (_, index) => ({ id: `${index}`, file: file(`n-${index}.md`, 10, 'text/markdown') })), [{ file: file('more.md', 10, 'text/markdown') }], true, 'takes at most 10 files'],

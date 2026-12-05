@@ -102,6 +102,7 @@ export const GIT_ACCESS = {
   'thread.changesSince': 'none',
   'orchestrator.send': 'owned',
   'orchestrator.sendAccepted': 'none',
+  'computers.threadFiles': 'none',
   'orchestrator.abort': 'owned',
   'orchestrator.steer': 'owned',
   'orchestrator.steerNow': 'owned',

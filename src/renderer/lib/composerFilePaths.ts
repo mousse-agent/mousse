@@ -4,6 +4,9 @@ import { isInlineCandidate } from './attachmentPreparation'
 /** What a thread's composer says when a message is longer than a thread takes. */
 export const MESSAGE_TOO_LONG = 'This message is too long to send. Shorten it, or paste the long text so it goes as a file.'
 
+/** What it says when pasted text, written into the message for a computer that takes no files, makes it too long. */
+export const REMOTE_PASTE_TOO_LONG = 'This pasted text is too long for a thread on another computer.'
+
 /** What it says when a message with files would answer a question of a thread on another computer. */
 export const REMOTE_ANSWER_FILES = "A question on another computer can't be answered with files yet. Remove them, or skip the questions and send."
 

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { LONG_PASTE_BYTES, isLongPaste, pastedTextName } from '../../src/renderer/lib/longPaste'
+import { LONG_PASTE_BYTES, isLongPaste, pastedTextBlock, pastedTextName } from '../../src/renderer/lib/longPaste'
 
 describe('which pastes become a text file', () => {
   it.each([
@@ -21,5 +21,16 @@ describe("a pasted text file's name", () => {
     ['thousands are grouped', 'x\n'.repeat(1240), 'Pasted text, 1,240 lines']
   ])('%s', (_case, text, expected) => {
     expect(pastedTextName(text)).toBe(expected)
+  })
+})
+
+describe('a long paste written into the message', () => {
+  it('is fenced past any backticks in it, so the text cannot close the block early', () => {
+    expect(pastedTextBlock('Pasted text, 3 lines', 'a\n`````\nb')).toBe('Pasted text, 3 lines:\n``````\na\n`````\nb\n``````')
+  })
+
+  it('measures the fence on a paste with very many runs of backticks', () => {
+    const text = '`a'.repeat(150_000)
+    expect(pastedTextBlock('Pasted text, 1 line', text).startsWith('Pasted text, 1 line:\n```\n')).toBe(true)
   })
 })
