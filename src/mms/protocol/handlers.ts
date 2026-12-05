@@ -209,6 +209,7 @@ import { listFilesPlaces } from '../files/drives'
 import { browsedRootRefusal, browsedSaveRefusal, normalizedBrowsedRoot } from '../files/browsedRoot'
 import type { DomainConnectionContext } from './domainRegistry'
 import { DomainRpcError } from './domainRegistry'
+import { refuseAboveDeviceLimit as refuseJobAboveDeviceLimit } from '../scheduled/deviceLimit'
 import { cachedUsage, CLAUDE_USAGE_ID, readClaudeAccount, readClaudeAccountsPreview, readProviderUsage, recordLimitReading, usageSlotList, usageSlots } from './usageReads'
 import { usageWatch } from './usageWatch'
 import { limitReadings } from '../usageHistory/limitReadings'
@@ -2218,18 +2219,9 @@ function checkJobOptions(ctx: HandlerContext, job: Parameters<typeof validateSch
   }
 }
 
-/**
- * Run now and Resume from another computer (also an update that turns it on): the job's runs may not be wider than
- * what this computer lets that device run (its limit may have been lowered since the job was made, or the job may be
- * one a person made here). A run asks for the job's mode, else its thread's. A person here is not limited by it.
- */
+/** Run now and Resume from another computer are held to its device limit (`scheduled/deviceLimit.ts`). */
 function refuseAboveDeviceLimit(ctx: HandlerContext, job: ScheduledJob | undefined): void {
-  const limit = deviceLimit(ctx)
-  if (!limit || !job) return
-  // A job a bot made for another device is held to that device now too (`ScheduledJobService.permissionRequestNow`).
-  const runs = ctx.mms.scheduled.permissionRequestNow(job) ?? ctx.mms.orchestrator.scheduledCreatorCeiling(job.threadId)
-  if (!isStricter(limit, runs)) return
-  throw new DomainRpcError('permission_mode_above_ceiling', `It runs in ${describePermissionMode(runs)}; this computer lets your device run ${describePermissionMode(limit)} at most. Lower its mode there, or raise the limit for this device on that computer, in Settings, Devices.`, { id: job.id, limit, reason: 'device_limit' })
+  refuseJobAboveDeviceLimit(ctx.mms, deviceLimit(ctx), job)
 }
 
 /** An automation of another computer () that reached this one's store (routing is off): never acted on here. */

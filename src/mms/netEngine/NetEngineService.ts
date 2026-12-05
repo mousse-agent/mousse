@@ -416,6 +416,24 @@ export class NetEngineService implements EngineDirectoryPort {
     return this.started?.peers.all() ?? []
   }
 
+  /**
+   * The helper identity of the computer this one pairs with as `node`: what every computer knows it by, where `node` is
+   * this computer's own name for it. Undefined for a node that is no serving pairing here.
+   */
+  endpointOf(node: NodeId): string | undefined {
+    return this.started?.peers.serving(node)?.endpoint
+  }
+
+  /**
+   * The computer that goes by the helper identity `endpoint`, as this one names it: `self` for this computer, the node
+   * of a serving pairing, else undefined.
+   */
+  nodeOfEndpoint(endpoint: string): NodeId | 'self' | undefined {
+    if (!endpoint) return undefined
+    if (typeof this.helper?.info.identity === 'string' && this.helper.info.identity === endpoint) return 'self'
+    return this.started?.peers.byEndpoint(endpoint)?.localId
+  }
+
   settings(): EngineSettings | undefined {
     try {
       const value = JSON.parse(readFileSync(this.settingsPath, 'utf8')) as Partial<EngineSettings>

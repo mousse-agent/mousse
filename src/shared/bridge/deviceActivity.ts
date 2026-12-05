@@ -337,6 +337,8 @@ const PHRASES: Record<string, Phrase> = {
   'scheduled.resume': AUTOMATION,
   'scheduled.delete': AUTOMATION,
   'scheduled.run': AUTOMATION_RUN,
+  'automations.keep': AUTOMATION,
+  'automations.request.resend': AUTOMATION_RUN,
   'providers.instances.add': PROVIDER,
   'providers.instances.remove': PROVIDER,
   'providers.instances.configure': PROVIDER,

@@ -1065,17 +1065,32 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   'scheduled.run': chat('computer', ['id'], { required: ['id'] }),
   'scheduled.pause': write('computer', ['id', 'reason', 'until'], { required: ['id'] }),
   'scheduled.resume': write('computer', ['id'], { required: ['id'] }),
-  'scheduled.delete': write('computer', ['id'], { required: ['id'] })
+  'scheduled.delete': write('computer', ['id'], { required: ['id'] }),
+  // Keep and Resend are answered by the owner: Keep removes the end there, and Resend replays a request whose stored
+  // body never leaves it (the caller names the delivery only). Resend starts a run, so it is chat, like Run now.
+  'automations.keep': write('computer', ['jobId'], { via: 'domain', required: ['jobId'] }),
+  'automations.request.resend': chat('computer', ['jobId', 'occurrenceId'], { via: 'domain', required: ['jobId', 'occurrenceId'] })
 } as Record<string, RoutedRow>)
 
-/** The routed rows that name one automation (a scheduled job) of the owner by `id`. */
-export const ROUTED_JOB_METHODS: readonly string[] = [
-  'scheduled.update',
-  'scheduled.run',
-  'scheduled.pause',
-  'scheduled.resume',
-  'scheduled.delete'
-]
+/**
+ * The routed rows that name one automation (a scheduled job) of the owner, and the key that holds its id. The owner
+ * answers each only for an automation it lets another computer see (`OwnerRoutes.assertAutomation`).
+ */
+export const ROUTED_JOB_ID_KEYS: Readonly<Record<string, 'id' | 'jobId'>> = {
+  'scheduled.update': 'id',
+  'scheduled.run': 'id',
+  'scheduled.pause': 'id',
+  'scheduled.resume': 'id',
+  'scheduled.delete': 'id',
+  'automations.keep': 'jobId',
+  'automations.request.resend': 'jobId'
+}
+
+/**
+ * Those that name it by `id`. A `jobId` is an id key the router unqualifies with every other (`unqualifyRoutedParams`);
+ * a bare `id` is not, so the router reads these itself.
+ */
+export const ROUTED_JOB_METHODS: readonly string[] = Object.keys(ROUTED_JOB_ID_KEYS).filter((method) => ROUTED_JOB_ID_KEYS[method] === 'id')
 
 /** A refusal of the owner, with the code and details the owner's own window would show. */
 export interface RoutedRefusal {
@@ -1504,10 +1519,6 @@ export const ROUTED_LOCAL_METHODS: readonly RoutedLocalRule[] = [
     reason: 'Cua Driver is found and installed on the computer itself; only a person at a window of that computer installs software.'
   },
   {
-    methods: ['automations.keep'],
-    reason: 'Keep is answered on the computer that holds the automation.'
-  },
-  {
     methods: ['secrets.requests.list', 'secrets.requests.answer', 'secrets.requests.useSaved', 'secrets.requests.decline', 'secrets.list', 'secrets.delete', 'secrets.keepPasted'],
     reason: 'A secret an agent asks for is typed and kept on the computer that runs the thread; only /secform sends one there (secrets.share).'
   },
@@ -1516,8 +1527,8 @@ export const ROUTED_LOCAL_METHODS: readonly RoutedLocalRule[] = [
     reason: 'A bug report is drafted, filed and kept on the computer whose window shows it, with that computer’s logs and GitHub login.'
   },
   {
-    methods: ['automations.request.resend', 'automations.keys.list', 'automations.keys.set'],
-    reason: 'A request’s stored payload and the saved keys stay on the computer that runs the automation.'
+    methods: ['automations.keys.list', 'automations.keys.set'],
+    reason: 'The saved keys stay on the computer that runs the automation, and are typed into a window there.'
   },
   {
     methods: ['automations.drafts.turnOn', 'automations.drafts.discard', 'automations.drafts.create', 'automations.drafts.answered', 'automations.drafts.setWho', 'automations.drafts.nextWho', 'automations.manager.thread', 'automations.manager.turn'],

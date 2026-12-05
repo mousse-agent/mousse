@@ -92,7 +92,7 @@ import { setGuestShortcuts } from '../menu/guestShortcutForward'
 import type { ShortcutOverrides } from '../../shared/commands'
 import { BrowserViewManager } from '../browser/BrowserViewManager'
 import type { AttachedBrowserHost } from '../browser/AttachedBrowserHost'
-import { DomainRpcError, domainObject } from '../../mms/protocol/domainRegistry'
+import { DomainRpcError, domainObject, type TrustedProfileBinding } from '../../mms/protocol/domainRegistry'
 import { ipcFailure, type IpcFailure } from '../../shared/ipcFailure'
 import { clearedPartition } from '../../shared/browser/remoteTabs'
 import { ThreadActivityTracker } from '../data/ThreadActivityTracker'
@@ -223,7 +223,7 @@ import type { GuiConnectionLog } from '../mms/guiConnectionLog'
 import { describeLinkError } from '../mms/guiConnectionLog'
 import { QuietTurnWatch } from '../mms/quietTurnWatch'
 import { ComputerWait } from '../mms/computerWait'
-import { waitsForComputer } from '../../shared/bridge/computerErrors'
+import { waitsForComputer, type LocalOnlyRefusal } from '../../shared/bridge/computerErrors'
 import { createDevTurnEndDropper } from '../mms/devTurnEndDropper'
 import { isQualifiedId, parseQualifiedId, unqualifyId } from '../../shared/threadRef'
 import type { UsageHistoryRequest } from '../../shared/usageHistory'
@@ -1561,6 +1561,16 @@ export function registerGuiIpc(
     if (event.type === 'browser.view.frame') win.webContents.send('browser:viewFrame', event.data)
     // Live progress of a remote speech call (download state, streamed audio clips, partial transcripts).
     if (event.type === SPEECH_REMOTE_PROGRESS_EVENT) win.webContents.send('speech:remoteProgress', event.data)
+  })
+  // A window's call reached a method that stays on the computer it is called on, with a thread of another computer:
+  // the window that made it shows which computer the action happens on (`GuiMmsController.request`), unless it has
+  // switched profile since the call was made.
+  guiMms.on('window-local-only-refusal', ({ senderId, binding, refusal }: { senderId: number; binding: TrustedProfileBinding; refusal: LocalOnlyRefusal }) => {
+    const win = BrowserWindow.getAllWindows().find((candidate) => candidate.webContents.id === senderId)
+    if (!win || win.isDestroyed() || windows.roleOf(win) === 'pill') return
+    const current = guiMms.getWindowBindingForSender(senderId)
+    if (!current || current.profileId !== binding.profileId || current.epoch !== binding.epoch) return
+    win.webContents.send('app:localOnlyRefusal', refusal)
   })
   guiMms.on('window-event', ({ senderId, event, replay, instance }: { senderId: number; event: ProtocolEvent; replay?: boolean; instance?: string }) => {
     const win = BrowserWindow.getAllWindows().find((candidate) => candidate.webContents.id === senderId)
@@ -3930,32 +3940,74 @@ export function registerGuiIpc(
     }
   )
   const mediaStreams = new MediaStreamRegistry()
-  const mediaSenders = new Set<number>()
+  /** Windows whose streams main lets go when they close or leave the page, with how many times each left its page. */
+  const mediaPages = new Map<number, number>()
   attachMediaProtocol(
     session.defaultSession,
     mediaStreams,
     (senderId) => guiMms.getWindowBindingForSender(senderId)?.profileId
   )
-  /** A streaming URL for `entry`, held for the window that asked until it closes, navigates away or lets it go. */
-  const registerMediaStream = (sender: Electron.WebContents, entry: Omit<MediaStreamEntry, 'senderId' | 'profileId'>, thumbnail: boolean): string => {
-    if (!mediaSenders.has(sender.id)) {
-      mediaSenders.add(sender.id)
+  /**
+   * The profile the window is bound to now, and a check that it is still that binding (profile and epoch): a copy made
+   * for one profile is never handed to the window after it switched to another. A window with no binding gets nothing:
+   * a stream registered without one would skip the profile check on every read.
+   */
+  const bindingOf = (sender: Electron.WebContents): { profileId: string; same(): boolean } => {
+    const before = guiMms.getWindowBindingForSender(sender.id)
+    if (!before) throw knownAppError({ code: 'window_not_bound', message: 'This window has no profile yet.' }, { category: 'invalid', retryable: true })
+    return {
+      profileId: before.profileId,
+      same: () => {
+        const now = guiMms.getWindowBindingForSender(sender.id)
+        return now?.profileId === before.profileId && now?.epoch === before.epoch
+      }
+    }
+  }
+  const rebound = () => knownAppError({ code: 'profile_changed', message: 'The window switched profiles while the file was copied.' }, { category: 'invalid', retryable: false })
+  const callerGone = () => knownAppError({ code: 'media_caller_gone', message: 'The window closed, left the page or switched profiles before the video opened.' }, { category: 'invalid', retryable: false })
+  /**
+   * The window asking for a stream, as it was when it asked: its profile binding and the page it showed. `gone()` once
+   * it closed, left that page or was bound again: its stream is not registered, so it pushes no other one out.
+   * `away()` once it closed, left that page or shows another profile: a registered stream reads nothing more. A new
+   * binding of the same profile (a reopened connection, or switching away and back) keeps a stream playing.
+   */
+  interface MediaCaller { sender: Electron.WebContents; binding: { profileId: string; same(): boolean }; gone(): boolean; away(): boolean }
+  const mediaCallerOf = (sender: Electron.WebContents): MediaCaller => {
+    if (sender.isDestroyed()) throw callerGone()
+    const binding = bindingOf(sender)
+    if (!mediaPages.has(sender.id)) {
+      mediaPages.set(sender.id, 0)
       sender.once('destroyed', () => {
-        mediaSenders.delete(sender.id)
+        mediaPages.delete(sender.id)
         mediaStreams.releaseForSender(sender.id)
       })
       sender.on('did-start-navigation', (_navEvent, _url, isInPlace, isMainFrame) => {
-        if (isMainFrame && !isInPlace) mediaStreams.releaseForSender(sender.id)
+        if (!isMainFrame || isInPlace) return
+        mediaPages.set(sender.id, (mediaPages.get(sender.id) ?? 0) + 1)
+        mediaStreams.releaseForSender(sender.id)
       })
     }
-    const profileId = guiMms.getWindowBindingForSender(sender.id)?.profileId
-    return mediaStreams.register({ ...entry, senderId: sender.id, profileId }, thumbnail).url
+    const page = mediaPages.get(sender.id)
+    const left = () => sender.isDestroyed() || mediaPages.get(sender.id) !== page
+    return {
+      sender,
+      binding,
+      gone: () => left() || !binding.same(),
+      away: () => left() || guiMms.getWindowBindingForSender(sender.id)?.profileId !== binding.profileId
+    }
+  }
+  /** A streaming URL for `entry`, held for the window that asked until it closes, navigates away or lets it go. */
+  const registerMediaStream = (caller: MediaCaller, entry: Omit<MediaStreamEntry, 'senderId' | 'profileId'>, thumbnail: boolean): string => {
+    if (caller.gone()) throw callerGone()
+    return mediaStreams.register({ ...entry, senderId: caller.sender.id, profileId: caller.binding.profileId }, thumbnail).url
   }
   registerHandler(
     'fs:openMediaUrl',
     // Streams video files in byte ranges over `mousse-media://` via the daemon's `files.readAsset`,
     // avoiding whole-file IPC transfers and in-memory Blob buffering.
     async (event, filePath: string, projectId?: string, threadId?: string | null, root?: string, details = false, thumbnail = false): Promise<FileMediaSource> => {
+      // A window whose connection is being opened again is bound once its first request is answered.
+      const early = guiMms.getWindowBindingForSender(event.sender.id) ? mediaCallerOf(event.sender) : undefined
       const browsed = await browsedRoot(root)
       const scope = filesScope(projectId, threadId)
       const first = await guiMms.request<AssetPiece>('files.readAsset', {
@@ -3965,12 +4017,21 @@ export function registerGuiIpc(
       if (!first.mimeType.startsWith('video/')) {
         throw new Error('This file type does not support media streaming')
       }
-      const url = registerMediaStream(event.sender, {
+      const caller = early ?? mediaCallerOf(event.sender)
+      const url = registerMediaStream(caller, {
         mimeType: first.mimeType,
         size: first.size,
         ...(typeof first.mtimeMs === 'number' ? { mtimeMs: first.mtimeMs } : {}),
-        readPiece: (offset, length) =>
-          guiMms.request<AssetPiece>('files.readAsset', { ...scope, ...browsed, path: filePath, offset, length })
+        // The player's reads come from the protocol handler, outside this window's call: each one is made as the
+        // window, so it reaches the profile the window is bound to, not the default one. A piece that comes back after
+        // the window left that profile or page is not handed over.
+        readPiece: async (offset, length) => {
+          if (caller.away()) throw callerGone()
+          const piece = await guiMms.runWithSender(caller.sender, () =>
+            guiMms.request<AssetPiece>('files.readAsset', { ...scope, ...browsed, path: filePath, offset, length }))
+          if (caller.away()) throw callerGone()
+          return piece
+        }
       }, thumbnail === true)
       return {
         url,
@@ -4000,23 +4061,6 @@ export function registerGuiIpc(
       throw knownAppError({ code: 'not_attached_file', message: 'This file is not in the thread’s attachments.' }, { category: 'invalid', retryable: false })
     return { threadId: threadId as string, path: filePath }
   }
-  /**
-   * The profile the window is bound to now, and a check that it is still that binding (profile and epoch): a copy made
-   * for one profile is never handed to the window after it switched to another. A window with no binding gets nothing:
-   * a stream registered without one would skip the profile check on every read.
-   */
-  const bindingOf = (sender: Electron.WebContents): { profileId: string; same(): boolean } => {
-    const before = guiMms.getWindowBindingForSender(sender.id)
-    if (!before) throw knownAppError({ code: 'window_not_bound', message: 'This window has no profile yet.' }, { category: 'invalid', retryable: true })
-    return {
-      profileId: before.profileId,
-      same: () => {
-        const now = guiMms.getWindowBindingForSender(sender.id)
-        return now?.profileId === before.profileId && now?.epoch === before.epoch
-      }
-    }
-  }
-  const rebound = () => knownAppError({ code: 'profile_changed', message: 'The window switched profiles while the file was copied.' }, { category: 'invalid', retryable: false })
   const readAttachmentCopy = async (sender: Electron.WebContents, threadId: unknown, filePath: unknown): Promise<FileAsset & { name: string; hash: string }> => {
     const at = attachmentOf(threadId, filePath)
     const binding = bindingOf(sender)
@@ -4043,20 +4087,20 @@ export function registerGuiIpc(
     // `cachedOnly`: a thumbnail, from a copy already here or none (null), so a long thread never copies every video.
     async (event, threadId: string, filePath: string, cachedOnly = false): Promise<FileMediaSource | null> => {
       const at = attachmentOf(threadId, filePath)
-      const binding = bindingOf(event.sender)
+      const caller = mediaCallerOf(event.sender)
       // Held while the player reads it, piece by piece by its path: a newer copy or the size limit waits for it.
-      const held = await remoteAttachments.use(binding.profileId, at.threadId, at.path, cachedOnly === true)
+      const held = await remoteAttachments.use(caller.binding.profileId, at.threadId, at.path, cachedOnly === true)
       if (!held) return null
       const { copy, release } = held
       try {
-        // A window that switched profiles meanwhile gets nothing of the profile it left.
-        if (!binding.same()) {
+        // A window that switched profiles, closed or left the page meanwhile gets nothing of the profile it asked in.
+        if (caller.gone()) {
           release()
           return null
         }
         const mimeType = videoTypeOf(copy.name)
         if (!mimeType) throw new Error('This file type does not support media streaming')
-        const url = registerMediaStream(event.sender, {
+        const url = registerMediaStream(caller, {
           mimeType,
           size: copy.size,
           ...(copy.mtimeMs !== undefined ? { mtimeMs: copy.mtimeMs } : {}),
