@@ -594,6 +594,35 @@ describe('a file a remote thread wrote outside its folder', () => {
   }, 60_000)
 })
 
+describe("a GitHub pull request a remote thread's message links", () => {
+  const says = (threadId: string, text: string) =>
+    t.owner.orchestrator.replaceConversationState(threadId, [
+      { id: 'm1', role: 'assistant', content: text, timestamp: '2026-12-05T00:00:00.000Z' }
+    ], { version: 2, fidelity: 'native', activeStartIndex: 0, messages: [] })
+  const identity = { host: 'github.com', nameWithOwner: 'acme/private', number: 7 }
+
+  it("is read on the thread's computer, with its GitHub login, and only one the thread links", async () => {
+    const thread = t.thread()
+    says(thread.id, 'Opened [the pull request](https://github.com/acme/private/pull/7).')
+    const ownerRead = vi.spyOn(t.owner.gitService.codeHost, 'getPullRequestDetailByIdentity')
+      .mockResolvedValue({ identity, number: 7, title: 'Private change' } as never)
+    const callerRead = vi.spyOn(t.caller.gitService.codeHost, 'getPullRequestDetailByIdentity')
+    try {
+      const answer = await t.dispatch('pullRequests.view', { threadId: t.qualified(thread.id), ...identity })
+      expect(answer.detail).toMatchObject({ number: 7, title: 'Private change' })
+      expect(ownerRead).toHaveBeenCalledWith(identity, expect.anything())
+
+      const refusal = await t.refused(t.dispatch('pullRequests.view', { threadId: t.qualified(thread.id), ...identity, number: 8 }))
+      expect(refusal).toMatchObject({ code: 'pull_request_not_linked' })
+      expect(ownerRead).toHaveBeenCalledTimes(1)
+      expect(callerRead).not.toHaveBeenCalled()
+    } finally {
+      ownerRead.mockRestore()
+      callerRead.mockRestore()
+    }
+  }, 60_000)
+})
+
 describe('the Auto permission mode', () => {
   it('is set on a computer that knows it, and reaches an older one as Auto-accept edits', async () => {
     const thread = t.thread()

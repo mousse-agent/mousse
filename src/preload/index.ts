@@ -751,9 +751,12 @@ const api = {
       invoke('pullRequests:get', ref, branch, force),
     detail: (ref: PullRequestRef, number: number, force?: boolean): Promise<PullRequestDetail> =>
       invoke('pullRequests:detail', ref, number, force),
-    /** One pull request read by explicit repository identity (`host`, `owner/repo`, `number`), e.g. from a chat link. */
-    view: (identity: PullRequestIdentity, force?: boolean): Promise<PullRequestDetail> =>
-      invoke('pullRequests:view', identity, force),
+    /**
+     * One pull request read by explicit repository identity (`host`, `owner/repo`, `number`), e.g. from a chat link. With
+     * `threadId`, a thread of another computer whose message links it: read there, with that computer's GitHub login.
+     */
+    view: (identity: PullRequestIdentity, force?: boolean, threadId?: string): Promise<PullRequestDetail> =>
+      invoke('pullRequests:view', identity, force, threadId),
     draft: (scope: PullRequestScope, base?: string): Promise<PullRequestDraft> =>
       invoke('pullRequests:draft', scope, base),
     create: (scope: PullRequestScope, input: PullRequestFormInput): Promise<CreatePullRequestResult> =>
