@@ -664,6 +664,11 @@
     "digest": "232e8492957800bd",
     "security": "2455464eaace895f"
   },
+  "pty.agentRead": {
+    "version": 1,
+    "digest": "380c8fe75ddb98c7",
+    "security": "93fe361153e38aaa"
+  },
   "pty.bot.create": {
     "version": 1,
     "digest": "4a26906803c54cef",

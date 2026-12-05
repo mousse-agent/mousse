@@ -168,10 +168,12 @@ describe('an agent reads its thread\'s terminals', () => {
     expect(named.text).not.toContain('other thread')
   })
 
-  it('says plainly that a thread on another computer is not readable from here', async () => {
-    const { isError, text } = await read({ threadId: `nod_${'b'.repeat(26)}:t9` })
+  it('a thread on another computer, with this one not connected to others, is refused and nothing here is read', async () => {
+    await shell('t1', { sh: `printf 'local output\\n'; exit 0`, ps: `'local output'; exit 0` }, 'local output')
+    const { isError, text } = await read({ threadId: `nod_${'b'.repeat(26)}:t1` })
     expect(isError).toBe(true)
-    expect(text).toMatch(/another of the user's computers can't be read from here/)
+    expect(text).toMatch(/connected to your other computers/)
+    expect(text).not.toContain('local output')
   })
 
   it('forgets a thread\'s terminals, ended ones too, when the thread goes away', async () => {

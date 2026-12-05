@@ -4442,6 +4442,18 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const scrollbacks = ctx.mms.ptyManager.getScrollbacks(threadId)
       return { scrollbacks }
     }
+    case 'pty.agentRead': {
+      // An agent's `terminal_read` from another computer: this computer's own read, its secrets hidden here.
+      const p = isObject(params) ? params : {}
+      rejectUnknownKeys(p, ['threadId', 'terminalId', 'lines', 'before'])
+      const threadId = asString(p.threadId, 'threadId', 256)
+      if (!ctx.mms.threads.getThread(threadId)) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
+      try {
+        return ctx.mms.orchestrator.agentTerminalRead(threadId, { terminalId: p.terminalId, lines: p.lines, before: p.before })
+      } catch (error) {
+        throw error instanceof DomainRpcError ? error : new DomainRpcError('invalid_params', error instanceof Error ? error.message : String(error))
+      }
+    }
     case 'pty.outputSince': {
       const p = isObject(params) ? params : {}
       const ptyId = asString(p.ptyId, 'ptyId', 256)

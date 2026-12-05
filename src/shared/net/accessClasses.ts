@@ -235,6 +235,7 @@ export const METHOD_ACCESS: Readonly<Record<string, AccessClass>> = Object.freez
     'pty.list': 'terminal',
     'pty.lookup': 'terminal',
     'pty.scrollback': 'terminal',
+    'pty.agentRead': 'terminal',
     'pty.isAlive': 'terminal',
     'pty.outputSince': 'terminal',
     // A thread agent's browser: watching it is reading the thread; taking it and using it is work on it.
