@@ -207,6 +207,17 @@
       "expiresAt": "2026-12-05T14:08:32.015Z"
     },
     {
+      "task": "remote-files-restore-retired-worktree",
+      "session": "Animatrix-189beb",
+      "machine": "Animatrix",
+      "branch": "remote-files-restore-retired-worktree",
+      "paths": [
+        "src/renderer/hooks/useActiveProjectPath.ts"
+      ],
+      "claimedAt": "2026-12-05T12:25:54.191Z",
+      "expiresAt": "2026-12-05T14:25:54.191Z"
+    },
+    {
       "task": "remote-quick-action-refresh",
       "session": "Animatrix-43aa17",
       "machine": "Animatrix",
