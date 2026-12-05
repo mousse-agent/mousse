@@ -12,7 +12,13 @@ import { computerFailureKind, computerFailureKindOfCode, computerFailureLine, ty
  * - `failed`: it can't be shown, and why; read again only when asked to (`again`: its chat read again, its computer
  *   back).
  */
-export type PictureFailure = ComputerFailureKind | 'missing' | 'outside' | 'not_picture' | 'too_large' | 'unreadable' | WebPictureFailure
+export type PictureFailure = ComputerFailureKind | UpdateSide | 'missing' | 'outside' | 'not_picture' | 'too_large' | 'unreadable' | WebPictureFailure
+
+/**
+ * Which Mousse is too old, when that is known: `update_there`, the computer that has the picture (it lacks the call, or a
+ * connection was cut off for its version); `update_here`, this one. An update whose side is not known stays `update`.
+ */
+export type UpdateSide = 'update_there' | 'update_here'
 
 /**
  * Why a picture from the web could not be read, as the computer that fetches it says (`web_…` in the error's details):
@@ -97,9 +103,13 @@ const REASON_OF_CODE: Readonly<Record<string, PictureFailure>> = {
 
 /** Why a read of a picture of another computer failed, from its error's code (never its words). */
 export function pictureFailure(error: unknown): PictureFailure {
+  const { code, details } = (error && typeof error === 'object' ? error : {}) as { code?: unknown; details?: { reason?: unknown; needsUpdate?: unknown } }
   const kind = computerFailureKind(error)
+  if (kind === 'update') {
+    if (code === 'computer_outdated' || (code === 'computer_needs_update' && details?.needsUpdate === 'there')) return 'update_there'
+    if (code === 'computer_needs_update' && details?.needsUpdate === 'here') return 'update_here'
+  }
   if (kind) return kind
-  const { code, details } = (error && typeof error === 'object' ? error : {}) as { code?: unknown; details?: { reason?: unknown } }
   if (typeof code !== 'string') return 'unreadable'
   // A picture from the web: why, as the computer that fetched it says (here, or the bot's computer).
   if (typeof details?.reason === 'string' && details.reason.startsWith('web_')) return WEB_REASONS[details.reason] ?? 'unreachable'
@@ -125,6 +135,10 @@ export function pictureFailureLine(reason: PictureFailure, computer: string): st
       return 'Private address'
     case 'unreachable':
       return 'Couldn’t load'
+    case 'update_there':
+      return `Update Mousse on ${computer}`
+    case 'update_here':
+      return 'Update Mousse here'
     default:
       return computerFailureLine(reason, computer)
   }

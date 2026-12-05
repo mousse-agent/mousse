@@ -885,8 +885,8 @@
     "security": "23c8269058d1b9db"
   },
   "review.turnFile": {
-    "version": 1,
-    "digest": "6d5b99310362d524",
+    "version": 2,
+    "digest": "5b705755fbbac6e9",
     "security": "f1257d2ae9d126db"
   },
   "routed.page": {
@@ -1105,7 +1105,7 @@
     "security": "04f7c680ffd36337"
   },
   "thread.replyImage": {
-    "version": 1,
+    "version": 2,
     "digest": "7027d27fed6e34dd",
     "security": "04f7c680ffd36337"
   },
