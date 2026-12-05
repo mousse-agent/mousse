@@ -263,6 +263,30 @@ describe('blank composer thread on another computer', () => {
     expect(toasts[0]!.message).toContain(reason)
   })
 
+  it.each([
+    ['its reply was lost', 'outcome_uncertain'],
+    ['it did not answer in time', 'computer_slow']
+  ])('says the expiry may have been set, and where to check, when %s', async (_label, code) => {
+    toasts.length = 0
+    const setExpiry = vi.fn(async () => { throw Object.assign(new Error('Studio did not confirm this. It may have happened.'), { code }) })
+    const deps = { ...setup(undefined, { projectId: remoteProject, worktreeEnabled: true, node, expiryMs: 60_000 } as never), setExpiry }
+    expect(await prepareComposerThread(deps)).toBe(`${node}:created`)
+    expect(toasts).toHaveLength(1)
+    expect(toasts[0]!.message).toMatch(/didn’t confirm when this chat archives itself\. The bar above the chat shows it if it was set\./)
+    expect(toasts[0]!.message).not.toContain('won’t archive itself')
+  })
+
+  it('says an empty chat used again keeps its earlier expiry when that computer refuses the new one', async () => {
+    toasts.length = 0
+    const earlier = new Date(Date.now() + 3_600_000).toISOString()
+    const draft = { id: `${node}:draft`, node, projectId: remoteProject, worktreeEnabled: true, expiresAt: earlier } as Thread
+    const setExpiry = vi.fn(async () => { throw Object.assign(new Error('Studio is offline.'), { code: 'computer_offline' }) })
+    const deps = { ...setup(draft, { projectId: remoteProject, worktreeEnabled: true, node, expiryMs: 60_000 } as never), setExpiry }
+    expect(await prepareComposerThread(deps)).toBe(`${node}:draft`)
+    expect(setExpiry).toHaveBeenCalledWith(`${node}:draft`, expect.any(String), false)
+    expect(toasts).toEqual([expect.objectContaining({ tone: 'error', message: 'This chat still archives at its earlier time. Studio is offline.' })])
+  })
+
   it('tells nothing when that computer sets the expiry', async () => {
     toasts.length = 0
     const deps = { ...setup(undefined, { projectId: remoteProject, worktreeEnabled: true, node, expiryMs: 60_000 } as never), setExpiry: vi.fn(async (id: string) => ({ id, node } as Thread)) }
