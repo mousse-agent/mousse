@@ -1,5 +1,5 @@
 import { attachLinuxWindowShape } from './linuxWindowShape'
-import { app, BrowserWindow, dialog, globalShortcut, ipcMain, nativeTheme, protocol, session, shell, type WebContents } from 'electron'
+import { app, BrowserWindow, dialog, globalShortcut, ipcMain, nativeTheme, protocol, session, shell, webContents, type WebContents } from 'electron'
 import { homedir } from 'os'
 import { dirname, join } from 'path'
 import { WarmStartCache } from './warmStartCache'
@@ -44,9 +44,10 @@ import { AttachedBrowserHost } from './browser/AttachedBrowserHost'
 import {
   browserCompatibleUserAgent,
   isAllowedBrowserPopupUrl,
-  MOUSSE_BROWSER_PARTITION,
-  profileBrowserPartition
+  MOUSSE_BROWSER_PARTITION
 } from './browser/browserPolicy'
+import { answerProxyLogin, RemoteBrowserSessions, type BrowserProxyAccess } from './browser/remoteBrowserSessions'
+import { guestPartition } from '../shared/browser/remoteTabs'
 import { applyAppIcon, getAppIconPath } from './appIcon'
 import {
   attachWindowResumeRecovery,
@@ -184,6 +185,18 @@ function startGuiApp(): void {
   let guiMms: GuiMmsController | null = null
   let connectionLog: GuiConnectionLog | undefined
   let attachedBrowserHost: AttachedBrowserHost | undefined
+  // Tabs of a thread on another computer: their loopback goes to that computer, through the daemon's proxy for it.
+  const remoteBrowsers = new RemoteBrowserSessions(
+    {
+      sessionFor: (partition) => session.fromPartition(partition),
+      contentsById: (id) => webContents.fromId(id) ?? undefined
+    },
+    (event, details) => console.warn(`[browser] ${event}`, details)
+  )
+  // A remote tab's proxy sign-in is answered for that tab's own computer only, asked again of the daemon each time.
+  app.on('login', (event, contents, _details, authInfo, callback) =>
+    answerProxyLogin(remoteBrowsers, event, contents, authInfo, callback)
+  )
   let settings: SettingsStore | null = null
   let isQuitting = false
   let bootstrapComplete = false
@@ -496,7 +509,27 @@ function startGuiApp(): void {
         event.preventDefault()
         return
       }
-      webPreferences.partition = profileBrowserPartition(boundProfile)
+      // A tab of a thread on another computer asks for that computer's session (the renderer names it); the node in
+      // it is checked here, and the daemon checks it is a paired computer before it gives a proxy. A remote session
+      // that is not this window's profile's is refused: put in the profile's own session, its localhost would be this
+      // computer's.
+      const chosen = guestPartition(boundProfile, webPreferences.partition)
+      if (!chosen) {
+        event.preventDefault()
+        return
+      }
+      const remoteNode = chosen.node
+      webPreferences.partition = chosen.partition
+      if (remoteNode && mainWindow) {
+        const owner = mainWindow.webContents
+        const controller = guiMms
+        remoteBrowsers.attach(webPreferences.partition, async () => {
+          if (!controller) throw new Error('The service is not connected')
+          return controller.runWithSender(owner, () =>
+            controller.request<BrowserProxyAccess>('netEngine.browserProxy', { node: remoteNode })
+          )
+        })
+      }
       delete webPreferences.enableBlinkFeatures
       webPreferences.nodeIntegration = false
       webPreferences.contextIsolation = true
@@ -506,6 +539,12 @@ function startGuiApp(): void {
     browserOwner.webContents.on('did-attach-webview', (_event, guest) => {
       if (adoptAppletWebview(browserOwner.webContents, guest)) return
       configureBrowserPopupPolicy(guest, browserOwner)
+      // A remote tab whose proxy stopped answering asks for it again, and loads the page once it has it.
+      const guestPartition = remoteBrowsers.partitionOf(guest.session)
+      if (guestPartition)
+        guest.on('did-fail-load', (_event, errorCode, _description, url, isMainFrame) =>
+          remoteBrowsers.loadFailed(guestPartition, guest.id, errorCode, url, isMainFrame)
+        )
       attachedBrowserHost?.observeGuest(browserOwner.webContents, guest)
       attachGuestShortcuts(guest, browserOwner.webContents)
     })

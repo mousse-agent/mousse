@@ -13,8 +13,20 @@ import { computerFailureLine } from '../bridge/computerErrors'
  * host keys), keeps no tunnel, writes a check row of its own, raises no first-open notice and counts the ask
  * against a limit of its own, not the limits of opens.
  */
-export const TUNNEL_KINDS = ['ssh', 'ssh.check'] as const
+export const SSH_TUNNEL_KINDS = ['ssh', 'ssh.check'] as const
+/**
+ * `loopback`: a browser connection of a tab in one of this computer's threads, opened by another computer that shows
+ * the thread. Its far end is the answering computer's own loopback (`127.0.0.1` or `::1`) at the port the open names,
+ * never another host. Only a computer whose hello says `LOOPBACK_TUNNEL_FEATURE` is sent one.
+ */
+export const TUNNEL_KINDS = [...SSH_TUNNEL_KINDS, 'loopback'] as const
 export type TunnelKind = (typeof TUNNEL_KINDS)[number]
+
+/** The session feature a computer says in `mousse.hello` when it answers `loopback` tunnels. */
+export const LOOPBACK_TUNNEL_FEATURE = 'loopback-tunnel'
+/** The addresses a `loopback` open may name. Without one, the far end tries `127.0.0.1`, then `::1`. */
+export const LOOPBACK_TUNNEL_HOSTS = ['127.0.0.1', '::1'] as const
+export type LoopbackTunnelHost = (typeof LOOPBACK_TUNNEL_HOSTS)[number]
 
 /**
  * Why a tunnel was refused or ended. Fixed words: it is the one detail that crosses the wire, so a
@@ -33,6 +45,10 @@ export const TUNNEL_REASONS = [
   'setting_off',
   /** "Editor connections from this device" is off there. */
   'editor_off',
+  /** A `loopback` open: this device may not open terminals there ("Terminal" or "Work on threads" is off for it). */
+  'terminal_off',
+  /** A `loopback` open: nothing listens on that port of the other computer's loopback. */
+  'no_server',
   /** The device lost "Works on threads" or was revoked while the tunnel was open. */
   'access_lost',
   /** Nothing listens on that computer's SSH port. */
@@ -54,7 +70,7 @@ export type TunnelReason = (typeof TUNNEL_REASONS)[number]
 export const isTunnelReason = (value: unknown): value is TunnelReason =>
   (TUNNEL_REASONS as readonly unknown[]).includes(value)
 
-/** The reasons that answer an open request with a refusal, as the caller sees them. */
+/** The reasons that answer an editor's open with a refusal, as the caller sees them (a `loopback` open adds its own two). */
 export const TUNNEL_REFUSALS: readonly TunnelReason[] = [
   'net_off',
   'blocked',
@@ -85,6 +101,8 @@ export const TUNNEL_REASON_TEXT: Readonly<Record<TunnelFailure, string>> = {
   capability: 'This computer is not allowed to work on the other computer.',
   setting_off: 'The other computer is not letting its other computers work on its threads.',
   editor_off: 'Editor connections from this computer are off on the other computer.',
+  terminal_off: 'The other computer does not let this computer open terminals there.',
+  no_server: 'Nothing is listening on that port of the other computer.',
   access_lost: 'This computer lost its access to the other computer.',
   no_ssh_server: 'The other computer has no SSH server running.',
   no_host_key: "The other computer's SSH host key could not be read.",
@@ -118,6 +136,21 @@ export const EDITOR_TUNNELS_PER_NODE = 4
 export const EDITOR_TUNNELS_MAX = 16
 /** Opens one device may attempt in a minute; more are refused `rate_limited`. */
 export const EDITOR_OPENS_PER_MINUTE = 30
+/**
+ * `loopback` tunnels one device may have open on a computer at once. A browser keeps a few connections per server
+ * (six for each host and port, more for several servers), so this is higher than the editor's.
+ */
+export const LOOPBACK_TUNNELS_PER_NODE = 32
+/** `loopback` tunnels a computer carries for all devices together. */
+export const LOOPBACK_TUNNELS_MAX = 128
+/** `loopback` opens one device may attempt in a minute: a page opens a connection for each of a few servers, often. */
+export const LOOPBACK_OPENS_PER_MINUTE = 1_200
+/**
+ * `loopback` tunnels this computer keeps open to one other computer at once; more wait for one to end. Each is a
+ * stream of the connection, which has 32 places for calls, subscriptions and tunnels together, so the browser never
+ * takes the places a thread's calls need.
+ */
+export const LOOPBACK_CLIENT_TUNNELS_PER_NODE = 16
 /** How long a caller waits for `tunnel.opened` (the far end is on loopback, so this is generous). */
 export const TUNNEL_OPEN_TIMEOUT_MS = 15_000
 
