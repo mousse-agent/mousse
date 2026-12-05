@@ -476,6 +476,41 @@ describe('the transcript', () => {
     expect(host.querySelector('aside.bot-file-pane')).toBeNull()
   })
 
+  it('a video a reply names plays in the Files pane from a stream of the file, released on close; one that can’t play offers its folder', async () => {
+    const folder = 'C:\\Users\\me\\.mousse\\profiles\\d9d018ad-5de0\\bots\\files\\inbox'
+    fake.chats.inbox = [message(1, { id: 'b1', text: `Recorded: \`${folder}\\demo.mp4\`\n\nAnd \`${folder}\\broken.mov\`.` })]
+    const readFile = vi.fn(async () => '\0\0binary')
+    const openMediaUrl = vi.fn(async (path: string) => {
+      if (path === 'broken.mov') throw new Error('This file type does not support media streaming')
+      return { url: 'mousse-media://stream/1', mimeType: 'video/mp4', size: 10 }
+    })
+    const releaseMediaUrl = vi.fn(async () => undefined)
+    const showInFolder = vi.fn(async () => undefined)
+    installPreload(fake, { app: { setViewedBot }, fs: { readFile, openMediaUrl, releaseMediaUrl }, localFiles: { showInFolder, open: vi.fn(async () => 'file' as const) } })
+    await open()
+    await click(button('Open demo.mp4'))
+    await settle()
+    const video = host.querySelector<HTMLVideoElement>('aside.bot-file-pane video')
+    expect(openMediaUrl).toHaveBeenCalledWith('demo.mp4', undefined, null, folder)
+    expect(video?.getAttribute('src')).toBe('mousse-media://stream/1')
+    expect(video?.controls).toBe(true)
+    expect(readFile).not.toHaveBeenCalled()
+    // A stream the player can't decode is said the same way as one that never opened.
+    await act(async () => { video!.dispatchEvent(new Event('error')) })
+    expect(host.querySelector('aside.bot-file-pane [role="status"]')?.textContent).toBe("This video can't be played here.")
+    expect(releaseMediaUrl).not.toHaveBeenCalled()
+    await click(button('Close file'))
+    expect(releaseMediaUrl).toHaveBeenCalledWith('mousse-media://stream/1')
+
+    await click(button('Open broken.mov'))
+    await settle()
+    const pane = host.querySelector<HTMLElement>('aside.bot-file-pane')!
+    expect(pane.querySelector('video')).toBeNull()
+    expect(pane.querySelector('[role="status"]')?.textContent).toBe("This video can't be played here.")
+    await click(button('Show in folder', pane.querySelector<HTMLElement>('.bot-file-body')!))
+    expect(showInFolder).toHaveBeenCalledWith(`${folder}\\broken.mov`)
+  })
+
   it('the side panel docks outside the chat pane and opens on the picker: each pick is a tab, + opens the picker again', async () => {
     const folder = 'C:\\Users\\me\\.mousse\\profiles\\d9d018ad-5de0\\bots\\files\\inbox'
     fake.chats.inbox = [message(1, { id: 'b1', text: `Saved \`${folder}\\plan.md\`.` })]

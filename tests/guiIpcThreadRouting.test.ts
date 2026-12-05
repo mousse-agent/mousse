@@ -10,12 +10,14 @@ type Handler = (event: unknown, ...args: unknown[]) => unknown
 const handlers = vi.hoisted(() => new Map<string, (event: unknown, ...args: unknown[]) => unknown>())
 /** Windows a broadcast reaches; empty unless a test opens one. */
 const windows = vi.hoisted(() => [] as Array<{ isDestroyed: () => boolean; webContents: { id: number; send: (channel: string, data: unknown) => void } }>)
+/** Where main keeps its own files (`app.getPath('userData')`): copies of other computers' attached files go there. */
+const userData = vi.hoisted(() => ({ path: '' }))
 
 vi.mock('electron', () => ({
   ipcMain: { handle: (channel: string, handler: Handler) => { handlers.set(channel, handler) }, removeHandler: () => undefined, removeAllListeners: () => undefined, on: () => undefined },
-  BrowserWindow: { getAllWindows: () => windows },
+  BrowserWindow: { getAllWindows: () => windows, fromWebContents: () => null },
   Notification: class {},
-  app: { getPath: () => '', getVersion: () => '0.0.0', on: () => undefined },
+  app: { getPath: (name: string) => (name === 'userData' ? userData.path : ''), getVersion: () => '0.0.0', on: () => undefined },
   shell: {},
   dialog: {},
   clipboard: {},
@@ -94,6 +96,7 @@ const sent = (method: string) => calls.filter((call) => call.method === method)
 
 beforeAll(() => {
   expect(isQualifiedId(REMOTE)).toBe(true)
+  userData.path = mkdtempSync(join(tmpdir(), 'gui-ipc-user-data-'))
   registerGuiIpc({ guiMms: inert(guiMms), presentation, settings: inert(), browserView: inert(), repoRoot: '' } as unknown as GuiIpcServices, new WindowRoles())
 })
 beforeEach(() => { calls.length = 0; windows.length = 0; presentation.setActiveThreadId(null) })
@@ -435,6 +438,59 @@ describe('a long thread of another computer', () => {
     ])
   })
 
+  describe('an attached file of the thread’s attachment folder, copied for a window', () => {
+    const path = '/tmp/mousse-attachments/thread-1/89abcdef-plan.txt'
+    const video = '/tmp/mousse-attachments/thread-1/0123abcd-clip.mp4'
+    const bytes = Buffer.from('the plan')
+    let binding: ReturnType<typeof vi.spyOn>
+    beforeEach(() => {
+      request.mockImplementation(async (method: string, params?: unknown) => {
+        calls.push({ method, params })
+        const { offset, path: asked } = params as { offset: number; path: string }
+        return { name: asked === video ? 'clip.mp4' : 'plan.txt', mime: 'text/plain', size: bytes.length, offset, mtimeMs: 7, dataB64: bytes.subarray(offset).toString('base64') }
+      })
+      binding = vi.spyOn(guiMms, 'getWindowBindingForSender').mockReturnValue({ profileId: 'work', epoch: 1 } as never)
+    })
+    afterEach(() => binding.mockRestore())
+
+    it('is read from that computer, and nothing else is asked for it', async () => {
+      const file = (await invoke('threads:attachedFile', REMOTE, path)) as { data: Uint8Array; name: string }
+      expect({ bytes: Buffer.from(file.data), name: file.name }).toEqual({ bytes, name: 'plan.txt' })
+      expect(sent('thread.attachedFile').map((call) => call.params)).toEqual([{ threadId: REMOTE, path, offset: 0 }])
+      calls.length = 0
+      // Outside the attachment folder, or a thread of this computer: refused before anything is asked.
+      await expect(invoke('threads:attachedFile', REMOTE, '/home/me/secret.txt')).rejects.toMatchObject({ code: 'not_attached_file' })
+      await expect(invoke('threads:attachedFile', 'thread-1', path)).rejects.toMatchObject({ code: 'not_attached_file' })
+      expect(sent('thread.attachedFile')).toEqual([])
+    })
+
+    it('is not handed over once the window switched profiles during the copy', async () => {
+      const bindings = [{ profileId: 'work', epoch: 1 }, { profileId: 'home', epoch: 2 }]
+      binding.mockImplementation((() => bindings.shift() ?? { profileId: 'home', epoch: 2 }) as never)
+      await expect(invoke('threads:attachedFile', REMOTE, path)).rejects.toMatchObject({ code: 'profile_changed' })
+    })
+
+    it('saves only the bytes the preview showed', async () => {
+      const shown = (await invoke('threads:attachedFile', REMOTE, path)) as { size: number; mtimeMs: number; hash: string }
+      await expect(invoke('threads:saveAttachedFile', REMOTE, path, 'plan.txt', { size: shown.size, mtimeMs: shown.mtimeMs, hash: '0'.repeat(64) }))
+        .rejects.toThrow('plan.txt changed since you opened it')
+    })
+
+    it('is not streamed to a window with no profile, which would skip the stream’s profile check', async () => {
+      binding.mockReturnValue(null as never)
+      await expect(invoke('threads:attachedFileMedia', REMOTE, video)).rejects.toMatchObject({ code: 'window_not_bound' })
+      expect(sent('thread.attachedFile')).toEqual([])
+    })
+
+    it('is not streamed once the window switched profiles during the copy', async () => {
+      // Same profile, a new binding: the epoch alone tells it apart.
+      const bindings = [{ profileId: 'work', epoch: 1 }, { profileId: 'work', epoch: 2 }]
+      binding.mockImplementation((() => bindings.shift() ?? { profileId: 'work', epoch: 2 }) as never)
+      expect(await invoke('threads:attachedFileMedia', REMOTE, video)).toBeNull()
+      expect(sent('thread.attachedFile')).toHaveLength(1)
+    })
+  })
+
   it('hands the window the part that was left out of the first view', async () => {
     const broadcasts: Array<{ channel: string; data: unknown }> = []
     const { broadcastThreadSnapshot } = await import('../src/main/mms/protocolEventBridge')
@@ -731,6 +787,16 @@ describe('a window leaving a deleted thread', () => {
     await expect(invoke('threads:get', 'trashed')).rejects.toThrow('Thread not found')
     request.mockImplementationOnce(async () => { throw new Error('MMS client not connected') })
     await expect(invoke('threads:get', 'unknown')).rejects.toThrow('not connected')
+  })
+
+  it('reads a thread another computer no longer has as null, and one on a computer it cannot ask as an error', async () => {
+    request.mockImplementationOnce(async () => { throw new MmsProtocolError('thread_not_found', 'Thread not found', { threadId: REMOTE }) })
+    await expect(invoke('threads:get', REMOTE)).resolves.toBeNull()
+    expect(request).toHaveBeenLastCalledWith('threads.get', { threadId: REMOTE })
+    request.mockImplementationOnce(async () => { throw new MmsProtocolError('computer_offline', 'Studio is offline.') })
+    await expect(invoke('threads:get', REMOTE)).rejects.toThrow('offline')
+    request.mockImplementationOnce(async () => { throw new MmsProtocolError('computer_forbidden', "Studio hasn't connected this computer.", { reason: 'not_connected' }) })
+    await expect(invoke('threads:get', REMOTE)).rejects.toThrow('connected')
   })
 
   it('gives every window that asks at once the same new chat', async () => {

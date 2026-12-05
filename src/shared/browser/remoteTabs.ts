@@ -65,6 +65,16 @@ export function browserTabPartition(
 }
 
 /**
+ * The partition Clear cookies and Clear cache empty for a tab: that computer's session for a tab whose loopback is
+ * `node`'s, else the profile's own. Undefined when `node` is given but is not a node id, so a window can only name a
+ * session Mousse makes for its own profile.
+ */
+export function clearedPartition(profileId: string, node: unknown): string | undefined {
+  if (node === undefined) return profilePartition(profileId)
+  return isId('node', node) ? remoteBrowserPartition(profileId, node) : undefined
+}
+
+/**
  * The proxy bypass rules of a remote partition: everything is bypassed (loaded directly from this computer) except
  * loopback. Chromium reads the list from the end: `<-loopback>` takes loopback out of the implicit bypass, so it goes
  * to the proxy; the link-local ranges after it stay direct; `*` bypasses the rest.

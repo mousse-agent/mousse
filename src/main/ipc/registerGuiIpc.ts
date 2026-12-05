@@ -51,15 +51,17 @@ import { SPACE_ARCHIVE_METHODS } from '../../shared/spaces/archive'
 import { app, BrowserWindow, dialog, ipcMain, nativeTheme, Notification, powerMonitor, screen, session, shell } from 'electron'
 import { SAVE_TOO_LARGE_MESSAGE, saveExceedsRequest } from '../../shared/fileAssets'
 import { readAssetInPieces, readAssetStamp, type AssetPiece } from './assetPieces'
-import { readHandedFileInPieces, saveHandedFileCopy, type HandedFilePieceReply } from './handedFiles'
+import { readHandedFileInPieces, saveHandedFileCopy, saveName, type HandedFilePieceReply } from './handedFiles'
 import type { HandedFileState } from '../../shared/handedFiles'
-import { attachMediaProtocol, MediaStreamRegistry } from './mediaStream'
+import { attachMediaProtocol, MediaStreamRegistry, type MediaStreamEntry } from './mediaStream'
+import { RemoteAttachments, readCopyPiece, videoTypeOf, type AttachedFilePage } from './remoteAttachments'
+import { isThreadAttachmentPath } from '../../shared/bridge/threadFiles'
 import { browsedRootParams, browseSupport } from './browsedRoot'
 import { daemonGitParams, daemonGitReadParams } from './daemonGitParams'
 import { headsFromOlderService } from './gitHeadsFallback'
 import { PROJECT_ICON_EXTENSIONS, type ProjectIconChoice, type ProjectIconImage } from '../../shared/projectIcon'
 import { getComputerName } from '../../mms/computerName'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { homedir } from 'node:os'
 import type { WarmStartCache } from '../warmStartCache'
 import type { ProfilePublicDto } from '../../shared/profiles/types'
@@ -92,7 +94,7 @@ import { BrowserViewManager } from '../browser/BrowserViewManager'
 import type { AttachedBrowserHost } from '../browser/AttachedBrowserHost'
 import { DomainRpcError, domainObject } from '../../mms/protocol/domainRegistry'
 import { ipcFailure, type IpcFailure } from '../../shared/ipcFailure'
-import { profileBrowserPartition } from '../browser/browserPolicy'
+import { clearedPartition } from '../../shared/browser/remoteTabs'
 import { ThreadActivityTracker } from '../data/ThreadActivityTracker'
 import { LOCAL_TTS_MODELS, type KokoroTtsModel, type ProviderSpeechRequest, type ProviderSpeechResult } from '../../shared/readAloud'
 import { SPEECH_HOST_METHODS, SPEECH_REMOTE_METHODS, SPEECH_REMOTE_PROGRESS_EVENT } from '../../shared/speechRelay'
@@ -126,10 +128,11 @@ import { appearanceSurfaceBase } from '../../shared/themeSurfaces'
 import { showCopyMenu, writePngToClipboard } from '../contextMenu'
 import { setPageKeyboard } from '../zoomShortcuts'
 import { pickExecutable } from './pickExecutable'
-import { stageBotAttachment, stageThreadAttachment } from './botAttachments'
+import { discardKeptFile, keepAttachedFile, stageBotAttachment, stageThreadAttachment } from './botAttachments'
 import { chooseBrowserViewFiles, type BrowserViewFilesDeps } from './browserViewFiles'
 import { botBrowserWindow, type BotBrowserWindowDeps } from './botBrowserWindow'
-import { stat } from 'node:fs/promises'
+import { readFile, stat } from 'node:fs/promises'
+import { join } from 'node:path'
 import { expandFolderPath, makeProjectFolder } from './projectFolders'
 import { openExternalSafely } from '../safeExternalUrl'
 import { dispatchMcpAuthBrowser } from '../mcpAuthBrowser'
@@ -3933,6 +3936,21 @@ export function registerGuiIpc(
     mediaStreams,
     (senderId) => guiMms.getWindowBindingForSender(senderId)?.profileId
   )
+  /** A streaming URL for `entry`, held for the window that asked until it closes, navigates away or lets it go. */
+  const registerMediaStream = (sender: Electron.WebContents, entry: Omit<MediaStreamEntry, 'senderId' | 'profileId'>, thumbnail: boolean): string => {
+    if (!mediaSenders.has(sender.id)) {
+      mediaSenders.add(sender.id)
+      sender.once('destroyed', () => {
+        mediaSenders.delete(sender.id)
+        mediaStreams.releaseForSender(sender.id)
+      })
+      sender.on('did-start-navigation', (_navEvent, _url, isInPlace, isMainFrame) => {
+        if (isMainFrame && !isInPlace) mediaStreams.releaseForSender(sender.id)
+      })
+    }
+    const profileId = guiMms.getWindowBindingForSender(sender.id)?.profileId
+    return mediaStreams.register({ ...entry, senderId: sender.id, profileId }, thumbnail).url
+  }
   registerHandler(
     'fs:openMediaUrl',
     // Streams video files in byte ranges over `mousse-media://` via the daemon's `files.readAsset`,
@@ -3947,21 +3965,7 @@ export function registerGuiIpc(
       if (!first.mimeType.startsWith('video/')) {
         throw new Error('This file type does not support media streaming')
       }
-      const sender = event.sender
-      if (!mediaSenders.has(sender.id)) {
-        mediaSenders.add(sender.id)
-        sender.once('destroyed', () => {
-          mediaSenders.delete(sender.id)
-          mediaStreams.releaseForSender(sender.id)
-        })
-        sender.on('did-start-navigation', (_navEvent, _url, isInPlace, isMainFrame) => {
-          if (isMainFrame && !isInPlace) mediaStreams.releaseForSender(sender.id)
-        })
-      }
-      const profileId = guiMms.getWindowBindingForSender(sender.id)?.profileId
-      const { url } = mediaStreams.register({
-        senderId: sender.id,
-        profileId,
+      const url = registerMediaStream(event.sender, {
         mimeType: first.mimeType,
         size: first.size,
         ...(typeof first.mtimeMs === 'number' ? { mtimeMs: first.mtimeMs } : {}),
@@ -3983,6 +3987,100 @@ export function registerGuiIpc(
       if (typeof url === 'string') mediaStreams.release(url, event.sender.id)
     }
   )
+
+  // A file in the attachment folder of another computer's thread, copied whole to this computer and opened from the
+  // copy (`remoteAttachments.ts`). Only a path in that folder: that computer reads nothing else for it.
+  const remoteAttachments = new RemoteAttachments({
+    folder: join(app.getPath('userData'), 'remote-attachments'),
+    read: (threadId, filePath, offset) => guiMms.request<AttachedFilePage>('thread.attachedFile', { threadId, path: filePath, offset })
+  })
+  const attachmentOf = (threadId: unknown, filePath: unknown): { threadId: string; path: string } => {
+    const ref = parseQualifiedId(threadId)
+    if (!ref || typeof filePath !== 'string' || !isThreadAttachmentPath(ref.id, filePath))
+      throw knownAppError({ code: 'not_attached_file', message: 'This file is not in the thread’s attachments.' }, { category: 'invalid', retryable: false })
+    return { threadId: threadId as string, path: filePath }
+  }
+  /**
+   * The profile the window is bound to now, and a check that it is still that binding (profile and epoch): a copy made
+   * for one profile is never handed to the window after it switched to another. A window with no binding gets nothing:
+   * a stream registered without one would skip the profile check on every read.
+   */
+  const bindingOf = (sender: Electron.WebContents): { profileId: string; same(): boolean } => {
+    const before = guiMms.getWindowBindingForSender(sender.id)
+    if (!before) throw knownAppError({ code: 'window_not_bound', message: 'This window has no profile yet.' }, { category: 'invalid', retryable: true })
+    return {
+      profileId: before.profileId,
+      same: () => {
+        const now = guiMms.getWindowBindingForSender(sender.id)
+        return now?.profileId === before.profileId && now?.epoch === before.epoch
+      }
+    }
+  }
+  const rebound = () => knownAppError({ code: 'profile_changed', message: 'The window switched profiles while the file was copied.' }, { category: 'invalid', retryable: false })
+  const readAttachmentCopy = async (sender: Electron.WebContents, threadId: unknown, filePath: unknown): Promise<FileAsset & { name: string; hash: string }> => {
+    const at = attachmentOf(threadId, filePath)
+    const binding = bindingOf(sender)
+    const held = (await remoteAttachments.use(binding.profileId, at.threadId, at.path))!
+    let data: Buffer
+    try {
+      data = await readFile(held.copy.path)
+    } finally {
+      held.release()
+    }
+    const { copy } = held
+    if (!binding.same()) throw rebound()
+    if (data.length !== copy.size) throw knownAppError({ code: 'file_changed', message: 'The copy changed while it was read. Try again.' }, { category: 'unavailable', retryable: true })
+    return {
+      data: new Uint8Array(data.buffer, data.byteOffset, data.length), mimeType: copy.mimeType, size: copy.size, name: copy.name,
+      // What Save as… checks the bytes it writes against: those the preview showed, even from a computer that does not
+      // say when the file was written.
+      hash: createHash('sha256').update(data).digest('hex'),
+      ...(copy.mtimeMs !== undefined ? { mtimeMs: copy.mtimeMs } : {})
+    }
+  }
+  registerHandler(
+    'threads:attachedFileMedia',
+    // `cachedOnly`: a thumbnail, from a copy already here or none (null), so a long thread never copies every video.
+    async (event, threadId: string, filePath: string, cachedOnly = false): Promise<FileMediaSource | null> => {
+      const at = attachmentOf(threadId, filePath)
+      const binding = bindingOf(event.sender)
+      // Held while the player reads it, piece by piece by its path: a newer copy or the size limit waits for it.
+      const held = await remoteAttachments.use(binding.profileId, at.threadId, at.path, cachedOnly === true)
+      if (!held) return null
+      const { copy, release } = held
+      try {
+        // A window that switched profiles meanwhile gets nothing of the profile it left.
+        if (!binding.same()) {
+          release()
+          return null
+        }
+        const mimeType = videoTypeOf(copy.name)
+        if (!mimeType) throw new Error('This file type does not support media streaming')
+        const url = registerMediaStream(event.sender, {
+          mimeType,
+          size: copy.size,
+          ...(copy.mtimeMs !== undefined ? { mtimeMs: copy.mtimeMs } : {}),
+          readPiece: (offset, length) => readCopyPiece(copy, mimeType, offset, length),
+          onRelease: release
+        }, cachedOnly === true)
+        return { url, mimeType, size: copy.size, ...(copy.mtimeMs !== undefined ? { mtimeMs: copy.mtimeMs } : {}) }
+      } catch (error) {
+        release()
+        throw error
+      }
+    }
+  )
+  registerHandler('threads:attachedFile', async (event, threadId: string, filePath: string) => readAttachmentCopy(event.sender, threadId, filePath))
+  registerHandler('threads:saveAttachedFile', async (event, threadId: string, filePath: string, name: unknown, shown?: unknown) => {
+    const shownHash = typeof shown === 'object' && shown !== null ? (shown as { hash?: unknown }).hash : undefined
+    return saveHandedFileCopy(async () => {
+      const asset = await readAttachmentCopy(event.sender, threadId, filePath)
+      // Only the bytes the preview showed are saved.
+      if (typeof shownHash === 'string' && asset.hash !== shownHash)
+        throw new Error(`${saveName(name)} changed since you opened it. Open it again to see this version, then save.`)
+      return asset
+    }, name, BrowserWindow.fromWebContents(event.sender), app.getPath('downloads'), shown)
+  })
   registerHandler(
     'fs:writeFile',
     async (
@@ -4357,15 +4455,19 @@ export function registerGuiIpc(
     browserView.setProfile(boundBrowserProfile())
     return browserView.getState()
   })
-  registerHandler('browser:clearCookies', async () => {
-    const partition = profileBrowserPartition(boundBrowserProfile())
-    await session.fromPartition(partition).clearStorageData({
+  // A tab of a thread on another computer browses in that computer's session; the window names the computer (`node`).
+  const clearedSession = (node: unknown) => {
+    const partition = clearedPartition(boundBrowserProfile(), node)
+    if (!partition) throw new Error('Unknown computer for this browser tab')
+    return session.fromPartition(partition)
+  }
+  registerHandler('browser:clearCookies', async (_e, node?: unknown) => {
+    await clearedSession(node).clearStorageData({
       storages: ['cookies']
     })
   })
-  registerHandler('browser:clearCache', async () => {
-    const partition = profileBrowserPartition(boundBrowserProfile())
-    await session.fromPartition(partition).clearCache()
+  registerHandler('browser:clearCache', async (_e, node?: unknown) => {
+    await clearedSession(node).clearCache()
   })
   registerHandler('browser:setVisible', (_e, visible: boolean) => {
     browserView.setProfile(boundBrowserProfile())
@@ -4677,6 +4779,19 @@ export function registerGuiIpc(
     if (scope?.kind === 'thread') return stageThreadAttachment(app.getPath('temp'), scope.threadId, name, bytes)
     throw new Error('A pasted file needs a bot or a thread.')
   })
+  // A file picked or dropped into a thread's composer from outside the thread's folder: a copy is kept with the
+  // thread, so its other devices can open it (`keepAttachedFile`); otherwise, or when the copy fails, its own path.
+  registerHandler('attachments:keep', async (_event, threadId: unknown, path: unknown) => keepAttachedFile({
+    temp: app.getPath('temp'),
+    workspace: async (id) => {
+      const { thread } = await guiMms.request<{ thread?: { projectId?: string } }>('threads.get', { threadId: id })
+      if (!thread) throw new Error('Thread not found')
+      // A chat without a project has no folder of its own (its Files panel shows the home folder).
+      return thread.projectId ? (await guiMms.request<{ root?: string }>('files.root', { threadId: id })).root : undefined
+    }
+  }, threadId, path))
+  // That copy, for a message that was certainly not sent (refused, or stopped before it went): removed again.
+  registerHandler('attachments:discard', async (_event, path: unknown) => discardKeptFile(path))
   // A page in a browser without a window (a bot's, or a thread's) asks for files: this computer's own dialog
   // picks them, and the window's renderer gets a one-time token for them, never the paths.
   const browserFilesDeps = (event: Electron.IpcMainInvokeEvent): BrowserViewFilesDeps => {
