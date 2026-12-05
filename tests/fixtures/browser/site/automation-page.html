@@ -52,6 +52,8 @@
       }
       button('Open popup', () => { window.open(target, '_blank') })
       button('Open without opener', () => { window.open(target, '_blank', 'noopener') })
+      // As a sign-in button opens its pop-up: a small window of its own.
+      button('Open sized popup', () => { window.open(target, 'signin', 'popup,width=500,height=600') })
       button('Open blank', () => {
         const opened = window.open('')
         report(name + '-blank-at-once', opened.navigator.webdriver)
@@ -71,7 +73,11 @@
       done.type = 'button'
       done.textContent = 'Finish sign-in'
       done.style.cssText = 'display:block;margin:8px;width:160px;height:48px'
-      done.addEventListener('click', () => window.close())
+      // `closer=reload-opener`: the page that opened it goes to `back` as it closes, as a site does once signed in.
+      done.addEventListener('click', () => {
+        if (params.get('closer') === 'reload-opener' && window.opener) window.opener.location.replace(params.get('back'))
+        window.close()
+      })
       document.body.appendChild(done)
     }
     // `mouse`: the `buttons` each mouse event carries on a button, as a page reads them.

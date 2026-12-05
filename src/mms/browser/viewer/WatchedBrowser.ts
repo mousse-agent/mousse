@@ -1163,7 +1163,9 @@ export class WatchedBrowser {
     if (this.tabList?.some((tab) => tab.id === tabId)) this.setTabs(this.tabList.filter((tab) => tab.id !== tabId))
     // A tab the page opened for the person closed (a sign-in pop-up, once done): they are back on the tab that opened it.
     const hold = this.hold
-    if (!opener || !hold || hold.tabId !== undefined || !this.tabList?.some((tab) => tab.id === opener)) return
+    if (!opener || !hold || hold.tabId !== undefined) return
+    // A browser that lists its tabs knows whether the opener is still open; one that does not finds out from the worker.
+    if (this.options.tabs && !this.tabList?.some((tab) => tab.id === opener)) return
     hold.tabId = opener
     this.followTab(opener)
     const sessionId = this.liveSession()
