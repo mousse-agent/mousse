@@ -13,7 +13,7 @@ import { dismissToastByKey } from '../../ui/Toast'
 /** What narrows the Runs list: one automation, one project group, words. */
 export interface InboxFilter {
   automationId?: string
-  /** A project group of the Chats sidebar: its name and the ids of this computer's projects in it. */
+  /** A project group of the Chats sidebar: its name and the ids of its projects (another computer's by qualified id). */
   project?: { name: string; projectIds: string[] }
   text?: string
 }
@@ -427,7 +427,8 @@ export function toggleFold(fold: 'bots' | 'quiet'): void {
 }
 
 export const resolveRun = (runId: string) => act((api) => api.resolve(runId))
-export const undoResolve = () => act((api) => api.undo())
+/** Undo the Resolve the page offers, on the computer that keeps its run; a newer Resolve there since is left alone. */
+export const undoResolve = () => act((api) => api.undo(useInboxStore.getState().inbox?.undo?.runId))
 export const calibrateRun = (runId: string, kind: TuningNote['kind']) => act((api) => api.calibrate(runId, kind))
 export const removeTuning = (noteId: string) => act((api) => api.removeTuning(noteId))
 export const runAutomationNow = (jobId: string) => act(() => window.mousse.scheduled.run(jobId))

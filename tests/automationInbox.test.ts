@@ -7,6 +7,7 @@ import { ScheduledJobStore } from '../src/mms/scheduled/ScheduledJobStore'
 import { ScheduledJobService } from '../src/mms/scheduled/ScheduledJobService'
 import { AutomationRuns } from '../src/mms/automations/AutomationRuns'
 import { AutomationDrafts } from '../src/mms/automations/AutomationDrafts'
+import { mergeRemoteInboxes } from '../src/mms/automations/remoteInbox'
 import { automationTools, type AutomationToolHost } from '../src/mms/run/mcp/appTools/automations'
 import type { AppToolHost } from '../src/mms/run/mcp/appTools/host'
 import type { ToolCallContext } from '../src/mms/run/mcp/appTools/types'
@@ -129,7 +130,7 @@ describe('the Needs you queue', () => {
     expect(runs.resolve(asked.id)).toBe(1)
     expect(runs.resolve(asked.id)).toBe(0)
     expect(resolvedRun(runs.get(asked.id)!)).toBe(true)
-    expect(runs.list().undo).toEqual({ runId: asked.id, jobName: 'Job j1' })
+    expect(runs.list().undo).toMatchObject({ runId: asked.id, jobName: 'Job j1', at: expect.any(String) })
     runs.resolve(failed.id)
     expect(runs.undo()).toBe(failed.id)
     expect(openForPerson(runs.get(failed.id)!)).toBe(true)
@@ -393,5 +394,29 @@ describe('the draft tool in an ordinary chat', () => {
     expect((await report.handler({ level: 'loud', summary: 'x' }, call)).isError).toBe(true)
     runs.finish({ jobId: 'j1', occurrenceKey: 'k1', failed: false })
     expect(report.available!({ threadId: 'run-thread', runId: 'engine-2' } as never)).toMatch(/Only an automation/)
+  })
+})
+
+describe('the window’s inbox of several computers', () => {
+  it('offers the newest Resolve of any computer by when it was made, even when its run is older than the runs listed', () => {
+    const job = 'j-old'
+    const old = runs.finish({ jobId: job, jobName: 'Old', occurrenceKey: 'k-old', failed: true })
+    runs.resolve(old.id)
+    const local = runs.list()
+    // This computer's list no longer carries the run (older than the newest it lists).
+    const capped = { ...local, runs: local.runs.filter((run) => run.id !== old.id) }
+    const earlier = new Date(Date.parse(local.undo!.at!) - 60_000).toISOString()
+    const remoteRun = { id: 'nod_x:run_r', jobId: 'nod_x:j', jobName: 'There', number: 1, startedAt: earlier, state: 'done' as const, usage: [], items: [{ id: 'i', runId: 'nod_x:run_r', kind: 'failed' as const, assignee: { kind: 'person' as const }, createdAt: earlier, resolvedAt: earlier, resolvedBy: 'person' as const }] }
+    const remote = { ...local, runs: [remoteRun], tuning: [], meta: [], undo: { runId: remoteRun.id, jobName: 'There', at: earlier } }
+    expect(mergeRemoteInboxes(capped, [{ inbox: remote }]).undo?.runId).toBe(old.id)
+    // A Resolve made there later is offered instead.
+    const later = new Date(Date.parse(local.undo!.at!) + 60_000).toISOString()
+    expect(mergeRemoteInboxes(capped, [{ inbox: { ...remote, undo: { ...remote.undo, at: later } } }]).undo?.runId).toBe(remoteRun.id)
+    // Undo of a Resolve that is no longer the newest undoes nothing.
+    const newer = runs.finish({ jobId: job, jobName: 'Old', occurrenceKey: 'k-new', failed: true })
+    runs.resolve(newer.id)
+    expect(runs.undo({ runId: old.id })).toBeUndefined()
+    expect(openForPerson(runs.get(newer.id)!)).toBe(false)
+    expect(runs.undo({ runId: newer.id })).toBe(newer.id)
   })
 })

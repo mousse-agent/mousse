@@ -2374,6 +2374,8 @@ export interface FileMediaSource {
   size: number
   /** When the file was last written, as read; absent from an older daemon. */
   mtimeMs?: number
+  /** A file a reply of another computer's thread hands over: it is no longer as it was handed. */
+  changed?: boolean
   canonicalPath?: string
 }
 

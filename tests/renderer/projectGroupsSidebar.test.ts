@@ -10,6 +10,8 @@ import { ThreadsSidebar } from '../../src/renderer/components/ThreadsSidebar'
 import { useComputersStore } from '../../src/renderer/lib/computers'
 import { setThreadProjectColors } from '../../src/renderer/lib/threadProjectColorsSetting'
 import { useAppStore } from '../../src/renderer/stores/appStore'
+import { useInboxStore } from '../../src/renderer/components/automations/inbox/inboxStore'
+import type { InboxCounts } from '../../src/shared/automationInbox'
 import type { Project, Thread } from '../../src/shared/types'
 
 // Server rendering has no document to portal into, so the menu renders in place.
@@ -42,7 +44,14 @@ function setStores(app: AppPatch, computers: { online: boolean } | null = { onli
   useComputersStore.setState(next)
   Object.assign(computersInitial, next)
 }
+const inboxInitial = useInboxStore.getInitialState()
+/** The project dots' counts, as the daemon gives a window: another computer's by qualified project id. */
+function setCounts(counts: InboxCounts | null) {
+  useInboxStore.setState({ counts })
+  Object.assign(inboxInitial, { counts })
+}
 afterEach(() => {
+  setCounts(null)
   setThreadProjectColors('off')
   useAppStore.setState(appOriginal)
   Object.assign(appInitial, appOriginal)
@@ -73,6 +82,13 @@ describe('the Projects view with a project on several computers', () => {
     expect(groups(html)).toBe(3)
     expect(names(html)).toEqual(['Mousse', 'Notes', 'Studio only', 'No project'])
     expect(html).not.toContain('mousse-on-studio')
+  })
+
+  it('lights a group’s Needs you dot for runs on the other computer’s projects too', () => {
+    setStores({ projects, threads, threadsSidebarView: 'projects' })
+    setCounts({ byProject: { p1: 1, [`${B}:b1`]: 1, [`${B}:b2`]: 2 }, total: 4, remote: true })
+    const dots = [...render().matchAll(/data-testid="inbox-project-dot"[^>]*aria-label="([^"]*)"/g)].map((match) => match[1])
+    expect(dots).toEqual(['Mousse: 2 runs need you', 'Studio only: 2 runs need you'])
   })
 
   it('marks the group by the other computers that hold it, and a project only they have by name', () => {

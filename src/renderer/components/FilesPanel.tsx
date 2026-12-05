@@ -22,7 +22,7 @@ import { fileTabTarget, fileWorkspaceScope, useFileWorkspaceStore, type FileTabT
 import { SerializedAutosave, normalizeWorkspacePath, reconcileExternalContent } from '../utils/fileWorkspace'
 import { isAssetView, isBinaryContent, isDocumentView, languageForPath, viewKindForPath, type FileViewKind } from '../utils/fileEditor'
 import { DocumentViewer } from './documents/DocumentViewer'
-import { applyEditorTheme, MOUSSE_EDITOR_THEME } from '../utils/monacoTheme'
+import { applyEditorTheme, MOUSSE_EDITOR_THEME, prepareFileEditor } from '../utils/monacoTheme'
 import { MarkdownDocumentEditor } from './editors/MarkdownDocumentEditor'
 import { clampReadingZoom, parseReadingMargin, parseReadingZoom, READING_MARGIN_SIZE, stepReadingZoom } from './editors/markdownReading'
 import { MarkdownReadingMenu } from './MarkdownReadingMenu'
@@ -979,13 +979,7 @@ export function FilesPanel({ showing = true }: FilesPanelProps) {
   const beforeMount: BeforeMount = (monaco) => {
     monacoRef.current = monaco
     setAvailableLanguageIds(new Set(monaco.languages.getLanguages().map((language) => language.id)))
-    applyEditorTheme(monaco)
-    // The editor sees one file, not its project: every import and outside name would be marked as an error.
-    // Syntax errors still show.
-    const typescript = monaco.languages.typescript
-    for (const defaults of [typescript?.typescriptDefaults, typescript?.javascriptDefaults]) {
-      defaults?.setDiagnosticsOptions({ ...defaults.getDiagnosticsOptions(), noSemanticValidation: true })
-    }
+    prepareFileEditor(monaco)
   }
   const onMount: OnMount = (instance, monaco) => {
     editorRef.current = instance

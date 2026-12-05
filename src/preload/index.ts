@@ -1209,9 +1209,18 @@ const api = {
     /** A picture a reply of another computer's thread shows by its file's path (`src`, as the reply writes it). */
     replyImage: (threadId: string, messageId: string, src: string): Promise<FileAsset> =>
       invoke('threads:replyImage', threadId, messageId, src),
-    /** A file a reply hands the person (`files_attach`), read on the thread's computer by the reply and the file's id. */
+    /**
+     * A file a reply hands the person (`files_attach`), read on the thread's computer by the reply and the file's id.
+     * Another computer's is copied whole to this one (at most 25 MiB) and read from the copy.
+     */
     handedFile: (threadId: string, messageId: string, fileId: string): Promise<FileAsset & { changed: boolean }> =>
       invoke('threads:handedFile', threadId, messageId, fileId),
+    /**
+     * A video a reply of another computer's thread hands the person, copied whole to this computer and streamed from the
+     * copy. `path`, the file's path there, says what kind of video it is.
+     */
+    handedFileMedia: (threadId: string, messageId: string, fileId: string, path: string): Promise<FileMediaSource | null> =>
+      invoke('threads:handedFileMedia', threadId, messageId, fileId, path),
     /**
      * A video in the attachment folder of another computer's thread, copied whole to this computer and streamed from the
      * copy. `cachedOnly` (a thumbnail): only a copy already here, else null, so nothing is copied.
@@ -1231,10 +1240,10 @@ const api = {
     handedFileStates: (threadId: string, messageId: string): Promise<{ files: Array<{ id: string; state: HandedFileState }> }> =>
       invoke('threads:handedFileStates', threadId, messageId),
     /**
-     * Saves a copy of a handed file where the person picks; the path saved to, or null when the dialog was closed. `shown`,
-     * the version a preview showed: refused when the file is no longer that version.
+     * Saves a copy of a handed file where the person picks, read a piece at a time, whatever its size; the path saved to,
+     * or null when the dialog was closed. `shown`, the version a preview showed (with the hash of its bytes when it read them): refused when the file is no longer that version.
      */
-    saveHandedFile: (threadId: string, messageId: string, fileId: string, name: string, shown?: { size: number; mtimeMs?: number }): Promise<string | null> =>
+    saveHandedFile: (threadId: string, messageId: string, fileId: string, name: string, shown?: { size: number; mtimeMs?: number; hash?: string }): Promise<string | null> =>
       invoke('threads:saveHandedFile', threadId, messageId, fileId, name, shown),
     /** Deletes an archived thread and its subagent threads for good; a thread that is not archived is refused. */
     delete: (threadId: string): Promise<void> => storageInvoke('threads:delete', threadId),

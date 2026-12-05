@@ -20,7 +20,7 @@ import { BOT_FULL_TRUST_PERMISSION } from '../../../shared/bots/personal/manifes
 import type { BotChatService } from '../../bots/chat/BotChatService'
 import type { RpcContext, RpcMethod } from '../../net/contracts'
 import { RpcRefusal } from '../../net/sync/rpcDispatcher'
-import { BotFileAccessRefusal } from '../../bots/activation/BotEngine'
+import { BotCreateModelRefused, BotFileAccessRefusal } from '../../bots/activation/BotEngine'
 import { isStricter, type PermissionMode } from '../../../shared/permissionMode'
 import { canonicalJson } from '../../net/sync/codec'
 import { isBotId } from '../../bots/definitions/BotDefinitionStore'
@@ -1041,6 +1041,8 @@ export function remoteBotMethods(options: {
    * service restarted since) goes only to a device that no bot is held from.
    */
   const named = new Map<string, string>()
+  /** In `named`: the call named no bot (a create refused before anything was made). */
+  const NO_BOT = ''
   const remember = (execution: string | undefined, botId: string): void => {
     if (!execution) return
     named.delete(execution)
@@ -1053,6 +1055,9 @@ export function remoteBotMethods(options: {
     if (!options.reach) return
     const botId = named.get(execution)
     if (botId !== undefined) {
+      // A create refused before anything was made: its kept refusal names no bot. Forgotten on restart, when the result
+      // is unknown again.
+      if (botId === NO_BOT) return
       if (!options.reach.canReach(botId, caller.node)) absent()
       return
     }
@@ -1659,16 +1664,28 @@ export function remoteBotMethods(options: {
       // New bot's Devices step ticked (`access`), so no other device lists the bot even for a moment. Whatever `reach`
       // says: `all`, from a phone made before the lists were explicit, is taken as `home_and_maker`, and so is none.
       const access = keepingCaller((p.access as BotDeviceAccess | undefined) ?? { mode: 'this_computer' }, context.caller.node)
-      const { bot } = await port.create({
-        look: p.look as BotLook,
-        ...(typeof p.name === 'string' && p.name.trim() ? { name: p.name } : {}),
-        description: p.description as string,
-        clientRequestId: p.clientRequestId as string,
-        ...(p.slots !== undefined ? { slots: p.slots as BotModelSlots } : {}),
-        ...(p.image !== undefined ? { image: p.image as BotModelPick } : {}),
-        ...(p.sandbox !== undefined ? { sandbox: p.sandbox as NewBotSandbox } : {}),
-        access
-      })
+      let made: { bot: BotSummary }
+      try {
+        made = await port.create({
+          look: p.look as BotLook,
+          ...(typeof p.name === 'string' && p.name.trim() ? { name: p.name } : {}),
+          description: p.description as string,
+          clientRequestId: p.clientRequestId as string,
+          ...(p.slots !== undefined ? { slots: p.slots as BotModelSlots } : {}),
+          ...(p.image !== undefined ? { image: p.image as BotModelPick } : {}),
+          ...(p.sandbox !== undefined ? { sandbox: p.sandbox as NewBotSandbox } : {}),
+          access
+        })
+      } catch (error) {
+        // A pick refused before anything of the bot existed is certain: kept with this request for its repeats, and
+        // said by the device in its own words (`BOT_SETUP_REFUSALS`). Anything else stays an outcome to wonder about.
+        if (error instanceof BotCreateModelRefused) {
+          remember(context.execution, NO_BOT)
+          throw new RpcRefusal('conflict', 'model_unavailable')
+        }
+        throw error
+      }
+      const { bot } = made
       remember(context.execution, bot.id)
       // The device that made it keeps it within reach; a request id that names a bot made before is answered only if the
       // device reaches that bot, and never widens it.
