@@ -315,7 +315,16 @@ export interface AutomationComputer {
   offline?: true
   /** When the copy of an offline computer's automations was read. */
   seenAt?: string
+  /**
+   * What its Mousse is too old to do from here. Keep and Resend run on that computer and need a version that takes them
+   * from another one; until then they say "Update Mousse on <computer>" instead of failing.
+   */
+  needsUpdateFor?: AutomationRoutedAction[]
 }
+
+/** The actions on another computer's automation that need its Mousse to take them, by the routed row each calls. */
+export const AUTOMATION_ROUTED_ACTIONS = { keep: 'automations.keep', resend: 'automations.request.resend' } as const
+export type AutomationRoutedAction = keyof typeof AUTOMATION_ROUTED_ACTIONS
 
 export interface AutomationIndex {
   items: AutomationItem[]

@@ -24,6 +24,8 @@ export const MOUSSE_MEDIA_SCHEME_PRIVILEGES: CustomScheme = {
 export const MEDIA_STREAM_CHUNK_BYTES = 1024 * 1024
 
 const MAX_MEDIA_HANDLES = 64
+/** A response that sent nothing for this long is a player that stopped reading (paused, or gone without saying). */
+export const MEDIA_STALLED_MS = 10_000
 
 export type ParsedByteRange =
   | { kind: 'full' }
@@ -58,11 +60,19 @@ export interface MediaStreamEntry {
   size: number
   mtimeMs?: number
   readPiece: (offset: number, length: number) => Promise<AssetPiece>
+  /** Called once when the stream is let go (released, its window gone, or pushed out by newer ones). */
+  onRelease?: () => void
 }
 
 interface StoredMediaStream extends MediaStreamEntry {
   token: string
   thumbnail: boolean
+  /** Responses still sending this file's bytes. */
+  reading: number
+  /** Pieces being read right now. */
+  pulling: number
+  /** When a response last started or moved on. */
+  progressAt: number
 }
 
 function tokenFromUrl(urlOrToken: string): string | null {
@@ -84,22 +94,32 @@ function tokenFromUrl(urlOrToken: string): string | null {
  * Each token points to a daemon-validated `files.readAsset` reader bound to one window and profile,
  * so the renderer never names raw filesystem paths to the protocol handler and isolated browser /
  * applet partitions cannot reach it.
+ *
+ * At the limit a new video pushes out the stream used longest ago, a thumbnail first; never one a player is reading
+ * right now (a piece in flight, or a response that moved on in the last `MEDIA_STALLED_MS`). Handles are kept in order
+ * of last use (registered or requested).
  */
 export class MediaStreamRegistry {
   private readonly handles = new Map<string, StoredMediaStream>()
 
-  constructor(private readonly chunkBytes = MEDIA_STREAM_CHUNK_BYTES) {}
+  constructor(private readonly chunkBytes = MEDIA_STREAM_CHUNK_BYTES, private readonly now: () => number = Date.now) {}
+
+  private busy(handle: StoredMediaStream, now: number): boolean {
+    return handle.pulling > 0 || (handle.reading > 0 && now - handle.progressAt < MEDIA_STALLED_MS)
+  }
 
   register(entry: MediaStreamEntry, thumbnail = false): { token: string; url: string } {
     const token = randomUUID()
     if (this.handles.size >= MAX_MEDIA_HANDLES) {
       // Automatic thumbnails cannot take a slot from a video the person opened.
       if (thumbnail) throw new Error('Too many video previews are open')
-      const oldest = [...this.handles.values()].find((handle) => handle.thumbnail)?.token
-        ?? this.handles.keys().next().value
-      if (oldest) this.handles.delete(oldest)
+      const now = this.now()
+      const idle = [...this.handles.values()].filter((handle) => !this.busy(handle, now))
+      const oldest = (idle.find((handle) => handle.thumbnail) ?? idle[0])?.token
+      if (!oldest) throw new Error('Too many videos are playing')
+      this.drop(oldest)
     }
-    this.handles.set(token, { ...entry, token, thumbnail })
+    this.handles.set(token, { ...entry, token, thumbnail, reading: 0, pulling: 0, progressAt: this.now() })
     return { token, url: `${MOUSSE_MEDIA_SCHEME}://asset/${token}` }
   }
 
@@ -109,13 +129,24 @@ export class MediaStreamRegistry {
     const handle = this.handles.get(token)
     if (!handle) return false
     if (senderId !== undefined && handle.senderId !== senderId) return false
-    this.handles.delete(token)
+    this.drop(token)
     return true
+  }
+
+  private drop(token: string): void {
+    const handle = this.handles.get(token)
+    if (!handle) return
+    this.handles.delete(token)
+    try {
+      handle.onRelease?.()
+    } catch {
+      // A release callback never stops the others.
+    }
   }
 
   releaseForSender(senderId: number): void {
     for (const [token, handle] of this.handles) {
-      if (handle.senderId === senderId) this.handles.delete(token)
+      if (handle.senderId === senderId) this.drop(token)
     }
   }
 
@@ -132,12 +163,15 @@ export class MediaStreamRegistry {
     }
     const token = tokenFromUrl(request.url)
     const handle = token ? this.handles.get(token) : undefined
-    if (!handle) {
+    if (!handle || !token) {
       return new Response(null, { status: 404, headers: { 'Cache-Control': 'no-store' } })
     }
     if (currentProfileForSender && handle.profileId !== undefined && currentProfileForSender(handle.senderId) !== handle.profileId) {
       return new Response(null, { status: 403, headers: { 'Cache-Control': 'no-store' } })
     }
+    // Used just now: the last one a newer stream pushes out.
+    this.handles.delete(token)
+    this.handles.set(token, handle)
 
     const range = parseByteRange(request.headers.get('range'), handle.size)
     if (range.kind === 'invalid') {
@@ -171,28 +205,50 @@ export class MediaStreamRegistry {
     let cursor = start
     const limit = end + 1
     let cancelled = false
-    const onAbort = () => { cancelled = true }
+    // Counted as read until the response ends, however it ends.
+    const now = this.now
+    handle.reading++
+    handle.progressAt = now()
+    let done = false
+    const finish = () => {
+      if (done) return
+      done = true
+      handle.reading--
+      request.signal?.removeEventListener('abort', onAbort)
+    }
+    const onAbort = () => {
+      cancelled = true
+      finish()
+    }
     request.signal?.addEventListener('abort', onAbort, { once: true })
 
     const stream = new ReadableStream<Uint8Array>({
       async pull(controller) {
         if (cancelled || cursor >= limit) {
-          request.signal?.removeEventListener('abort', onAbort)
+          finish()
           controller.close()
           return
         }
         try {
           const want = Math.min(chunkBytes, limit - cursor)
-          const piece = await handle.readPiece(cursor, want)
+          handle.pulling++
+          handle.progressAt = now()
+          let piece: AssetPiece
+          try {
+            piece = await handle.readPiece(cursor, want)
+          } finally {
+            handle.pulling--
+            handle.progressAt = now()
+          }
           if (cancelled) return
           if (piece.size !== handle.size || (handle.mtimeMs !== undefined && piece.mtimeMs !== handle.mtimeMs)) {
-            request.signal?.removeEventListener('abort', onAbort)
+            finish()
             controller.error(new Error('The file changed while streaming'))
             return
           }
           const bytes = Buffer.from(piece.data, 'base64')
           if (bytes.length === 0) {
-            request.signal?.removeEventListener('abort', onAbort)
+            finish()
             controller.close()
             return
           }
@@ -200,17 +256,17 @@ export class MediaStreamRegistry {
           cursor += slice.length
           controller.enqueue(new Uint8Array(slice.buffer, slice.byteOffset, slice.byteLength))
           if (cursor >= limit) {
-            request.signal?.removeEventListener('abort', onAbort)
+            finish()
             controller.close()
           }
         } catch (error) {
-          request.signal?.removeEventListener('abort', onAbort)
+          finish()
           if (!cancelled) controller.error(error)
         }
       },
       cancel() {
         cancelled = true
-        request.signal?.removeEventListener('abort', onAbort)
+        finish()
       }
     })
 

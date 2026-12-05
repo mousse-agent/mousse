@@ -287,7 +287,8 @@ describe('a thread the bot started on another computer', () => {
 
   it('keeps the bot busy while it works, and names the project and the computer', () => {
     const [listed] = list([row('t')], { 'node-a:t': 'processing' })
-    expect(listed).toMatchObject({ threadId: 'node-a:t', title: 't', project: 'mousse on AEONIX', status: 'running' })
+    // The computer's own name too: another device that can't reach AEONIX says where the thread is.
+    expect(listed).toMatchObject({ threadId: 'node-a:t', title: 't', project: 'mousse on AEONIX', computer: 'AEONIX', status: 'running' })
     expect(launchedActive(listed!)).toBe(true)
   })
 

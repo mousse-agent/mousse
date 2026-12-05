@@ -18,13 +18,14 @@
  *   reaches are refused.
  */
 import { createHash } from 'node:crypto'
-import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, statSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import sharp from 'sharp'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { newId, type NodeId } from '../../../src/shared/net'
 import { parseQualifiedId, qualifyId } from '../../../src/shared/threadRef'
 import { botFileRef } from '../../../src/shared/bots/personal/remoteFiles'
+import { MAX_BOT_CHAT_ATTACHMENT_BYTES } from '../../../src/shared/bots/personal/methods'
 import { localImagePath, markdownImages } from '../../../src/shared/replyImages'
 import { pictureFailure } from '../../../src/renderer/lib/pictureLoad'
 import { dispatchMethod } from '../../../src/mms/protocol/handlers'
@@ -474,6 +475,26 @@ describe('a window’s calls about a bot of another computer', () => {
     expect(sent(before)).toEqual(['bots.chat.file', 'bots.chat.file', 'bots.chat.file'])
   }, 60_000)
 
+  it('opens the bytes a newer message hands under the same name, the same size and first page as the copy here', async () => {
+    const folder = owner.mms.personalBots!.service.filesFolderOf(keeper)
+    mkdirSync(join(folder, 'clips'), { recursive: true })
+    const path = join(folder, 'clips', 'take.mp4')
+    const first = Buffer.alloc(100 * 1024, 4)
+    writeFileSync(path, first)
+    owner.mms.personalBots!.chat.post({ botId: keeper, author: 'bot', kind: 'text', text: 'Take one.', attachments: [{ name: 'take.mp4', path }] })
+    const idOf = async (text: string): Promise<string> => (await viewer.dispatch('bots.chat.list', { botId: q })).messages.find((row: { text: string }) => row.text === text).id
+    const one = await viewer.dispatch('bots.remote.file', { botId: q, path: 'clips/take.mp4', messageId: await idOf('Take one.') })
+    expect(readFileSync(one.path).equals(first)).toBe(true)
+
+    // The bot hands the file again under its name: only its last byte differs.
+    const second = Buffer.from(first)
+    second[second.length - 1] = 5
+    writeFileSync(path, second)
+    owner.mms.personalBots!.chat.post({ botId: keeper, author: 'bot', kind: 'text', text: 'Take two.', attachments: [{ name: 'take.mp4', path }] })
+    const two = await viewer.dispatch('bots.remote.file', { botId: q, path: 'clips/take.mp4', messageId: await idOf('Take two.') })
+    expect(readFileSync(two.path).equals(second)).toBe(true)
+  }, 60_000)
+
   it('shows a picture the bot’s words name by its full path there, read from its files folder by its place; one elsewhere, one gone and one this device may no longer use say why', async () => {
     const folder = owner.mms.personalBots!.service.filesFolderOf(keeper)
     const made = png(60 * 1024, 3)
@@ -557,20 +578,24 @@ describe('a window’s calls about a bot of another computer', () => {
     }
   }, 60_000)
 
-  it('refuses an SVG by its name here, never sends one back, and refuses a way out of the bot’s files and a link out of them', async () => {
+  it('sends an SVG by its name or by its bytes, as a phone does, never reads one back, and refuses a way out of the bot’s files and a link out of them', async () => {
     const mine = join(viewer.home, 'outbox')
     mkdirSync(mine, { recursive: true })
-    writeFileSync(join(mine, 'logo.svg'), '<svg xmlns="http://www.w3.org/2000/svg"/>')
+    const logoSvg = '<svg xmlns="http://www.w3.org/2000/svg"/>'
+    writeFileSync(join(mine, 'logo.svg'), logoSvg)
     const from = fabric.crossed.length
-    expect(await refused(viewer.dispatch('bots.chat.send', { botId: q, text: 'Logo', clientRequestId: 'router-svg-1', attachments: [{ name: 'logo.svg', path: join(mine, 'logo.svg') }] })))
-      .toMatchObject({ code: 'bot_attachment_refused' })
-    expect(sent(from)).toEqual([])
-    // One that names itself a picture goes up, and the bot's computer takes it as a file (as it takes an SVG from a
-    // phone), but never sends its bytes back to be shown here.
+    // Named SVG: the bot's computer takes it as a file in the bot's folder, and never sends its bytes back to be shown.
+    const { message: logo } = await viewer.dispatch('bots.chat.send', { botId: q, text: 'Logo', clientRequestId: 'router-svg-1', attachments: [{ name: 'logo.svg', path: join(mine, 'logo.svg') }] })
+    expect(sent(from)).toEqual(['bots.send.open', 'bots.chat.send'])
+    const logoThere = owner.mms.personalBots!.service.chatList(keeper, {}).messages.find((row) => row.text === 'Logo')!
+    expect(readFileSync(logoThere.attachments![0]!.path, 'utf8')).toBe(logoSvg)
+    expect(await refused(viewer.dispatch('bots.remote.file', { botId: q, path: logo.attachments[0].path }))).toMatchObject({ code: 'conflict', details: { reason: 'svg' } })
+    // One that names itself a picture goes the same way.
     const sneakySvg = '<svg xmlns="http://www.w3.org/2000/svg" onload="x()"/>'
     writeFileSync(join(mine, 'sneaky.png'), sneakySvg)
+    const again = fabric.crossed.length
     const { message: sneaky } = await viewer.dispatch('bots.chat.send', { botId: q, text: 'Sneaky', clientRequestId: 'router-svg-2', attachments: [{ name: 'sneaky.png', path: join(mine, 'sneaky.png') }] })
-    expect(sent(from)).toEqual(['bots.send.open', 'bots.chat.send'])
+    expect(sent(again)).toEqual(['bots.send.open', 'bots.chat.send'])
     const there = owner.mms.personalBots!.service.chatList(keeper, {}).messages.find((row) => row.text === 'Sneaky')!
     expect(readFileSync(there.attachments![0]!.path, 'utf8')).toBe(sneakySvg)
     expect(await refused(viewer.dispatch('bots.remote.file', { botId: q, path: sneaky.attachments[0].path }))).toMatchObject({ code: 'conflict', details: { reason: 'svg' } })
@@ -584,6 +609,97 @@ describe('a window’s calls about a bot of another computer', () => {
     expect(await refused(viewer.dispatch('bots.remote.file', { botId: q, path: 'drawing.svg' }))).toMatchObject({ code: 'conflict', details: { reason: 'svg' } })
     expect(await refused(viewer.dispatch('bots.remote.file', { botId: q, path: 'link.png' }))).toMatchObject({ code: 'stream_unknown' })
   }, 60_000)
+
+  it('sends and reads a bot’s file over 25 MiB, as large as one attached here, and refuses a larger one before anything goes', async () => {
+    const mine = join(viewer.home, 'outbox')
+    mkdirSync(mine, { recursive: true })
+    const large = join(mine, 'clip.mov')
+    writeFileSync(large, png(64 * 1024, 7))
+    truncateSync(large, 25 * 1024 * 1024 + 1)
+    const from = fabric.crossed.length
+    await viewer.dispatch('bots.chat.send', { botId: q, text: 'Clip', clientRequestId: 'router-large-1', attachments: [{ name: 'clip.mov', path: large }] })
+    expect(sent(from)).toEqual(['bots.send.open', 'bots.chat.send'])
+    const there = owner.mms.personalBots!.service.chatList(keeper, {}).messages.find((row) => row.text === 'Clip')!
+    expect(readFileSync(there.attachments![0]!.path).equals(readFileSync(large))).toBe(true)
+    // Past the limit: refused here, and nothing goes.
+    const huge = join(mine, 'huge.mov')
+    writeFileSync(huge, '')
+    truncateSync(huge, MAX_BOT_CHAT_ATTACHMENT_BYTES + 1)
+    const before = fabric.crossed.length
+    expect(await refused(viewer.dispatch('bots.chat.send', { botId: q, text: 'Huge', clientRequestId: 'router-large-2', attachments: [{ name: 'huge.mov', path: huge }] })))
+      .toMatchObject({ code: 'bot_attachment_refused' })
+    expect(sent(before)).toEqual([])
+    // A file the bot made over 25 MiB opens here whole; past the limit, its computer refuses it.
+    const folder = owner.mms.personalBots!.service.filesFolderOf(keeper)
+    mkdirSync(folder, { recursive: true })
+    const made = join(folder, 'report.bin')
+    writeFileSync(made, png(64 * 1024, 9))
+    truncateSync(made, 25 * 1024 * 1024 + 1)
+    const copy = (await viewer.dispatch('bots.remote.file', { botId: q, path: 'report.bin' })) as { path: string; size: number }
+    expect(copy.size).toBe(25 * 1024 * 1024 + 1)
+    expect(readFileSync(copy.path).equals(readFileSync(made))).toBe(true)
+    writeFileSync(join(folder, 'huge.bin'), '')
+    truncateSync(join(folder, 'huge.bin'), MAX_BOT_CHAT_ATTACHMENT_BYTES + 1)
+    expect(await refused(viewer.dispatch('bots.remote.file', { botId: q, path: 'huge.bin' }))).toMatchObject({ code: 'too_large' })
+  }, 120_000)
+
+  it('says plainly that a computer from before larger files or SVG needs an update, and sends it nothing', async () => {
+    const client = viewer.mms.bridge.router.client
+    // The class's own, not whatever an earlier test left spied on the instance.
+    const offered = (Object.getPrototypeOf(client) as RoutedClient).botVersions
+    const reporting = (change: (versions: Record<string, number>) => Record<string, number>) =>
+      vi.spyOn(client, 'botVersions').mockImplementation(async (...args) => {
+        const versions = await offered.apply(client, args)
+        return versions && change(versions)
+      })
+    const name = router().computer(ownerOnViewer).name
+    const mine = join(viewer.home, 'outbox')
+    mkdirSync(mine, { recursive: true })
+    const large = join(mine, 'older.mov')
+    writeFileSync(large, '')
+    truncateSync(large, 25 * 1024 * 1024 + 1)
+    writeFileSync(join(mine, 'older.svg'), '<svg xmlns="http://www.w3.org/2000/svg"/>')
+    const send = (text: string, file: string) =>
+      viewer.dispatch('bots.chat.send', { botId: q, text, clientRequestId: `router-older-${text}`, attachments: [{ name: file, path: join(mine, file) }] })
+    const outdated = { code: 'bot_attachment_refused', message: expect.stringContaining(`Update Mousse on ${name}`), details: { reason: 'computer_outdated', name } }
+    const failure = (call: Promise<unknown>) => call.then(() => { throw new Error('The call was not refused.') }, (error: unknown) => error)
+    // Each row: what the bot's computer reports, the file, and what crosses (nothing, when it is refused here).
+    const rows: Array<[string, (versions: Record<string, number>) => Record<string, number>, string, string[] | 'update']> = [
+      ['sends from before larger files', (versions) => ({ ...versions, 'bots.send.open': 1 }), 'older.mov', 'update'],
+      // A computer that takes sends took an SVG ahead of a message before sends came.
+      ['sends from before larger files', (versions) => ({ ...versions, 'bots.send.open': 1 }), 'older.svg', ['bots.send.open', 'bots.chat.send']],
+      ['no sends, parts from before', ({ 'bots.send.open': _open, ...rest }) => ({ ...rest, 'bots.chat.send': 1, 'bots.stage': 1 }), 'older.svg', 'update'],
+      ['no sends, parts from before', ({ 'bots.send.open': _open, ...rest }) => ({ ...rest, 'bots.chat.send': 1, 'bots.stage': 1 }), 'older.mov', 'update'],
+      ['no sends, parts that take SVG', ({ 'bots.send.open': _open, ...rest }) => ({ ...rest, 'bots.chat.send': 1 }), 'older.svg', ['bots.stage', 'bots.chat.send']]
+    ]
+    for (const [index, [label, change, file, crosses]] of rows.entries()) {
+      const spy = reporting(change)
+      try {
+        const from = fabric.crossed.length
+        if (crosses === 'update') {
+          expect(await failure(send(`r${index}`, file)), label).toMatchObject(outdated)
+          expect(sent(from), label).toEqual([])
+        } else {
+          await send(`r${index}`, file)
+          expect(sent(from), label).toEqual(crosses)
+        }
+      } finally {
+        spy.mockRestore()
+      }
+    }
+    // A file the bot made that its computer, from before larger files, would not read here: an update there opens it.
+    const folder = owner.mms.personalBots!.service.filesFolderOf(keeper)
+    mkdirSync(folder, { recursive: true })
+    writeFileSync(join(folder, 'older.bin'), '')
+    truncateSync(join(folder, 'older.bin'), MAX_BOT_CHAT_ATTACHMENT_BYTES + 1)
+    const spy = reporting((versions) => ({ ...versions, 'bots.chat.file': 2 }))
+    try {
+      expect(await failure(viewer.dispatch('bots.remote.file', { botId: q, path: 'older.bin' })))
+        .toMatchObject({ code: 'too_large', message: expect.stringContaining(`Update Mousse on ${name}`), details: { reason: 'computer_outdated', name } })
+    } finally {
+      spy.mockRestore()
+    }
+  }, 120_000)
 
   it('sends each file ahead of the message, a part at a time, to a computer from before sends', async () => {
     // The owner as the viewer sees one from before `bots.send.open`.
@@ -680,6 +796,54 @@ describe('a window’s calls about a bot of another computer', () => {
       listed.mockRestore()
     }
   }, 60_000)
+
+  // Each computer names the computers it pairs with by node ids of its own (the new networking): the owner's id for
+  // Studio is not the viewer's. A thread the owner's bot started on a further computer comes with that computer's helper
+  // identity, and the viewer names it by its own id for that computer: Studio's by its id for Studio, its own by its
+  // plain id, and one on a computer it does not pair with as it came. Last here: it pairs a third computer.
+  it('names the threads the bot started on a third computer and on the viewer as the viewer names them, in what the owner answers and in the list', async () => {
+    const studio = await fabric.computer('studio')
+    const studioOnOwner = (await fabric.pair(owner, studio)).callerOnOwner
+    const studioOnViewer = (await fabric.pair(studio, viewer)).ownerOnCaller
+    await fabric.settle()
+    expect(studioOnViewer).not.toBe(studioOnOwner)
+    const unpaired = newId('node')
+    const at = new Date().toISOString()
+    const started = (threadId: string, title: string, node?: NodeId) => {
+      const computerKey = node && owner.mms.netEngine.endpointOf(node)
+      return { threadId: node ? qualifyId(node, threadId) : threadId, title, status: 'running' as const, startedAt: at, updatedAt: at, ...(computerKey ? { computerKey } : {}) }
+    }
+    const threads = [
+      started('here', 'On the owner'),
+      started('s1', 'On Studio', studioOnOwner),
+      started('mine', 'On the viewer', viewerOnOwner),
+      { ...started('far', 'Not paired with the viewer'), threadId: qualifyId(unpaired, 'far'), computerKey: 'ab'.repeat(32) }
+    ]
+    expect(threads.slice(1, 3).every((thread) => typeof thread.computerKey === 'string')).toBe(true)
+    const service = owner.mms.personalBots!.service
+    const get = service.get.bind(service)
+    vi.spyOn(service, 'get').mockImplementation((botId) => {
+      const detail = get(botId)
+      return { ...detail, summary: { ...detail.summary, threads } }
+    })
+    // Its id, and `!` for a row marked unreached: shown in the window, never opened or read there.
+    const ids = (listed: Array<{ threadId: string; unreached?: true }> | undefined) => listed?.map((thread) => `${thread.threadId}${thread.unreached ? '!' : ''}`)
+    const expected = [qualifyId(ownerOnViewer, 'here'), qualifyId(studioOnViewer, 's1'), 'mine', `${qualifyId(unpaired, 'far')}!`]
+    try {
+      const { summary } = await viewer.dispatch('bots.get', { botId: q })
+      expect(ids(summary.threads)).toEqual(expected)
+      // What every computer knows a computer by stays with the router: a window has no use for it.
+      expect(JSON.stringify(summary)).not.toContain('computerKey')
+      // The list reads the feed's row: the same threads, named the same way.
+      const row = registry().row(ownerOnViewer, keeper)!
+      vi.spyOn(registry(), 'rows').mockReturnValue([{ ...row, threads }])
+      const { bots } = await viewer.dispatch('bots.remote.list', {})
+      expect(ids(bots[0].threads)).toEqual(expected)
+    } finally {
+      vi.mocked(service.get).mockRestore()
+      vi.mocked(registry().rows).mockRestore?.()
+    }
+  }, 120_000)
 })
 
 describe('a paired-device picture reaches the host bot’s model', () => {

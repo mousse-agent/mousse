@@ -170,6 +170,7 @@ export const GIT_ACCESS = {
   'pty.write': 'none',
   'pty.resize': 'none',
   'pty.kill': 'none',
+  'pty.detach': 'none',
   'pty.isAlive': 'none',
   'pty.lookup': 'none',
   'pty.scrollback': 'none',

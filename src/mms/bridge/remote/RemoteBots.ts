@@ -30,7 +30,7 @@ import { BOT_DEVICES_REFUSALS, MAX_BOT_DEVICES, REMOTE_BOT_REACH, botDeviceAcces
 import { modelPickProblem, modelRowsProblem } from '../../../shared/bots/personal/modelSlots'
 import type { BotModelPick, BotModelSlots } from '../../../shared/bots/personal/definition'
 import { botDevicesView, type BotDevicesSource } from '../../bots/deviceMethods'
-import { BOT_FILE_MAX_WIDTH, BOT_FILE_MIN_WIDTH, BOT_STAGE_PART_BYTES, REMOTE_BOT_FILE_BYTES, REMOTE_BOT_FILE_PAGE_BYTES, isBotFileRef, isBotStageId } from '../../../shared/bots/personal/remoteFiles'
+import { BOT_FILE_MAX_WIDTH, BOT_FILE_MIN_WIDTH, BOT_STAGE_PART_BYTES, REMOTE_BOT_FILE_PAGE_BYTES, REMOTE_BOT_LARGE_FILE_BYTES, isBotFileRef, isBotStageId } from '../../../shared/bots/personal/remoteFiles'
 import { WEB_PICTURE_MAX_BYTES } from '../../net-public/publicImageFetch'
 import { botFileRef, devicePictureFiles, openInside, readBotFilePage, remoteFileType, sniffImage } from './botFiles'
 import type { PictureInfo } from '../../../shared/pictureInfo'
@@ -274,7 +274,7 @@ export function validateRemoteBotParams(method: RemoteBotMethod, value: unknown)
       break
     case 'bots.chat.file':
       ok(isBotFileRef(p.path))
-      if (p.offset !== undefined) ok(whole(p.offset, 0, REMOTE_BOT_FILE_BYTES))
+      if (p.offset !== undefined) ok(whole(p.offset, 0, REMOTE_BOT_LARGE_FILE_BYTES))
       if (p.width !== undefined) ok(whole(p.width, BOT_FILE_MIN_WIDTH, BOT_FILE_MAX_WIDTH))
       if (p.describe !== undefined) ok(p.describe === true)
       break
@@ -295,13 +295,13 @@ export function validateRemoteBotParams(method: RemoteBotMethod, value: unknown)
       }
       break
     case 'bots.stage': {
-      ok(whole(p.offset, 0, REMOTE_BOT_FILE_BYTES))
+      ok(whole(p.offset, 0, REMOTE_BOT_LARGE_FILE_BYTES))
       ok(typeof p.dataB64 === 'string' && p.dataB64.length <= STAGE_PART_B64 && p.dataB64.length % 4 === 0 && BASE64.test(p.dataB64))
       const length = ((p.dataB64 as string).length / 4) * 3 - ((p.dataB64 as string).endsWith('==') ? 2 : (p.dataB64 as string).endsWith('=') ? 1 : 0)
       // Every part carries bytes, never more than one part's worth.
       ok(length >= 1 && length <= BOT_STAGE_PART_BYTES)
       // The first part names the file and its size, and is no longer than that size; each later one the file it adds to.
-      if (p.stage === undefined) ok(p.offset === 0 && text(p.name, 255) && whole(p.size, 1, REMOTE_BOT_FILE_BYTES) && length <= (p.size as number))
+      if (p.stage === undefined) ok(p.offset === 0 && text(p.name, 255) && whole(p.size, 1, REMOTE_BOT_LARGE_FILE_BYTES) && length <= (p.size as number))
       else ok(isBotStageId(p.stage) && p.name === undefined && p.size === undefined)
       break
     }
@@ -336,7 +336,7 @@ export function validateRemoteBotParams(method: RemoteBotMethod, value: unknown)
           items.length <= MAX_BOT_CHAT_ATTACHMENTS &&
           items.every((item: unknown) => {
             const file = (item && typeof item === 'object' && !Array.isArray(item) ? item : {}) as Record<string, unknown>
-            return Object.keys(file).sort().join() === 'blob,size' && whole(file.size, 1, REMOTE_BOT_FILE_BYTES) && isBlobId(file.blob)
+            return Object.keys(file).sort().join() === 'blob,size' && whole(file.size, 1, REMOTE_BOT_LARGE_FILE_BYTES) && isBlobId(file.blob)
           })
       )
       break
@@ -613,25 +613,47 @@ export function remoteBotError(error: BotError): BotError {
   }
 }
 
-/** A bot as another device sees it. */
+/**
+ * A bot as another device sees it. Its threads are all those it started, a thread on a further computer too (by this
+ * computer's id for it, with that computer's name and helper identity, `computerKey`, which the device's router turns
+ * into its own id for it): the device opens it there when it reaches that computer, and otherwise lists it as not
+ * reachable from there. Each row says no more than a row of a thread here does.
+ */
 export function remoteBotSummary(bot: BotSummary): BotSummary {
   // Which devices reach the bot is set and shown on its own computer only, and only its own computer's app draws its face picture.
   const { error, reach: _reach, facePicture: _face, ...rest } = bot
-  return { ...rest, ...withoutOtherComputersThreads(bot), ...(error ? { error: remoteBotError(error) } : {}) }
+  return { ...rest, ...(error ? { error: remoteBotError(error) } : {}) }
 }
 
 /**
- * The bot's threads as another device sees them: only those on this computer. A thread the bot started on a further
- * computer (a qualified id) is that computer's to share, and it may block the device reading this bot; "Managing …",
- * which names threads, then names only the threads left.
+ * A bot as a phone's lists carry it (`MmsListsSource`): only its threads on this computer. A thread on a further
+ * computer is named by this computer's own id for that computer, which a phone can't turn into a computer it reaches;
+ * "Managing …", which names threads, then names only the threads left.
  */
-function withoutOtherComputersThreads(bot: BotSummary): Partial<Pick<BotSummary, 'threads' | 'stateText'>> {
-  const threads = bot.threads ?? []
+export function phoneBotSummary(bot: BotSummary): BotSummary {
+  const summary = remoteBotSummary(bot)
+  const threads = summary.threads ?? []
   const here = threads.filter((thread) => !isQualifiedId(thread.threadId))
-  if (here.length === threads.length) return {}
+  if (here.length === threads.length) return summary
   const managing = here.filter(launchedActive)
-  const stateText = bot.stateText.startsWith('Managing ') ? (managing.length ? managingLine(managing) : 'Working…') : bot.stateText
-  return { threads: here, stateText }
+  const stateText = summary.stateText.startsWith('Managing ') ? (managing.length ? managingLine(managing) : 'Working…') : summary.stateText
+  return { ...summary, threads: here, stateText }
+}
+
+/**
+ * An answer about a bot as a phone gets it: each bot in it (`summary`, `bot`) as a phone's lists carry it
+ * (`phoneBotSummary`). Anything else stays as it is.
+ */
+export function phoneBotResult(result: unknown): unknown {
+  if (!result || typeof result !== 'object' || Array.isArray(result)) return result
+  const record = result as Record<string, unknown>
+  const isBot = (value: unknown): value is BotSummary => !!value && typeof value === 'object' && Array.isArray((value as BotSummary).threads)
+  if (!isBot(record.summary) && !isBot(record.bot)) return result
+  return {
+    ...record,
+    ...(isBot(record.summary) ? { summary: phoneBotSummary(record.summary) } : {}),
+    ...(isBot(record.bot) ? { bot: phoneBotSummary(record.bot) } : {})
+  }
 }
 
 /** About a bot as another device sees it. */
@@ -925,7 +947,7 @@ export function remoteBotMethods(options: {
    * gate a computer named but not calling (a thread message's `from`) passes, as a bot turn held to it does: not blocked
    * here, still on the account, reaching the bot; without it only the bot level and the bot's Devices are checked.
    */
-  reach?: Pick<BotReachPort, 'canReach' | 'level'> & Partial<Pick<BotReachPort, 'hiddenFor' | 'turnLimit'>>
+  reach?: Pick<BotReachPort, 'canReach' | 'level'> & Partial<Pick<BotReachPort, 'hiddenFor' | 'turnLimit' | 'isPhone'>>
   /**
    * A bot a device just made: it is kept within reach of that device (its choice gains the device), so the device is not
    * locked out of what it made. A bot with a choice of its own saved (asked for at creation, or set since) is left as it
@@ -1050,6 +1072,13 @@ export function remoteBotMethods(options: {
    * One remote row. Every way in (admission, a new call's check, the run, a saved result's lookup) passes the gate with
    * this row's level; `firstCheck` (`first`) adds a check for a new call only, after the gate.
    */
+  const phone = (context: RpcContext): boolean => {
+    try {
+      return options.reach?.isPhone?.(context.caller.node) === true
+    } catch {
+      return false
+    }
+  }
   const method = (
     name: RemoteBotMethod,
     handle: (p: Record<string, unknown>, port: RemoteBotsPort, context: RpcContext) => Promise<unknown>,
@@ -1083,15 +1112,17 @@ export function remoteBotMethods(options: {
         reachable(p.botId, context)
         remember(context.execution, p.botId)
       }
+      // A phone gets a bot as its lists carry it, in every answer (`phoneBotResult`).
+      const shown = (result: unknown): unknown => (phone(context) ? phoneBotResult(result) : result)
       // A read refuses plainly whatever happens; a change refused after it started is reported as it is.
       if (!REMOTE_BOT_METHODS[name].mutating) {
         try {
-          return await handle(p, port, context)
+          return shown(await handle(p, port, context))
         } catch (error) {
           refusal(error)
         }
       }
-      return handle(p, port, context)
+      return shown(await handle(p, port, context))
     }
   })
   /** For a new call only (a retry of one that went through gets its saved result): `check` refuses plainly. */
@@ -1156,10 +1187,12 @@ export function remoteBotMethods(options: {
     if (!options.sends) throw new NetError('stream_unknown', 'That file is no longer held. Send it again.', { details: { reason: 'stage_not_found' } })
     return options.sends
   }
-  const sendOpening = (p: Record<string, unknown>): { send: string; method: string; items: Array<{ size: number; blob: BlobId }> } => ({
+  // A bot's file may be as large as one attached here, larger than a thread call's value.
+  const sendOpening = (p: Record<string, unknown>): { send: string; method: string; items: Array<{ size: number; blob: BlobId }>; item: number } => ({
     send: p.send as string,
     method: botSendMethod(botId(p)),
-    items: p.items as Array<{ size: number; blob: BlobId }>
+    items: p.items as Array<{ size: number; blob: BlobId }>,
+    item: REMOTE_BOT_LARGE_FILE_BYTES
   })
   const sentIds = (p: Record<string, unknown>): string[] => ((p.sent as Array<{ stage: string }> | undefined) ?? []).map((file) => file.stage)
   /**
@@ -1320,8 +1353,9 @@ export function remoteBotMethods(options: {
     ),
     // A file of the bot's files folder, a page at a time: only inside that folder, never SVG (`readBotFilePage`).
     // Version 2: `width` reads the picture drawn that wide (a few pages, not the whole file), `describe` has its first page
-    // say what it is; a device sends either only to a computer that says it takes them.
+    // say what it is; a device sends either only to a computer that says it takes them. Version 3: up to 50 MiB.
     method('bots.chat.file', async (p, port) => readBotFilePage(port.filesFolderOf(botId(p)), p.path as string, (p.offset as number | undefined) ?? 0, {
+      limit: REMOTE_BOT_LARGE_FILE_BYTES,
       infos: pictureInfos,
       thumbs: pictureThumbs,
       ...(typeof p.width === 'number' ? { width: p.width } : {}),

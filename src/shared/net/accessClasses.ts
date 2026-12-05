@@ -372,6 +372,9 @@ export const METHOD_ACCESS: Readonly<Record<string, AccessClass>> = Object.freez
     'scheduled.pause': 'work',
     'scheduled.resume': 'work',
     'scheduled.delete': 'work',
+    // Keep removes an automation's end there; Resend starts a run there with a request it stored.
+    'automations.keep': 'work',
+    'automations.request.resend': 'work',
     // Settings → Providers of this computer, from another one: reading it is a view; changing it is work. Checking an
     // entry again starts its agent and may reset what is known of it, so it is work too.
     'providers.events': 'view',

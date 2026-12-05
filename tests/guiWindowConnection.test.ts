@@ -18,6 +18,8 @@ import { LocalMmsClient } from '../src/mms/protocol/client'
 import type { ProtocolEvent } from '../src/mms/protocol/types'
 import { newId } from '../src/shared/net'
 import { qualifyId } from '../src/shared/threadRef'
+import { notAvailableRemotely } from '../src/mms/bridge/routed/computerErrors'
+import { DomainRpcError } from '../src/mms/protocol/domainRegistry'
 
 type Internals = {
   windowSessions: Map<number, { client: LocalMmsClient }>
@@ -304,6 +306,34 @@ describe("a window's own service connection", () => {
       await limited.stop()
     }
   }, 30_000)
+
+  it("tells the window that asked when the service says an action happens only on another computer", async () => {
+    const studio = newId('node')
+    // The router's refusal of a method without a routed row, called with a thread of `studio` (ThreadRouter.dispatch). It
+    // stands in for the router here, which this service runs with routing off.
+    const original = mms.domains.dispatch.bind(mms.domains)
+    vi.spyOn(mms.domains, 'dispatch').mockImplementation((context, method, params) => {
+      if (method === 'integrations.snapshot') throw notAvailableRemotely({ node: studio, name: 'Studio PC' }, method)
+      return original(context, method, params)
+    })
+    const told: unknown[] = []
+    gui.on('window-local-only-refusal', (event) => told.push(event))
+    const sender = windowSender(912)
+    await gui.prepareWindow(sender)
+
+    // The caller still gets the failure; the window that asked is told which computer the action needs.
+    await expect(gui.runWithSender(sender, () => gui.request('integrations.snapshot', {}))).rejects.toMatchObject({ code: 'not_available_remotely' })
+    // With the profile the window asked under, so a window that switched profile since is not told (registerGuiIpc).
+    expect(gui.getWindowBindingForSender(912)).toMatchObject({ profileId: expect.any(String) })
+    expect(told).toEqual([{ senderId: 912, binding: gui.getWindowBindingForSender(912), refusal: { node: studio, name: 'Studio PC', method: 'integrations.snapshot', message: 'This happens on Studio PC, not from here.' } }])
+
+    // Any other failure, and a request no window made, tell no window.
+    vi.mocked(mms.domains.dispatch).mockImplementation(() => { throw new DomainRpcError('invalid_params', 'No.') })
+    await expect(gui.runWithSender(sender, () => gui.request('integrations.snapshot', {}))).rejects.toMatchObject({ code: 'invalid_params' })
+    vi.mocked(mms.domains.dispatch).mockImplementation(() => { throw notAvailableRemotely({ node: studio, name: 'Studio PC' }, 'integrations.snapshot') })
+    await expect(gui.request('integrations.snapshot', {})).rejects.toMatchObject({ code: 'not_available_remotely' })
+    expect(told).toHaveLength(1)
+  })
 })
 
 describe("the service's hello", () => {

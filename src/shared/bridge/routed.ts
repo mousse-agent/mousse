@@ -12,7 +12,7 @@
  */
 import type { NodeCapability } from '../net/capabilities'
 import type { BotLook } from '../bots/personal/look'
-import { ROUTED_FILES_KEY, ROUTED_FILES_SINCE } from './threadFiles'
+import { ROUTED_FILES_KEY, ROUTED_FILES_SINCE, ROUTED_VIDEO_FILES_SINCE } from './threadFiles'
 
 /** What a row acts on. */
 export type RoutedTarget =
@@ -557,7 +557,8 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
     // Version 9: `agentBot`, the personal bot that sent an agent's message (`ROUTED_AGENT_BOT_KEY`).
     // Version 10: `agentChain`, the sender's chain: past the limit the message is held there (`ROUTED_AGENT_CHAIN_KEY`).
     // Version 11: `files`, documents and other files sent with the message, which may be staged (`bridge/threadFiles.ts`).
-    { required: ['content'], ...staging(['content', 'images', ROUTED_FILES_KEY]), version: 11, since: { [ROUTED_STAGED_KEY]: 2, refuseWhilePaused: 3, conversationBranchId: 4, expect: 5, [ROUTED_SEND_WINDOW_KEY]: 6, [ROUTED_AGENT_KEY]: 7, [ROUTED_DEADLINE_KEY]: ROUTED_DEADLINE_SINCE, [ROUTED_AGENT_BOT_KEY]: ROUTED_AGENT_BOT_SINCE, [ROUTED_AGENT_CHAIN_KEY]: ROUTED_AGENT_CHAIN_SINCE, [ROUTED_FILES_KEY]: ROUTED_FILES_SINCE['orchestrator.send'] } }
+    // Version 12: `files` may hold short videos (MP4, M4V, MOV, WebM, OGV), with the same limits; same keys.
+    { required: ['content'], ...staging(['content', 'images', ROUTED_FILES_KEY]), version: ROUTED_VIDEO_FILES_SINCE['orchestrator.send'], since: { [ROUTED_STAGED_KEY]: 2, refuseWhilePaused: 3, conversationBranchId: 4, expect: 5, [ROUTED_SEND_WINDOW_KEY]: 6, [ROUTED_AGENT_KEY]: 7, [ROUTED_DEADLINE_KEY]: ROUTED_DEADLINE_SINCE, [ROUTED_AGENT_BOT_KEY]: ROUTED_AGENT_BOT_SINCE, [ROUTED_AGENT_CHAIN_KEY]: ROUTED_AGENT_CHAIN_SINCE, [ROUTED_FILES_KEY]: ROUTED_FILES_SINCE['orchestrator.send'] } }
   ),
   // Version 3 (both): `agent`, an agent's steer or Stop (`ROUTED_AGENT_KEY`).
   'orchestrator.steer': chat(
@@ -604,10 +605,11 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   }),
   // Version 3: `agent`, a message an agent queues (`ROUTED_AGENT_KEY`).
   // Version 4: `files`, as `orchestrator.send` version 11.
+  // Version 5: `files` may hold short videos, as `orchestrator.send` version 12; same keys.
   'queue.enqueue': chat(
     'thread',
     ['threadId', 'content', 'mode', 'images', 'requestId', ROUTED_STAGED_KEY, ROUTED_AGENT_KEY, ROUTED_FILES_KEY],
-    { required: ['content'], ...staging(['content', 'images', ROUTED_FILES_KEY]), version: 4, since: { [ROUTED_STAGED_KEY]: 2, [ROUTED_AGENT_KEY]: 3, [ROUTED_FILES_KEY]: ROUTED_FILES_SINCE['queue.enqueue'] } }
+    { required: ['content'], ...staging(['content', 'images', ROUTED_FILES_KEY]), version: ROUTED_VIDEO_FILES_SINCE['queue.enqueue'], since: { [ROUTED_STAGED_KEY]: 2, [ROUTED_AGENT_KEY]: 3, [ROUTED_FILES_KEY]: ROUTED_FILES_SINCE['queue.enqueue'] } }
   ),
   'queue.edit': chat(
     'thread',
@@ -1057,17 +1059,32 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   'scheduled.run': chat('computer', ['id'], { required: ['id'] }),
   'scheduled.pause': write('computer', ['id', 'reason', 'until'], { required: ['id'] }),
   'scheduled.resume': write('computer', ['id'], { required: ['id'] }),
-  'scheduled.delete': write('computer', ['id'], { required: ['id'] })
+  'scheduled.delete': write('computer', ['id'], { required: ['id'] }),
+  // Keep and Resend are answered by the owner: Keep removes the end there, and Resend replays a request whose stored
+  // body never leaves it (the caller names the delivery only). Resend starts a run, so it is chat, like Run now.
+  'automations.keep': write('computer', ['jobId'], { via: 'domain', required: ['jobId'] }),
+  'automations.request.resend': chat('computer', ['jobId', 'occurrenceId'], { via: 'domain', required: ['jobId', 'occurrenceId'] })
 } as Record<string, RoutedRow>)
 
-/** The routed rows that name one automation (a scheduled job) of the owner by `id`. */
-export const ROUTED_JOB_METHODS: readonly string[] = [
-  'scheduled.update',
-  'scheduled.run',
-  'scheduled.pause',
-  'scheduled.resume',
-  'scheduled.delete'
-]
+/**
+ * The routed rows that name one automation (a scheduled job) of the owner, and the key that holds its id. The owner
+ * answers each only for an automation it lets another computer see (`OwnerRoutes.assertAutomation`).
+ */
+export const ROUTED_JOB_ID_KEYS: Readonly<Record<string, 'id' | 'jobId'>> = {
+  'scheduled.update': 'id',
+  'scheduled.run': 'id',
+  'scheduled.pause': 'id',
+  'scheduled.resume': 'id',
+  'scheduled.delete': 'id',
+  'automations.keep': 'jobId',
+  'automations.request.resend': 'jobId'
+}
+
+/**
+ * Those that name it by `id`. A `jobId` is an id key the router unqualifies with every other (`unqualifyRoutedParams`);
+ * a bare `id` is not, so the router reads these itself.
+ */
+export const ROUTED_JOB_METHODS: readonly string[] = Object.keys(ROUTED_JOB_ID_KEYS).filter((method) => ROUTED_JOB_ID_KEYS[method] === 'id')
 
 /** A refusal of the owner, with the code and details the owner's own window would show. */
 export interface RoutedRefusal {
@@ -1433,6 +1450,11 @@ export const ROUTED_LOCAL_METHODS: readonly RoutedLocalRule[] = [
       'A window asks its own daemon to keep a thread of another computer in view; the router answers it.'
   },
   {
+    methods: ['pty.detach'],
+    reason:
+      'A window stops this computer reading a terminal it found on another computer; the router closes the stream and the terminal keeps running there.'
+  },
+  {
     methods: ['threads.reorder', 'projects.reorder'],
     reason: 'Sidebar order is an overlay each computer keeps for itself.'
   },
@@ -1495,10 +1517,6 @@ export const ROUTED_LOCAL_METHODS: readonly RoutedLocalRule[] = [
     reason: 'Cua Driver is found and installed on the computer itself; only a person at a window of that computer installs software.'
   },
   {
-    methods: ['automations.keep'],
-    reason: 'Keep is answered on the computer that holds the automation.'
-  },
-  {
     methods: ['secrets.requests.list', 'secrets.requests.answer', 'secrets.requests.useSaved', 'secrets.requests.decline', 'secrets.list', 'secrets.delete', 'secrets.keepPasted'],
     reason: 'A secret an agent asks for is typed and kept on the computer that runs the thread; only /secform sends one there (secrets.share).'
   },
@@ -1507,8 +1525,8 @@ export const ROUTED_LOCAL_METHODS: readonly RoutedLocalRule[] = [
     reason: 'A bug report is drafted, filed and kept on the computer whose window shows it, with that computer’s logs and GitHub login.'
   },
   {
-    methods: ['automations.request.resend', 'automations.keys.list', 'automations.keys.set'],
-    reason: 'A request’s stored payload and the saved keys stay on the computer that runs the automation.'
+    methods: ['automations.keys.list', 'automations.keys.set'],
+    reason: 'The saved keys stay on the computer that runs the automation, and are typed into a window there.'
   },
   {
     methods: ['automations.drafts.turnOn', 'automations.drafts.discard', 'automations.drafts.create', 'automations.drafts.answered', 'automations.drafts.setWho', 'automations.drafts.nextWho', 'automations.manager.thread', 'automations.manager.turn'],
