@@ -134,9 +134,13 @@ file pasted into the composer here), and named in the message's
 opens or runs it. A refused message keeps no file; a device that may only read
 cannot send one. The desktop composer sends a remote thread's files this way
 (picked, pasted or dropped, and a long paste as a `.txt`), checking the types and
-the per-message limits when a file is attached; a computer that lacks `files`,
-or videos, is named in "Update Mousse on <computer> to send it files." before
-anything is uploaded. An answer to a remote thread's question carries no files yet.
+the per-message limits when a file is attached. Before a send it asks this
+computer's service what the other computer takes (`computers.threadFiles`
+`{ node }` → `{ files, videos }`, from the versions it advertises): to one that
+lacks `files` a long paste goes in the message as text, and any other file, like a
+video to one without videos, is refused with "Update Mousse on <computer> to send
+it files." before any setting is applied or byte uploaded. An answer to a remote
+thread's question carries no files yet.
 
 `routed.thread.attachedFile` with `{ threadId, path, offset? }` reads a file
 in that folder back in 40 KiB pages (`name`, `mime`, `size`, `offset`,
