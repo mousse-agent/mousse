@@ -87,9 +87,10 @@ describe('a browser tab of a thread on another computer', () => {
   })
 })
 
+const button = (text: string) => [...document.querySelectorAll('button')].find((b) => b.textContent?.trim() === text)!
+
 /** Clicks the browser menu's `item`, and confirms when it asks. */
 async function chooseFromMenu(item: string, confirm?: string) {
-  const button = (text: string) => [...document.querySelectorAll('button')].find((b) => b.textContent?.trim() === text)!
   act(() => { host.querySelector<HTMLElement>('button[aria-label="Browser menu"]')!.click() })
   act(() => { button(item).click() })
   if (confirm) act(() => { button(confirm).click() })
@@ -110,5 +111,20 @@ describe('clearing browser data', () => {
     expect(clearCookies.mock.calls).toEqual([[node]])
     expect(clearCache.mock.calls).toEqual([[node]])
     expect(host.querySelector('[role="status"]')?.textContent).toContain('Cache cleared')
+  })
+
+  it('clears the session of the tab the confirmation was asked for, when another tab became active meanwhile', async () => {
+    show(REMOTE, [tab('remote', REMOTE)])
+    act(() => root.render(createElement(BrowserPanel)))
+    ready('remote')
+    await chooseFromMenu('Clear cookies…')
+    // An agent opens a tab of this computer and makes it the thread's current tab while the person reads the question.
+    act(() => useAppStore.setState({
+      browserTabs: [tab('remote', REMOTE), tab('here', REMOTE, { local: true })], browserActiveTabByThread: { [REMOTE]: 'here' }
+    }))
+    expect(host.querySelector('webview[data-browser-tab-id="here"]')?.getAttribute('partition')).toBe('persist:mousse-profile-profile_a')
+    act(() => { button('Clear cookies').click() })
+    await act(async () => { await Promise.resolve() })
+    expect(clearCookies.mock.calls).toEqual([[NODE]])
   })
 })
