@@ -238,20 +238,6 @@
       "expiresAt": "2026-12-05T14:29:32.149Z"
     },
     {
-      "task": "remote-bot-file-cache-stale-content",
-      "session": "Animatrix-499bd6",
-      "machine": "Animatrix",
-      "branch": "remote-bot-file-cache-stale-content",
-      "paths": [
-        "src/mms/bridge/routed/remoteBotFiles.ts",
-        "src/renderer/stores/remoteBotFiles.ts",
-        "src/renderer/services/personalBotsClient.ts",
-        "src/mms/protocol/handlers.ts"
-      ],
-      "claimedAt": "2026-12-05T12:35:23.324Z",
-      "expiresAt": "2026-12-05T14:35:23.324Z"
-    },
-    {
       "task": "remote-pr-link-owner-login",
       "session": "Animatrix-2b7ef1",
       "machine": "Animatrix",
