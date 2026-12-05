@@ -176,12 +176,12 @@ describe('a video or other file pasted in the composer', () => {
     expect(chipNames()).toContain('clip.mp4')
   })
 
-  it('is refused as it is attached on a thread whose agent runs on another computer, with a line naming it', async () => {
+  it('is refused as it is attached on a thread whose agent runs on another computer that does not take its type, with a line naming it', async () => {
     await remoteThread()
     await mount()
-    await paste([new File([new Uint8Array([1])], 'clip.mp4', { type: 'video/mp4' })])
+    await paste([new File([new Uint8Array([1])], 'tool.exe', { type: 'application/octet-stream' })])
     expect(chipNames()).toEqual([])
-    expect(host.textContent).toContain("clip.mp4 wasn't attached")
+    expect(host.textContent).toContain("tool.exe wasn't attached")
     await type('look')
     await pressEnter()
     expect(threads.attachmentPath).not.toHaveBeenCalled()
