@@ -244,7 +244,9 @@
       "out/main/threadDbWorker.js",
       "out/cli/threadDbWorker.js",
       "out/main/usageHistoryWorker.js",
-      "out/cli/usageHistoryWorker.js"
+      "out/cli/usageHistoryWorker.js",
+      "out/main/lanFrontWorker.cjs",
+      "out/cli/lanFrontWorker.cjs"
     ],
     "npmRebuild": false,
     "extraResources": [

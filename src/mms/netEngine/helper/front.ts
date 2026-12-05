@@ -129,7 +129,7 @@ interface Listening {
 }
 
 /** Most front events kept while the hello is read; the hello's own plan comes first, these after it, in order. */
-const EARLY_MAX = 64
+export const EARLY_MAX = 64
 
 /** An address a plan could not listen on, and why (`EADDRINUSE`: another program holds the port). */
 interface Unbound {
@@ -167,6 +167,7 @@ export class LanFront {
       makeMdns: () => FrontMdns
       /** Routes, unbound and port, as `front.bound` answered. */
       onBound?: (answer: Record<string, unknown>) => void
+      helperAlive?: () => Promise<boolean>
     }
   ) {}
 
@@ -444,14 +445,19 @@ export class LanFront {
     upstream.on('error', finish)
     inbound.on('close', closed(upstream))
     upstream.on('close', closed(inbound))
-    upstream.once('connect', () => {
+    const forward = async () => {
+      // The helper can exit while the daemon is blocked and another listener can take its port. Check
+      // after connecting and before sending the header, which contains the helper's front token.
+      if (this.options.helperAlive && !(await this.options.helperAlive())) return finish()
+      if (done) return
       connected = true
       clearTimeout(deadline)
       upstream.write(frontHeader(info.token, planIp, peer, local))
       inbound.pipe(upstream)
       upstream.pipe(inbound)
       inbound.resume()
-    })
+    }
+    upstream.once('connect', () => { void forward().catch(finish) })
   }
 }
 
