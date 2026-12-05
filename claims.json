@@ -2,6 +2,22 @@
   "version": 1,
   "claims": [
     {
+      "task": "keep-device-links-responsive",
+      "session": "Animatrix-1f9813",
+      "machine": "Animatrix",
+      "branch": "master",
+      "paths": [
+        "src/mms/netEngine/helper",
+        "src/mms/netEngine/NetEngineService.ts",
+        "tests/netEngine/lanFront.test.ts",
+        "scripts/build-cli.mjs",
+        "package.json",
+        "electron-builder.cli.yml"
+      ],
+      "claimedAt": "2026-12-05T18:58:12.186Z",
+      "expiresAt": "2026-12-05T20:58:12.186Z"
+    },
+    {
       "task": "remote-quick-action-refresh",
       "session": "Animatrix-43aa17",
       "machine": "Animatrix",
