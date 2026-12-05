@@ -114,7 +114,8 @@ it('keeps both scope pickers together and saves a shared model using each checko
     expect(host.textContent).not.toContain('Scope')
     expect(host.querySelector('[aria-label="Computer"]')?.textContent).toContain('All computers')
     expect(host.querySelector('[aria-label="Project"]')?.textContent).toContain('Website')
-    expect(remote).toHaveBeenCalledWith(node, 'providers.snapshots', { scope: { kind: 'project', projectId: 'remote' } })
+    // The qualified id: the routed call refuses a bare project id sent with `node` ("more than one computer").
+    expect(remote).toHaveBeenCalledWith(node, 'providers.snapshots', { scope: { kind: 'project', projectId: remoteId } })
 
     await act(async () => { host.querySelector<HTMLButtonElement>('[aria-label^="Default model:"]')!.click() })
     const options = [...document.querySelectorAll<HTMLElement>('[role="option"]')]
