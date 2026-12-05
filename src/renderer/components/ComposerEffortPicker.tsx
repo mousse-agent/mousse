@@ -225,7 +225,7 @@ const PERMISSION_MENU_MAX_HEIGHT = 480
  * opens the modes just above the chip, one row each with its name and what it does. Only Full access
  * is tinted (amber). The menu keeps focus inside; Escape closes it back to the chip.
  */
-export function PermissionChip({ control, disabled = false, nextTurn }: { control: PermissionControl; disabled?: boolean; nextTurn: boolean }) {
+export function PermissionChip({ control, disabled = false, pending, nextTurn }: { control: PermissionControl; disabled?: boolean; pending?: string; nextTurn: boolean }) {
   const [menuOpen, setOpen] = useState(false)
   const open = menuOpen && !disabled
   useEffect(() => {
@@ -280,12 +280,13 @@ export function PermissionChip({ control, disabled = false, nextTurn }: { contro
     moveFocus(event)
   }
   const label = limit ? `Permissions: ${name}. ${limit}` : `Permissions: ${name}`
-  const hint = disabled ? 'Sending the first message.' : nextTurn ? 'Changes apply from the next turn.' : undefined
+  const hint = pending ?? (disabled ? 'Sending the first message.' : nextTurn ? 'Changes apply from the next turn.' : undefined)
   return <>
     <button
       ref={buttonRef}
       type="button"
       className={`composer-icon-btn composer-permission-chip${open ? ' open' : ''}`}
+      aria-busy={pending ? true : undefined}
       aria-haspopup="menu"
       aria-expanded={open}
       aria-label={label}

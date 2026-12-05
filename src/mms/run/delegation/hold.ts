@@ -234,8 +234,8 @@ function startedSubagents(store: RunStore, threadId: string, runs: readonly RunR
 
 /**
  * A run another thread's agent can wait on: a message an agent sent (`mcp`), or the run that continues
- * one (the resume after a usage-limit pause). Only these keep their final text outside a subagent: a
- * person's own turns, a remote send's and a schedule's, are not retained here.
+ * one (the resume after a usage-limit pause). Outside a subagent, only these and a person's send from another
+ * computer keep their final text (`recordRunResultText`): a person's turns here and a schedule's are not retained.
  */
 function waitableRun(store: RunStore, run: Pick<RunRecord, 'source' | 'outcome'>, depth = 0): boolean {
   if (run.source === 'mcp' || run.outcome?.sentByAgent) return true
@@ -253,20 +253,40 @@ function waitableRun(store: RunStore, run: Pick<RunRecord, 'source' | 'outcome'>
  */
 export function recordRunResultText(store: RunStore, run: RunRecord, text: string | undefined): void {
   if (!text?.trim()) return
+  let max = DELEGATION_RESULT_MAX_CHARS
   if (!waitableRun(store, run)) {
-    if (!RESULT_SOURCES.has(run.source)) return
-    const lineage = store.db
-      .statement(`SELECT 1 FROM thread_lineage WHERE thread_id = ? AND relationship = 'subagent'`)
-      .get(run.threadId)
-    if (!lineage) return
+    const subagent =
+      RESULT_SOURCES.has(run.source) &&
+      store.db.statement(`SELECT 1 FROM thread_lineage WHERE thread_id = ? AND relationship = 'subagent'`).get(run.threadId)
+    if (!subagent) {
+      // A person's message sent from another of the user's computers (`run.sent_from`): that computer may wait for its
+      // reply (`runs.wait`, as the command line's one-shot send does). A shorter copy is kept than a subagent's.
+      if (!sentFromAnotherComputer(store, run)) return
+      max = REMOTE_SEND_RESULT_MAX_CHARS
+    }
   }
   store.appendEvent({
     threadId: run.threadId,
     runId: run.runId,
     type: 'run.result',
     // A bot's subagent keeps its whole text: its work pages through it (`subagent_result` with `from`), never a cut copy.
-    payload: { runId: run.runId, text: botSubagentRun(store, run.runId) ? text : text.slice(0, DELEGATION_RESULT_MAX_CHARS) }
+    payload: { runId: run.runId, text: botSubagentRun(store, run.runId) ? text : text.slice(0, max) }
   })
+}
+
+/**
+ * How much of a remote send's final text is kept: more than another computer reads of it (`runs.wait` answers 4,000
+ * characters), so it can tell the reply was longer.
+ */
+export const REMOTE_SEND_RESULT_MAX_CHARS = 8_000
+
+/** Whether an authenticated routed send from another computer started the run (`run.sent_from`). */
+function sentFromAnotherComputer(store: RunStore, run: Pick<RunRecord, 'threadId' | 'runId'>): boolean {
+  return Boolean(
+    store.db
+      .statement("SELECT 1 FROM thread_events WHERE thread_id = ? AND run_id = ? AND type = 'run.sent_from' LIMIT 1")
+      .get(run.threadId, run.runId)
+  )
 }
 
 /** Whether the run is a bot subagent's turn (its delegation carries a bot). */

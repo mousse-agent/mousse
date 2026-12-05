@@ -2109,8 +2109,8 @@ async function dispatchAdmitted(ctx: HandlerContext, method: string, params: unk
   if (method === 'threads.delete') {
     // One reading of the lifecycle records for the whole delete: its checks, trash and answer list them several times.
     const store = ctx.mms.threads?.lifecycleStore
-    const run = () => dispatchDelete(ctx, method, params)
-    return timedDelete('threads.delete', () => store?.withListReading ? store.withListReading(run) : run())
+    // Not named: the Git access check reads a local function by its bare name, so a `run` here would stand for every `run`.
+    return timedDelete('threads.delete', () => store?.withListReading ? store.withListReading(() => dispatchDelete(ctx, method, params)) : dispatchDelete(ctx, method, params))
   }
   return dispatchAdmittedNow(ctx, method, params)
 }
@@ -2284,6 +2284,8 @@ function readsFolder(method: string): boolean {
 async function waitForRequestFolders(ctx: HandlerContext, method: string, params: unknown, browsedRoot?: string): Promise<void> {
   if (!readsFolder(method)) return
   const folders = browsedRoot ? [browsedRoot] : requestFolders(ctx, params, !Object.hasOwn(GIT_READ_KEYS, method))
+  // A terminal of no thread that names no folder starts in the home folder (`pty.create`): wait for that one.
+  if (method === 'pty.create' && isObject(params) && params.threadId === '__unbound__' && params.cwd === undefined) folders.push(homedir())
   if (folders.length === 0) return
   const threadId = isObject(params) && typeof params.threadId === 'string' ? params.threadId : undefined
   const shutdown = ctx.mms.requestShutdownSignal
@@ -3011,10 +3013,12 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
     case 'threads.list': {
       const p = isObject(params) ? params : {}
       const projectId = asOptionalString(p.projectId)
+      // The command line's thread list asks for the other computers' threads too (a window always gets them).
+      const otherComputers = asOptionalBoolean(p.otherComputers, 'otherComputers') === true
       const { threads: inventory, version } = ctx.mms.threads.listAllThreadsVersioned()
       const threads = projectId ? ctx.mms.threads.listThreads(projectId) : inventory
       // One project's list gets only the rows of other computers that belong to that project.
-      return { threads: listedThreadsFor(ctx, threads, inventory, projectId ? { projectId } : undefined), version }
+      return { threads: listedThreadsFor(ctx, threads, inventory, projectId ? { projectId } : undefined, { otherComputers }), version }
     }
     case 'threads.get': {
       const p = isObject(params) ? params : {}
@@ -4270,7 +4274,8 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       // way. Its folder is held to the thread's, as a window's is.
       const routed = ctx.connection?.bridgeCaller
       if (routed && threadId === '__unbound__') throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
-      let cwd = asOptionalString(p.cwd, 4096) ?? process.cwd()
+      // A terminal of no thread that names no folder starts in the home folder, not wherever the service was started.
+      let cwd = asOptionalString(p.cwd, 4096) ?? (threadId === '__unbound__' ? homedir() : process.cwd())
       const command = asOptionalString(p.command, 4096)
       // The quick action that opened it, by name (`RunningRegistry` tells agents what runs in it).
       const label = routed ? undefined : asOptionalString(p.label, 60)?.trim() || undefined

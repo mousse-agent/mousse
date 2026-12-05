@@ -267,6 +267,11 @@
   opacity: 1;
 }
 
+/* A mode the thread's computer is still applying: the picked mode, dimmed until that computer answers. */
+.composer-icon-btn.composer-permission-chip[aria-busy='true'] {
+  opacity: 0.5;
+}
+
 .composer-permission-chip:focus-visible {
   outline: none;
   background-image: var(--ui-focus-layer);

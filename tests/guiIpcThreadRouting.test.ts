@@ -5,7 +5,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { EventEmitter } from 'node:events'
-import { homedir, tmpdir } from 'node:os'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 type Handler = (event: unknown, ...args: unknown[]) => unknown
@@ -218,13 +218,13 @@ describe('a terminal on another computer', () => {
     await expect(invoke('pty:create', { agentId: '__project-shell__:d', threadId: 42 })).rejects.toThrow('Invalid terminal thread')
   })
 
-  it('opens a shell of this computer that names no folder in the home folder, and one that names its checkout there', async () => {
+  it('sends a shell of this computer that names no folder with no folder (the service starts it at home), and one that names its checkout there', async () => {
     // "Local terminal" in a thread of another computer: no thread, here or there.
     presentation.setActiveThreadId(REMOTE)
     await invoke('pty:create', { agentId: '__project-shell__:e', threadId: null })
     await invoke('pty:create', { agentId: '__project-shell__:f', threadId: null, cwd: 'J:\work\app' })
     expect(sent('pty.create').map((call) => call.params)).toEqual([
-      { threadId: '__unbound__', agentId: '__project-shell__:e', cwd: homedir() },
+      { threadId: '__unbound__', agentId: '__project-shell__:e' },
       { threadId: '__unbound__', agentId: '__project-shell__:f', cwd: 'J:\work\app' }
     ])
   })
@@ -1072,6 +1072,41 @@ describe('steering a thread on another computer', () => {
       source: 'gui',
       sentFrom: { node: SELF_NODE }
     }))
+  })
+
+  /** The next request goes through this computer's router to the thread's computer, which `owner` answers for. */
+  function sendThroughRouter(owner: (method: string, params: Record<string, unknown>) => unknown) {
+    const SELF_NODE = 'nod_9876543210abcdefghjkmnpqrs'
+    const peerCall = vi.fn(async (_node: string, method: string, params: Record<string, unknown>) => owner(method, params))
+    const router = new ThreadRouter({
+      services: {} as never,
+      net: { runtime: () => ({ identity: { self: () => ({ node: SELF_NODE }) } }) } as never,
+      peers: { client: () => ({} as never), computers: () => [], online: () => true, name: () => 'Mac mini' },
+      enabled: () => true,
+      hub: {} as never,
+      signal: new AbortController().signal,
+      client: { call: peerCall } as never
+    })
+    request.mockImplementationOnce(async (method, params) => {
+      calls.push({ method, params })
+      const routed = await router.dispatch({
+        mms: {} as never,
+        globalSequence: () => 0,
+        connection: { id: 'gui-1', clientType: 'gui', capabilities: new Set() }
+      } as unknown as HandlerContext, method, params)
+      return routed?.result
+    })
+    return peerCall
+  }
+  const picture = { name: 'shot.png', mimeType: 'image/png', data: 'iVBORw0KGgo=' }
+
+  it('sends a Steer with a picture, and a voice chat message, to the owner with the message', async () => {
+    const peerCall = sendThroughRouter(() => ({ accepted: true, steerApplied: true, runId: 'run-1' }))
+    await invoke('orchestrator:sendToThread', REMOTE, { content: 'Look at this', requestId: 'req-s', images: [picture], steer: true, steerRunId: 'run-1', spoken: true })
+    expect(peerCall).toHaveBeenCalledTimes(1)
+    expect(peerCall).toHaveBeenCalledWith(NODE, 'orchestrator.send', expect.objectContaining({
+      threadId: 'thread-1', content: 'Look at this', images: [picture], steer: true, steerRunId: 'run-1', spoken: true
+    }), expect.any(Object))
   })
 
   it('distinguishes definite steer refusals from uncertain transport failures across IPC', async () => {

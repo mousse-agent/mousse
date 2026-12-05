@@ -214,6 +214,8 @@ describe('deleting a bot through the real request path (archive, then the 30-day
     expect(purged).toEqual([])
     // Thirty days later the sweep deletes the threads for good and purges the memory, once.
     expect(await bots.sweepDeleted(Date.now() + 31 * 24 * 60 * 60_000)).toEqual(['review-bot'])
+    // The delete answers once the threads are in the trash; storage cleanup removes them right after.
+    await services.storageCleanup.deletesSettled()
     expect(services.threads.lifecycleStore.require(home).state).toBe('purged')
     expect(purged).toEqual(['review-bot'])
     expect(await bots.sweepDeleted(Date.now() + 32 * 24 * 60 * 60_000)).toEqual([])
@@ -282,6 +284,8 @@ describe('round 3: a running bot holding its thread\'s execution lease', () => {
     vi.spyOn(services.orchestrator, 'getOwnedWork').mockReturnValue([{ label: 'turn', scope: { threadIds: [other.id] } }])
     // The 30-day sweep trashes the bot's threads through `BotEngineHost.trashThread` (the one delete, for good).
     expect(await bots.sweepDeleted(Date.now() + 31 * 24 * 60 * 60_000)).toEqual(['review-bot'])
+    // The delete answers once the threads are in the trash; storage cleanup removes them right after.
+    await services.storageCleanup.deletesSettled()
     expect(services.threads.lifecycleStore.require(home).state).toBe('purged')
     expect(purged).toEqual(['review-bot'])
     expect(services.threads.getThread(other.id)).toBeDefined()

@@ -1078,7 +1078,7 @@ const PROVENANCES: ReadonlySet<string> = new Set<BotActivationProvenance>([
 /** The start of a chat turn's idempotency key, and the provenance it names. */
 const CHAT_KEY_PROVENANCE: ReadonlyArray<readonly [string, BotActivationProvenance]> = [
   ['chat:', 'owner_message'], ['answer:', 'owner_tap'], ['create:', 'first_message'], ['wake:', 'wake'], ['question:', 'question'],
-  ['job:', 'job'], [THREAD_MESSAGE_KEY_PREFIX, 'threadmsg'], ['botmsg:', 'botmsg'], ['action:', 'action_result']
+  ['job:', 'job'], ['botnews:', 'job'], [THREAD_MESSAGE_KEY_PREFIX, 'threadmsg'], ['botmsg:', 'botmsg'], ['action:', 'action_result']
 ]
 
 /** The start of a chat turn Resume retried after a usage limit (`BotEngine.chatToRetry`). */
@@ -1400,7 +1400,7 @@ const str = (value: unknown): string | null => (typeof value === 'string' ? valu
 const num = (value: unknown): number | null => (typeof value === 'number' ? value : typeof value === 'bigint' ? Number(value) : null)
 const json = <T>(value: unknown): T | null => (typeof value === 'string' ? (JSON.parse(value) as T) : null)
 
-function activationOf(row: Row): BotActivationRow {
+function activationRowOf(row: Row): BotActivationRow {
   const lane = (str(row.lane) ?? 'run') as BotLane
   const trigger = JSON.parse(row.trigger_json as string) as BotActivationRow['trigger']
   const stored = str(row.provenance)
@@ -1908,50 +1908,73 @@ export class BotStore {
 
   // -- Activations -----------------------------------------------------------------------------
 
+  /**
+   * Whether the mark Mousse set on a message from one of the owner's own bots (`trigger.ownerBot`) holds now
+   * (`BotEngine.ownerBotTrusted`): the bot engine sets it. Read again every time such a turn is read, never kept: a
+   * computer unpaired since the message came gets no owner trust from then on. Absent: none holds.
+   */
+  ownerBotTrust?: (row: BotActivationRow) => boolean
+
+  /**
+   * A row as the turn-kind rules read it: a message from one of the owner's own bots (`botmsg` with `ownerBot`) reads as
+   * the owner's message (`owner_message`) while its mark holds (`ownerBotTrust`). The stored provenance is unchanged.
+   */
+  private activationOf(raw: Row): BotActivationRow {
+    const row = activationRowOf(raw)
+    if (row.provenance !== 'botmsg' || row.lane !== 'chat' || row.trigger.kind !== 'manual' || !row.trigger.ownerBot || !this.ownerBotTrust) return row
+    let trusted = false
+    try {
+      trusted = this.ownerBotTrust(row)
+    } catch {
+      trusted = false
+    }
+    return trusted ? { ...row, provenance: 'owner_message' } : row
+  }
+
   activation(id: string): BotActivationRow | undefined {
     const row = this.get('SELECT * FROM bot_activations WHERE id = ?', id)
-    return row ? activationOf(row) : undefined
+    return row ? this.activationOf(row) : undefined
   }
 
   activationByKey(key: string): BotActivationRow | undefined {
     const row = this.get('SELECT * FROM bot_activations WHERE idempotency_key = ?', key)
-    return row ? activationOf(row) : undefined
+    return row ? this.activationOf(row) : undefined
   }
 
   listActivations(botId?: string): BotActivationRow[] {
     return (botId
       ? this.all('SELECT * FROM bot_activations WHERE bot_id = ? ORDER BY created_at DESC, id', botId)
-      : this.all('SELECT * FROM bot_activations ORDER BY created_at DESC, id')).map(activationOf)
+      : this.all('SELECT * FROM bot_activations ORDER BY created_at DESC, id')).map((row) => this.activationOf(row))
   }
 
   /** Activations of a bot in `statuses`, oldest first. */
   activationsIn(botId: string, statuses: readonly BotActivationStatus[]): BotActivationRow[] {
     const marks = statuses.map(() => '?').join(', ')
-    return this.all(`SELECT * FROM bot_activations WHERE bot_id = ? AND status IN (${marks}) ORDER BY created_at, id`, botId, ...statuses).map(activationOf)
+    return this.all(`SELECT * FROM bot_activations WHERE bot_id = ? AND status IN (${marks}) ORDER BY created_at, id`, botId, ...statuses).map((row) => this.activationOf(row))
   }
 
   /** Managed jobs stay in activity until the bot publishes its reply, so the owner can still stop delivery. */
   workAwaitingReply(botId: string): BotActivationRow[] {
     return this.all(`SELECT a.* FROM bot_memory_state s JOIN bot_activations a ON a.id = substr(s.key, 14) AND a.bot_id = s.bot_id
-      WHERE s.bot_id = ? AND s.key GLOB 'managed-work:*' AND a.status = 'done'`, botId).map(activationOf)
+      WHERE s.bot_id = ? AND s.key GLOB 'managed-work:*' AND a.status = 'done'`, botId).map((row) => this.activationOf(row))
   }
 
   /** Activations of a bot's lane in `statuses`, oldest first (two made in the same millisecond in the order they were made). */
   laneActivations(botId: string, lane: BotLane, statuses: readonly BotActivationStatus[]): BotActivationRow[] {
     const marks = statuses.map(() => '?').join(', ')
-    return this.all(`SELECT * FROM bot_activations WHERE bot_id = ? AND lane = ? AND status IN (${marks}) ORDER BY created_at, rowid`, botId, lane, ...statuses).map(activationOf)
+    return this.all(`SELECT * FROM bot_activations WHERE bot_id = ? AND lane = ? AND status IN (${marks}) ORDER BY created_at, rowid`, botId, lane, ...statuses).map((row) => this.activationOf(row))
   }
 
   /** A lane's newest activation, in the order they were made (two made in the same millisecond keep it). */
   newestActivation(botId: string, lane: BotLane): BotActivationRow | undefined {
     const row = this.get('SELECT * FROM bot_activations WHERE bot_id = ? AND lane = ? ORDER BY created_at DESC, rowid DESC LIMIT 1', botId, lane)
-    return row ? activationOf(row) : undefined
+    return row ? this.activationOf(row) : undefined
   }
 
   /** The bot's most recent activation that ended, if any; a notice another turn took in (`merged`) never ran, and is not one. */
   lastEndedActivation(botId: string): BotActivationRow | undefined {
     const row = this.get("SELECT * FROM bot_activations WHERE bot_id = ? AND status IN ('done', 'failed', 'cancelled') AND end_reason IS NOT 'merged' ORDER BY ended_at DESC, created_at DESC LIMIT 1", botId)
-    return row ? activationOf(row) : undefined
+    return row ? this.activationOf(row) : undefined
   }
 
   /** When each of the bot's schedules last ran to an end, and how that run ended, by schedule id. */
@@ -2763,7 +2786,7 @@ export class BotStore {
   /** Every activation in `statuses`, oldest first. */
   activationsWith(statuses: readonly BotActivationStatus[]): BotActivationRow[] {
     const marks = statuses.map(() => '?').join(', ')
-    return this.all(`SELECT * FROM bot_activations WHERE status IN (${marks}) ORDER BY created_at, id`, ...statuses).map(activationOf)
+    return this.all(`SELECT * FROM bot_activations WHERE status IN (${marks}) ORDER BY created_at, id`, ...statuses).map((row) => this.activationOf(row))
   }
 
   // -- Schedules (6d; moved to the shared store in v5) ---------------------------------------------

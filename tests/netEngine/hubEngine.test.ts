@@ -76,6 +76,41 @@ describe('the Hub over an engine pairing', () => {
     expect(await hub('questions', { ref: { nodeId: target, entityId: threadId } })).toBeTruthy()
   }, 60_000)
 
+  it("offers a new chat drafted in one of the owner's projects that project's skills; an older owner is asked without the project", async () => {
+    const path = pair.owner.projects.getProject(projectId)!.path
+    const skill = (id: string, scope: 'global' | 'project') => ({
+      id, installationId: id, name: id.split(':')[1], description: '', rootPath: '/tmp/' + id, skillPath: '/tmp/' + id + '/SKILL.md',
+      scope, source: scope === 'project' ? 'mousse-project' : 'mousse-profile', enabled: true, isActive: true
+    })
+    const models = vi.spyOn(pair.owner.harness!, 'llmProviders').mockResolvedValue([])
+    const discover = vi.spyOn(pair.owner.skillsRegistry, 'discover').mockImplementation(async (options) => ({
+      sources: [], diagnostics: [],
+      skills: [skill('mousse-profile:personal', 'global'), ...(options?.projectPath === path ? [skill('mousse-project:deploy', 'project')] : [])]
+    }) as never)
+    pair.owner.settings.set({
+      integrations: { skills: { enabled: true, enableForMainAgent: true, enabledSkills: ['mousse-profile:personal', 'mousse-project:deploy'] } }
+    } as Parameters<typeof pair.owner.settings.set>[0])
+    const names = async () => ((await hub('composerOptions', { target, projectId })).skills as Array<{ name: string }>).map((entry) => entry.name)
+    // The owner as the caller sees one from before `projectId`.
+    const client = pair.caller.bridge!.router.client
+    const offered = client.versions.bind(client)
+    try {
+      expect(await names()).toEqual(['personal', 'deploy'])
+      const older = vi.spyOn(client, 'versions').mockImplementation(async (...args) => {
+        const versions = await offered(...args)
+        return versions && { ...versions, 'composer.options': 1 }
+      })
+      try {
+        expect(await names()).toEqual(['personal'])
+      } finally {
+        older.mockRestore()
+      }
+    } finally {
+      models.mockRestore()
+      discover.mockRestore()
+    }
+  }, 60_000)
+
   it("answers an opened folder as ok and a refused one with the owner's reason, as the New project dialog reads them", async () => {
     // The dialog reads `{ ok: true, project }` or `{ ok: false, error }`, the shape a v1 computer answers.
     expect(await hub('openProject', { target, path: folder })).toMatchObject({ ok: true, project: { id: projectId } })

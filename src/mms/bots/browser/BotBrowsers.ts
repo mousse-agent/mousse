@@ -426,8 +426,8 @@ export class BotBrowsers implements BotBrowserHost {
    * The files the person chose in this computer's own file dialog for the page's file picker
    * (`bots.browser.files`, called by the app's main process alone; `WatchedBrowser.chooseFiles`).
    */
-  async chooseFiles(botId: string, viewId: string, holdId: string, paths: string[], connectionId = 'local'): Promise<{ token: string; count: number }> {
-    return this.stateFor(botId).viewer.chooseFiles(viewId, holdId, paths, connectionId)
+  async chooseFiles(botId: string, viewId: string, holdId: string, paths: string[], connectionId = 'local', release?: () => unknown): Promise<{ token: string; count: number }> {
+    return this.stateFor(botId).viewer.chooseFiles(viewId, holdId, paths, connectionId, release)
   }
 
   /**

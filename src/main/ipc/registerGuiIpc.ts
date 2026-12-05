@@ -63,7 +63,6 @@ import { headsFromOlderService } from './gitHeadsFallback'
 import { PROJECT_ICON_EXTENSIONS, type ProjectIconChoice, type ProjectIconImage } from '../../shared/projectIcon'
 import { getComputerName } from '../../mms/computerName'
 import { createHash, randomUUID } from 'node:crypto'
-import { homedir } from 'node:os'
 import type { WarmStartCache } from '../warmStartCache'
 import type { ProfilePublicDto } from '../../shared/profiles/types'
 import type { GuiMmsController, ReadOrder, ThreadSnapshotResult } from '../mms/GuiMmsController'
@@ -130,7 +129,7 @@ import { showCopyMenu, writePngToClipboard } from '../contextMenu'
 import { setPageKeyboard } from '../zoomShortcuts'
 import { pickExecutable } from './pickExecutable'
 import { discardKeptFile, keepAttachedFile, stageBotAttachment, stageThreadAttachment } from './botAttachments'
-import { chooseBrowserViewFiles, type BrowserViewFilesDeps } from './browserViewFiles'
+import { chooseBrowserViewFiles, readFileUpTo, type BrowserViewFilesDeps } from './browserViewFiles'
 import { botBrowserWindow, type BotBrowserWindowDeps } from './botBrowserWindow'
 import { readFile, stat } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -659,11 +658,11 @@ export function registerGuiIpc(
   async function sendWithSpokenHint<T>(
     method: 'orchestrator.send' | 'bots.chat.send',
     params: Record<string, unknown>,
-    targetId: string,
     spoken?: true
   ): Promise<T> {
-    if (!spoken || isQualifiedId(targetId)) return guiMms.request<T>(method, params)
+    if (!spoken) return guiMms.request<T>(method, params)
     try {
+      // A thread or bot on another computer takes it too; one whose Mousse is older is sent the message without it.
       return await guiMms.request<T>(method, { ...params, spoken })
     } catch (error) {
       // Older daemons reject the field before admission. Retry that refusal with the same request ID.
@@ -701,7 +700,7 @@ export function registerGuiIpc(
       let value: unknown
       if (botSend?.spoken === true && typeof botSend.botId === 'string') {
         const { spoken, ...body } = botSend
-        value = await sendWithSpokenHint('bots.chat.send', body, botSend.botId, spoken)
+        value = await sendWithSpokenHint('bots.chat.send', body, spoken)
       } else {
         value = await guiMms.request(method, params)
       }
@@ -2357,12 +2356,12 @@ export function registerGuiIpc(
           ...(body.conversationBranchId ? { conversationBranchId: body.conversationBranchId } : {}),
           ...(body.continuationOfRunId ? { continuationOfRunId: body.continuationOfRunId, ...(body.acknowledgeUncertain ? { acknowledgeUncertain: true } : {}) } : {}),
           ...(body.expect ? { expect: body.expect } : {}),
-          // Steer: only this computer's threads take it; a send to another computer's thread goes without.
-          ...(body.steer && !isQualifiedId(targetThreadId) ? { steer: true, ...(body.steerRunId ? { steerRunId: body.steerRunId } : {}) } : {}),
+          // Steer goes with the message, to a thread here or on another computer (whose router sends an older one the
+          // message, then sends it now).
+          ...(body.steer ? { steer: true, ...(body.steerRunId ? { steerRunId: body.steerRunId } : {}) } : {}),
           // Opt-in: answer once the run is committed, so a caller that watches the turn is not held for all of it.
           ...(body.await === 'ack' ? { await: 'ack' } : {})
         },
-        targetThreadId,
         body.spoken
       )
       if (result.heldByPause) {
@@ -3476,8 +3475,8 @@ export function registerGuiIpc(
         throw new Error('Invalid terminal thread')
       const threadId = (named === undefined ? currentPresentation().getActiveThreadId() : named) ?? '__unbound__'
       // A terminal of no thread that names no folder (a shell on this computer in a thread of another computer, with no
-      // checkout of its repository here) starts in the home folder, not wherever the service was started.
-      const cwd = request.cwd ?? (named === null ? homedir() : undefined)
+      // checkout of its repository here) starts in the home folder: the service picks it (`pty.create`).
+      const cwd = request.cwd
       // On another computer the terminal takes the folder, command, shell arguments and variables a window names, as here
       // (that computer holds the folder to the thread's); only what is set is sent, so an older computer opens it as before.
       const remote = isQualifiedId(threadId)
@@ -4892,6 +4891,7 @@ export function registerGuiIpc(
     return {
       showOpenDialog: (options) => (win ? dialog.showOpenDialog(win, options) : dialog.showOpenDialog(options)),
       stat: (path) => stat(path),
+      readFile: readFileUpTo,
       request: ((method: string, params: unknown) => guiMms.request(method as never, params as never)) as BrowserViewFilesDeps['request']
     }
   }
