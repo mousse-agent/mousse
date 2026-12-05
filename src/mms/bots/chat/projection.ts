@@ -696,7 +696,9 @@ export class BotChatProjection {
     const chatRows = liveRows.filter((row) => row.lane === 'chat')
     const shownTurn = (rows: BotActivationRow[]) => rows.find((row) => row.status === 'running')
       ?? (paused || error ? undefined : rows.find((row) => row.status === 'queued'))
-    const chatTurn = shownTurn(chatRows.filter((row) => !unattendedChatTurn(row))) ?? shownTurn(chatRows)
+    const ownerTurn = shownTurn(chatRows.filter((row) => !unattendedChatTurn(row)))
+    const botMessageTurn = shownTurn(chatRows.filter(unattendedChatTurn))
+    const chatTurn = ownerTurn ?? botMessageTurn
     // Work that waits to go on keeps its line (with Stop): held while it waits, waiting its turn once allowed.
     const workRows = this.store.activationsIn(definition.id, ['queued', 'running', 'waiting_grant', 'paused', 'blocked'])
       .filter((row) => row.lane === 'run' && (row.status !== 'blocked' || workWaits(row)))
@@ -784,6 +786,8 @@ export class BotChatProjection {
         ...(chatTurn.offline ? { offline: true as const } : {}),
         ...(unattendedChatTurn(chatTurn) ? { fromBot: true as const, ...(chatTurn.threadId ? { threadId: chatTurn.threadId } : {}) } : {})
       } } : {}),
+      ...(ownerTurn && botMessageTurn?.status === 'running' && botMessageTurn.threadId
+        ? { botMessageChat: { activationId: botMessageTurn.id, threadId: botMessageTurn.threadId } } : {}),
       ...(work.length ? { work } : {}),
       ...(threads.length ? { threads } : {}),
       ...(watchers.length ? { watchers } : {}),

@@ -238,12 +238,10 @@ it('with thread sharing off, a Use phone and a Full phone each read the feed of 
 
   const notices = 'thr_keeper_notices'
   o.bots.setChat(KEEPER, { activationId: 'act_notice', fromBot: true, threadId: notices })
-  await vi.waitFor(() => expect(chat.read().events).toContainEqual(expect.objectContaining({
-    type: 'bots.changed', data: expect.objectContaining({ bot: expect.objectContaining({ chat: expect.objectContaining({ threadId: notices }) }) })
-  })))
+  // The whole live reply can come before the summary's debounce has run.
   o.services.orchestrator.emit('thread-message-updated', { threadId: notices, message: { id: 'msg_notice', role: 'assistant', content: 'I told the other bot' } })
   await vi.waitFor(() => expect(chat.deltas).toContainEqual({
-    type: 'bots.reply', data: { botId: KEEPER, messageId: 'msg_notice', role: 'assistant', text: 'I told the other bot', added: false }
+    type: 'bots.reply', data: { botId: KEEPER, messageId: 'msg_notice', botMessageActivationId: 'act_notice', role: 'assistant', text: 'I told the other bot', added: false }
   }))
   // A bot it does not reach answers as one that is not there.
   expect(await pocket.answer('bridge.bot.open', { botId: WRITER })).toMatchObject({ code: 'stream_unknown' })

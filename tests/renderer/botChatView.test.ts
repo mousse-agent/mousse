@@ -1351,6 +1351,26 @@ describe('a reply as it is written', () => {
     expect(live()?.textContent).toContain('Reply to the other bot.')
   })
 
+  it('brings back the latest bot-message reply when the owner’s turn finishes first', async () => {
+    const notice = { activationId: 'act_notice', threadId: 'notices1' }
+    const bot = { ...writer, chat: { ...notice, fromBot: true as const } }
+    await openWriting(bot)
+    await write('Starting the bot reply.\n\n', { id: 'notice-reply' }, notice.threadId)
+    expect(live()?.textContent).toContain('Starting the bot reply.')
+
+    fake.bots = [{ ...writer, botMessageChat: notice }]
+    await act(async () => { await useBotsStore.getState().refresh() })
+    await write('Here is the owner reply.\n\n')
+    expect(live()?.textContent).toContain('Here is the owner reply.')
+    await write('Finishing the bot reply.\n\n', { id: 'notice-reply' }, notice.threadId)
+    expect(live()?.textContent).toContain('Here is the owner reply.')
+
+    fake.bots = [bot]
+    await act(async () => { await useBotsStore.getState().refresh() })
+    await frame()
+    expect(live()?.textContent).toContain('Finishing the bot reply.')
+  })
+
   it('keeps a stored action card single while another chat reply streams and the card settles', async () => {
     await openWriting()
     await write('The comparison is ready.\n\n')

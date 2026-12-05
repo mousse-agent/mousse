@@ -73,7 +73,10 @@ const timers = new Map<string, ReturnType<typeof setTimeout>>()
  * Text updates held for the next frame, by bot. Each keeps the chat as it stood when its words came (the newest seq,
  * the turn): its message, if it is posted before the frame, comes after that and still ends it.
  */
-const held = new Map<string, Pick<LiveReply, 'messageId' | 'text' | 'afterSeq' | 'activationId' | 'fromBot'>>()
+type ReplyUpdate = Pick<LiveReply, 'messageId' | 'text' | 'afterSeq' | 'activationId' | 'fromBot'>
+const held = new Map<string, ReplyUpdate>()
+// A bot-message reply can advance on the notices thread while the owner’s turn is shown.
+const botMessageReplies = new Map<string, ReplyUpdate>()
 /** The last replies, by bot, whose message was posted or that settled: a late update of one never shows it again. */
 const finished = new Map<string, string[]>()
 const FINISHED_KEPT = 8
@@ -91,8 +94,8 @@ function notify(botId: string): void {
   for (const listener of listeners.get(botId) ?? []) listener()
 }
 
-function botOfThread(threadId: string): BotSummary | undefined {
-  return sources.bots().find((bot) => (bot.chat?.fromBot ? bot.chat.threadId : bot.homeThreadId) === threadId)
+function botMessageChatOf(bot: BotSummary) {
+  return bot.chat?.fromBot ? bot.chat : bot.botMessageChat
 }
 
 /** What of a home-thread reply the chat may show: its words, without a Stop's mark, an applet's source or the runtime's placeholder. */
@@ -196,8 +199,17 @@ function schedule(): void {
 /** A message of a thread was added or updated (`orchestrator:thread-message`, `-updated`). */
 export function noteThreadMessage(threadId: string, message: ChatMessage | undefined, added: boolean): void {
   if (!message) return
-  const bot = botOfThread(threadId)
-  if (bot) noteReply(bot, message, added)
+  for (const bot of sources.bots()) {
+    const notice = botMessageChatOf(bot)
+    if (notice?.threadId === threadId) {
+      noteBotMessageReply(bot, notice.activationId, message, added)
+      return
+    }
+    if (!bot.chat?.fromBot && bot.homeThreadId === threadId) {
+      noteReply(bot, message, added)
+      return
+    }
+  }
 }
 
 /**
@@ -208,7 +220,35 @@ export function noteBotReply(event: BotReplyEvent | undefined): void {
   if (!event?.botId || typeof event.messageId !== 'string') return
   const bot = sources.bots().find((entry) => entry.id === event.botId)
   if (!bot) return
-  noteReply(bot, { id: event.messageId, role: event.role, ...(event.kind ? { kind: event.kind } : {}), content: event.text ?? '', ...(event.timestamp ? { timestamp: event.timestamp } : {}) }, event.added)
+  const message = { id: event.messageId, role: event.role, kind: event.kind, content: event.text ?? '', timestamp: event.timestamp }
+  if (event.botMessageActivationId) noteBotMessageReply(bot, event.botMessageActivationId, message, event.added)
+  else if (!bot.chat?.fromBot) noteReply(bot, message, event.added)
+}
+
+function noteBotMessageReply(bot: BotSummary, activationId: string, message: ReplyNote, added: boolean): void {
+  if (message.hidden) return
+  const showing = bot.chat?.activationId === activationId
+  if (added && (message.role === 'user' || (message.kind !== undefined && STEP_KINDS.has(message.kind)))) {
+    if (botMessageReplies.get(bot.id)?.activationId === activationId) botMessageReplies.delete(bot.id)
+    if (showing) drop(bot.id)
+    return
+  }
+  if (!isReplyText(message) || finished.get(bot.id)?.includes(message.id)) return
+  const prior = botMessageReplies.get(bot.id)
+  const at = message.timestamp ? Date.parse(message.timestamp) : NaN
+  if (sources.messages(bot.id).some((row) => row.activationId === activationId && row.author === 'bot' && row.kind !== 'error' && Date.parse(row.at) > at)) return
+  const text = liveReplyText(message.content)
+  if (!text) {
+    if (prior?.messageId === message.id) botMessageReplies.delete(bot.id)
+    if (showing && (replies.get(bot.id)?.messageId === message.id || held.get(bot.id)?.messageId === message.id)) drop(bot.id)
+    return
+  }
+  const update: ReplyUpdate = { messageId: message.id, text, afterSeq: prior?.messageId === message.id ? prior.afterSeq : lastSeq(bot.id), activationId, fromBot: true }
+  botMessageReplies.set(bot.id, update)
+  if (showing) {
+    held.set(bot.id, update)
+    schedule()
+  }
 }
 
 function noteReply(bot: BotSummary, message: ReplyNote, added: boolean): void {
@@ -233,7 +273,7 @@ function noteReply(bot: BotSummary, message: ReplyNote, added: boolean): void {
     finish(bot.id, message.id)
     return
   }
-  const since = prior?.messageId === message.id ? prior : { afterSeq: lastSeq(bot.id), activationId: bot.chat?.activationId, fromBot: bot.chat?.fromBot }
+  const since = prior?.messageId === message.id ? prior : { afterSeq: lastSeq(bot.id), activationId: bot.chat?.activationId }
   held.set(bot.id, { ...since, messageId: message.id, text })
   schedule()
 }
@@ -259,6 +299,15 @@ export function noteBots(): void {
       }
       replies.set(botId, { ...reply, ended: true })
       timers.set(botId, setTimeout(() => settle(botId, reply.messageId), SETTLE_MS))
+    }
+  }
+  for (const [botId, update] of botMessageReplies) {
+    const bot = sources.bots().find((entry) => entry.id === botId)
+    if (!bot || answered(botId, update)) {
+      botMessageReplies.delete(botId)
+    } else if (bot.chat?.activationId === update.activationId && replies.get(botId)?.messageId !== update.messageId) {
+      held.set(botId, update)
+      schedule()
     }
   }
   for (const [botId, list] of cuts) {
@@ -309,6 +358,7 @@ export function clearBotLiveReplies(): void {
   for (const timer of timers.values()) clearTimeout(timer)
   timers.clear()
   held.clear()
+  botMessageReplies.clear()
   finished.clear()
   replies.clear()
   cuts.clear()

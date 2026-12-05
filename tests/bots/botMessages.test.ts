@@ -143,7 +143,9 @@ describe('a message to another bot', () => {
     expect(ownerChatTurn(notice.activation)).toBe(true)
 
     if (active) {
-      expect(f.bots.service.summary(alpha).chat?.activationId).toBe(active.activation.id)
+      const summary = f.bots.service.summary(alpha)
+      expect(summary.chat?.activationId).toBe(active.activation.id)
+      expect(summary.botMessageChat).toEqual({ activationId: notice.activation.id, threadId: notice.payload.threadId })
       expect(f.bots.service.chatList(alpha).live?.activationId).toBe(active.activation.id)
       expect(active.prepared.preamble).not.toContain(message)
       await finish(f, active.payload, 'completed', { text: 'One meeting.' })

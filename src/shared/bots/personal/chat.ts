@@ -270,6 +270,8 @@ export interface BotSummary {
   chainHold?: BotChainHoldView
   /** The turn shown in the chat. `fromBot` runs on the notices thread, named once it starts. */
   chat?: { activationId: string; offline?: true; fromBot?: true; threadId?: string }
+  /** A bot-message turn running beside the owner's reply. Its text stays ready until the chat can show it. */
+  botMessageChat?: { activationId: string; threadId: string }
   /** Work that runs or waits beside the chat (docs/plans/bot-always-free.md), oldest first. */
   work?: BotWorkItem[]
   /**

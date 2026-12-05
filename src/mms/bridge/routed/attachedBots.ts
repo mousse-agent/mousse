@@ -181,6 +181,7 @@ export class AttachedBots {
           this.options.emit('bots.reply', {
             botId: qualified,
             messageId: data.messageId,
+            ...(typeof data.botMessageActivationId === 'string' ? { botMessageActivationId: data.botMessageActivationId } : {}),
             role: data.role,
             ...(typeof data.kind === 'string' ? { kind: data.kind } : {}),
             ...(typeof data.text === 'string' ? { text: data.text } : {}),
