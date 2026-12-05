@@ -154,6 +154,7 @@ const HISTORY: Phrase = phrase('Changed the thread’s history', 'changed a thre
 const WORKSPACE: Phrase = phrase('Restored a workspace', 'restored a workspace', 'restored a workspace {n} times')
 const OPERATION: Phrase = phrase('Handled a Git operation in progress', 'handled a Git operation in progress', 'handled Git operations in progress {n} times')
 const SAVE: Phrase = phrase('Saved a file', 'saved a file', 'saved {n} files')
+const PAGE_FILES: Phrase = phrase('Gave files to a page in a thread’s browser', 'gave files to a page in a thread’s browser', 'gave files to pages in a thread’s browser {n} times')
 const PUBLISH: Phrase = phrase('Published a thread’s changes', 'published a thread’s changes', 'published a thread’s changes {n} times')
 const STAGE: Phrase = phrase('Changed staged files', 'changed staged files', 'changed staged files {n} times')
 const DISCARD: Phrase = phrase('Discarded changes', 'discarded changes', 'discarded changes {n} times')
@@ -287,6 +288,7 @@ const PHRASES: Record<string, Phrase> = {
   'operations.recover': OPERATION,
   'files.write': SAVE,
   'files.save': SAVE,
+  'browser.view.files': PAGE_FILES,
   'publish.start': PUBLISH,
   'git.checkout': BRANCH,
   'git.commit': COMMIT,
