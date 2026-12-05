@@ -72,15 +72,29 @@ export function readsAgain(state: ComputerModels, cause: { revision: string | un
 export interface ComputerModelsState {
   /** Each computer's models, by node. */
   byNode: Readonly<Record<string, ComputerModels>>
-  /** The skills last read for a thread there (`<node>\0<thread id there>`), with its project's own. */
-  threadSkills: Readonly<Record<string, ComposerSkill[]>>
+  /**
+   * The skills last read for a thread there, or for a new chat in one of its projects (`skillsKey`), with that project's
+   * own. Null when that computer answered without them: it could not list them.
+   */
+  threadSkills: Readonly<Record<string, ComposerSkill[] | null>>
 }
 
 const EMPTY: ComputerModelsState = { byNode: {}, threadSkills: {} }
 
 export const useComputerModelsStore = create<ComputerModelsState>(() => EMPTY)
 
-const skillsKey = (node: string, threadId: string) => `${node}\u0000${threadId}`
+/** What a composer there reads its skills for: one of its threads, or a new chat in one of its projects (ids there). */
+export interface ComputerChatScope {
+  threadId?: string
+  projectId?: string
+}
+
+/** The key of a scope's skills; none for a new chat in no project, whose skills are the computer's own. */
+function skillsKey(node: string, scope: ComputerChatScope | undefined): string | undefined {
+  if (scope?.threadId) return `${node}\u0000${scope.threadId}`
+  if (scope?.projectId) return `${node}\u0000project:${scope.projectId}`
+  return undefined
+}
 
 function dispatch(node: string, event: ComputerModelsEvent): void {
   const state = useComputerModelsStore.getState()
@@ -137,56 +151,64 @@ function failureOf(error: unknown): ComputerModelsFailure {
 }
 
 /**
- * What `node` offers a composer there, as this window holds it: for one of its threads (`threadId`, its id there) with
- * the skills last read for that thread, else a new chat's. Undefined until it has answered.
+ * What `node` offers a composer there, as this window holds it: for one of its threads or a new chat in one of its
+ * projects (`scope`, ids there) with the skills last read for it, else a new chat's. Undefined until it has answered.
  */
-export function computerComposerOptions(node: string, threadId?: string): RemoteComposerOptions | undefined {
+export function computerComposerOptions(node: string, scope?: ComputerChatScope): RemoteComposerOptions | undefined {
   const { byNode, threadSkills } = useComputerModelsStore.getState()
-  return withThreadSkills(byNode[node], threadId ? threadSkills[skillsKey(node, threadId)] : undefined)
+  const key = skillsKey(node, scope)
+  return withScopeSkills(byNode[node], key ? threadSkills[key] : undefined)
 }
 
-function withThreadSkills(state: ComputerModels | undefined, skills: ComposerSkill[] | undefined): RemoteComposerOptions | undefined {
+/**
+ * A computer's options with the skills read for a scope: those it listed, none when it could not list them (`null`),
+ * and the computer's own until the scope's are read.
+ */
+function withScopeSkills(state: ComputerModels | undefined, skills: ComposerSkill[] | null | undefined): RemoteComposerOptions | undefined {
   if (state?.kind !== 'ready') return undefined
-  return skills ? { ...state.options, skills } : state.options
+  if (skills === undefined) return state.options
+  if (skills) return { ...state.options, skills }
+  const { skills: _computers, ...rest } = state.options
+  return rest
 }
 
-/** The read on its way per profile, computer and thread: a second caller shares it. */
+/** The read on its way per profile, computer and scope: a second caller shares it. */
 const reads = new Map<string, Promise<RemoteComposerOptions>>()
 
 /**
- * Asks `node` what its composer offers now, and keeps the answer. With `threadId` (one of its threads, by its id there)
- * the skills are that thread's, its project's included; the rest is the same for every chat there. When the computer's
- * model-list revision moved while the read was on its way, it is read again.
+ * Asks `node` what its composer offers now, and keeps the answer. For one of its threads (`scope.threadId`) or a new
+ * chat in one of its projects (`scope.projectId`), by their ids there, the skills are that project's too; the rest is
+ * the same for every chat there. An answer without skills means that computer could not list them. When the
+ * computer's model-list revision moved while the read was on its way, it is read again.
  */
-export function readComputerModels(node: NodeId, threadId?: string): Promise<RemoteComposerOptions> {
+export function readComputerModels(node: NodeId, scope?: ComputerChatScope): Promise<RemoteComposerOptions> {
   const profile = useAppStore.getState().profileId
-  const key = `${profile}\u0000${node}\u0000${threadId ?? ''}`
+  const scoped = skillsKey(node, scope)
+  const key = `${profile}\u0000${scoped ?? node}`
   const pending = reads.get(key)
   if (pending) return pending
   const revision = pushedRevision(node)
+  const asked = scope?.threadId ? { threadId: scope.threadId } : scope?.projectId ? { projectId: scope.projectId } : {}
   dispatch(node, { type: 'read' })
   const read = (async () => {
     let value: Partial<Record<keyof RemoteComposerOptions, unknown>> | undefined
     try {
-      value = await window.mousse.platformRequest.request<typeof value>('bridge.hub.composerOptions', { target: node, ...(threadId ? { threadId } : {}) })
+      value = await window.mousse.platformRequest.request<typeof value>('bridge.hub.composerOptions', { target: node, ...asked })
     } catch (error) {
       if (useAppStore.getState().profileId === profile) dispatch(node, { type: 'failed', failure: failureOf(error) })
       throw error
     }
     const options = optionsOf(value)
     if (useAppStore.getState().profileId !== profile) return options
-    if (threadId) {
-      // A thread's skills are its own; a new chat there keeps the skills last read for one.
+    if (scoped) {
+      // A thread's or a project's skills are its own; a new chat there in no project keeps the computer's last read.
       const held = useComputerModelsStore.getState().byNode[node]
       const { skills, ...rest } = options
       const kept = held?.kind === 'ready' ? held.options.skills : undefined
       dispatch(node, { type: 'answered', options: { ...rest, ...(kept ? { skills: kept } : {}) }, revision })
-      const threadSkills = { ...useComputerModelsStore.getState().threadSkills }
-      if (skills) threadSkills[skillsKey(node, threadId)] = skills
-      else delete threadSkills[skillsKey(node, threadId)]
-      useComputerModelsStore.setState({ threadSkills })
+      useComputerModelsStore.setState({ threadSkills: { ...useComputerModelsStore.getState().threadSkills, [scoped]: skills ?? null } })
     } else dispatch(node, { type: 'answered', options, revision })
-    return computerComposerOptions(node, threadId) ?? options
+    return computerComposerOptions(node, scope) ?? options
   })().finally(() => {
     reads.delete(key)
     // The revision moved while the read was on its way: what came back may be older than it.
@@ -241,24 +263,28 @@ export function resetComputerModelsForTest(): void {
 }
 
 /**
- * The models another computer offers a chat that runs there (a new one, or a thread of it, `threadId` being its id
- * there, whose skills are then its project's too), from the one store. Opening reads them, and so does the window
- * coming back into focus; until that computer has answered once, `loaded` is false.
+ * The models another computer offers a chat that runs there (a new one, or a thread of it), from the one store. With
+ * `scope` (one of its threads, or the project a new chat there is drafted in, by their ids there) the skills are that
+ * project's too. Opening reads them, and so does the window coming back into focus; until that computer has answered
+ * once, `loaded` is false. Once loaded, no `skills` means that computer could not list them.
  */
-export function useComputerComposerOptions(node: NodeId | undefined, threadId?: string): RemoteComposerOptions & { loaded: boolean; models: ComputerModels['kind'] } {
+export function useComputerComposerOptions(node: NodeId | undefined, scope?: ComputerChatScope): RemoteComposerOptions & { loaded: boolean; models: ComputerModels['kind'] } {
+  const threadId = scope?.threadId
+  const projectId = scope?.projectId
   useEffect(() => {
     followComputerModels()
     if (!node) return
-    const read = () => void readComputerModels(node, threadId).catch(() => undefined)
+    const read = () => void readComputerModels(node, { threadId, projectId }).catch(() => undefined)
     read()
     // What that computer lets this device do can change while the chat is open, with no signal: coming back asks again.
     window.addEventListener('focus', read)
     return () => window.removeEventListener('focus', read)
-  }, [node, threadId])
+  }, [node, threadId, projectId])
   const state = useComputerModelsStore((store) => (node ? store.byNode[node] : undefined))
-  const skills = useComputerModelsStore((store) => (node && threadId ? store.threadSkills[skillsKey(node, threadId)] : undefined))
+  const key = node ? skillsKey(node, { threadId, projectId }) : undefined
+  const skills = useComputerModelsStore((store) => (key ? store.threadSkills[key] : undefined))
   return useMemo(() => {
-    const options = withThreadSkills(state, skills)
+    const options = withScopeSkills(state, skills)
     const models = state?.kind ?? 'unknown'
     return node && options ? { ...options, loaded: true, models } : { providers: [], defaultModel: null, loaded: false, models }
   }, [node, state, skills])

@@ -9,6 +9,8 @@ import { useActiveThreadPullRequest } from '../../hooks/useActiveThreadPullReque
 import { gitScopeFor } from '../../lib/activeProject'
 import { offlineLabel, refreshComputers, threadComputerState, UNKNOWN_COMPUTER_NAME, useComputer } from '../../lib/computers'
 import { openFileInPanel } from '../../utils/chatLinks'
+import { pathPlatform } from '../../utils/filesBrowse'
+import { isQualifiedId } from '../../../shared/threadRef'
 import { DelayedLoader } from '../ui/DelayedLoader'
 import { Modal } from '../ui/Modal'
 import { dismissToastByKey, showToast } from '../ui/Toast'
@@ -404,13 +406,14 @@ export function ChangesPanel() {
   )
   const pendingComments = references.filter((reference) => reference.kind === 'review-comment').length
 
-  // A clicked comment pill or chat edit line names its file by absolute path (or relative to the worktree).
+  // A clicked comment pill or chat edit line names its file by absolute path (or relative to the worktree), spelled as
+  // the thread's computer spells it: another computer's file names compare as its paths' style says.
   const pendingFile = threadState?.pendingFile
   useEffect(() => {
     if (!stateKey || !pendingFile || !result) return
-    const match = listedFile(result, pendingFile.path, platform)
+    const match = listedFile(result, pendingFile.path, pathPlatform(result.root, platform, Boolean(threadId && isQualifiedId(threadId))))
     useChangesStore.getState().resolvePendingFile(stateKey, match?.path ?? null)
-  }, [stateKey, pendingFile, result, platform])
+  }, [stateKey, pendingFile, result, platform, threadId])
 
   // ---- Footer and Git actions
   const counts = gitChangeCounts(status)

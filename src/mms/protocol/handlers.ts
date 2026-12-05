@@ -198,8 +198,8 @@ import { devGuiBridge } from '../devgui/DevGuiBridge'
 import { existsSync, lstatSync, mkdirSync, readFileSync, statSync } from 'node:fs'
 import { access, realpath as realpathNative } from 'node:fs/promises'
 import { FILE_ASSET_PIECE_BYTES, SAVE_TOO_LARGE_MESSAGE, saveExceedsRequest } from '../../shared/fileAssets'
-import { REPLY_IMAGE_MAX_BYTES, imageTypeOfBytes, replyImagePath, webImageAddress } from '../../shared/replyImages'
-import { replyWebImage } from '../webPictures/replyWebImage'
+import { REPLY_IMAGE_MAX_BYTES, imageTypeOfBytes, webImageAddress } from '../../shared/replyImages'
+import { replyFileImage, replyWebImage } from '../webPictures/replyWebImage'
 import { WebPictureError } from '../net-public/publicImageFetch'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
@@ -221,8 +221,8 @@ import { parseChatReference } from '../../shared/chatReferences'
 import type { ReviewFilesResult, ReviewRange, ReviewScope } from '../../shared/review'
 import { repoRelativePaths } from '../git/repoPaths'
 import { isGitRepository, listChangedFiles, readFileVersions, worktreeRange } from '../git/reviewDiff'
-import { locateTurnFile, routedTurnFileRefusal, threadWroteFile, turnFilePath } from '../git/turnFile'
-import { writtenFilePaths } from '../../shared/turnFiles'
+import { locateTurnFile, routedTurnFileCheck, threadWroteFile, turnFilePath } from '../git/turnFile'
+import { TURN_FILE_READS, writtenFilePaths, type TurnFileRead } from '../../shared/turnFiles'
 import { resolveReviewScope } from '../actions/reviewRange'
 import { deleteStep, timedDelete } from '../lifecycle/deleteTiming'
 import { BOT_FILE_MAX_WIDTH, BOT_FILE_MIN_WIDTH } from '../../shared/bots/personal/remoteFiles'
@@ -2109,8 +2109,8 @@ async function dispatchAdmitted(ctx: HandlerContext, method: string, params: unk
   if (method === 'threads.delete') {
     // One reading of the lifecycle records for the whole delete: its checks, trash and answer list them several times.
     const store = ctx.mms.threads?.lifecycleStore
-    const run = () => dispatchDelete(ctx, method, params)
-    return timedDelete('threads.delete', () => store?.withListReading ? store.withListReading(run) : run())
+    // Not named: the Git access check reads a local function by its bare name, so a `run` here would stand for every `run`.
+    return timedDelete('threads.delete', () => store?.withListReading ? store.withListReading(() => dispatchDelete(ctx, method, params)) : dispatchDelete(ctx, method, params))
   }
   return dispatchAdmittedNow(ctx, method, params)
 }
@@ -2284,6 +2284,8 @@ function readsFolder(method: string): boolean {
 async function waitForRequestFolders(ctx: HandlerContext, method: string, params: unknown, browsedRoot?: string): Promise<void> {
   if (!readsFolder(method)) return
   const folders = browsedRoot ? [browsedRoot] : requestFolders(ctx, params, !Object.hasOwn(GIT_READ_KEYS, method))
+  // A terminal of no thread that names no folder starts in the home folder (`pty.create`): wait for that one.
+  if (method === 'pty.create' && isObject(params) && params.threadId === '__unbound__' && params.cwd === undefined) folders.push(homedir())
   if (folders.length === 0) return
   const threadId = isObject(params) && typeof params.threadId === 'string' ? params.threadId : undefined
   const shutdown = ctx.mms.requestShutdownSignal
@@ -3011,10 +3013,12 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
     case 'threads.list': {
       const p = isObject(params) ? params : {}
       const projectId = asOptionalString(p.projectId)
+      // The command line's thread list asks for the other computers' threads too (a window always gets them).
+      const otherComputers = asOptionalBoolean(p.otherComputers, 'otherComputers') === true
       const { threads: inventory, version } = ctx.mms.threads.listAllThreadsVersioned()
       const threads = projectId ? ctx.mms.threads.listThreads(projectId) : inventory
       // One project's list gets only the rows of other computers that belong to that project.
-      return { threads: listedThreadsFor(ctx, threads, inventory, projectId ? { projectId } : undefined), version }
+      return { threads: listedThreadsFor(ctx, threads, inventory, projectId ? { projectId } : undefined, { otherComputers }), version }
     }
     case 'threads.get': {
       const p = isObject(params) ? params : {}
@@ -3373,8 +3377,8 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       return await readThreadFilePage(threadId, path, offset)
     }
     case 'thread.replyImage': {
-      // A picture file a reply shows by its path (`![…](C:\…\shot.png)`), in pieces. Only a source the named reply's own
-      // text shows qualifies, never a person's prompt, and the file must be a picture by its name and by its first bytes:
+      // A picture file a reply shows by its path (`![…](C:\…\shot.png)`, `<img src="C:\…\shot.png">`), in pieces. Only a
+      // source the named reply's own text shows qualifies, never a person's prompt, and the file must be a picture by its name and by its first bytes:
       // a window of another computer reads what the transcript already shows, and nothing else of this computer's disk.
       const p = isObject(params) ? params : {}
       rejectUnknownKeys(p, ['threadId', 'messageId', 'src', 'offset', 'length'])
@@ -3416,7 +3420,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         ? await ctx.mms.threads.readMessage(threadId, messageId)
         : ctx.mms.orchestrator.getMessages(threadId).find((message) => message.id === messageId)
       const path = reply?.role === 'assistant'
-        ? replyTexts(reply).map((text) => replyImagePath(text, src)).find((found) => found !== null) ?? null
+        ? replyTexts(reply).map((text) => replyFileImage(text, src)).find((found) => found !== null) ?? null
         : null
       if (!path) throw new DomainRpcError('image_not_found', 'That reply shows no such picture.', { threadId, messageId })
       return await fileCall(ctx, async () => {
@@ -4270,7 +4274,8 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       // way. Its folder is held to the thread's, as a window's is.
       const routed = ctx.connection?.bridgeCaller
       if (routed && threadId === '__unbound__') throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
-      let cwd = asOptionalString(p.cwd, 4096) ?? process.cwd()
+      // A terminal of no thread that names no folder starts in the home folder, not wherever the service was started.
+      let cwd = asOptionalString(p.cwd, 4096) ?? (threadId === '__unbound__' ? homedir() : process.cwd())
       const command = asOptionalString(p.command, 4096)
       // The quick action that opened it, by name (`RunningRegistry` tells agents what runs in it).
       const label = routed ? undefined : asOptionalString(p.label, 60)?.trim() || undefined
@@ -4441,6 +4446,18 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       }
       const scrollbacks = ctx.mms.ptyManager.getScrollbacks(threadId)
       return { scrollbacks }
+    }
+    case 'pty.agentRead': {
+      // An agent's `terminal_read` from another computer: this computer's own read, its secrets hidden here.
+      const p = isObject(params) ? params : {}
+      rejectUnknownKeys(p, ['threadId', 'terminalId', 'lines', 'before'])
+      const threadId = asString(p.threadId, 'threadId', 256)
+      if (!ctx.mms.threads.getThread(threadId)) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
+      try {
+        return ctx.mms.orchestrator.agentTerminalRead(threadId, { terminalId: p.terminalId, lines: p.lines, before: p.before })
+      } catch (error) {
+        throw error instanceof DomainRpcError ? error : new DomainRpcError('invalid_params', error instanceof Error ? error.message : String(error))
+      }
     }
     case 'pty.outputSince': {
       const p = isObject(params) ? params : {}
@@ -5545,8 +5562,9 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       // A file the thread's agent wrote, wherever it is on this computer: the changed-files summary under a turn opens
       // it as a diff against its own repository, or as a file. Read-only, and only for a path the thread's own Edit and
       // Write calls name. A window of this computer asks for any such file; another of the user's computers (a routed
-      // call, as a person there) never for one on a network share, in a folder of sign-ins and keys, or in Mousse's data
-      // folders outside the thread's own folder (`routedTurnFileRefusal`). The CLI and agents' shells are refused.
+      // call, as a person there) never for one on a network share, in Git's own folder, in a folder of sign-ins and keys,
+      // or in Mousse's data folders outside the thread's own folder (`routedTurnFileCheck`), and a plain file's content
+      // only while it is still the file that check approved. The CLI and agents' shells are refused.
       const p = isObject(params) ? params : {}
       const routed = ctx.connection?.clientType === 'bridge' && ctx.connection.bridgeCaller !== undefined
       if (!routed && (!isLocalWindow(ctx) || ctx.connection?.bridgeCaller))
@@ -5554,6 +5572,9 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const lookup = threadLookupContext(ctx, p)
       const requested = asString(p.path, 'path', 4096)
       if (requested.includes('\0')) throw new DomainRpcError('invalid_params', 'That is not a file path.')
+      // How much comes back: without `read` a diff's two sides; `exists` only whether it is there; `file` also a plain file's content.
+      if (p.read !== undefined && !TURN_FILE_READS.includes(p.read as TurnFileRead)) throw new DomainRpcError('invalid_params', 'read must be exists or file')
+      const read = p.read as TurnFileRead | undefined
       let folder: string | null = null
       try {
         folder = projectRootContext(ctx, { threadId: lookup.threadId })
@@ -5565,11 +5586,13 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const written = writtenFilePaths(ctx.mms.orchestrator.getMessagesForPersistence(lookup.threadId))
       if (!threadWroteFile(written, path, folder))
         throw new DomainRpcError('forbidden', 'Only a file this thread’s agent wrote opens here')
+      let approved: string | undefined
       if (routed) {
-        const refusal = await routedTurnFileRefusal(path, { folder, dataFolders: [ctx.mms.getHomeDir(), ctx.mms.getProfileHomeDir()] })
-        if (refusal) throw new DomainRpcError('forbidden', refusal)
+        const checked = await routedTurnFileCheck(path, { folder, dataFolders: [ctx.mms.getHomeDir(), ctx.mms.getProfileHomeDir()] })
+        if ('refusal' in checked) throw new DomainRpcError('forbidden', checked.refusal)
+        approved = checked.approved
       }
-      return await locateTurnFile(path)
+      return await locateTurnFile(path, read, approved)
     }
     case 'actions.undoLatest': {
       const p = isObject(params) ? params : {}

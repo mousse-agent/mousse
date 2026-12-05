@@ -20,6 +20,8 @@ import {
 import type { NodeDelegation, NodeId, Roster } from '../../../shared/net'
 import { isId } from '../../../shared/net'
 import { routedFilesSupport, type RoutedFilesSupport } from '../../../shared/bridge/threadFiles'
+import { REPLY_IMAGE_MARKUP_SINCE } from '../../../shared/replyImages'
+import { computerFailureKind } from '../../../shared/bridge/computerErrors'
 import { parseQualifiedId, qualifyId } from '../../../shared/threadRef'
 import type { MmsProfileServices } from '../../MmsProfileServices'
 import type { NetService } from '../../net/NetService'
@@ -33,6 +35,7 @@ import type { MergedLists } from './mergedLists'
 import {
   computerNeedsUpdate,
   computerOffline,
+  computerOutdated,
   mixedComputers,
   notAvailableRemotely,
   onlyThisComputer,
@@ -44,7 +47,7 @@ import { RoutedClient, type RoutedClientDeps } from './RoutedClient'
 import { RoutedStager } from './stager'
 import { AttachedThreads } from './attachedThreads'
 import { AttachedTerminals } from './attachedTerminals'
-import { threadViewOutdated, type RemoteThreadViews } from './remoteThreadViews'
+import { pageFilesOutdated, threadViewOutdated, type RemoteThreadViews } from './remoteThreadViews'
 import { isCount, isWatchId, pageSize } from '../../browser/viewer/watchedParams'
 import type { PeerDirectory } from '../peers'
 
@@ -127,8 +130,8 @@ export interface ThreadRouterOptions {
  * Sends a call that names a thread or project of another of the user's computers to the computer that
  * runs it, and brings back what it answers as if this computer had run it.
  *
- * It serves windows only (`gui` connections): the CLI and the agents of this computer never route, so
- * an agent cannot act on another computer's threads through the daemon of this one. A call names its
+ * It serves a person on this computer: a window (`gui`) or the command line (`cli`, `routesForPerson`). The agents of
+ * this computer never route through it, so an agent cannot act on another computer's threads as the person. A call names its
  * computer by qualified ids (`<node>:<thread>`); a call that names two computers, or one and this
  * one, is refused. The call is a row of the routed table, so it reaches only what the owner offers.
  */
@@ -286,6 +289,12 @@ export class ThreadRouter implements ThreadRouterPort {
       owner[ROUTED_SEND_WINDOW_KEY] = ctx.connection.capabilities.has(FIRST_SEND_BINDING_CAPABILITY) ? 'binds' : 'older'
     // A held chain's answer is a person's at a window only: the owner takes a routed one only with this mark.
     if (method === 'threads.chainHold' && fromWindow) owner[ROUTED_SEND_WINDOW_KEY] = 'person'
+    // Files for a page of the thread's browser there: an older computer, which takes none, is said to need an update
+    // before any of them is uploaded.
+    if (method === 'browser.view.files') {
+      const versions = await this.client.versionsOrRefusal(node, ctx.connection?.lifetime)
+      if (versions?.[method] === undefined) throw pageFilesOutdated(computer)
+    }
 
     if (method === 'thread.snapshot') {
       const threadId = owner.threadId as string
@@ -307,6 +316,9 @@ export class ThreadRouter implements ThreadRouterPort {
         )
       }
 
+    // A person's Steer to an owner from before it goes with the message: the client sends the message without it (told
+    // here, as it decides, so the send keeps its place among the thread's sends), and it is then sent now (below).
+    let steerAfterSend = false
     const progress = GIT_PROGRESS.has(method) ? this.followGit(ctx, owner) : undefined
     if (progress) await this.attached.channel(node).catch(() => undefined)
     // A terminal's tab may close while this call is out: its reply then does not start reading the terminal again.
@@ -316,18 +328,26 @@ export class ThreadRouter implements ThreadRouterPort {
       raw = await this.client.call(node, method, owner, {
         idem: this.idemOf(method, params),
         // The window that asked going away (or switching profile) ends the call.
-        ...(ctx.connection?.lifetime ? { signal: ctx.connection.lifetime } : {})
+        ...(ctx.connection?.lifetime ? { signal: ctx.connection.lifetime } : {}),
+        ...(method === 'orchestrator.send' && owner.steer === true ? { onDropped: (keys: readonly string[]) => { steerAfterSend = keys.includes('steer') } } : {})
       })
     } catch (error) {
       progress?.end()
       // A terminal that is not there any more has nothing left to read.
       if ((method === 'pty.kill' || method === 'pty.bot.kill') && error instanceof DomainRpcError && error.code === 'pty_not_found')
         this.terminals.forget(node, owner.ptyId as string)
+      // A picture the window draws from the reply, which the computer says the reply does not show: one from before it
+      // read HTML and reference-style pictures. It is to be updated, not a file that is gone.
+      if (method === 'thread.replyImage' && error instanceof DomainRpcError && error.code === 'image_not_found') {
+        const version = (await this.client.versionsOrRefusal(node, ctx.connection?.lifetime).catch(() => undefined))?.[method]
+        if (version !== undefined && version < REPLY_IMAGE_MARKUP_SINCE) throw computerOutdated(this.computer(node), method)
+      }
       throw error
     } finally {
       progress?.release()
     }
     progress?.end()
+    if (steerAfterSend) raw = await this.sendQueuedNow(ctx, node, owner.threadId as string, raw)
     if (method.startsWith('pty.')) this.readTerminals(node, method, row, owner, raw, fence)
     // A person's send from here moves the thread to the front of its group, as it does on its own computer.
     if (SENDS.has(method) && typeof params.threadId === 'string') this.lists?.noteSent(params.threadId)
@@ -398,8 +418,8 @@ export class ThreadRouter implements ThreadRouterPort {
     for (const [key, value] of Object.entries(given)) {
       if (value === undefined || key === 'node') continue
       if (LOCAL_BINDING_KEYS.includes(key)) continue
-      // A window labels a send `gui`; the owner decides the source of a routed call itself.
-      if (key === 'source' && value === 'gui') continue
+      // A window labels a send `gui` and the command line `cli`; the owner decides the source of a routed call itself.
+      if (key === 'source' && (value === 'gui' || value === 'cli')) continue
       // How many messages the app opens a thread with. A routed thread's snapshot comes from the stream this
       // computer reads (`AttachedThreads.snapshot`), which already holds the newest messages; older ones page in.
       if (key === 'newest' && method === 'thread.snapshot') continue
@@ -556,6 +576,30 @@ export class ThreadRouter implements ThreadRouterPort {
       })
   }
 
+  // ------------------------------------------------------------------ steer with a message
+
+  /**
+   * After a Steer's message went to an older owner without it: the message it queued is sent now, into the running turn
+   * or first. One the owner started as a turn of its own needs nothing. The send's answer is kept as the owner gave it,
+   * with what became of Send now: `steerApplied` (as a send with Steer says it), `steerRefused` (its reason; the message
+   * waits in the queue) or `steerUncertain` (no answer: it may have been sent now).
+   */
+  private async sendQueuedNow(ctx: HandlerContext, node: NodeId, threadId: string, sent: unknown): Promise<unknown> {
+    if (!isRecord(sent) || sent.queued !== true || sent.steerApplied === true || !isRecord(sent.queueItem)) return sent
+    const itemId = sent.queueItem.id
+    if (typeof itemId !== 'string' || !itemId) return sent
+    try {
+      const now = await this.client.call(node, 'queue.promoteToSteer', { threadId, itemId }, ctx.connection?.lifetime ? { signal: ctx.connection.lifetime } : {})
+      return isRecord(now) && now.ok === true
+        ? { ...sent, steerApplied: true }
+        : { ...sent, steerRefused: 'The reply could not take that steer, so it was queued instead.' }
+    } catch (error) {
+      const kind = computerFailureKind(error)
+      if (kind === 'uncertain' || kind === 'no_answer') return { ...sent, steerUncertain: true }
+      return { ...sent, steerRefused: error instanceof Error && error.message ? error.message : 'The reply could not take that steer, so it was queued instead.' }
+    }
+  }
+
   // ------------------------------------------------------------------ files on a message
 
   /** What a message to a thread of `node` may carry as files, from the versions it advertises (read once per session). */
@@ -601,6 +645,11 @@ export class ThreadRouter implements ThreadRouterPort {
     this.lists?.noteOpened(threadId)
     await this.attached.focus(lease, ref.node as NodeId, ref.id)
     return { routed: true, focused: true }
+  }
+
+  inViewOf(connectionId: string, threadId: string): boolean {
+    const ref = parseQualifiedId(threadId)
+    return !!ref && this.attached.holds(connectionId, ref.node as NodeId, ref.id)
   }
 
   connectionClosed(id: string): void {

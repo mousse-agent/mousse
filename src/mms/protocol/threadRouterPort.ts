@@ -27,6 +27,11 @@ export interface ThreadRouterPort {
     focused: boolean
   ): Promise<{ routed: boolean; focused: boolean }>
   /**
+   * Whether the connection `connectionId` holds the thread of another computer `threadId` (`<node>:<id>`) in view
+   * (`focus`). The command line is sent that thread's events only while it does.
+   */
+  inViewOf?(connectionId: string, threadId: string): boolean
+  /**
    * What a message to a thread of computer `node` may carry as files, from the versions it advertises: a window asks
    * before a send, so a file that computer refuses is said before anything is set up or uploaded.
    */

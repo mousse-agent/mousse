@@ -160,8 +160,11 @@ export interface OwnerHold {
    */
   connectionId: string
   retired: Set<string>
-  /** Files this computer's file dialog answered for the page's picker, by one-time token (`chooseFiles`). */
-  files: Map<string, string[]>
+  /**
+   * Files the person chose for the page's picker, by one-time token (`chooseFiles`), and what to do with files kept only
+   * for it when the token goes unused (another computer's, sent here: `release` removes them).
+   */
+  files: Map<string, { paths: string[]; release?: () => unknown }>
   /** The tab the person took: their input goes to it alone, wherever the agent's runs are. */
   tabId?: string
   /** Whether the view runs on a Mac: its Command is the page's Control when the page is not on one. */
@@ -275,6 +278,18 @@ export function heldElsewhere(): BrowserAutomationError {
 }
 
 /** A view tries to use a hold it no longer has (given back, ended, or taken in another window). */
+/** A hold's chosen files that were never used: those kept only for it are removed, and none counts any more. */
+function dropFiles(hold: { files: Map<string, { release?: () => unknown }> }): void {
+  for (const { release } of hold.files.values()) {
+    try {
+      void Promise.resolve(release?.()).catch(() => undefined)
+    } catch {
+      // Removing them is best effort: the folder's sweep removes what is left.
+    }
+  }
+  hold.files.clear()
+}
+
 function holdEnded(): BrowserAutomationError {
   return new BrowserAutomationError({ code: 'hold_ended', message: 'You don\'t hold this browser now.' })
 }
@@ -670,13 +685,8 @@ export class WatchedBrowser {
    * file). Answers a one-time token the view sends as its `files` input; only the latest one counts,
    * and none outlives the hold. The paths are never logged.
    */
-  async chooseFiles(viewId: string, holdId: string, paths: string[], connectionId = 'local'): Promise<{ token: string; count: number }> {
-    const hold = this.hold
-    if (!hold || !this.claim(hold, viewId, holdId, connectionId)) throw holdEnded()
-    const chooser = this.chooser
-    if (!chooser || this.follow !== hold.tabId) throw new BrowserAutomationError({ code: 'not_actionable', message: 'The page is not asking for a file now.' })
-    if (paths.length > 1 && !chooser.multiple) throw new BrowserAutomationError({ code: 'too_large', message: 'The page takes one file here.' })
-    if (!paths.length || paths.length > MAX_WATCHED_BROWSER_FILES) throw new BrowserAutomationError({ code: 'too_large', message: WATCHED_BROWSER_FILES_LIMIT_TEXT })
+  async chooseFiles(viewId: string, holdId: string, paths: string[], connectionId = 'local', release?: () => unknown): Promise<{ token: string; count: number }> {
+    const hold = this.filesHold(viewId, holdId, paths.length, connectionId)
     let total = 0
     for (const path of paths) {
       if (!isAbsolute(path) || path.includes('\0')) throw new BrowserAutomationError({ code: 'invalid_action', message: 'A chosen file has no place on this computer.' })
@@ -685,11 +695,32 @@ export class WatchedBrowser {
       total += info.size
     }
     if (total > MAX_WATCHED_BROWSER_FILES_BYTES) throw new BrowserAutomationError({ code: 'too_large', message: WATCHED_BROWSER_FILES_LIMIT_TEXT })
+    // The hold may have ended while the files were looked at.
+    if (this.hold !== hold) throw holdEnded()
     const token = `files_${randomUUID()}`
     // One picker, one answer: a token chosen before no longer counts.
-    hold.files.clear()
-    hold.files.set(token, [...paths])
+    dropFiles(hold)
+    hold.files.set(token, { paths: [...paths], ...(release ? { release } : {}) })
     return { token, count: paths.length }
+  }
+
+  /**
+   * Throws unless `count` files may be chosen now for the page's picker under this hold: the hold is the caller's, the
+   * page asks for files on its tab, and takes that many. Files sent from another computer are checked with it before
+   * they are kept here; `chooseFiles` checks again.
+   */
+  checkFiles(viewId: string, holdId: string, count: number, connectionId = 'local'): void {
+    this.filesHold(viewId, holdId, count, connectionId)
+  }
+
+  private filesHold(viewId: string, holdId: string, count: number, connectionId: string): OwnerHold {
+    const hold = this.hold
+    if (!hold || !this.claim(hold, viewId, holdId, connectionId)) throw holdEnded()
+    const chooser = this.chooser
+    if (!chooser || this.follow !== hold.tabId) throw new BrowserAutomationError({ code: 'not_actionable', message: 'The page is not asking for a file now.' })
+    if (count > 1 && !chooser.multiple) throw new BrowserAutomationError({ code: 'too_large', message: 'The page takes one file here.' })
+    if (!count || count > MAX_WATCHED_BROWSER_FILES) throw new BrowserAutomationError({ code: 'too_large', message: WATCHED_BROWSER_FILES_LIMIT_TEXT })
+    return hold
   }
 
   /** An older app's Take over (`owner`) or Give back (`bot`): a hold of that window's connection. */
@@ -917,7 +948,7 @@ export class WatchedBrowser {
   private async finishHold(hold: OwnerHold, end: HoldEndReason, options: { keepControl?: boolean }): Promise<void> {
     hold.lease?.clear()
     hold.lease = undefined
-    hold.files.clear()
+    dropFiles(hold)
     await hold.channel.close('not-held', end === 'taken' ? 'Held in another window' : end === 'replaced' ? 'You took the browser over again' : 'You gave the browser back')
     // The window lasts as long as its hold: it closes first, while the person still holds the browser.
     if (this.windowed) await this.shutWindow()
@@ -962,7 +993,7 @@ export class WatchedBrowser {
     this.hold = undefined
     hold.lease?.clear()
     hold.lease = undefined
-    hold.files.clear()
+    dropFiles(hold)
     void hold.channel.close('not-held', 'The browser closed')
     this.wakeFree()
   }
@@ -1011,7 +1042,8 @@ export class WatchedBrowser {
     let input: BrowserHumanInput
     if (sent.input.kind === 'files') {
       const token = sent.input.token
-      const paths = token ? hold.files.get(token) : []
+      // Used: the files stay, since the page reads them when it uploads (a week's sweep removes ones sent from elsewhere).
+      const paths = token ? hold.files.get(token)?.paths : []
       if (token) hold.files.delete(token)
       if (!paths) return refused('failed', 'Choose the file again')
       input = { kind: 'files', paths }
