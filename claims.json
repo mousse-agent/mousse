@@ -266,6 +266,24 @@
       ],
       "claimedAt": "2026-12-05T12:18:54.302Z",
       "expiresAt": "2026-12-05T14:18:54.302Z"
+    },
+    {
+      "task": "remote-turn-changed-files",
+      "session": "Animatrix-10250e",
+      "machine": "Animatrix",
+      "branch": "remote-turn-changed-files",
+      "paths": [
+        "src/renderer/chat/components/agent-elements/turn-edit-summary.tsx",
+        "src/renderer/chat/components/agent-elements/turn-recorded-files.ts",
+        "src/renderer/components/changes/turnFileOpen.ts",
+        "src/renderer/components/changes/TurnFileDiff.tsx",
+        "src/renderer/components/changes/turnFileHandoff.ts",
+        "src/mms/git/turnFile.ts",
+        "src/shared/turnFiles.ts",
+        "src/mms/protocol/handlers.ts"
+      ],
+      "claimedAt": "2026-12-05T14:20:11.934Z",
+      "expiresAt": "2026-12-05T16:20:11.934Z"
     }
   ]
 }
