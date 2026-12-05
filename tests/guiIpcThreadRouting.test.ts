@@ -3,6 +3,8 @@ import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mkdtempSync, rmSync } from 'node:fs'
+import { AsyncLocalStorage } from 'node:async_hooks'
+import { EventEmitter } from 'node:events'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -12,6 +14,8 @@ const handlers = vi.hoisted(() => new Map<string, (event: unknown, ...args: unkn
 const windows = vi.hoisted(() => [] as Array<{ isDestroyed: () => boolean; webContents: { id: number; send: (channel: string, data: unknown) => void } }>)
 /** Where main keeps its own files (`app.getPath('userData')`): copies of other computers' attached files go there. */
 const userData = vi.hoisted(() => ({ path: '' }))
+/** What answers `mousse-media://` requests: a video player's reads arrive there, outside any window's call. */
+const mediaProtocol = vi.hoisted(() => ({ handle: undefined as undefined | ((request: Request) => Promise<Response>) }))
 
 vi.mock('electron', () => ({
   ipcMain: { handle: (channel: string, handler: Handler) => { handlers.set(channel, handler) }, removeHandler: () => undefined, removeAllListeners: () => undefined, on: () => undefined },
@@ -23,7 +27,7 @@ vi.mock('electron', () => ({
   clipboard: {},
   nativeTheme: { on: () => undefined },
   screen: { on: () => undefined, getAllDisplays: () => [] },
-  session: {},
+  session: { defaultSession: { protocol: { handle: (_scheme: string, handle: (request: Request) => Promise<Response>) => { mediaProtocol.handle = handle } } } },
   webContents: {}
 }))
 
@@ -83,12 +87,14 @@ const guiMms = {
   getBaseBinding: () => undefined
 }
 
+/** The window every `invoke` comes from: open, on its first page. */
+const windowSender = Object.assign(new EventEmitter(), { id: 1, isDestroyed: () => false })
 const invoke = (channel: string, ...args: unknown[]): Promise<unknown> => {
   const handler = handlers.get(channel)
   if (!handler) throw new Error(`No handler for ${channel}`)
   // As the window receives what main answered: Electron passes only the message of a thrown error, and the preload
   // throws a failure main answered with its code and details.
-  return Promise.resolve(handler({ sender: { id: 1 } }, ...args)).then(ipcResult, (error: unknown) => {
+  return Promise.resolve(handler({ sender: windowSender }, ...args)).then(ipcResult, (error: unknown) => {
     throw new Error(`Error invoking remote method '${channel}': ${String(error)}`)
   })
 }
@@ -1129,5 +1135,75 @@ describe('the Files tab of a thread on another computer', () => {
     expect(sent('files.read')[0].params).toMatchObject({ threadId: 'local-thread', path: 'notes.txt', bindRoot: true, expectedRoot: '/work' })
     expect(sent('files.writeDirect')[0].params).toMatchObject({ threadId: 'local-thread', path: 'notes.txt', content: 'changed', expectedRoot: '/work' })
     expect(sent('files.save')).toEqual([])
+  })
+})
+
+describe('a video streamed over mousse-media', () => {
+  // The window's own connection reads the profile it is bound to; main's own connection reads the default profile.
+  const work = Buffer.from('the work profile video')
+  const base = Buffer.from('THE DEFAULT PROFILE!!!')
+  const asWindow = new AsyncLocalStorage<number>()
+  let binding: ReturnType<typeof vi.spyOn>
+  const opened: Array<ReturnType<typeof windowOf>> = []
+  const windowOf = (id: number) => {
+    let destroyed = false
+    const sender = Object.assign(new EventEmitter(), { id, isDestroyed: () => destroyed, destroy: () => { destroyed = true; sender.emit('destroyed') } })
+    opened.push(sender)
+    return sender
+  }
+  const open = (sender: { id: number }, path = 'clip.mp4'): Promise<{ url: string }> =>
+    Promise.resolve(handlers.get('fs:openMediaUrl')!({ sender }, path, 'project-1')).then(ipcResult) as Promise<{ url: string }>
+  const play = (url: string, method = 'GET') => mediaProtocol.handle!(new Request(url, { method }))
+  const reads = () => sent('files.readAsset').length
+  beforeEach(() => {
+    vi.spyOn(guiMms, 'runWithSender').mockImplementation(((sender: { id: number }, run: () => unknown) => asWindow.run(sender.id, run)) as never)
+    request.mockImplementation(async (method: string, params?: unknown) => {
+      calls.push({ method, params })
+      const file = asWindow.getStore() === undefined ? base : work
+      const { offset, length } = params as { offset: number; length: number }
+      return { mimeType: 'video/mp4', size: file.length, mtimeMs: 5, data: file.subarray(offset, offset + length).toString('base64') }
+    })
+    binding = vi.spyOn(guiMms, 'getWindowBindingForSender').mockReturnValue({ profileId: 'work', epoch: 1 } as never)
+  })
+  afterEach(() => { for (const sender of opened.splice(0)) sender.destroy() })
+
+  it('plays the bytes of the profile the window is bound to, while the window stays on that profile', async () => {
+    const { url } = await open(windowOf(101))
+    const bytesOf = async (response: Response) => Buffer.from(await response.arrayBuffer())
+    expect(await bytesOf(await play(url))).toEqual(work)
+    // A new binding of the same profile (a reopened connection, or switching away and back) keeps it playing.
+    binding.mockReturnValue({ profileId: 'work', epoch: 2 } as never)
+    expect(await bytesOf(await play(url))).toEqual(work)
+    // A piece that comes back after the window switched to another profile is not handed over.
+    let answer: (() => void) | undefined
+    const answered = request.getMockImplementation()!
+    request.mockImplementationOnce(async (method: string, params?: unknown) => {
+      await new Promise<void>((resolve) => { answer = resolve })
+      return answered(method, params)
+    })
+    const body = bytesOf(await play(url))
+    await vi.waitFor(() => expect(answer).toBeDefined())
+    binding.mockReturnValue({ profileId: 'home', epoch: 3 } as never)
+    answer!()
+    await expect(body).rejects.toThrow()
+  })
+
+  it('pushes no playing video out for a window that closed while its own was opening', async () => {
+    const watching = windowOf(102)
+    const { url: first } = await open(watching)
+    for (let index = 1; index < 64; index++) await open(watching)
+    const leaving = windowOf(103)
+    let answer: (() => void) | undefined
+    const answered = request.getMockImplementation()!
+    request.mockImplementationOnce(async (method: string, params?: unknown) => {
+      await new Promise<void>((resolve) => { answer = resolve })
+      return answered(method, params)
+    })
+    const opening = open(leaving)
+    await vi.waitFor(() => expect(answer).toBeDefined())
+    leaving.destroy()
+    answer!()
+    await expect(opening).rejects.toMatchObject({ code: 'media_caller_gone' })
+    expect((await play(first, 'HEAD')).status).toBe(200)
   })
 })
