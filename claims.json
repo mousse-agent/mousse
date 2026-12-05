@@ -2,24 +2,6 @@
   "version": 1,
   "claims": [
     {
-      "task": "issue-2202-cli-remote-threads",
-      "session": "Animatrix-deab07",
-      "machine": "Animatrix",
-      "branch": "issue-2202-cli-remote-threads",
-      "paths": [
-        "src/cli/commands/chat.ts",
-        "src/cli/interactive",
-        "src/cli/commands/approvals.ts",
-        "src/cli/help.ts",
-        "docs/CLI.md",
-        "src/mms/bridge/routed/ThreadRouter.ts",
-        "src/mms/protocol/threadVisibility.ts",
-        "src/shared/threadSelection.ts"
-      ],
-      "claimedAt": "2026-12-05T14:10:15.908Z",
-      "expiresAt": "2026-12-05T16:10:15.908Z"
-    },
-    {
       "task": "issue-2202-fork-remote",
       "session": "Animatrix-5dc5ed",
       "machine": "Animatrix",
@@ -43,21 +25,6 @@
       ],
       "claimedAt": "2026-12-04T13:27:54.182Z",
       "expiresAt": "2026-12-04T15:27:54.182Z"
-    },
-    {
-      "task": "issue-2706-browser-pip-extract",
-      "session": "Animatrix-62890a",
-      "machine": "Animatrix",
-      "branch": "issue-2706-browser-pip-extract",
-      "paths": [
-        "src/renderer/components/bots/BotBrowser.tsx",
-        "src/renderer/components/bots/botBrowser.css",
-        "src/renderer/components/browser/BrowserPreview.tsx",
-        "src/renderer/components/browser/browserPreview.css",
-        "tests/renderer/botBrowserView.test.ts"
-      ],
-      "claimedAt": "2026-12-04T12:58:58.598Z",
-      "expiresAt": "2026-12-04T14:58:58.598Z"
     },
     {
       "task": "issue-2706-browser-session-ownership",
