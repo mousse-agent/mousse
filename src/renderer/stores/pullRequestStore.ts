@@ -19,6 +19,7 @@ import {
 import type { GitPullRequestLookup } from '../../shared/types'
 import { errorText, ipcErrorLine } from '../lib/errorText'
 import { failureReason } from '../lib/githubSignIn'
+import { errorCodeOf } from '../lib/threadSetup'
 import { anyTurnEnded } from '../lib/turnEnded'
 import { useAppStore } from './appStore'
 
@@ -306,13 +307,19 @@ async function readViewed(viewed: ViewedPullRequest, force: boolean): Promise<Pu
   }
 }
 
+/** What the thread's computer answers when it will not read the pull request for that thread at all. */
+const OWNER_REFUSALS = new Set(['pull_request_not_linked', 'thread_not_found'])
+
 async function fetchViewedInto(viewed: ViewedPullRequest, force: boolean): Promise<void> {
   const key = viewedPullRequestKey(viewed)
   try {
     const detail = await readViewed(viewed, force)
     setViewedDetailEntry(key, { detail, error: null, fetchedAt: Date.now() })
   } catch (error) {
-    const previous = useGitPullRequestStore.getState().viewedDetails[key]?.detail ?? null
+    // The thread's computer refusing it outright (no message of the thread links it any more, or the thread is gone)
+    // takes back what an earlier read there showed; any other failure keeps it on screen with the error.
+    const refused = Boolean(viewed.threadId) && OWNER_REFUSALS.has(errorCodeOf(error) ?? '')
+    const previous = refused ? null : useGitPullRequestStore.getState().viewedDetails[key]?.detail ?? null
     const message = ipcErrorLine(error).replace(/^[A-Za-z]*Error:\s*/, '')
     setViewedDetailEntry(key, { detail: previous, error: message || 'Could not read the pull request.', errorReason: failureReason(error), fetchedAt: Date.now() })
   }

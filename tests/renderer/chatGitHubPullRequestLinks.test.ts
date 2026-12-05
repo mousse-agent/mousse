@@ -12,7 +12,7 @@ import { Markdown } from '../../src/renderer/chat/components/agent-elements/mark
 import { MainViewTabs } from '../../src/renderer/components/MainViewTabs'
 import { PullRequestPanel } from '../../src/renderer/components/PullRequestPanel'
 import { useAppStore } from '../../src/renderer/stores/appStore'
-import { useGitPullRequestStore } from '../../src/renderer/stores/pullRequestStore'
+import { refreshViewedPullRequest, useGitPullRequestStore } from '../../src/renderer/stores/pullRequestStore'
 import { parseGitHubPullRequestUrl } from '../../src/renderer/utils/chatLinks'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -253,5 +253,20 @@ describe('a pull request link in a thread of another computer', () => {
     await clickLink()
     await vi.waitFor(() => expect(host.textContent).toContain('Your GitHub sign-in there cannot read acme/private.'))
     expect(host.textContent).not.toContain('Not found here.')
+  })
+
+  it.each([
+    ['refuses it for that thread', 'pull_request_not_linked', false],
+    ['no longer has the thread', 'thread_not_found', false],
+    ['is offline', undefined, true]
+  ] as const)('after a read there, a later read when that computer %s and this one cannot read it either keeps the earlier one: %s', async (_name, code, keeps) => {
+    await clickLink()
+    await vi.waitFor(() => expect(host.textContent).toContain('PR 7 in acme/private'))
+    viewMock.mockImplementation(async (_asked: PullRequestIdentity, _force?: boolean, threadId?: string) => {
+      throw threadId ? Object.assign(new Error('Refused there.'), code ? { code } : {}) : new Error('Not found here.')
+    })
+    await act(async () => { await refreshViewedPullRequest({ ...identity, threadId: remoteThread }, { force: true }) })
+    await vi.waitFor(() => expect(host.textContent).toContain('Refused there.'))
+    expect(host.textContent?.includes('PR 7 in acme/private')).toBe(keeps)
   })
 })

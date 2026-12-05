@@ -244,6 +244,9 @@ describe('a folder waiting for a permission prompt', () => {
     await expect(dispatchMethod(ctx, 'queue.list', { threadId: thread.id })).resolves.toBeDefined()
     await expect(dispatchMethod(ctx, 'orchestrator.isTurnActive', { threadId: thread.id })).resolves.toBeDefined()
     await expect(dispatchMethod(ctx, 'threads.rename', { threadId: thread.id, name: 'Renamed' })).resolves.toBeDefined()
+    // A pull request read by its identity for the thread (a link another computer opens) reads no folder of the project.
+    await expect(dispatchMethod(ctx, 'pullRequests.view', { threadId: thread.id, host: 'github.com', nameWithOwner: 'acme/app', number: 7 }))
+      .rejects.toMatchObject({ code: 'pull_request_not_linked' })
     expect(await settledSoon(waiting)).toBe(false)
     // Once the prompt is answered, the waiting request finishes.
     answer()

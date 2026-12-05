@@ -55,7 +55,7 @@ import { PROVIDER_STT_MAX_BYTES } from '../../shared/dictation'
 import { PROVIDER_TTS_MAX_CHARS } from '../../shared/readAloud'
 import type { ExternalEffect, ThreadAction } from '../../shared/threadActions'
 import type { ThreadWorkspaceMetadata } from '../../shared/workspace'
-import { relinked, sameLinkedPullRequest, type GitPullRequestInfo, type PullRequestDetail, type PullRequestIdentity, type PullRequestMergeMethod, type PullRequestPushTarget, type PullRequestWatchMode, type RepositoryIdentity, type ThreadPullRequestLink } from '../../shared/pullRequests'
+import { parsePullRequestReference, relinked, sameLinkedPullRequest, type GitPullRequestInfo, type PullRequestDetail, type PullRequestIdentity, type PullRequestMergeMethod, type PullRequestPushTarget, type PullRequestWatchMode, type RepositoryIdentity, type ThreadPullRequestLink } from '../../shared/pullRequests'
 import { PULL_REQUEST_EXISTS, PullRequestReadError } from '../git/GitHubCodeHost'
 import { PullRequestThreadError, PullRequestThreadService } from '../git/PullRequestThreadService'
 import { PullRequestWatchError } from '../git/PullRequestWatchService'
@@ -1021,19 +1021,26 @@ function replyTexts(message: ChatMessage): string[] {
   return texts
 }
 
+/** A web address in a message's text; what follows it in prose or Markdown (`.`, `)`, `]`, `*`) is cut off after. */
+const MESSAGE_URL = /https?:\/\/[^\s<>"'`]+/gi
+const URL_TAIL = /[.,;:!?)\]}*_>]+$/
+
 /**
- * Whether a message of the thread links the pull request (`https://<host>/<owner>/<repo>/pull/<number>`, any case, also
- * with `www.`), in its text or a text part. A routed `pullRequests.view` reads only such a pull request with this
- * computer's GitHub login, so another computer reads nothing through it that the thread does not already point at.
+ * Whether a message of the thread links the pull request, in its text or a text part: an address there that parses
+ * (`parsePullRequestReference`, as the window parses the link it opens) to the same host, `owner/repo` (any case) and
+ * number. A page or comment of it counts; an address whose normalized path names another pull request does not. A routed
+ * `pullRequests.view` reads only such a pull request with this computer's GitHub login, so another computer reads
+ * nothing through it that the thread does not already point at.
  */
 async function threadLinksPullRequest(ctx: HandlerContext, threadId: string, identity: PullRequestIdentity): Promise<boolean> {
   await ctx.mms.threads.warmThread?.(threadId).catch(() => undefined)
-  const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-  const link = new RegExp(
-    `https?://(?:www\\.)?${escape(identity.host)}/${escape(identity.nameWithOwner)}/pull/${identity.number}(?![0-9])`,
-    'i'
-  )
-  return ctx.mms.orchestrator.getMessages(threadId).some((message) => replyTexts(message).some((text) => link.test(text)))
+  const host = identity.host.toLowerCase()
+  const nameWithOwner = identity.nameWithOwner.toLowerCase()
+  const names = (text: string) => [...text.matchAll(MESSAGE_URL)].some(([candidate]) => {
+    const parsed = parsePullRequestReference(candidate.replace(URL_TAIL, ''))
+    return parsed?.host === host && parsed.nameWithOwner?.toLowerCase() === nameWithOwner && parsed.number === identity.number
+  })
+  return ctx.mms.orchestrator.getMessages(threadId).some((message) => replyTexts(message).some(names))
 }
 
 /**
@@ -2263,8 +2270,12 @@ const FOLDER_METHODS = new Set([
   'pty.create', 'editor.folder', 'github.cloneRepository', 'github.createRepository', 'mcp.getConfigSources',
   'mcp.listServers', 'mcp.writeCursorConfig', 'storage.cleanup.plan', 'storage.cleanup.run'
 ])
-/** Methods that skip the generic folder wait. The sidebar batch sets its own volume deadlines. */
-const FOLDER_FREE_METHODS = new Set(['git.cancelOperation', 'git.heads', 'pullRequests.watchStatus'])
+/**
+ * Methods that skip the generic folder wait. The sidebar batch sets its own volume deadlines. `pullRequests.view` reads a
+ * pull request by its identity alone; the thread it may name only says which messages must link it, so its project's
+ * folder is never waited for.
+ */
+const FOLDER_FREE_METHODS = new Set(['git.cancelOperation', 'git.heads', 'pullRequests.watchStatus', 'pullRequests.view'])
 
 /** Methods that start a turn: like the turn, they wait for a volume that is not answering instead of failing. */
 const WAIT_WHEN_NOT_ANSWERING = new Set(['orchestrator.send', 'orchestrator.retry', 'orchestrator.retrySetup'])
