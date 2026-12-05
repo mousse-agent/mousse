@@ -457,7 +457,12 @@ button.subagent-notice-row:disabled {
   cursor: pointer;
 }
 
-.subagent-card-retry:hover {
+.subagent-card-retry:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.subagent-card-retry:hover:not(:disabled) {
   background: var(--ui-hover);
   color: var(--text-primary);
 }

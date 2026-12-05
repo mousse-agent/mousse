@@ -53,6 +53,14 @@ async function show(childThreadId: string) {
   })
 }
 
+/** A read that settles when the test says so. */
+function deferredRead() {
+  let resolve!: (value: unknown) => void
+  let reject!: (error: unknown) => void
+  const promise = new Promise((res, rej) => { resolve = res; reject = rej })
+  return { promise, resolve, reject }
+}
+
 const line = () => host.querySelector('.subagent-card-line')?.textContent ?? ''
 const retryButton = () => host.querySelector<HTMLButtonElement>('button[aria-label^="Load Parser reviewer"]')
 
@@ -96,6 +104,48 @@ describe('a finished card of a subagent on another computer', () => {
 
     getMessages.mockResolvedValue(REPLY)
     await act(async () => retryButton()!.click())
+    expect(line()).toContain('Found two issues in the parser.')
+  })
+
+  it('reads once more when the computer connected while a read was under way and that read fails', async () => {
+    setOnline(false)
+    const first = deferredRead()
+    getMessages.mockReturnValueOnce(first.promise)
+    await show(`${NODE}:child-${seq}`)
+    // The computer connects while the first read still waits, and that read then fails.
+    await act(async () => setOnline(true))
+    expect(getMessages).toHaveBeenCalledTimes(1)
+    getMessages.mockResolvedValue(REPLY)
+    await act(async () => first.reject(new Error('offline')))
+    expect(getMessages).toHaveBeenCalledTimes(2)
+    expect(line()).toContain('Found two issues in the parser.')
+  })
+
+  it('does not read again by itself when a read fails while the computer stays connected', async () => {
+    setOnline(true)
+    getMessages.mockRejectedValue(new Error('timed out'))
+    await show(`${NODE}:child-${seq}`)
+    await act(async () => {})
+    expect(getMessages).toHaveBeenCalledTimes(1)
+    expect(line()).toContain("Couldn't load the result")
+  })
+
+  it('runs one read at a time: the retry waits while one is under way, and a reconnect does not double it', async () => {
+    setOnline(false)
+    getMessages.mockRejectedValueOnce(new Error('offline'))
+    await show(`${NODE}:child-${seq}`)
+    const retry = deferredRead()
+    getMessages.mockReturnValueOnce(retry.promise)
+    await act(async () => retryButton()!.click())
+    expect(getMessages).toHaveBeenCalledTimes(2)
+    expect(retryButton()!.disabled).toBe(true)
+    await act(async () => retryButton()!.click())
+    await act(async () => setOnline(true))
+    expect(getMessages).toHaveBeenCalledTimes(2)
+    // The retry fails after the computer connected: one more read follows, and it shows the reply.
+    getMessages.mockResolvedValue(REPLY)
+    await act(async () => retry.reject(new Error('offline')))
+    expect(getMessages).toHaveBeenCalledTimes(3)
     expect(line()).toContain('Found two issues in the parser.')
   })
 

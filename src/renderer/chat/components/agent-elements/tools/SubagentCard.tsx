@@ -47,6 +47,8 @@ export type SubagentCardViewProps = {
   onOpen: (childThreadId: string) => void;
   /** The subagent's reply could not be read (its computer was out of reach): the row says so and offers this. */
   onRetry?: () => void;
+  /** The reply is being read again: the retry is unavailable until that read settles. */
+  retrying?: boolean;
 };
 
 /** The second line of a row whose reply could not be read from the subagent's computer. */
@@ -84,7 +86,7 @@ function SubagentRowBody({ card, result, label, inheritedProvider, unread }: { c
  * the subagent's name and where it runs, one line of what it last said (or its state), and how long it
  * took. Clicking opens the subagent's own thread, which holds the full result.
  */
-export function SubagentCardView({ card, now, result, inheritedProvider, onOpen, onRetry }: SubagentCardViewProps) {
+export function SubagentCardView({ card, now, result, inheritedProvider, onOpen, onRetry, retrying }: SubagentCardViewProps) {
   // The model's name comes from the providers' lists: a list that loads later renames the row.
   useProviderSnapshotsStore((state) => state.scopes);
   const title = cardTitle(card);
@@ -111,7 +113,7 @@ export function SubagentCardView({ card, now, result, inheritedProvider, onOpen,
       {childThreadId && <IconChevronRight className="subagent-card-chevron" aria-hidden="true" />}
     </button>
     {onRetry && (
-      <button type="button" className="subagent-card-retry" title="Load the result again" aria-label={`Load ${title}'s result again`} onClick={onRetry}>
+      <button type="button" className="subagent-card-retry" title="Load the result again" aria-label={`Load ${title}'s result again`} disabled={retrying} aria-busy={retrying || undefined} onClick={onRetry}>
         <RefreshCw size={14} aria-hidden="true" />
       </button>
     )}
@@ -144,6 +146,8 @@ interface CardResult {
   text: string | null;
   /** Set while the last read of a remote subagent's reply failed: reads it again. */
   retry?: () => void;
+  /** A read is under way: the retry waits for it to settle. */
+  retrying?: boolean;
 }
 
 /**
@@ -153,6 +157,7 @@ interface CardResult {
  *
  * A subagent on another computer can be out of reach. Its failed read is not kept as an empty reply:
  * the card says so with a retry, and reads again when that computer connects or the card is shown again.
+ * One read runs at a time; a connection made while it runs is answered by one more read if it fails.
  */
 function useCardResult(card: SubagentCardModel, visible: boolean): CardResult {
   const key = card.childThreadId && card.latest && !card.continued && card.state === "done"
@@ -161,34 +166,50 @@ function useCardResult(card: SubagentCardModel, visible: boolean): CardResult {
   const remoteNode = parseQualifiedId(card.childThreadId)?.node;
   const [fetched, setFetched] = useState<{ key: string; text: string | null; failed?: boolean } | null>(null);
   const [attempt, setAttempt] = useState(0);
+  const [reading, setReading] = useState(false);
+  const readingRef = useRef(false);
   const failed = Boolean(key && fetched?.key === key && fetched.failed && !resultCache.has(key));
   // The subagent's computer, as its pushed status says: a failed read is read again once it connects.
   const online = useComputersStore((state) => Boolean(remoteNode && state.byNode[remoteNode]?.online));
   const wasOnline = useRef(online);
+  // How many times the computer has connected again: a read that fails after one began under it is retried.
+  const connections = useRef(0);
   useEffect(() => {
     const cameBack = online && !wasOnline.current;
     wasOnline.current = online;
-    if (cameBack && failed) setAttempt((count) => count + 1);
+    if (!cameBack) return;
+    connections.current += 1;
+    // A read under way is not doubled: it reads once more when it settles, if it fails.
+    if (failed && !readingRef.current) setAttempt((count) => count + 1);
   }, [online, failed]);
   useEffect(() => {
     if (!key || !visible || resultCache.has(key)) return;
     let cancelled = false;
+    const startedUnder = connections.current;
+    readingRef.current = true;
+    setReading(true);
     void window.mousse.orchestrator
       .getMessages(card.childThreadId!)
       .then((messages) => ({ text: lastResultText(messages), failed: false }))
       .catch(() => ({ text: null, failed: Boolean(remoteNode) }))
       .then(({ text, failed: unread }) => {
         if (!unread) resultCache.set(key, text);
-        if (!cancelled) setFetched({ key, text, failed: unread });
+        if (cancelled) return;
+        readingRef.current = false;
+        setReading(false);
+        setFetched({ key, text, failed: unread });
+        // The computer connected again while this read ran: read once more, now that it is there.
+        if (unread && connections.current !== startedUnder) setAttempt((count) => count + 1);
       });
     return () => {
       cancelled = true;
+      readingRef.current = false;
     };
   }, [key, visible, card.childThreadId, remoteNode, attempt]);
   if (!isCardRunning(card) && card.error && card.state !== "done") return { text: card.error };
   // A subagent whose thread is gone quotes the result the daemon kept for its task.
   if (!key) return { text: card.state === "done" ? card.summary ?? null : null };
-  if (failed) return { text: null, retry: () => setAttempt((count) => count + 1) };
+  if (failed) return { text: null, retrying: reading, retry: () => { if (!readingRef.current) setAttempt((count) => count + 1); } };
   return { text: resultCache.get(key) ?? (fetched?.key === key ? fetched.text : null) };
 }
 
@@ -218,6 +239,7 @@ function LiveSubagentCard({ card }: { card: SubagentCardModel }) {
         inheritedProvider={inheritedProvider}
         onOpen={(threadId) => void openSubagentThread(threadId)}
         onRetry={result.retry}
+        retrying={result.retrying}
       />
     </div>
   );
