@@ -1442,7 +1442,8 @@ const api = {
       return () => ipcRenderer.removeListener('providers:usage', handler)
     },
     /** How the 5-hour and weekly limits moved over the range, from the readings kept of them. */
-    limitTrends: (range: LimitTrendRange): Promise<LimitTrendsResponse> => invoke('providers:limitTrends', range),
+    limitTrends: (range: LimitTrendRange, node?: string): Promise<LimitTrendsResponse> =>
+      node ? invoke('providers:limitTrends', range, node) : invoke('providers:limitTrends', range),
     /** Tokens and cost over time, read from the coding agents' own logs on this computer. */
     usageHistory: (request: UsageHistoryRequest): Promise<UsageHistoryResponse> => invoke('usage:history', request),
     /** Uses one of a provider's limit-reset credits (the one named, or the next); it asks nothing itself. */

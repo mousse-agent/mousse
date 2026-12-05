@@ -213,7 +213,7 @@ import { refuseAboveDeviceLimit as refuseJobAboveDeviceLimit } from '../schedule
 import { cachedUsage, CLAUDE_USAGE_ID, readClaudeAccount, readClaudeAccountsPreview, readProviderUsage, recordLimitReading, usageSlotList, usageSlots } from './usageReads'
 import { usageWatch } from './usageWatch'
 import { limitReadings } from '../usageHistory/limitReadings'
-import { LIMIT_TREND_RANGES } from '../../shared/limitTrends'
+import { LIMIT_TREND_RANGES, accountTrendProviders } from '../../shared/limitTrends'
 import { WORKFLOW_RUN_CAPABILITY } from '../../shared/workflowRunPlatform'
 import { isInstallationMethod } from '../profiles/admission'
 import { ChatReferenceMetadataResolver } from '../data/resolveChatReferenceMetadata'
@@ -5033,12 +5033,17 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const cached = watched ? cachedUsage(ctx.mms, providerId) : undefined
       return { watched, ...(cached ? { cached } : {}) }
     }
-    // How the 5-hour and weekly limits moved, from the readings kept of them (`limitReadings.ts`); this computer only.
+    // How the 5-hour and weekly limits moved, from the readings kept of them (`limitReadings.ts`). Another of the
+    // person's computers asks through its routed row (`routed.providers.limitTrends`) to draw them on its Usage page.
     case 'providers.limitTrends': {
-      if (!connectionIsLocal(ctx.connection)) throw new DomainRpcError('forbidden', 'Usage is read on its own computer')
+      if (!connectionIsLocal(ctx.connection) && !ctx.connection?.bridgeCaller) throw new DomainRpcError('forbidden', 'Usage is read on its own computer')
       const p = isObject(params) ? params : {}
       const range = LIMIT_TREND_RANGES.find((value) => value === p.range) ?? '7d'
-      return { trends: await limitReadings(ctx.mms.getProfileHomeDir()).trends(range) }
+      const trends = await limitReadings(ctx.mms.getProfileHomeDir()).trends(range)
+      // Which providers chart their sign-ins one by one, by this computer's last reading of each: another computer's
+      // page has none of its sign-ins to tell.
+      const providers = [...new Set(trends.map((trend) => trend.id.split('#')[0]!))].flatMap((id) => cachedUsage(ctx.mms, id) ?? [])
+      return { trends, accounts: accountTrendProviders(trends, providers) }
     }
     // Usage history read from the coding agents' own logs on this computer (`usageHistory/`). Another of the
     // person's computers asks over the device link to show it beside its own; it gets the numbers, not the paths.
