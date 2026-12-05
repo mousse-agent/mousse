@@ -89,6 +89,31 @@
     "digest": "402ff47a04e385f6",
     "security": "926c4af141d1208d"
   },
+  "automations.inbox.calibrate": {
+    "version": 1,
+    "digest": "ca5f4e28b70101a4",
+    "security": "f6de1278fc74cc34"
+  },
+  "automations.inbox.counts": {
+    "version": 1,
+    "digest": "e1b2634dfa7c5469",
+    "security": "412a1de3adf5afef"
+  },
+  "automations.inbox.list": {
+    "version": 1,
+    "digest": "e1b2634dfa7c5469",
+    "security": "412a1de3adf5afef"
+  },
+  "automations.inbox.resolve": {
+    "version": 1,
+    "digest": "8393dffbd4ee435b",
+    "security": "f6de1278fc74cc34"
+  },
+  "automations.inbox.undo": {
+    "version": 1,
+    "digest": "ee382b28199e9562",
+    "security": "f6de1278fc74cc34"
+  },
   "automations.keep": {
     "version": 1,
     "digest": "89ae1b33cd4fa6be",
@@ -103,6 +128,11 @@
     "version": 1,
     "digest": "b816ec17727d7856",
     "security": "bcd36d70041b9b3d"
+  },
+  "automations.tuning.remove": {
+    "version": 1,
+    "digest": "a7b1d371766a3165",
+    "security": "f6de1278fc74cc34"
   },
   "browser.view.files": {
     "version": 2,
@@ -793,6 +823,11 @@
     "version": 1,
     "digest": "2a27f073e7829290",
     "security": "ceacd93869361a7a"
+  },
+  "pullRequests.view": {
+    "version": 1,
+    "digest": "7250765e1f6d52d3",
+    "security": "04f7c680ffd36337"
   },
   "pullRequests.watch": {
     "version": 1,

@@ -41,14 +41,20 @@ export interface AutomationsDomain {
   managerThread(projectId?: string): { id: string }
   /** How a turn of the manager's thread stands, by its run id; another thread's run reads as unknown. */
   managerTurn(runId: string): ManagerTurn
-  /** The inbox: runs, the Needs you queue, Tuning notes and this month's usage. */
+  /**
+   * The inbox: runs, the Needs you queue, Tuning notes and this month's usage, for who asks (as `index`): a window of
+   * this computer gets the other computers' runs too; another computer gets only the runs it may see.
+   */
   inbox: {
-    list(): AutomationInbox
-    counts(): InboxCounts
+    list(viewer: 'window' | 'computer' | 'local', signal?: AbortSignal): AutomationInbox | Promise<AutomationInbox>
+    counts(viewer: 'window' | 'computer' | 'local', signal?: AbortSignal): InboxCounts | Promise<InboxCounts>
     /** Resolve: every open item of the run. Opening a run never does this. */
     resolve(runId: string): number
-    /** Undo the person's last Resolve; the run it reopened. */
-    undo(): string | undefined
+    /**
+     * Undo the person's last Resolve; the run it reopened. `runId`: only when the last Resolve is that run's (the one the
+     * page offered). `forComputer`: only a Resolve of a run that computer may see.
+     */
+    undo(runId?: string, forComputer?: boolean): string | undefined
     /** Too noisy / Should have told me: a Tuning note, or taken back when given again. */
     calibrate(runId: string, kind: TuningNote['kind']): TuningNote | undefined
     removeTuning(noteId: string): boolean
@@ -274,18 +280,25 @@ export function registerAutomationMethods(
     if (typeof p.runId !== 'string' || !/^run_[0-9a-f-]{36}$/i.test(p.runId)) throw new DomainRpcError('invalid_params', 'A run id is required')
     return p
   }
-  /** The queue and the notes are changed by the person in a window (or the CLI), never from another computer. */
-  const notBridge = (client: string | undefined) => {
-    if (client === 'bridge') throw new DomainRpcError('forbidden', 'Runs are resolved on the computer that ran them.')
+  /** Who reads: a window of this computer, another computer (a routed call), or anyone else (the CLI). */
+  const viewerOf = (connection: { clientType?: string } | undefined) =>
+    connection?.clientType === 'gui' ? 'window' : connection?.clientType === 'bridge' ? 'computer' : 'local'
+  /**
+   * The queue and the notes are changed by the person: in a window or the CLI here, or from another of their computers
+   * by a routed call, which the owner answers only for runs and notes that computer may see (`OwnerRoutes`). No other
+   * Bridge client changes them.
+   */
+  const notBridge = (connection: { clientType?: string; bridgeCaller?: unknown } | undefined) => {
+    if (connection?.clientType === 'bridge' && !connection.bridgeCaller) throw new DomainRpcError('forbidden', 'Runs are resolved on the computer that ran them.')
   }
   domains.register({
     method: 'automations.inbox.list',
     scope: 'profile',
     capability: AUTOMATIONS_CAPABILITY,
     validate: (params) => domainObject(params ?? {}, ['profileId']),
-    async handle(_context, _params, binding) {
+    async handle(context, _params, binding) {
       try {
-        return (await bound(binding)).inbox.list()
+        return await (await bound(binding)).inbox.list(viewerOf(context.connection), context.connection?.lifetime)
       } catch (error) {
         if (error instanceof DomainRpcError) throw error
         throw new DomainRpcError('inbox_unavailable', error instanceof Error ? error.message : String(error))
@@ -297,8 +310,8 @@ export function registerAutomationMethods(
     scope: 'profile',
     capability: AUTOMATIONS_CAPABILITY,
     validate: (params) => domainObject(params ?? {}, ['profileId']),
-    async handle(_context, _params, binding) {
-      return (await bound(binding)).inbox.counts()
+    async handle(context, _params, binding) {
+      return (await bound(binding)).inbox.counts(viewerOf(context.connection), context.connection?.lifetime)
     }
   })
   domains.register({
@@ -307,7 +320,7 @@ export function registerAutomationMethods(
     capability: AUTOMATIONS_CAPABILITY,
     validate: (params) => runIdOf(params),
     async handle(context, params, binding) {
-      notBridge(context.connection?.clientType)
+      notBridge(context.connection)
       return { resolved: (await bound(binding)).inbox.resolve(params.runId as string) }
     }
   })
@@ -315,10 +328,16 @@ export function registerAutomationMethods(
     method: 'automations.inbox.undo',
     scope: 'profile',
     capability: AUTOMATIONS_CAPABILITY,
-    validate: (params) => domainObject(params ?? {}, ['profileId']),
-    async handle(context, _params, binding) {
-      notBridge(context.connection?.clientType)
-      const runId = (await bound(binding)).inbox.undo()
+    validate: (params) => {
+      const p = domainObject(params ?? {}, ['profileId', 'runId'])
+      if (p.runId !== undefined) runIdOf(params)
+      return p
+    },
+    async handle(context, params, binding) {
+      notBridge(context.connection)
+      // The Resolve the page offered, when it names it; from another computer, only one of a run it may see.
+      const offered = typeof params.runId === 'string' ? params.runId : undefined
+      const runId = (await bound(binding)).inbox.undo(offered, Boolean(context.connection?.bridgeCaller))
       return runId ? { runId } : {}
     }
   })
@@ -332,7 +351,7 @@ export function registerAutomationMethods(
       return p
     },
     async handle(context, params, binding) {
-      notBridge(context.connection?.clientType)
+      notBridge(context.connection)
       try {
         const note = (await bound(binding)).inbox.calibrate(params.runId as string, params.kind as TuningNote['kind'])
         return note ? { note } : {}
@@ -352,7 +371,7 @@ export function registerAutomationMethods(
       return p
     },
     async handle(context, params, binding) {
-      notBridge(context.connection?.clientType)
+      notBridge(context.connection)
       return { removed: (await bound(binding)).inbox.removeTuning(params.noteId as string) }
     }
   })

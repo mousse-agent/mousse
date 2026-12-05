@@ -120,7 +120,7 @@ export function resolvable(rows: readonly ListRow[], cursor: string | null, open
   return run && openForPerson(run) ? run : undefined
 }
 
-/** The project dot of a project group: runs that need the person in its projects on this computer. */
+/** The project dot of a project group: runs that need the person in its projects, on every computer that holds them. */
 export function projectDotCount(counts: InboxCounts | null | undefined, projectIds: readonly string[]): number {
   if (!counts) return 0
   return projectIds.reduce((sum, id) => sum + (counts.byProject[id] ?? 0), 0)

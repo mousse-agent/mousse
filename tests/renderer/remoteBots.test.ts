@@ -12,6 +12,10 @@ import { plainCards, type BotChatCard } from '../../src/shared/bots/personal/car
 import { setAnimationSpeed } from '../../src/renderer/lib/motion'
 import { startDragOut } from '../../src/renderer/lib/fileDragOut'
 import { fakeBots, installPreload, message, summary, type FakeBots } from './fakeBotsClient'
+import { MAX_REMOTE_BOT_CHAT_BYTES } from '../../src/shared/bots/personal/methods'
+import { MESSAGE_TOO_LONG } from '../../src/renderer/lib/composerFilePaths'
+import { pictureFailure, pictureFailureLine } from '../../src/renderer/lib/pictureLoad'
+import { setReplyPreviews } from '../../src/renderer/lib/replyPreviewSetting'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -30,6 +34,7 @@ const ChatWorkspace = () => createElement(Fragment, null, createElement(ChatPane
 const { useChatsStore } = await import('../../src/renderer/stores/chatsStore')
 const { setBotsClient, useBotsStore } = await import('../../src/renderer/stores/botsStore')
 const { clearBotLiveReplies } = await import('../../src/renderer/stores/botLiveReplies')
+const { privateBotDraft } = await import('../../src/renderer/components/bots/privateBotDrafts')
 
 let root: Root
 let host: HTMLElement
@@ -117,14 +122,55 @@ describe('one Bots list', () => {
     expect(first).toEqual(['Message Amy', 'Message Zed', 'Message Inbox helper'])
   })
 
-  it('keeps the other computers\' bots it listed when they can\'t be read now, and lists none from a service without them', async () => {
+  // How the other computers' list can fail to come: each keeps the bots listed before, as last known, and says why.
+  const notice = () => host.querySelector<HTMLElement>('section[aria-label="Bots"] p[role="status"]')
+  const refused = (code: string) => () => Promise.reject(Object.assign(new Error(code), { code }))
+  const noBridge = () => Promise.resolve({ bots: [], computers: [], allComputers: [], unavailable: true as const })
+  it.each([
+    ['fails', refused('internal'), 'Couldn’t load bots of other computers.'],
+    ['is a method this service does not know (older, or restarting)', refused('method_not_found'), 'Mousse here can’t list bots of other computers right now.'],
+    ['comes from a service whose Bridge is not running', noBridge, 'Other computers aren’t connected right now.']
+  ])('keeps the other computers\' bots it listed as last known, and says why, when their list %s', async (_, answer, why) => {
+    // With reply previews on, an idle row shows its latest reply; a row kept as last known says so instead.
+    setReplyPreviews(true)
+    try {
+      await show([local, remote({ lastReply: 'Sorted 12 emails.' })])
+      vi.mocked(fake.client.remoteList).mockImplementationOnce(answer)
+      await act(async () => useBotsStore.getState().refresh())
+      expect(rows().map((element) => element.getAttribute('aria-label'))).toEqual(['Message Inbox helper', 'Message Desk helper'])
+      expect(notice()?.textContent).toBe(`${why} Showing their bots as last known.`)
+      expect(row('Inbox helper').getAttribute('data-stale')).toBe('true')
+      expect(row('Inbox helper').querySelector('.bot-row-state')?.textContent).toBe('Last known')
+      expect(row('Desk helper').hasAttribute('data-stale')).toBe(false)
+      // Listed again: the notice goes, and the row shows its latest reply again.
+      await act(async () => useBotsStore.getState().refresh())
+      expect(notice()).toBeNull()
+      expect(row('Inbox helper').hasAttribute('data-stale')).toBe(false)
+      expect(row('Inbox helper').querySelector('.bot-row-state')?.textContent).toBe('Sorted 12 emails.')
+    } finally {
+      act(() => setReplyPreviews(false))
+    }
+  })
+
+  it('drops the notice with the other profile\'s bots on a profile switch', async () => {
     await show([local, remote()])
-    vi.mocked(fake.client.remoteList).mockRejectedValueOnce(Object.assign(new Error('busy'), { code: 'internal' }))
+    vi.mocked(fake.client.remoteList).mockImplementationOnce(refused('internal'))
     await act(async () => useBotsStore.getState().refresh())
-    expect(useBotsStore.getState().bots.map((bot) => bot.id)).toEqual(['b_desk', 'n_laptop:b_inbox'])
-    vi.mocked(fake.client.remoteList).mockRejectedValueOnce(Object.assign(new Error('no such method'), { code: 'method_not_found' }))
-    await act(async () => useBotsStore.getState().refresh())
-    expect(useBotsStore.getState().bots.map((bot) => bot.id)).toEqual(['b_desk'])
+    expect(useBotsStore.getState().remoteListProblem).toBeDefined()
+    // The new profile's list is still on its way: nothing of the one left says it failed.
+    vi.mocked(fake.client.list).mockImplementationOnce(() => new Promise(() => {}))
+    await act(async () => useBotsStore.getState().activate('p2'))
+    expect(useBotsStore.getState().remoteListProblem).toBeUndefined()
+  })
+
+  it.each([
+    ['an older service', refused('method_not_found')],
+    ['a service whose Bridge is not running', noBridge]
+  ])('says nothing when %s lists no other computer and none was known', async (_, answer) => {
+    vi.mocked(fake.client.remoteList).mockImplementation(answer)
+    await show([local])
+    expect(rows().map((element) => element.getAttribute('aria-label'))).toEqual(['Message Desk helper'])
+    expect(notice()).toBeNull()
   })
 
   it('lists again when the other computers\' bots change', async () => {
@@ -406,6 +452,90 @@ describe('the chat of a bot of another computer', () => {
     expect(host.textContent).not.toContain('The same identifier was used')
     expect(box()!.value).toBe('Here is the drawing')
     expect(useBotsStore.getState().attachments['n_laptop:b_inbox']?.map((file) => file.file.name)).toEqual(['drawing.svg'])
+  })
+
+  it('offers to keep a pasted key in its computer’s secret store, sends nothing meanwhile, and then sends the key’s name', async () => {
+    const key = 'sk-E5SyntheticKeyForTestsOnly123456AAAAAAAAAAAAAAAA'
+    await open(remote())
+    await type(box()!, `Use ${key} please`)
+    // The first Send holds it and points at the offer; the key never goes as text without a choice.
+    await click(button('Send message'))
+    expect(fake.calls.some(([name]) => name === 'send')).toBe(false)
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain('looks like a key')
+    expect(host.textContent).toContain('on Laptop for Inbox helper only')
+    await click(button('Keep as secret'))
+    await settle()
+    const shared = fake.calls.find(([name]) => name === 'shareSecrets')!
+    expect(shared[1]).toBe('n_laptop:b_inbox')
+    expect(shared[2]).toEqual({ fields: [{ name: 'OPENAI_API_KEY', value: key }], expiry: '1d', singleUse: false })
+    expect(box()!.value).toBe('Use the secret OPENAI_API_KEY please')
+    await click(button('Send message'))
+    await settle()
+    const sent = fake.calls.find(([name]) => name === 'send')!
+    expect(sent[2]).toBe('Use the secret OPENAI_API_KEY please')
+  })
+
+  it('keeps nothing of a key whose keeping is answered after a profile switch', async () => {
+    const key = 'sk-E5SyntheticKeyForTestsOnly123456AAAAAAAAAAAAAAAA'
+    let answer: (share: unknown) => void = () => {}
+    vi.mocked(fake.client.shareSecrets).mockImplementationOnce(() => new Promise((resolve) => { answer = resolve as never }))
+    await open(remote())
+    await type(box()!, `Use ${key} please`)
+    await click(button('Keep as secret'))
+    await act(async () => useBotsStore.getState().activate('p2'))
+    await act(async () => answer({ shareId: 'share-1', threadId: 't', names: ['OPENAI_API_KEY'], createdAt: AT, botId: 'n_laptop:b_inbox', state: 'saved' }))
+    await settle()
+    expect(privateBotDraft('n_laptop:b_inbox')).toMatchObject({ saved: [], busy: false })
+    expect(privateBotDraft('n_laptop:b_inbox').notice).toBeUndefined()
+    expect(useBotsStore.getState().drafts['n_laptop:b_inbox']).toBeUndefined()
+  })
+
+  it('sends a pasted key as text only once asked to', async () => {
+    const key = 'ghp_' + 'A'.repeat(40)
+    await open(remote())
+    await type(box()!, key)
+    await click(button('Send as text'))
+    await click(button('Send message'))
+    await settle()
+    expect(fake.calls.find(([name]) => name === 'send')?.[2]).toBe(key)
+    expect(fake.calls.some(([name]) => name === 'shareSecrets')).toBe(false)
+  })
+
+  it('keeps a message longer than its computer takes (in UTF-8 bytes) in the box, saying it is too long', async () => {
+    await open(remote())
+    // Fewer characters than the limit, more bytes: what the bot's computer checks.
+    const long = 'é'.repeat(MAX_REMOTE_BOT_CHAT_BYTES / 2 + 1)
+    expect(long.length).toBeLessThan(MAX_REMOTE_BOT_CHAT_BYTES)
+    await act(async () => useBotsStore.getState().setDraft('n_laptop:b_inbox', long))
+    await click(button('Send message'))
+    await settle()
+    expect(fake.calls.some(([name]) => name === 'send')).toBe(false)
+    expect(host.textContent).toContain(MESSAGE_TOO_LONG)
+    expect(box()!.value).toBe(long)
+  })
+
+  // A picture of the chat whose copy here could not be read: why, in its box, and Retry reads it again.
+  const offline = { code: 'computer_offline', message: 'Laptop is offline.' }
+  it.each([
+    ['a file it sent', (file: { name: string; path: string }) => message(1, { text: 'The chart.', attachments: [file] }), '.bot-picture'],
+    ['a picture of its gallery card', (file: { name: string; path: string }) => message(1, { text: 'The chart.', cards: [{ type: 'gallery', files: [file] }] as BotChatCard[] }), '.bot-picture'],
+    ['a file sent to it', (file: { name: string; path: string }) => message(1, { author: 'owner', text: 'The chart.', attachments: [file] }), '.bot-image']
+  ])('says why %s can’t be shown, and reads it again on Retry', async (_, posted, box) => {
+    installPreload(fake, { fs: { readAsset: vi.fn(async () => ({ data: new Uint8Array([0x89, 0x50, 0x4e, 0x47]), mimeType: 'image/png', size: 4 })), assetStamp: vi.fn(async () => ({ size: 4, mtimeMs: 1 })) } })
+    vi.mocked(fake.client.remoteFile).mockImplementation(async () => { throw offline })
+    await open(remote(), [posted({ name: 'chart.png', path: 'images/chart.png' })])
+    await settle()
+    const failed = () => transcript().querySelector<HTMLElement>(`${box}.is-failed`)
+    expect(failed()?.querySelector('.bot-picture-why')?.textContent).toBe(pictureFailureLine(pictureFailure(offline), 'Laptop'))
+    expect(failed()?.textContent).toContain('chart.png')
+    const asked = () => vi.mocked(fake.client.remoteFile).mock.calls.filter(([, ref]) => ref === 'images/chart.png').length
+    const before = asked()
+    vi.mocked(fake.client.remoteFile).mockImplementation(async (_botId, path) => ({ path: `/home/me/.mousse/bots/remote-files/${path.split('/').pop()}`, name: 'chart.png', size: 4 }))
+    await click(button('Try loading chart.png again', failed()!))
+    await settle()
+    expect(asked()).toBe(before + 1)
+    expect(failed()).toBeNull()
+    expect(transcript().querySelector('img[alt="chart.png"]')).not.toBeNull()
   })
 
   it('sends a file over 25 MiB to a bot of another computer, and shows its computer’s call for an update when that one is older', async () => {

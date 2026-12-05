@@ -19,6 +19,7 @@ import {
 } from '../../../shared/bridge/routedIds'
 import type { NodeDelegation, NodeId, Roster } from '../../../shared/net'
 import { isId } from '../../../shared/net'
+import { routedFilesSupport, type RoutedFilesSupport } from '../../../shared/bridge/threadFiles'
 import { parseQualifiedId, qualifyId } from '../../../shared/threadRef'
 import type { MmsProfileServices } from '../../MmsProfileServices'
 import type { NetService } from '../../net/NetService'
@@ -559,6 +560,18 @@ export class ThreadRouter implements ThreadRouterPort {
       .catch((error: unknown) => {
         throw translateNetError(error, this.computer(node), method) ?? error
       })
+  }
+
+  // ------------------------------------------------------------------ files on a message
+
+  /** What a message to a thread of `node` may carry as files, from the versions it advertises (read once per session). */
+  async threadFiles(ctx: HandlerContext, node: string): Promise<RoutedFilesSupport> {
+    if (!isId('node', node)) throw new DomainRpcError('invalid_params', 'node is not a computer.')
+    if (!this.enabled()) throw computerOffline(this.computer(node as NodeId))
+    if (!routesForPerson(ctx.connection)) throw onlyThisComputer()
+    const cutOff = this.cutOff(node as NodeId)
+    if (cutOff) throw computerNeedsUpdate(this.computer(node as NodeId), cutOff)
+    return routedFilesSupport(await this.client.versionsOrRefusal(node as NodeId, ctx.connection.lifetime))
   }
 
   // ------------------------------------------------------------------ views

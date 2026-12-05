@@ -36,6 +36,23 @@ vi.mock('../../../../src/mms/bridge/remote/botFiles', async (actual) => {
     }
   }
 })
+/**
+ * Armed with `{ path, other }`: the next look at `path` sees the file at `other` instead, once, as a file swapped in for
+ * that moment and back would show.
+ */
+const swapOnce = vi.hoisted(() => ({ armed: undefined as undefined | { path: string; other: string } }))
+vi.mock('node:fs/promises', async (actual) => {
+  const real = await actual<typeof import('node:fs/promises')>()
+  const lstat = ((path: string, ...rest: unknown[]) => {
+    const armed = swapOnce.armed
+    if (armed && path === armed.path) {
+      swapOnce.armed = undefined
+      return (real.lstat as (...args: unknown[]) => unknown)(armed.other, ...rest)
+    }
+    return (real.lstat as (...args: unknown[]) => unknown)(path, ...rest)
+  }) as typeof real.lstat
+  return { ...real, default: { ...real, lstat }, lstat }
+})
 import { checkThreadFiles, keepThreadFiles, readThreadFilePage, withAttachedFiles } from '../../../../src/mms/bridge/routed/threadFiles'
 import { THREAD_FILES_MAX, THREAD_FILES_MAX_BYTES, isThreadAttachmentPath, threadFilesInfo } from '../../../../src/shared/bridge/threadFiles'
 import { attachedFilesIn } from '../../../../src/shared/attachedFilesMarker'
@@ -300,6 +317,24 @@ describe('which a device may read back', () => {
       duringRead.run = undefined
     }
     expect(Buffer.from((await readThreadFilePage('t1', entry!.path, 0, at)).dataB64, 'base64').toString()).toBe('new!')
+  })
+
+  it('never sends a page with the time of a file swapped in for a moment after the read', async () => {
+    const at = root()
+    const [entry] = (await keepThreadFiles('t1', checkThreadFiles([{ name: 'a.txt', data: b64('mine') }]), { root: at })).entries
+    const other = join(at, 't1', 'other.txt')
+    writeFileSync(other, 'them')
+    const later = new Date(Date.now() + 60_000)
+    utimesSync(other, later, later)
+    duringRead.run = () => {
+      swapOnce.armed = { path: entry!.path, other }
+    }
+    try {
+      await expect(readThreadFilePage('t1', entry!.path, 0, at)).rejects.toMatchObject({ code: 'file_changed' })
+    } finally {
+      duringRead.run = undefined
+      swapOnce.armed = undefined
+    }
   })
 
   it('refuses a page read from a file swapped in and back again, whose path looks unchanged before and after', async () => {

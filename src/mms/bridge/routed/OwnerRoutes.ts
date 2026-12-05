@@ -12,6 +12,7 @@ import {
   ROUTED_AGENT_CHAIN_KEY,
   ROUTED_AGENT_KEY,
   routedKeyForbidden,
+  ROUTED_INBOX_ID_KEYS,
   ROUTED_JOB_ID_KEYS,
   ROUTED_LARGE_READS,
   ROUTED_LARGE_READS_PER_CALLER,
@@ -1269,6 +1270,22 @@ export class OwnerRoutes {
       if (row.target === 'bot' && kind === 'pty' && !this.openedBy(node, id)) throw notFoundFor(kind, id, owner)
     }
     if (method.startsWith('scheduled.') || Object.hasOwn(ROUTED_JOB_ID_KEYS, method)) this.assertAutomation(method, params)
+    if (Object.hasOwn(ROUTED_INBOX_ID_KEYS, method)) this.assertInboxEntry(method, params)
+  }
+
+  /**
+   * Resolve, calibrate or remove a Tuning note from another computer: only for a run (or a note) of an automation that
+   * computer may see, the same rule as the inbox it is given (`automationInboxForComputer`). Anything else is gone.
+   */
+  private assertInboxEntry(method: string, params: Record<string, unknown>): void {
+    const { services } = this.options
+    const key = ROUTED_INBOX_ID_KEYS[method]
+    const id = key ? params[key] : undefined
+    if (key === 'noteId') {
+      if (typeof id !== 'string' || !services.inboxNoteShared(id)) throw new DomainRpcError('note_not_found', 'This note is gone.', { noteId: id })
+      return
+    }
+    if (typeof id !== 'string' || !services.inboxRunShared(id)) throw new DomainRpcError('run_not_found', 'This run is gone.', { runId: id })
   }
 
   /**
