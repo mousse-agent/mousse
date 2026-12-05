@@ -688,6 +688,23 @@ describe('what it keeps on its own computer, done from here', () => {
     expect(showInFolder).not.toHaveBeenCalled()
   })
 
+  it.each([['Use', undefined], ['Full', 'full' as const]])('at %s bot access there, opens a file it handed over in the side panel from its copy here, and offers no Files to browse', async (_level, level) => {
+    const readFile = vi.fn(async () => '# Notes\n\nThe invoices are sorted.')
+    const openFile = vi.fn(async () => 'file')
+    installPreload(fake, { fs: { readFile, readAsset: vi.fn(async () => { throw new Error('not here') }) }, localFiles: { open: openFile, showInFolder: vi.fn(async () => undefined) } })
+    await open(remote({ lives: { ...LAPTOP, ...(level ? { level } : {}) } }), [message(1, { text: 'The notes.', attachments: [{ name: 'notes.md', path: 'sent/notes.md' }] })])
+    await click(button('Open notes.md'))
+    await settle()
+    const pane = host.querySelector<HTMLElement>('aside.bot-side [aria-label="File notes.md"]')
+    expect(pane?.textContent).toContain('The invoices are sorted.')
+    expect(readFile).toHaveBeenCalledWith('notes.md', undefined, null, '/home/me/.mousse/bots/remote-files')
+    // Closed, its tab goes (the panel with it, as its only tab): nothing of the bot's files folder there is listed here.
+    await click(button('Close file', pane!))
+    expect(host.querySelector('aside.bot-side [aria-label="File notes.md"]')).toBeNull()
+    await click(button('Show side panel'))
+    expect([...host.querySelectorAll('aside.bot-side .surface-menu-row')].map((row) => row.textContent?.trim())).not.toContain('Files')
+  })
+
   it('takes no file or chip from this window dropped on its composer', async () => {
     await open(remote())
     await type(box()!, 'See the notes')

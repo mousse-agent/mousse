@@ -396,7 +396,10 @@ export function BotSidePanel({ bot, state, browser, folder, file, onFile, views 
   folder: string | null
   file: string | null
   onFile(path: string | null): void
-  /** The views the picker offers; all of them when absent (a bot of another computer: its browser, and Agent settings at Full). */
+  /**
+   * The views the picker offers; all of them when absent (a bot of another computer: its browser, and Agent settings at
+   * Full). A file opened from the chat shows in a Files tab either way.
+   */
   views?: readonly BotSideView[]
 }) {
   const { open, view } = state
@@ -553,6 +556,9 @@ export function BotSidePanel({ bot, state, browser, folder, file, onFile, views 
         onOpenFull={() => { state.closeTab(state.active); openLinkedThread(sideThreadId) }} />
     </Suspense>
   ) : null
+  // A file a bot of another computer handed over shows from its copy here, though its files folder there is not
+  // offered to browse; closed, its tab goes with it.
+  else if (view === 'files' && file && views && !views.includes('files')) body = <BotFilePane botId={bot.id} path={file} onClose={() => { onFile(null); state.closeTab(state.active) }} />
   else if (view !== null && views && !views.includes(view)) body = null
   else if (view === 'settings') body = <BotAboutPanel bot={bot} inPanel />
   // The browser is watched only while the panel is open: sliding out, it asks for no more pictures.
