@@ -17,7 +17,7 @@
  */
 import { createHash } from 'node:crypto'
 import { chmodSync, createReadStream, createWriteStream, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { dirname, isAbsolute, join, relative } from 'node:path'
+import { isAbsolute, join, relative, resolve } from 'node:path'
 import { Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { createBrotliDecompress } from 'node:zlib'
@@ -25,7 +25,7 @@ import { RESERVED_AGENT_IDS, reservedAgentMessage, type RegistrySourcePatch, typ
 import { atomicWriteJsonSync } from '../../data/AtomicFs'
 import { resolveWindowsShim, type CliLaunch } from '../resolveWindowsShim'
 import { quirksFor } from '../acp/quirks'
-import { isInheritedCredential, resolveCommand, type InstanceEnv } from '../env'
+import { isInheritedCredential, resolveCommand, searchFolders, type InstanceEnv } from '../env'
 import { runHarness, type HarnessRunResult } from '../spawn'
 import { containedFile, createStaging, extractArchive } from './archive'
 import { LOCK_FILE, withLock } from './lock'
@@ -941,15 +941,18 @@ export function resetAgentInstallState(): void {
 
 /**
  * The user's npm on the login-shell PATH, run without a shell. On Windows npm's own `npm.cmd`
- * does not name its script the way package shims do, so npm runs as Node with the `npm-cli.js`
- * installed beside that Node; an extensionless `npm` there is a shell script and never runs.
+ * does not name its script the way package shims do, so npm runs as the first `node.exe` on the
+ * search path with an `npm-cli.js` installed beside it; an extensionless `npm` is a shell script and
+ * never runs. A Node with no npm beside it (a loose copy in `%APPDATA%\npm`) does not hide a later
+ * one that has it (fnm's default Node, which an app started from the Start menu finds only there).
  */
 export function resolveNpm(env: Pick<InstanceEnv, 'env' | 'searchPath'>, platform: NodeJS.Platform = process.platform): CliLaunch | undefined {
   if (platform !== 'win32') return resolveCommand('npm', env, platform)
-  const node = resolveCommand('node', env, platform)
-  if (node) {
-    const cli = join(dirname(node.path), 'node_modules', 'npm', 'bin', 'npm-cli.js')
-    if (existsSync(cli)) return { path: cli, command: node.command, args: [...node.args, cli] }
+  for (const folder of searchFolders(env, platform)) {
+    // Absolute, as `findOnPath` resolves them: npm runs in another working folder.
+    const node = resolve(folder, 'node.exe')
+    const cli = resolve(folder, 'node_modules', 'npm', 'bin', 'npm-cli.js')
+    if (existsSync(node) && existsSync(cli)) return { path: cli, command: node, args: [cli] }
   }
   // Volta and similar managers ship an `npm.exe` launcher instead.
   return resolveCommand('npm.exe', env, platform) ?? resolveCommand('npm.cmd', env, platform)
