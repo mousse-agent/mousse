@@ -21,27 +21,6 @@
       "expiresAt": "2026-12-05T14:49:48.243Z"
     },
     {
-      "task": "cross-device-bot-file-limit-svg",
-      "session": "Animatrix-1a01b6",
-      "machine": "Animatrix",
-      "branch": "cross-device-bot-file-limit-svg",
-      "paths": [
-        "src/shared/bots/personal/remoteFiles.ts",
-        "src/shared/bots/personal/methodTable.ts",
-        "src/mms/bridge/routed/BotRouter.ts",
-        "src/mms/bridge/routed/RoutedClient.ts",
-        "src/mms/bridge/routed/staging.ts",
-        "src/mms/bridge/routed/remoteBotFiles.ts",
-        "src/mms/bridge/remote/botFiles.ts",
-        "src/mms/bridge/remote/RemoteBots.ts",
-        "src/mms/bridge/remote/botStaging.ts",
-        "src/renderer/stores/botsStore.ts",
-        "docs/bots.md"
-      ],
-      "claimedAt": "2026-12-05T12:34:06.284Z",
-      "expiresAt": "2026-12-05T14:34:06.284Z"
-    },
-    {
       "task": "issue-2202-remote-automation-keep-resend",
       "session": "Animatrix-f6ffcc",
       "machine": "Animatrix",
