@@ -41,7 +41,8 @@ export function jobSharedWithComputers(job: ScheduledJob, isPrivate: (threadId: 
   if (job.threadId && isPrivate(job.threadId)) return false
   // An automation that wakes on a private thread's pull request names that thread and its pull request.
   if (job.trigger?.threadEvent && isPrivate(job.trigger.threadEvent.threadId)) return false
-  if (job.createdBy && isPrivate(job.createdBy.threadId)) return false
+  // One an agent on another computer made names a thread there: a private one never reached this computer.
+  if (job.createdBy && !job.createdBy.node && isPrivate(job.createdBy.threadId)) return false
   return true
 }
 

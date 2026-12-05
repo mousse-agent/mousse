@@ -913,7 +913,8 @@ export class ScheduledJobService extends EventEmitter {
         if (!thread) return 'Its thread was deleted'
         if (thread.archivedAt) return 'Its thread was archived'
       }
-      if (job.createdBy && !store.getThread(job.createdBy.threadId)) return 'The thread that created it was deleted'
+      // An agent on another computer made it from a thread there, which this computer does not keep.
+      if (job.createdBy && !job.createdBy.node && !store.getThread(job.createdBy.threadId)) return 'The thread that created it was deleted'
     } catch {
       return undefined
     }

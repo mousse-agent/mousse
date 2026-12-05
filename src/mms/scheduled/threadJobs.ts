@@ -14,7 +14,8 @@ const NAME_CHARS = 120
 export function scheduledJobsByThread(jobs: readonly ScheduledJob[], now: Date = new Date(), isPrivate: (threadId: string) => boolean = () => false): Map<string, BackgroundScheduledJob[]> {
   const byThread = new Map<string, BackgroundScheduledJob[]>()
   for (const job of jobs) {
-    const threadId = job.createdBy?.threadId
+    // A job an agent on another computer made belongs to a thread there, which has no background work here.
+    const threadId = job.createdBy?.node ? undefined : job.createdBy?.threadId
     if (!threadId || job.bot || job.draft || job.state === 'completed' || isExpired(job, now)) continue
     if (job.threadId && job.threadId !== threadId && isPrivate(job.threadId) && !isPrivate(threadId)) continue
     const paused = !job.enabled || job.state === 'paused'

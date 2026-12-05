@@ -6,6 +6,7 @@ import {
   ROUTED_AGENT_KEY,
   ROUTED_AGENT_ARCHIVE_SINCE,
   ROUTED_AGENT_FORK_SINCE,
+  ROUTED_AGENT_SCHEDULE_METHODS,
   ROUTED_AGENT_METHODS,
   ROUTED_DROPPABLE_KEYS,
   ROUTED_FORBIDDEN_KEYS,
@@ -312,18 +313,26 @@ describe('the routed method table', () => {
       if (!row.stageable) expect(row.keys, method).not.toContain(ROUTED_STAGED_KEY)
   })
 
-  it('marks an agent\'s call on the seven rows of a remote subagent\'s calls, on threads.archive and on thread.fork, from a version an older owner refuses, never dropped', () => {
-    // The read of a held message (#2045) takes the mark always, on a row of its own: an owner without it has no such row.
-    const marked = Object.entries(ROUTED_METHODS).filter(([method, row]) => row.keys.includes(ROUTED_AGENT_KEY) && method !== ROUTED_HELD_SEND_METHOD).map(([method]) => method)
-    expect(ROUTED_METHODS[ROUTED_HELD_SEND_METHOD]?.required).toContain(ROUTED_AGENT_KEY)
-    // `threads.archive` and `thread.fork` take the mark apart from the seven: an owner without them still takes a
-    // subagent's marked calls.
-    expect(marked.filter((method) => method !== 'threads.archive' && method !== 'thread.fork').sort()).toEqual(Object.keys(ROUTED_AGENT_METHODS).sort())
+  it('marks an agent\'s call on the seven rows of a remote subagent\'s calls, on threads.archive, on thread.fork and on the schedule rows, from a version an older owner refuses, never dropped', () => {
+    // Rows only an agent calls take the mark always, on a row of its own: an owner without it has no such row. The read
+    // of a held message (#2045) and an agent's schedule_list there.
+    const agentOnly = Object.entries(ROUTED_METHODS).filter(([, row]) => row.required?.includes(ROUTED_AGENT_KEY)).map(([method]) => method).sort()
+    expect(agentOnly).toEqual([ROUTED_HELD_SEND_METHOD, 'scheduled.list'].sort())
+    expect(ROUTED_AGENT_SCHEDULE_METHODS['scheduled.list']).toBe(ROUTED_METHODS['scheduled.list'].version)
+    const marked = Object.entries(ROUTED_METHODS).filter(([method, row]) => row.keys.includes(ROUTED_AGENT_KEY) && !agentOnly.includes(method)).map(([method]) => method)
+    // `threads.archive`, `thread.fork` and the schedule rows take the mark apart from the seven: an owner without them
+    // still takes a subagent's marked calls.
+    expect(marked.filter((method) => method !== 'threads.archive' && method !== 'thread.fork' && ROUTED_AGENT_SCHEDULE_METHODS[method] === undefined).sort()).toEqual(Object.keys(ROUTED_AGENT_METHODS).sort())
     expect(marked.sort()).toEqual([
       'orchestrator.abort',
       'orchestrator.send',
       'orchestrator.steer',
       'queue.enqueue',
+      'scheduled.create',
+      'scheduled.delete',
+      'scheduled.pause',
+      'scheduled.run',
+      'scheduled.update',
       'thread.fork',
       'threads.archive',
       'threads.create',
@@ -336,7 +345,7 @@ describe('the routed method table', () => {
       // to send it there (`RoutedClient.unsupportedKey`) instead of delivering an agent's call as a person's.
       const since = row.since?.[ROUTED_AGENT_KEY]
       expect(since, method).toBeGreaterThan(1)
-      expect(ROUTED_AGENT_METHODS[method] ?? (method === 'threads.archive' ? ROUTED_AGENT_ARCHIVE_SINCE : method === 'thread.fork' ? ROUTED_AGENT_FORK_SINCE : undefined), method).toBe(since)
+      expect(ROUTED_AGENT_METHODS[method] ?? ROUTED_AGENT_SCHEDULE_METHODS[method] ?? (method === 'threads.archive' ? ROUTED_AGENT_ARCHIVE_SINCE : method === 'thread.fork' ? ROUTED_AGENT_FORK_SINCE : undefined), method).toBe(since)
       expect(routedKeysAt(row, since! - 1), method).not.toContain(ROUTED_AGENT_KEY)
       expect(ROUTED_DROPPABLE_KEYS[method] ?? [], method).not.toContain(ROUTED_AGENT_KEY)
     }

@@ -194,6 +194,21 @@ export const ROUTED_AGENT_KEY = 'agent'
 export const ROUTED_AGENT_THREAD_MODEL_SINCE = 4
 
 /**
+ * The schedule tools of an agent on another computer, on that computer's jobs (`schedule_*`): the rows that take `agent`
+ * and the version of each that added it. That computer runs its own schedule tools for the agent, with the rules they
+ * have for an agent there. `scheduled.list` is an agent's only (a window lists automations with `automations.list`), so
+ * it takes the mark from its first version. Apart from `ROUTED_AGENT_METHODS`, as `ROUTED_AGENT_ARCHIVE_SINCE` is.
+ */
+export const ROUTED_AGENT_SCHEDULE_METHODS: Readonly<Record<string, number>> = Object.freeze({
+  'scheduled.list': 1,
+  'scheduled.create': 2,
+  'scheduled.update': 2,
+  'scheduled.run': 2,
+  'scheduled.pause': 2,
+  'scheduled.delete': 2
+})
+
+/**
  * The rows of a remote subagent's calls that take `agent`, and the version of each that added it: a computer that has them
  * all takes a subagent's calls marked (`takesAgentMark`). `threads.archive` takes it too, apart (`ROUTED_AGENT_ARCHIVE_SINCE`).
  */
@@ -1106,12 +1121,16 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   // bound to (or added by) a private thread. Adding or editing one starts turns on the owner, so it is chat, like a
   // send; the owner holds the job's ceiling to the limit it set for the calling computer.
   'automations.list': read('computer', [], { via: 'domain' }),
-  'scheduled.create': chat('computer', ['input'], { required: ['input'] }),
-  'scheduled.update': chat('computer', ['id', 'patch'], { required: ['id', 'patch'] }),
-  'scheduled.run': chat('computer', ['id'], { required: ['id'] }),
-  'scheduled.pause': write('computer', ['id', 'reason', 'until'], { required: ['id'] }),
+  // Version 2 of create, update, run, pause and delete: `agent`, an agent's schedule tool (`ROUTED_AGENT_SCHEDULE_METHODS`).
+  // A marked create takes the tool's arguments as `input`, and a marked update as `patch`. An owner from before it is
+  // never sent one (`RoutedClient.unsupportedKey`): an agent's change is never made as a person's.
+  'scheduled.list': read('computer', [ROUTED_AGENT_KEY], { required: [ROUTED_AGENT_KEY] }),
+  'scheduled.create': chat('computer', ['input', ROUTED_AGENT_KEY], { required: ['input'], version: 2, since: { [ROUTED_AGENT_KEY]: 2 } }),
+  'scheduled.update': chat('computer', ['id', 'patch', ROUTED_AGENT_KEY], { required: ['id', 'patch'], version: 2, since: { [ROUTED_AGENT_KEY]: 2 } }),
+  'scheduled.run': chat('computer', ['id', ROUTED_AGENT_KEY], { required: ['id'], version: 2, since: { [ROUTED_AGENT_KEY]: 2 } }),
+  'scheduled.pause': write('computer', ['id', 'reason', 'until', ROUTED_AGENT_KEY], { required: ['id'], version: 2, since: { [ROUTED_AGENT_KEY]: 2 } }),
   'scheduled.resume': write('computer', ['id'], { required: ['id'] }),
-  'scheduled.delete': write('computer', ['id'], { required: ['id'] }),
+  'scheduled.delete': write('computer', ['id', ROUTED_AGENT_KEY], { required: ['id'], version: 2, since: { [ROUTED_AGENT_KEY]: 2 } }),
   // Keep and Resend are answered by the owner: Keep removes the end there, and Resend replays a request whose stored
   // body never leaves it (the caller names the delivery only). Resend starts a run, so it is chat, like Run now.
   'automations.keep': write('computer', ['jobId'], { via: 'domain', required: ['jobId'] }),

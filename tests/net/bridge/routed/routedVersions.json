@@ -955,18 +955,23 @@
     "security": "ade27276cc757950"
   },
   "scheduled.create": {
-    "version": 1,
-    "digest": "2e60c015cf6b49d7",
+    "version": 2,
+    "digest": "2880088c3d311839",
     "security": "72e89bafebed915a"
   },
   "scheduled.delete": {
-    "version": 1,
-    "digest": "23ee4261bf80dd28",
+    "version": 2,
+    "digest": "c3739f6a5427e219",
     "security": "6f4539c345ae2836"
   },
-  "scheduled.pause": {
+  "scheduled.list": {
     "version": 1,
-    "digest": "fd67e884be73e8e3",
+    "digest": "1f88e5b0b1117b1d",
+    "security": "2455464eaace895f"
+  },
+  "scheduled.pause": {
+    "version": 2,
+    "digest": "050fbf5b216c8c2a",
     "security": "6f4539c345ae2836"
   },
   "scheduled.resume": {
@@ -975,13 +980,13 @@
     "security": "6f4539c345ae2836"
   },
   "scheduled.run": {
-    "version": 1,
-    "digest": "23ee4261bf80dd28",
+    "version": 2,
+    "digest": "c3739f6a5427e219",
     "security": "72e89bafebed915a"
   },
   "scheduled.update": {
-    "version": 1,
-    "digest": "b477a176fd68d228",
+    "version": 2,
+    "digest": "d0c80e301dd9220b",
     "security": "72e89bafebed915a"
   },
   "secrets.share": {
