@@ -7728,7 +7728,9 @@ export class OrchestratorService extends EventEmitter {
 
   private async steerRunAsAgent(threadId: string, runId: string, text: string, options: { clientRequestId: string; actor: AgentActor; asOwner?: true; joinOnly?: true }): Promise<AgentRunCommandResult> {
     const engine = this.requireRunEngine()
-    const bot = options.actor.remote ? undefined : this.botSenderOf(options.actor, 'thread_send')
+    let bot = options.actor.remote ? undefined : this.botSenderOf(options.actor, 'thread_send')
+    // A saved ask's work that joins a running turn is held to the limit the owner saved the ask with, as its send is.
+    if (bot && options.clientRequestId.startsWith(OWNER_ASK_REQUEST_PREFIX)) bot = this.limitOwnerAskLaunch(options.clientRequestId, bot)
     // A steer settles what waits on the owner there (a question, an approval): a bot leaves those to them, with the same
     // words as a message it may not send.
     if (bot && this.awaitsAnswer(threadId)) return { status: 'rejected', reason: 'questions_pending' }
