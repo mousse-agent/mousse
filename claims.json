@@ -21,17 +21,6 @@
       "expiresAt": "2026-12-05T14:49:48.243Z"
     },
     {
-      "task": "bot-file-viewer-video",
-      "session": "Animatrix-6cecbd",
-      "machine": "Animatrix",
-      "branch": "bot-file-viewer-video",
-      "paths": [
-        "src/renderer/components/bots/BotFiles.tsx"
-      ],
-      "claimedAt": "2026-12-05T12:10:46.481Z",
-      "expiresAt": "2026-12-05T14:10:46.481Z"
-    },
-    {
       "task": "cross-device-bot-file-limit-svg",
       "session": "Animatrix-1a01b6",
       "machine": "Animatrix",
