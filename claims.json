@@ -24,20 +24,6 @@
       "expiresAt": "2026-12-05T17:15:46.318Z"
     },
     {
-      "task": "issue-2706-browser-addresses",
-      "session": "Animatrix-885ba1",
-      "machine": "Animatrix",
-      "branch": "issue-2706-browser-addresses",
-      "paths": [
-        "src/shared/browser/address.ts",
-        "src/main/browser/BrowserViewManager.ts",
-        "src/renderer/components/BrowserPanel.tsx",
-        "src/renderer/components/browser"
-      ],
-      "claimedAt": "2026-12-04T13:27:54.182Z",
-      "expiresAt": "2026-12-04T15:27:54.182Z"
-    },
-    {
       "task": "issue-2706-browser-session-ownership",
       "session": "Animatrix-45ada2",
       "machine": "Animatrix",
@@ -77,20 +63,6 @@
       ],
       "claimedAt": "2026-12-04T14:17:06.881Z",
       "expiresAt": "2026-12-04T16:17:06.881Z"
-    },
-    {
-      "task": "issue-2706-view-frame-transport",
-      "session": "Animatrix-165860",
-      "machine": "Animatrix",
-      "branch": "issue-2706-view-frame-transport",
-      "paths": [
-        "src/mms/bridge/remote/RemoteBotBrowsers.ts",
-        "src/mms/bridge/routed/remoteBotViews.ts",
-        "src/mms/netEngine/session/viewFrames.ts",
-        "tests/netEngine/viewFrames.test.ts"
-      ],
-      "claimedAt": "2026-12-04T13:13:54.183Z",
-      "expiresAt": "2026-12-04T15:27:17.533Z"
     },
     {
       "task": "issue-2706-view-stream-negotiation",
@@ -134,20 +106,6 @@
       ],
       "claimedAt": "2026-12-05T14:44:26.555Z",
       "expiresAt": "2026-12-05T16:44:26.555Z"
-    },
-    {
-      "task": "remote-failed-turn-rollback",
-      "session": "Animatrix-7aee44",
-      "machine": "Animatrix",
-      "branch": "remote-failed-turn-rollback",
-      "paths": [
-        "src/renderer/lib/uncertainSend.ts",
-        "src/renderer/lib/remoteProviderRollback.ts",
-        "src/renderer/lib/providerSnapshots.ts",
-        "src/renderer/components/OrchestratorChat.tsx"
-      ],
-      "claimedAt": "2026-12-05T14:38:13.723Z",
-      "expiresAt": "2026-12-05T16:38:13.723Z"
     },
     {
       "task": "remote-quick-action-refresh",
