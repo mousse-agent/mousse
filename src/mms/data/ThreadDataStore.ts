@@ -1387,6 +1387,8 @@ export class ThreadDataStore extends EventEmitter {
       ownerThreadId?: string
       /** Never `ownerThreadId`: a launched thread is neither nested under nor deleted with its creator. */
       createdByThreadId?: string
+      /** See `Thread.startedFrom`: a thread another computer (or its agent) started, written with the thread. */
+      startedFrom?: ThreadStartedFrom
       /** See `Thread.startedByBot`. */
       startedByBot?: { botId: string; name: string }
       answeredAs?: Thread['answeredAs']
@@ -1424,6 +1426,7 @@ export class ThreadDataStore extends EventEmitter {
     if (typeof opts?.worktreeEnabled === 'boolean') meta.worktreeEnabled = opts.worktreeEnabled
     if (opts?.lineage) meta.lineage = structuredClone(opts.lineage)
     if (opts?.createdByThreadId) meta.createdByThreadId = opts.createdByThreadId
+    if (opts?.startedFrom) meta.startedFrom = structuredClone(opts.startedFrom)
     if (opts?.startedByBot) meta.startedByBot = { botId: opts.startedByBot.botId, name: opts.startedByBot.name }
     if (opts?.answeredAs) meta.answeredAs = structuredClone(opts.answeredAs)
     if (opts?.hidden === true) meta.hidden = true

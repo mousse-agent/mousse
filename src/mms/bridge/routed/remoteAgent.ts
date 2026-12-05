@@ -17,6 +17,7 @@ import type { Thread } from '../../../shared/types'
 import type { MmsProfileServices } from '../../MmsProfileServices'
 import { isAgentMessageHeld } from '../../run/AgentChains'
 import { DomainRpcError } from '../../protocol/domainRegistry'
+import { CommandRejection } from '../../run/db/RunStoreError'
 import { cleanRemoteSenderTitle } from '../../run/mcp/appTools/agentMessage'
 import type { AgentActor } from '../../run/types'
 import type { AgentReach, SqliteNodePolicy } from '../../net/store/nodePolicy'
@@ -95,6 +96,7 @@ const MARKED_KEYS: Readonly<Record<string, readonly string[]>> = {
   'orchestrator.steer': ['threadId', 'text', 'runId', 'clientRequestId'],
   'orchestrator.abort': ['threadId', 'runId', 'clientRequestId'],
   'threads.archive': ['threadId', 'archived'],
+  'thread.fork': ['sourceThreadId', 'atRunOrdinal', 'title', 'clientRequestId', 'seedFrom'],
   [ROUTED_HELD_SEND_METHOD]: ['threadId', 'clientRequestId']
 }
 
@@ -102,7 +104,7 @@ const MARKED_KEYS: Readonly<Record<string, readonly string[]>> = {
  * Whether `method` takes the mark here: the rows of `ROUTED_AGENT_METHODS`, `threads.archive` (`ROUTED_AGENT_ARCHIVE_SINCE`)
  * and the read of a held message (`ROUTED_HELD_SEND_METHOD`), which a remote subagent never needs.
  */
-const takesMark = (method: string): boolean => ROUTED_AGENT_METHODS[method] !== undefined || method === 'threads.archive' || method === ROUTED_HELD_SEND_METHOD
+const takesMark = (method: string): boolean => ROUTED_AGENT_METHODS[method] !== undefined || method === 'threads.archive' || method === 'thread.fork' || method === ROUTED_HELD_SEND_METHOD
 
 export interface RemoteAgentDeps {
   services: MmsProfileServices
@@ -135,6 +137,7 @@ export class RemoteAgentCalls {
     // The most the sender may do here: what it runs in, never more than this computer allows its device.
     const mode = narrowPermissionMode(call.mark.mode, policy.maxPermissionMode)
     if (method === 'threads.create') return this.create(params, call, mode, policy.agentReach)
+    if (method === 'thread.fork') return this.fork(params, call, mode, policy.agentReach)
     const threadId = String(params.threadId)
     const thread = services.threads.getThread(threadId)
     if (!thread) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
@@ -279,6 +282,44 @@ export class RemoteAgentCalls {
       permissionMode: threadMode,
       ...(readOnly === true ? { readOnly: true as const } : {})
     })
+  }
+
+  /**
+   * A fork an agent on the device makes of a thread here (`thread_fork`): a new thread, so held as a thread it starts
+   * is (`create`): refused when agents of that device may not work here, recorded as started by that agent, and held to
+   * the sender's mode narrowed to the device limit and to the source thread's own mode. The source is only read: any
+   * thread here this computer shares with the device may be forked, as any thread may be read. A retry with the same
+   * request answers the same fork.
+   */
+  private async fork(params: Record<string, unknown>, call: RemoteAgentCall, mode: PermissionMode, reach: AgentReach): Promise<unknown> {
+    if (reach === 'none')
+      throw new DomainRpcError('agent_reach', 'This computer does not let agents on that computer work here.', { reach })
+    const { services } = this.deps
+    const sourceThreadId = String(params.sourceThreadId)
+    if (!services.threads.getThread(sourceThreadId)) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId: sourceThreadId })
+    const at = params.atRunOrdinal
+    if (at !== undefined && at !== 'latest_stable' && !(Number.isSafeInteger(at) && (at as number) >= 1))
+      throw new DomainRpcError('invalid_params', "atRunOrdinal must be a run's number (1 or more) or 'latest_stable'.")
+    if (params.title !== undefined && (typeof params.title !== 'string' || params.title.length > 256)) throw new DomainRpcError('invalid_params', 'title must be a string of 256 characters at most.')
+    if (params.seedFrom !== undefined && params.seedFrom !== 'checkpoint' && params.seedFrom !== 'current_head')
+      throw new DomainRpcError('invalid_params', "seedFrom must be 'checkpoint' or 'current_head'")
+    let forked: Awaited<ReturnType<MmsProfileServices['runEngine']['forkThread']>>
+    try {
+      forked = await services.runEngine.forkThread({
+        sourceThreadId,
+        atRunOrdinal: (at as number | 'latest_stable' | undefined) ?? 'latest_stable',
+        ...(typeof params.title === 'string' ? { title: params.title } : {}),
+        clientRequestId: this.requestKey(call, params, 'clientRequestId'),
+        ...(params.seedFrom !== undefined ? { seedFrom: params.seedFrom as 'checkpoint' | 'current_head' } : {}),
+        // The fork thread is written with its starter and its narrowed mode, before the fork is committed or shown, so no
+        // fork of this agent's (a restart's recovery included) is ever without them. A retry replays the same fork.
+        remoteAgent: { node: call.node, agent: { thread: call.mark.thread, title: cleanRemoteSenderTitle(call.mark.title) }, mode }
+      })
+    } catch (error) {
+      if (error instanceof CommandRejection) throw new DomainRpcError(error.reason, error.message)
+      throw error
+    }
+    return { threadId: forked.threadId, transferId: forked.transferId, replayed: forked.replayed, permissionMode: services.orchestrator.threadPermissionMode(forked.threadId) }
   }
 
   private assertReach(thread: Thread, node: NodeId, reach: AgentReach): void {
