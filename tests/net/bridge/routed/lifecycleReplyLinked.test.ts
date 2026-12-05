@@ -1,5 +1,6 @@
 /**
- * A lifecycle record of another computer's deleted thread, read over a real link. The folder file ids its purge
+ * A lifecycle record of another computer's deleted thread, read over a real link, and a read of a thread whose delete
+ * there is still under way. The folder file ids its purge
  * recorded (NTFS has 64-bit ones) are never sent: the network's strict JSON refuses a number above 2^53, and the
  * caller would see an error for a call that worked.
  */
@@ -65,5 +66,34 @@ describe('another computer’s purge records over a real link', () => {
     expect(reply.lifecycle.purge.items.length).toBe(purge.items.length)
     for (const item of reply.lifecycle.purge.items) expect(item).not.toHaveProperty('rootIdentity')
     expect(() => canonicalJson(reply)).not.toThrow()
+  }, 90_000)
+
+  it('a read of a thread whose delete is under way says so; one deleted for good, or never there, does not', async () => {
+    const { threads } = t.owner
+    const deleteForGood = async (name: string, stopPurge: boolean): Promise<string> => {
+      const thread = threads.createThread(name)
+      threads.setThreadArchived(thread.id, true)
+      const projection = stopPurge ? vi.spyOn(threads, 'projectPurgedIndex').mockRejectedValueOnce(new Error('Search index projection interrupted')) : undefined
+      try {
+        await t.owner.deleteThreadForGood(thread.id, { human: true, discard: true })
+        await t.owner.storageCleanup.deletesSettled()
+      } finally { projection?.mockRestore() }
+      return thread.id
+    }
+    // A window here reads a refusal with `deleting` as an open answer (it waits), and one without it as gone (it leaves).
+    const underWay = await deleteForGood('Delete stopped part way', true)
+    expect(threads.lifecycleStore.require(underWay).state).toBe('purge-started')
+    expect(await t.refused(t.dispatch('threads.get', { threadId: t.qualified(underWay) }))).toMatchObject({
+      code: 'thread_not_found',
+      details: { threadId: t.qualified(underWay), deleting: true }
+    })
+    const purged = await deleteForGood('Deleted for good', false)
+    expect(threads.lifecycleStore.require(purged).state).toBe('purged')
+    const gone = await t.refused(t.dispatch('threads.get', { threadId: t.qualified(purged) }))
+    expect(gone.code).toBe('thread_not_found')
+    expect(gone.details).not.toHaveProperty('deleting')
+    const never = await t.refused(t.dispatch('threads.get', { threadId: t.qualified('never-there') }))
+    expect(never.code).toBe('thread_not_found')
+    expect(never.details).not.toHaveProperty('deleting')
   }, 90_000)
 })
