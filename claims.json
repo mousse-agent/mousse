@@ -36,6 +36,25 @@
       "expiresAt": "2026-12-05T14:49:48.243Z"
     },
     {
+      "task": "issue-2202-remote-browser-file-picker",
+      "session": "Animatrix-8a0353",
+      "machine": "Animatrix",
+      "branch": "issue-2202-remote-browser-file-picker",
+      "paths": [
+        "src/main/ipc/browserViewFiles.ts",
+        "src/mms/bridge/remote/RemoteThreadBrowsers.ts",
+        "src/mms/bridge/routed/OwnerRoutes.ts",
+        "src/mms/bridge/routed/ThreadRouter.ts",
+        "src/mms/bridge/routed/threadFiles.ts",
+        "src/shared/bridge/routed.ts",
+        "src/shared/net/accessClasses.ts",
+        "tests/windowThreadApis.test.ts",
+        "tests/net/bridge/routed/routedVersions.json"
+      ],
+      "claimedAt": "2026-12-05T13:41:48.267Z",
+      "expiresAt": "2026-12-05T15:41:48.267Z"
+    },
+    {
       "task": "issue-2202-remote-git-tools",
       "session": "Animatrix-1492a5",
       "machine": "Animatrix",
