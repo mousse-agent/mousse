@@ -458,6 +458,12 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   ),
   'pullRequests.get': read('folder', [...FOLDER, 'branch', 'force']),
   'pullRequests.detail': read('folder', [...FOLDER, 'number', 'force'], { required: ['number'] }),
+  // A GitHub pull request a message of the thread links (a chat link), read with this computer's GitHub login, so a
+  // private one the person's own login there can read opens on another computer too. Only one the thread's own messages
+  // link: a window of another computer reads no other pull request through this login (`handlers.ts`).
+  'pullRequests.view': read('thread', ['threadId', 'host', 'nameWithOwner', 'number', 'force'], {
+    required: ['host', 'nameWithOwner', 'number']
+  }),
   'pullRequests.baseBranches': read('folder', [...FOLDER]),
   'pullRequests.mergeMethod': read('folder', [...FOLDER]),
   'pullRequests.watchStatus': read('thread', ['threadId']),
@@ -515,6 +521,9 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
     required: ['ptyId'],
     owned: { ptyId: 'pty' }
   }),
+  // An agent's `terminal_read` of a thread there: the owner lists the thread's terminals and cuts one's page as its own
+  // tool does, with its own secrets hidden, so only that page crosses. Behind the terminal switch, as every output read.
+  'pty.agentRead': read('thread', ['threadId', 'terminalId', 'lines', 'before'], { terminal: true }),
   'pty.bot.isAlive': read('bot', ['botId', 'ptyId'], { terminal: true, required: ['botId', 'ptyId'], owned: { ptyId: 'pty' } }),
   'pty.bot.outputSince': read('bot', ['botId', 'ptyId', 'afterSequence'], {
     terminal: true,
@@ -878,6 +887,15 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   // browser applies once (`WatchedBrowser.send`).
   'browser.view.hold': write('thread', ['threadId', 'viewId', 'request'], { via: 'domain', durable: false, live: true, required: ['viewId', 'request'] }),
   'browser.view.send': write('thread', ['threadId', 'viewId', 'holdId', 'inputs'], { via: 'domain', durable: false, live: true, required: ['viewId', 'holdId', 'inputs'] }),
+  // The files a person chose in the calling computer's own file dialog for the page's file picker, under the device's
+  // hold: sent as a message's `files` are (staged when large, the same limits and types), kept in the thread's attachment
+  // folder, and answered with a one-time token for that hold. It writes files, so it goes through the ledger. It starts
+  // at version 2 so that, like every staged row, an owner at version 1 is never sent `stagedValues`.
+  'browser.view.files': write('thread', ['threadId', 'viewId', 'holdId', ROUTED_FILES_KEY, ROUTED_STAGED_KEY], {
+    via: 'domain',
+    required: ['viewId', 'holdId', ROUTED_FILES_KEY],
+    ...staging([ROUTED_FILES_KEY])
+  }),
   // A bot's terminal (`shared/bots/personal/terminal.ts`): a shell in the bot's files folder here, which the owner
   // resolves and makes itself. The caller names the bot and nothing else about where or how it runs: no folder,
   // command, shell arguments or variables. The rest is a thread's terminal's, held to the bot's terminals instead of a
@@ -1063,7 +1081,17 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   // Keep and Resend are answered by the owner: Keep removes the end there, and Resend replays a request whose stored
   // body never leaves it (the caller names the delivery only). Resend starts a run, so it is chat, like Run now.
   'automations.keep': write('computer', ['jobId'], { via: 'domain', required: ['jobId'] }),
-  'automations.request.resend': chat('computer', ['jobId', 'occurrenceId'], { via: 'domain', required: ['jobId', 'occurrenceId'] })
+  'automations.request.resend': chat('computer', ['jobId', 'occurrenceId'], { via: 'domain', required: ['jobId', 'occurrenceId'] }),
+  // The inbox stays with the computer that ran the runs: another computer reads its runs, Needs you and Tuning notes
+  // (only those of automations it may see, `automationInboxForComputer`) and resolves, calibrates and undoes there, by
+  // the run's or note's qualified id. Undo names the run whose Resolve the window offered: the owner takes back its last
+  // Resolve only when it is that run's, and one the caller may see.
+  'automations.inbox.list': read('computer', [], { via: 'domain' }),
+  'automations.inbox.counts': read('computer', [], { via: 'domain' }),
+  'automations.inbox.resolve': write('computer', ['runId'], { via: 'domain', required: ['runId'] }),
+  'automations.inbox.undo': write('computer', ['runId'], { via: 'domain' }),
+  'automations.inbox.calibrate': write('computer', ['runId', 'kind'], { via: 'domain', required: ['runId', 'kind'] }),
+  'automations.tuning.remove': write('computer', ['noteId'], { via: 'domain', required: ['noteId'] })
 } as Record<string, RoutedRow>)
 
 /**
@@ -1085,6 +1113,16 @@ export const ROUTED_JOB_ID_KEYS: Readonly<Record<string, 'id' | 'jobId'>> = {
  * a bare `id` is not, so the router reads these itself.
  */
 export const ROUTED_JOB_METHODS: readonly string[] = Object.keys(ROUTED_JOB_ID_KEYS).filter((method) => ROUTED_JOB_ID_KEYS[method] === 'id')
+
+/**
+ * The routed inbox rows that name a run or a Tuning note of the owner, and the key that holds its id. The owner answers
+ * each only for a run (or a note) of an automation it lets another computer see (`OwnerRoutes.assertInboxEntry`).
+ */
+export const ROUTED_INBOX_ID_KEYS: Readonly<Record<string, 'runId' | 'noteId'>> = {
+  'automations.inbox.resolve': 'runId',
+  'automations.inbox.calibrate': 'runId',
+  'automations.tuning.remove': 'noteId'
+}
 
 /** A refusal of the owner, with the code and details the owner's own window would show. */
 export interface RoutedRefusal {
@@ -1426,10 +1464,6 @@ export interface RoutedLocalRule {
  */
 export const ROUTED_LOCAL_METHODS: readonly RoutedLocalRule[] = [
   {
-    methods: ['pullRequests.view'],
-    reason: 'Reads a GitHub pull request linked in a chat message through this computer’s GitHub CLI without binding to a remote project folder.'
-  },
-  {
     methods: ['git.heads'],
     reason: 'The sidebar batches IDs owned by its local profile. Remote workspaces are looked up individually on their owners.'
   },
@@ -1448,6 +1482,11 @@ export const ROUTED_LOCAL_METHODS: readonly RoutedLocalRule[] = [
     methods: ['threads.focus'],
     reason:
       'A window asks its own daemon to keep a thread of another computer in view; the router answers it.'
+  },
+  {
+    methods: ['computers.threadFiles'],
+    reason:
+      'A window asks its own computer what a message to a thread of another computer may carry as files; the router answers it from that computer\'s versions.'
   },
   {
     methods: ['pty.detach'],
@@ -1531,10 +1570,6 @@ export const ROUTED_LOCAL_METHODS: readonly RoutedLocalRule[] = [
   {
     methods: ['automations.drafts.turnOn', 'automations.drafts.discard', 'automations.drafts.create', 'automations.drafts.answered', 'automations.drafts.setWho', 'automations.drafts.nextWho', 'automations.manager.thread', 'automations.manager.turn'],
     reason: 'Drafts and the Automation manager’s thread belong to the computer whose manager wrote them; Turn on happens there.'
-  },
-  {
-    methods: ['automations.inbox.list', 'automations.inbox.counts', 'automations.inbox.resolve', 'automations.inbox.undo', 'automations.inbox.calibrate', 'automations.tuning.remove'],
-    reason: 'The inbox (runs, Needs you and Tuning notes) is kept by the computer that runs the automations, and read and changed there.'
   },
   {
     methods: ['providers.instances.vendorSettings', 'providers.instances.setVendorSetting', 'providers.instances.move'],

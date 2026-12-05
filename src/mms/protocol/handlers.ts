@@ -2,7 +2,7 @@ import { repositoryIdentitiesFor } from '../bridge/remote/repositoryIdentity'
 import { refreshProjectOrigin, withProjectOrigin } from '../sourceControl/projectOrigin'
 import { readProjectRemotes } from '../sourceControl/projectSource'
 import { readThreadFilePage } from '../bridge/routed/threadFiles'
-import { HANDED_FILE_REMOTE_BYTES, handedFileState, readHandedFilePiece } from '../handedFiles/read'
+import { handedFileState, readHandedFilePiece } from '../handedFiles/read'
 import { handedFilesOf } from '../../shared/handedFiles'
 import { REMOTE_BOT_FILE_BYTES } from '../../shared/bots/personal/remoteFiles'
 import { BOT_MARK_KINDS, type BotMark } from '../../shared/bots/personal/marks'
@@ -55,7 +55,7 @@ import { PROVIDER_STT_MAX_BYTES } from '../../shared/dictation'
 import { PROVIDER_TTS_MAX_CHARS } from '../../shared/readAloud'
 import type { ExternalEffect, ThreadAction } from '../../shared/threadActions'
 import type { ThreadWorkspaceMetadata } from '../../shared/workspace'
-import { relinked, sameLinkedPullRequest, type GitPullRequestInfo, type PullRequestDetail, type PullRequestMergeMethod, type PullRequestPushTarget, type PullRequestWatchMode, type RepositoryIdentity, type ThreadPullRequestLink } from '../../shared/pullRequests'
+import { parsePullRequestReference, relinked, sameLinkedPullRequest, type GitPullRequestInfo, type PullRequestDetail, type PullRequestIdentity, type PullRequestMergeMethod, type PullRequestPushTarget, type PullRequestWatchMode, type RepositoryIdentity, type ThreadPullRequestLink } from '../../shared/pullRequests'
 import { PULL_REQUEST_EXISTS, PullRequestReadError } from '../git/GitHubCodeHost'
 import { PullRequestThreadError, PullRequestThreadService } from '../git/PullRequestThreadService'
 import { PullRequestWatchError } from '../git/PullRequestWatchService'
@@ -1020,6 +1020,28 @@ function replyTexts(message: ChatMessage): string[] {
   const texts = [message.content]
   for (const part of message.presentationParts ?? []) if (part.type === 'text') texts.push(part.text)
   return texts
+}
+
+/** A web address in a message's text; what follows it in prose or Markdown (`.`, `)`, `]`, `*`) is cut off after. */
+const MESSAGE_URL = /https?:\/\/[^\s<>"'`]+/gi
+const URL_TAIL = /[.,;:!?)\]}*_>]+$/
+
+/**
+ * Whether a message of the thread links the pull request, in its text or a text part: an address there that parses
+ * (`parsePullRequestReference`, as the window parses the link it opens) to the same host, `owner/repo` (any case) and
+ * number. A page or comment of it counts; an address whose normalized path names another pull request does not. A routed
+ * `pullRequests.view` reads only such a pull request with this computer's GitHub login, so another computer reads
+ * nothing through it that the thread does not already point at.
+ */
+async function threadLinksPullRequest(ctx: HandlerContext, threadId: string, identity: PullRequestIdentity): Promise<boolean> {
+  await ctx.mms.threads.warmThread?.(threadId).catch(() => undefined)
+  const host = identity.host.toLowerCase()
+  const nameWithOwner = identity.nameWithOwner.toLowerCase()
+  const names = (text: string) => [...text.matchAll(MESSAGE_URL)].some(([candidate]) => {
+    const parsed = parsePullRequestReference(candidate.replace(URL_TAIL, ''))
+    return parsed?.host === host && parsed.nameWithOwner?.toLowerCase() === nameWithOwner && parsed.number === identity.number
+  })
+  return ctx.mms.orchestrator.getMessages(threadId).some((message) => replyTexts(message).some(names))
 }
 
 /**
@@ -2087,8 +2109,8 @@ async function dispatchAdmitted(ctx: HandlerContext, method: string, params: unk
   if (method === 'threads.delete') {
     // One reading of the lifecycle records for the whole delete: its checks, trash and answer list them several times.
     const store = ctx.mms.threads?.lifecycleStore
-    const run = () => dispatchDelete(ctx, method, params)
-    return timedDelete('threads.delete', () => store?.withListReading ? store.withListReading(run) : run())
+    // Not named: the Git access check reads a local function by its bare name, so a `run` here would stand for every `run`.
+    return timedDelete('threads.delete', () => store?.withListReading ? store.withListReading(() => dispatchDelete(ctx, method, params)) : dispatchDelete(ctx, method, params))
   }
   return dispatchAdmittedNow(ctx, method, params)
 }
@@ -2240,8 +2262,12 @@ const FOLDER_METHODS = new Set([
   'pty.create', 'editor.folder', 'github.cloneRepository', 'github.createRepository', 'mcp.getConfigSources',
   'mcp.listServers', 'mcp.writeCursorConfig', 'storage.cleanup.plan', 'storage.cleanup.run'
 ])
-/** Methods that skip the generic folder wait. The sidebar batch sets its own volume deadlines. */
-const FOLDER_FREE_METHODS = new Set(['git.cancelOperation', 'git.heads', 'pullRequests.watchStatus'])
+/**
+ * Methods that skip the generic folder wait. The sidebar batch sets its own volume deadlines. `pullRequests.view` reads a
+ * pull request by its identity alone; the thread it may name only says which messages must link it, so its project's
+ * folder is never waited for.
+ */
+const FOLDER_FREE_METHODS = new Set(['git.cancelOperation', 'git.heads', 'pullRequests.watchStatus', 'pullRequests.view'])
 
 /** Methods that start a turn: like the turn, they wait for a volume that is not answering instead of failing. */
 const WAIT_WHEN_NOT_ANSWERING = new Set(['orchestrator.send', 'orchestrator.retry', 'orchestrator.retrySetup'])
@@ -2258,6 +2284,8 @@ function readsFolder(method: string): boolean {
 async function waitForRequestFolders(ctx: HandlerContext, method: string, params: unknown, browsedRoot?: string): Promise<void> {
   if (!readsFolder(method)) return
   const folders = browsedRoot ? [browsedRoot] : requestFolders(ctx, params, !Object.hasOwn(GIT_READ_KEYS, method))
+  // A terminal of no thread that names no folder starts in the home folder (`pty.create`): wait for that one.
+  if (method === 'pty.create' && isObject(params) && params.threadId === '__unbound__' && params.cwd === undefined) folders.push(homedir())
   if (folders.length === 0) return
   const threadId = isObject(params) && typeof params.threadId === 'string' ? params.threadId : undefined
   const shutdown = ctx.mms.requestShutdownSignal
@@ -2624,6 +2652,15 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       // A bot of this computer streams to its windows anyway.
       if (!parseQualifiedId(botId)) return { routed: false, focused: false }
       return ctx.mms.botRouter?.focus(ctx, botId, focused) ?? { routed: false, focused: false }
+    }
+    case 'computers.threadFiles': {
+      // What a message to a thread of another computer may carry as files, asked by a window before it sends one.
+      const p = isObject(params) ? params : {}
+      rejectUnknownKeys(p, ['node'])
+      const node = asString(p.node, 'node', 256)
+      if (!ctx.mms.threadRouter?.threadFiles)
+        throw new DomainRpcError('computer_offline', 'Your other computers are not connected. Turn on networking in Settings, Devices.', { node })
+      return ctx.mms.threadRouter.threadFiles(ctx, node)
     }
     case 'bots.remote.list': {
       // The other computers' bots a window lists beside this computer's own; none without Bridge, said as such, so a
@@ -3409,7 +3446,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const threadId = asString(p.threadId, 'threadId', 256)
       const messageId = asString(p.messageId, 'messageId', 256)
       const fileId = asString(p.fileId, 'fileId', 256)
-      const offset = asOptionalBoundedInt(p.offset, 'offset', { min: 0, max: HANDED_FILE_REMOTE_BYTES }) ?? 0
+      const offset = asOptionalBoundedInt(p.offset, 'offset', { min: 0, max: Number.MAX_SAFE_INTEGER }) ?? 0
       const length = asOptionalBoundedInt(p.length, 'length', { min: 1, max: FILE_ASSET_PIECE_BYTES }) ?? FILE_ASSET_PIECE_BYTES
       const handed = async () => {
         const file = handedFilesOf((await replyOf(ctx, threadId, messageId))?.handedFiles).find((item) => item.id === fileId)
@@ -3441,7 +3478,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       if (!before) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
       await ctx.mms.threads.warmThread?.(threadId).catch(() => undefined)
       const messages = ctx.mms.orchestrator.getMessages(threadId)
-      // Only local desktop/CLI callers may read linked GitHub PR/issue metadata through this computer's `gh` CLI (same boundary as `pullRequests.view`).
+      // Only local desktop/CLI callers may read linked GitHub PR/issue metadata through this computer's `gh` CLI.
       const allowLinkLookup = connectionIsLocal(ctx.connection) && !ctx.connection?.bridgeCaller && !ctx.routedAgent
       const title = allowLinkLookup
         ? await ctx.mms.orchestrator.generateThreadTitle(messages, threadId)
@@ -4237,7 +4274,8 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       // way. Its folder is held to the thread's, as a window's is.
       const routed = ctx.connection?.bridgeCaller
       if (routed && threadId === '__unbound__') throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
-      let cwd = asOptionalString(p.cwd, 4096) ?? process.cwd()
+      // A terminal of no thread that names no folder starts in the home folder, not wherever the service was started.
+      let cwd = asOptionalString(p.cwd, 4096) ?? (threadId === '__unbound__' ? homedir() : process.cwd())
       const command = asOptionalString(p.command, 4096)
       // The quick action that opened it, by name (`RunningRegistry` tells agents what runs in it).
       const label = routed ? undefined : asOptionalString(p.label, 60)?.trim() || undefined
@@ -4408,6 +4446,18 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       }
       const scrollbacks = ctx.mms.ptyManager.getScrollbacks(threadId)
       return { scrollbacks }
+    }
+    case 'pty.agentRead': {
+      // An agent's `terminal_read` from another computer: this computer's own read, its secrets hidden here.
+      const p = isObject(params) ? params : {}
+      rejectUnknownKeys(p, ['threadId', 'terminalId', 'lines', 'before'])
+      const threadId = asString(p.threadId, 'threadId', 256)
+      if (!ctx.mms.threads.getThread(threadId)) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
+      try {
+        return ctx.mms.orchestrator.agentTerminalRead(threadId, { terminalId: p.terminalId, lines: p.lines, before: p.before })
+      } catch (error) {
+        throw error instanceof DomainRpcError ? error : new DomainRpcError('invalid_params', error instanceof Error ? error.message : String(error))
+      }
     }
     case 'pty.outputSince': {
       const p = isObject(params) ? params : {}
@@ -6422,7 +6472,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
     }
     case 'pullRequests.view': {
       const p = isObject(params) ? params : {}
-      rejectUnknownKeys(p, ['host', 'nameWithOwner', 'number', 'force'])
+      rejectUnknownKeys(p, ['threadId', 'host', 'nameWithOwner', 'number', 'force'])
       const host = asString(p.host, 'host', 256).trim().toLowerCase()
       const nameWithOwner = asString(p.nameWithOwner, 'nameWithOwner', 256).trim()
       const number = asBoundedInt(p.number, 'number', { min: 1, max: Number.MAX_SAFE_INTEGER })
@@ -6433,6 +6483,14 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         || segments.some((segment) => !segment || segment.startsWith('-') || !/^[A-Za-z0-9._-]+$/.test(segment))
       ) {
         throw new DomainRpcError('invalid_params', 'host and nameWithOwner must name a valid repository')
+      }
+      // With a thread (a link in a thread a window of another computer shows, routed here): only a pull request that
+      // thread's messages link.
+      const threadId = asOptionalString(p.threadId, 256)
+      if (threadId !== undefined) {
+        if (!ctx.mms.threads.getThread(threadId)) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
+        if (!await threadLinksPullRequest(ctx, threadId, { host, nameWithOwner, number }))
+          throw new DomainRpcError('pull_request_not_linked', 'No message of that thread links this pull request.', { threadId })
       }
       const detail = await readPullRequestDetailByIdentity(ctx, { host, nameWithOwner, number }, asOptionalBoolean(p.force, 'force') === true)
       notePullRequestStates(ctx, [detail])

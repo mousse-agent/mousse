@@ -61,3 +61,15 @@ export function applyEditorTheme(monaco: Monaco): void {
   })
   monaco.editor.setTheme(MOUSSE_EDITOR_THEME)
 }
+
+/**
+ * Sets Monaco up to show one file on its own, as the Files panel does: the Mousse theme, and no errors for imports and
+ * outside names the editor can't see (it sees one file, not its project). Syntax errors still show.
+ */
+export function prepareFileEditor(monaco: Monaco): void {
+  applyEditorTheme(monaco)
+  const typescript = monaco.languages.typescript
+  for (const defaults of [typescript?.typescriptDefaults, typescript?.javascriptDefaults]) {
+    defaults?.setDiagnosticsOptions({ ...defaults.getDiagnosticsOptions(), noSemanticValidation: true })
+  }
+}

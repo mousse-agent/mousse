@@ -8,7 +8,7 @@ import type { RemoteLaunchRecord, RemoteLaunchRecords, RemoteLaunchStop } from '
 import type { RunWaitReply, RunWaitRun } from '../run/runWait'
 import { TERMINAL_RUN_STATUSES, type RunRecord, type RunStatus, type ThreadEvent } from '../run/types'
 import type { MessageRow } from '../run/mcp/appTools/messageRows'
-import type { ThreadActivityState } from '../../shared/types'
+import type { GitStatusSnapshot, ThreadActivityState } from '../../shared/types'
 import { archivedAtOf } from '../../shared/archivedAt'
 import { computerFailureLine, isUnreachedCode, notUsedMessage } from '../../shared/bridge/computerErrors'
 
@@ -412,6 +412,25 @@ export class RemoteLaunchedThreads {
     return (await this.read(target, method, params, what, signal ? { signal } : {})).value
   }
 
+  /**
+   * `terminal_read` of a thread there: that computer's own read of the thread's terminals (`pty.agentRead`, behind its
+   * terminal switch for this computer), its secrets hidden there; the ids in it come back qualified. A computer too old
+   * for it is refused as needing an update.
+   */
+  async terminals(target: RemoteTarget, args: { terminalId?: string; lines?: number; before?: number }): Promise<{ read: Record<string, unknown>; isError?: true }> {
+    let value: unknown
+    try {
+      value = (await this.read(target, 'pty.agentRead', args, 'reading its terminals', { known: Boolean(target.record) })).value
+    } catch (error) {
+      // That computer could not read its own secrets, so it sent nothing rather than output it could not check.
+      if (error instanceof RemoteThreadRefusal && error.code === 'secrets_unreadable')
+        throw new RemoteThreadRefusal('secrets_unreadable', `${target.computer} can't check its saved secrets right now, so it won't send its terminal output.`, target.computer)
+      throw error
+    }
+    if (!isRecord(value) || !isRecord(value.read)) throw new RemoteThreadRefusal('remote_error', `${target.computer} sent a terminal read this computer cannot read.`, target.computer)
+    return { read: value.read, ...(value.isError === true ? { isError: true as const } : {}) }
+  }
+
   // ------------------------------------------------------------------ reading
 
   /** `thread_read` view `events`: one page of the run events there, `limit` at most (the tool's own page). */
@@ -450,6 +469,22 @@ export class RemoteLaunchedThreads {
     const thread = isRecord(got.value) && isRecord(got.value.thread) ? got.value.thread : {}
     const runs = isRecord(listed.value) && Array.isArray(listed.value.runs) ? listed.value.runs.filter(isRecord) : []
     return { thread, runs }
+  }
+
+  /**
+   * `git_status` with a thread there: the Git panel's own read of its checkout (`git.status`), so that computer applies
+   * the same device access and folder rules as for its Git panel seen from here.
+   */
+  async gitStatus(target: RemoteTarget): Promise<GitStatusSnapshot> {
+    const { value } = await this.read(target, 'git.status', {}, 'reading its Git status', { known: Boolean(target.record) })
+    if (!isRecord(value) || !isRecord(value.status)) throw new RemoteThreadRefusal('remote_error', `${target.computer} sent a Git status this computer cannot read.`, target.computer)
+    return value.status as unknown as GitStatusSnapshot
+  }
+
+  /** `git_diff` with a thread there: the Git panel's diff of one file of its checkout (`git.diff`). */
+  async gitDiff(target: RemoteTarget, path: string, staged: boolean): Promise<string> {
+    const { value } = await this.read(target, 'git.diff', { path, ...(staged ? { staged: true } : {}) }, 'reading its Git diff', { known: Boolean(target.record) })
+    return isRecord(value) && typeof value.diff === 'string' ? value.diff : ''
   }
 
   // ------------------------------------------------------------------ waiting

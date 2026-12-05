@@ -555,6 +555,12 @@ export interface OrchestratorSendRequest {
   acknowledgeUncertain?: boolean
   mode?: ChatMode
   images?: ChatImageAttachment[]
+  /**
+   * Files sent with a message to a thread on another computer, their bytes as base64 (`bridge/threadFiles.ts`): that
+   * computer keeps them with the thread and names them in the message by its own paths. A thread here gets its files as
+   * paths in `content` instead, so this is dropped for one.
+   */
+  files?: Array<{ name: string; data: string }>
   /** Caller-owned logical send identity, retained after an uncertain response. */
   requestId?: string
   /** MMS-only receipt reference. Public ingress never accepts this field. */
@@ -2368,6 +2374,8 @@ export interface FileMediaSource {
   size: number
   /** When the file was last written, as read; absent from an older daemon. */
   mtimeMs?: number
+  /** A file a reply of another computer's thread hands over: it is no longer as it was handed. */
+  changed?: boolean
   canonicalPath?: string
 }
 
@@ -2412,6 +2420,11 @@ export interface GitStatusSnapshot {
   missing?: boolean
   /** How long a Discard here keeps a copy of what it removes: its owner's Undo window. Set by the daemon. */
   discardKeptForMs?: number
+  /**
+   * Where the folder sits in its repository, with forward slashes ('' at its top): change paths are relative to the
+   * repository's top, so a change in this folder starts with it. Absent from an older computer's answer.
+   */
+  folder?: string
 }
 
 /**

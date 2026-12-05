@@ -182,6 +182,7 @@ export const METHOD_ACCESS: Readonly<Record<string, AccessClass>> = Object.freez
     'workflowRuns.trace': 'view',
     'pullRequests.get': 'view',
     'pullRequests.detail': 'view',
+    'pullRequests.view': 'view',
     'pullRequests.baseBranches': 'view',
     'pullRequests.mergeMethod': 'view',
     'pullRequests.watchStatus': 'view',
@@ -234,12 +235,15 @@ export const METHOD_ACCESS: Readonly<Record<string, AccessClass>> = Object.freez
     'pty.list': 'terminal',
     'pty.lookup': 'terminal',
     'pty.scrollback': 'terminal',
+    'pty.agentRead': 'terminal',
     'pty.isAlive': 'terminal',
     'pty.outputSince': 'terminal',
     // A thread agent's browser: watching it is reading the thread; taking it and using it is work on it.
     'browser.view.get': 'view',
     'browser.view.hold': 'work',
     'browser.view.send': 'work',
+    // Files for the page's file picker under the device's hold: work on the thread, as a message's files are.
+    'browser.view.files': 'work',
     'pty.bot.isAlive': 'terminal',
     'pty.bot.outputSince': 'terminal'
   }),

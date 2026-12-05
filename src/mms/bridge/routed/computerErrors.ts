@@ -1,6 +1,7 @@
 import { NetError, forbiddenReason, type ForbiddenReason, type NodeId } from '../../../shared/net'
 import { terminalOffMessage, type RoutedRefusal } from '../../../shared/bridge/routed'
 import { notUsedMessage } from '../../../shared/bridge/computerErrors'
+import { ROUTED_FILES_KEY } from '../../../shared/bridge/threadFiles'
 import { DomainRpcError } from '../../protocol/domainRegistry'
 import type { ComputerStatus } from '../../../shared/netEngine/computerStatus'
 
@@ -104,9 +105,13 @@ export function computerForbidden(
   })
 }
 
-/** An action the other computer's version does not have: only that action says so. */
+/**
+ * An action the other computer's version does not have: only that action says so. Files on a message (`files`, or a
+ * video in them) are named, since the same message without them still goes.
+ */
 export function computerOutdated(computer: ComputerRef, method: string, key?: string): DomainRpcError {
-  return new DomainRpcError('computer_outdated', `Update Mousse on ${computer.name} to do this.`, {
+  const action = key === ROUTED_FILES_KEY ? 'send it files' : 'do this'
+  return new DomainRpcError('computer_outdated', `Update Mousse on ${computer.name} to ${action}.`, {
     node: computer.node,
     name: computer.name,
     method,

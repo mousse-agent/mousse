@@ -14,6 +14,8 @@ import { atomicWriteJsonSync } from '../../../../src/mms/data/AtomicFs'
 import { ThreadWorkspaceManager } from '../../../../src/mms/workspace/ThreadWorkspaceManager'
 import * as worktreeCheckout from '../../../../src/mms/worktree/worktreeCheckout'
 import type { GitStatusSnapshot } from '../../../../src/shared/types'
+import { BotEngineError } from '../../../../src/mms/bots/activation/BotEngine'
+import { MODEL_UNAVAILABLE_TEXT } from '../../../../src/mms/bots/setupRefusals'
 import { cleanupAll, linked } from './routerFixture'
 
 afterAll(cleanupAll)
@@ -494,15 +496,36 @@ describe('what a computer refused, in words', () => {
           asked.length = 0
           const refusal = await t.refused(t.dispatch(method, params))
           expect(refusal, method).toMatchObject({ code: 'computer_outdated', details: { method, key: 'files' } })
-          expect(refusal.message).toMatch(/^Update Mousse on .* to do this\.$/)
+          expect(refusal.message).toMatch(/^Update Mousse on .* to send it files\.$/)
           expect(asked.filter((name) => name !== 'net.info'), method).toEqual([])
         }
         expect(send).not.toHaveBeenCalled()
+        // A window asks before it sends: files, not videos.
+        await expect(t.dispatch('computers.threadFiles', { node: t.node })).resolves.toEqual({ files: true, videos: false })
         // A document still goes to that computer.
         const notes = { name: 'notes.md', data: Buffer.from('# Notes\n').toString('base64') }
         await expect(t.dispatch('orchestrator.send', { threadId: id, content: 'notes', files: [notes], requestId: 'doc-1' })).resolves.toBeDefined()
         expect(send).toHaveBeenCalledTimes(1)
       })
+      // A computer from before files: a window's message with a document is refused naming the files, not "this".
+      const beforeFiles = clientWith((real) => ({
+        rpc: async (method: string, params: unknown, options: unknown) => {
+          const answer = await real.rpc(method, params, options)
+          if (method !== 'net.info') return answer
+          const info = answer as { routed: Record<string, number> }
+          return { ...info, routed: { ...info.routed, 'orchestrator.send': 10, 'queue.enqueue': 3 } }
+        }
+      }))
+      await withClient(beforeFiles, async () => {
+        await expect(t.dispatch('computers.threadFiles', { node: t.node })).resolves.toEqual({ files: false, videos: false })
+        const notes = { name: 'notes.md', data: Buffer.from('# Notes\n').toString('base64') }
+        const refusal = await t.refused(t.dispatch('orchestrator.send', { threadId: id, content: 'notes', files: [notes], requestId: 'doc-2' }))
+        expect(refusal).toMatchObject({ code: 'computer_outdated', details: { method: 'orchestrator.send', key: 'files' } })
+        expect(refusal.message).toMatch(/^Update Mousse on .* to send it files\.$/)
+        expect(send).toHaveBeenCalledTimes(1)
+      })
+      // A computer at this version takes both.
+      await expect(t.dispatch('computers.threadFiles', { node: t.node })).resolves.toEqual({ files: true, videos: true })
     } finally {
       send.mockRestore()
     }
@@ -570,6 +593,35 @@ describe('a file a remote thread wrote outside its folder', () => {
       }
     })
     expect(sent.filter((method) => method !== 'net.info')).toEqual([])
+  }, 60_000)
+})
+
+describe("a GitHub pull request a remote thread's message links", () => {
+  const says = (threadId: string, text: string) =>
+    t.owner.orchestrator.replaceConversationState(threadId, [
+      { id: 'm1', role: 'assistant', content: text, timestamp: '2026-12-05T00:00:00.000Z' }
+    ], { version: 2, fidelity: 'native', activeStartIndex: 0, messages: [] })
+  const identity = { host: 'github.com', nameWithOwner: 'acme/private', number: 7 }
+
+  it("is read on the thread's computer, with its GitHub login, and only one the thread links", async () => {
+    const thread = t.thread()
+    says(thread.id, 'Opened [the pull request](https://github.com/acme/private/pull/7).')
+    const ownerRead = vi.spyOn(t.owner.gitService.codeHost, 'getPullRequestDetailByIdentity')
+      .mockResolvedValue({ identity, number: 7, title: 'Private change' } as never)
+    const callerRead = vi.spyOn(t.caller.gitService.codeHost, 'getPullRequestDetailByIdentity')
+    try {
+      const answer = await t.dispatch('pullRequests.view', { threadId: t.qualified(thread.id), ...identity })
+      expect(answer.detail).toMatchObject({ number: 7, title: 'Private change' })
+      expect(ownerRead).toHaveBeenCalledWith(identity, expect.anything())
+
+      const refusal = await t.refused(t.dispatch('pullRequests.view', { threadId: t.qualified(thread.id), ...identity, number: 8 }))
+      expect(refusal).toMatchObject({ code: 'pull_request_not_linked' })
+      expect(ownerRead).toHaveBeenCalledTimes(1)
+      expect(callerRead).not.toHaveBeenCalled()
+    } finally {
+      ownerRead.mockRestore()
+      callerRead.mockRestore()
+    }
   }, 60_000)
 })
 
@@ -774,6 +826,48 @@ describe('a call that takes too long', () => {
       await expect(slow.callBot(t.node, method, params, { write: true })).rejects.toMatchObject(refusal)
       expect(send).toHaveBeenCalledTimes(1)
       expect(bots.service.fileAccessGet(bot.id).setting.revision).toBe(0)
+    } finally {
+      await t.owner.net.request('bridge.policy', { node: t.callerNode, bots: 'use' })
+    }
+  }, 60_000)
+
+  // #2746: a create the bot's computer refused for its model before it made anything is certain, on its first answer,
+  // its kept result, a late reply and through the router; anything else thrown there stays an unknown outcome.
+  it('keeps a bot create refused for its model a certain refusal, also when asked again, and leaves any other failure unknown', async () => {
+    const bots = t.owner.personalBots!
+    await t.owner.net.request('bridge.policy', { node: t.callerNode, bots: 'full' })
+    const gone = { instanceId: 'gone', model: 'gone' }
+    const params = (clientRequestId: string) => ({ look: { colour: 'teal', accessory: 'cap' }, description: 'Fixture', clientRequestId, slots: { talk: gone, light: gone, medium: gone, hard: gone } })
+    const session = t.caller.net.session(t.node)
+    const refusal = { code: 'conflict', details: { reason: 'model_unavailable' } }
+    const made = () => bots.service.list().bots.length
+    const before = made()
+    try {
+      // The first answer, then the same request's kept result.
+      const id = newId('rpc')
+      await expect(session.rpc('bots.create', params('refused-first'), { id, idem: id, deadlineMs: 15_000 })).rejects.toMatchObject(refusal)
+      await expect(session.rpcResult(id, { deadlineMs: 15_000 })).rejects.toMatchObject(refusal)
+      // A reply that came after the caller's wait ran out: the result asked for is the kept refusal.
+      const send = vi.fn(async (name: string, given: unknown, options: { id: RpcId }) => {
+        await expect(session.rpc(name, given, { ...options, idem: options.id, deadlineMs: 15_000 })).rejects.toMatchObject(refusal)
+        throw new NetError('deadline_exceeded')
+      })
+      await expect(clientWith(() => ({ rpc: send })).callBot(t.node, 'bots.create', params('refused-late'), { write: true })).rejects.toMatchObject(refusal)
+      expect(send).toHaveBeenCalledTimes(1)
+      // As a window asks, through the router: the window's own code and words, the same for a repeat of its request.
+      for (let ask = 0; ask < 2; ask += 1)
+        expect(await t.refused(t.dispatch('bots.create', { ...params('refused-window'), node: t.node }))).toMatchObject({ code: 'model_unavailable', message: MODEL_UNAVAILABLE_TEXT })
+      expect(made()).toBe(before)
+      // Anything else thrown once the call is taken, even a plain engine error with the same code, stays unknown.
+      const failing = vi.spyOn(bots.service, 'create').mockRejectedValueOnce(new BotEngineError('model_unavailable', MODEL_UNAVAILABLE_TEXT))
+      try {
+        const other = newId('rpc')
+        await expect(session.rpc('bots.create', params('failed-later'), { id: other, idem: other, deadlineMs: 15_000 })).rejects.toMatchObject({ code: 'outcome_uncertain' })
+        await expect(session.rpcResult(other, { deadlineMs: 15_000 })).rejects.toMatchObject({ code: 'outcome_uncertain' })
+        expect(failing).toHaveBeenCalledTimes(1)
+      } finally {
+        failing.mockRestore()
+      }
     } finally {
       await t.owner.net.request('bridge.policy', { node: t.callerNode, bots: 'use' })
     }

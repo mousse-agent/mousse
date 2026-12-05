@@ -19,6 +19,7 @@ import {
 } from '../../../shared/bridge/routedIds'
 import type { NodeDelegation, NodeId, Roster } from '../../../shared/net'
 import { isId } from '../../../shared/net'
+import { routedFilesSupport, type RoutedFilesSupport } from '../../../shared/bridge/threadFiles'
 import { parseQualifiedId, qualifyId } from '../../../shared/threadRef'
 import type { MmsProfileServices } from '../../MmsProfileServices'
 import type { NetService } from '../../net/NetService'
@@ -43,7 +44,7 @@ import { RoutedClient, type RoutedClientDeps } from './RoutedClient'
 import { RoutedStager } from './stager'
 import { AttachedThreads } from './attachedThreads'
 import { AttachedTerminals } from './attachedTerminals'
-import { threadViewOutdated, type RemoteThreadViews } from './remoteThreadViews'
+import { pageFilesOutdated, threadViewOutdated, type RemoteThreadViews } from './remoteThreadViews'
 import { isCount, isWatchId, pageSize } from '../../browser/viewer/watchedParams'
 import type { PeerDirectory } from '../peers'
 
@@ -285,6 +286,12 @@ export class ThreadRouter implements ThreadRouterPort {
       owner[ROUTED_SEND_WINDOW_KEY] = ctx.connection.capabilities.has(FIRST_SEND_BINDING_CAPABILITY) ? 'binds' : 'older'
     // A held chain's answer is a person's at a window only: the owner takes a routed one only with this mark.
     if (method === 'threads.chainHold' && fromWindow) owner[ROUTED_SEND_WINDOW_KEY] = 'person'
+    // Files for a page of the thread's browser there: an older computer, which takes none, is said to need an update
+    // before any of them is uploaded.
+    if (method === 'browser.view.files') {
+      const versions = await this.client.versionsOrRefusal(node, ctx.connection?.lifetime)
+      if (versions?.[method] === undefined) throw pageFilesOutdated(computer)
+    }
 
     if (method === 'thread.snapshot') {
       const threadId = owner.threadId as string
@@ -553,6 +560,18 @@ export class ThreadRouter implements ThreadRouterPort {
       .catch((error: unknown) => {
         throw translateNetError(error, this.computer(node), method) ?? error
       })
+  }
+
+  // ------------------------------------------------------------------ files on a message
+
+  /** What a message to a thread of `node` may carry as files, from the versions it advertises (read once per session). */
+  async threadFiles(ctx: HandlerContext, node: string): Promise<RoutedFilesSupport> {
+    if (!isId('node', node)) throw new DomainRpcError('invalid_params', 'node is not a computer.')
+    if (!this.enabled()) throw computerOffline(this.computer(node as NodeId))
+    if (!routesForPerson(ctx.connection)) throw onlyThisComputer()
+    const cutOff = this.cutOff(node as NodeId)
+    if (cutOff) throw computerNeedsUpdate(this.computer(node as NodeId), cutOff)
+    return routedFilesSupport(await this.client.versionsOrRefusal(node as NodeId, ctx.connection.lifetime))
   }
 
   // ------------------------------------------------------------------ views

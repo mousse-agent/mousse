@@ -102,6 +102,7 @@ export const GIT_ACCESS = {
   'thread.changesSince': 'none',
   'orchestrator.send': 'owned',
   'orchestrator.sendAccepted': 'none',
+  'computers.threadFiles': 'none',
   'orchestrator.abort': 'owned',
   'orchestrator.steer': 'owned',
   'orchestrator.steerNow': 'owned',
@@ -174,6 +175,7 @@ export const GIT_ACCESS = {
   'pty.isAlive': 'none',
   'pty.lookup': 'none',
   'pty.scrollback': 'none',
+  'pty.agentRead': 'none',
   'pty.outputSince': 'none',
   // A bot's terminal opens in the bot's files folder, never a repository of the profile's.
   'pty.bot.create': 'none',

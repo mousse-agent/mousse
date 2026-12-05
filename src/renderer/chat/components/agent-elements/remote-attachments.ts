@@ -27,13 +27,26 @@ export function threadComputerName(threadId: string | null | undefined): string 
 export function attachmentFailureText(error: unknown, filename: string, computer: string): string {
   const code = error && typeof error === "object" ? (error as { code?: unknown }).code : undefined;
   if (code === "file_too_large") return `${filename} is too large to open here. Open it on ${computer}.`;
-  if (code === "file_not_found") return `${filename} is no longer on ${computer}.`;
-  if (code === "file_refused" || code === "not_attached_file") return `${filename} can’t be opened here. Open it on ${computer}.`;
+  if (code === "file_not_found" || code === "file_gone") return `${filename} is no longer on ${computer}.`;
+  if (code === "file_refused" || code === "not_attached_file" || code === "path_protected") return `${filename} can’t be opened here. Open it on ${computer}.`;
   if (code === "file_changed") return `${filename} changed on ${computer} while it was being copied. Try again, or open it on ${computer}.`;
   const kind = computerFailureKind(error);
   if (kind) return `${computerFailureLine(kind, computer)}. Try again later, or open ${filename} on ${computer}.`;
   const line = ipcErrorLine(error).replace(/\.$/, "");
   return line ? `${line}. Or open ${filename} on ${computer}.` : `Couldn’t open ${filename}. Open it on ${computer}.`;
+}
+
+/**
+ * Plain words for a Save as… of a file of another computer's thread that failed. A computer from before Save as… read a
+ * file in pieces refuses one over 25 MiB.
+ */
+export function saveFailureText(error: unknown, filename: string, computer: string): string {
+  const code = error && typeof error === "object" ? (error as { code?: unknown }).code : undefined;
+  if (code === "file_too_large") return `${filename} is too large to save from ${computer} until Mousse is updated there. Or save it on ${computer}.`;
+  if (code === "file_not_found" || code === "file_gone") return `${filename} is no longer on ${computer}.`;
+  const kind = computerFailureKind(error);
+  if (kind) return `${computerFailureLine(kind, computer)}. Try again later, or save ${filename} on ${computer}.`;
+  return ipcErrorLine(error) || `Couldn’t save ${filename}.`;
 }
 
 /** Plain words for a copy here that the player couldn't play. */

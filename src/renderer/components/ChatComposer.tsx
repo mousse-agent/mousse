@@ -264,7 +264,8 @@ export interface ChatComposerProps {
   sendBlocked?: string | null
   /**
    * Files attached here are checked as they come (`admitAttachments`): one the message can't take is not attached, and
-   * `onRefused` gets a line naming it. `remote`: the thread runs on another computer, which takes images only.
+   * `onRefused` gets a line naming it. `remote`: the thread runs on another computer, which takes the files it takes
+   * with a message and within one message's limits there.
    */
   attachRules?: { remote: boolean; onRefused: (line: string) => void }
   /**

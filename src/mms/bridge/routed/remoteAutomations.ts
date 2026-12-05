@@ -5,7 +5,9 @@ import type { NodeId } from '../../../shared/net'
 import { qualifyId } from '../../../shared/threadRef'
 import type { ScheduledJob } from '../../../shared/types'
 import { atomicWriteJsonSync } from '../../data/AtomicFs'
-import type { RemoteAutomationsPart, RemoteAutomationsPort } from '../../protocol/remoteAutomationsPort'
+import type { RemoteAutomationsPart, RemoteAutomationsPort, RemoteInboxPart } from '../../protocol/remoteAutomationsPort'
+import type { AutomationInbox, InboxCounts } from '../../../shared/automationInbox'
+import { DomainRpcError } from '../../protocol/domainRegistry'
 import type { ComputerRef } from './computerErrors'
 import type { RoutedClient } from './RoutedClient'
 
@@ -57,6 +59,40 @@ export function qualifyAutomationIndex(node: string, self: string | undefined, r
   })
   const jobs = (named.jobs ?? []).map((job) => ({ ...job, id: qualifyId(node, job.id) }))
   return { items, jobs }
+}
+
+/**
+ * One computer's answer to `automations.inbox.list`, named the way this computer names that computer's things: every
+ * run, item, note and automation id qualified with its node (so Resolve, Undo and the notes' Remove are routed there),
+ * its threads and projects too, and each run labelled with the computer that ran it.
+ */
+export function qualifyInbox(computer: { node: string; name: string }, self: string | undefined, raw: AutomationInbox): AutomationInbox {
+  const { node, name } = computer
+  const named = qualifyRoutedResult('automations.inbox.list', raw, { node, ...(self ? { self } : {}) }) as AutomationInbox
+  const q = (id: string) => qualifyId(node, id)
+  const byJob = Object.fromEntries(Object.entries(named.month?.byJob ?? {}).map(([jobId, usage]) => [q(jobId), usage]))
+  return {
+    ...named,
+    runs: (named.runs ?? []).map((run) => ({
+      ...run,
+      id: q(run.id),
+      jobId: q(run.jobId),
+      items: (run.items ?? []).map((item) => ({ ...item, id: q(item.id), runId: q(item.runId) })),
+      computer: { node, name }
+    })),
+    tuning: (named.tuning ?? []).map((note) => ({ ...note, id: q(note.id), jobId: q(note.jobId), ...(note.runId ? { runId: q(note.runId) } : {}) })),
+    meta: (named.meta ?? []).map((entry) => ({ ...entry, jobId: q(entry.jobId) })),
+    month: { ...named.month, byJob },
+    ...(named.undo ? { undo: { ...named.undo, runId: q(named.undo.runId) } } : {})
+  }
+}
+
+/** One computer's answer to `automations.inbox.counts`, by qualified project id; undefined when it is not counts. */
+export function qualifyCounts(node: string, raw: unknown): InboxCounts | undefined {
+  if (!isRecord(raw) || typeof raw.total !== 'number' || !isRecord(raw.byProject)) return undefined
+  const byProject: Record<string, number> = {}
+  for (const [projectId, count] of Object.entries(raw.byProject)) if (typeof count === 'number') byProject[qualifyId(node, projectId)] = count
+  return { byProject, total: raw.total }
 }
 
 /**
@@ -118,6 +154,50 @@ export class RemoteAutomations implements RemoteAutomationsPort {
     }))
     if (dirty) this.writeCache(cache)
     return parts
+  }
+
+  /**
+   * Each other computer's inbox, asked now with the list's deadline. Nothing is kept: the runs stay with the computer
+   * that ran them, and one that does not answer is listed as unavailable (one whose Mousse has no routed inbox yet, as
+   * needing an update there).
+   */
+  async readInbox(signal?: AbortSignal): Promise<RemoteInboxPart[]> {
+    const listed = this.listed()
+    const self = this.options.self()
+    return Promise.all(listed.map(async (ref): Promise<RemoteInboxPart> => {
+      const computer = { node: ref.node as string, name: ref.name }
+      try {
+        const raw = await this.options.client.call(ref.node, 'automations.inbox.list', {}, { signal: this.deadline(signal) })
+        if (isRecord(raw) && Array.isArray(raw.runs)) return { inbox: qualifyInbox(computer, self, raw as unknown as AutomationInbox) }
+      } catch (error) {
+        if (error instanceof DomainRpcError && error.code === 'computer_outdated') return { unavailable: { ...computer, reason: 'update' } }
+      }
+      return { unavailable: { ...computer, reason: 'unreachable' } }
+    }))
+  }
+
+  /** Each other computer's project dots, from those that answer within the list's deadline. */
+  async readCounts(signal?: AbortSignal): Promise<InboxCounts[]> {
+    const parts = await Promise.all(this.listed().map(async (ref) => {
+      try {
+        return qualifyCounts(ref.node, await this.options.client.call(ref.node, 'automations.inbox.counts', {}, { signal: this.deadline(signal) }))
+      } catch {
+        // Not reached, refused or too old: that computer has no dots now.
+        return undefined
+      }
+    }))
+    return parts.filter((part): part is InboxCounts => part !== undefined)
+  }
+
+  /** The other computers to ask, while routing is on and the device list can be read. */
+  private listed(): ComputerRef[] {
+    if (!this.options.enabled()) return []
+    return this.options.computers() ?? []
+  }
+
+  private deadline(signal: AbortSignal | undefined): AbortSignal {
+    const deadline = AbortSignal.timeout(this.options.readDeadlineMs ?? READ_DEADLINE_MS)
+    return signal ? AbortSignal.any([signal, deadline]) : deadline
   }
 
   /**
