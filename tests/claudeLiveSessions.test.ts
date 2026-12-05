@@ -10,7 +10,10 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { UserQuestionService } from '../src/mms/orchestrator/UserQuestionService'
 import {
+  authCheckFailure,
+  CLAUDE_AUTH_STATUS_RETRY_MS,
   ClaudeSubscriptionProviderService,
+  runClaudeAuthCommand,
   type ClaudeLiveHost,
   type ClaudeSubscriptionChatInput
 } from '../src/mms/harness/vendors/claude/ClaudeSubscriptionProviderService'
@@ -4103,5 +4106,143 @@ describe('a steer Claude Code has not read when the turn ends', () => {
     expect(returnSteer).toHaveBeenCalledExactlyOnceWith('B', 'drain-1')
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('may run twice'), expect.anything())
     warn.mockRestore()
+  })
+})
+
+/**
+ * `claude auth status` as each check finds it: signed in, signed out, or a real Node process the real runner
+ * (`runClaudeAuthCommand`) ends at a shortened timeout. A function answers one check itself.
+ */
+type AuthAnswer = 'ok' | 'out' | 'hang' | ((env: NodeJS.ProcessEnv, signal?: AbortSignal) => Promise<string>)
+function authScript() {
+  const script = {
+    next: [] as AuthAnswer[],
+    otherwise: 'ok' as AuthAnswer,
+    runAuth: vi.fn(async (_binary: string, _args: string[], env: NodeJS.ProcessEnv, signal?: AbortSignal): Promise<string> => {
+      const answer = script.next.shift() ?? script.otherwise
+      if (typeof answer === 'function') return answer(env, signal)
+      if (answer === 'hang') return hangs(env, signal)
+      return JSON.stringify({ loggedIn: answer === 'ok', authMethod: 'claude.ai' })
+    })
+  }
+  return script
+}
+const hangs = (env: NodeJS.ProcessEnv, signal?: AbortSignal) =>
+  runClaudeAuthCommand(process.execPath, ['-e', 'setTimeout(() => {}, 10000)'], env, signal, 100)
+const writeAccount = (oauthAccount?: object) =>
+  writeFileSync(join(process.env.CLAUDE_CONFIG_DIR!, '.claude.json'), JSON.stringify(oauthAccount ? { oauthAccount } : {}))
+
+describe('a Claude sign-in check that gives no answer', () => {
+  it('keeps the same account\'s processes and its running turn, says what happened, and a new message waits for a check that answers', async () => {
+    const auth = authScript()
+    const f = fixture({}, undefined, undefined, { runAuth: auth.runAuth })
+    await f.turn({ threadId: 'idle' })
+    silent(f.cli)
+    const running = f.chat({ threadId: 'busy', prompt: 'long', history: '' })
+    await vi.waitFor(() => expect(f.cli.processes).toHaveLength(2))
+    const [idle, busy] = f.cli.processes
+    await vi.waitFor(() => expect(busy.inputs).toHaveLength(1))
+
+    auth.otherwise = 'hang'
+    const status = await f.service.status({ force: true })
+    expect(status.state).toBe('error')
+    expect(status.message).toMatch(/did not answer its sign-in check/)
+    expect(status.message).toMatch(/keep going/)
+    expect([idle.closed, busy.closed]).toEqual([false, false])
+    busy.answer(busy.uuid(0), 'done')
+    await expect(running).resolves.toBe('done')
+
+    // A new message runs its own check, tried once more, and is refused before anything reaches Claude Code.
+    const checks = auth.runAuth.mock.calls.length
+    const sent = idle.inputs.length
+    await expect(f.chat({ threadId: 'idle', prompt: 'next', history: '' })).rejects.toThrow(/did not answer its sign-in check.*nothing was sent/)
+    expect(auth.runAuth.mock.calls.length - checks).toBe(2)
+    expect(idle.inputs).toHaveLength(sent)
+    expect(idle.closed).toBe(false)
+
+    // The first check that answers lets the next message through, on the same process.
+    auth.otherwise = 'ok'
+    f.cli.reply = (message, self) => self.answer(String(message.uuid), 'back')
+    await expect(f.chat({ threadId: 'idle', prompt: 'again', history: '' })).resolves.toBe('back')
+    expect(f.cli.processes).toHaveLength(2)
+    await expect(f.service.status()).resolves.toMatchObject({ state: 'connected' })
+  })
+
+  it('a new message whose check times out once is sent once the retry answers', async () => {
+    const auth = authScript()
+    const f = fixture({}, undefined, undefined, { runAuth: auth.runAuth })
+    await f.turn()
+    const checks = auth.runAuth.mock.calls.length
+    auth.next.push('hang')
+    await expect(f.turn({ prompt: 'second' })).resolves.toMatch(/^reply to/)
+    expect(auth.runAuth.mock.calls.length - checks).toBe(2)
+    expect(f.cli.processes).toHaveLength(1)
+  })
+
+  // Only an unanswered check with the account proven the same keeps processes; every other case closes them as before.
+  it.each<[string, () => AuthAnswer]>([
+    ['the account changed before the check', () => { writeAccount({ accountUuid: 'other' }); return 'hang' }],
+    ['the account changed while the check ran', () => async (env, signal) => { writeAccount({ accountUuid: 'other' }); return hangs(env, signal) }],
+    ['the account can no longer be named', () => { writeAccount(); return 'hang' }],
+    ['the check read a sign-out', () => 'out']
+  ])('closes every process when %s', async (_case, answer) => {
+    const auth = authScript()
+    const f = fixture({}, undefined, undefined, { runAuth: auth.runAuth })
+    await f.turn({ threadId: 'a' })
+    await f.turn({ threadId: 'b' })
+    auth.next.push(answer())
+    const status = await f.service.status({ force: true })
+    expect(status.state).not.toBe('connected')
+    expect(status.message).not.toMatch(/keep going/)
+    expect(f.cli.processes.map((process) => process.closed)).toEqual([true, true])
+  })
+
+  it.each<[string, AuthAnswer, boolean]>([
+    ['an unanswered check never replaces the newer reading', 'hang', false],
+    ['a sign-out still closes everything', 'out', true]
+  ])('a check that started first and ended last: %s', async (_case, late, closes) => {
+    const auth = authScript()
+    const f = fixture({}, undefined, undefined, { runAuth: auth.runAuth })
+    await f.turn()
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => { release = resolve })
+    auth.next.push(async (env, signal) => {
+      await gate
+      return late === 'hang' ? hangs(env, signal) : JSON.stringify({ loggedIn: false })
+    }, 'ok')
+    const older = f.service.authState()
+    await expect(f.service.authState()).resolves.toBe('signed_in')
+    release()
+    await expect(older).resolves.toBe(late === 'hang' ? 'unknown' : 'signed_out')
+    expect(f.cli.last.closed).toBe(closes)
+    expect(f.service.configured()).toBe(!closes)
+  })
+
+  it('a failed check is tried again after half a minute, not after the five minutes a result stands', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    const auth = authScript()
+    const f = fixture({}, undefined, undefined, { runAuth: auth.runAuth })
+    await expect(f.service.status()).resolves.toMatchObject({ state: 'connected' })
+    auth.otherwise = 'hang'
+    await expect(f.service.status({ force: true })).resolves.toMatchObject({ state: 'error' })
+    const checks = auth.runAuth.mock.calls.length
+    vi.setSystemTime(Date.now() + CLAUDE_AUTH_STATUS_RETRY_MS - 1_000)
+    await expect(f.service.status()).resolves.toMatchObject({ state: 'error' })
+    expect(auth.runAuth.mock.calls.length).toBe(checks)
+    auth.otherwise = 'ok'
+    vi.setSystemTime(Date.now() + 2_000)
+    await expect(f.service.status()).resolves.toMatchObject({ state: 'connected' })
+    expect(auth.runAuth.mock.calls.length).toBe(checks + 1)
+  })
+
+  it('names how the command failed from its exit alone, never from what it printed', async () => {
+    const failure = (binary: string, args: string[]) =>
+      runClaudeAuthCommand(binary, args, process.env, undefined, 200).then(() => { throw new Error('expected a failure') }, authCheckFailure)
+    const printsSecret = 'process.stderr.write("secret-token"); '
+    const exited = await failure(process.execPath, ['-e', `${printsSecret}process.exit(3)`])
+    expect(exited).toMatchObject({ failure: 'exit', message: expect.stringMatching(/exited with code 3/) })
+    expect(exited.message).not.toMatch(/secret-token/)
+    await expect(failure(process.execPath, ['-e', `${printsSecret}setTimeout(() => {}, 10000)`])).resolves.toMatchObject({ failure: 'timeout', message: expect.stringMatching(/within 15 seconds/) })
+    await expect(failure(join(tmpdir(), 'no-claude-here', 'claude'), [])).resolves.toMatchObject({ failure: 'spawn', message: expect.stringMatching(/\(ENOENT\)/) })
   })
 })
