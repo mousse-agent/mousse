@@ -143,6 +143,8 @@ describe('an agent update in its row', () => {
     // OpenCode's upgrade marks each line and repeats "Upgrade failed" before the reason.
     expect(shortUpdateError('opencode upgrade failed (exit 1): T  Upgrade\n•  Using method: curl\nx  Upgrade failed\nx  The OpenCode installer failed\n|  /bin/bash: install: No such file'))
       .toBe('The OpenCode installer failed')
+    expect(shortUpdateError('opencode upgrade failed (exit 1): T  Upgrade\n•  Using method: curl\nx  Upgrade failed\n|  /bin/bash: install: No such file'))
+      .toBe('Upgrade failed')
     expect(html).toContain('aria-label="Try again"')
 
     const update = vi.fn(async () => ({ operationId: 'op-2', instanceId: 'claude', kind: 'update' }))

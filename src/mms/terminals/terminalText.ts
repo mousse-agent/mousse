@@ -58,7 +58,8 @@ function screenLine(line: string, columns: number): string {
         } else if (mode === 1) {
           for (let r = 0; r < row; r++) rows[r] = []
           for (let i = 0; i <= col && i < cells.length; i++) cells[i] = ' '
-        } else for (let r = 0; r < rows.length; r++) rows[r] = []
+        } else if (mode === 2) for (let r = 0; r < rows.length; r++) rows[r] = []
+        // Mode 3 erases only the scrollback: the line on screen stays.
         break
       }
       case 'G': col = Math.max(0, count - 1); break

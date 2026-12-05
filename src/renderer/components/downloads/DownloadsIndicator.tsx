@@ -338,8 +338,9 @@ export function shortUpdateError(message: string): string {
   const lines = all.filter((part, index) => index > 0 || !part.startsWith('…') || all.length === 1)
   // npm leads with bare fields ("code ECONNRESET"), WinGet with its progress: the first line that
   // reports a failure says more, else the first that is not such a field. "Upgrade failed" alone
-  // only repeats the row's own words.
-  const failure = lines.find((part) => /\b(error|denied|failed|cannot|can't|could not|unable)\b/i.test(part) && !/:$/.test(part) && !/^(code|errno|syscall)\s/.test(part) && !/^(?:upgrade|update|install)\s+failed\.?$/i.test(part))
+  // only repeats the row's own words: it shows only when no other line reports the failure.
+  const failures = lines.filter((part) => /\b(error|denied|failed|cannot|can't|could not|unable)\b/i.test(part) && !/:$/.test(part) && !/^(code|errno|syscall)\s/.test(part))
+  const failure = failures.find((part) => !/^(?:upgrade|update|install)\s+failed\.?$/i.test(part)) ?? failures[0]
   const line = failure ?? lines.find((part) => !/^(code|errno|syscall)\s/.test(part)) ?? lines[0] ?? message
   return line.length > 90 ? `${line.slice(0, 89)}…` : line
 }
