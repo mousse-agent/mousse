@@ -140,6 +140,17 @@ export function openProvidersThere(home: { node: string; name: string }): void {
   else showToast({ key: 'bot-providers-there', message: `Sign in on ${home.name}, in Settings → Providers there` })
 }
 
+/**
+ * Whether an error's action is offered here. A bot of another computer's acts there: none while that computer is away,
+ * and Resume or Try again (which resumes it, clearing what holds it, as here) only where this computer may set it up,
+ * as that computer refuses a resume from anything less than Full bot access.
+ */
+export function errorActionShown(bot: Pick<BotSummary, 'lives'>, action: BotError['action']): boolean {
+  if (!action || !bot.lives) return Boolean(action)
+  if (bot.lives.offline) return false
+  return (action.kind !== 'resume' && action.kind !== 'retry') || !botSetupBlock(bot)
+}
+
 export function BotErrorLine({ error, onAction, settled, onRetry }: { error: BotError; onAction(action: NonNullable<BotError['action']>): void; settled?: boolean; onRetry?: () => void }) {
   return <div className={settled ? 'bot-error is-settled' : 'bot-error'} role="status">
     <CircleAlert size={15} aria-hidden /><span>{error.text}</span>
@@ -530,7 +541,7 @@ const BotMessage = memo(function BotMessage({ bot, message: row, onAction, settl
       {openAsk && <p className="bot-bubble-ask"><Shield size={14} aria-hidden /><span>{fileAskTitle ? <strong>{fileAskTitle}</strong> : <>Wants to <strong>{openAsk.title}</strong></>}</span></p>}
       {!!message.attachments?.length && <BotOtherFiles files={message.attachments} messageId={message.id} />}
       {/* A bot of another computer's action acts there (`act`); while that computer is away there is nothing to act on. */}
-      {message.error && <BotErrorLine error={away ? { ...message.error, action: undefined } : message.error} onAction={onAction} settled={settled} onRetry={away ? undefined : onRetry} />}
+      {message.error && <BotErrorLine error={errorActionShown(bot, message.error.action) ? message.error : { ...message.error, action: undefined }} onAction={onAction} settled={settled} onRetry={away ? undefined : onRetry} />}
       {stepsOpen && <BotSteps botId={bot.id} chips={steps} commands={commands} />}
       {(hasSteps || time && (!message.action || message.action.status === 'open')) && <div className="bot-bubble-foot">
         {hasSteps && <WorkedToggle ms={ms} open={stepsOpen} onToggle={() => setStepsOpen((open) => !open)} />}

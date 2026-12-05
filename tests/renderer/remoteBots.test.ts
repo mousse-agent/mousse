@@ -397,6 +397,22 @@ describe('the chat of a bot of another computer', () => {
       expect(button('Sign in', transcript())).toBeUndefined()
       expect(transcript().textContent).toContain('Sign in again.')
     })
+
+    // Try again on a stuck bot (its journal couldn't be written) resumes it, which clears what holds it, as on its own
+    // computer; that computer takes a resume only from Full bot access, so at Use there is no button that can only fail.
+    const stuck = () => [message(1, { id: 'e1', kind: 'error', text: 'I can\'t save my work.', error: { text: 'I can\'t save my work.', action: { kind: 'retry', label: 'Try again' } } })]
+    it('Try again is not offered at Use', async () => {
+      await open(remote(), stuck())
+      expect(button('Try again', transcript())).toBeUndefined()
+      expect(transcript().textContent).toContain('I can\'t save my work.')
+    })
+
+    it('Try again resumes it there with Full bot access', async () => {
+      await open(remote({ lives: { ...LAPTOP, level: 'full' } }), stuck())
+      await click(button('Try again', transcript()))
+      await settle()
+      expect(fake.calls).toContainEqual(['resume', 'n_laptop:b_inbox'])
+    })
   })
 
   it('when its computer goes offline, an open Rename and Memory close', async () => {
