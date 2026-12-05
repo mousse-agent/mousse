@@ -123,10 +123,11 @@ import { ThreadStartedByBar } from './ThreadStartedByBar'
 import { ThreadModeBar } from './ThreadModeBar'
 import { EarlierMessagesBar } from './EarlierMessagesBar'
 import { forgetMessageImageRequests, hydrateMessageImages, imagesNotSentLine, missingImages, withAllImageBytes } from '../lib/messageImages'
-import { isOutcomeUncertain, settleUncertainSend } from '../lib/uncertainSend'
+import { isOutcomeUncertain, nextChanceOn, settleUncertainSend } from '../lib/uncertainSend'
 import { SendRetryIds, type SendRetry } from '../lib/sendRetryIds'
-import { composerAutoModel, composerSelection, onProviderListingsChanged, operationOutcome, pickerListsModel, pickerIdFor, pickerProviders, projectScope, remoteComposerSelection, useProviderSnapshots, type PickerSelection } from '../lib/providerSnapshots'
+import { composerAutoModel, composerSelection, DEVICE_SCOPE, onProviderListingsChanged, operationOutcome, pickerListsModel, pickerIdFor, pickerProviders, projectScope, remoteComposerSelection, useProviderSnapshots, type PickerSelection } from '../lib/providerSnapshots'
 import { providerRollbackAction } from '../lib/providerRollback'
+import { lastTurnFailedFixably, remoteRollbackCalls, remoteRollbackSnapshot } from '../lib/remoteProviderRollback'
 import { compactNowFailureLine, errorText, isRequestTimeout, readableError, sendErrorLine } from '../lib/errorText'
 import { openProvidersOf, openSettingsSection } from '../lib/settingsNavigation'
 import { showToast } from './ui/Toast'
@@ -1518,8 +1519,14 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
           // No answer came (another computer did not confirm, or the reply timed out): the message may be there. Keep what is shown, read the thread again,
           // and only then say whether it arrived. Sending the same text again replays this request, so it cannot run twice.
           const thread = targetThreadId
+          // Another computer that could not be read is asked again when it is back, so a message it never got does not
+          // stay in the transcript, and its text and files come back. Only while this is still the send to settle.
+          const node = parseQualifiedId(thread)?.node
+          const unsettled = () => pane.getState().profileId === profileId && sendIds.current.retry(signature)?.id === requestId
           void settleUncertainSend({
-            refresh: () => window.mousse.threads.select(thread),
+            // Read again in view only: a thread the person left is never brought back to the screen.
+            refresh: () => stillVisible() ? window.mousse.threads.select(thread) : Promise.resolve(),
+            ...(node ? { again: async (attempt: number) => unsettled() && await nextChanceOn(node, attempt) && unsettled() } : {}),
             arrived: async () => {
               // A steer can leave the queue before this window sees it. Admission is still in the send receipt.
               if (request.steer) {
@@ -1530,8 +1537,8 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
               }
               if (optimisticQueueId) return (await window.mousse.queue.list(thread)).some((item) => item.clientRequestId === requestId)
               // Files are named by that computer: whether this send arrived is asked by its request id, never told from
-              // another message with the same words.
-              if (routed) {
+              // another message with the same words. So is a send whose thread is no longer the one in view.
+              if (routed || !stillVisible()) {
                 const { accepted } = await window.mousse.platformRequest.request<{ accepted: boolean }>(
                   'orchestrator.sendAccepted', { threadId: thread, clientRequestId: requestId }
                 )
@@ -1547,7 +1554,11 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
           }).then((outcome) => {
             // It arrived: the same text sent later is a new message, not a repeat of this one.
             sendIds.current.settle(signature, requestId, outcome === 'arrived' ? 'arrived' : 'unknown')
-            if (!stillVisible()) return
+            // It did not arrive while the person was in another thread: its text and files wait in that thread's composer.
+            if (!stillVisible()) {
+              if (outcome === 'missing' && onUnsent && pane.getState().profileId === profileId) onUnsent()
+              return
+            }
             if (outcome === 'missing' && sendIds.current.retry(signature)?.id === requestId && reportUnsent) {
               reportUnsent(`${sendErrorLine(error)} It did not arrive.`)
             } else if (outcome === 'missing' && sendIds.current.retry(signature)?.id === requestId) {
@@ -1600,18 +1611,26 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   // Stop run is bound to a key; the command's own rule limits it to a thread with a run going.
   useCommand('run.stop', () => void handleStop(), keysInPane)
 
-  // "Roll back to <version>" beside a failed turn's error: the thread's provider entry on this computer, while it offers
-  // an earlier version Mousse can roll back to itself.
-  const rollbackInstanceId = remoteNode ? undefined : selectedInstanceId ?? providers.find((entry) => entry.id === selectedProviderId)?.instanceId
-  const rollbackSnapshot = rollbackInstanceId ? providerSnapshots?.find((snapshot) => snapshot.instanceId === rollbackInstanceId) : undefined
+  // "Roll back to <version>" beside a failed turn's error: the thread's provider entry, while it offers an earlier version
+  // Mousse can roll back to itself. A thread of another computer runs on that computer's entry, rolled back there; its
+  // list is read only while the last turn failed in a way an earlier version may fix (`remoteProviderRollback.ts`).
+  const rollbackInstanceId = selectedInstanceId ?? providers.find((entry) => entry.id === selectedProviderId)?.instanceId
+  const rollbackNode = remoteDraft ? undefined : remoteNode
+  const remoteTurnFailed = usePane((state) => Boolean(rollbackNode) && lastTurnFailedFixably(state.messages))
+  const { snapshots: rollbackNodeSnapshots } = useProviderSnapshots(DEVICE_SCOPE, rollbackNode, remoteTurnFailed)
+  const rollbackSnapshot = rollbackNode
+    ? remoteTurnFailed ? remoteRollbackSnapshot(rollbackNodeSnapshots, rollbackInstanceId) : undefined
+    : rollbackInstanceId ? providerSnapshots?.find((snapshot) => snapshot.instanceId === rollbackInstanceId) : undefined
   const rollback = useMemo(
     () => providerRollbackAction(rollbackSnapshot, {
-      start: (instanceId, version) => window.mousse.providers.instances.update(instanceId, version),
-      outcome: operationOutcome,
+      ...(rollbackNode ? remoteRollbackCalls(rollbackNode) : {
+        start: (instanceId: string, version: string) => window.mousse.providers.instances.update(instanceId, version),
+        outcome: operationOutcome
+      }),
       say: (tone, message) => void showToast({ tone, message })
     }),
     // A new snapshot object for the same offer builds the same action.
-    [rollbackSnapshot?.instanceId, rollbackSnapshot?.displayName, rollbackSnapshot?.rollback?.version, rollbackSnapshot?.rollback?.command, rollbackSnapshot?.rollback?.manual]
+    [rollbackNode, rollbackSnapshot?.instanceId, rollbackSnapshot?.displayName, rollbackSnapshot?.rollback?.version, rollbackSnapshot?.rollback?.command, rollbackSnapshot?.rollback?.manual]
   )
   // Retry and Continue on the last turn send through the normal path, never while a run is going.
   const resendBusy = turnActive || loading
