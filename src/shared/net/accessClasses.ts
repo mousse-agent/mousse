@@ -206,6 +206,8 @@ export const METHOD_ACCESS: Readonly<Record<string, AccessClass>> = Object.freez
     'sourceControl.projectSource': 'view',
     'folders.browse': 'work',
     'automations.list': 'view',
+    // An agent's schedule_list there: the jobs it shares with this computer, as `automations.list` lists them.
+    'scheduled.list': 'view',
     // Reads of the computer's files and Git: not a view of the thread.
     'workspace.getStatus': 'work',
     'actions.getAffectedFiles': 'work',

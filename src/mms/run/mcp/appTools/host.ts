@@ -196,6 +196,11 @@ export interface RemoteThreadsHost {
    */
   archive(target: RemoteTarget, archived: boolean, options: { actor: AgentActor; idem: string }): Promise<{ status: 'done'; archived: boolean; changed: boolean } | RemoteUncertain>
   /**
+   * A schedule tool on that computer's jobs (a marked `scheduled.*` call): what its own tool answers, ids qualified. A
+   * refusal is thrown with its code (`RemoteThreadRefusal`); a change whose answer the link lost is `uncertain`.
+   */
+  schedules?(target: { node: string; computer: string }, method: string, params: Record<string, unknown>, options: { actor: AgentActor; idem?: string }): Promise<{ status: 'done'; value: Record<string, unknown> } | RemoteUncertain>
+  /**
    * `terminal_read` of a thread there: that computer's own read of its terminals (`pty.agentRead`), with its secrets
    * hidden there and its ids qualified. `isError`: it has no such terminal (the read lists the ones it has).
    */

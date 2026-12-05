@@ -11,6 +11,7 @@ import type { OpenQuestionCloseReason } from '../run/OpenQuestions'
 import { latestReplyPreview } from '../../shared/threadPreview'
 import type { SecretToolHost } from '../run/mcp/appTools/secrets'
 import { readTerminals } from '../run/mcp/appTools/terminals'
+import { runScheduleTool, type JobCaller } from '../run/mcp/appTools/schedules'
 import type { TerminalReadHost } from '../run/mcp/appTools/host'
 import { maskedCopy, maskInPlace, type SecretMasker } from '../secrets/secretMasking'
 import { admittedSelection, modelChangeNote, previousTurnModel, turnMarker, turnMarkerText } from './contextHandoff'
@@ -1637,6 +1638,44 @@ export class OrchestratorService extends EventEmitter {
   maskThreadMessages(threadId: string, messages: readonly ChatMessage[]): void {
     this.maskThreadSecrets(threadId, messages)
   }
+
+  /**
+   * A schedule tool an agent on another computer runs on this profile's jobs (a marked `scheduled.*` call,
+   * `remoteAgent.ts`): this computer's own schedule tools, with the rules an agent here has. Its jobs are filed under its
+   * thread there (qualified) and record that computer (`createdBy.node`); each runs no wider than `mode`, the sender's
+   * mode narrowed to the limit this computer set for its device. A refusal is thrown with the tool's own words.
+   */
+  async scheduleForRemoteAgent(
+    tool: string,
+    args: Record<string, unknown>,
+    from: { node: string; mark: RoutedAgentMark; mode: PermissionMode; actor: AgentActor; checkThread: (threadId: string, why: 'bind' | 'run') => void }
+  ): Promise<unknown> {
+    const owner = qualifyId(from.node, from.mark.thread)
+    const caller: JobCaller = {
+      owner,
+      threadId: owner,
+      runId: from.mark.run,
+      bot: false,
+      node: from.node,
+      private: false,
+      limits: () => ({ permissionCeiling: from.mode }),
+      checkThread: from.checkThread,
+      record: () => undefined,
+      actor: from.actor,
+      requestId: (given) => (typeof given.clientRequestId === 'string' && given.clientRequestId ? given.clientRequestId : `${from.mark.run}:${typeof given.jobId === 'string' ? given.jobId : ''}`)
+    }
+    this.scheduleToolHost ??= this.mcpToolHost()
+    let outcome: Awaited<ReturnType<typeof runScheduleTool>>
+    try {
+      outcome = await runScheduleTool(this.scheduleToolHost, this.requireRunEngine(), tool, args, caller)
+    } catch (error) {
+      if (error instanceof DomainRpcError) throw error
+      throw new DomainRpcError('job_refused', error instanceof Error ? error.message : String(error))
+    }
+    if (outcome.isError) throw new DomainRpcError('job_refused', outcome.text)
+    return JSON.parse(outcome.text) as unknown
+  }
+  private scheduleToolHost?: AppToolHost
 
   /** The threads' terminals as `terminal_read` reads them: from memory, with the store's secrets hidden. */
   private terminalReadHost(): TerminalReadHost {
@@ -7140,6 +7179,7 @@ export class OrchestratorService extends EventEmitter {
       },
       steer: (target, runId, text, options) => service.steer(target, runId, text, { clientRequestId: options.clientRequestId, mark: this.remoteAgentMark(options.actor, true, 'thread_send') }),
       interrupt: (target, runId, options) => service.interrupt(target, runId, { clientRequestId: options.clientRequestId, mark: this.remoteAgentMark(options.actor, false, 'thread_stop') }),
+      schedules: (target, method, params, options) => service.schedule(target, method, params, { mark: this.remoteAgentMark(options.actor, false, 'thread_update'), ...(options.idem ? { idem: options.idem } : {}) }),
       archive: (target, archived, options) => service.archive(target, archived, { idem: options.idem, mark: this.remoteAgentMark(options.actor, false, 'thread_archive') }),
       terminals: (target, args) => service.terminals(target, args)
     }

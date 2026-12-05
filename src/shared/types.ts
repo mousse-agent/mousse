@@ -335,9 +335,10 @@ export interface ScheduledJob {
   heldTo?: ScheduledJobHeldTo
   /**
    * The thread and run of the agent that created the job; absent for jobs people create. `requestId` is the
-   * creating call's key, so a retried call finds the job it already made.
+   * creating call's key, so a retried call finds the job it already made. `node`: an agent on another of the user's
+   * computers made it (that computer's node); `threadId` is then its thread there, qualified with that node.
    */
-  createdBy?: { threadId: string; runId?: string; requestId?: string }
+  createdBy?: { threadId: string; runId?: string; requestId?: string; node?: string }
   /** An agent access cap older versions stored on agent-made jobs (SPEC §15.1). Ignored and no longer written. */
   accessCap?: import('./settings').AgentAccessLevel
   /** When the job ends: set on jobs agents create (7 days); only a person extends it. Absent: no end. */

@@ -1,7 +1,7 @@
 import { ROUTED_AGENT_ARCHIVE_SINCE, ROUTED_AGENT_BOT_KEY, ROUTED_AGENT_CHAIN_KEY, ROUTED_AGENT_KEY, ROUTED_HELD_SEND_METHOD, ROUTED_AGENT_READ, ROUTED_RUN_WAIT_MAX_MS, type RoutedAgentBot, type RoutedAgentMark } from '../../shared/bridge/routed'
 import type { ComputerStatusKind } from '../../shared/netEngine/computerStatus'
 import { outgoingMessageText, qualifyRoutedResult, ROUTED_THREAD_ID_KEYS } from '../../shared/bridge/routedIds'
-import { parseQualifiedId, qualifyId } from '../../shared/threadRef'
+import { ensureQualified, parseQualifiedId, qualifyId } from '../../shared/threadRef'
 import { DomainRpcError } from '../protocol/domainRegistry'
 import type { RemoteComputersPort } from '../protocol/remoteComputersPort'
 import type { RemoteLaunchRecord, RemoteLaunchRecords, RemoteLaunchStop } from '../run/delegation/remoteLaunches'
@@ -485,6 +485,51 @@ export class RemoteLaunchedThreads {
   async gitDiff(target: RemoteTarget, path: string, staged: boolean): Promise<string> {
     const { value } = await this.read(target, 'git.diff', { path, ...(staged ? { staged: true } : {}) }, 'reading its Git diff', { known: Boolean(target.record) })
     return isRecord(value) && typeof value.diff === 'string' ? value.diff : ''
+  }
+
+  /**
+   * A schedule tool on the jobs of a computer there (`schedule_*` with `computer`, or a job's qualified id): a marked
+   * `scheduled.*` call (`ROUTED_AGENT_SCHEDULE_METHODS`). That computer runs its own schedule tool for the agent, with the
+   * rules an agent has there, and answers what that tool returns, its thread, project and job ids qualified here. A
+   * computer from before it is refused as outdated before anything is sent. A change whose answer the link lost is
+   * `uncertain`; the same `idem` learns what became of it and never acts twice.
+   */
+  async schedule(
+    target: { node: string; computer: string },
+    method: string,
+    params: Record<string, unknown>,
+    options: { mark: RoutedAgentMark; idem?: string }
+  ): Promise<{ status: 'done'; value: Record<string, unknown> } | RemoteUncertain> {
+    const what = method === 'scheduled.list' ? 'the list of its scheduled jobs' : 'the change to its scheduled jobs'
+    let result: unknown
+    try {
+      result = await this.call(target, method, { ...params, [ROUTED_AGENT_KEY]: options.mark }, { ...(options.idem ? { idem: options.idem } : {}), what })
+    } catch (error) {
+      if (error instanceof RemoteThreadRefusal) throw error
+      const code = codeOf(error)
+      if (method !== 'scheduled.list' && (code === 'outcome_uncertain' || code === 'cancelled'))
+        return { status: 'uncertain', computer: target.computer, message: `${target.computer} has not confirmed ${what}. Call the tool again with the same clientRequestId to learn what became of it; it never acts twice there.` }
+      throw remoteReachRefusal(error, target.computer, what)
+    }
+    const named = this.named(target.node, method, result)
+    if (!isRecord(named)) throw new RemoteThreadRefusal('remote_error', `${target.computer} sent an answer this computer cannot read.`, target.computer)
+    const self = this.deps.port()?.self?.()
+    // A job's id and the thread that made it, named as this computer names them: that computer's qualified, this one's plain.
+    const idHere = (id: unknown): unknown => {
+      if (typeof id !== 'string') return id
+      const qualified = ensureQualified(target.node, id)
+      const ref = parseQualifiedId(qualified)
+      return ref && self && ref.node === self ? ref.id : qualified
+    }
+    const job = (row: unknown): unknown => (isRecord(row) ? { ...row, ...(row.id !== undefined ? { id: ensureQualified(target.node, String(row.id)) } : {}), ...(row.createdByThread !== undefined ? { createdByThread: idHere(row.createdByThread) } : {}) } : row)
+    return {
+      status: 'done',
+      value: {
+        ...named,
+        ...(named.job !== undefined ? { job: job(named.job) } : {}),
+        ...(Array.isArray(named.jobs) ? { jobs: named.jobs.map(job) } : {})
+      }
+    }
   }
 
   // ------------------------------------------------------------------ waiting

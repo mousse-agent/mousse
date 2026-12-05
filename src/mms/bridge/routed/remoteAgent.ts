@@ -7,6 +7,7 @@ import {
   ROUTED_AGENT_CHAIN_KEY,
   ROUTED_AGENT_KEY,
   ROUTED_AGENT_METHODS,
+  ROUTED_AGENT_SCHEDULE_METHODS,
   ROUTED_AGENT_TITLE_MAX,
   ROUTED_DEADLINE_KEY,
   ROUTED_HELD_SEND_METHOD,
@@ -104,6 +105,28 @@ const MARKED_KEYS: Readonly<Record<string, readonly string[]>> = {
  */
 const takesMark = (method: string): boolean => ROUTED_AGENT_METHODS[method] !== undefined || method === 'threads.archive' || method === ROUTED_HELD_SEND_METHOD
 
+/** The keys a marked `scheduled.*` call may carry besides the mark (`ROUTED_AGENT_SCHEDULE_METHODS`). */
+const SCHEDULE_KEYS: Readonly<Record<string, readonly string[]>> = {
+  'scheduled.list': [],
+  'scheduled.create': ['input'],
+  'scheduled.update': ['id', 'patch'],
+  'scheduled.run': ['id'],
+  'scheduled.pause': ['id', 'reason'],
+  'scheduled.delete': ['id']
+}
+
+/** The schedule tool each marked `scheduled.*` row runs here. */
+const SCHEDULE_TOOLS: Readonly<Record<string, string>> = {
+  'scheduled.list': 'schedule_list',
+  'scheduled.create': 'schedule_create',
+  'scheduled.update': 'schedule_update',
+  'scheduled.run': 'schedule_run',
+  'scheduled.pause': 'schedule_pause',
+  'scheduled.delete': 'schedule_delete'
+}
+
+const isPlainRecord = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value)
+
 export interface RemoteAgentDeps {
   services: MmsProfileServices
   policy: Pick<SqliteNodePolicy, 'get'>
@@ -126,6 +149,7 @@ export class RemoteAgentCalls {
 
   /** Runs one marked call. `params` no longer carries the mark. Throws a refusal with its own code. */
   async run(method: string, params: Record<string, unknown>, call: RemoteAgentCall): Promise<unknown> {
+    if (ROUTED_AGENT_SCHEDULE_METHODS[method] !== undefined) return this.schedule(method, params, call)
     if (!takesMark(method)) throw new NetError('bad_request', `${method} does not take ${ROUTED_AGENT_KEY}.`)
     for (const key of Object.keys(params))
       if (!MARKED_KEYS[method]!.includes(key))
@@ -291,6 +315,46 @@ export class RemoteAgentCalls {
         : 'Agents on that computer may change only the threads they started here.',
       { reach, threadId: thread.id }
     )
+  }
+
+  /**
+   * An agent's schedule tool on this computer's jobs: this computer's own schedule tools run it, with the rules an agent
+   * here has (every job it shares with that device, a person's too; no webhook or pull request trigger; the shortest
+   * interval a person set; a job no wider than the sender's mode narrowed to the device limit). Only a list is answered
+   * when agents of that device may not work here. A thread a job is bound to, or that a started job runs in, is held to
+   * the same reach as the agent's own messages to it.
+   */
+  private async schedule(method: string, params: Record<string, unknown>, call: RemoteAgentCall): Promise<unknown> {
+    for (const key of Object.keys(params))
+      if (!SCHEDULE_KEYS[method]!.includes(key))
+        throw new DomainRpcError('invalid_params', `An agent's ${method} from another computer does not take ${key}.`)
+    const policy = this.deps.policy.get(call.node)
+    // The most the sender may do here: what it runs in, never more than this computer allows its device.
+    const mode = narrowPermissionMode(call.mark.mode, policy.maxPermissionMode)
+    const reach = policy.agentReach
+    if (method !== 'scheduled.list' && reach === 'none')
+      throw new DomainRpcError('agent_reach', 'This computer does not let agents on that computer work here.', { reach })
+    if (method === 'scheduled.create' && !isPlainRecord(params.input)) throw new DomainRpcError('invalid_params', 'input carries the job.')
+    if (method === 'scheduled.update' && !isPlainRecord(params.patch)) throw new DomainRpcError('invalid_params', 'patch carries the change.')
+    if (params.reason !== undefined && typeof params.reason !== 'string') throw new DomainRpcError('invalid_params', 'reason must be a string.')
+    const jobId = typeof params.id === 'string' ? params.id : undefined
+    const args = method === 'scheduled.list'
+      ? {}
+      : method === 'scheduled.create'
+        ? (params.input as Record<string, unknown>)
+        : method === 'scheduled.update'
+          ? { ...(params.patch as Record<string, unknown>), jobId }
+          : { jobId, ...(method === 'scheduled.pause' && params.reason !== undefined ? { reason: params.reason } : {}) }
+    return this.deps.services.orchestrator.scheduleForRemoteAgent(SCHEDULE_TOOLS[method]!, args, {
+      node: call.node,
+      mark: call.mark,
+      mode,
+      actor: this.actor(call, mode, 1),
+      checkThread: (threadId) => {
+        const thread = this.deps.services.threads.getThread(threadId)
+        if (thread) this.assertReach(thread, call.node, reach)
+      }
+    })
   }
 
   private assertBody(text: string): void {
