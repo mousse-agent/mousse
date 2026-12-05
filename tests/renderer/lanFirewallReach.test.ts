@@ -64,6 +64,21 @@ describe('Same Wi-Fi or network on Windows', () => {
     expect(container.textContent).not.toContain('Windows Firewall blocks Mousse')
   })
 
+  it('rechecks after focus returns while an earlier policy read is pending', async () => {
+    let finishPreviousCheck!: (status: string) => void
+    const previousCheck = new Promise<string>((resolve) => { finishPreviousCheck = resolve })
+    firewallStatus.mockReturnValueOnce(previousCheck).mockResolvedValueOnce('clear')
+    await renderReach(true)
+    await act(async () => {
+      window.dispatchEvent(new Event('focus'))
+      window.dispatchEvent(new Event('focus'))
+    })
+    expect(firewallStatus).toHaveBeenCalledOnce()
+    await act(async () => finishPreviousCheck('blocked'))
+    expect(firewallStatus).toHaveBeenCalledTimes(2)
+    expect(container.textContent).not.toContain('Windows Firewall blocks Mousse')
+  })
+
   it.each(['needs-admin', 'managed'])('explains who can repair %s blocks without an unusable shortcut', async (status) => {
     firewallStatus.mockResolvedValue(status)
     await renderReach(true)

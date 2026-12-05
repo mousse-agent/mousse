@@ -13,23 +13,31 @@ export function LanFirewallNotice() {
     if (!firewall) return
     let active = true
     let checking = false
+    let refreshRequested = false
     const check = async () => {
-      if (checking) return
-      checking = true
-      try {
-        const result = await firewall.status()
-        if (active) setStatus(result)
-      } catch {
-        if (active) setStatus('unknown')
-      } finally {
-        checking = false
+      if (checking) {
+        refreshRequested = true
+        return
       }
+      checking = true
+      do {
+        refreshRequested = false
+        let result: LanFirewallStatus
+        try {
+          result = await firewall.status()
+        } catch {
+          result = 'unknown'
+        }
+        if (active && !refreshRequested) setStatus(result)
+      } while (active && refreshRequested)
+      checking = false
     }
-    void check()
-    window.addEventListener('focus', check)
+    const onFocus = () => { void check() }
+    onFocus()
+    window.addEventListener('focus', onFocus)
     return () => {
       active = false
-      window.removeEventListener('focus', check)
+      window.removeEventListener('focus', onFocus)
     }
   }, [])
 

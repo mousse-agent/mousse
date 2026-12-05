@@ -42,7 +42,7 @@ $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
 if ($identity.Groups.Value -contains 'S-1-5-32-544') { 'blocked' } else { 'needs-admin' }
 `
 
-export async function readWindowsLanFirewall(executable: string): Promise<LanFirewallStatus> {
+async function readWindowsLanFirewall(executable: string): Promise<LanFirewallStatus> {
   if (process.platform !== 'win32' || win32.basename(executable).toLowerCase() !== 'mousse.exe') return 'unknown'
   try {
     const powershell = join(system32(), 'WindowsPowerShell', 'v1.0', 'powershell.exe')
@@ -61,7 +61,7 @@ export async function readWindowsLanFirewall(executable: string): Promise<LanFir
 }
 
 /** Windows owns the permission prompt and any policy change. */
-export async function openWindowsLanFirewallSettings(): Promise<boolean> {
+async function openWindowsLanFirewallSettings(): Promise<boolean> {
   if (process.platform !== 'win32') return false
   try {
     await run(join(system32(), 'control.exe'), ['/name', 'Microsoft.WindowsFirewall', '/page', 'pageConfigureApps'], {
@@ -71,5 +71,15 @@ export async function openWindowsLanFirewallSettings(): Promise<boolean> {
     return true
   } catch {
     return false
+  }
+}
+
+/** All desktop windows share one system query and one settings launch at a time. */
+export function createWindowsLanFirewall(executable: string) {
+  let checking: Promise<LanFirewallStatus> | undefined
+  let opening: Promise<boolean> | undefined
+  return {
+    status: () => checking ??= readWindowsLanFirewall(executable).finally(() => { checking = undefined }),
+    openSettings: () => opening ??= openWindowsLanFirewallSettings().finally(() => { opening = undefined })
   }
 }

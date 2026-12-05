@@ -135,7 +135,7 @@ import { readFile, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { expandFolderPath, makeProjectFolder } from './projectFolders'
 import { openExternalSafely } from '../safeExternalUrl'
-import { openWindowsLanFirewallSettings, readWindowsLanFirewall } from './windowsLanFirewall'
+import { createWindowsLanFirewall } from './windowsLanFirewall'
 import { dispatchMcpAuthBrowser } from '../mcpAuthBrowser'
 import { MousseIdCallbacks, runtimeMousseIdOrigin } from '../mousseIdCallback'
 import {
@@ -3718,8 +3718,9 @@ export function registerGuiIpc(
   )
 
   // These checks and the Windows settings window belong to this desktop, never to a paired computer.
-  registerHandler('lanFirewall:status', () => app.isPackaged ? readWindowsLanFirewall(process.execPath) : 'unknown')
-  registerHandler('lanFirewall:openSettings', () => app.isPackaged && openWindowsLanFirewallSettings())
+  const lanFirewall = createWindowsLanFirewall(process.execPath)
+  registerHandler('lanFirewall:status', () => app.isPackaged ? lanFirewall.status() : 'unknown')
+  registerHandler('lanFirewall:openSettings', () => app.isPackaged && lanFirewall.openSettings())
 
   // ── Settings/providers are daemon-owned (above). Electron-local: files/git/browser/window.
 
