@@ -501,21 +501,32 @@ function executable(path: string): boolean {
 }
 
 /**
- * Finds `names` on the inherited PATH and `~/.local/bin` first (where the services always looked),
- * then on the login-shell PATH (on Windows the PATH stored in the registry), then, on Windows, in the
- * folders npm and the Node version managers install into (`windowsCliFolders`). A Windows npm `.cmd`
- * shim counts only once it resolves to the program it runs.
+ * The folders a CLI is looked for in, in order: the inherited PATH and `~/.local/bin` first (where
+ * the services always looked), then the login-shell PATH (on Windows the PATH stored in the
+ * registry), then, on Windows, the folders npm and the Node version managers install into
+ * (`windowsCliFolders`). Each folder once; Windows folder names ignore case.
  */
-export function findOnPath(names: readonly string[], env: Pick<InstanceEnv, 'env' | 'searchPath'>, platform: NodeJS.Platform = process.platform): string | undefined {
+export function searchFolders(env: Pick<InstanceEnv, 'env' | 'searchPath'>, platform: NodeJS.Platform = process.platform): string[] {
   const pathKey = Object.keys(env.env).find((key) => key.toUpperCase() === 'PATH')
   const inherited = ((pathKey ? env.env[pathKey] : undefined) ?? '').split(platform === 'win32' ? ';' : ':')
   const directories = [...inherited, join(homedir(), '.local', 'bin'), ...env.searchPath, ...windowsCliFolders(env.env, platform)]
+  const folders: string[] = []
   const seen = new Set<string>()
   for (const directory of directories) {
-    // Windows folder names ignore case: one folder is looked in once however PATH spells it.
     const key = platform === 'win32' ? directory.toLowerCase() : directory
     if (!directory || seen.has(key)) continue
     seen.add(key)
+    folders.push(directory)
+  }
+  return folders
+}
+
+/**
+ * Finds `names` in `searchFolders`, in order. A Windows npm `.cmd` shim counts only once it
+ * resolves to the program it runs.
+ */
+export function findOnPath(names: readonly string[], env: Pick<InstanceEnv, 'env' | 'searchPath'>, platform: NodeJS.Platform = process.platform): string | undefined {
+  for (const directory of searchFolders(env, platform)) {
     for (const name of names) {
       const candidate = resolve(directory, name)
       if (!executable(candidate)) continue

@@ -9,7 +9,7 @@ import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { createServer, type Server } from 'node:http'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { InstanceEnv } from '../../src/mms/harness/env'
 import { AgentInstalls, ConsentRequiredError, downloadArtifact, isolatedNpmEnv, packageBin, resetAgentInstallState, resolveNpm, sha512Of, withoutCredentials, type InstallProgress, type NpmRunner, type RegistrySource } from '../../src/mms/harness/agents/install'
@@ -587,18 +587,35 @@ describe('npm agent installs', () => {
   })
 
   it('runs npm on Windows as Node with the npm-cli.js beside it, else an npm.exe launcher, never the shell script', () => {
+    // USERPROFILE keeps the user's own fnm, Scoop and Bun folders out of the search.
     const dir = mkdtempSync(join(tmpdir(), 'mousse-npm-'))
     dirs.push(dir)
     writeFileSync(join(dir, 'node.exe'), 'MZ', { mode: 0o755 })
     writeFileSync(join(dir, 'npm'), '#!/bin/sh', { mode: 0o755 })
-    const volta = resolveNpm({ env: { PATH: dir }, searchPath: [] }, 'win32')
+    const volta = resolveNpm({ env: { PATH: dir, USERPROFILE: dir }, searchPath: [] }, 'win32')
     expect(volta).toBeUndefined()
     writeFileSync(join(dir, 'npm.exe'), 'MZ', { mode: 0o755 })
-    expect(resolveNpm({ env: { PATH: dir }, searchPath: [] }, 'win32')).toMatchObject({ command: join(dir, 'npm.exe') })
+    expect(resolveNpm({ env: { PATH: dir, USERPROFILE: dir }, searchPath: [] }, 'win32')).toMatchObject({ command: join(dir, 'npm.exe') })
     mkdirSync(join(dir, 'node_modules', 'npm', 'bin'), { recursive: true })
     writeFileSync(join(dir, 'node_modules', 'npm', 'bin', 'npm-cli.js'), '')
-    const npm = resolveNpm({ env: { PATH: dir }, searchPath: [] }, 'win32')
+    const npm = resolveNpm({ env: { PATH: dir, USERPROFILE: dir }, searchPath: [] }, 'win32')
     expect(npm).toEqual({ path: join(dir, 'node_modules', 'npm', 'bin', 'npm-cli.js'), command: join(dir, 'node.exe'), args: [join(dir, 'node_modules', 'npm', 'bin', 'npm-cli.js')] })
+  })
+
+  it('on Windows passes over a Node with no npm beside it for a later one that has it', () => {
+    // A loose node.exe in %APPDATA%\npm comes first; fnm's default Node, with npm, is found later.
+    const root = mkdtempSync(join(tmpdir(), 'mousse-npm-'))
+    dirs.push(root)
+    const appData = join(root, 'AppData')
+    const loose = join(appData, 'npm')
+    const fnm = join(appData, 'fnm', 'aliases', 'default')
+    mkdirSync(loose, { recursive: true })
+    writeFileSync(join(loose, 'node.exe'), 'MZ', { mode: 0o755 })
+    const cli = join(fnm, 'node_modules', 'npm', 'bin', 'npm-cli.js')
+    mkdirSync(dirname(cli), { recursive: true })
+    writeFileSync(join(fnm, 'node.exe'), 'MZ', { mode: 0o755 })
+    writeFileSync(cli, '')
+    expect(resolveNpm({ env: { PATH: loose, APPDATA: appData, USERPROFILE: root }, searchPath: [] }, 'win32')).toEqual({ path: cli, command: join(fnm, 'node.exe'), args: [cli] })
   })
 
   it('runs the package command named after the agent, else after the package, else its only one', () => {
