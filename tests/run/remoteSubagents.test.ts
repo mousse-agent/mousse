@@ -178,7 +178,7 @@ describe('remote subagents (issue #469)', () => {
     expect(messages.map((message) => message.role)).toEqual(['user', 'assistant'])
   })
 
-  it('wakes the parent once when the remote subagent reaches its usage limit', async () => {
+  it('wakes the parent once per usage pause, including after the remote run resumes', async () => {
     const { d, adapter, parent, steps, out, say, mac, service, reconciler, startOnMac } = remoteWorld()
     steps['go'] = async (tools) => { out.started = await startOnMac(tools, 'Mac tester') }
     await say('go')
@@ -204,11 +204,28 @@ describe('remote subagents (issue #469)', () => {
     expect(reconciler.runOnce().wakes.wakes).toHaveLength(0)
 
     mac.farRun = { ...mac.farRun, status: 'interrupted', outcome: { pause: { ...pause, endedBy: 'resume' } } }
-    mac.farRuns = [{ runId: 'resumed', ordinal: 2, status: 'completed', outcome: { continuationOf: 'far-run-1' } }]
+    const nextPause = { ...pause, until: new Date(Date.now() + 7_200_000).toISOString() }
+    const resumed = { runId: 'resumed', ordinal: 2, status: 'paused', outcome: { continuationOf: 'far-run-1', pause: nextPause } }
+    mac.farWork = { busy: true }
+    mac.farRuns = [{ runId: 'queued-message', ordinal: 3, status: 'queued' }, resumed]
     await service.pass()
     expect(reconciler.runOnce().wakes.wakes).toHaveLength(1)
-    await waitFor(() => parentTurns().length === 3, 'the parent to get the result after the pause')
-    expect(parentTurns()[2]!.prompt).toContain(mac.finalText)
+    await waitFor(() => parentTurns().length === 3 && d.engine.getActiveRun(parent.id) === null, 'the parent to read the second usage limit notice')
+    expect(parentTurns()[2]!.prompt).toContain(nextPause.until)
+    expect(service.overlay(out.started.childThreadId)?.activity).toBe('paused')
+
+    await service.pass()
+    expect(reconciler.runOnce().wakes.wakes).toHaveLength(0)
+
+    mac.farWork = { busy: false }
+    mac.farRuns = [
+      { runId: 'finished', ordinal: 4, status: 'completed', outcome: { continuationOf: 'resumed' } },
+      { ...resumed, status: 'interrupted', outcome: { ...resumed.outcome, pause: { ...nextPause, endedBy: 'resume_now' } } }
+    ]
+    await service.pass()
+    expect(reconciler.runOnce().wakes.wakes).toHaveLength(1)
+    await waitFor(() => parentTurns().length === 4, 'the parent to get the result after the pauses')
+    expect(parentTurns()[3]!.prompt).toContain(mac.finalText)
   })
 
   it('refuses before anything exists: an unknown computer, one that is offline, a model without its entry', async () => {

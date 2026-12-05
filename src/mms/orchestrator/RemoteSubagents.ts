@@ -647,9 +647,13 @@ export class RemoteSubagents {
     // left, as for a subagent on this computer.
     const after = await this.workAfterRun(record, run)
     if (after === 'retry') return
-    if (after === 'busy') {
+    if (after === 'busy' || after.status === 'paused') {
       this.waitingThere.add(record.delegationId)
       if (await this.pastLimitWhileWaiting(record)) return
+      if (after !== 'busy') {
+        this.notifyUsageLimit(record, after)
+        return this.stillWorking(record, 'paused', stamp)
+      }
       return this.stillWorking(record, 'running', stamp)
     }
     this.waitingThere.delete(record.delegationId)
@@ -672,8 +676,8 @@ export class RemoteSubagents {
   private notifyUsageLimit(record: RemoteSubagentRecord, run: Record<string, unknown>): void {
     const { delegations, inbox } = this.deps.engine
     const task = delegations.get(record.delegationId)
-    if (task?.status !== 'running') return
-    const inboxId = `inbox:remote-usage-limit:${record.delegationId}:${record.remoteRunId}`
+    if (task?.status !== 'running' || typeof run.runId !== 'string') return
+    const inboxId = `inbox:remote-usage-limit:${record.delegationId}:${run.runId}`
     if (inbox.get(inboxId)) return
     const outcome = isRecord(run.outcome) ? run.outcome : undefined
     const pause = isRecord(outcome?.pause) ? outcome.pause : undefined
@@ -683,7 +687,7 @@ export class RemoteSubagents {
     const text = notice({ kind: 'work_wait', ref: task.delegationId }, [
       `Subagent "${title}" on ${computer} paused after reaching a usage limit.`,
       ...(Number.isFinite(reset) ? [`The provider reports a reset at ${new Date(reset).toISOString()}.`] : []),
-      'If you need to keep going while it is paused, you can stop it with thread_stop using the subagent title. If the user allows a different model, use model_list on that computer and start a replacement with thread_create.'
+      'If you need to keep going while it is paused, you can stop it with thread_stop using the subagent title. Check that work on the remote thread has stopped before starting a replacement. If the user allows a different model, use model_list on that computer and start a replacement with thread_create.'
     ])
     inbox.append({
       inboxId,
@@ -709,7 +713,8 @@ export class RemoteSubagents {
   /**
    * After the task's run there ended: `busy` while the thread there still works for it (`ThreadBackgroundWork.busy`: a
    * turn runs, a notice waits to start one, or something its agent left will tell it), else the newest run there, whose
-   * end is the task's. `retry` when that computer did not answer: nothing is settled on a guess. A computer too old to
+   * end is the task's. A paused continuation is returned while the thread is busy so its parent can hear about the
+   * pause. `retry` when that computer did not answer: nothing is settled on a guess. A computer too old to
    * say `busy` is read by what it lists (its agent's monitors, commands and holds, its provider's work).
    */
   private async workAfterRun(record: RemoteSubagentRecord, run: Record<string, unknown>): Promise<'busy' | 'retry' | Record<string, unknown>> {
@@ -724,16 +729,32 @@ export class RemoteSubagents {
       // A refusal of this read says nothing about the work: the run's end settles the task, as before.
       return run
     }
+    let busy = false
     if (isRecord(work)) {
       const listed = Array.isArray(work.items) ? work.items : []
-      const busy = typeof work.busy === 'boolean'
+      busy = typeof work.busy === 'boolean'
         ? work.busy
         : work.providerWork === true || listed.some((item) => isRecord(item) && item.kind !== 'wake')
-      if (busy) return 'busy'
     }
+    const outcome = isRecord(run.outcome) ? run.outcome : undefined
+    const pause = isRecord(outcome?.pause) ? outcome.pause : undefined
+    const resumed = pause?.endedBy === 'resume' || pause?.endedBy === 'resume_now'
+    if (busy && !resumed) return 'busy'
     try {
-      const got = await this.call(record, 'runs.list', { threadId: record.remoteThreadId, limit: 1 })
-      const newest = isRecord(got) && Array.isArray(got.runs) && isRecord(got.runs[0]) ? got.runs[0] : undefined
+      const got = await this.call(record, 'runs.list', { threadId: record.remoteThreadId, limit: resumed ? 20 : 1 })
+      const runs = isRecord(got) && Array.isArray(got.runs) ? got.runs.filter(isRecord) : []
+      if (resumed) {
+        // A person's run may be queued behind the pause. Follow only runs that continue the task's own run.
+        let previous = record.remoteRunId
+        for (let index = runs.length - 1; index >= 0; index -= 1) {
+          const next = runs[index]
+          if (typeof next.runId !== 'string' || !isRecord(next.outcome) || next.outcome.continuationOf !== previous) continue
+          if (next.status === 'paused') return next
+          previous = next.runId
+        }
+      }
+      if (busy) return 'busy'
+      const newest = runs[0]
       if (newest && typeof newest.ordinal === 'number' && typeof run.ordinal === 'number' && newest.ordinal > run.ordinal) {
         // A turn after the task's own that has not ended (an older computer, between the work's end and the turn).
         if (!TERMINAL_RUN_STATUSES.has(String(newest.status) as RunStatus)) return 'busy'
@@ -742,7 +763,7 @@ export class RemoteSubagents {
     } catch {
       /* the task's own run stands */
     }
-    return run
+    return busy ? 'busy' : run
   }
 
   /**
