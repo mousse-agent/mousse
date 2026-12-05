@@ -1025,6 +1025,10 @@ html[data-theme='high-contrast'] .bot-conversation .chat-input-area.bot-input-ar
 .bot-file-image { display: block; max-width: 100%; border-radius: 10px; }
 .bot-file-state { margin: 0 0 10px; font-size: var(--bot-meta, 12.5px); color: var(--text-secondary); }
 .bot-file-state-pad { padding: 14px 18px; }
+/* A video fits the pane whole, never scrolled: its player's controls stay in view. */
+.bot-file-body.is-video { display: flex; flex-direction: column; overflow: hidden; }
+.bot-file-video { display: block; width: 100%; min-height: 0; max-height: 100%; object-fit: contain; border-radius: 10px; }
+.bot-file-video-failed { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
 .bot-file-text { font-size: 13.5px; }
 
 /* The composer's emoji: a small grid above the button. */

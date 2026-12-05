@@ -61,7 +61,7 @@ function bridge(getStatus: () => Promise<unknown>, extra: Record<string, unknown
     workspace: { getStatus },
     git: { onHeadsChanged: () => () => undefined },
     fs: { listDir, listDrives: async () => ({ home: '/home/me', drives: [] }) },
-    pty: { list: async () => [], isAlive: async () => true, create, resize: async () => undefined, kill: async () => undefined, onData: () => () => undefined, onExit: () => () => undefined },
+    pty: { list: async () => [], isAlive: async () => true, create, resize: async () => undefined, kill: async () => undefined, detach: async () => undefined, onData: () => () => undefined, onExit: () => () => undefined },
     ...extra
   }
   return { listDir, create }
@@ -132,6 +132,89 @@ describe('Files of a thread on another computer', () => {
   })
 })
 
+/**
+ * That computer's workspace lookup for a worktree a storage rule retired there: it only reads, so it says so (naming
+ * the folder the worktree comes back at) until a call that restores the worktree there (`files.list` by the thread)
+ * has run; then it names the ready worktree. `restores` counts those calls.
+ */
+function retiredThere() {
+  const state = { restored: false, freshLookups: 0, restores: 0 }
+  const getStatus = vi.fn(async (_threadId: string, fresh?: boolean) => {
+    if (fresh) state.freshLookups++
+    return state.restored
+      ? { metadata: { lifecycle: 'ready', generation: 2 }, execution: { projectPath: '/remote/worktree', primaryPath: '/remote/project', lifecycle: 'ready' } }
+      : { metadata: { lifecycle: 'missing', generation: 1 }, execution: { projectPath: '/remote/worktree', primaryPath: '/remote/project', lifecycle: 'missing' }, retiredByCleanup: { at: '2026-12-01T00:00:00.000Z', rule: 'idle' } }
+  })
+  const restoringListDir = async (): Promise<FileEntry[]> => {
+    if (!state.restored) state.restores++
+    state.restored = true
+    return [{ name: 'README.md', path: 'README.md', kind: 'file' } as FileEntry]
+  }
+  return { state, getStatus, restoringListDir }
+}
+
+describe('Files of a thread whose worktree that computer retired', () => {
+  it('brings the worktree back there and lists it, as Files does for a thread of this computer', async () => {
+    const { state, getStatus, restoringListDir } = retiredThere()
+    const { listDir } = bridge(getStatus)
+    listDir.mockImplementation(restoringListDir)
+    showRemoteThread(qualifyId(NODE, 'p1'))
+    await act(async () => root.render(createElement(FilesPanel)))
+    await flush()
+    expect(rows()).toEqual(['README.md'])
+    expect(host.textContent).not.toContain('The thread’s folder is unavailable.')
+    // The restoring call went to that computer by the thread; the folder was then looked up again, not from memory.
+    expect(listDir).toHaveBeenCalledWith('', undefined, REMOTE)
+    expect(state.freshLookups).toBeGreaterThan(0)
+  })
+
+  it('leaves it retired while Files is kept hidden, and brings it back when Files is shown', async () => {
+    const { state, getStatus, restoringListDir } = retiredThere()
+    const { listDir } = bridge(getStatus)
+    listDir.mockImplementation(restoringListDir)
+    showRemoteThread(qualifyId(NODE, 'p1'))
+    useAppStore.setState({ mainView: 'chat' as never })
+    await act(async () => root.render(createElement(FilesPanel, { showing: false })))
+    await flush()
+    expect(state.restores).toBe(0)
+    expect(listDir).not.toHaveBeenCalled()
+    useAppStore.setState({ mainView: 'files' })
+    await act(async () => root.render(createElement(FilesPanel, { showing: true })))
+    await flush()
+    expect(state.restores).toBe(1)
+    expect(rows()).toEqual(['README.md'])
+  })
+
+  it('leaves it retired when only the terminal is open, which starts its shell there without a folder from here', async () => {
+    const { state, getStatus, restoringListDir } = retiredThere()
+    const { listDir } = bridge(getStatus)
+    listDir.mockImplementation(restoringListDir)
+    showRemoteThread(qualifyId(NODE, 'p1'))
+    useAppStore.setState({ mainView: 'terminal', projectTerminalTabs: [] })
+    await act(async () => root.render(createElement(ProjectTerminalPanel)))
+    await flush()
+    expect(getStatus).toHaveBeenCalled()
+    expect(state.restores).toBe(0)
+    expect(listDir).not.toHaveBeenCalled()
+  })
+
+  it('says why when the worktree cannot be brought back there', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const { getStatus } = retiredThere()
+    const { listDir } = bridge(getStatus)
+    listDir.mockRejectedValue(new Error('The project folder on Mac mini is gone'))
+    showRemoteThread(qualifyId(NODE, 'p1'))
+    await act(async () => root.render(createElement(FilesPanel)))
+    await flush()
+    await act(async () => { vi.advanceTimersByTime(LOADER_DELAY_MS) })
+    expect(host.querySelector('[aria-label="Loading files"]')).toBeNull()
+    expect(host.textContent).toContain('The thread’s folder is unavailable.')
+    // The reason is the notice's tooltip.
+    expect(host.querySelector('[role="status"]')?.getAttribute('title')).toContain('The project folder on Mac mini is gone')
+    expect(rows()).toEqual([])
+  })
+})
+
 describe('Opening and saving a file of a thread on another computer', () => {
   const READY = { metadata: { lifecycle: 'ready', generation: 1 }, execution: { projectPath: '/remote/worktree', primaryPath: '/remote/project', lifecycle: 'ready' } }
 
@@ -170,6 +253,40 @@ describe('Opening and saving a file of a thread on another computer', () => {
     expect(host.textContent).not.toContain('Read-only')
     await act(async () => editor.props!.onChange!('const a = 2\n'))
     await vi.waitFor(() => expect(writeFile).toHaveBeenCalledWith('src/app.ts', 'const a = 2\n', undefined, REMOTE, undefined, undefined))
+  })
+
+  it('opens a linked file of a worktree that computer retired, bringing the worktree back there first', async () => {
+    const { state, getStatus, restoringListDir } = retiredThere()
+    const { readFileInWorkspace, listDir } = fileBridge(getStatus)
+    listDir.mockImplementation(restoringListDir)
+    await showFiles()
+    // Retired again after the shown panel brought it back: only the link can restore it now.
+    state.restored = false
+    state.restores = 0
+    listDir.mockClear()
+    await act(async () => openFileInPanel({ path: '/remote/worktree/src/app.ts', threadId: REMOTE }))
+    await flush()
+    expect(state.restores).toBe(1)
+    expect(readFileInWorkspace).toHaveBeenCalledWith('src/app.ts', REMOTE, undefined)
+    expect(listDir.mock.invocationCallOrder[0]).toBeLessThan(readFileInWorkspace.mock.invocationCallOrder[0]!)
+    expect(document.body.textContent).not.toContain('is unavailable')
+  })
+
+  it('refuses a linked file outside the folder of a worktree that computer retired, without bringing it back', async () => {
+    const { state, getStatus, restoringListDir } = retiredThere()
+    const { readFileInWorkspace, listDir } = fileBridge(getStatus)
+    listDir.mockImplementation(restoringListDir)
+    showRemoteThread(qualifyId(NODE, 'p1'))
+    useAppStore.setState({ mainView: 'chat' as never })
+    // Files kept hidden, so only the link could restore the worktree.
+    await act(async () => root.render(createElement(Fragment, null, createElement(FilesPanel, { showing: false }), createElement(ToastHost))))
+    await flush()
+    await act(async () => openFileInPanel({ path: '/etc/hosts', threadId: REMOTE }))
+    await flush()
+    expect(document.body.textContent).toContain('This file is outside the thread’s folder on Mac mini.')
+    expect(state.restores).toBe(0)
+    expect(listDir).not.toHaveBeenCalled()
+    expect(readFileInWorkspace).not.toHaveBeenCalled()
   })
 
   it('says to update Mousse there when that computer cannot save yet, and keeps the edit', async () => {
@@ -227,11 +344,12 @@ describe('Terminals already running on the thread’s computer', () => {
     const answers = [...listed]
     const list = vi.fn(async (_threadId?: string) => (answers.length > 1 ? answers.shift()! : answers[0]!))
     const kill = vi.fn(async () => undefined)
+    const detach = vi.fn(async (_ptyId: string, _threadId?: string) => undefined)
     const { create } = bridge(() => new Promise(() => undefined))
     const mousse = (window as unknown as { mousse: { pty: Record<string, unknown> } }).mousse
-    Object.assign(mousse.pty, { list, kill, isAlive: vi.fn(isAlive), onData: (cb: typeof output) => { output = cb; return () => undefined } })
+    Object.assign(mousse.pty, { list, kill, detach, isAlive: vi.fn(isAlive), onData: (cb: typeof output) => { output = cb; return () => undefined } })
     useComputersStore.setState({ loaded: true, routed: true, byNode: { [NODE]: { node: NODE, name: 'Mac mini', online: true } } })
-    return { list, kill, create, emit: (ptyId: string, data: string) => act(() => output?.({ ptyId, data })) }
+    return { list, kill, detach, create, emit: (ptyId: string, data: string) => act(() => output?.({ ptyId, data })) }
   }
 
   function showTerminals() {
@@ -267,7 +385,7 @@ describe('Terminals already running on the thread’s computer', () => {
 
   it('leaves it running there when the panel goes away or its tab is closed, and does not list it again', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
-    const { kill } = ownerBridge([[OWNER_SHELL]])
+    const { kill, detach } = ownerBridge([[OWNER_SHELL]])
     showTerminals()
     // A shell of this computer stays open beside it, so the panel stays on screen and keeps listing.
     useAppStore.getState().addProjectTerminalTab(REMOTE, { local: true })
@@ -282,13 +400,82 @@ describe('Terminals already running on the thread’s computer', () => {
     // Each tab says which computer it runs on, since both are shown in this thread.
     const closeButtons = [...host.querySelectorAll<HTMLButtonElement>('.main-view-tab-close')]
     expect(closeButtons.map((button) => button.getAttribute('aria-label'))).toEqual(['Close Terminal · This computer', 'Close Terminal 2 · Mac mini'])
+    // Nothing is let go of until its tab closes; then this computer stops reading it, and nothing is stopped there.
+    expect(detach).not.toHaveBeenCalled()
     await act(async () => closeButtons[1]!.click())
     await flush()
     expect(tabsOf('pty-owner')).toHaveLength(0)
+    expect(detach.mock.calls).toEqual([['pty-owner', REMOTE]])
     expect(useAppStore.getState().mainView).toBe('terminal')
     await nextList()
     expect(tabsOf('pty-owner')).toHaveLength(0)
     expect(kill).not.toHaveBeenCalled()
+  })
+
+  // Why the list failed, as the window's call reports it: the switch for this device's terminals is off there, or that
+  // computer is offline, or no answer came in time.
+  it.each([
+    {
+      why: 'its terminals are off for this computer',
+      error: new Error("Error invoking remote method 'pty:list': Error: Terminals from this device are off on Mac mini."),
+      says: 'Terminals from this computer are off on Mac mini. On Mac mini, open Devices and turn on Terminals for this computer.'
+    },
+    {
+      why: 'that computer is offline',
+      error: { code: 'computer_offline', message: 'Mac mini is offline.' },
+      says: 'Terminals running there can’t be shown. Mac mini is offline.'
+    },
+    {
+      why: 'no answer came in time',
+      error: { code: 'service_timeout', message: 'Request timeout: pty.list' },
+      says: 'Terminals running there can’t be shown.'
+    }
+  ])('says why they are not shown when $why, and shows them on Retry', async ({ error, says }) => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    // A terminal no earlier test closed (a closed one is not listed again).
+    const shell = { ptyId: 'pty-unlisted', agentId: OWNER_SHELL.agentId }
+    const { list } = ownerBridge([[shell]])
+    list.mockRejectedValueOnce(error)
+    showTerminals()
+    await act(async () => root.render(createElement(ProjectTerminalPanel)))
+    await flush()
+    const notice = () => [...host.querySelectorAll('[role="status"]')].find((row) => row.textContent?.includes('Retry'))
+    expect(notice()?.textContent).toContain(says)
+    expect(tabsOf('pty-unlisted')).toHaveLength(0)
+    // A shell of this window can still be opened meanwhile: the line does not take the panel's place.
+    expect([...host.querySelectorAll('button')].some((button) => button.textContent === 'New terminal')).toBe(true)
+    const retry = [...notice()!.querySelectorAll('button')].find((button) => button.textContent === 'Retry')!
+    await act(async () => retry.click())
+    await flush()
+    expect(list).toHaveBeenCalledTimes(2)
+    expect(notice()).toBeUndefined()
+    expect(tabsOf('pty-unlisted')).toHaveLength(1)
+  })
+
+  it('keeps what Retry found when an older list fails after it', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const shell = { ptyId: 'pty-after-retry', agentId: OWNER_SHELL.agentId }
+    const { list } = ownerBridge([[shell]])
+    let failPoll: (error: unknown) => void = () => undefined
+    list
+      .mockRejectedValueOnce(new Error('Mac mini is offline.'))
+      .mockImplementationOnce(() => new Promise((_resolve, reject) => (failPoll = reject)))
+    showTerminals()
+    await act(async () => root.render(createElement(ProjectTerminalPanel)))
+    await flush()
+    const notice = () => [...host.querySelectorAll('[role="status"]')].find((row) => row.textContent?.includes('Retry'))
+    expect(notice()).toBeDefined()
+    // The next poll goes out and is slow; Retry is answered first.
+    await act(async () => { vi.advanceTimersByTime(5000) })
+    expect(list).toHaveBeenCalledTimes(2)
+    await act(async () => [...notice()!.querySelectorAll('button')].find((button) => button.textContent === 'Retry')!.click())
+    await flush()
+    expect(notice()).toBeUndefined()
+    expect(tabsOf('pty-after-retry')).toHaveLength(1)
+    // The older poll then fails: what Retry found stands.
+    await act(async () => failPoll(new Error('Mac mini is offline.')))
+    await flush()
+    expect(notice()).toBeUndefined()
   })
 
   it('keeps it in the same tab through a moment its computer does not answer, and shows its output when it is back', async () => {

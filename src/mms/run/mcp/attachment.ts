@@ -2,6 +2,7 @@ import { existsSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { PROFILER_TOOL_NAMES } from '../../../shared/diagnostics/profiler'
+import { HEADLESS_DISPLAY_SWITCHES } from '../../../shared/headlessSwitches'
 import { canonicalToolName } from '../../../shared/toolAliases'
 import type { McpAttachment } from './MousseMcpServer'
 
@@ -107,7 +108,12 @@ export function chatgptTokenCommand(endpoint: string, leaseId: string, cli?: Cli
   const script = cli ? undefined : standaloneChatgptTokenScript()
   if (script) return { command: process.execPath, args: [script, endpoint, leaseId], env: {} }
   const command = cli ?? defaultMousseCliCommand()
-  return { command: command.command, args: [...command.args, 'engine', 'chatgpt-token', endpoint, leaseId], env: { ...command.env } }
+  // Only the default Electron CLI command sets MOUSSE_CLI. Chromium reads the switches from the helper's own argv.
+  const defaultApp = (process as NodeJS.Process & { defaultApp?: boolean }).defaultApp
+  const switches = !cli && process.platform === 'linux' && command.env.MOUSSE_CLI === '1' && !defaultApp
+    ? HEADLESS_DISPLAY_SWITCHES
+    : []
+  return { command: command.command, args: [...command.args, ...switches, 'engine', 'chatgpt-token', endpoint, leaseId], env: { ...command.env } }
 }
 
 /**

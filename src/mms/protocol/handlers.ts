@@ -223,6 +223,7 @@ import { isGitRepository, listChangedFiles, readFileVersions, worktreeRange } fr
 import { locateTurnFile, routedTurnFileRefusal, threadWroteFile, turnFilePath } from '../git/turnFile'
 import { writtenFilePaths } from '../../shared/turnFiles'
 import { resolveReviewScope } from '../actions/reviewRange'
+import { deleteStep, timedDelete } from '../lifecycle/deleteTiming'
 import { BOT_FILE_MAX_WIDTH, BOT_FILE_MIN_WIDTH } from '../../shared/bots/personal/remoteFiles'
 
 /** A bot's id, as a bot's terminal names it: a name, never a path (it is the last part of the folder the shell opens). */
@@ -2082,11 +2083,29 @@ export async function dispatchMethod(
 
 async function dispatchAdmitted(ctx: HandlerContext, method: string, params: unknown): Promise<unknown> {
   if (method === 'git.heads') checkGitReadParams(method, params)
-  // Deleting an archived thread stops what still runs in it first, once nothing that would refuse the delete is found:
-  // the send waiting for its turn is a request the delete's admission would otherwise wait for, and refuse. A thread of
-  // another computer (a qualified id) is routed to its owner, which stops it there.
-  if (method === 'threads.delete' && isObject(params) && isLifecycleIdentity(params.threadId))
-    await ctx.mms.stopThreadBeforeDelete?.(params.threadId, { human: deleteByPerson(ctx), discard: params.discard === true })
+  if (method === 'threads.delete') {
+    // One reading of the lifecycle records for the whole delete: its checks, trash and answer list them several times.
+    const store = ctx.mms.threads?.lifecycleStore
+    const run = () => dispatchDelete(ctx, method, params)
+    return timedDelete('threads.delete', () => store?.withListReading ? store.withListReading(run) : run())
+  }
+  return dispatchAdmittedNow(ctx, method, params)
+}
+
+/**
+ * Deleting an archived thread stops what still runs in it first, once nothing that would refuse the delete is found:
+ * the send waiting for its turn is a request the delete's admission would otherwise wait for, and refuse. A thread of
+ * another computer (a qualified id) is routed to its owner, which stops it there.
+ */
+async function dispatchDelete(ctx: HandlerContext, method: string, params: unknown): Promise<unknown> {
+  if (isObject(params) && isLifecycleIdentity(params.threadId)) {
+    const threadId = params.threadId
+    await deleteStep('stopBeforeDelete', () => ctx.mms.stopThreadBeforeDelete?.(threadId, { human: deleteByPerson(ctx), discard: params.discard === true }))
+  }
+  return dispatchAdmittedNow(ctx, method, params)
+}
+
+async function dispatchAdmittedNow(ctx: HandlerContext, method: string, params: unknown): Promise<unknown> {
   // Installation lifecycle commands must not wait on themselves in a personal
   // request barrier. Every actual personal service has this ownership method;
   // the fallback preserves legacy isolated handler test doubles.
@@ -2579,7 +2598,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         'threads.get',
         // These name the thread only so a router can find its computer; they worked for a thread being trashed before.
         'orchestrator.answerQuestions', 'orchestrator.dismissQuestions', 'runs.get', 'runs.resumeNow', 'runs.cancelPause',
-        'git.cancelOperation', 'pty.isAlive', 'pty.lookup', 'pty.write', 'pty.resize', 'pty.kill'].includes(method) &&
+        'git.cancelOperation', 'pty.isAlive', 'pty.lookup', 'pty.write', 'pty.resize', 'pty.kill', 'pty.detach'].includes(method) &&
       ctx.mms.threads?.lifecycleStore?.get(params.threadId)) {
     ctx.mms.threads.assertThreadAdmission(params.threadId)
   }
@@ -2637,7 +2656,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
     case 'bots.remote.file': {
       // A picture or file another computer's bot has in its chat, copied here for the window to show.
       const p = isObject(params) ? params : {}
-      rejectUnknownKeys(p, ['profileId', 'botId', 'path', 'hash', 'width'])
+      rejectUnknownKeys(p, ['profileId', 'botId', 'path', 'hash', 'width', 'messageId'])
       const botId = asString(p.botId, 'botId', 256)
       const path = asString(p.path, 'path', 1024)
       // The content hash the message gives: a copy here with those bytes is answered without asking the bot's computer.
@@ -2646,7 +2665,10 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       // The box the picture is shown in, in device pixels: its copy drawn that wide, when that computer draws one.
       const width = asOptionalBoundedInt(p.width, 'width', { min: BOT_FILE_MIN_WIDTH, max: BOT_FILE_MAX_WIDTH })
       if (!ctx.mms.botRouter) throw new DomainRpcError('computer_offline', 'Your other computers are not connected. Turn on networking in Settings, Devices.')
-      return ctx.mms.botRouter.file(ctx, botId, path, hash, width)
+      // The message that hands the file, to open it from there: a copy read for another message is read again, since the
+      // bot may have handed other bytes under the same name since.
+      const messageId = p.messageId === undefined ? undefined : asString(p.messageId, 'messageId', 256)
+      return ctx.mms.botRouter.file(ctx, botId, path, hash, width, messageId)
     }
     case 'bots.remote.webPicture': {
       // A picture from the web another computer's bot's message shows, kept here by the content hash the message gives.
@@ -2982,12 +3004,12 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       // Archive first, then delete: only an archived thread is deleted, and for good. One a delete left in the trash is finished.
       try {
         refuseDelete(ctx, threadId)
-        const lifecycle = await ctx.mms.deleteThreadForGood(threadId, {
+        const lifecycle = await deleteStep('delete', () => ctx.mms.deleteThreadForGood(threadId, {
           human: deleteByPerson(ctx),
           discard: asOptionalBoolean(p.discard, 'discard') === true,
           operationId: asOptionalString(p.operationId, 256),
           expectedGeneration: lifecycleExpectedGeneration(p)
-        })
+        }))
         const { threads, version } = ctx.mms.threads.listAllThreadsVersioned()
         return { threads: listedThreadsFor(ctx, threads), version, lifecycle: lifecycleForReply(lifecycle) }
       } finally {
@@ -4362,6 +4384,13 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       if (lookup.alive) {
         ctx.mms.threadRuntimes.unregisterPty(lookup.threadId, ptyId)
       }
+      return { ok: true }
+    }
+    case 'pty.detach': {
+      // Letting go of a terminal found on another computer is the router's (`ThreadRouter`); a terminal of this computer
+      // is read without a stream of its own, so there is nothing to let go of.
+      const p = isObject(params) ? params : {}
+      asString(p.ptyId, 'ptyId', 256)
       return { ok: true }
     }
     case 'pty.isAlive': {

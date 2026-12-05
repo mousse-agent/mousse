@@ -26,7 +26,6 @@ import { expandComposerAttachmentChips } from '../lib/composerAttachmentChips'
 import { formatSentChip } from '../../shared/inlineAttachments'
 import { clearBotLiveReplies, noteBotReply, noteBots, noteBotStopAsked, noteThreadMessage, setBotLiveReplySources } from './botLiveReplies'
 import { adoptFilePreview } from '../components/bots/fileImageCache'
-import { REMOTE_BOT_FILE_BYTES } from '../../shared/bots/personal/remoteFiles'
 import { copyRemotePictures, filesToSend, forgetFailedRemoteFiles, forgetRemoteBot, holdRemotePreview, isRemoteBot, onRemoteFileCopied, placeRemoteFiles, readRemoteCopy, recheckRemoteCopies, remoteBotPicturesOf, remoteWebPictureHash, resetRemoteBotFiles, setRemoteBotLookup, type RemoteFileRead } from './remoteBotFiles'
 import { againPictures, resetRemotePictures } from '../lib/remotePictures'
 import type { ChatReference } from '../../shared/chatReferences'
@@ -517,7 +516,7 @@ const happyTimers = new Map<string, ReturnType<typeof setTimeout>>()
 
 const bySeq = (a: BotChatMessage, b: BotChatMessage) => a.seq - b.seq
 /** Reads the copy here of a file of a bot of another computer. */
-export const readRemoteFile: RemoteFileRead = (botId, ref, hash, width) => bots().remoteFile(botId, ref, hash, width)
+export const readRemoteFile: RemoteFileRead = (botId, ref, hash, width, messageId) => bots().remoteFile(botId, ref, hash, width, messageId)
 /**
  * The bytes of a picture from the web a message of `botId` shows, read a piece at a time from the computer that fetched
  * and kept it (`bots.chat.webPicture`): this one, or the bot's computer for a qualified id.
@@ -595,12 +594,14 @@ async function attachmentOf(attached: AttachedFile): Promise<BotChatAttachment> 
   return { name: attached.file.name || 'file', path: await attachmentPath(attached.file) }
 }
 
-/** Why these files can't be sent, or null when they can. A bot of another computer (`remote`) takes smaller files. */
-function attachmentsRefusal(files: readonly AttachedFile[], remote: boolean): string | null {
+/**
+ * Why these files can't be sent, or null when they can. A bot of another computer takes files as large as this one's;
+ * its computer, when older, is named by the router (`bots.chat.send`).
+ */
+function attachmentsRefusal(files: readonly AttachedFile[]): string | null {
   if (files.length > MAX_BOT_CHAT_ATTACHMENTS) return `Attach at most ${MAX_BOT_CHAT_ATTACHMENTS} files.`
-  const limit = remote ? REMOTE_BOT_FILE_BYTES : MAX_BOT_CHAT_ATTACHMENT_BYTES
-  const large = files.find((attached) => attached.file.size > limit)
-  return large ? attachmentTooLargeText(large.file.name, limit) : null
+  const large = files.find((attached) => attached.file.size > MAX_BOT_CHAT_ATTACHMENT_BYTES)
+  return large ? attachmentTooLargeText(large.file.name, MAX_BOT_CHAT_ATTACHMENT_BYTES) : null
 }
 
 /** The face a bot shows now: its state, or "done" for a moment after it finished well. */
@@ -1107,7 +1108,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
       // the thread by reference.
       const text = [typed, references.flatMap((reference) => (reference.threadId ? [threadLink(reference.threadId)] : [])).join('\n')].filter(Boolean).join('\n\n')
       if (!text && !attachments.length) return
-      const refusal = attachmentsRefusal(attachments, remote)
+      const refusal = attachmentsRefusal(attachments)
       if (refusal) {
         set({ error: refusal, errorBotId: botId })
         if (spokenText !== undefined) throw new Error(refusal)

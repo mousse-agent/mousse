@@ -473,7 +473,7 @@ export interface BotsElsewhereApi {
    */
   'bots.remote.list': { params: Record<string, never>; result: { bots: BotSummary[]; computers?: BotElsewhereComputer[]; allComputers?: BotComputerChoice[] } }
   'bots.focus': { params: { botId: string; focused: boolean }; result: { routed: boolean; focused: boolean } }
-  'bots.remote.file': { params: { botId: string; path: string; hash?: string; width?: number }; result: { path: string; name: string; size: number; info?: PictureInfo } }
+  'bots.remote.file': { params: { botId: string; path: string; hash?: string; width?: number; messageId?: string }; result: { path: string; name: string; size: number; info?: PictureInfo } }
   /**
    * A picture from the web message `messageId` shows: its copy here when the bot's computer handed it over for that
    * message and address before (and, when the message gives one, with the content hash `hash` from its `pictures`), else

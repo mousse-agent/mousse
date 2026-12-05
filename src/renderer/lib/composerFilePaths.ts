@@ -34,7 +34,7 @@ export function fileAttachments<T extends ComposerFile>(files: readonly T[]): T[
 /**
  * Each path-sent file's path on this computer, by attached id: its own path when it has one (dropped, picked, or
  * given back with a path), else a temporary copy written for the thread. Throws with a line to show when a file
- * can't be staged.
+ * can't be staged, after removing the copies it kept for the files before it.
  */
 export async function composerFilePaths(files: readonly ComposerFile[], threadId: string | null | undefined): Promise<Map<string, string>> {
   const pending = fileAttachments(files)
@@ -49,10 +49,30 @@ export async function composerFilePaths(files: readonly ComposerFile[], threadId
     try {
       paths.set(attached.id, await stagedPath(attached.file, threadId ?? null))
     } catch (error) {
+      // The message does not go: the copies kept for the files before this one are removed again.
+      discardComposerCopies(pending, threadId, paths)
       throw new Error(ipcErrorLine(error) || `${attached.file.name} couldn't be attached.`)
     }
   }
   return paths
+}
+
+/**
+ * Drops the copies `composerFilePaths` kept (a picked or dropped file from outside the thread's folder is named by a
+ * copy kept with the thread) for a message that was certainly not sent: each copy is removed, and a send again makes a
+ * new one. A file's own path and a pasted file's temporary file are left alone. Call it only when the send is known
+ * not to have gone; a send that may have arrived keeps its copies.
+ */
+export function discardComposerCopies(files: readonly ComposerFile[], threadId: string | null | undefined, paths: ReadonlyMap<string, string>): void {
+  const discard = window.mousse?.threads?.discardAttachmentCopy as ((path: string) => Promise<boolean>) | undefined
+  for (const attached of fileAttachments(files)) {
+    if (attached.path) continue
+    const path = paths.get(attached.id)
+    const own = window.mousse?.fileDrag?.pathOf?.(attached.file)
+    if (!path || !own || path === own) continue
+    staged.get(attached.file)?.delete(threadId ?? '')
+    if (typeof discard === 'function') void discard(path).catch(() => undefined)
+  }
 }
 
 /**

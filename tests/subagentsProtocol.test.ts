@@ -193,6 +193,7 @@ it('a subagent whose thread was deleted is listed apart, with its task outcome a
   engine.markTerminal(child.childRunId, 'completed', undefined, { resultText: 'Found two bugs:\n\nthe retry loop and the cache key.' })
   await f!.services.trashThread(child.childThreadId)
   await f!.services.deleteThreadForGood(child.childThreadId, { human: true, discard: true })
+  await f!.services.storageCleanup.deletesSettled()
   expect(f!.services.threads.lifecycleStore.require(child.childThreadId).state).toBe('purged')
 
   const listed = await f!.rpc.request<{ subagents: SubagentSummary[]; removed: SubagentSummary[] }>('subagents.list', { threadId: parent.id })

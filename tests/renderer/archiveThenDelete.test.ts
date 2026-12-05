@@ -8,6 +8,8 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ThreadsContextMenu, type ThreadsContextMenuTarget } from '../../src/renderer/components/ThreadsContextMenu'
 import { ThreadsSidebar } from '../../src/renderer/components/ThreadsSidebar'
+import { ToastHost } from '../../src/renderer/components/ui/Toast'
+import { usePendingDeletes } from '../../src/renderer/lib/pendingDeletes'
 import { DELETE_TIME_LIMIT_MS, DELETE_TOO_LONG, deleteDialogCopy, deleteThreads } from '../../src/renderer/lib/archivedThreads'
 import { useAppStore } from '../../src/renderer/stores/appStore'
 import type { Thread } from '../../src/shared/types'
@@ -30,6 +32,7 @@ let host: HTMLDivElement
 let root: Root
 let deleted: string[]
 let refuse: Record<string, string>
+let deleteReturned: ((returned: { threadId: string; name?: string; reason: string }) => void) | undefined
 
 const render = async (element: ReturnType<typeof createElement>) => { await act(async () => root.render(element)) }
 const buttons = () => [...document.querySelectorAll<HTMLButtonElement>('button')]
@@ -50,7 +53,8 @@ beforeEach(() => {
         deleted.push(threadId)
       }),
       archive: vi.fn(async () => undefined),
-      pin: vi.fn(async () => undefined)
+      pin: vi.fn(async () => undefined),
+      onDeleteReturned: (cb: typeof deleteReturned) => { deleteReturned = cb; return () => { deleteReturned = undefined } }
     }
   }
   ;(globalThis as { ResizeObserver?: unknown }).ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} }
@@ -109,8 +113,10 @@ describe('the Archived section', () => {
       threadsSidebarView: 'threads',
       threadFeedOrder: []
     })
-    await render(createElement(ThreadsSidebar))
+    await render(createElement('div', null, createElement(ThreadsSidebar), createElement(ToastHost)))
   })
+  afterEach(() => usePendingDeletes.setState({ pending: new Map() }))
+  const toastWith = (text: string) => [...document.querySelectorAll<HTMLElement>('[role="status"], [role="alert"]')].find((element) => element.textContent?.includes(text))
 
   const row = (id: string) => host.querySelector<HTMLElement>(`[data-thread-id="${CSS.escape(id)}"]`)?.closest<HTMLElement>('.threads-sidebar-thread-container')
   const open = async () => {
@@ -174,36 +180,88 @@ describe('the Archived section', () => {
     expect(dialog()).toBeNull()
   })
 
-  it('keeps the dialog open with the reason when a delete is refused, holding only what is left', async () => {
+  it('closes the dialog and hides the row the moment Delete is confirmed, before the service answers', async () => {
+    const remove = (window as unknown as { mousse: { threads: { delete: ReturnType<typeof vi.fn> } } }).mousse.threads.delete
+    let answer!: () => void
+    remove.mockImplementationOnce(() => new Promise<void>((resolve) => { answer = resolve }))
+    await open()
+    await click(row('old1')!.querySelector<HTMLButtonElement>('[data-action="delete"]'))
+    await click(document.querySelector<HTMLElement>('[data-testid="archived-delete-confirm"]'))
+    // The service has not answered yet, and still lists the thread.
+    expect(remove).toHaveBeenCalledWith('old1')
+    expect(dialog()).toBeNull()
+    expect(row('old1')).toBeUndefined()
+    expect(useAppStore.getState().threads.some((listed) => listed.id === 'old1')).toBe(true)
+    await act(async () => { answer() })
+    // Answered: it stays hidden until the service's list drops it.
+    expect(row('old1')).toBeUndefined()
+    await act(async () => { useAppStore.setState({ threads: useAppStore.getState().threads.filter((listed) => listed.id !== 'old1') }) })
+    expect(row('old1')).toBeUndefined()
+    expect(usePendingDeletes.getState().pending.size).toBe(0)
+    expect(row('old2')).toBeTruthy()
+  })
+
+  it('brings back what a refused delete kept and says why in a toast, whose Retry asks again for just those', async () => {
     const panel = { open: true, view: 'pullRequest' as const, viewedPullRequest: { host: 'github.com', nameWithOwner: 'org/repo', number: 1 } }
     useAppStore.setState({ panelByThread: { old1: panel, old2: panel, [`${LAPTOP}:far`]: panel } })
     refuse.old1 = 'A run is still stopping.'
     await deleteAllFromMenu()
     await click(document.querySelector<HTMLElement>('[data-testid="archived-delete-confirm"]'))
+    expect(dialog()).toBeNull()
     expect(deleted).not.toContain('old1')
     expect(deleted).toContain('old2')
     expect(useAppStore.getState().panelByThread).toEqual({ old1: panel })
-    const alert = document.querySelector('[data-testid="archived-delete-error"]')
-    expect(alert?.getAttribute('role')).toBe('alert')
-    expect(alert?.textContent).toBe('“Old one” was not deleted: A run is still stopping.')
-    expect(dialog()?.textContent).toContain('Delete 1 archived thread?')
+    // The refused one is back; the deleted ones stay hidden.
+    expect(row('old1')).toBeTruthy()
+    expect(row('old2')).toBeUndefined()
+    expect(toastWith('was not deleted')?.textContent).toContain('“Old one” was not deleted: A run is still stopping.')
+    await click([...document.querySelectorAll<HTMLButtonElement>('button')].find((button) => button.textContent === 'Retry'))
+    expect(dialog()?.textContent).toContain('Delete “Old one”?')
   })
 
-  it('stops showing Deleting… and says so when a delete never answers', async () => {
+  it('shows the row again when the service gives the deleted thread back to Archived', async () => {
+    await open()
+    await click(row('old1')!.querySelector<HTMLButtonElement>('[data-action="delete"]'))
+    await click(document.querySelector<HTMLElement>('[data-testid="archived-delete-confirm"]'))
+    // Answered, and still listed for a moment: the row stays hidden.
+    expect(deleted).toEqual(['old1'])
+    expect(row('old1')).toBeUndefined()
+    await act(async () => { deleteReturned!({ threadId: 'old1', name: 'Old one', reason: '3 tries could not delete it: a file is in use' }) })
+    expect(row('old1')).toBeTruthy()
+    expect(toastWith('back in Archived')?.textContent).toContain('a file is in use')
+  })
+
+  it('brings the row back and says so when a delete never answers', async () => {
     const remove = (window as unknown as { mousse: { threads: { delete: ReturnType<typeof vi.fn> } } }).mousse.threads.delete
     remove.mockImplementationOnce(() => new Promise(() => {}))
     await open()
     await click(row('old1')!.querySelector<HTMLButtonElement>('[data-action="delete"]'))
     vi.useFakeTimers()
     try {
-      const confirm = () => document.querySelector<HTMLButtonElement>('[data-testid="archived-delete-confirm"]')!
-      await click(confirm())
-      expect(confirm().textContent).toBe('Deleting…')
+      await click(document.querySelector<HTMLElement>('[data-testid="archived-delete-confirm"]'))
+      expect(row('old1')).toBeUndefined()
       await act(async () => { await vi.advanceTimersByTimeAsync(DELETE_TIME_LIMIT_MS) })
-      expect(document.querySelector('[data-testid="archived-delete-error"]')?.textContent).toBe(DELETE_TOO_LONG)
-      expect(confirm().textContent).toBe('Delete')
-      expect(confirm().disabled).toBe(false)
+      expect(row('old1')).toBeTruthy()
+      expect(toastWith(DELETE_TOO_LONG)?.textContent).toContain('Old one')
     } finally { vi.useRealTimers() }
+  })
+})
+
+describe('a delete storage cleanup could not finish', () => {
+  it('shows the thread back in Archived and says why', async () => {
+    useAppStore.setState({ projects: [], threads: [], activeThreadId: null, threadsSidebarView: 'threads', threadFeedOrder: [] })
+    await render(createElement('div', null, createElement(ThreadsSidebar), createElement(ToastHost)))
+    expect(deleteReturned).toBeTypeOf('function')
+    // The service lists it in Archived again, and tells every window why.
+    await act(async () => {
+      useAppStore.setState({ threads: [thread('back', { name: 'Fix login', archivedAt: at })] })
+      deleteReturned!({ threadId: 'back', name: 'Fix login', reason: '3 tries could not delete it: a file is in use' })
+    })
+    const toast = [...document.querySelectorAll<HTMLElement>('[role="status"], [role="alert"]')].find((element) => element.textContent?.includes("Couldn't delete"))
+    expect(toast?.textContent).toContain('Fix login')
+    expect(toast?.textContent).toContain('back in Archived')
+    expect(toast?.textContent).toContain('a file is in use')
+    expect(host.querySelector('[data-thread-id="back"]')).toBeTruthy()
   })
 })
 

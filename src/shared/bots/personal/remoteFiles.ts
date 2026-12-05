@@ -4,8 +4,23 @@
  * pages from the bot's files folder (`bots.chat.file`). These are the limits both sides hold to.
  */
 
-/** The largest file another device sends a bot, or reads from one. */
+import { MAX_BOT_CHAT_ATTACHMENT_BYTES } from './methods'
+
+/**
+ * The largest file a computer from before `BOT_LARGE_SEND_VERSION` / `BOT_LARGE_FILE_VERSION` takes from another
+ * device for a bot, or gives one from a bot's files. Still the largest file of a thread another device reads
+ * (`thread.attachedFile`, `thread.handedFile`), which bots' larger files do not change.
+ */
 export const REMOTE_BOT_FILE_BYTES = 25 * 1024 * 1024
+/** The largest file another device sends a bot, or reads from one: as large as a file attached on the bot's computer. */
+export const REMOTE_BOT_LARGE_FILE_BYTES = MAX_BOT_CHAT_ATTACHMENT_BYTES
+/**
+ * `bots.send.open` and `bots.stage` version 2: a file up to `REMOTE_BOT_LARGE_FILE_BYTES`, of any type, SVG included.
+ * A computer that reports version 1 takes at most `REMOTE_BOT_FILE_BYTES`, and through `bots.stage` maybe no SVG.
+ */
+export const BOT_LARGE_SEND_VERSION = 2
+/** `bots.chat.file` version 3: a file up to `REMOTE_BOT_LARGE_FILE_BYTES`; before, at most `REMOTE_BOT_FILE_BYTES`. */
+export const BOT_LARGE_FILE_VERSION = 3
 /** One page of `bots.chat.file`: 40 KiB, under 55 KiB as base64, so a page fits one reply. */
 export const REMOTE_BOT_FILE_PAGE_BYTES = 40 * 1024
 /**

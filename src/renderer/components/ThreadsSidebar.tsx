@@ -43,6 +43,7 @@ import { useThreadFilterStore } from '../stores/threadFilterStore'
 import { useBotsStore } from '../stores/botsStore'
 import { answeredBotIdHere, filterNarrows, lastUsedBy, LOCAL_COMPUTER_ID, queryWords, startedBotIdHere, threadInFilter, type ThreadFilter } from '../lib/threadFilter'
 import { deleteThreads, type DeleteRequest } from '../lib/archivedThreads'
+import { forgetListedDeletes, forgetPendingDelete, markPendingDeletes, usePendingDeletes, withoutPendingDeletes } from '../lib/pendingDeletes'
 import { threadsForList, useArchiveMotionRows, usePendingArchives, withPendingArchives } from '../lib/archiveMotion'
 import { Collapse, COLLAPSE_LONG_LIST, motionAllowed } from './ui/Collapse'
 import { scaleMotionMs, useMotionScale, VIEW_SWAP_IN_MS } from '../lib/motion'
@@ -803,7 +804,10 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
   // An archive asked for here shows from the click on, before the service's update arrives (archiveMotion.ts).
   const storeThreads = useAppStore((s) => s.threads)
   const pendingArchives = usePendingArchives((s) => s.pending)
-  const listedInStore = useMemo(() => withPendingArchives(storeThreads, pendingArchives), [storeThreads, pendingArchives])
+  // A delete confirmed here hides its rows from then on, until the service's list no longer has them (pendingDeletes.ts).
+  const pendingDeletes = usePendingDeletes((s) => s.pending)
+  useEffect(() => forgetListedDeletes(storeThreads), [storeThreads])
+  const listedInStore = useMemo(() => withoutPendingDeletes(withPendingArchives(storeThreads, pendingArchives), pendingDeletes), [storeThreads, pendingArchives, pendingDeletes])
   const agentChats = useChatsStore((s) => s.snapshot.chats)
   const agentThreadIds = useMemo(() => new Set(agentChats.map((chat) => chat.threadId)), [agentChats])
 
@@ -844,6 +848,11 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
     pruneRowKeys(new Set(listedInStore.map((thread) => thread.id)))
   }, [pendingRows, listedInStore, storeActivity])
   const approvalThreads = useThreadsAwaitingApproval()
+  // A delete storage cleanup could not finish puts its thread back in Archived; the person is told why.
+  useEffect(() => window.mousse.threads.onDeleteReturned?.(({ threadId, name, reason }) => {
+    forgetPendingDelete(threadId)
+    showToast({ key: `delete-returned:${threadId}`, tone: 'error', title: name ? `Couldn't delete "${name}"` : "Couldn't delete a thread", message: `It's back in Archived. ${reason}` })
+  }), [])
 
   // Open projects and Archived, like Show more below, survive the sidebar closing and the hover peek.
   const expandedProjects = useSidebarOpenStore((s) => s.groups)
@@ -892,7 +901,6 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
   const setArchivedExpanded = useSidebarOpenStore((s) => s.setArchived)
   // The archived threads waiting on a delete confirmation, and how that delete is going.
   const [deleteRequest, setDeleteRequest] = useState<DeleteRequest | null>(null)
-  const [deleteState, setDeleteState] = useState<{ busy: boolean; error?: string }>({ busy: false })
   const archivedHeadingRef = useRef<HTMLButtonElement>(null)
   // The row of the Projects tree that last had focus (`project:<id>` or `thread:<id>`): its Tab stop.
   const [treeFocus, setTreeFocus] = useState<string | null>(null)
@@ -1620,39 +1628,36 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
     runWithToast(archived ? 'archive' : 'unarchive', () => (archived ? archiveThread(threadId) : setThreadArchived(threadId, false)), { retry: true })
 
   // A thread is archived first; deleting an archived thread is permanent, so it asks first and has no Undo.
-  const askDelete = (request: DeleteRequest) => {
-    setDeleteState({ busy: false })
-    setDeleteRequest(request)
-  }
+  const askDelete = (request: DeleteRequest) => setDeleteRequest(request)
 
-  const cancelDelete = () => {
-    if (deleteState.busy) return
-    setDeleteRequest(null)
-    setDeleteState({ busy: false })
-  }
+  const cancelDelete = () => setDeleteRequest(null)
 
+  // Confirmed: the dialog closes and the rows go at once, before the service answers. A refusal brings back what it
+  // kept, and a toast says why, with Retry asking again for just those.
   const confirmDelete = async () => {
-    if (!deleteRequest || deleteState.busy) return
-    const targets = deleteRequest.kind === 'one' ? [deleteRequest.thread] : deleteRequest.threads
-    setDeleteState({ busy: true })
+    if (!deleteRequest) return
+    const request = deleteRequest
+    const targets = request.kind === 'one' ? [request.thread] : request.threads
+    const pending = markPendingDeletes(targets.map((thread) => thread.id))
+    setDeleteRequest(null)
+    // The row the delete started from is gone; keyboard focus goes to the Archived heading, not the page.
+    requestAnimationFrame(() => {
+      const active = document.activeElement
+      if (!active || active === document.body || !active.isConnected) archivedHeadingRef.current?.focus()
+    })
     const { deleted, error } = await deleteThreads(targets, async (threadId) => {
       await window.mousse.threads.delete(threadId)
       const current = useAppStore.getState()
       if (current.profileId === shownProfileId) current.forgetThreadPanel(threadId)
     })
-    if (error) {
-      // What is still there stays in the dialog; what went is gone from it.
-      const left = targets.filter((thread) => !deleted.includes(thread.id))
-      setDeleteRequest(deleteRequest.kind === 'one' ? deleteRequest : { ...deleteRequest, threads: left })
-      setDeleteState({ busy: false, error })
-      return
-    }
-    setDeleteRequest(null)
-    setDeleteState({ busy: false })
-    // The row the delete started from is gone; keyboard focus goes to the Archived heading, not the page.
-    requestAnimationFrame(() => {
-      const active = document.activeElement
-      if (!active || active === document.body || !active.isConnected) archivedHeadingRef.current?.focus()
+    pending.settle(deleted)
+    if (!error) return
+    const left = targets.filter((thread) => !deleted.includes(thread.id))
+    showToast({
+      key: 'delete-refused', tone: 'error',
+      // With several threads the reason already names the one kept.
+      message: targets.length === 1 ? `Couldn't delete "${targets[0]!.name}": ${error}` : error,
+      action: { label: 'Retry', run: () => askDelete(left.length === 1 ? { kind: 'one', thread: left[0]! } : { kind: 'all', threads: left }) }
     })
   }
 
@@ -2548,8 +2553,6 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
       {deleteRequest && (
         <DeleteArchivedDialog
           request={deleteRequest}
-          busy={deleteState.busy}
-          error={deleteState.error}
           onConfirm={() => void confirmDelete()}
           onCancel={cancelDelete}
         />

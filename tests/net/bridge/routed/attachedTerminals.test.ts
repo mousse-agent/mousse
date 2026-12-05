@@ -360,3 +360,93 @@ describe('input', () => {
     await expect(write(h, 'x')).rejects.toMatchObject({ code: 'terminal_out_of_step' })
   })
 })
+
+describe('a terminal no window shows any more (its tab closed; it keeps running there)', () => {
+  const resize = (h: ReturnType<typeof harness>) =>
+    h.terminals.input(node, threadId, ptyId, 'pty.resize', { threadId, ptyId, cols: 80, rows: 24 })
+
+  it('closes its stream, and a window that reads it again gets only what it missed, not the whole history again', async () => {
+    const h = harness(async (method) =>
+      method === 'pty.outputSince' ? { sequence: 5, gap: false, chunks: [{ sequence: 5, data: '!' }] } : {}
+    )
+    await h.attached()
+    h.snapshot({ sequence: 3, scrollback: 'prompt> ' })
+    await resize(h)
+    h.record('pty.data', { ptyId, sequence: 4, data: 'ls' })
+    expect(h.output()).toBe('prompt> ls')
+    h.terminals.detach(node, ptyId)
+    expect(h.closed).toEqual({ handles: 1, owner: 1 })
+    expect(h.terminals.state()).toEqual([expect.objectContaining({ attached: false, detached: true })])
+    // Another window still shows it and resizes: it is read again, and its first look repeats nothing it had.
+    await resize(h)
+    await vi.waitFor(() => expect(h.attaches()).toBe(2))
+    h.snapshot({ sequence: 4, scrollback: 'prompt> ls' })
+    expect(h.output()).toBe('prompt> ls')
+    // It printed more while nothing read it: that part, and only that, comes.
+    h.snapshot({ sequence: 5, scrollback: 'prompt> ls!' })
+    await vi.waitFor(() => expect(h.output()).toBe('prompt> ls!'))
+  })
+
+  it('keeps counting input numbers, so a window typing into it after never reuses one', async () => {
+    const h = harness(async (method) => (method === 'pty.write' ? { ok: true } : {}))
+    await h.attached()
+    await h.terminals.input(node, threadId, ptyId, 'pty.write', { threadId, ptyId, data: 'a' })
+    h.terminals.detach(node, ptyId)
+    await h.terminals.input(node, threadId, ptyId, 'pty.write', { threadId, ptyId, data: 'b' })
+    expect(h.calls.filter((call) => call.method === 'pty.write').map((call) => call.params.seq)).toEqual([1, 2])
+  })
+
+  it('is not read again by a reply asked for before it was let go of', async () => {
+    const h = harness()
+    await h.attached()
+    const fence = h.terminals.fence(node, ptyId)
+    h.terminals.detach(node, ptyId)
+    h.terminals.ensure(node, threadId, ptyId, undefined, undefined, false, fence)
+    expect(h.terminals.state()).toEqual([expect.objectContaining({ detached: true })])
+    // A terminal let go of before it was ever read is fenced the same way.
+    const other = 'pty-never-read'
+    const before = h.terminals.fence(node, other)
+    h.terminals.detach(node, other)
+    h.terminals.ensure(node, threadId, other, undefined, undefined, false, before)
+    expect(h.terminals.state().map((term) => term.ptyId)).toEqual([ptyId])
+    // Asked for again after the detach, it is read.
+    h.terminals.ensure(node, threadId, ptyId, undefined, undefined, false, h.terminals.fence(node, ptyId))
+    await vi.waitFor(() => expect(h.terminals.state()[0]).toMatchObject({ attached: true, detached: false }))
+  })
+
+  it('does not close the stream on the owner when it is read again before its first stream was open', async () => {
+    const h = harness()
+    let open: () => void = () => undefined
+    const opened = new Promise<void>((resolve) => (open = resolve))
+    const closes = { count: 0 }
+    h.hub.attach.mockImplementationOnce(async () => {
+      await opened
+      return { close: () => (closes.count += 1), descriptor: {} }
+    })
+    h.terminals.ensure(node, threadId, ptyId)
+    h.terminals.detach(node, ptyId)
+    h.terminals.ensure(node, threadId, ptyId)
+    open()
+    await vi.waitFor(() => expect(h.terminals.state()[0]?.attached).toBe(true))
+    expect(closes.count).toBe(0)
+    expect(h.closed.owner).toBe(0)
+    expect(h.hub.attach).toHaveBeenCalledTimes(1)
+  })
+
+  it('closes a stream that opened after it was let go of and not asked for again', async () => {
+    const h = harness()
+    let open: () => void = () => undefined
+    const opened = new Promise<void>((resolve) => (open = resolve))
+    const closes = { count: 0 }
+    h.hub.attach.mockImplementationOnce(async () => {
+      await opened
+      return { close: () => (closes.count += 1), descriptor: {} }
+    })
+    h.terminals.ensure(node, threadId, ptyId)
+    h.terminals.detach(node, ptyId)
+    open()
+    await vi.waitFor(() => expect(h.closed.owner).toBe(1))
+    expect(closes.count).toBe(1)
+    expect(h.terminals.state()[0]).toMatchObject({ attached: false, detached: true })
+  })
+})
