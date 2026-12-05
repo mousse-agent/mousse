@@ -1,5 +1,6 @@
 import { useSyncExternalStore, type ReactNode } from 'react'
 import type { InstanceSnapshot } from '../../shared/harness/status'
+import { MousseToolIcon } from '../chat/components/agent-elements/tools/mousse-tool-icon'
 import xaiLogo from '../assets/xai_logo.webp'
 import antgroupAsset from '../assets/provider-icons/antgroup-color.svg'
 import antigravityAsset from '../assets/provider-icons/antigravity-color.svg'
@@ -118,6 +119,9 @@ function OpencodeLogo({ size, className }: { size?: number; className?: string }
 const PROVIDER_ICONS: Record<string, (props: { size?: number; className?: string }) => ReactNode> = {
   opencode: ({ size, className }) => <OpencodeLogo size={size} className={className} />,
   'opencode-go': ({ size, className }) => <OpencodeLogo size={size} className={className} />,
+  // A local server is Mousse's own connection: it shows Mousse's mark, the one Mousse's own tools
+  // carry in the transcript, not a model maker's brand.
+  local: ({ size, className }) => <MousseToolIcon size={size} className={className} />,
   anthropic: ({ size, className }) => (
     <SvgIcon size={size} className={className} viewBox="0 0 92 64">
       <path d="M66.4915 0H52.5029L78.0115 64H92.0001L66.4915 0Z" />
