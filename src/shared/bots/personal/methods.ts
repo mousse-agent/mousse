@@ -215,6 +215,11 @@ export interface BotChatAttachment {
 
 /** The most characters one chat message's text carries. */
 export const MAX_BOT_CHAT_TEXT = 64 * 1024
+/**
+ * The most UTF-8 bytes one chat message's text carries to a bot of another computer, as that computer checks it: the
+ * message its send returns stays within one reply over the link between the two.
+ */
+export const MAX_REMOTE_BOT_CHAT_BYTES = 32 * 1024
 /** Most files one chat message carries. */
 export const MAX_BOT_CHAT_ATTACHMENTS = 10
 /** The largest file a chat message carries. */
@@ -469,9 +474,10 @@ export interface BotsElsewhereApi {
   /**
    * `computers`: the other computers where this one has Full bot access, for New bot's "Lives on" (offline ones marked,
    * not offered). `allComputers`: every other paired computer with its online and Full-access state, for showing
-   * multi-computer transfer options. Absent from an older service.
+   * multi-computer transfer options. Absent from an older service. `unavailable`: this service lists no other computer
+   * right now (its Bridge is not running), so the lists are empty without meaning those computers have no bots.
    */
-  'bots.remote.list': { params: Record<string, never>; result: { bots: BotSummary[]; computers?: BotElsewhereComputer[]; allComputers?: BotComputerChoice[] } }
+  'bots.remote.list': { params: Record<string, never>; result: { bots: BotSummary[]; computers?: BotElsewhereComputer[]; allComputers?: BotComputerChoice[]; unavailable?: true } }
   'bots.focus': { params: { botId: string; focused: boolean }; result: { routed: boolean; focused: boolean } }
   'bots.remote.file': { params: { botId: string; path: string; hash?: string; width?: number; messageId?: string }; result: { path: string; name: string; size: number; info?: PictureInfo } }
   /**
