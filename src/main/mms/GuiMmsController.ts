@@ -64,6 +64,7 @@ import { NET_LOCAL_CAPABILITY } from '../../shared/net/local'
 import type { TrustedProfileBinding } from '../../mms/protocol/domainRegistry'
 import { resolveLocalEndpoint } from '../../mms/protocol/endpoint'
 import { isQualifiedId } from '../../shared/threadRef'
+import { localOnlyRefusal } from '../../shared/bridge/computerErrors'
 import type { TurnState } from '../../shared/types'
 import { describeLinkError, type GuiConnectionLogSink } from './guiConnectionLog'
 
@@ -719,6 +720,10 @@ export class GuiMmsController extends EventEmitter {
       }
     } catch (error) {
       if (transition) await this.followServiceBinding(sender)
+      // A window's call that named a thread of another computer and reached a method that stays on the computer it is
+      // called on: the window says so, whatever the caller does with the failure (`window-local-only-refusal`).
+      const refusal = localOnlyRefusal(error)
+      if (refusal && sender) this.emit('window-local-only-refusal', { senderId: sender.id, refusal })
       throw error
     } finally {
       if (transition) {

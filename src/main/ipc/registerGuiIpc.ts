@@ -220,7 +220,7 @@ import type { GuiConnectionLog } from '../mms/guiConnectionLog'
 import { describeLinkError } from '../mms/guiConnectionLog'
 import { QuietTurnWatch } from '../mms/quietTurnWatch'
 import { ComputerWait } from '../mms/computerWait'
-import { waitsForComputer } from '../../shared/bridge/computerErrors'
+import { waitsForComputer, type LocalOnlyRefusal } from '../../shared/bridge/computerErrors'
 import { createDevTurnEndDropper } from '../mms/devTurnEndDropper'
 import { isQualifiedId, parseQualifiedId, unqualifyId } from '../../shared/threadRef'
 import type { UsageHistoryRequest } from '../../shared/usageHistory'
@@ -1558,6 +1558,13 @@ export function registerGuiIpc(
     if (event.type === 'browser.view.frame') win.webContents.send('browser:viewFrame', event.data)
     // Live progress of a remote speech call (download state, streamed audio clips, partial transcripts).
     if (event.type === SPEECH_REMOTE_PROGRESS_EVENT) win.webContents.send('speech:remoteProgress', event.data)
+  })
+  // A window's call reached a method that stays on the computer it is called on, with a thread of another computer:
+  // the window that made it shows which computer the action happens on (`GuiMmsController.request`).
+  guiMms.on('window-local-only-refusal', ({ senderId, refusal }: { senderId: number; refusal: LocalOnlyRefusal }) => {
+    const win = BrowserWindow.getAllWindows().find((candidate) => candidate.webContents.id === senderId)
+    if (!win || win.isDestroyed() || windows.roleOf(win) === 'pill') return
+    win.webContents.send('app:localOnlyRefusal', refusal)
   })
   guiMms.on('window-event', ({ senderId, event, replay, instance }: { senderId: number; event: ProtocolEvent; replay?: boolean; instance?: string }) => {
     const win = BrowserWindow.getAllWindows().find((candidate) => candidate.webContents.id === senderId)
