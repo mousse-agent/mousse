@@ -151,19 +151,6 @@
       "expiresAt": "2026-12-04T16:42:35.856Z"
     },
     {
-      "task": "issue-2746-claude-status-recovery",
-      "session": "Animatrix-2cae4b",
-      "machine": "Animatrix",
-      "branch": "issue-2746-claude-status-recovery",
-      "paths": [
-        "src/mms/harness/vendors/claude/ClaudeSubscriptionProviderService.ts",
-        "tests/claudeLiveSessions.test.ts",
-        "tests/known-failures.json"
-      ],
-      "claimedAt": "2026-12-05T12:02:35.052Z",
-      "expiresAt": "2026-12-05T15:27:04.915Z"
-    },
-    {
       "task": "issue-2746-headless-codex-auth-helper",
       "session": "Animatrix-9db083",
       "machine": "Animatrix",
