@@ -220,6 +220,13 @@ export const ROUTED_DEADLINE_SINCE = 8
  */
 export const ROUTED_AGENT_ARCHIVE_SINCE = 2
 
+/**
+ * The version of `thread.fork` that takes `agent`: `thread_fork` of a thread there by an agent on another computer, which
+ * that computer records as started by that agent and holds to its "agents may work here" setting. Apart from
+ * `ROUTED_AGENT_METHODS`, as `ROUTED_AGENT_ARCHIVE_SINCE` is; a caller never sends an agent's fork to an older owner.
+ */
+export const ROUTED_AGENT_FORK_SINCE = 3
+
 /** What the `agent` key carries. */
 export interface RoutedAgentMark {
   /** The sending thread, by its id on the calling computer. */
@@ -739,10 +746,11 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   'threads.setExpiry': write('thread', ['threadId', 'expiresAt', 'stopsRun']),
   // Version 2: `sideChat`, a side chat of the thread. An owner from before it would fork a plain thread, so a side chat
   // is refused there as needing an update (`RoutedClient.unsupportedKey`), never sent without the key.
+  // Version 3: `agent`, an agent's fork (`ROUTED_AGENT_FORK_SINCE`): the fork is that agent's there. Never a side chat.
   'thread.fork': write(
     'thread',
-    ['sourceThreadId', 'atRunOrdinal', 'title', 'clientRequestId', 'seedFrom', 'sideChat'],
-    { threadIds: ['sourceThreadId'], version: 2, since: { sideChat: 2 } }
+    ['sourceThreadId', 'atRunOrdinal', 'title', 'clientRequestId', 'seedFrom', 'sideChat', ROUTED_AGENT_KEY],
+    { threadIds: ['sourceThreadId'], version: 3, since: { sideChat: 2, [ROUTED_AGENT_KEY]: 3 } }
   ),
   'thread.mergeBack': write('thread', ['forkThreadId', 'clientRequestId'], {
     threadIds: ['forkThreadId']

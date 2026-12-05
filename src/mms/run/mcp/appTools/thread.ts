@@ -185,7 +185,7 @@ const BOT_NAMES_THREAD = 'Name one of your owner\'s threads with threadId (threa
 
 /** `thread_fork`'s arguments for every caller; a personal bot's schema adds `hidden`. */
 const FORK_PROPERTIES = {
-  sourceThreadId: { type: 'string', description: 'Defaults to your thread; otherwise any thread of the profile (thread_list).' },
+  sourceThreadId: { type: 'string', description: 'Defaults to your thread; otherwise any thread of the profile (thread_list), or a thread on another of the user\'s computers by its qualified id (<computer id>:<thread id>): the fork is made there.' },
   atRunOrdinal: { type: 'integer', minimum: 1, description: 'The source run to fork after; the latest finished run when omitted.' },
   title: { type: 'string' },
   seedFrom: { type: 'string', enum: ['checkpoint', 'current_head'], description: 'When the fork point has no code checkpoint the fork is refused (fork_point_unavailable) unless this is current_head: start from the source\'s current code.' },
@@ -1686,6 +1686,36 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
    * computer's reach for this one (by default only the threads this computer's agents started there), refused while it
    * still works, and by a computer too old to take an agent's archive.
    */
+  /**
+   * `thread_fork` of a thread on another computer (a qualified id): that computer forks it for this agent, records the
+   * fork as started by it and holds it to its "agents may work here" setting and its limit for this computer; this
+   * computer records it as a thread the caller launched there. Its arguments are checked here first, as for a fork here.
+   */
+  const forkOnComputer = (threadId: string, args: Record<string, unknown>, ctx: ToolCallContext, bot: BotThreadCall | undefined): Promise<ToolOutcome> => onComputer(async () => {
+    const atRunOrdinal = args.atRunOrdinal === undefined ? 'latest_stable' : boundedInt(args.atRunOrdinal, 'atRunOrdinal', 1, Number.MAX_SAFE_INTEGER, 1)
+    if (args.title !== undefined && typeof args.title !== 'string') throw new Error('title must be a string')
+    if (args.seedFrom !== undefined && args.seedFrom !== 'checkpoint' && args.seedFrom !== 'current_head')
+      throw new Error("seedFrom must be 'checkpoint' or 'current_head'")
+    if (args.hidden === true) throw new Error('A fork on another computer shows in that computer\'s sidebar: leave hidden out.')
+    const target = remoteTarget(threadId, ctx, 'thread_fork')
+    const remote = host.remoteThreads!
+    if (!remote.fork) throw new RemoteThreadRefusal('remote_unavailable', 'Threads on other computers need Mousse to be connected to your other computers (Settings → Devices).')
+    const forked = await remote.fork(target, {
+      atRunOrdinal,
+      ...(typeof args.title === 'string' ? { title: args.title } : {}),
+      ...(args.seedFrom !== undefined ? { seedFrom: args.seedFrom as 'checkpoint' | 'current_head' } : {})
+    }, { clientRequestId: `thread_fork:${ctx.caller.threadId}:${toolRequestId(args, ctx)}`, actor: actorOf(ctx) })
+    if (forked.status === 'uncertain') return json({ ok: false, status: 'uncertain', computer: forked.computer, message: forked.message })
+    if (bot) botChip(bot, 'thread_fork', forked.threadId, typeof args.title === 'string' ? args.title : undefined)
+    return json({
+      threadId: forked.threadId,
+      link: linkOf(forked.threadId),
+      computer: forked.computer,
+      ...(forked.transferId ? { transferId: forked.transferId } : {}),
+      ...(forked.permissionMode ? { permissionMode: forked.permissionMode } : {}),
+      note: `The fork is on ${forked.computer}, started by you, and shows in its sidebar. It starts when it gets its first message: send it one with thread_send.`
+    })
+  })
   const archiveOnComputer = (threadId: string, archived: boolean, requestId: string, ctx: ToolCallContext): Promise<ToolOutcome> => onComputer(async () => {
     const target = remoteTarget(threadId, ctx, 'thread_archive')
     const idem = `thread_archive:${ctx.caller.threadId}:${requestId}:${target.threadId}:${archived ? 1 : 0}`
@@ -3576,11 +3606,13 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
       authorize: checkedInHandler('the handler accepts any thread the caller may read as the source (a personal bot: a thread it may reach)'),
       class: 'mutation',
       offered: () => false,
-      // A personal bot's source, held to what it may reach (`botThreadScope`); an agent's is checked in the handler.
-      target: (args) => ({ threadId: typeof args.sourceThreadId === 'string' ? args.sourceThreadId : undefined }),
+      // A personal bot's source, held to what it may reach (`botThreadScope`); an agent's is checked in the handler. A
+      // source on another computer (a qualified id) is decided by that computer's reach (`forkOnComputer`).
+      target: (args) => (isQualifiedId(args.sourceThreadId) ? undefined : { threadId: typeof args.sourceThreadId === 'string' ? args.sourceThreadId : undefined }),
       handler: async (args, ctx) => {
         // A personal bot ("use your threads") forks one of its owner's threads it may reach, never its own chat.
         const bot = botThreadCall(bots, ctx)
+        if (typeof args.sourceThreadId === 'string' && isQualifiedId(args.sourceThreadId)) return forkOnComputer(args.sourceThreadId, args, ctx, bot)
         const sourceThreadId = bot ? targetThread(args, ctx, 'sourceThreadId') : args.sourceThreadId === undefined ? ctx.caller.threadId : args.sourceThreadId
         if (typeof sourceThreadId !== 'string' || !sourceThreadId) throw new Error('sourceThreadId must be a non-empty string')
         checkAssignedThread(ctx, sourceThreadId)
