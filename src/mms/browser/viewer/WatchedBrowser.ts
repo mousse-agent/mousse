@@ -1657,6 +1657,8 @@ export class WatchedBrowser {
     // A picture keeps the size it shows: an update without one says nothing of it.
     this.pictureTab = update.tabId
     if (update.opened) this.followOpened(update.tabId, update.opened)
+    // A pop-up the person reached another way (Show, before the move above): once it closes they go back to its opener.
+    if (update.openedBy && this.hold && !this.openers.has(update.tabId)) this.openers.set(update.tabId, update.openedBy)
     this.dialog = update.dialog
     this.chooser = update.chooser
     const dialog = JSON.stringify(update.dialog ?? null)

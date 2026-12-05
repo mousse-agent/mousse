@@ -1794,7 +1794,9 @@ export class ManagedSession {
     if (this.ended) fail('worker_disconnected', BROWSER_STOPPED)
     const cursor = this.tabs.has(tab.publicId) ? this.liveCursor(tab) : undefined
     const opened = this.tabs.has(tab.publicId) ? this.openedFrom(tab) : undefined
-    return { ...update, ...(cursor ? { cursor } : {}), ...(opened ? { opened } : {}) }
+    const opener = this.controlOwner === 'human' ? this.openedBy.get(tab.publicId) : undefined
+    const openedBy = opener && this.tabs.has(opener) ? opener : undefined
+    return { ...update, ...(cursor ? { cursor } : {}), ...(opened ? { opened } : {}), ...(openedBy ? { openedBy } : {}) }
   }
 
   /** A watcher stops (`frame.stop`): a tab nobody watches stops its screencast. */
