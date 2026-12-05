@@ -31,19 +31,6 @@
       "expiresAt": "2026-12-05T20:58:12.186Z"
     },
     {
-      "task": "owner-update-plain-error",
-      "session": "Animatrix-8e53b0",
-      "machine": "Animatrix",
-      "branch": "owner-update-plain-error",
-      "paths": [
-        "src/mms/harness/ownerUpdate.ts",
-        "src/mms/terminals/terminalText.ts",
-        "src/renderer/components/downloads/DownloadsIndicator.tsx"
-      ],
-      "claimedAt": "2026-12-05T19:01:47.297Z",
-      "expiresAt": "2026-12-05T21:01:47.297Z"
-    },
-    {
       "task": "show-bot-message-activity",
       "session": "Animatrix-f81387",
       "machine": "Animatrix",
