@@ -147,8 +147,9 @@ export const ROUTED_SEND_WINDOW_KEY = 'window'
 /** Optional behavior an older owner can omit while still providing its original answer. */
 export const ROUTED_DROPPABLE_KEYS: Readonly<Record<string, readonly string[]>> = Object.freeze({
   'sourceControl.clone': ['checkoutLink'],
-  // An owner from before `agentBot` labels a bot's message as any agent's.
-  'orchestrator.send': [ROUTED_SEND_WINDOW_KEY, 'agentBot', 'agentChain'],
+  // An owner from before `agentBot` labels a bot's message as any agent's. One from before `spoken` replies as to a
+  // typed message, as an older daemon here does.
+  'orchestrator.send': [ROUTED_SEND_WINDOW_KEY, 'agentBot', 'agentChain', 'spoken'],
   // An owner from before it shows every thread; it never had a way to hide one. One from before `subagent` records the
   // thread as one an agent started, without saying it is that agent's subagent.
   'threads.create': ['hidden', 'subagent'],
@@ -210,6 +211,15 @@ export const ROUTED_AGENT_METHODS: Readonly<Record<string, number>> = Object.fre
  * an older owner is stopped by the caller after that many minutes instead.
  */
 export const ROUTED_DEADLINE_KEY = 'deadlineMinutes'
+/**
+ * The version of `orchestrator.send` that added a person's Steer (`steer`, `steerRunId`) and `spoken`. An owner from before
+ * it is sent the message without Steer and then asked to send it now (`ThreadRouter`), as windows here did before.
+ */
+export const ROUTED_SEND_STEER_SINCE = 13
+
+/** Keys of a routed send that only a person's (a window's) message carries: an agent's marked send never does. */
+export const ROUTED_SEND_PERSON_KEYS: readonly string[] = ['steer', 'steerRunId', 'spoken']
+
 /** The version of `orchestrator.send` that added `deadlineMinutes`. */
 export const ROUTED_DEADLINE_SINCE = 8
 
@@ -552,7 +562,10 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
       ROUTED_DEADLINE_KEY,
       ROUTED_AGENT_BOT_KEY,
       ROUTED_AGENT_CHAIN_KEY,
-      ROUTED_FILES_KEY
+      ROUTED_FILES_KEY,
+      'steer',
+      'steerRunId',
+      'spoken'
     ],
     // Version 3: `refuseWhilePaused`, a parent's follow-up to a subagent, which a thread paused by a usage limit refuses.
     // Version 4: `conversationBranchId`, the branch an edited prompt must land on.
@@ -564,7 +577,10 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
     // Version 10: `agentChain`, the sender's chain: past the limit the message is held there (`ROUTED_AGENT_CHAIN_KEY`).
     // Version 11: `files`, documents and other files sent with the message, which may be staged (`bridge/threadFiles.ts`).
     // Version 12: `files` may hold short videos (MP4, M4V, MOV, WebM, OGV), with the same limits; same keys.
-    { required: ['content'], ...staging(['content', 'images', ROUTED_FILES_KEY]), version: ROUTED_VIDEO_FILES_SINCE['orchestrator.send'], since: { [ROUTED_STAGED_KEY]: 2, refuseWhilePaused: 3, conversationBranchId: 4, expect: 5, [ROUTED_SEND_WINDOW_KEY]: 6, [ROUTED_AGENT_KEY]: 7, [ROUTED_DEADLINE_KEY]: ROUTED_DEADLINE_SINCE, [ROUTED_AGENT_BOT_KEY]: ROUTED_AGENT_BOT_SINCE, [ROUTED_AGENT_CHAIN_KEY]: ROUTED_AGENT_CHAIN_SINCE, [ROUTED_FILES_KEY]: ROUTED_FILES_SINCE['orchestrator.send'] } }
+    // Version 13: a person's Steer goes with the message (`steer`, `steerRunId`: it joins the running turn, or the one being
+    // set up, as a window's send there does), and `spoken`, a voice chat's message whose reply is read aloud. A window's
+    // keys only: never with `agent` (`ROUTED_SEND_PERSON_KEYS`).
+    { required: ['content'], owned: { steerRunId: 'run' }, ...staging(['content', 'images', ROUTED_FILES_KEY]), version: ROUTED_SEND_STEER_SINCE, since: { [ROUTED_STAGED_KEY]: 2, refuseWhilePaused: 3, conversationBranchId: 4, expect: 5, [ROUTED_SEND_WINDOW_KEY]: 6, [ROUTED_AGENT_KEY]: 7, [ROUTED_DEADLINE_KEY]: ROUTED_DEADLINE_SINCE, [ROUTED_AGENT_BOT_KEY]: ROUTED_AGENT_BOT_SINCE, [ROUTED_AGENT_CHAIN_KEY]: ROUTED_AGENT_CHAIN_SINCE, [ROUTED_FILES_KEY]: ROUTED_FILES_SINCE['orchestrator.send'], steer: ROUTED_SEND_STEER_SINCE, steerRunId: ROUTED_SEND_STEER_SINCE, spoken: ROUTED_SEND_STEER_SINCE } }
   ),
   // Version 3 (both): `agent`, an agent's steer or Stop (`ROUTED_AGENT_KEY`).
   'orchestrator.steer': chat(

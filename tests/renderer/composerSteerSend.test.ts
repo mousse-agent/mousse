@@ -312,6 +312,43 @@ describe('a steer with an image', () => {
     expect(request.steer).toBe(true)
     expect(promoteToSteer).not.toHaveBeenCalled()
   })
+
+  it('sends Steer and the image together to a thread on another computer', async () => {
+    vi.stubGlobal('URL', Object.assign(URL, { createObjectURL: () => 'blob:shot', revokeObjectURL: () => undefined }))
+    const remote = 'nod_0123456789abcdefghjkmnpqrs:thread-r'
+    const now = new Date().toISOString()
+    const { useAppStore } = await import('../../src/renderer/stores/appStore')
+    useAppStore.setState({
+      activeThreadId: remote,
+      threads: [{ id: remote, node: 'nod_0123456789abcdefghjkmnpqrs', name: 'R', createdAt: now, updatedAt: now, startedAt: now, order: 0 }] as never
+    })
+    orchestrator.isTurnActive = vi.fn(async () => true)
+    orchestrator.steer = vi.fn(async () => true)
+    orchestrator.sendToThread = vi.fn(async () => ({ message: '', actions: [], accepted: true, steerApplied: true }))
+    await mount()
+    const bridge = (window as unknown as { mousse: Record<string, Record<string, unknown>> }).mousse
+    const promoteToSteer = vi.fn(async () => ({ ok: true }))
+    bridge.queue.promoteToSteer = promoteToSteer
+    bridge.queue.list = vi.fn(async () => [])
+
+    const input = host.querySelector<HTMLTextAreaElement>('.composer-input')!
+    const shot = new File([new Uint8Array([137, 80, 78, 71])], 'shot.png', { type: 'image/png' })
+    const paste = new Event('paste', { bubbles: true, cancelable: true })
+    Object.defineProperty(paste, 'clipboardData', { value: { items: [{ kind: 'file', getAsFile: () => shot }], files: [], getData: () => '' } })
+    await act(async () => { input.dispatchEvent(paste) })
+    await settle()
+    await send('Look at this', { ctrlKey: true })
+    await settle(20)
+
+    // One send, with Steer: that computer puts it into the running turn, as a send here does. No second Send now.
+    expect(orchestrator.steer).not.toHaveBeenCalled()
+    expect(orchestrator.sendToThread).toHaveBeenCalledTimes(1)
+    const [threadId, request] = (orchestrator.sendToThread as ReturnType<typeof vi.fn>).mock.calls[0] as [string, OrchestratorSendRequest & { steer?: boolean }]
+    expect(threadId).toBe(remote)
+    expect(request.images).toEqual([expect.objectContaining({ mimeType: 'image/png' })])
+    expect(request.steer).toBe(true)
+    expect(promoteToSteer).not.toHaveBeenCalled()
+  })
 })
 
 /** The words of the steered messages the conversation shows. */

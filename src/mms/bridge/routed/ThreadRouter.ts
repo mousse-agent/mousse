@@ -6,6 +6,7 @@ import {
   ROUTED_AGENT_BOT_KEY,
   ROUTED_AGENT_CHAIN_KEY,
   ROUTED_SEND_WINDOW_KEY,
+  ROUTED_SEND_STEER_SINCE,
   routedKeyForbidden,
   type RoutedRow
 } from '../../../shared/bridge/routed'
@@ -307,6 +308,13 @@ export class ThreadRouter implements ThreadRouterPort {
         )
       }
 
+    // A person's Steer to an owner from before it goes with the message: the message goes without it, and is then sent
+    // now (below), as windows here asked for it before.
+    const steerAfterSend = method === 'orchestrator.send' && owner.steer === true && (await this.takesSteerWithSend(node)) === false
+    if (steerAfterSend) {
+      delete owner.steer
+      delete owner.steerRunId
+    }
     const progress = GIT_PROGRESS.has(method) ? this.followGit(ctx, owner) : undefined
     if (progress) await this.attached.channel(node).catch(() => undefined)
     // A terminal's tab may close while this call is out: its reply then does not start reading the terminal again.
@@ -328,6 +336,7 @@ export class ThreadRouter implements ThreadRouterPort {
       progress?.release()
     }
     progress?.end()
+    if (steerAfterSend) await this.sendQueuedNow(ctx, node, owner.threadId as string, raw)
     if (method.startsWith('pty.')) this.readTerminals(node, method, row, owner, raw, fence)
     // A person's send from here moves the thread to the front of its group, as it does on its own computer.
     if (SENDS.has(method) && typeof params.threadId === 'string') this.lists?.noteSent(params.threadId)
@@ -554,6 +563,27 @@ export class ThreadRouter implements ThreadRouterPort {
       .catch((error: unknown) => {
         throw translateNetError(error, this.computer(node), method) ?? error
       })
+  }
+
+  // ------------------------------------------------------------------ steer with a message
+
+  /** Whether `node` takes a person's Steer with the message (`ROUTED_SEND_STEER_SINCE`); undefined when it can't be told. */
+  private async takesSteerWithSend(node: NodeId): Promise<boolean | undefined> {
+    const version = (await this.client.versions(node).catch(() => undefined))?.['orchestrator.send']
+    return version === undefined ? undefined : version >= ROUTED_SEND_STEER_SINCE
+  }
+
+  /**
+   * After a Steer's message went to an older owner without it: the message it queued is sent now, into the running turn
+   * or first. One the owner started as a turn of its own needs nothing. A refusal leaves it queued, as the queue shows.
+   */
+  private async sendQueuedNow(ctx: HandlerContext, node: NodeId, threadId: string, sent: unknown): Promise<void> {
+    if (!isRecord(sent) || sent.queued !== true || sent.steerApplied === true || !isRecord(sent.queueItem)) return
+    const itemId = sent.queueItem.id
+    if (typeof itemId !== 'string' || !itemId) return
+    await this.client
+      .call(node, 'queue.promoteToSteer', { threadId, itemId }, ctx.connection?.lifetime ? { signal: ctx.connection.lifetime } : {})
+      .catch(() => undefined)
   }
 
   // ------------------------------------------------------------------ files on a message

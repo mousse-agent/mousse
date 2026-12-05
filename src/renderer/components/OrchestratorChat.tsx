@@ -1315,8 +1315,8 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
         ...(expect ? { expect } : {}),
         ...(options?.spoken ? { spoken: true as const } : {}),
         // Steer goes with the message: the service sends it into the turn, or keeps it first to join the turn being set
-        // up, whatever this window shows by the time the send answers. Another computer's thread is asked below instead.
-        ...(steer && targetThreadId && !isQualifiedId(targetThreadId) ? { steer: true, ...(steerRunId ? { steerRunId } : {}) } : {})
+        // up, whatever this window shows by the time the send answers. Another computer's thread takes it the same way.
+        ...(steer && targetThreadId ? { steer: true, ...(steerRunId ? { steerRunId } : {}) } : {})
       }
       // What the transcript and the queue show until the saved copy arrives, and what finds that copy: the text as sent
       // (the image placeholder included) and the files after it, as that computer appends them.
@@ -1443,11 +1443,6 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
         admit()
         sendIds.current.settle(signature, requestId, 'answered')
         if (pane.getState().profileId !== profileId) return
-        // Another computer's thread needs a separate Send now for the original thread.
-        if (steer && !request.steer && result.queued && result.queueItem && !result.steerApplied && targetThreadId && targetThreadId === queue.threadId) {
-          if (stillVisible()) void queue.steer(result.queueItem.id, result.queueItem)
-          else if (pane.getState().profileId === profileId) void window.mousse.queue.promoteToSteer(targetThreadId, result.queueItem.id).catch(() => undefined)
-        }
         // A queue push can replace the copy before the send answers. Reconcile it even after navigation.
         if (optimisticQueueId) {
           setOptimisticQueueItems((current) => current.flatMap((item) =>
@@ -1987,7 +1982,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
       text = command.text
       if (command.adoptGoal) goalToAdopt = command.text
     } else if (retrySteer || (options?.steer && !skillMode && !trimmed.startsWith('/') && (
-      images.length > 0 || routedPayloads.length > 0 || (activeThreadId && !isQualifiedId(activeThreadId) &&
+      images.length > 0 || routedPayloads.length > 0 || (activeThreadId &&
         (turnState?.phase === 'queued' || (promptThreadsOnTheWay.has(activeThreadId) && !replyTakesSteer)))
     ))) {
       // While the run starts, send the Steer with the message. The same send also carries images.
