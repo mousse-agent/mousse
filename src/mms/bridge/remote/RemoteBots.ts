@@ -1,5 +1,6 @@
 import { botActionRefusalText, isBotActionRefusalCode } from '../../../shared/bots/personal/actionRefusal'
 import { GUARDRAIL_RANGES } from '../../../shared/settings'
+import { MAX_RELAY_NEWS_QUESTIONS } from '../../../shared/bots/personal/botMessages'
 import { BOT_OFFERS_REPORTED, MAX_OFFER_TO_CHARS, isBotOfferOutcome, isOfferId, isOffersTaken, isRunToken, offerCardFor, type BotOfferOutcome } from '../../../shared/bots/personal/offers'
 import { NetError, isBlobId, isId, type BlobId, type NodeCapability, type NodeId } from '../../../shared/net'
 import { isSendId, isStageId, type RoutedReply } from '../../../shared/bridge/routed'
@@ -234,7 +235,7 @@ export function remoteBotLedgerMatch(name: RemoteBotMethod): ((params: unknown) 
 const MESSAGE_PARAMS_BYTES = 512 * 1024
 const PARAMS_BYTES = 64 * 1024
 const paramsBytesOf = (method: RemoteBotMethod): number =>
-  method === 'bots.botMessage.send' || method === 'bots.threadMessage.send' ? MESSAGE_PARAMS_BYTES : PARAMS_BYTES
+  method === 'bots.botMessage.send' || method === 'bots.threadMessage.send' || method === 'bots.botMessage.news' ? MESSAGE_PARAMS_BYTES : PARAMS_BYTES
 
 export function validateRemoteBotParams(method: RemoteBotMethod, value: unknown): Record<string, unknown> {
   if (
@@ -314,6 +315,18 @@ export function validateRemoteBotParams(method: RemoteBotMethod, value: unknown)
       // Its id names the message's row there, as a message between bots of one computer does.
       ok(UUID.test(p.clientRequestId as string))
       if (p.since !== undefined) ok(typeof p.since === 'string' && ISO_TIME.test(p.since))
+      // Whether a webhook's chain sent it: a sender at version 2 always says, an older one never does.
+      if (p.webhookRooted !== undefined) ok(typeof p.webhookRooted === 'boolean')
+      break
+    }
+    case 'bots.botMessage.news': {
+      // The bot of the calling computer the message went to, by its id and name there; the message; what it did.
+      const from = p.from as Record<string, unknown> | null
+      ok(!!from && typeof from === 'object' && !Array.isArray(from) && Object.keys(from).sort().join() === 'botId,name' && isBotId(from.botId) && text(from.name, MAX_BOT_NAME_CHARS))
+      ok(UUID.test(p.messageId as string) && UUID.test(p.clientRequestId as string))
+      ok(p.state === 'asks' || p.state === 'done')
+      ok(typeof p.text === 'string' && p.text.length <= GUARDRAIL_RANGES.botMessageMaxChars.max)
+      if (p.questions !== undefined) ok(Array.isArray(p.questions) && p.questions.length <= MAX_RELAY_NEWS_QUESTIONS && p.questions.every((question) => text(question, GUARDRAIL_RANGES.botMessageMaxChars.max)))
       break
     }
     case 'bots.threadMessage.send': {
@@ -1492,10 +1505,26 @@ export function remoteBotMethods(options: {
           ...(typeof p.since === 'string' ? { since: p.since } : {}),
           // The computer it came from: the turn it starts is held to that computer's limit here, and a message still
           // queued when that computer loses the bot is not delivered.
-          from: { limit: limitOf(context), node: context.caller.node }
+          from: { limit: limitOf(context), node: context.caller.node },
+          ...(typeof p.webhookRooted === 'boolean' ? { origin: p.webhookRooted ? 'webhook' as const : 'bot' as const } : {})
         })
       } catch (error) {
         // Refused before anything was kept: said plainly, never an outcome to wonder about.
+        refusal(error)
+      }
+    }),
+    method('bots.botMessage.news', async (p, port, context) => {
+      const from = p.from as { botId: string; name: string }
+      try {
+        // From the bot of the calling computer a bot here messaged: checked there (`BotEngine.receiveRelayNews`). A retry with the same `clientRequestId` is the same news.
+        return await port.botNewsAccept({
+          botId: botId(p),
+          from: { node: context.caller.node, botId: from.botId, name: from.name },
+          messageId: p.messageId as string,
+          newsId: p.clientRequestId as string,
+          news: { state: p.state as 'asks' | 'done', text: p.text as string, ...(Array.isArray(p.questions) ? { questions: p.questions as string[] } : {}) }
+        })
+      } catch (error) {
         refusal(error)
       }
     }),
