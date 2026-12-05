@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { open, readFile, stat } from 'node:fs/promises'
+import { open, stat } from 'node:fs/promises'
 import { isAbsolute } from 'node:path'
 import { BOT_METHODS, BOT_PERSON_KEY, type BotMethod, type BotMethodRow } from '../../../shared/bots/personal/methodTable'
 import { MAX_BOT_CHAT_ATTACHMENTS, type BotChatAttachment, type BotComputerChoice, type BotElsewhereComputer } from '../../../shared/bots/personal/methods'
@@ -9,7 +9,16 @@ import { BOT_SETUP_REFUSALS, BOT_SETUP_REFUSAL_METHODS, isBotSetupRefusal } from
 import type { BotLevel } from '../../../shared/net/local'
 import { isUnreachedCode, type ComputerFailureKind } from '../../../shared/bridge/computerErrors'
 import { attachmentTooLargeText } from '../../../shared/bots/personal/attachments'
-import { BOT_FILE_PICTURES_VERSION, BOT_STAGE_PART_BYTES, REMOTE_BOT_FILE_BYTES, isBotStageId, isSvgName } from '../../../shared/bots/personal/remoteFiles'
+import {
+  BOT_FILE_PICTURES_VERSION,
+  BOT_LARGE_FILE_VERSION,
+  BOT_LARGE_SEND_VERSION,
+  BOT_STAGE_PART_BYTES,
+  REMOTE_BOT_FILE_BYTES,
+  REMOTE_BOT_LARGE_FILE_BYTES,
+  isBotStageId,
+  isSvgName
+} from '../../../shared/bots/personal/remoteFiles'
 import type {
   BotTransferFinalizeResult,
   BotTransferImportResult,
@@ -37,7 +46,7 @@ import { computerOffline, computerOutdated, notAvailableRemotely, onlyThisComput
 import type { RemoteBotRegistry, RemoteBotRow } from './RemoteBotRegistry'
 import type { BotSummary } from '../../../shared/bots/personal/chat'
 import type { RoutedClient } from './RoutedClient'
-import type { SendValue } from './sendUpload'
+import { valueOfFile, type SendValue } from './sendUpload'
 import type { RemoteBotViews } from './remoteBotViews'
 import { isCount, isWatchId } from '../../browser/viewer/watchedParams'
 import {
@@ -152,8 +161,16 @@ function attachmentsOf(value: unknown): BotChatAttachment[] {
   })
 }
 
-/** A file's size, once it is known to be a file another computer takes. */
-async function sizeOf(file: BotChatAttachment): Promise<number> {
+/** What a bot's computer takes from here: its largest file, and whether it takes an SVG. */
+interface FilesTaken {
+  limit: number
+  svg: boolean
+}
+
+const MB = 1024 * 1024
+
+/** A file's size, once it is known to be a file the bot's computer (`computer`) takes (`taken`). */
+async function sizeOf(file: BotChatAttachment, computer: ComputerRef, taken: FilesTaken): Promise<number> {
   let found
   try {
     found = await stat(file.path)
@@ -161,48 +178,25 @@ async function sizeOf(file: BotChatAttachment): Promise<number> {
     throw new DomainRpcError('bot_attachment_refused', `${file.name} is no longer there.`)
   }
   if (!found.isFile()) throw new DomainRpcError('bot_attachment_refused', `${file.name} is not a file.`)
-  if (isSvgName(file.name) || isSvgName(file.path)) throw new DomainRpcError('bot_attachment_refused', 'SVG files can’t be sent to another computer.')
+  const outdated = (message: string): DomainRpcError => new DomainRpcError('bot_attachment_refused', message, { node: computer.node, name: computer.name, reason: 'computer_outdated' })
+  if (!taken.svg && (isSvgName(file.name) || isSvgName(file.path))) throw outdated(`Update Mousse on ${computer.name} to send it SVG files.`)
   if (found.size === 0) throw new DomainRpcError('bot_attachment_refused', `${file.name} is empty.`)
-  if (found.size > REMOTE_BOT_FILE_BYTES) throw new DomainRpcError('bot_attachment_refused', attachmentTooLargeText(file.name, REMOTE_BOT_FILE_BYTES))
+  if (found.size > REMOTE_BOT_LARGE_FILE_BYTES) throw new DomainRpcError('bot_attachment_refused', attachmentTooLargeText(file.name, REMOTE_BOT_LARGE_FILE_BYTES))
+  if (found.size > taken.limit)
+    throw outdated(`${file.name} is larger than ${taken.limit / MB} MB. Update Mousse on ${computer.name} to send it files up to ${REMOTE_BOT_LARGE_FILE_BYTES / MB} MB.`)
   return found.size
 }
 
-/** How much of a file one read takes while its digest is worked out. */
-const DIGEST_CHUNK_BYTES = 1024 * 1024
-
 /**
- * A file of `size` bytes as a value of a send: its digest, worked out now a megabyte at a time off the daemon's turn,
- * and its bytes, read again when they go. A file that is gone, or no longer the bytes it was, is refused then.
+ * A file of `size` bytes as a value of a send (`valueOfFile`): its digest, worked out now off the daemon's turn, and its
+ * bytes, read a bounded range at a time when they go, each only from the same file at the same version. A file that is
+ * gone, replaced or written since is refused before another byte goes.
  */
 async function fileValue(file: BotChatAttachment, size: number): Promise<SendValue> {
   const changed = (): DomainRpcError => new DomainRpcError('bot_attachment_refused', `${file.name} changed while it was sent. Send it again.`)
-  const handle = await open(file.path, 'r').catch(() => {
-    throw new DomainRpcError('bot_attachment_refused', `${file.name} is no longer there.`)
-  })
-  const hash = createHash('sha256')
-  try {
-    const chunk = Buffer.allocUnsafe(Math.min(DIGEST_CHUNK_BYTES, size))
-    for (let at = 0; at < size; ) {
-      const { bytesRead } = await handle.read(chunk, 0, Math.min(chunk.length, size - at), at)
-      if (!bytesRead) throw changed()
-      hash.update(chunk.subarray(0, bytesRead))
-      at += bytesRead
-    }
-  } finally {
-    await handle.close()
-  }
-  const blob = `blb_${hash.digest('hex')}` as BlobId
-  return {
-    size,
-    blob,
-    read: async () => {
-      const bytes = await readFile(file.path).catch(() => {
-        throw new DomainRpcError('bot_attachment_refused', `${file.name} is no longer there.`)
-      })
-      if (bytes.length !== size || `blb_${createHash('sha256').update(bytes).digest('hex')}` !== blob) throw changed()
-      return bytes
-    }
-  }
+  const value = await valueOfFile(file.path, changed)
+  if (value.size !== size) throw changed()
+  return value
 }
 
 /**
@@ -1154,10 +1148,15 @@ export class BotRouter implements BotRouterPort {
   private async sendWithFiles(node: NodeId, botId: string, owner: Record<string, unknown>, files: readonly BotChatAttachment[], lifetime?: AbortSignal): Promise<unknown> {
     const request = owner.clientRequestId
     if (typeof request !== 'string' || !request) throw new DomainRpcError('invalid_params', 'bots.chat.send needs clientRequestId.')
-    const sizes = await Promise.all(files.map((file) => sizeOf(file)))
     const { client } = this.options
+    const sends = await client.takesBotSends(node)
+    // A file as large as one attached there, SVG included, to a computer that says it takes them (version 2 of the method
+    // the files go by). Every computer that takes sends takes an SVG: it took one ahead of a message before sends came.
+    const large = (await this.sendVersion(node, sends ? 'bots.send.open' : 'bots.stage')) >= BOT_LARGE_SEND_VERSION
+    const taken = { limit: large ? REMOTE_BOT_LARGE_FILE_BYTES : REMOTE_BOT_FILE_BYTES, svg: sends || large }
+    const sizes = await Promise.all(files.map((file) => sizeOf(file, this.computer(node), taken)))
     let raw: unknown
-    if (await client.takesBotSends(node)) {
+    if (sends) {
       const values = await Promise.all(files.map((file, index) => fileValue(file, sizes[index]!)))
       const release = await this.uploads.enter(node, lifetime)
       try {
@@ -1259,6 +1258,15 @@ export class BotRouter implements BotRouterPort {
     try {
       return await this.options.files.fetch(node, ref.id, path, ctx.connection.lifetime, hash, width, messageId)
     } catch (error) {
+      // Too large for a computer that reads at most 25 MiB to another device: an update there opens it here.
+      if (error instanceof DomainRpcError && error.code === 'too_large' && (await this.sendVersion(node, 'bots.chat.file')) < BOT_LARGE_FILE_VERSION) {
+        const computer = this.computer(node)
+        throw new DomainRpcError(
+          'too_large',
+          `This file is larger than ${REMOTE_BOT_FILE_BYTES / MB} MB. Update Mousse on ${computer.name} to open files up to ${REMOTE_BOT_LARGE_FILE_BYTES / MB} MB here.`,
+          { node: computer.node, name: computer.name, reason: 'computer_outdated' }
+        )
+      }
       if (error instanceof DomainRpcError) throw error
       throw new DomainRpcError('file_unavailable', 'This file can’t be shown here.')
     }

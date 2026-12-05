@@ -16,12 +16,12 @@
  * - values read a range at a time: a file of no bytes among others, the same request again, a file changed before it
  *   goes, a value over 25 MiB with and without the caller's allowance (the large file itself: stagedUpload.test.ts)
  */
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { RoutedClient } from '../../../../src/mms/bridge/routed/RoutedClient'
-import { sendTransition, sendWithValues, valueOfBytes, valueOfFile, type SendDeps, type SendEvent, type SendState } from '../../../../src/mms/bridge/routed/sendUpload'
+import { SEND_READ_BYTES, sendTransition, sendWithValues, valueOfBytes, valueOfFile, type SendDeps, type SendEvent, type SendState } from '../../../../src/mms/bridge/routed/sendUpload'
 import { remoteBotVersions } from '../../../../src/mms/bridge/remote/RemoteBots'
 import { DomainRpcError } from '../../../../src/mms/protocol/domainRegistry'
 import { ROUTED_STAGE_ITEM_BYTES, routedVersions, type RoutedReply } from '../../../../src/shared/bridge/routed'
@@ -505,6 +505,34 @@ describe('values read a range at a time', () => {
     expect(seen.calls).toBe(0)
     rmSync(dir, { recursive: true, force: true })
   }, 120_000)
+
+  it('sends no byte of a file written or replaced at the same size after its digest, before its bytes go or between them', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'send-values-'))
+    const path = join(dir, 'clip')
+    const changed = () => new DomainRpcError('bot_attachment_refused', 'clip changed while it was sent.')
+    // Each row changes the file to other bytes of the same size: in place, or a new file put in its place with its
+    // write time set back to the old one's.
+    const rows: Array<[string, () => void]> = [
+      ['written in place', () => writeFileSync(path, Buffer.alloc(2 * SEND_READ_BYTES, 2))],
+      ['replaced, times set back', () => {
+        const before = statSync(path)
+        writeFileSync(join(dir, 'other'), Buffer.alloc(2 * SEND_READ_BYTES, 3))
+        renameSync(join(dir, 'other'), path)
+        utimesSync(path, before.atime, before.mtime)
+      }]
+    ]
+    for (const [label, change] of rows) {
+      for (const when of ['before', 'between'] as const) {
+        writeFileSync(path, Buffer.alloc(2 * SEND_READ_BYTES, 1))
+        const value = await valueOfFile(path, changed)
+        // Unchanged, a range reads; changed, the next one is refused.
+        if (when === 'between') expect(Buffer.from(await value.range!(0, SEND_READ_BYTES)).equals(Buffer.alloc(SEND_READ_BYTES, 1))).toBe(true)
+        change()
+        await expect(value.range!(SEND_READ_BYTES, 2 * SEND_READ_BYTES), `${label}, ${when}`).rejects.toMatchObject({ code: 'bot_attachment_refused' })
+      }
+    }
+    rmSync(dir, { recursive: true, force: true })
+  })
 
   it('takes a value over 25 MiB only where the caller allows it, and only read a range at a time', async () => {
     const big = { size: ROUTED_STAGE_ITEM_BYTES + 1, blob: `blb_${'0'.repeat(64)}` as never, read: () => Promise.reject(new Error('read')) }
