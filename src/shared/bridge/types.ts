@@ -123,6 +123,8 @@ export interface BridgeRemoteParams {
   }
   'composer.options': {
     threadId?: string
+    /** A new chat's project there (its id there): its skills are offered too. Ignored with `threadId`. */
+    projectId?: string
   }
   'threads.setModel': {
     threadId: string
@@ -276,6 +278,7 @@ export interface BridgeHubLocalParams {
   'bridge.hub.composerOptions': {
     target: NodeId
     threadId?: string
+    projectId?: string
     options?: BridgeHubRequestOptions
   }
   'bridge.hub.setModel': {
