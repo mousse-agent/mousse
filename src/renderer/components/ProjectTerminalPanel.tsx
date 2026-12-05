@@ -127,17 +127,26 @@ export function ProjectTerminalPanel() {
     if (mainView !== 'terminal' || !mainAreaOpen || !activeThreadId || !isQualifiedId(activeThreadId)) return
     const threadId = activeThreadId
     let cancelled = false
+    // Each list (a poll, a Retry) takes the next number; an answer to an older one than the newest answered is stale.
+    let started = 0
+    let answered = 0
     const load = async (): Promise<void> => {
+      const mine = ++started
+      const current = (): boolean => {
+        if (cancelled || mine < answered || useAppStore.getState().activeThreadId !== threadId) return false
+        answered = mine
+        return true
+      }
       let list: Awaited<ReturnType<typeof window.mousse.pty.list>>
       try {
         list = await window.mousse.pty.list(threadId)
       } catch (error) {
         // An offline computer, or one whose terminal switch is off: the terminals opened here still work, and a line
         // says why the ones running there are missing, with Retry. The next list tries again on its own too.
-        if (!cancelled && useAppStore.getState().activeThreadId === threadId) setListNotice(terminalListNoticeFor(error))
+        if (current()) setListNotice(terminalListNoticeFor(error))
         return
       }
-      if (cancelled || useAppStore.getState().activeThreadId !== threadId) return
+      if (!current()) return
       setListNotice(null)
       const found = list
         .filter((entry) => isProjectShellAgentId(entry.agentId) && !attachedTerminalClosed(threadId, entry.ptyId))

@@ -269,7 +269,7 @@ export class ThreadRouter implements ThreadRouterPort {
     if (method === 'pty.detach') {
       const ptyId = split.params.ptyId
       if (typeof ptyId !== 'string' || !ptyId || ptyId.length > 256) throw new DomainRpcError('invalid_params', 'ptyId is required.')
-      this.terminals.forget(node, ptyId)
+      this.terminals.detach(node, ptyId)
       return { result: { ok: true } }
     }
     if (!row) throw notAvailableRemotely(computer, method)
@@ -308,6 +308,8 @@ export class ThreadRouter implements ThreadRouterPort {
 
     const progress = GIT_PROGRESS.has(method) ? this.followGit(ctx, owner) : undefined
     if (progress) await this.attached.channel(node).catch(() => undefined)
+    // A terminal's tab may close while this call is out: its reply then does not start reading the terminal again.
+    const fence = method.startsWith('pty.') && typeof owner.ptyId === 'string' ? this.terminals.fence(node, owner.ptyId) : undefined
     let raw: unknown
     try {
       raw = await this.client.call(node, method, owner, {
@@ -325,7 +327,7 @@ export class ThreadRouter implements ThreadRouterPort {
       progress?.release()
     }
     progress?.end()
-    if (method.startsWith('pty.')) this.readTerminals(node, method, row, owner, raw)
+    if (method.startsWith('pty.')) this.readTerminals(node, method, row, owner, raw, fence)
     // A person's send from here moves the thread to the front of its group, as it does on its own computer.
     if (SENDS.has(method) && typeof params.threadId === 'string') this.lists?.noteSent(params.threadId)
     let result = qualifyRoutedResult(method, raw, context)
@@ -343,7 +345,14 @@ export class ThreadRouter implements ThreadRouterPort {
    * asks about each (`pty.isAlive`), which starts its stream; one it leaves out (an agent's, a tab closed here) is
    * never read.
    */
-  private readTerminals(node: NodeId, method: string, row: RoutedRow, owner: Record<string, unknown>, raw: unknown): void {
+  private readTerminals(
+    node: NodeId,
+    method: string,
+    row: RoutedRow,
+    owner: Record<string, unknown>,
+    raw: unknown,
+    fence: number | undefined
+  ): void {
     // The terminal's owner there: its thread, or a bot's owner key (`pty.bot.*`).
     const threadId = terminalOwnerOf(row, owner)
     if (!isRecord(raw)) return
@@ -358,7 +367,7 @@ export class ThreadRouter implements ThreadRouterPort {
       case 'pty.bot.isAlive':
       case 'pty.lookup':
         if (raw.alive === true && typeof owner.ptyId === 'string')
-          this.terminals.ensure(node, threadId, owner.ptyId, typeof raw.agentId === 'string' ? raw.agentId : undefined, typeof raw.lastSeq === 'number' ? raw.lastSeq : undefined)
+          this.terminals.ensure(node, threadId, owner.ptyId, typeof raw.agentId === 'string' ? raw.agentId : undefined, typeof raw.lastSeq === 'number' ? raw.lastSeq : undefined, false, fence)
         break
       case 'pty.kill':
       case 'pty.bot.kill':

@@ -335,6 +335,32 @@ describe('Terminals already running on the thread’s computer', () => {
     expect(tabsOf('pty-unlisted')).toHaveLength(1)
   })
 
+  it('keeps what Retry found when an older list fails after it', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const shell = { ptyId: 'pty-after-retry', agentId: OWNER_SHELL.agentId }
+    const { list } = ownerBridge([[shell]])
+    let failPoll: (error: unknown) => void = () => undefined
+    list
+      .mockRejectedValueOnce(new Error('Mac mini is offline.'))
+      .mockImplementationOnce(() => new Promise((_resolve, reject) => (failPoll = reject)))
+    showTerminals()
+    await act(async () => root.render(createElement(ProjectTerminalPanel)))
+    await flush()
+    const notice = () => [...host.querySelectorAll('[role="status"]')].find((row) => row.textContent?.includes('Retry'))
+    expect(notice()).toBeDefined()
+    // The next poll goes out and is slow; Retry is answered first.
+    await act(async () => { vi.advanceTimersByTime(5000) })
+    expect(list).toHaveBeenCalledTimes(2)
+    await act(async () => [...notice()!.querySelectorAll('button')].find((button) => button.textContent === 'Retry')!.click())
+    await flush()
+    expect(notice()).toBeUndefined()
+    expect(tabsOf('pty-after-retry')).toHaveLength(1)
+    // The older poll then fails: what Retry found stands.
+    await act(async () => failPoll(new Error('Mac mini is offline.')))
+    await flush()
+    expect(notice()).toBeUndefined()
+  })
+
   it('keeps it in the same tab through a moment its computer does not answer, and shows its output when it is back', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     const shell = { ptyId: 'pty-outage', agentId: OWNER_SHELL.agentId }
