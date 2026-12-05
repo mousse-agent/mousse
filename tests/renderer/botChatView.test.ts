@@ -408,7 +408,7 @@ describe('the transcript', () => {
     expect(transcript().querySelector('[data-message-id="a1"] .bot-markdown')?.textContent).toBe('I need two things.')
   })
 
-  it('work it started is a 👍 and a quiet line, a note a "Noted" receipt; a reply with words stays a message, never in a tooltip', async () => {
+  it('work it started is a 👍 with no quiet line, a note a "Noted" receipt; a reply with words stays a message, never in a tooltip', async () => {
     const opus = 'Opus 5.5 on Claude Code, high reasoning, for this work only'
     fake.chats.inbox = [
       message(1, { id: 'o1', author: 'owner', text: 'run some command pls' }),
@@ -416,7 +416,7 @@ describe('the transcript', () => {
       message(3, { id: 'o2', author: 'owner', text: 'Use PC Part Picker' }),
       message(4, { id: 'b2', text: 'I’ll use PC Part Picker from here on.', chips: [{ icon: 'think', text: 'noted', title: 'For SSD search' }] }),
       message(5, { id: 'o3', author: 'owner', text: 'And the weather?' }),
-      // A reply that says more stays a message, with the line for its work before it, and its chip in its steps.
+      // A reply that says more stays a message, and its chip is in its steps.
       message(6, { id: 'b3', text: 'Rain at 4. I also started a forecast check:\n\nit runs hourly.', replyTo: { id: 'o3', author: 'owner', text: 'And the weather?' }, chips: [{ icon: 'think', text: 'started', highlight: 'Forecast' }] }),
       message(7, { id: 'o4', author: 'owner', text: 'Check the backups' }),
       // A start with no words at all leaves no empty bubble.
@@ -435,9 +435,8 @@ describe('the transcript', () => {
     expect(log.querySelector('[data-message-id="o2"] .bot-receipt')?.textContent).toBe('Noted')
     expect(log.querySelector('[data-message-id="o2"] .bot-receipt')?.getAttribute('title')).toBe('For SSD search')
     expect(log.querySelector('[data-message-id="o2"] .bot-reaction')).toBeNull()
-    const lines = [...log.querySelectorAll('.bot-system-line')]
-    expect(lines.map((line) => line.textContent)).toEqual(['Inbox helper started System check', 'Inbox helper started Forecast', 'Inbox helper started Backup check'])
-    expect(lines[0]!.getAttribute('title')).toBe(opus)
+    // No "started" line: the work's live bubble, then its report, stand for it.
+    expect(log.querySelectorAll('.bot-system-line')).toHaveLength(0)
     // No plumbing words on what stands in for the chips.
     expect(log.textContent).not.toMatch(/passed to work|the run|Passed on/)
     expect(log.querySelector('[data-message-id="o3"] .bot-reaction')?.textContent).toBe('👍')
@@ -2232,6 +2231,143 @@ describe('the store behind the chats', () => {
   })
 })
 
+describe('work the owner asked for, live in the chat', () => {
+  const asked = message(1, { id: 'o1', author: 'owner', text: 'How many signups in the last 14 days?' })
+  // The chat turn's reply: a 👍 and its work, no words.
+  const handed = message(2, { id: 'b1', text: '', replyTo: { id: 'o1', author: 'owner', text: asked.text }, chips: [{ icon: 'think', text: 'started', highlight: 'Signups in last 14 days' }] })
+  const item = { id: 'act_w1', title: 'Signups in last 14 days', status: 'running' as const, startedAt: AT, forOwner: true as const }
+  const working = summary('inbox', { name: 'Inbox helper', state: 'working', stateText: 'Working', work: [item] })
+  const free = summary('inbox', { name: 'Inbox helper' })
+  const report = message(3, { id: 'r1', kind: 'run_report', activationId: 'act_w1', text: '**212 signups** in the last 14 days.', replyTo: { id: 'o1', author: 'owner', text: asked.text } })
+  const bubbles = () => [...transcript().querySelectorAll<HTMLElement>('article.bot-turn')]
+  const said = (bubble: Element) => bubble.querySelector('[role="status"]')?.getAttribute('aria-label')
+
+  it('shows one bubble where the answer will land, its one line replaced in place as the work goes on; the header says it works on it', async () => {
+    fake.chats.inbox = [asked, handed]
+    await open(working)
+    expect(transcript().textContent).not.toContain('started')
+    expect(host.querySelector('.chat-conversation-header .bot-presence')?.textContent).toBe('working · Signups in last 14 days')
+    const [bubble] = bubbles()
+    expect(bubbles()).toHaveLength(1)
+    expect(said(bubble!)).toBe('Inbox helper: Working on Signups in last 14 days')
+    // Its live step, then its own words: the same bubble, never a new message.
+    await act(async () => fake.emit.activity('inbox', { icon: 'search', text: 'searching the web', highlight: 'revenuecat', live: true }, 'act_w1'))
+    expect(said(bubble!)).toBe('Inbox helper: Searching the web · revenuecat')
+    await act(async () => fake.emit.activity('inbox', null, 'act_w1', 'Comparing the database with RevenueCat'))
+    expect(said(bubble!)).toBe('Inbox helper: Comparing the database with RevenueCat')
+    // Between two steps it keeps the last words.
+    await act(async () => fake.emit.activity('inbox', null, 'act_w1'))
+    expect(said(bubble!)).toBe('Inbox helper: Comparing the database with RevenueCat')
+    expect(bubbles()).toEqual([bubble])
+    expect(transcript().querySelectorAll('article[data-message-id]')).toHaveLength(1)
+  })
+
+  it.each([
+    ['its report comes before the work leaves the list', ['message', 'list'] as const],
+    ['the work leaves the list before its report comes', ['list', 'message'] as const]
+  ])('the report takes the bubble\'s place, drawn in the same element, when %s', async (_what, order) => {
+    fake.chats.inbox = [asked, handed]
+    await open(working)
+    const [bubble] = bubbles()
+    for (const step of order) {
+      if (step === 'message') await act(async () => fake.emit.message('inbox', report))
+      else {
+        fake.bots = [free]
+        await act(async () => fake.emit.changed('inbox'))
+        await settle()
+        // Waiting for its report, the bubble stays.
+        if (order[0] === 'list') expect(bubbles()).toEqual([bubble])
+      }
+    }
+    await settle()
+    expect(bubbles()).toHaveLength(0)
+    const answer = transcript().querySelector<HTMLElement>('article[data-message-id="r1"]')!
+    expect(answer).toBe(bubble)
+    expect(answer.textContent).toContain('212 signups')
+  })
+
+  it('the reply a saved ask\'s result turn writes for the work takes the bubble\'s place, drawn in the same element', async () => {
+    fake.chats.inbox = [asked, handed]
+    await open(working)
+    const [bubble] = bubbles()
+    // Another activation posted it, naming the work it answers.
+    await act(async () => fake.emit.message('inbox', { ...report, kind: 'text', activationId: 'act_reply_turn', forWork: 'act_w1' }))
+    fake.bots = [free]
+    await act(async () => fake.emit.changed('inbox'))
+    await settle()
+    expect(bubbles()).toHaveLength(0)
+    expect(transcript().querySelector('article[data-message-id="r1"]')).toBe(bubble)
+  })
+
+  it('work whose computer goes away and comes back after it asked something gets a bubble of its own, beside its question', async () => {
+    const duplicate = vi.spyOn(console, 'error')
+    fake.chats.inbox = [asked, handed]
+    await open(working)
+    const question = message(3, { id: 'q1', activationId: 'act_w1', text: 'Count trials as signups?' })
+    await act(async () => fake.emit.message('inbox', question))
+    for (const bot of [free, { ...working, work: [{ ...item, status: 'paused' as const, waitsFor: 'answer' as const }] }]) {
+      fake.bots = [bot]
+      await act(async () => fake.emit.changed('inbox'))
+      await settle()
+    }
+    expect(transcript().querySelector('article[data-message-id="q1"]')?.textContent).toContain('Count trials as signups?')
+    expect(bubbles()).toHaveLength(1)
+    expect(said(bubbles()[0]!)).toBe('Inbox helper: Waiting on your answer')
+    expect(duplicate.mock.calls.flat().join(' ')).not.toMatch(/same key/)
+  })
+
+  it('work that waits on the owner says so in its bubble, without the dots; work they did not ask for shows none', async () => {
+    fake.chats.inbox = [asked, handed]
+    await open({ ...working, work: [{ ...item, status: 'paused', waitsFor: 'answer' }, { id: 'act_w2', title: 'Wake-up check', status: 'running', startedAt: AT }] })
+    expect(bubbles()).toHaveLength(1)
+    expect(said(bubbles()[0]!)).toBe('Inbox helper: Waiting on your answer')
+    expect(bubbles()[0]!.querySelector('.bot-typing-dots')).toBeNull()
+  })
+
+  describe('as its report lands', () => {
+    /** The transcript as tall as `height` (a 500px view), scrolled to `top`; a reply's top `replyTop` below the view's. */
+    function geometry(log: HTMLElement, place: { height: number; top: number; replyTop: number }) {
+      Object.defineProperty(log, 'scrollHeight', { configurable: true, get: () => place.height })
+      Object.defineProperty(log, 'clientHeight', { configurable: true, value: 500 })
+      Object.defineProperty(log, 'scrollTop', { configurable: true, get: () => place.top, set: (value: number) => { place.top = value } })
+      const rect = HTMLElement.prototype.getBoundingClientRect
+      vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+        if (this === log) return { top: 0, bottom: 500, left: 0, right: 500, height: 500, width: 500 } as DOMRect
+        if (this.getAttribute('data-message-id') === 'r1') return { top: place.replyTop, bottom: place.replyTop + 3000, left: 0, right: 400, height: 3000, width: 400 } as DOMRect
+        return rect.call(this)
+      })
+    }
+
+    beforeEach(() => setAnimationSpeed(0))
+    afterEach(() => setAnimationSpeed(1))
+
+    it('at the end, a tall report lands on its start, not past it, and Go to latest takes the reader on', async () => {
+      fake.chats.inbox = [asked, handed]
+      await open(working)
+      const place = { height: 2000, top: 1500, replyTop: 200 }
+      geometry(transcript(), place)
+      place.height = 5000
+      await act(async () => fake.emit.message('inbox', report))
+      // The reply's first line sits just under the view's top (its margin), not at the chat's end.
+      expect(place.top).toBe(1500 + 200 - 16)
+      expect(button('Go to latest')).toBeTruthy()
+    })
+
+    it('scrolled up to read, the chat never moves, and says a new message came', async () => {
+      fake.chats.inbox = [asked, handed]
+      await open(working)
+      const place = { height: 2000, top: 1500, replyTop: 900 }
+      geometry(transcript(), place)
+      place.top = 300
+      await act(async () => { transcript().dispatchEvent(new Event('scroll')) })
+      place.height = 5000
+      await act(async () => fake.emit.message('inbox', report))
+      expect(place.top).toBe(300)
+      expect(button('New message')).toBeTruthy()
+    })
+  })
+})
+
 describe('free while it works (docs/plans/bot-always-free.md)', () => {
   const working = summary('inbox', {
     name: 'Inbox helper', state: 'working', stateText: 'Working on Vacuum comparison',
@@ -2244,10 +2380,10 @@ describe('free while it works (docs/plans/bot-always-free.md)', () => {
   const presence = () => host.querySelector<HTMLElement>('.chat-conversation-header .bot-presence')!
   const sticker = () => host.querySelector('.bot-header-about .bot-sticker')
 
-  it('names its work in the header ("Vacuum comparison +1"), whose list has each piece with Stop; the chat stays free', async () => {
+  it('names its work in the header ("working · Vacuum comparison +1"), whose list has each piece with Stop; the chat stays free', async () => {
     await open(working)
-    // The work running longest, and how many more; the sticker says what that work does now.
-    expect(presence().textContent).toBe('Vacuum comparison +1')
+    // What the work running longest does, its title, and how many more; the sticker says what that work does now.
+    expect(presence().textContent).toBe('working · Vacuum comparison +1')
     expect(sticker()?.getAttribute('data-kind')).toBe('working')
     await act(async () => fake.emit.activity('inbox', { icon: 'search', text: 'searching the web', highlight: 'vacuum', live: true }, 'act_w1'))
     expect(sticker()?.getAttribute('data-kind')).toBe('search')
@@ -2293,7 +2429,7 @@ describe('free while it works (docs/plans/bot-always-free.md)', () => {
 
   it('one piece of work is named alone, never "+0", and the browser shows as its sticker', async () => {
     await open({ ...working, work: [working.work![0]!] })
-    expect(presence().textContent).toBe('Vacuum comparison')
+    expect(presence().textContent).toBe('working · Vacuum comparison')
     await act(async () => fake.emit.activity('inbox', { icon: 'web', text: 'using the browser', highlight: 'example.com', live: true }, 'act_w1'))
     expect(sticker()?.getAttribute('data-kind')).toBe('browser')
   })

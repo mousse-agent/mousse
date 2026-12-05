@@ -48,7 +48,13 @@ function parentOf(thread: Thread, { byId, standIns }: ThreadIndex): Thread | und
  * and the thread. A thread is below the one that started it as a subagent, on this computer or another; a thread
  * an agent started as its own and a fork name no thread they came from. Empty for an unknown thread.
  */
-export function threadPath(threadId: string | null, threads: readonly Thread[], projects: readonly Pick<Project, 'id' | 'name'>[]): PathSegment[] {
+export function threadPath(
+  threadId: string | null,
+  threads: readonly Thread[],
+  projects: readonly Pick<Project, 'id' | 'name'>[],
+  /** A new chat's composer draft: the project picked there, which the send gives the thread (none: no project). */
+  draft?: { projectId?: string }
+): PathSegment[] {
   if (!threadId) return []
   const index = indexThreads(threads)
   const current = index.byId.get(threadId)
@@ -60,7 +66,7 @@ export function threadPath(threadId: string | null, threads: readonly Thread[], 
     chain.unshift(parent)
   }
   const top = chain[0]!
-  const projectId = top.projectId ?? current.projectId
+  const projectId = draft && chain.length === 1 ? draft.projectId : top.projectId ?? current.projectId
   const project = projectId ? projects.find((entry) => entry.id === projectId) : undefined
   return [
     ...(project ? [{ kind: 'project' as const, id: project.id, name: project.name }] : []),

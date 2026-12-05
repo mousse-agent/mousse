@@ -35,7 +35,8 @@ afterEach(() => {
   vi.unstubAllGlobals()
   useComputersStore.setState(NO_COMPUTERS)
   useAppStore.setState({
-    profileId: 'default', activeThreadId: null, loading: false, threads: [], messages: [], composerWorkspaceDrafts: {}, workspacePending: {}, projects: []
+    profileId: 'default', activeThreadId: null, loading: false, threads: [], messages: [], composerWorkspaceDrafts: {}, workspacePending: {}, projects: [],
+    newThreadPicks: { byComputer: {}, latest: {} }
   })
 })
 
@@ -108,6 +109,23 @@ describe('send-in-current-chat on a new chat', () => {
     expect(state.activeThreadId).toBe('made')
     expect(state.composerWorkspaceDrafts.__blank__).toBeUndefined()
     expect(state.threads.find((entry) => entry.id === 'made')?.startedAt).toBeTruthy()
+  })
+
+  it('sets the mode last picked here on the empty thread it reuses, and sends bound to it', async () => {
+    const mousse = stubMousse()
+    const applySettings = vi.fn(async (id: string, setup: { permissionMode?: Thread['permissionMode'] }) => ({ ok: true, thread: thread({ id, permissionMode: setup.permissionMode, settingsRevision: 5 }) }))
+    ;(window as unknown as { mousse: { threads: Record<string, unknown> } }).mousse.threads.applySettings = applySettings
+    useAppStore.setState({
+      activeThreadId: 't1',
+      threads: [thread({ settingsRevision: 4 })],
+      newThreadPicks: { byComputer: { here: { permissionMode: 'full' } }, latest: { permissionMode: 'full' } }
+    })
+
+    await executeQuickAction(action, 'default')
+
+    expect(mousse.create).not.toHaveBeenCalled()
+    expect(applySettings).toHaveBeenCalledWith('t1', { permissionMode: 'full' }, 4)
+    expect(mousse.sendToThread).toHaveBeenCalledWith('t1', expect.objectContaining({ expect: { permissionMode: 'full', settingsRevision: 5 } }))
   })
 
   it('turns the worktree on for an unstarted thread in the same project', async () => {
@@ -245,6 +263,18 @@ describe('a quick action in a chat that runs on another computer', () => {
     // Not this computer's Full access: the studio's, held to Accept edits for this device.
     expect(mousse.sendToThread).toHaveBeenCalledWith(`${STUDIO}:made`, expect.objectContaining({
       expect: { permissionMode: 'accept_edits', model: sonnet, settingsRevision: 1 }
+    }))
+  })
+
+  it('without a pick, sets the mode last picked for that computer and sends bound to it, as the composer shows it', async () => {
+    useAppStore.setState({ newThreadPicks: { byComputer: { [STUDIO]: { permissionMode: 'ask' } }, latest: { permissionMode: 'ask' } } })
+    const mousse = newChatThere({})
+
+    await executeQuickAction(action, 'default')
+
+    expect(mousse.applySettings).toHaveBeenCalledWith(`${STUDIO}:made`, { permissionMode: 'ask' }, 1)
+    expect(mousse.sendToThread).toHaveBeenCalledWith(`${STUDIO}:made`, expect.objectContaining({
+      expect: { permissionMode: 'ask', model: sonnet, settingsRevision: 3 }
     }))
   })
 

@@ -17,8 +17,9 @@ import { BLOB_CHUNK_BYTES, MAX_INLINE_ENVELOPE_BYTES, MAX_SEQ, REPLAY_BATCH_BYTE
 import {
   TUNNEL_CHUNK_BYTES,
   TUNNEL_HOST_KEYS_MAX,
+  LOOPBACK_TUNNEL_HOSTS,
+  SSH_TUNNEL_KINDS,
   TUNNEL_ID_PATTERN,
-  TUNNEL_KINDS,
   TUNNEL_REASONS,
   TUNNEL_WINDOW_BYTES
 } from './tunnel'
@@ -576,12 +577,29 @@ export const wireMessageSchemas = {
     ]
   },
   'space.proof.cancel': message('space.proof.cancel', { n: integer(1) }),
-  // `tunnel.open` has no field for a host or a port, and `additionalProperties: false` refuses one that is added.
-  'tunnel.open': message('tunnel.open', { tunnel: tunnelId, kind: enumeration(TUNNEL_KINDS) }),
-  'tunnel.opened': message('tunnel.opened', {
-    tunnel: tunnelId,
-    hostKeys: array(tunnelHostKey, TUNNEL_HOST_KEYS_MAX, 1)
-  }),
+  // An editor `tunnel.open` has no field for a host or a port, and `additionalProperties: false` refuses one that is
+  // added. A `loopback` open names a port and at most a loopback address, never any other host.
+  'tunnel.open': {
+    oneOf: [
+      message('tunnel.open', { tunnel: tunnelId, kind: enumeration(SSH_TUNNEL_KINDS) }),
+      message(
+        'tunnel.open',
+        {
+          tunnel: tunnelId,
+          kind: literal('loopback'),
+          port: integer(1, 65_535),
+          host: enumeration(LOOPBACK_TUNNEL_HOSTS)
+        },
+        ['tunnel', 'kind', 'port']
+      )
+    ]
+  },
+  // An editor tunnel's answer vouches for one host key at least (its client refuses one without); a loopback one has none.
+  'tunnel.opened': message(
+    'tunnel.opened',
+    { tunnel: tunnelId, hostKeys: array(tunnelHostKey, TUNNEL_HOST_KEYS_MAX, 1) },
+    ['tunnel']
+  ),
   'tunnel.data': message(
     'tunnel.data',
     {

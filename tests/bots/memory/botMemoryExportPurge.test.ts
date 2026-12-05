@@ -179,7 +179,7 @@ describe('bots.memory.* handlers', () => {
     const fx = memoryFixture()
     fx.store.save('ada', { lane: 'chat', kind: 'note', text: 'Keep it short.' })
     const methods = botMemoryMethods(createBotMemoryAdmin({ store: fx.store }))
-    expect(await methods['bots.memory.list']({ profileId: 'p', botId: 'ada' })).toMatchObject({ entries: [{ id: 'm1', text: 'Keep it short.' }], gauge: 'core 4/2,000 · run notes 0/500' })
+    expect(await methods['bots.memory.list']({ profileId: 'p', botId: 'ada' })).toMatchObject({ entries: [{ id: 'm1', text: 'Keep it short.' }], gauge: 'core 4/2,000 (owner 0/600) · run notes 0/500' })
     await expect(methods['bots.memory.list']({ botId: 'Not A Bot' })).rejects.toBeInstanceOf(DomainRpcError)
     await expect(methods['bots.memory.list']({ botId: 'ada', extra: 1 })).rejects.toMatchObject({ code: 'unknown_field' })
     await expect(methods['bots.memory.forget']({ botId: 'ada', id: 'j1' })).rejects.toMatchObject({ code: 'invalid_params' })

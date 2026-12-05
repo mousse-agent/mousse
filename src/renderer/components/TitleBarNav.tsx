@@ -18,6 +18,7 @@ import {
 } from '../lib/threadHistory'
 import { hiddenSegmentCount, siblingThreads, threadPath, withNativeSubagent, withProjectLead, type PathSegment } from '../lib/threadPath'
 import { useThreadPathInTitleBar } from '../lib/threadPathSetting'
+import { isThreadStarted } from '../../shared/threadTitle'
 import { cardTitle } from '../chat/components/agent-elements/tools/subagent-card-logic'
 import { useNativeSubagents } from '../hooks/useNativeSubagents'
 import { openingCueOf, useAppStore } from '../stores/appStore'
@@ -320,6 +321,11 @@ export function ThreadPath() {
   const activeThreadId = useAppStore((s) => s.activeThreadId)
   const threads = useAppStore((s) => s.threads)
   const projects = useAppStore((s) => s.projects)
+  // A new chat's thread gets the project picked in its composer only when it is sent: until then the path names that pick.
+  const draft = useAppStore((s) => {
+    const thread = s.activeThreadId ? s.threads.find((entry) => entry.id === s.activeThreadId) : undefined
+    return thread && !isThreadStarted(thread) ? s.composerWorkspaceDrafts[thread.id] : undefined
+  })
   // In Chats and on Automations or Usage the open thread is not what the window shows.
   const shown = useAppStore((s) => s.sidebarMode === 'projects' && !s.scheduledOpen && !s.usageOpen)
   const chats = useChatsStore((s) => s.snapshot.chats)
@@ -333,9 +339,9 @@ export function ThreadPath() {
   const nativeName = nativeView ? (nativeCard ? cardTitle(nativeCard) : 'Subagent') : null
   const segments = useMemo(
     () => (shown && activeThreadId && !chatThreadIds.has(activeThreadId)
-      ? withNativeSubagent(withProjectLead(threadPath(activeThreadId, threads, projects)), nativeView && nativeName ? { id: nativeView.toolCallId, name: nativeName } : null)
+      ? withNativeSubagent(withProjectLead(threadPath(activeThreadId, threads, projects, draft)), nativeView && nativeName ? { id: nativeView.toolCallId, name: nativeName } : null)
       : []),
-    [shown, activeThreadId, chatThreadIds, threads, projects, nativeView, nativeName]
+    [shown, activeThreadId, chatThreadIds, threads, projects, draft, nativeView, nativeName]
   )
   const slotRef = useRef<HTMLDivElement>(null)
   const measureRef = useRef<HTMLDivElement>(null)

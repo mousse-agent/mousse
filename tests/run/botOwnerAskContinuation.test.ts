@@ -726,14 +726,12 @@ describe('continuing an owner ask (issue #2541)', () => {
     const [second] = (await owner.call('asks_save', { asks: ['Rename the auth module'] })).data!.asks as Array<{ ask: string }>
     // Work for the second ask is refused on the first ask's thread, with the note named as the way to tell it.
     expect(refused(await owner.call('thread_send', { threadId: first.threadId, ask: second!.ask, content: 'Rename auth.' }))).toMatch(/intent "note"/)
-    const note = await owner.call('thread_send', { threadId: first.threadId, intent: 'note', content: 'FYI: the auth module is being renamed.' })
+    const note = await owner.call('thread_send', { threadId: first.threadId, intent: 'note', attention: 'none', content: 'FYI: the auth module is being renamed.' })
     expect(note.isError).toBeFalsy()
     expect(w.f.runs.getActiveRun(first.threadId)).toBeNull()
     expect(w.f.store.job(first.jobId)).toMatchObject({ state: 'done', ownerAsk: first.ask })
     // A note naming the run that has ended is refused, saying how to send it.
     expect(refused(await owner.call('thread_send', { threadId: first.threadId, intent: 'note', runId: first.firstRun, content: 'FYI again.' }))).toMatch(/Leave runId out/)
-    // It never interrupts that thread either.
-    expect(refused(await owner.call('thread_send', { threadId: first.threadId, intent: 'note', interrupt: true, content: 'Stop and listen.' }))).toMatch(/never interrupts/)
     expect(w.sends).toHaveLength(0)
     // The note waits there for the first ask's next turn, pinned to that ask.
     const waiting = () => w.f.runs.inbox.listPending(first.threadId).filter((row) => (row.payload as { kind?: string }).kind === 'agent_note')
@@ -768,9 +766,95 @@ describe('continuing an owner ask (issue #2541)', () => {
     ;(w.host as { steerRun?: unknown }).steerRun = steerRun
     const sent = await notice.call('thread_send', { threadId: 'person-thread', intent: 'note', content: 'FYI: the login page is fixed.' })
     expect(sent.isError).toBeFalsy()
+    // Nor does it interrupt that thread.
+    expect(refused(await notice.call('thread_send', { threadId: 'person-thread', intent: 'note', interrupt: true, content: 'Stop and listen.' }))).toMatch(/never interrupts/)
     expect(steerRun).not.toHaveBeenCalled()
     const rows = w.f.runs.inbox.listPending('person-thread').filter((row) => (row.payload as { kind?: string }).kind === 'agent_note')
     expect(rows.map((row) => row.payload)).toEqual([expect.objectContaining({ attention: 'none', text: 'FYI: the login page is fixed.' })])
+  })
+
+  it('more work for its ask joins the thread\'s running turn as the owner\'s Steer, and the ask keeps its one job on that run; queue: true waits behind it', async () => {
+    const w = await world()
+    const { ask, threadId, firstRun, jobId } = await launched(w)
+    w.f.runs.markStarting(firstRun)
+    w.f.runs.markRunning(firstRun)
+    const steerRun = vi.fn(async (_threadId: string, runId: string) => ({ status: 'accepted' as const, runId, sequence: 1, replayed: false }))
+    ;(w.host as { steerRun?: unknown }).steerRun = steerRun
+    const owner = await w.ownerTurn('And the signup page.')
+    const joined = await owner.call('thread_send', { threadId, ask, content: 'And the signup page.' })
+    expect(joined.isError).toBeFalsy()
+    expect(joined.data).toMatchObject({ delivery: 'presented', runId: firstRun, ask, continued: true, job: { jobId } })
+    // It went into the running turn, as the owner's Steer (not as another agent's message), and nothing was queued.
+    expect(steerRun).toHaveBeenCalledWith(threadId, firstRun, 'And the signup page.', expect.objectContaining({ asOwner: true, joinOnly: true }))
+    expect(w.sends).toHaveLength(0)
+    expect(w.f.runs.listRuns(threadId)).toHaveLength(1)
+    expect(w.f.store.jobsOfOwnerAsk(w.botId, ask).map((job) => [job.id, job.state])).toEqual([[jobId, 'running']])
+    await finish(w.f, owner.turn.payload, 'completed', { text: 'Told it.' })
+    // queue: true waits behind the running turn instead.
+    const later = await w.ownerTurn('Then the password reset, after that.')
+    const queued = await later.call('thread_send', { threadId, ask, content: 'Then the password reset.', queue: true })
+    expect(queued.data).toMatchObject({ ask, continued: true, job: { jobId } })
+    expect(steerRun).toHaveBeenCalledTimes(1)
+    expect(w.sends).toHaveLength(1)
+  })
+
+  it('more work for its ask is sent as a message when the running turn has already answered: queued, the job on the run it starts, and a replay says the same', async () => {
+    const w = await world()
+    const { ask, threadId, firstRun, jobId } = await launched(w)
+    w.f.runs.markStarting(firstRun)
+    w.f.runs.markRunning(firstRun)
+    // The run's answer is complete: a join would only become the next turn, so it is refused for saved work.
+    const steerRun = vi.fn(async (_threadId: string, runId: string, _text: string, options: { joinOnly?: true }) =>
+      options.joinOnly ? { status: 'rejected' as const, reason: 'run_input_closed' } : { status: 'accepted' as const, runId, sequence: 1, replayed: false, followUp: true as const })
+    ;(w.host as { steerRun?: unknown }).steerRun = steerRun
+    const owner = await w.ownerTurn('And the signup page.')
+    const sent = await owner.call('thread_send', { threadId, ask, content: 'And the signup page.' })
+    expect(sent.isError).toBeFalsy()
+    expect(steerRun).toHaveBeenCalledTimes(1)
+    expect(w.sends).toHaveLength(1)
+    const runId = sent.data!.runId as string
+    expect(runId).not.toBe(firstRun)
+    expect(sent.data).toMatchObject({ notJoined: 'run_input_closed', ask, continued: true, job: { jobId } })
+    expect(w.f.store.get('SELECT run_id FROM bot_owner_ask_launches WHERE ask_id = ? ORDER BY rowid DESC LIMIT 1', ask)).toMatchObject({ run_id: runId })
+    // The same turn asking again replays that send: nothing joins or is sent twice.
+    const again = await owner.call('thread_send', { threadId, ask, content: 'And the signup page.' })
+    expect(again.data).toMatchObject({ threadId, runId, replayed: true })
+    expect(steerRun).toHaveBeenCalledTimes(1)
+    expect(w.sends).toHaveLength(1)
+  })
+
+  it('a note to the thread its ask works in joins the running turn as the owner\'s Steer, interrupts it on request, and attention none leaves it for the next tool call', async () => {
+    const w = await world()
+    const { threadId, firstRun: runId } = await launched(w)
+    w.f.runs.markStarting(runId)
+    w.f.runs.markRunning(runId)
+    // A runtime that restarts its reply to take a steer (Claude Code): a plain note would wait for its next Mousse tool call.
+    ;(w.host as { steerStrategyOf?: unknown }).steerStrategyOf = () => 'interrupt_restart'
+    const steerRun = vi.fn(async (_threadId: string, run: string) => ({ status: 'accepted' as const, runId: run, sequence: 1, replayed: false }))
+    ;(w.host as { steerRun?: unknown }).steerRun = steerRun
+    // A later turn of the bot (not the one that started the thread, and not given it).
+    const turn = await w.ownerTurn('How is it going?')
+    const note = await turn.call('thread_send', { threadId, intent: 'note', content: 'FYI: staging is down.' })
+    expect(note.data).toMatchObject({ intent: 'note', delivery: 'presented', runId })
+    expect(note.data).not.toHaveProperty('interrupted')
+    expect(steerRun).toHaveBeenLastCalledWith(threadId, runId, 'FYI: staging is down.', expect.objectContaining({ asOwner: true }))
+    const interrupted = await turn.call('thread_send', { threadId, intent: 'note', interrupt: true, content: 'Stop and use prod.' })
+    expect(interrupted.data).toMatchObject({ intent: 'note', delivery: 'presented', interrupted: true })
+    expect(steerRun).toHaveBeenLastCalledWith(threadId, runId, 'Stop and use prod.', expect.objectContaining({ asOwner: true }))
+    // attention none: posted for the turn's next Mousse tool call, never steered.
+    const quiet = await turn.call('thread_send', { threadId, intent: 'note', attention: 'none', content: 'FYI: no rush.' })
+    expect(quiet.data).toMatchObject({ intent: 'note', attention: 'none', delivery: 'waiting_for_boundary' })
+    expect(steerRun).toHaveBeenCalledTimes(2)
+    // A note sent while the thread waits on a question is kept for after the answer; retried once it is answered, the
+    // same request replays that note and is never steered in as well.
+    let asking = true
+    ;(w.host as { pendingRequests?: unknown }).pendingRequests = () => (asking ? [{ requestId: 'q-1' }] : [])
+    const held = await turn.call('thread_send', { threadId, intent: 'note', content: 'FYI: the API key rotated.', clientRequestId: 'note-1' })
+    expect(held.data).toMatchObject({ intent: 'note', delivery: 'after_answer', replayed: false })
+    asking = false
+    const retried = await turn.call('thread_send', { threadId, intent: 'note', content: 'FYI: the API key rotated.', clientRequestId: 'note-1' })
+    expect(retried.data).toMatchObject({ intent: 'note', inboxId: held.data!.inboxId, replayed: true })
+    expect(steerRun).toHaveBeenCalledTimes(2)
   })
 
   it('a wake on a thread acts for the ask that thread held when it was set, never for an ask that took the thread over since', async () => {

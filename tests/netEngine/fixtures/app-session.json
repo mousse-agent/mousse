@@ -22,7 +22,8 @@
             "proto": 1,
             "name": "Desktop",
             "features": [
-              "one-way"
+              "one-way",
+              "loopback-tunnel"
             ],
             "role": "owner"
           }

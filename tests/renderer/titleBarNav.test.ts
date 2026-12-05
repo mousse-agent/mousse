@@ -65,7 +65,7 @@ const threads: Thread[] = [
 
 type Patch = Partial<ReturnType<typeof useAppStore.getState>>
 const initial = useAppStore.getInitialState()
-const keys = ['threads', 'projects', 'activeThreadId', 'profileId', 'sidebarMode', 'settingsOpen', 'scheduledOpen', 'usageOpen', 'threadsSidebarOpen', 'threadsSidebarView'] as const
+const keys = ['threads', 'projects', 'activeThreadId', 'profileId', 'sidebarMode', 'settingsOpen', 'scheduledOpen', 'usageOpen', 'threadsSidebarOpen', 'threadsSidebarView', 'composerWorkspaceDrafts'] as const
 const original = Object.fromEntries(keys.map((key) => [key, initial[key]])) as Patch
 /** Server rendering reads the store's initial state, so patch both it and the live state. */
 function setStore(patch: Patch) {
@@ -486,6 +486,21 @@ describe('the title bar navigation', () => {
     const html = renderToStaticMarkup(createElement(TitleBarNav))
     expect(html).toMatch(/is-no-project" data-segment="project"[^]*No Project[^]*Explain git rebase/)
     expect(html).not.toMatch(/<button[^>]*>[^<]*<span class="titlebar-path-name">No Project/)
+  })
+
+  it('names the project picked in a new chat’s composer before its first message, and follows a change of pick', () => {
+    const newChat = thread('new', '', { startedAt: undefined })
+    setStore({ threads: [...threads, newChat], activeThreadId: 'new', composerWorkspaceDrafts: { new: { projectId: 'p2', worktreeEnabled: false } } })
+    const view = mount(createElement(TitleBarNav))
+    const path = () => [...view.querySelectorAll('nav[aria-label="Thread path"] .titlebar-path-name')].map((name) => name.textContent)
+    expect(path()[0]).toBe('payments-api')
+
+    act(() => useAppStore.setState({ composerWorkspaceDrafts: { new: { worktreeEnabled: false } } }))
+    expect(path()[0]).toBe('No Project')
+
+    // A started thread keeps its own project whatever a stale draft says.
+    act(() => useAppStore.setState({ activeThreadId: 't4', composerWorkspaceDrafts: { t4: { projectId: 'p1', worktreeEnabled: false } } }))
+    expect(path()[0]).toBe('payments-api')
   })
 
   it('hides the topmost ancestors behind "…" and keeps the current thread', () => {
