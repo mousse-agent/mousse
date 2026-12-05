@@ -208,6 +208,20 @@
       ],
       "claimedAt": "2026-12-04T08:16:08.201Z",
       "expiresAt": "2026-12-04T10:16:08.201Z"
+    },
+    {
+      "task": "saved-asks-fewer-rules",
+      "session": "Animatrix-04fbfb",
+      "machine": "Animatrix",
+      "branch": "saved-asks-fewer-rules",
+      "paths": [
+        "src/mms/bots/ownerAsks.ts",
+        "src/mms/bots/activation/BotEngine.ts",
+        "src/mms/run/mcp/appTools/thread.ts",
+        "docs/bots.md"
+      ],
+      "claimedAt": "2026-12-05T06:05:21.169Z",
+      "expiresAt": "2026-12-05T08:05:21.169Z"
     }
   ]
 }
