@@ -1,7 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, open, readFile, readdir, rename, rm, stat, utimes, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { knownAppError } from '../../shared/errors'
+import { REMOTE_BOT_FILE_BYTES } from '../../shared/bots/personal/remoteFiles'
 import type { AssetPiece } from './assetPieces'
 
 /**
@@ -81,6 +82,8 @@ function asMeta(value: unknown): Meta | undefined {
 
 export class RemoteAttachments {
   private readonly loading = new Map<string, Promise<RemoteAttachmentCopy>>()
+  /** Copies a player still reads, by path, with how many: never removed until the last one lets go (`pin`). */
+  private readonly pinned = new Map<string, number>()
 
   constructor(private readonly options: RemoteAttachmentsOptions) {}
 
@@ -98,6 +101,22 @@ export class RemoteAttachments {
       return { path, name: meta.name, size: meta.size, mimeType: meta.mimeType, ...(meta.mtimeMs !== undefined ? { mtimeMs: meta.mtimeMs } : {}) }
     } catch {
       return undefined
+    }
+  }
+
+  /**
+   * Keeps the copy at `path` while a player reads it: a newer copy or the size limit removes it only once every player
+   * let go. Returns the let-go, which does nothing a second time.
+   */
+  pin(path: string): () => void {
+    this.pinned.set(path, (this.pinned.get(path) ?? 0) + 1)
+    let held = true
+    return () => {
+      if (!held) return
+      held = false
+      const left = (this.pinned.get(path) ?? 1) - 1
+      if (left > 0) this.pinned.set(path, left)
+      else this.pinned.delete(path)
     }
   }
 
@@ -120,6 +139,9 @@ export class RemoteAttachments {
 
   private async load(place: string, threadId: string, path: string): Promise<RemoteAttachmentCopy> {
     const first = asPage(await this.options.read(threadId, path, 0), 0)
+    // The thread's computer refuses a larger file; one that says otherwise is not believed.
+    if (first.size > REMOTE_BOT_FILE_BYTES)
+      throw knownAppError({ code: 'file_too_large', message: `${first.name} is too large to open here.` }, { category: 'invalid', retryable: false })
     const kept = await this.kept(place)
     if (kept && typeof first.mtimeMs === 'number' && kept.mtimeMs === first.mtimeMs && kept.size === first.size) {
       const now = new Date()
@@ -164,8 +186,8 @@ export class RemoteAttachments {
       await writeFile(metaTemp, JSON.stringify(meta), { mode: 0o600 })
       await rename(metaTemp, join(place, META))
       done = true
-      // The copy it replaces; one still open to a player goes with the next prune.
-      if (kept && kept.path !== target) await rm(kept.path, { force: true }).catch(() => undefined)
+      // The copy it replaces; one a player still reads goes with a prune after it lets go.
+      if (kept && kept.path !== target && !this.pinned.has(kept.path)) await rm(kept.path, { force: true }).catch(() => undefined)
       await this.prune(place).catch(() => undefined)
       return { path: target, name: meta.name, size, mimeType: meta.mimeType, ...(meta.mtimeMs !== undefined ? { mtimeMs: meta.mtimeMs } : {}) }
     } finally {
@@ -176,24 +198,38 @@ export class RemoteAttachments {
     }
   }
 
-  /** Removes the least recently used copies past `maxBytes`, never the one at `keep`; and files no copy names. */
+  /**
+   * Removes the least recently used copies past `maxBytes`, files no copy names, and folders a copy that never
+   * finished left (the app closed during it). Never the copy at `keep`, a place another copy is being read into (its
+   * kept copy still counts toward the limit), or a file a player still reads.
+   */
   private async prune(keep: string): Promise<void> {
-    const entries: Array<{ place: string; size: number; used: number }> = []
+    const entries: Array<{ place: string; size: number; used: number; stays: boolean }> = []
+    const pinnedPlaces = new Set([...this.pinned.keys()].map((path) => dirname(path)))
     for (const name of await readdir(this.options.folder)) {
       const place = join(this.options.folder, name)
+      const files = await readdir(place).catch(() => undefined)
+      if (!files) continue
+      const active = place !== keep && this.loading.has(place)
       const copy = await this.kept(place)
-      if (!copy) continue
-      for (const other of await readdir(place).catch(() => [] as string[])) {
-        if (other !== META && join(place, other) !== copy.path) await rm(join(place, other), { force: true }).catch(() => undefined)
+      if (!copy) {
+        if (!active && !pinnedPlaces.has(place)) await rm(place, { recursive: true, force: true }).catch(() => undefined)
+        continue
+      }
+      if (!active) {
+        for (const other of files) {
+          const at = join(place, other)
+          if (other !== META && at !== copy.path && !this.pinned.has(at)) await rm(at, { force: true }).catch(() => undefined)
+        }
       }
       const used = (await stat(copy.path).catch(() => undefined))?.mtimeMs ?? 0
-      entries.push({ place, size: copy.size, used })
+      entries.push({ place, size: copy.size, used, stays: place === keep || active || pinnedPlaces.has(place) })
     }
     let total = entries.reduce((sum, entry) => sum + entry.size, 0)
     const max = this.options.maxBytes ?? REMOTE_ATTACHMENTS_BYTES
     for (const entry of entries.sort((a, b) => a.used - b.used)) {
       if (total <= max) break
-      if (entry.place === keep) continue
+      if (entry.stays) continue
       await rm(entry.place, { recursive: true, force: true }).catch(() => undefined)
       total -= entry.size
     }

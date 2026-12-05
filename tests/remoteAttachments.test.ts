@@ -1,8 +1,9 @@
-import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { RemoteAttachments, readCopyPiece, type AttachedFilePage } from '../src/main/ipc/remoteAttachments'
+import { REMOTE_BOT_FILE_BYTES } from '../src/shared/bots/personal/remoteFiles'
 
 /**
  * Files of another computer's thread attachment folder, copied whole to this computer. What a copy may be reused
@@ -15,6 +16,10 @@ import { RemoteAttachments, readCopyPiece, type AttachedFilePage } from '../src/
  * | from a computer that does not say the write time        | read again, every time    |
  * | rewritten while it is being copied                      | refused, no copy kept     |
  * | not there, too large (the thread's computer refuses)    | its refusal, no copy kept |
+ * | said to be larger than 25 MiB (not believed)            | refused, one page asked   |
+ *
+ * And what the size limit and a newer copy may remove: never a copy a player still reads, never the copy of a file
+ * being copied again, and always what a copy cut short by a closed app left.
  */
 
 const THREAD = 'nod_0123456789abcdefghjkmnpqrs:thread-1'
@@ -134,5 +139,73 @@ describe('a file of another computer’s thread, copied here', () => {
     expect(await copies.cached('profile', THREAD, paths[0]!)).toBeUndefined()
     expect(await copies.cached('profile', THREAD, paths[1]!)).toBeDefined()
     expect(await copies.cached('profile', THREAD, paths[2]!)).toBeDefined()
+  })
+
+  it('refuses a file said to be larger than the limit, without asking for more or writing anything', async () => {
+    const at = folder()
+    const read = vi.fn(async (): Promise<AttachedFilePage> => ({ name: 'clip.mp4', mime: 'video/mp4', size: REMOTE_BOT_FILE_BYTES + 1, offset: 0, dataB64: 'AA==' }))
+    const copies = new RemoteAttachments({ folder: at, read })
+    await expect(copies.fetch('profile', THREAD, PATH)).rejects.toMatchObject({ code: 'file_too_large' })
+    expect(read).toHaveBeenCalledOnce()
+    expect(readdirSync(at)).toEqual([])
+  })
+
+  it('keeps a copy a player still reads when a newer one replaces it, and removes it once the player lets go', async () => {
+    const { file, read } = remoteFile(Buffer.from('first version'))
+    const copies = new RemoteAttachments({ folder: folder(), read })
+    const playing = await copies.fetch('profile', THREAD, PATH)
+    const letGo = copies.pin(playing.path)
+    file.bytes = Buffer.from('second versio')
+    file.mtimeMs = 2
+    const newer = await copies.fetch('profile', THREAD, PATH)
+    expect(readFileSync(playing.path, 'utf8')).toBe('first version')
+    letGo()
+    // The next copy's prune takes it.
+    await copies.fetch('profile', THREAD, PATH.replace('clip', 'other'))
+    expect(existsSync(playing.path)).toBe(false)
+    expect(readFileSync(newer.path, 'utf8')).toBe('second versio')
+  })
+
+  it('keeps a copy a player still reads past the size limit', async () => {
+    const { read } = remoteFile(Buffer.from('twelve bytes'))
+    const copies = new RemoteAttachments({ folder: folder(), read, maxBytes: 12 })
+    const playing = await copies.fetch('profile', THREAD, PATH)
+    copies.pin(playing.path)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    await copies.fetch('profile', THREAD, PATH.replace('clip', 'other'))
+    expect(await copies.cached('profile', THREAD, PATH)).toBeDefined()
+  })
+
+  it('does not let the size limit take the copy of a file being copied again', async () => {
+    const { file, read } = remoteFile(Buffer.from('twelve bytes'))
+    const copies = new RemoteAttachments({ folder: folder(), read, maxBytes: 12 })
+    await copies.fetch('profile', THREAD, PATH)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    // The file there changed: its copy is read again, and the read waits on its second page.
+    file.mtimeMs = 2
+    let release!: () => void
+    const held = new Promise<void>((resolve) => { release = resolve })
+    const plain = read.getMockImplementation()!
+    read.mockImplementation(async (threadId, path, offset) => {
+      if (path === PATH && offset > 0) await held
+      return plain(threadId, path, offset)
+    })
+    const again = copies.fetch('profile', THREAD, PATH)
+    await vi.waitFor(() => expect(read).toHaveBeenCalledWith(THREAD, PATH, PAGE))
+    // Another file's copy goes past the limit meanwhile.
+    await copies.fetch('profile', THREAD, PATH.replace('clip', 'other'))
+    expect(await copies.cached('profile', THREAD, PATH)).toBeDefined()
+    release()
+    expect(readFileSync((await again).path, 'utf8')).toBe('twelve bytes')
+  })
+
+  it('removes what a copy cut short by a closed app left', async () => {
+    const at = folder()
+    const left = join(at, 'f'.repeat(32))
+    mkdirSync(left)
+    writeFileSync(join(left, 'data-0000'), 'half a fi')
+    const { read } = remoteFile(Buffer.from('twelve bytes'))
+    await new RemoteAttachments({ folder: at, read }).fetch('profile', THREAD, PATH)
+    expect(existsSync(left)).toBe(false)
   })
 })

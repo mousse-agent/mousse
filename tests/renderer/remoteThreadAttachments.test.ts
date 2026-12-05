@@ -76,7 +76,8 @@ describe('an attached video of another computer’s thread', () => {
   it.each([
     { code: 'file_too_large', says: 'clip.mp4 is too large to open here. Open it on Studio PC.' },
     { code: 'file_not_found', says: 'clip.mp4 is no longer on Studio PC.' },
-    { code: 'computer_offline', says: 'Studio PC is offline. Try again later, or open clip.mp4 on Studio PC.' }
+    { code: 'computer_offline', says: 'Studio PC is offline. Try again later, or open clip.mp4 on Studio PC.' },
+    { code: 'file_changed', says: 'clip.mp4 changed on Studio PC while it was being copied. Try again, or open it on Studio PC.' }
   ])('says plainly what to do when the copy fails ($code), without Open in Files', async ({ code, says }) => {
     const attachedFileMedia = vi.fn(async (_thread: string, _path: string, cachedOnly?: boolean) => {
       if (cachedOnly) return null
@@ -87,6 +88,17 @@ describe('an attached video of another computer’s thread', () => {
     await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="Preview clip.mp4"]')!.click())
     const dialog = document.querySelector('[role="dialog"]')!
     expect(dialog.querySelector('[role="status"]')?.textContent).toBe(says)
+    expect([...dialog.querySelectorAll('button')].some((button) => button.textContent === 'Open in Files')).toBe(false)
+  })
+
+  it('says to open it on that computer when the copy here won’t play', async () => {
+    const attachedFileMedia = vi.fn(async (_thread: string, _path: string, cachedOnly?: boolean) => (cachedOnly ? null : { url: 'mousse-media://player' }))
+    vi.stubGlobal('mousse', { fs: { openMediaUrl: vi.fn(), releaseMediaUrl: vi.fn().mockResolvedValue(undefined) }, threads: { attachedFileMedia } })
+    await show(`look\n\n[Attached files: clip.mp4 (${VIDEO})]`, REMOTE)
+    await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="Preview clip.mp4"]')!.click())
+    const dialog = document.querySelector('[role="dialog"]')!
+    act(() => { dialog.querySelector('video')!.dispatchEvent(new Event('error')) })
+    expect(dialog.querySelector('[role="status"]')?.textContent).toBe('clip.mp4 couldn’t be played here. Open it on Studio PC.')
     expect([...dialog.querySelectorAll('button')].some((button) => button.textContent === 'Open in Files')).toBe(false)
   })
 

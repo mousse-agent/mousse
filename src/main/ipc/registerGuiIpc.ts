@@ -51,7 +51,7 @@ import { SPACE_ARCHIVE_METHODS } from '../../shared/spaces/archive'
 import { app, BrowserWindow, dialog, ipcMain, nativeTheme, Notification, powerMonitor, screen, session, shell } from 'electron'
 import { SAVE_TOO_LARGE_MESSAGE, saveExceedsRequest } from '../../shared/fileAssets'
 import { readAssetInPieces, readAssetStamp, type AssetPiece } from './assetPieces'
-import { readHandedFileInPieces, saveHandedFileCopy, type HandedFilePieceReply } from './handedFiles'
+import { readHandedFileInPieces, saveHandedFileCopy, saveName, type HandedFilePieceReply } from './handedFiles'
 import type { HandedFileState } from '../../shared/handedFiles'
 import { attachMediaProtocol, MediaStreamRegistry, type MediaStreamEntry } from './mediaStream'
 import { RemoteAttachments, readCopyPiece, videoTypeOf, type AttachedFilePage } from './remoteAttachments'
@@ -61,7 +61,7 @@ import { daemonGitParams, daemonGitReadParams } from './daemonGitParams'
 import { headsFromOlderService } from './gitHeadsFallback'
 import { PROJECT_ICON_EXTENSIONS, type ProjectIconChoice, type ProjectIconImage } from '../../shared/projectIcon'
 import { getComputerName } from '../../mms/computerName'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { homedir } from 'node:os'
 import type { WarmStartCache } from '../warmStartCache'
 import type { ProfilePublicDto } from '../../shared/profiles/types'
@@ -3996,13 +3996,30 @@ export function registerGuiIpc(
       throw knownAppError({ code: 'not_attached_file', message: 'This file is not in the thread’s attachments.' }, { category: 'invalid', retryable: false })
     return { threadId: threadId as string, path: filePath }
   }
-  const readAttachmentCopy = async (threadId: unknown, filePath: unknown): Promise<FileAsset & { name: string }> => {
+  /**
+   * The window's profile binding now, and a check that it is still the same: a copy made for one profile is never
+   * handed to the window after it switched to another.
+   */
+  const bindingOf = (sender: Electron.WebContents): (() => boolean) => {
+    const before = guiMms.getWindowBindingForSender(sender.id)
+    return () => {
+      const now = guiMms.getWindowBindingForSender(sender.id)
+      return now?.profileId === before?.profileId && now?.epoch === before?.epoch
+    }
+  }
+  const rebound = () => knownAppError({ code: 'profile_changed', message: 'The window switched profiles while the file was copied.' }, { category: 'invalid', retryable: false })
+  const readAttachmentCopy = async (sender: Electron.WebContents, threadId: unknown, filePath: unknown): Promise<FileAsset & { name: string; hash: string }> => {
     const at = attachmentOf(threadId, filePath)
+    const same = bindingOf(sender)
     const copy = await remoteAttachments.fetch(currentProfileKey(), at.threadId, at.path)
     const data = await readFile(copy.path)
+    if (!same()) throw rebound()
     if (data.length !== copy.size) throw knownAppError({ code: 'file_changed', message: 'The copy changed while it was read. Try again.' }, { category: 'unavailable', retryable: true })
     return {
       data: new Uint8Array(data.buffer, data.byteOffset, data.length), mimeType: copy.mimeType, size: copy.size, name: copy.name,
+      // What Save as… checks the bytes it writes against: those the preview showed, even from a computer that does not
+      // say when the file was written.
+      hash: createHash('sha256').update(data).digest('hex'),
       ...(copy.mtimeMs !== undefined ? { mtimeMs: copy.mtimeMs } : {})
     }
   }
@@ -4011,24 +4028,44 @@ export function registerGuiIpc(
     // `cachedOnly`: a thumbnail, from a copy already here or none (null), so a long thread never copies every video.
     async (event, threadId: string, filePath: string, cachedOnly = false): Promise<FileMediaSource | null> => {
       const at = attachmentOf(threadId, filePath)
+      const same = bindingOf(event.sender)
       const copy = cachedOnly
         ? await remoteAttachments.cached(currentProfileKey(), at.threadId, at.path)
         : await remoteAttachments.fetch(currentProfileKey(), at.threadId, at.path)
+      // A window that switched profiles meanwhile gets nothing of the profile it left.
+      if (!same()) return null
       if (!copy) return null
       const mimeType = videoTypeOf(copy.name)
       if (!mimeType) throw new Error('This file type does not support media streaming')
-      const url = registerMediaStream(event.sender, {
-        mimeType,
-        size: copy.size,
-        ...(copy.mtimeMs !== undefined ? { mtimeMs: copy.mtimeMs } : {}),
-        readPiece: (offset, length) => readCopyPiece(copy, mimeType, offset, length)
-      }, cachedOnly === true)
+      // The copy stays while the player reads it, piece by piece by its path.
+      const unpin = remoteAttachments.pin(copy.path)
+      let url: string
+      try {
+        url = registerMediaStream(event.sender, {
+          mimeType,
+          size: copy.size,
+          ...(copy.mtimeMs !== undefined ? { mtimeMs: copy.mtimeMs } : {}),
+          readPiece: (offset, length) => readCopyPiece(copy, mimeType, offset, length),
+          onRelease: unpin
+        }, cachedOnly === true)
+      } catch (error) {
+        unpin()
+        throw error
+      }
       return { url, mimeType, size: copy.size, ...(copy.mtimeMs !== undefined ? { mtimeMs: copy.mtimeMs } : {}) }
     }
   )
-  registerHandler('threads:attachedFile', async (_e, threadId: string, filePath: string) => readAttachmentCopy(threadId, filePath))
-  registerHandler('threads:saveAttachedFile', async (event, threadId: string, filePath: string, name: unknown, shown?: unknown) =>
-    saveHandedFileCopy(() => readAttachmentCopy(threadId, filePath), name, BrowserWindow.fromWebContents(event.sender), app.getPath('downloads'), shown))
+  registerHandler('threads:attachedFile', async (event, threadId: string, filePath: string) => readAttachmentCopy(event.sender, threadId, filePath))
+  registerHandler('threads:saveAttachedFile', async (event, threadId: string, filePath: string, name: unknown, shown?: unknown) => {
+    const shownHash = typeof shown === 'object' && shown !== null ? (shown as { hash?: unknown }).hash : undefined
+    return saveHandedFileCopy(async () => {
+      const asset = await readAttachmentCopy(event.sender, threadId, filePath)
+      // Only the bytes the preview showed are saved.
+      if (typeof shownHash === 'string' && asset.hash !== shownHash)
+        throw new Error(`${saveName(name)} changed since you opened it. Open it again to see this version, then save.`)
+      return asset
+    }, name, BrowserWindow.fromWebContents(event.sender), app.getPath('downloads'), shown)
+  })
   registerHandler(
     'fs:writeFile',
     async (

@@ -23,14 +23,14 @@ const PICTURE_TYPES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/we
 type Read =
   | { state: 'loading' }
   | { state: 'failed'; message: string }
-  | { state: 'ready'; data: Uint8Array; mimeType: string; changed: boolean; size: number; mtimeMs?: number }
+  | { state: 'ready'; data: Uint8Array; mimeType: string; changed: boolean; size: number; mtimeMs?: number; hash?: string }
 
 /** What the viewer shows a file by: its name, its path on its computer (for its kind) and, for a handed file, its type. */
 type ShownFile = Pick<HandedFile, 'name' | 'path'> & { type?: HandedFile['type'] }
 /** A read of the whole file: its bytes, and whether it changed since it was handed. */
-type ReadFile = () => Promise<FileAsset & { changed?: boolean }>
+type ReadFile = () => Promise<FileAsset & { changed?: boolean; hash?: string }>
 /** Saves a copy where the person picks, refused when the file is no longer the version shown. */
-type SaveFile = (shown?: { size: number; mtimeMs?: number }) => Promise<string | null>
+type SaveFile = (shown?: { size: number; mtimeMs?: number; hash?: string }) => Promise<string | null>
 
 function Body({ file, read }: { file: ShownFile; read: Extract<Read, { state: 'ready' }> }) {
   // By the file's own path: its name may be a label the model gave, with no extension.
@@ -99,7 +99,7 @@ function ThreadFileViewer({ file, read: readFile, save: saveFile, readKey, failu
       (asset) => {
         if (!live) return
         const data = asset.data instanceof Uint8Array ? asset.data : Uint8Array.from(asset.data as ArrayLike<number>)
-        setRead({ state: 'ready', data, mimeType: asset.mimeType, changed: asset.changed === true, size: asset.size, ...(typeof asset.mtimeMs === 'number' ? { mtimeMs: asset.mtimeMs } : {}) })
+        setRead({ state: 'ready', data, mimeType: asset.mimeType, changed: asset.changed === true, size: asset.size, ...(typeof asset.mtimeMs === 'number' ? { mtimeMs: asset.mtimeMs } : {}), ...(typeof asset.hash === 'string' ? { hash: asset.hash } : {}) })
       },
       (error: unknown) => { if (live) setRead({ state: 'failed', message: failureText?.(error) || ipcErrorLine(error) || `Couldn’t open ${file.name}.` }) }
     )
@@ -110,7 +110,9 @@ function ThreadFileViewer({ file, read: readFile, save: saveFile, readKey, failu
   const save = () => {
     setSaving(true)
     // The version shown goes with it: a file that changed since is not saved as if it were what the person saw.
-    const shown = read.state === 'ready' ? { size: read.size, ...(read.mtimeMs !== undefined ? { mtimeMs: read.mtimeMs } : {}) } : undefined
+    const shown = read.state === 'ready'
+      ? { size: read.size, ...(read.mtimeMs !== undefined ? { mtimeMs: read.mtimeMs } : {}), ...(read.hash !== undefined ? { hash: read.hash } : {}) }
+      : undefined
     saveFile(shown).then(
       (path) => { if (path) showToast({ key: 'handed-file-saved', message: `Saved ${file.name}` }) },
       (error: unknown) => showToast({ key: 'handed-file-saved', tone: 'error', message: ipcErrorLine(error) || `Couldn’t save ${file.name}.` })

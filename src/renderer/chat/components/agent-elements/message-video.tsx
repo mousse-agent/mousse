@@ -8,7 +8,7 @@ import { useNearViewport } from "../../../lib/nearViewport";
 import { classifyLink, openFileInPanel } from "../../../utils/chatLinks";
 import { fileLocation, isAbsolutePath } from "../../../utils/filesBrowse";
 import { viewKindForPath } from "../../../utils/fileEditor";
-import { attachmentFailureText, isRemoteAttachment, noteAttachmentCopied, threadComputerName, useAttachmentCopies } from "./remote-attachments";
+import { attachmentFailureText, attachmentPlaybackText, isRemoteAttachment, noteAttachmentCopied, threadComputerName, useAttachmentCopies } from "./remote-attachments";
 import "./message-video.css";
 
 export type MessageVideoSource = { path: string; filename: string };
@@ -166,7 +166,7 @@ export function MessageVideoModal({ video, threadId, onClose }: {
     <VideoPlayerModal
       filename={video.filename}
       url={stream === null ? null : stream.url}
-      failure={stream?.failure}
+      failure={stream?.failure ?? (remote ? attachmentPlaybackText(video.filename, threadComputerName(threadId)) : undefined)}
       onClose={onClose}
       onOpenInFiles={remote ? undefined : () => {
         onClose();
@@ -179,7 +179,7 @@ export function MessageVideoModal({ video, threadId, onClose }: {
 export function VideoPlayerModal({ filename, url, failure, onClose, onOpenInFiles }: {
   filename: string;
   url: string | null | undefined;
-  /** Why it couldn't be opened, when that is known. */
+  /** What to say when it can't be opened or played, in place of the plain notice. */
   failure?: string;
   onClose: () => void;
   onOpenInFiles?: () => void;
@@ -189,7 +189,7 @@ export function VideoPlayerModal({ filename, url, failure, onClose, onOpenInFile
     <Modal open title={filename} className="chat-video-modal" onClose={onClose}>
       {failed || url === null ? (
         <div className="chat-video-status">
-          <p role="status">{(url === null && failure) || "This video couldn’t be played."}</p>
+          <p role="status">{failure || "This video couldn’t be played."}</p>
           {onOpenInFiles && <button type="button" className="settings-btn" onClick={onOpenInFiles}>Open in Files</button>}
         </div>
       ) : url ? (

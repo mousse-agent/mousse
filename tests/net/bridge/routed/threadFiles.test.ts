@@ -7,12 +7,27 @@
  * - bytes: what the name says, something else under that name (a program as .pdf, binary as .txt, SVG as .xml), empty
  * - shape: count 0 / 1 / over the limit, size at / over the limit together, extra keys, bad base64, no name
  * - names: a path in the name, a reserved Windows name, the same name twice
- * - reading: a kept file, in pages; another thread's folder; `..`; a relative path; a file gone; SVG; a hard link
+ * - reading: a kept file, in pages; another thread's folder; `..`; a relative path; a file gone; SVG; a hard link;
+ *   a file rewritten while its page is read
  */
 import { linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+
+/** Runs while a page is being read, after its bytes are taken: a test rewrites the file there. */
+const duringRead = vi.hoisted(() => ({ run: undefined as undefined | (() => void) }))
+vi.mock('../../../../src/mms/bridge/remote/botFiles', async (actual) => {
+  const real = await actual<typeof import('../../../../src/mms/bridge/remote/botFiles')>()
+  return {
+    ...real,
+    readBotFilePage: async (...args: Parameters<typeof real.readBotFilePage>) => {
+      const page = await real.readBotFilePage(...args)
+      duringRead.run?.()
+      return page
+    }
+  }
+})
 import { checkThreadFiles, keepThreadFiles, readThreadFilePage, withAttachedFiles } from '../../../../src/mms/bridge/routed/threadFiles'
 import { THREAD_FILES_MAX, THREAD_FILES_MAX_BYTES, isThreadAttachmentPath, threadFilesInfo } from '../../../../src/shared/bridge/threadFiles'
 import { attachedFilesIn } from '../../../../src/shared/attachedFilesMarker'
@@ -184,6 +199,22 @@ describe('which a device may read back', () => {
     expect((await readThreadFilePage('t1', entry!.path, 0, at)).mtimeMs).not.toBe(before.mtimeMs)
   })
 
+  it('refuses a page whose file was rewritten while it was read, rather than send old bytes with the new time', async () => {
+    const at = root()
+    const [entry] = (await keepThreadFiles('t1', checkThreadFiles([{ name: 'a.txt', data: b64('old!') }]), { root: at })).entries
+    duringRead.run = () => {
+      writeFileSync(entry!.path, 'new!')
+      const later = new Date(Date.now() + 60_000)
+      utimesSync(entry!.path, later, later)
+    }
+    try {
+      await expect(readThreadFilePage('t1', entry!.path, 0, at)).rejects.toMatchObject({ code: 'file_changed' })
+    } finally {
+      duringRead.run = undefined
+    }
+    expect(Buffer.from((await readThreadFilePage('t1', entry!.path, 0, at)).dataB64, 'base64').toString()).toBe('new!')
+  })
+
   it('reads nothing outside the thread’s own folder', async () => {
     const at = root()
     const [entry] = (await keepThreadFiles('t1', checkThreadFiles([{ name: 'a.txt', data: b64('a') }]), { root: at })).entries
@@ -218,6 +249,10 @@ describe('which path a window takes for a file of a thread’s attachment folder
     [String.raw`C:\Users\me\AppData\Local\Temp\mousse-attachments\t1\0123abcd-clip.mp4`, true],
     ['/tmp/mousse-attachments/t1/0123abcd-notes.pdf', true],
     ['C:/Temp/mousse-attachments/t1/a.txt', true],
+    [String.raw`\\server\share\Temp\mousse-attachments\t1\a.txt`, true],
+    // A share with no folder named, and a POSIX path that starts like one.
+    [String.raw`\\server\mousse-attachments`, false],
+    ['//tmp/mousse-attachments/t1/a.txt', false],
     // Another thread's folder, the folder itself, a file below it, a relative path, a way out.
     ['/tmp/mousse-attachments/t2/a.txt', false],
     ['/tmp/mousse-attachments/t1', false],

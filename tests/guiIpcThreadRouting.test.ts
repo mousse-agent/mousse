@@ -15,7 +15,7 @@ const userData = vi.hoisted(() => ({ path: '' }))
 
 vi.mock('electron', () => ({
   ipcMain: { handle: (channel: string, handler: Handler) => { handlers.set(channel, handler) }, removeHandler: () => undefined, removeAllListeners: () => undefined, on: () => undefined },
-  BrowserWindow: { getAllWindows: () => windows },
+  BrowserWindow: { getAllWindows: () => windows, fromWebContents: () => null },
   Notification: class {},
   app: { getPath: (name: string) => (name === 'userData' ? userData.path : ''), getVersion: () => '0.0.0', on: () => undefined },
   shell: {},
@@ -455,6 +455,36 @@ describe('a long thread of another computer', () => {
     await expect(invoke('threads:attachedFile', REMOTE, '/home/me/secret.txt')).rejects.toMatchObject({ code: 'not_attached_file' })
     await expect(invoke('threads:attachedFile', 'thread-1', path)).rejects.toMatchObject({ code: 'not_attached_file' })
     expect(sent('thread.attachedFile')).toEqual([])
+  })
+
+  describe('an attached file copied for a window', () => {
+    const path = '/tmp/mousse-attachments/thread-1/89abcdef-plan.txt'
+    const bytes = Buffer.from('the plan')
+    let mtimeMs = 7
+    beforeEach(() => {
+      mtimeMs = 7
+      request.mockImplementation(async (method: string, params?: unknown) => {
+        calls.push({ method, params })
+        const { offset } = params as { offset: number }
+        return { name: 'plan.txt', mime: 'text/plain', size: bytes.length, offset, mtimeMs, dataB64: bytes.subarray(offset).toString('base64') }
+      })
+    })
+
+    it('is not handed over once the window switched profiles during the copy', async () => {
+      const bindings = [{ profileId: 'work', epoch: 1 }, { profileId: 'home', epoch: 2 }]
+      const binding = vi.spyOn(guiMms, 'getWindowBindingForSender').mockImplementation((() => bindings.shift() ?? { profileId: 'home', epoch: 2 }) as never)
+      try {
+        await expect(invoke('threads:attachedFile', REMOTE, path)).rejects.toMatchObject({ code: 'profile_changed' })
+      } finally {
+        binding.mockRestore()
+      }
+    })
+
+    it('saves only the bytes the preview showed', async () => {
+      const shown = (await invoke('threads:attachedFile', REMOTE, path)) as { size: number; mtimeMs: number; hash: string }
+      await expect(invoke('threads:saveAttachedFile', REMOTE, path, 'plan.txt', { size: shown.size, mtimeMs: shown.mtimeMs, hash: '0'.repeat(64) }))
+        .rejects.toThrow('plan.txt changed since you opened it')
+    })
   })
 
   it('hands the window the part that was left out of the first view', async () => {
