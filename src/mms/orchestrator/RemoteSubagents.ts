@@ -3,6 +3,7 @@ import { qualifyRoutedResult, type QualifyContext } from '../../shared/bridge/ro
 import { ROUTED_AGENT_ARCHIVE_SINCE, ROUTED_AGENT_KEY, ROUTED_DEADLINE_KEY, ROUTED_DEADLINE_SINCE, type RoutedAgentMark } from '../../shared/bridge/routed'
 import { qualifyId } from '../../shared/threadRef'
 import type { ThreadRunsOn } from '../../shared/types'
+import { notice } from '../../shared/mousseContext'
 import { DomainRpcError } from '../protocol/domainRegistry'
 import type { RemoteComputer, RemoteComputersPort } from '../protocol/remoteComputersPort'
 import type { RemoteSubagentOverlay, RemoteSubagentRecord } from '../run/delegation/remoteSubagents'
@@ -639,6 +640,7 @@ export class RemoteSubagents {
     }
     const status = String(run.status) as RunStatus
     const stamp = { lastError: null, lastSeenAt: new Date(this.now()).toISOString() }
+    if (status === 'paused') this.notifyUsageLimit(record, run)
     if (!TERMINAL_RUN_STATUSES.has(status)) return this.stillWorking(record, status, stamp)
     // The run ended, but the thread there may not be done with the task: work its agent left running (a background
     // command, a monitor) tells it when it ends, and the task's result is the answer of the turn that ends with nothing
@@ -664,6 +666,32 @@ export class RemoteSubagents {
     await this.deps.engine.settleRemoteRun(record.childRunId, terminalStatus(final), Object.keys(ended).length ? ended : undefined, text)
     if (text) this.deps.recordMessage(record.childThreadId, 'assistant', text)
     this.setState(record, 'done')
+  }
+
+  /** Wake the parent once for this pause and keep following the remote run. */
+  private notifyUsageLimit(record: RemoteSubagentRecord, run: Record<string, unknown>): void {
+    const { delegations, inbox } = this.deps.engine
+    const task = delegations.get(record.delegationId)
+    if (task?.status !== 'running') return
+    const inboxId = `inbox:remote-usage-limit:${record.delegationId}:${record.remoteRunId}`
+    if (inbox.get(inboxId)) return
+    const outcome = isRecord(run.outcome) ? run.outcome : undefined
+    const pause = isRecord(outcome?.pause) ? outcome.pause : undefined
+    const reset = pause?.estimated === false && typeof pause.until === 'string' ? Date.parse(pause.until) : NaN
+    const title = this.deps.titleOf(record.childThreadId) ?? record.childThreadId
+    const computer = this.computerName(record.node)
+    const text = notice({ kind: 'work_wait', ref: task.delegationId }, [
+      `Subagent "${title}" on ${computer} paused after reaching a usage limit.`,
+      ...(Number.isFinite(reset) ? [`The provider reports a reset at ${new Date(reset).toISOString()}.`] : []),
+      'If you need to keep going while it is paused, you can stop it with thread_stop using the subagent title. If the user allows a different model, use model_list on that computer and start a replacement with thread_create.'
+    ])
+    inbox.append({
+      inboxId,
+      threadId: task.parentThreadId,
+      runId: task.parentRunId,
+      kind: 'reconcile_notice',
+      payload: { childRunId: task.childRunId, text }
+    })
   }
 
   /** The task still works there (`status`, the run's or `running` for a turn after it): what the subagent's row shows. */

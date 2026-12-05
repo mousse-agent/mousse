@@ -178,6 +178,39 @@ describe('remote subagents (issue #469)', () => {
     expect(messages.map((message) => message.role)).toEqual(['user', 'assistant'])
   })
 
+  it('wakes the parent once when the remote subagent reaches its usage limit', async () => {
+    const { d, adapter, parent, steps, out, say, mac, service, reconciler, startOnMac } = remoteWorld()
+    steps['go'] = async (tools) => { out.started = await startOnMac(tools, 'Mac tester') }
+    await say('go')
+    await waitFor(() => d.engine.getActiveRun(parent.id) === null, 'the parent turn to end')
+
+    const until = new Date(Date.now() + 3_600_000).toISOString()
+    const pause = { reason: 'usage_limit', until, estimated: false, autoResume: true }
+    mac.farRun = { status: 'paused', ordinal: 1, userMessageId: 'far-user-1', outcome: { pause } }
+    await service.pass()
+
+    expect(reconciler.runOnce().wakes.wakes).toHaveLength(1)
+    const parentTurns = () => adapter.turns.filter((turn) => turn.threadId === parent.id)
+    await waitFor(() => parentTurns().length === 2 && d.engine.getActiveRun(parent.id) === null, 'the parent to read the usage limit notice')
+    const prompt = parentTurns()[1]!.prompt
+    expect(prompt).toContain('"Mac tester" on Studio Mac paused after reaching a usage limit')
+    expect(prompt).toContain(until)
+    expect(prompt).toContain('thread_stop')
+    expect(prompt).toContain('thread_create')
+    expect(d.engine.delegations.get(out.started.delegationId)?.status).toBe('running')
+    expect(service.overlay(out.started.childThreadId)?.activity).toBe('paused')
+
+    await service.pass()
+    expect(reconciler.runOnce().wakes.wakes).toHaveLength(0)
+
+    mac.farRun = { ...mac.farRun, status: 'interrupted', outcome: { pause: { ...pause, endedBy: 'resume' } } }
+    mac.farRuns = [{ runId: 'resumed', ordinal: 2, status: 'completed', outcome: { continuationOf: 'far-run-1' } }]
+    await service.pass()
+    expect(reconciler.runOnce().wakes.wakes).toHaveLength(1)
+    await waitFor(() => parentTurns().length === 3, 'the parent to get the result after the pause')
+    expect(parentTurns()[2]!.prompt).toContain(mac.finalText)
+  })
+
   it('refuses before anything exists: an unknown computer, one that is offline, a model without its entry', async () => {
     const { d, parent, steps, out, say, mac, startOnMac } = remoteWorld()
     steps['go'] = async (tools) => {
