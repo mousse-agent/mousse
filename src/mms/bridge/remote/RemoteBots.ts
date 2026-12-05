@@ -10,7 +10,7 @@ import { managingLine } from '../../bots/chat/projection'
 import { MAX_BOT_CUSTOM_SLOT_DESCRIPTION, MAX_BOT_DESCRIPTION_CHARS, MAX_BOT_MODEL_CHARS, MAX_BOT_NAME_CHARS, MAX_BOT_SYSTEM_TEXT_BYTES, type BotSchedule } from '../../../shared/bots/personal/definition'
 import { MAX_CHOICE_LABEL_CHARS } from '../../../shared/bots/personal/questions'
 import type { BotLook } from '../../../shared/bots/personal/look'
-import { BOT_ASK_ANSWERS, MAX_BOT_CHAT_ATTACHMENTS, MAX_BOT_CHAT_PAGE, type BotAskAnswer, type BotRunsOnChoices, type BotsPersonalV2Api } from '../../../shared/bots/personal/methods'
+import { BOT_ASK_ANSWERS, MAX_BOT_CHAT_ATTACHMENTS, MAX_BOT_CHAT_PAGE, MAX_REMOTE_BOT_CHAT_BYTES, type BotAskAnswer, type BotRunsOnChoices, type BotsPersonalV2Api } from '../../../shared/bots/personal/methods'
 import { BOT_PERSON_KEY, REMOTE_BOT_METHOD_NAMES, remoteBotLevel, remoteBotMethod, type RemoteBotMethod } from '../../../shared/bots/personal/methodTable'
 import { BOT_SANDBOX_LAUNCH_ANSWERS, isBotSandboxNetwork, isNewBotSandbox, type BotSandboxLaunchAnswer, type BotSandboxNetwork, type NewBotSandbox } from '../../../shared/bots/personal/sandbox'
 import { fileAccessChangeProblem, type BotFileAccessChange } from '../../../shared/bots/personal/fileAccess'
@@ -147,9 +147,9 @@ const MAX_MEMORY_EDIT = 4096
 const LOOK_KEYS = new Set(['colour', 'accessory', 'kind', 'eyes', 'eyeColour'])
 /**
  * A remote message, in bytes. The desktop's limit is 64K characters; a remote one is smaller so the message the
- * send returns stays within one RPC reply.
+ * send returns stays within one RPC reply. The sending window checks the same limit (`MAX_REMOTE_BOT_CHAT_BYTES`).
  */
-export const REMOTE_BOT_MESSAGE_BYTES = 32 * 1024
+export const REMOTE_BOT_MESSAGE_BYTES = MAX_REMOTE_BOT_CHAT_BYTES
 /** A read's result stays below one RPC reply (63 KiB); older messages are left for the next page. */
 const RESULT_BYTES = 56 * 1024
 /** The largest image another device may read from a bot's chat with `bots.chat.attachment`. */
@@ -613,25 +613,47 @@ export function remoteBotError(error: BotError): BotError {
   }
 }
 
-/** A bot as another device sees it. */
+/**
+ * A bot as another device sees it. Its threads are all those it started, a thread on a further computer too (by this
+ * computer's id for it, with that computer's name and helper identity, `computerKey`, which the device's router turns
+ * into its own id for it): the device opens it there when it reaches that computer, and otherwise lists it as not
+ * reachable from there. Each row says no more than a row of a thread here does.
+ */
 export function remoteBotSummary(bot: BotSummary): BotSummary {
   // Which devices reach the bot is set and shown on its own computer only, and only its own computer's app draws its face picture.
   const { error, reach: _reach, facePicture: _face, ...rest } = bot
-  return { ...rest, ...withoutOtherComputersThreads(bot), ...(error ? { error: remoteBotError(error) } : {}) }
+  return { ...rest, ...(error ? { error: remoteBotError(error) } : {}) }
 }
 
 /**
- * The bot's threads as another device sees them: only those on this computer. A thread the bot started on a further
- * computer (a qualified id) is that computer's to share, and it may block the device reading this bot; "Managing …",
- * which names threads, then names only the threads left.
+ * A bot as a phone's lists carry it (`MmsListsSource`): only its threads on this computer. A thread on a further
+ * computer is named by this computer's own id for that computer, which a phone can't turn into a computer it reaches;
+ * "Managing …", which names threads, then names only the threads left.
  */
-function withoutOtherComputersThreads(bot: BotSummary): Partial<Pick<BotSummary, 'threads' | 'stateText'>> {
-  const threads = bot.threads ?? []
+export function phoneBotSummary(bot: BotSummary): BotSummary {
+  const summary = remoteBotSummary(bot)
+  const threads = summary.threads ?? []
   const here = threads.filter((thread) => !isQualifiedId(thread.threadId))
-  if (here.length === threads.length) return {}
+  if (here.length === threads.length) return summary
   const managing = here.filter(launchedActive)
-  const stateText = bot.stateText.startsWith('Managing ') ? (managing.length ? managingLine(managing) : 'Working…') : bot.stateText
-  return { threads: here, stateText }
+  const stateText = summary.stateText.startsWith('Managing ') ? (managing.length ? managingLine(managing) : 'Working…') : summary.stateText
+  return { ...summary, threads: here, stateText }
+}
+
+/**
+ * An answer about a bot as a phone gets it: each bot in it (`summary`, `bot`) as a phone's lists carry it
+ * (`phoneBotSummary`). Anything else stays as it is.
+ */
+export function phoneBotResult(result: unknown): unknown {
+  if (!result || typeof result !== 'object' || Array.isArray(result)) return result
+  const record = result as Record<string, unknown>
+  const isBot = (value: unknown): value is BotSummary => !!value && typeof value === 'object' && Array.isArray((value as BotSummary).threads)
+  if (!isBot(record.summary) && !isBot(record.bot)) return result
+  return {
+    ...record,
+    ...(isBot(record.summary) ? { summary: phoneBotSummary(record.summary) } : {}),
+    ...(isBot(record.bot) ? { bot: phoneBotSummary(record.bot) } : {})
+  }
 }
 
 /** About a bot as another device sees it. */
@@ -925,7 +947,7 @@ export function remoteBotMethods(options: {
    * gate a computer named but not calling (a thread message's `from`) passes, as a bot turn held to it does: not blocked
    * here, still on the account, reaching the bot; without it only the bot level and the bot's Devices are checked.
    */
-  reach?: Pick<BotReachPort, 'canReach' | 'level'> & Partial<Pick<BotReachPort, 'hiddenFor' | 'turnLimit'>>
+  reach?: Pick<BotReachPort, 'canReach' | 'level'> & Partial<Pick<BotReachPort, 'hiddenFor' | 'turnLimit' | 'isPhone'>>
   /**
    * A bot a device just made: it is kept within reach of that device (its choice gains the device), so the device is not
    * locked out of what it made. A bot with a choice of its own saved (asked for at creation, or set since) is left as it
@@ -1055,6 +1077,13 @@ export function remoteBotMethods(options: {
    * One remote row. Every way in (admission, a new call's check, the run, a saved result's lookup) passes the gate with
    * this row's level; `firstCheck` (`first`) adds a check for a new call only, after the gate.
    */
+  const phone = (context: RpcContext): boolean => {
+    try {
+      return options.reach?.isPhone?.(context.caller.node) === true
+    } catch {
+      return false
+    }
+  }
   const method = (
     name: RemoteBotMethod,
     handle: (p: Record<string, unknown>, port: RemoteBotsPort, context: RpcContext) => Promise<unknown>,
@@ -1088,15 +1117,17 @@ export function remoteBotMethods(options: {
         reachable(p.botId, context)
         remember(context.execution, p.botId)
       }
+      // A phone gets a bot as its lists carry it, in every answer (`phoneBotResult`).
+      const shown = (result: unknown): unknown => (phone(context) ? phoneBotResult(result) : result)
       // A read refuses plainly whatever happens; a change refused after it started is reported as it is.
       if (!REMOTE_BOT_METHODS[name].mutating) {
         try {
-          return await handle(p, port, context)
+          return shown(await handle(p, port, context))
         } catch (error) {
           refusal(error)
         }
       }
-      return handle(p, port, context)
+      return shown(await handle(p, port, context))
     }
   })
   /** For a new call only (a retry of one that went through gets its saved result): `check` refuses plainly. */

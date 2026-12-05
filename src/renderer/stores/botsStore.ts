@@ -12,8 +12,9 @@ import { BOT_SANDBOX_DRAFT_DEFAULT, type NewBotSandbox } from '../../shared/bots
 import { withMark, noMarks, type BotMark, type BotMarksByRef } from '../../shared/bots/personal/marks'
 import { DEFAULT_BOT_FILTER, type BotListFilter, type BotStateFilter } from '../lib/botList'
 import { attachmentTooLargeText } from '../../shared/bots/personal/attachments'
-import { MAX_BOT_CHAT_ATTACHMENT_BYTES, MAX_BOT_CHAT_ATTACHMENTS, type BotAskAnswer, type BotChatAttachment, type BotComputerChoice, type BotElsewhereComputer, type BotShownRows, type BotsPersonalV2Result, type BotWebPicturePiece } from '../../shared/bots/personal/methods'
+import { MAX_BOT_CHAT_ATTACHMENT_BYTES, MAX_BOT_CHAT_ATTACHMENTS, MAX_REMOTE_BOT_CHAT_BYTES, type BotAskAnswer, type BotChatAttachment, type BotComputerChoice, type BotElsewhereComputer, type BotShownRows, type BotsPersonalV2Result, type BotWebPicturePiece } from '../../shared/bots/personal/methods'
 import type { BotTransferResult } from '../../shared/bots/personal/transfer'
+import { MESSAGE_TOO_LONG } from '../lib/composerFilePaths'
 import type { BotFaceState } from '../components/bots/face/BotFace'
 import type { AttachedFile } from '../components/ChatComposer'
 import { attachmentPath, createPersonalBotsClient, errorText, personalBotsEvents, type PersonalBotsClient } from '../services/personalBotsClient'
@@ -189,6 +190,11 @@ interface BotsState {
   /** Every paired other computer with online and Full-bot-access state (for moving bots between computers). */
   allComputers: BotComputerChoice[]
   loaded: boolean
+  /**
+   * Why the bots of the other computers could not be listed just now, while the ones listed before stay as last known;
+   * absent once they are listed again.
+   */
+  remoteListProblem?: string
   chats: Record<string, BotChatCache>
   /** A chat's first load while it runs, or after it failed (until Retry). Absent once the chat is held. */
   chatLoad: Record<string, 'loading' | 'failed'>
@@ -460,13 +466,37 @@ let reactionPicks = 0
 /** The service does not know the method (an older one), by its code or, over IPC, its message. */
 const missingMethod = (cause: unknown) => ['method_not_available', 'method_not_found', 'unknown_method', 'platform_method_not_allowed'].includes(String((cause as { code?: unknown } | null)?.code ?? ''))
   || /method[ _]not[ _](?:allowed|found|available)|unknown[ _]method|domain method is unavailable|not allowlisted/i.test(errorText(cause))
+const utf8 = new TextEncoder()
+
 /**
- * The bots of the owner's other computers (`bots.remote.list`). None from a service without them (no Bridge, or older);
- * undefined when they could not be read now, so the ones listed before stay.
+ * Why the bots of the other computers could not be listed: the service here lists none now, does not know the method
+ * (older, or restarting), or failed.
  */
-async function remoteList(): Promise<{ bots: BotSummary[]; computers: BotElsewhereComputer[]; allComputers: BotComputerChoice[] } | undefined> {
+type RemoteListProblem = 'unavailable' | 'unknown' | 'failed'
+const REMOTE_LIST_PROBLEMS: Readonly<Record<RemoteListProblem, string>> = {
+  unavailable: 'Other computers aren’t connected right now.',
+  unknown: 'Mousse here can’t list bots of other computers right now.',
+  failed: 'Couldn’t load bots of other computers.'
+}
+
+/**
+ * What a list that could not read the other computers' bots says, with `kept` of them shown as last known; undefined
+ * when there is nothing to say (no other computer's bot was known, and none may exist: no Bridge, or an older service).
+ */
+function remoteListNotice(problem: RemoteListProblem | undefined, kept: number): string | undefined {
+  if (!problem || (problem !== 'failed' && !kept)) return undefined
+  return kept ? `${REMOTE_LIST_PROBLEMS[problem]} Showing their bots as last known.` : REMOTE_LIST_PROBLEMS[problem]
+}
+
+/**
+ * The bots of the owner's other computers (`bots.remote.list`), or why they could not be read now (`problem`): the ones
+ * listed before then stay, as last known.
+ */
+async function remoteList(): Promise<{ bots: BotSummary[]; computers: BotElsewhereComputer[]; allComputers: BotComputerChoice[] } | { problem: RemoteListProblem }> {
   try {
     const listed = await bots().remoteList()
+    // A service that lists no other computer right now (its Bridge is not running): not that they have no bots.
+    if (listed.unavailable) return { problem: 'unavailable' }
     const computers = listed.computers ?? []
     const allComputers: BotComputerChoice[] = listed.allComputers ?? computers.map((computer) => ({
       id: computer.node,
@@ -475,7 +505,7 @@ async function remoteList(): Promise<{ bots: BotSummary[]; computers: BotElsewhe
     }))
     return { bots: listed.bots.filter((bot) => bot.lives), computers, allComputers }
   } catch (cause) {
-    return missingMethod(cause) ? { bots: [], computers: [], allComputers: [] } : undefined
+    return { problem: missingMethod(cause) ? 'unknown' : 'failed' }
   }
 }
 
@@ -841,7 +871,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
       resetRemoteBotFiles()
       resetRemotePictures()
       clearBotLiveReplies()
-      set({ profileId, bots: [], remoteComputers: [], allComputers: [], loaded: false, chats: {}, chatLoad: {}, live: {}, activity: {}, statuses: {}, pending: {}, details: {}, happy: {}, drafts: {}, attachments: {}, references: {}, replyingTo: {},
+      set({ profileId, bots: [], remoteComputers: [], allComputers: [], remoteListProblem: undefined, loaded: false, chats: {}, chatLoad: {}, live: {}, activity: {}, statuses: {}, pending: {}, details: {}, happy: {}, drafts: {}, attachments: {}, references: {}, replyingTo: {},
         reactionsMissing: false, snoozeMissing: false, questionsMissing: false, error: null, errorBotId: null, busy: false, newBotOpen: false, newBotDraft: EMPTY_NEW_BOT, newBotSent: null, newBotEarlier: null, newBotSending: false, newBotRefusals: 0, aboutOpen: false, aboutFocus: null, dialog: null,
     memory: {}, memoryError: {}, memoryOpen: null, memoryEditMissing: false, notes: {}, modelInfo: {}, talkUsage: {}, modelRows: {}, marks: {}, filter: DEFAULT_BOT_FILTER })
       marksInFlight = 0
@@ -929,8 +959,9 @@ export const useBotsStore = create<BotsState>((set, get) => {
         do {
           refreshAgain = false
           try {
-            const [local, listed] = await Promise.all([bots().list(), remoteList()])
+            const [local, read] = await Promise.all([bots().list(), remoteList()])
             if (owner !== epoch) return
+            const listed = 'problem' in read ? undefined : read
             const remote = listed?.bots
             // The other computers' bots join the list; when they can't be read now, the ones listed before stay.
             const elsewhere = remote ?? get().bots.filter((bot) => bot.lives)
@@ -960,7 +991,8 @@ export const useBotsStore = create<BotsState>((set, get) => {
               const activity = kept.length === Object.keys(state.activity).length ? state.activity : Object.fromEntries(kept)
               const said = Object.entries(state.statuses).filter(([id]) => running.has(id))
               const statuses = said.length === Object.keys(state.statuses).length ? state.statuses : Object.fromEntries(said)
-              return { bots, remoteComputers, allComputers, loaded: true, live, activity, statuses, ...dropped, ...celebrate(state.bots, bots) }
+              const remoteListProblem = remoteListNotice('problem' in read ? read.problem : undefined, elsewhere.length)
+              return { bots, remoteComputers, allComputers, loaded: true, remoteListProblem, live, activity, statuses, ...dropped, ...celebrate(state.bots, bots) }
             })
             for (const bot of back) void get().loadChat(bot.id)
           } catch {
@@ -1124,6 +1156,12 @@ export const useBotsStore = create<BotsState>((set, get) => {
       if (refusal) {
         set({ error: refusal, errorBotId: botId })
         if (spokenText !== undefined) throw new Error(refusal)
+        return
+      }
+      // A bot of another computer takes as many UTF-8 bytes as its computer checks: a longer message stays in the box.
+      if (remote && utf8.encode(text).byteLength > MAX_REMOTE_BOT_CHAT_BYTES) {
+        set({ error: MESSAGE_TOO_LONG, errorBotId: botId })
+        if (spokenText !== undefined) throw new Error(MESSAGE_TOO_LONG)
         return
       }
       // The owner speaks to the bot (an answer to its question, or more work): its browser, if this window holds it, goes

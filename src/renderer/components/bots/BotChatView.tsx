@@ -7,7 +7,7 @@ import { withAppletNames, type BotChatMessage, type BotChatQuote, type BotChip, 
 import { BOT_COLOUR_HEX, DEFAULT_BOT_LOOK, normalizeBotLook } from '../../../shared/bots/personal/look'
 import { botMessageFrom, type BotMessageFrom } from '../../../shared/bots/personal/botMessages'
 import { plainCards } from '../../../shared/bots/personal/cards'
-import { MAX_BOT_CHAT_TEXT } from '../../../shared/bots/personal/methods'
+import { MAX_BOT_CHAT_TEXT, MAX_REMOTE_BOT_CHAT_BYTES } from '../../../shared/bots/personal/methods'
 import { useAppStore } from '../../stores/appStore'
 import { botFaceState, botsClient, useBotsStore } from '../../stores/botsStore'
 import { errorText } from '../../services/personalBotsClient'
@@ -1662,7 +1662,8 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
         )}
         {/* Computer use one of the bot's turns asked to set up: whatever is chosen applies from its next turn. */}
         {!remote && <ComputerUseSetupCard threadId={bot.homeThreadId} />}
-        {!remote && pasted.offer}
+        {/* A pasted key: kept as a secret (for a bot of another computer, in that computer's store) or sent as text. */}
+        {!unreachable && pasted.offer}
         {!unreachable && <ComposerNoticeProvider>
           <ComposerNoticeSource notice={error ? { tone: 'error', title: error, onDismiss: () => useBotsStore.setState({ error: null, errorBotId: null }) } : null} />
           {/* Answered here for a bot on another computer too: that computer takes it as this person's (#2045). */}
@@ -1685,9 +1686,9 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
             mentionBots={mentionBots}
             commandSuggestions={commandSuggestions}
             // A bot of another computer takes words, files and the `/` commands (run there): no dropped references (a
-            // dropped thread goes in as its link instead), and a pasted secret goes as typed (keeping one is its own
-            // computer's). Every bot takes thread links and `#` tags, whose links name each thread's computer, and none is
-            // given a private thread.
+            // dropped thread goes in as its link instead), and a pasted key is offered to keep in its computer's secret
+            // store, as `/secform` does. Every bot takes thread links and `#` tags, whose links name each thread's computer,
+            // and none is given a private thread.
             {...(!remote ? {
               references,
               onAddReference: (reference: ChatReference) => addBotReference(bot.id, reference),
@@ -1696,7 +1697,8 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
             onReferenceError={(message: string) => useBotsStore.setState({ error: message, errorBotId: bot.id })}
             pastedThreadRefusal={botThreadReferenceRefusal}
             threadTagRefusal={botTagRefusal}
-            messageLimit={MAX_BOT_CHAT_TEXT}
+            // A bot of another computer takes what its computer checks: fewer bytes than this computer's own bots.
+            messageLimit={remote ? MAX_REMOTE_BOT_CHAT_BYTES : MAX_BOT_CHAT_TEXT}
             voiceMessages={NO_VOICE}
             onVoiceMessagesChange={ignore}
             enabledSkills={NO_SKILLS}
@@ -1708,7 +1710,7 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
               {remote && <BotChatGrantButton botId={bot.id} botName={bot.name} grant={chatGrant.grant} onGrant={setGrant} field={composerField} />}
               <BotEmojiButton field={composerField} value={draft} onChange={pasted.change} />
             </>}
-            onSend={() => { if (remote || pasted.beforeSend()) void submitBotChat(bot.id) }}
+            onSend={() => { if (pasted.beforeSend()) void submitBotChat(bot.id) }}
             onStop={() => void store().stop(bot.id)}
             lastPrompt={lastPrompt}
             voiceChat={voiceChat}

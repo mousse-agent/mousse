@@ -2626,13 +2626,15 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       return ctx.mms.botRouter?.focus(ctx, botId, focused) ?? { routed: false, focused: false }
     }
     case 'bots.remote.list': {
-      // The other computers' bots a window lists beside this computer's own; none without Bridge.
+      // The other computers' bots a window lists beside this computer's own; none without Bridge, said as such, so a
+      // window keeps the ones it listed before as last known rather than dropping them.
       rejectUnknownKeys(isObject(params) ? params : {}, ['profileId'])
       const router = ctx.mms.botRouter
+      if (!router) return { bots: [], computers: [], allComputers: [], unavailable: true }
       return {
-        bots: router?.list(ctx) ?? [],
-        computers: router?.computers?.(ctx) ?? [],
-        allComputers: ctx.connection?.clientType === 'gui' ? router?.allComputers?.(ctx) ?? [] : []
+        bots: router.list(ctx),
+        computers: router.computers?.(ctx) ?? [],
+        allComputers: ctx.connection?.clientType === 'gui' ? router.allComputers?.(ctx) ?? [] : []
       }
     }
     case 'bots.transfer': {
