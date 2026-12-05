@@ -132,6 +132,56 @@ describe('Files of a thread on another computer', () => {
   })
 })
 
+/**
+ * That computer's workspace lookup for a worktree a storage rule retired there: it only reads, so it says so until a
+ * call that restores the worktree there (`files.list` by the thread) has run; then it names the ready worktree.
+ */
+function retiredThere() {
+  const state = { restored: false, freshLookups: 0 }
+  const getStatus = vi.fn(async (_threadId: string, fresh?: boolean) => {
+    if (fresh) state.freshLookups++
+    return state.restored
+      ? { metadata: { lifecycle: 'ready', generation: 2 }, execution: { projectPath: '/remote/worktree', primaryPath: '/remote/project', lifecycle: 'ready' } }
+      : { metadata: { lifecycle: 'ready', generation: 1 }, execution: { projectPath: '', primaryPath: '/remote/project', lifecycle: 'missing' }, retiredByCleanup: { at: '2026-12-01T00:00:00.000Z', rule: 'idle' } }
+  })
+  return { state, getStatus }
+}
+
+describe('Files of a thread whose worktree that computer retired', () => {
+  it('brings the worktree back there and lists it, as Files does for a thread of this computer', async () => {
+    const { state, getStatus } = retiredThere()
+    const { listDir } = bridge(getStatus)
+    listDir.mockImplementation(async () => {
+      state.restored = true
+      return [{ name: 'README.md', path: 'README.md', kind: 'file' } as FileEntry]
+    })
+    showRemoteThread(qualifyId(NODE, 'p1'))
+    await act(async () => root.render(createElement(FilesPanel)))
+    await flush()
+    expect(rows()).toEqual(['README.md'])
+    expect(host.textContent).not.toContain('The thread’s folder is unavailable.')
+    // The restoring call went to that computer by the thread; the folder was then looked up again, not from memory.
+    expect(listDir).toHaveBeenCalledWith('', undefined, REMOTE)
+    expect(state.freshLookups).toBeGreaterThan(0)
+  })
+
+  it('says why when the worktree cannot be brought back there', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const { getStatus } = retiredThere()
+    const { listDir } = bridge(getStatus)
+    listDir.mockRejectedValue(new Error('The project folder on Mac mini is gone'))
+    showRemoteThread(qualifyId(NODE, 'p1'))
+    await act(async () => root.render(createElement(FilesPanel)))
+    await flush()
+    await act(async () => { vi.advanceTimersByTime(LOADER_DELAY_MS) })
+    expect(host.querySelector('[aria-label="Loading files"]')).toBeNull()
+    expect(host.textContent).toContain('The thread’s folder is unavailable.')
+    // The reason is the notice's tooltip.
+    expect(host.querySelector('[role="status"]')?.getAttribute('title')).toContain('The project folder on Mac mini is gone')
+    expect(rows()).toEqual([])
+  })
+})
+
 describe('Opening and saving a file of a thread on another computer', () => {
   const READY = { metadata: { lifecycle: 'ready', generation: 1 }, execution: { projectPath: '/remote/worktree', primaryPath: '/remote/project', lifecycle: 'ready' } }
 
@@ -170,6 +220,20 @@ describe('Opening and saving a file of a thread on another computer', () => {
     expect(host.textContent).not.toContain('Read-only')
     await act(async () => editor.props!.onChange!('const a = 2\n'))
     await vi.waitFor(() => expect(writeFile).toHaveBeenCalledWith('src/app.ts', 'const a = 2\n', undefined, REMOTE, undefined, undefined))
+  })
+
+  it('opens a linked file of a worktree that computer retired, bringing the worktree back there first', async () => {
+    const { state, getStatus } = retiredThere()
+    const { readFileInWorkspace, listDir } = fileBridge(getStatus)
+    listDir.mockImplementation(async () => {
+      state.restored = true
+      return []
+    })
+    await showFiles()
+    await act(async () => openFileInPanel({ path: '/remote/worktree/src/app.ts', threadId: REMOTE }))
+    await flush()
+    expect(readFileInWorkspace).toHaveBeenCalledWith('src/app.ts', REMOTE, undefined)
+    expect(document.body.textContent).not.toContain('is unavailable')
   })
 
   it('says to update Mousse there when that computer cannot save yet, and keeps the edit', async () => {
