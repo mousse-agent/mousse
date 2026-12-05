@@ -92,18 +92,22 @@ async function fixture() {
     holdId = hold!.id
     await pane(page)
   }
-  /** The pictures the view was sent, each with the page's size it shows. */
+  /** The pictures the view was sent, each with the page's size it shows and whether it is a still. */
   const pictures = () => {
     let viewport: { width: number; height: number } | undefined
     return events.flatMap((event) => {
       if (event.viewport) viewport = event.viewport
-      return event.frame?.id ? [{ id: event.frame.id, data: event.frame.data, viewport: viewport! }] : []
+      return event.frame?.id ? [{ id: event.frame.id, data: event.frame.data, viewport: viewport!, sharp: event.frame.sharp === true }] : []
     })
   }
-  /** The latest picture once it shows the page at `width` by `height`. */
+  /**
+   * The latest still of the page at `width` by `height`. A screencast picture painted just after a
+   * resize may show either layout, so it places nothing; the still that follows the resize does.
+   */
   const pictureAt = async (width: number, height: number) => {
-    await expect.poll(() => pictures().at(-1)?.viewport, { timeout: 15_000 }).toEqual({ width, height })
-    return pictures().at(-1)!
+    const still = () => pictures().filter((picture) => picture.sharp && picture.viewport.width === width && picture.viewport.height === height).at(-1)
+    await expect.poll(() => still()?.viewport, { timeout: 15_000 }).toEqual({ width, height })
+    return still()!
   }
   const send = async (inputs: BotBrowserInput[], picture: number): Promise<BotBrowserAck[]> =>
     (await bots.send(BOT, VIEW, holdId, inputs.map((input) => ({ seq: ++seq, input, picture })))).acks
