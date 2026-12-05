@@ -65,6 +65,15 @@
       link.style.cssText = 'display:block;margin:8px'
       document.body.appendChild(link)
     }
+    // `closer`: a button that closes the page, as a sign-in pop-up closes itself once done.
+    if (params.get('closer')) {
+      const done = document.createElement('button')
+      done.type = 'button'
+      done.textContent = 'Finish sign-in'
+      done.style.cssText = 'display:block;margin:8px;width:160px;height:48px'
+      done.addEventListener('click', () => window.close())
+      document.body.appendChild(done)
+    }
     // `mouse`: the `buttons` each mouse event carries on a button, as a page reads them.
     if (params.get('mouse')) {
       const press = document.createElement('button')

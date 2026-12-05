@@ -512,6 +512,14 @@ export class ViewerCaptures {
     this.pump(capture)
   }
 
+  /** Something its watchers read of the tab outside this class changed (a tab it opened): they are answered at once. */
+  changed(cdpSessionId: string): void {
+    const capture = this.captures.get(cdpSessionId)
+    if (!capture) return
+    capture.stateSeq = this.bump()
+    this.pump(capture)
+  }
+
   /** The page asks for files (or was answered). */
   chooser(cdpSessionId: string, chooser: BrowserFileChooser | undefined): void {
     const capture = this.captures.get(cdpSessionId)

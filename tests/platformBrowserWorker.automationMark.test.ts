@@ -8,7 +8,7 @@ import { mkdtemp } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import type { BrowserActionResult, BrowserElement, BrowserObservation, BrowserSessionRecord, BrowserTab } from '../src/shared/browser/types'
+import type { BrowserActionResult, BrowserElement, BrowserObservation, BrowserSessionRecord, BrowserTab, BrowserViewerUpdate } from '../src/shared/browser/types'
 import { createInProcessBroker, ensureManagedChrome, MANAGED_BROWSER_ROOT, startCrossOriginFixtureSite, workerRequest } from './fixtures/browser/harness'
 import { launchManagedChrome, windowedChromeUserAgent } from '../src/browser-worker/cdp/launch'
 import { resolveCertifiedBrowser } from '../src/browser-worker/binary/resolver'
@@ -216,6 +216,56 @@ describe.skipIf(!chrome.ok)('what pages see of who drives the browser', () => {
       const tab = await ok<BrowserTab>('tabs.new', { sessionId: session.id, url: page('agent-after-hold') })
       expect(await reported('agent-after-hold')).toEqual(['true'])
       await shows(session, tab.id, ['agent-after-hold-now:true'])
+    } finally {
+      await close()
+    }
+  }, 120_000)
+
+  it('shows a pop-up a site opens while a person holds the browser, in front and theirs, and the tab that opened it once it closes itself', async () => {
+    const { ok, page, open, observe, take, reported, close, personClick } = await markFixture()
+    try {
+      const { session, observation } = await open(page('signin-opener', { popup: page('signin-popup', { closer: '1' }) }))
+      const lease = await take(session)
+      const tabs = async () => (await ok<{ tabs: BrowserTab[] }>('tabs.list', { sessionId: session.id })).tabs.map((tab) => tab.id)
+      /** The tab's state as a person watching it hears it. */
+      const watched = (tabId: string) => ok<BrowserViewerUpdate>('frame.next', { sessionId: session.id, tabId, watchKey: `watch_${tabId}`, maxWidth: 640, maxFps: 5, afterFrame: 0, afterState: 0, waitMs: 0 })
+      const seen = await observe(session, observation.tabId)
+      const button = named(seen, 'Open popup').bounds!
+      await personClick(session, lease.controlLeaseId, observation.tabId, button.x + button.width / 2, button.y + button.height / 2)
+
+      // The pop-up is one of the session's tabs, in front, and the tab that opened it names it for the person's view.
+      await expect.poll(tabs, { timeout: 8_000 }).toHaveLength(2)
+      const popupId = (await tabs()).find((id) => id !== observation.tabId)!
+      await expect.poll(async () => (await watched(popupId)).behind, { timeout: 5_000 }).toBe(false)
+      const opener = await watched(observation.tabId)
+      expect(opener.behind).toBe(true)
+      expect(opener.opened).toBe(popupId)
+      // It is the person's: it reads as not automated from its first script.
+      expect(await reported('signin-popup')).toEqual(['false'])
+
+      // The person finishes in the pop-up; it closes itself, and the tab that opened it is in front again.
+      const inPopup = await observe(session, popupId)
+      const finish = named(inPopup, 'Finish sign-in').bounds!
+      await personClick(session, lease.controlLeaseId, popupId, finish.x + finish.width / 2, finish.y + finish.height / 2)
+      await expect.poll(tabs, { timeout: 8_000 }).toEqual([observation.tabId])
+      await expect.poll(async () => (await watched(observation.tabId)).behind, { timeout: 5_000 }).toBe(false)
+      expect((await watched(observation.tabId)).opened).toBeUndefined()
+    } finally {
+      await close()
+    }
+  }, 120_000)
+
+  it('keeps a pop-up a site opens behind while the agent drives, and lists it', async () => {
+    const { ok, page, open, observe, reported, close } = await markFixture()
+    try {
+      const { session, observation } = await open(page('agent-opener', { popup: page('agent-popup') }))
+      const seen = await observe(session, observation.tabId)
+      await ok('act', act(session, seen, { type: 'click', target: { kind: 'ref', ref: named(seen, 'Open popup').ref } }))
+      expect(await reported('agent-popup')).toEqual(['true'])
+      await expect.poll(async () => (await ok<{ tabs: BrowserTab[] }>('tabs.list', { sessionId: session.id })).tabs, { timeout: 8_000 }).toHaveLength(2)
+      const watched = await ok<BrowserViewerUpdate>('frame.next', { sessionId: session.id, tabId: observation.tabId, watchKey: 'watch_agent', maxWidth: 640, maxFps: 5, afterFrame: 0, afterState: 0, waitMs: 0 })
+      expect(watched.behind).toBe(false)
+      expect(watched.opened).toBeUndefined()
     } finally {
       await close()
     }

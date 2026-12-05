@@ -407,6 +407,11 @@ export class WatchedBrowser {
   private capture?: Capture
   /** The view that holds the browser now (Take over), when one does. */
   private hold?: OwnerHold
+  /**
+   * Tabs a page opened while the person held it, which the hold moved to (`followOpened`), each with the tab that
+   * opened it: when one closes (a sign-in pop-up closes itself once done), the hold goes back there (`tabClosed`).
+   */
+  private readonly openers = new Map<string, string>()
   /** Agents' actions waiting for no view to hold it (`whenFree`). */
   private readonly freeWaiters = new Set<() => void>()
   /** Holds still ending (their channel closing, a window shutting, control going back): the agent has it after. */
@@ -1151,9 +1156,43 @@ export class WatchedBrowser {
    * last picture.
    */
   tabClosed(tabId: string): void {
+    const opener = this.openers.get(tabId)
+    this.openers.delete(tabId)
     if (this.hold?.tabId === tabId) this.hold.tabId = undefined
     if (this.follow === tabId) this.followTab(undefined)
     if (this.tabList?.some((tab) => tab.id === tabId)) this.setTabs(this.tabList.filter((tab) => tab.id !== tabId))
+    // A tab the page opened for the person closed (a sign-in pop-up, once done): they are back on the tab that opened it.
+    const hold = this.hold
+    if (!opener || !hold || hold.tabId !== undefined || !this.tabList?.some((tab) => tab.id === opener)) return
+    hold.tabId = opener
+    this.followTab(opener)
+    const sessionId = this.liveSession()
+    if (!sessionId) return
+    void this.inTurn(async () => {
+      if (this.hold !== hold || hold.tabId !== opener) return
+      await this.options.input((context) => this.sessions().control(context, sessionId, 'human', { tabId: opener, chooser: true }), opener)
+    }).catch(() => undefined)
+  }
+
+  /**
+   * The tab the person holds opened another (a sign-in pop-up, a link to a new tab): the worker put it in front, and
+   * the hold and the views move there, as Show would move them, so the person sees and finishes it. Told once per tab.
+   */
+  private followOpened(from: string, opened: string): void {
+    const hold = this.hold
+    if (!hold || hold.tabId !== from || this.openers.has(opened)) return
+    const sessionId = this.liveSession()
+    if (!sessionId) return
+    this.openers.set(opened, from)
+    void this.inTurn(async () => {
+      if (this.hold !== hold || hold.tabId !== from || this.liveSession() !== sessionId) return
+      await this.options.input((context) => this.sessions().control(context, sessionId, 'human', { tabId: opened, chooser: true }), opened)
+      hold.tabId = opened
+      this.followTab(opened)
+      await this.refreshTabs()
+    }).catch(() => {
+      this.openers.delete(opened)
+    })
   }
 
   /** The browser's user opened, closed or moved a tab: the views' list is read again; a state read waits for it. */
@@ -1533,6 +1572,13 @@ export class WatchedBrowser {
               this.stall(BROWSER_STOPPED)
               return
             }
+            // A pop-up the hold moved to closed by itself (a sign-in, once done): the list is read again and the tab
+            // is closed here too, so the hold goes back to the tab that opened it (`tabClosed`).
+            if (tabId && this.follow === tabId && this.openers.has(tabId) && error instanceof BrowserAutomationError && error.code === 'stale_ref') {
+              await this.refreshTabs()
+              if (this.follow === tabId) this.tabClosed(tabId)
+              continue
+            }
             failures += 1
             if (failures >= 2) this.stall(error instanceof Error ? error.message : String(error))
             await new Promise((resolve) => setTimeout(resolve, Math.min(5_000, 250 * 2 ** failures)))
@@ -1608,6 +1654,7 @@ export class WatchedBrowser {
     }
     // A picture keeps the size it shows: an update without one says nothing of it.
     this.pictureTab = update.tabId
+    if (update.opened) this.followOpened(update.tabId, update.opened)
     this.dialog = update.dialog
     this.chooser = update.chooser
     const dialog = JSON.stringify(update.dialog ?? null)

@@ -330,6 +330,11 @@ export interface BrowserViewerUpdate {
   picture?: { data: string; width: number; height: number; at: number; sharp: boolean; spot?: BrowserPictureSpot; navigation?: BrowserViewerNavigation; viewport?: { width: number; height: number } }
   /** Where the agent last acted in this tab, while it is recent. */
   cursor?: import('./agentCursor').BrowserAgentCursor
+  /**
+   * The newest tab still open that the page opened (a sign-in pop-up, a link to a new tab) while a person holds the
+   * browser: it is in front, and the person's view moves to it.
+   */
+  opened?: string
   /** Nothing changed within the wait. */
   idle?: true
 }
