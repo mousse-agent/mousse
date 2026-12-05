@@ -8,20 +8,24 @@
  * - shape: count 0 / 1 / over the limit, size at / over the limit together, extra keys, bad base64, no name
  * - names: a path in the name, a reserved Windows name, the same name twice
  * - reading: a kept file, in pages; another thread's folder; `..`; a relative path; a file gone; SVG; a hard link;
- *   a file rewritten while its page is read
+ *   a file rewritten while its page is read; a file swapped for another and back while its page is read
  */
-import { linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
+import { linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-/** Runs while a page is being read, after its bytes are taken: a test rewrites the file there. */
-const duringRead = vi.hoisted(() => ({ run: undefined as undefined | (() => void) }))
+/**
+ * Runs while a page is being read: `before` just before the file is opened, `run` after its bytes are taken. A test
+ * rewrites or swaps the file there.
+ */
+const duringRead = vi.hoisted(() => ({ before: undefined as undefined | (() => void), run: undefined as undefined | (() => void) }))
 vi.mock('../../../../src/mms/bridge/remote/botFiles', async (actual) => {
   const real = await actual<typeof import('../../../../src/mms/bridge/remote/botFiles')>()
   return {
     ...real,
     readBotFilePage: async (...args: Parameters<typeof real.readBotFilePage>) => {
+      duringRead.before?.()
       const page = await real.readBotFilePage(...args)
       duringRead.run?.()
       return page
@@ -213,6 +217,29 @@ describe('which a device may read back', () => {
       duringRead.run = undefined
     }
     expect(Buffer.from((await readThreadFilePage('t1', entry!.path, 0, at)).dataB64, 'base64').toString()).toBe('new!')
+  })
+
+  it('refuses a page read from a file swapped in and back again, whose path looks unchanged before and after', async () => {
+    const at = root()
+    const [entry] = (await keepThreadFiles('t1', checkThreadFiles([{ name: 'a.txt', data: b64('mine') }]), { root: at })).entries
+    const aside = `${entry!.path}.aside`
+    const other = join(at, 't1', 'other.txt')
+    writeFileSync(other, 'them')
+    duringRead.before = () => {
+      renameSync(entry!.path, aside)
+      renameSync(other, entry!.path)
+    }
+    duringRead.run = () => {
+      renameSync(entry!.path, other)
+      renameSync(aside, entry!.path)
+    }
+    try {
+      await expect(readThreadFilePage('t1', entry!.path, 0, at)).rejects.toMatchObject({ code: 'file_changed' })
+    } finally {
+      duringRead.before = undefined
+      duringRead.run = undefined
+    }
+    expect(Buffer.from((await readThreadFilePage('t1', entry!.path, 0, at)).dataB64, 'base64').toString()).toBe('mine')
   })
 
   it('reads nothing outside the thread’s own folder', async () => {

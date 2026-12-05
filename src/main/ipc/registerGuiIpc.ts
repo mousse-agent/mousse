@@ -3997,23 +3997,34 @@ export function registerGuiIpc(
     return { threadId: threadId as string, path: filePath }
   }
   /**
-   * The window's profile binding now, and a check that it is still the same: a copy made for one profile is never
-   * handed to the window after it switched to another.
+   * The profile the window is bound to now, and a check that it is still that binding (profile and epoch): a copy made
+   * for one profile is never handed to the window after it switched to another. A window with no binding gets nothing:
+   * a stream registered without one would skip the profile check on every read.
    */
-  const bindingOf = (sender: Electron.WebContents): (() => boolean) => {
+  const bindingOf = (sender: Electron.WebContents): { profileId: string; same(): boolean } => {
     const before = guiMms.getWindowBindingForSender(sender.id)
-    return () => {
-      const now = guiMms.getWindowBindingForSender(sender.id)
-      return now?.profileId === before?.profileId && now?.epoch === before?.epoch
+    if (!before) throw knownAppError({ code: 'window_not_bound', message: 'This window has no profile yet.' }, { category: 'invalid', retryable: true })
+    return {
+      profileId: before.profileId,
+      same: () => {
+        const now = guiMms.getWindowBindingForSender(sender.id)
+        return now?.profileId === before.profileId && now?.epoch === before.epoch
+      }
     }
   }
   const rebound = () => knownAppError({ code: 'profile_changed', message: 'The window switched profiles while the file was copied.' }, { category: 'invalid', retryable: false })
   const readAttachmentCopy = async (sender: Electron.WebContents, threadId: unknown, filePath: unknown): Promise<FileAsset & { name: string; hash: string }> => {
     const at = attachmentOf(threadId, filePath)
-    const same = bindingOf(sender)
-    const copy = await remoteAttachments.fetch(currentProfileKey(), at.threadId, at.path)
-    const data = await readFile(copy.path)
-    if (!same()) throw rebound()
+    const binding = bindingOf(sender)
+    const held = (await remoteAttachments.use(binding.profileId, at.threadId, at.path))!
+    let data: Buffer
+    try {
+      data = await readFile(held.copy.path)
+    } finally {
+      held.release()
+    }
+    const { copy } = held
+    if (!binding.same()) throw rebound()
     if (data.length !== copy.size) throw knownAppError({ code: 'file_changed', message: 'The copy changed while it was read. Try again.' }, { category: 'unavailable', retryable: true })
     return {
       data: new Uint8Array(data.buffer, data.byteOffset, data.length), mimeType: copy.mimeType, size: copy.size, name: copy.name,
@@ -4028,31 +4039,31 @@ export function registerGuiIpc(
     // `cachedOnly`: a thumbnail, from a copy already here or none (null), so a long thread never copies every video.
     async (event, threadId: string, filePath: string, cachedOnly = false): Promise<FileMediaSource | null> => {
       const at = attachmentOf(threadId, filePath)
-      const same = bindingOf(event.sender)
-      const copy = cachedOnly
-        ? await remoteAttachments.cached(currentProfileKey(), at.threadId, at.path)
-        : await remoteAttachments.fetch(currentProfileKey(), at.threadId, at.path)
-      // A window that switched profiles meanwhile gets nothing of the profile it left.
-      if (!same()) return null
-      if (!copy) return null
-      const mimeType = videoTypeOf(copy.name)
-      if (!mimeType) throw new Error('This file type does not support media streaming')
-      // The copy stays while the player reads it, piece by piece by its path.
-      const unpin = remoteAttachments.pin(copy.path)
-      let url: string
+      const binding = bindingOf(event.sender)
+      // Held while the player reads it, piece by piece by its path: a newer copy or the size limit waits for it.
+      const held = await remoteAttachments.use(binding.profileId, at.threadId, at.path, cachedOnly === true)
+      if (!held) return null
+      const { copy, release } = held
       try {
-        url = registerMediaStream(event.sender, {
+        // A window that switched profiles meanwhile gets nothing of the profile it left.
+        if (!binding.same()) {
+          release()
+          return null
+        }
+        const mimeType = videoTypeOf(copy.name)
+        if (!mimeType) throw new Error('This file type does not support media streaming')
+        const url = registerMediaStream(event.sender, {
           mimeType,
           size: copy.size,
           ...(copy.mtimeMs !== undefined ? { mtimeMs: copy.mtimeMs } : {}),
           readPiece: (offset, length) => readCopyPiece(copy, mimeType, offset, length),
-          onRelease: unpin
+          onRelease: release
         }, cachedOnly === true)
+        return { url, mimeType, size: copy.size, ...(copy.mtimeMs !== undefined ? { mtimeMs: copy.mtimeMs } : {}) }
       } catch (error) {
-        unpin()
+        release()
         throw error
       }
-      return { url, mimeType, size: copy.size, ...(copy.mtimeMs !== undefined ? { mtimeMs: copy.mtimeMs } : {}) }
     }
   )
   registerHandler('threads:attachedFile', async (event, threadId: string, filePath: string) => readAttachmentCopy(event.sender, threadId, filePath))

@@ -436,54 +436,56 @@ describe('a long thread of another computer', () => {
     ])
   })
 
-  it('copies a file of the thread’s attachment folder from that computer, and reads nothing else for it', async () => {
-    const path = '/tmp/mousse-attachments/thread-1/0123abcd-notes.txt'
-    const bytes = Buffer.from('notes kept there')
-    request.mockImplementation(async (method: string, params?: unknown) => {
-      calls.push({ method, params })
-      const { offset } = params as { offset: number }
-      return { name: 'notes.txt', mime: 'text/plain', size: bytes.length, offset, mtimeMs: 7, dataB64: bytes.subarray(offset, offset + 10).toString('base64') }
-    })
-    const file = (await invoke('threads:attachedFile', REMOTE, path)) as { data: Uint8Array; name: string }
-    expect({ bytes: Buffer.from(file.data), name: file.name }).toEqual({ bytes, name: 'notes.txt' })
-    expect(sent('thread.attachedFile').map((call) => call.params)).toEqual([
-      { threadId: REMOTE, path, offset: 0 },
-      { threadId: REMOTE, path, offset: 10 }
-    ])
-    calls.length = 0
-    // Outside the attachment folder, or a thread of this computer: refused before anything is asked.
-    await expect(invoke('threads:attachedFile', REMOTE, '/home/me/secret.txt')).rejects.toMatchObject({ code: 'not_attached_file' })
-    await expect(invoke('threads:attachedFile', 'thread-1', path)).rejects.toMatchObject({ code: 'not_attached_file' })
-    expect(sent('thread.attachedFile')).toEqual([])
-  })
-
-  describe('an attached file copied for a window', () => {
+  describe('an attached file of the thread’s attachment folder, copied for a window', () => {
     const path = '/tmp/mousse-attachments/thread-1/89abcdef-plan.txt'
+    const video = '/tmp/mousse-attachments/thread-1/0123abcd-clip.mp4'
     const bytes = Buffer.from('the plan')
-    let mtimeMs = 7
+    let binding: ReturnType<typeof vi.spyOn>
     beforeEach(() => {
-      mtimeMs = 7
       request.mockImplementation(async (method: string, params?: unknown) => {
         calls.push({ method, params })
-        const { offset } = params as { offset: number }
-        return { name: 'plan.txt', mime: 'text/plain', size: bytes.length, offset, mtimeMs, dataB64: bytes.subarray(offset).toString('base64') }
+        const { offset, path: asked } = params as { offset: number; path: string }
+        return { name: asked === video ? 'clip.mp4' : 'plan.txt', mime: 'text/plain', size: bytes.length, offset, mtimeMs: 7, dataB64: bytes.subarray(offset).toString('base64') }
       })
+      binding = vi.spyOn(guiMms, 'getWindowBindingForSender').mockReturnValue({ profileId: 'work', epoch: 1 } as never)
+    })
+    afterEach(() => binding.mockRestore())
+
+    it('is read from that computer, and nothing else is asked for it', async () => {
+      const file = (await invoke('threads:attachedFile', REMOTE, path)) as { data: Uint8Array; name: string }
+      expect({ bytes: Buffer.from(file.data), name: file.name }).toEqual({ bytes, name: 'plan.txt' })
+      expect(sent('thread.attachedFile').map((call) => call.params)).toEqual([{ threadId: REMOTE, path, offset: 0 }])
+      calls.length = 0
+      // Outside the attachment folder, or a thread of this computer: refused before anything is asked.
+      await expect(invoke('threads:attachedFile', REMOTE, '/home/me/secret.txt')).rejects.toMatchObject({ code: 'not_attached_file' })
+      await expect(invoke('threads:attachedFile', 'thread-1', path)).rejects.toMatchObject({ code: 'not_attached_file' })
+      expect(sent('thread.attachedFile')).toEqual([])
     })
 
     it('is not handed over once the window switched profiles during the copy', async () => {
       const bindings = [{ profileId: 'work', epoch: 1 }, { profileId: 'home', epoch: 2 }]
-      const binding = vi.spyOn(guiMms, 'getWindowBindingForSender').mockImplementation((() => bindings.shift() ?? { profileId: 'home', epoch: 2 }) as never)
-      try {
-        await expect(invoke('threads:attachedFile', REMOTE, path)).rejects.toMatchObject({ code: 'profile_changed' })
-      } finally {
-        binding.mockRestore()
-      }
+      binding.mockImplementation((() => bindings.shift() ?? { profileId: 'home', epoch: 2 }) as never)
+      await expect(invoke('threads:attachedFile', REMOTE, path)).rejects.toMatchObject({ code: 'profile_changed' })
     })
 
     it('saves only the bytes the preview showed', async () => {
       const shown = (await invoke('threads:attachedFile', REMOTE, path)) as { size: number; mtimeMs: number; hash: string }
       await expect(invoke('threads:saveAttachedFile', REMOTE, path, 'plan.txt', { size: shown.size, mtimeMs: shown.mtimeMs, hash: '0'.repeat(64) }))
         .rejects.toThrow('plan.txt changed since you opened it')
+    })
+
+    it('is not streamed to a window with no profile, which would skip the stream’s profile check', async () => {
+      binding.mockReturnValue(null as never)
+      await expect(invoke('threads:attachedFileMedia', REMOTE, video)).rejects.toMatchObject({ code: 'window_not_bound' })
+      expect(sent('thread.attachedFile')).toEqual([])
+    })
+
+    it('is not streamed once the window switched profiles during the copy', async () => {
+      // Same profile, a new binding: the epoch alone tells it apart.
+      const bindings = [{ profileId: 'work', epoch: 1 }, { profileId: 'work', epoch: 2 }]
+      binding.mockImplementation((() => bindings.shift() ?? { profileId: 'work', epoch: 2 }) as never)
+      expect(await invoke('threads:attachedFileMedia', REMOTE, video)).toBeNull()
+      expect(sent('thread.attachedFile')).toHaveLength(1)
     })
   })
 

@@ -197,15 +197,16 @@ export async function readThreadFilePage(threadId: string, path: string, offset 
   }
   if (!same) throw missing()
   // Each page says when the file was written, so a reader can tell a changed file from the copy it keeps, and pages of
-  // two versions apart. The file is the same one, unwritten, from before the page is read to after, or the page is
-  // refused: its bytes are never sent with another version's time.
+  // two versions apart. The file at the path before the read, the file the read opened, and the file at the path after
+  // it must be one file in one version, or the page is refused: its bytes are never sent with another version's time,
+  // even when a file is swapped in and back during the read.
   const named = join(folder, basename(path))
   const version = () => lstat(named, { bigint: true }).then((info) => `${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}`, () => undefined)
   try {
     const before = await version()
-    const page = await readBotFilePage(folder, basename(path), offset)
+    const { version: opened, ...page } = await readBotFilePage(folder, basename(path), offset, { version: true })
     const mtimeMs = await lstat(named).then((info) => info.mtimeMs, () => undefined)
-    if (before === undefined || mtimeMs === undefined || (await version()) !== before)
+    if (before === undefined || mtimeMs === undefined || opened !== before || (await version()) !== before)
       throw refused('file_changed', 'The file changed while it was read. Try again.')
     return { ...page, name: shownName(page.name), mtimeMs }
   } catch (error) {
