@@ -261,9 +261,9 @@ describe('the chat of a bot of another computer', () => {
   it('with Use bot access there, shows only what works from here: no About, a side panel with its browser alone, its setup and model button greyed, its reaction shown, and files can be attached', async () => {
     await open(remote({ state: 'paused', stateText: 'Paused' }), [message(1, { text: 'Here is the chart.', reaction: '👍' })])
     expect(button('About Inbox helper')).toBeUndefined()
-    // Its browser is watched from here at Use; Agent settings need Full there.
+    // Its browser is watched and its terminal opened from here at Use; Agent settings need Full there.
     await click(button('Show side panel'))
-    expect([...host.querySelectorAll('aside.bot-side .surface-menu-row')].map((row) => row.textContent?.trim())).toEqual(['Browser'])
+    expect([...host.querySelectorAll('aside.bot-side .surface-menu-row')].map((row) => row.textContent?.trim())).toEqual(['Browser', 'Terminal'])
     await click(button('Hide side panel'))
     // Its model button shows greyed, saying why.
     expect(host.querySelector('.bot-header-model')?.getAttribute('aria-disabled')).toBe('true')

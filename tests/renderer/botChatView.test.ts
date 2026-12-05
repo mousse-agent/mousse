@@ -4670,6 +4670,50 @@ describe('the Terminal view of the side panel', () => {
     expect(overlay()).toBe('')
   })
 
+  // A bot of another computer: its files folder is there, so its terminal is opened there, naming the bot by its own id
+  // there; that computer's terminal switch for this one decides, and the tab says plainly when it refuses.
+  it('a bot of another computer opens its terminal on that computer, at Use too, with no computer to pick, and says why when refused', async () => {
+    const DESK = 'nod_00000000000000000000000001'
+    useComputersStore.setState({
+      devices: [{ node: DESK, name: 'Desk', kind: 'computer', self: false, revoked: false, caps: [], keyEpoch: 1, expiresAt: 0, state: 'open' } as never],
+      byNode: { [DESK]: { node: DESK, name: 'Desk', online: true } as never }
+    })
+    await open(summary(`${DESK}:keeper`, { name: 'Keeper', lives: { node: DESK, name: 'Desk' } }))
+    await click(button('Show side panel'))
+    await click(pick('Terminal'))
+    await settle()
+    expect(created).toEqual([{ ref: { botId: 'keeper', node: DESK }, agentId: expect.stringMatching(/^__project-shell__:/) }])
+    expect(tabs()).toEqual(['Terminal · Desk'])
+    expect(panel().querySelector('.bot-terminal-folder')?.getAttribute('title')).toBe('~/.mousse/profiles/p9/bots/files/inbox')
+    // Only that computer holds the bot's folder: nothing to pick.
+    expect(panel().querySelector('.bot-terminal-select')).toBeNull()
+    await act(async () => output?.({ ptyId: 'pty-1', data: '$ ' }))
+    expect(xterms.shown.at(-1)!.text).toBe('$ ')
+    await click(button('Close Terminal · Desk', panel()))
+    expect(killed).toEqual([{ ref: { botId: 'keeper', node: DESK }, ptyId: 'pty-1' }])
+
+    for (const [code, words] of [
+      ['computer_forbidden', 'Desk doesn’t allow terminals from this computer'],
+      ['computer_outdated', 'Update Mousse on Desk to open a terminal there']
+    ]) {
+      answer = async () => { throw Object.assign(new Error('no'), { code, details: { node: DESK, reason: 'terminal_off' } }) }
+      await click(button('Show side panel'))
+      await click(pick('Terminal'))
+      await settle()
+      expect(notice(), code).toContain(words)
+      await click(button('Close Terminal · Desk', panel()))
+    }
+
+    // Connecting offers no Cancel back to this computer, which doesn't hold the bot: its tab's close ends it.
+    answer = () => new Promise(() => {})
+    await click(button('Show side panel'))
+    await click(pick('Terminal'))
+    await settle()
+    expect(notice()).toContain('Connecting to Desk…')
+    expect(button('Cancel', panel())).toBeUndefined()
+    expect(created.every((entry) => entry.ref.node === DESK)).toBe(true)
+  })
+
   it('Cancel while it connects goes back to the computer the tab was on (this computer when it had none), and a late shell is stopped', async () => {
     await terminalTab()
     let late!: (value: { ptyId: string; folder: string }) => void

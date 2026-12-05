@@ -4,6 +4,7 @@ import { FitAddon } from '@xterm/addon-fit'
 import { computerFailureKind, type ComputerFailureKind } from '../../shared/bridge/computerErrors'
 import type { BotTerminalRef } from '../../shared/bots/personal/terminal'
 import { PROJECT_SHELL_AGENT_ID } from '../../shared/types'
+import { parseQualifiedId } from '../../shared/threadRef'
 import { errorText } from '../lib/errorText'
 import { followXtermAppearance, getXtermTheme, xtermFont } from '../lib/xtermTheme'
 
@@ -57,7 +58,10 @@ interface BotTerminalsState {
    * terminal on the other computer instead, and this one goes on.
    */
   move(id: string, node: string | null): void
-  /** Gives up a terminal that is still starting: it goes back to the computer it was on (this computer if none). */
+  /**
+   * Gives up a terminal that is still starting: it goes back to the computer it was on (if none, this computer, or the
+   * computer another computer's bot lives on).
+   */
   cancel(id: string): void
   /** Starts the shell again on the same computer (after it ended, or the computer refused or was away). */
   restart(id: string): void
@@ -65,8 +69,18 @@ interface BotTerminalsState {
   close(id: string): void
 }
 
-const refOf = (terminal: Pick<BotTerminal, 'botId' | 'node'>): BotTerminalRef =>
-  ({ botId: terminal.botId, ...(terminal.node ? { node: terminal.node } : {}) })
+/**
+ * The computer a bot lives on when it is another of the owner's computers (its id is qualified, `<node>:<botId>`): its
+ * terminals run there, in its files folder, and nowhere else. Null for this computer's bots.
+ */
+export const botTerminalHome = (botId: string): string | null => parseQualifiedId(botId)?.node ?? null
+
+/** What a terminal's calls name: the bot as the computer the shell runs on names it (its own id on its own computer). */
+const refOf = (terminal: Pick<BotTerminal, 'botId' | 'node'>): BotTerminalRef => {
+  const home = parseQualifiedId(terminal.botId)
+  const botId = home && terminal.node === home.node ? home.id : terminal.botId
+  return { botId, ...(terminal.node ? { node: terminal.node } : {}) }
+}
 
 /** The state a failed start shows, by the fixed kinds of a call to another computer. */
 function failedState(error: unknown): Pick<BotTerminal, 'state' | 'failure' | 'error'> {
@@ -254,7 +268,7 @@ export const useBotTerminals = create<BotTerminalsState>((set, get) => {
       const terminal = get().terminals[id]
       if (!terminal || terminal.state !== 'starting') return
       attempts.set(id, (attempts.get(id) ?? 0) + 1)
-      patch(id, { node: terminal.previous ?? null, previous: undefined, folder: undefined })
+      patch(id, { node: terminal.previous ?? botTerminalHome(terminal.botId), previous: undefined, folder: undefined })
       run(id)
     },
     restart(id) {
