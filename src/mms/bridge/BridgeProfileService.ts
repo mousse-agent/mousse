@@ -940,6 +940,7 @@ export class BridgeProfileService {
       registry: this.remoteBots,
       callBot: (node, method, params, options) => this.router.client.callBot(node, method, params, options),
       offers: async (node, method) => (await this.router.client.botVersions(node))?.[method] !== undefined,
+      version: async (node, method) => (await this.router.client.botVersions(node))?.[method],
       enabled: () => this.bridgeOn()
     })
     services.otherComputersBots = otherBots

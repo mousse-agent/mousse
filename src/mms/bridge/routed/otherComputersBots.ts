@@ -6,6 +6,7 @@ import {
   OtherComputerBotRefusal,
   type OtherComputerBot,
   type OtherComputerBotMessage,
+  type OtherComputerBotNews,
   type OtherComputerThreadMessage,
   type OtherComputersBotsPort
 } from '../../protocol/otherComputersBotsPort'
@@ -13,6 +14,10 @@ import type { FeedState, RemoteBotRegistry } from './RemoteBotRegistry'
 
 /** The remote method a bot's message to a bot of another computer is (`BOT_METHODS`). */
 export const BOT_MESSAGE_METHOD = 'bots.botMessage.send'
+/** The remote method news of a bot's message goes back as (`BOT_METHODS`). */
+export const BOT_NEWS_METHOD = 'bots.botMessage.news'
+/** The version of `bots.botMessage.send` that takes a webhook's origin (`webhookRooted`). */
+export const BOT_MESSAGE_WEBHOOK_VERSION = 2
 /** The remote method a thread's message to a tagged bot of another computer is (`BOT_METHODS`). */
 export const THREAD_MESSAGE_METHOD = 'bots.threadMessage.send'
 /** How long a message waits for the bot's computer to take it: as long as a window's bot call. */
@@ -46,6 +51,11 @@ export function otherComputersBots(options: {
   /** Whether `node` offers `method` to other devices; false when it can't say (an older computer). */
   offers(node: NodeId, method: string): Promise<boolean>
   /**
+   * The version of `method` `node` reports (`net.info`'s `bots`): a message carries a webhook's origin only to a
+   * computer that takes it. Absent, or undefined: an older computer, sent the message as before.
+   */
+  version?(node: NodeId, method: string): Promise<number | undefined>
+  /**
    * Whether Bridge is on here. Whether the bot's computer can be reached is its status's to say: the call is refused at
    * once, nothing sent, when it can't (`callBot`).
    */
@@ -74,11 +84,31 @@ export function otherComputersBots(options: {
       if (!bot) throw new OtherComputerBotRefusal('bot_not_shared', 'That bot is no longer shared with this computer. Nothing was sent.')
       const computer = bot.computerName
       if (!options.enabled()) throw offline({ name: bot.name, computer })
+      // An older computer refuses keys it does not know: it gets the message without them, and treats it as before.
+      let takesWebhook = false
+      if (message.webhookRooted) {
+        try {
+          takesWebhook = ((await options.version?.(node as NodeId, BOT_MESSAGE_METHOD)) ?? 1) >= BOT_MESSAGE_WEBHOOK_VERSION
+        } catch {
+          takesWebhook = false
+        }
+      }
       try {
-        const result = await options.callBot(node as NodeId, BOT_MESSAGE_METHOD, paramsOf(botId, message), { write: true, idem: message.messageId, deadlineMs: SEND_DEADLINE_MS })
+        const result = await options.callBot(node as NodeId, BOT_MESSAGE_METHOD, paramsOf(botId, message, takesWebhook), { write: true, idem: message.messageId, deadlineMs: SEND_DEADLINE_MS })
         return (result as { replayed?: unknown } | undefined)?.replayed === true ? { replayed: true } : {}
       } catch (error) {
         throw await refusalOf(error, { node: node as NodeId, name: bot.name, computer }, options.offers)
+      }
+    },
+    // News goes to the bot that sent the message, on its computer, which takes it only for a message it sent this bot
+    // (`BotEngine.receiveRelayNews`).
+    async news(node, botId, news) {
+      if (!options.enabled()) throw new OtherComputerBotRefusal('computer_offline', 'That computer is offline.')
+      try {
+        const result = await options.callBot(node as NodeId, BOT_NEWS_METHOD, newsParamsOf(botId, news), { write: true, idem: news.newsId, deadlineMs: SEND_DEADLINE_MS })
+        return (result as { replayed?: unknown } | undefined)?.replayed === true ? { replayed: true } : {}
+      } catch (error) {
+        throw await refusalOf(error, { node: node as NodeId, name: 'the bot', computer: options.registry.reach().find((c) => c.node === node)?.name ?? 'that computer' }, options.offers, BOT_NEWS_METHOD)
       }
     },
     // The same bot, the same checks there (this computer's bot access, the bot's Devices), under its own method: the
@@ -103,13 +133,26 @@ function threadParamsOf(botId: string, message: OtherComputerThreadMessage): Rec
   return { botId, thread: { id: message.threadId, title: message.title.slice(0, 200) }, message: message.message, clientRequestId: message.messageId, ...(message.from?.length ? { from: [...message.from] } : {}) }
 }
 
-function paramsOf(botId: string, message: OtherComputerBotMessage): Record<string, unknown> {
+function paramsOf(botId: string, message: OtherComputerBotMessage, takesWebhook: boolean): Record<string, unknown> {
   return {
     botId,
     from: { botId: message.from.botId, name: message.from.name, chain: message.from.chain },
     message: message.message,
     clientRequestId: message.messageId,
-    ...(message.since ? { since: message.since } : {})
+    ...(message.since ? { since: message.since } : {}),
+    ...(takesWebhook && message.webhookRooted ? { webhookRooted: true } : {})
+  }
+}
+
+function newsParamsOf(botId: string, news: OtherComputerBotNews): Record<string, unknown> {
+  return {
+    botId,
+    from: { botId: news.from.botId, name: news.from.name },
+    messageId: news.messageId,
+    clientRequestId: news.newsId,
+    state: news.news.state,
+    text: news.news.text,
+    ...(news.news.questions?.length ? { questions: [...news.news.questions] } : {})
   }
 }
 

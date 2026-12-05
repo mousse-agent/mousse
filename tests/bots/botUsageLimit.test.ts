@@ -189,7 +189,8 @@ describe('usage limits', () => {
     await f.bots.tools.bots!.send(alpha, sender.id, { to: 'Penny', message: 'The login page returns a 500.' })
     await flush()
     const turn = f.store.laneActivations(botId, 'chat', ['running'])[0]!
-    expect(ownerChatTurn(turn)).toBe(false)
+    // From one of the owner's own bots: handled as the owner's own message.
+    expect(ownerChatTurn(turn)).toBe(true)
     for (const n of [1, 2]) await runDispatch(f, turn.id, n, limited(until))
     await flush()
     expect(f.store.activation(turn.id)).toMatchObject({ status: 'failed', endReason: 'usage_limit' })

@@ -1,7 +1,8 @@
 /**
  * Messages between one owner's bots (`bot_list`, `bot_send`), over a real engine and a real `bots.db`: a bot names its
  * owner's other bots and sends one a message, which shows in that bot's chat, labelled as the sender's, and starts a
- * chat turn there that no person started. The message is information, never the owner's instruction.
+ * chat turn there that no person started. The sender is one of the owner's own bots, so that turn handles it as the
+ * owner's own request (botOwnerBotMessages.test.ts has what that turn may do, and the news that goes back).
  *
  * What each case covers:
  * - who a bot sees: the owner's other bots, never itself or a deleted one; a paused one is marked
@@ -64,9 +65,22 @@ const send = (from: string, turn: string, to: string, message = 'The login page 
 const messageTurns = (botId: string) => f.store.listActivations(botId).filter((row) => row.idempotencyKey.startsWith('botmsg:'))
 /** The rows other bots' messages left in `botId`'s chat. */
 const messageRows = (botId: string) => chatOf(f, botId).filter((message) => message.id.startsWith('bm_botmsg_'))
+/** The running turn of `botId` whose key starts with `prefix`. */
+const runningTurn = (botId: string, prefix: string) => f.store.laneActivations(botId, 'chat', ['running']).find((row) => row.idempotencyKey.startsWith(prefix))
+
+/** News from a bot that `botId` messaged runs where other bots' messages do: it ends, saying nothing. */
+async function settleNews(botId: string) {
+  await flush()
+  for (let news = runningTurn(botId, 'botnews:'); news; news = runningTurn(botId, 'botnews:')) {
+    const turn = await start(f, news.id)
+    await finish(f, turn.payload, 'completed', { text: '[SILENT]' })
+    await flush()
+  }
+}
+
 /** The turn a bot's message started in `botId` that runs now, as its runtime gets it. */
 async function messageTurn(botId: string) {
-  await flush()
+  await settleNews(botId)
   const activation = f.store.laneActivations(botId, 'chat', ['running']).find((row) => row.idempotencyKey.startsWith('botmsg:'))!
   return { activation, ...(await start(f, activation.id)) }
 }
@@ -84,7 +98,7 @@ describe('who a bot sees', () => {
 })
 
 describe('a message to another bot', () => {
-  it('shows in that bot\'s chat as the sender\'s, and starts a turn there that is not the owner\'s', async () => {
+  it('shows in that bot\'s chat as the sender\'s, and starts a turn there that handles it as the owner\'s', async () => {
     const turn = await chat(plusy, 'If it is a bug, tell Alpha.', 'm1')
     const answer = await tool('bot_send', turn.prepared, turn.payload.threadId, { bot: 'alpha', message: 'The login page returns a 500.\nSeen at 09:00.' })
     expect(answer.isError, answer.text).toBeFalsy()
@@ -101,10 +115,10 @@ describe('a message to another bot', () => {
     const got = await messageTurn(alpha)
     expect(got.activation.lane).toBe('chat')
     expect(got.activation.trigger).toMatchObject({ kind: 'manual', fromBot: { botId: plusy, name: 'Plusy', chain: 1 } })
-    // Not the owner's turn: it can't start, message or stop their threads, as a wake's turn can't.
-    expect(ownerChatTurn(got.activation)).toBe(false)
+    // From one of the owner's own bots: handled as the owner's own request, and told so in Mousse's own notice.
+    expect(ownerChatTurn(got.activation)).toBe(true)
     expect(got.prepared.prompt).toContain('"Plusy", another of your owner\'s bots, sent you a message.')
-    expect(got.prepared.prompt).toContain('<mousse_notice kind="bot_message" reply="if-needed">\n')
+    expect(got.prepared.prompt).toContain('<mousse_notice kind="owner_bot_message" reply="if-needed">\n')
     expect(got.prepared.prompt).toContain('<quoted from="bot Plusy">\nThe login page returns a 500.\nSeen at 09:00.\n</quoted>')
     // Alpha's reply goes to its own chat, for the owner.
     await finish(f, got.payload, 'completed', { text: 'Plusy found a bug on the login page. I logged it.' })
@@ -124,7 +138,7 @@ describe('a message to another bot', () => {
     expect(messageRows(alpha).map(botMessageFrom)).toEqual([{ botId: plusy, name: 'Plusy', message }])
     const notice = await messageTurn(alpha)
     expect(notice.prepared.prompt).toContain(`<quoted from="bot Plusy">\n${message}\n</quoted>`)
-    expect(ownerChatTurn(notice.activation)).toBe(false)
+    expect(ownerChatTurn(notice.activation)).toBe(true)
 
     if (active) {
       expect(active.prepared.preamble).not.toContain(message)
@@ -457,6 +471,7 @@ describe('bots can\'t loop on each other', () => {
     await finish(f, got.payload, 'completed', { text: 'I will check again.' })
     f.clock.now += 60_000
     await f.bots.deliverDueReminders()
+    await settleNews(alpha)
     const woke = f.store.listActivations(alpha).find((row) => row.idempotencyKey === `wake:${set.wakeId}`)!
     await start(f, woke.id)
     expect(await send(alpha, woke.id, 'Plusy', 'Still broken.')).toEqual({ to: 'Plusy' })

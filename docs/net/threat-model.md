@@ -310,6 +310,19 @@ With the routing flag on, a window's lists (threads, projects, statuses, search)
 - **Projects that are the same repository.** A match needs a root commit in common and, where both sides have a remote, one remote in common: a fork, or a project made from the same template, is not the same repository. A match that rests on the root commit alone (one side has no remote) is marked weak and is not used to group: the sidebar makes one group of a project of this computer and the projects of other computers that match it strongly, and nothing else, so a match never changes which computer an action goes to. Matching reads each repository from its top folder, one at a time, shares its answers across callers, stops the Git calls of a slow one, and asks the other computer again only for a repository it has not asked about, or a minute after a failure.
 - **Notifications.** A status change of a thread on another computer notifies only if this computer started the thread, sent a message in it, or opened it in the last 7 days, or if the person turned on "All threads on my other computers". A subagent counts as the thread it works for. A first look at a computer's lists, a reconnect and a restart never notify.
 
+#### Messages between the owner's own bots
+
+A message from one of the owner's bots, on this computer or a paired one, runs as the owner's own message under the receiving bot's own permissions and device limits. What keeps that to the owner's bots:
+
+- **Mousse identifies the sender, never the model.** On this computer the sender is a bot in its registry. From another computer it is the calling node as the authenticated session names it, which must be on the owner's account, not blocked and reach the bot (`deviceLimit`). Names play no part, and a computer that can't be checked gets no trust.
+- **An unforgeable label.** The receiving model is told by an `owner_bot_message` notice that only Mousse writes; tags inside a message are broken (`defuse`), so message text can't create or change it.
+- **Nothing cached.** The check runs at delivery and again on every read of the turn (`BotStore.ownerBotTrust`), so a computer unpaired between delivery and the turn's next action loses owner trust at once.
+- **Webhooks stay outside input.** A webhook request's chain is never marked, and its origin goes to the other computer (`webhookRooted`) so that turn is held as the chain is.
+- **No mixing.** A marked message is batched or steered only with marked ones, and the owner's next message never joins it.
+- **Older peers.** A message from or to a computer without this behaves as before; news to one is dropped.
+
+Out of scope: computers, bots or projects shared with other people.
+
 ## Explicit limits and review evidence
 
 Host signatures prove what a host said, not that its recvTs, meta head or presence delivery is honest. A host may censor, delay a signed removal indefinitely, fork delivery, refuse history and fabricate invite redemption under an issuer-authorized bearer grant. Meta replay catches unauthorized role changes it receives; it is not Byzantine consensus or a global freshness oracle. Honest-host delay windows are policy, not proof of adversarial real-time ordering.
