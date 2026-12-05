@@ -13,6 +13,7 @@
 import type { NodeCapability } from '../net/capabilities'
 import type { BotLook } from '../bots/personal/look'
 import { ROUTED_FILES_KEY, ROUTED_FILES_SINCE, ROUTED_VIDEO_FILES_SINCE } from './threadFiles'
+import { REPLY_IMAGE_MARKUP_SINCE } from '../replyImages'
 
 /** What a row acts on. */
 export type RoutedTarget =
@@ -377,10 +378,12 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   'thread.messageImage': read('thread', ['threadId', 'messageId', 'queueItemId', 'index'], {
     required: ['index']
   }),
-  // A picture file a reply shows by its path (`![…](C:\…\shot.png)`), in pieces: only one the named reply's own text
-  // shows, of a picture type, and only bytes that read as that picture (`handlers.ts`, `thread.replyImage`).
+  // A picture file a reply shows by its path (`![…](C:\…\shot.png)`, and from `REPLY_IMAGE_MARKUP_SINCE` an HTML or
+  // reference-style picture too), in pieces: only one the named reply's own text shows, of a picture type, and only
+  // bytes that read as that picture (`handlers.ts`, `thread.replyImage`).
   'thread.replyImage': read('thread', ['threadId', 'messageId', 'src', 'offset', 'length'], {
-    required: ['messageId', 'src']
+    required: ['messageId', 'src'],
+    version: REPLY_IMAGE_MARKUP_SINCE
   }),
   // A file in the thread's attachment folder (pasted here, or sent with a message from another device), in pages:
   // only a file directly in that folder, never through a link, never SVG (`bridge/routed/threadFiles.ts`).
