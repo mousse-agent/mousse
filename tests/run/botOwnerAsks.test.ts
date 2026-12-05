@@ -126,6 +126,36 @@ describe('personal bot owner asks', () => {
     expect(policy.item(botId, completion.id, { ask: otherAsk!.ask })).toBe(otherAsk!.item)
   })
 
+  it('a remote thread two asks share ends each ask\'s job by its own run', async () => {
+    const f = fixture = botFixture()
+    const memory = new BotMemoryStore({ db: f.store.db })
+    f.host.ownerAskMemory = memory
+    await f.bots.reconcileOnStartup()
+    const { botId } = await createBot(f, { name: 'Example', reply: 'Hello.' })
+    const post = await f.bots.service.chatSend({ botId, text: 'Two jobs on the laptop thread.', clientRequestId: 'two-jobs' })
+    const owner = f.store.laneActivations(botId, 'chat', ['running'])[0]!
+    const turn = await start(f, owner.id)
+    memory.append({ botId, kind: 'owner_msg', lane: 'chat', who: 'owner', activationId: owner.id, sourceKey: `bm:${post.message.id}`, text: post.message.text })
+    const policy = f.bots.tools.ownerAsks!
+    const [first, second] = policy.save(botId, owner.id, ['Fix login', 'Write docs'], memory)
+    const thread = 'nod_laptop:shared'
+    const send = (ask: string, runId: string) => {
+      const launch = policy.reserve(botId, owner.id, turn.payload.threadId, { ask, kind: 'send', destination: thread, payload: { content: 'Work.' } })!
+      return policy.settle(botId, owner.id, launch, { threadId: thread, runId, sent: 'Work.' })!
+    }
+    const a = send(first!.ask, 'run-a')
+    // The second ask's job is the thread's newest.
+    f.clock.now += 1000
+    const b = send(second!.ask, 'run-b')
+    expect(a.jobId).not.toBe(b.jobId)
+    policy.remoteEnded(botId, thread, 'run-a', 'done')
+    await flush()
+    expect([f.store.job(a.jobId)?.state, f.store.job(b.jobId)?.state]).toEqual(['done', 'running'])
+    policy.remoteEnded(botId, thread, 'run-b', 'done')
+    await flush()
+    expect(f.store.job(b.jobId)?.state).toBe('done')
+  })
+
   it('reopens the committed list and frozen launches after the store restarts', () => {
     const f = fixture = botFixture()
     const botId = 'example'

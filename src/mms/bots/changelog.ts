@@ -299,8 +299,8 @@ export const BOT_CHANGELOG: readonly BotChangelogEntry[] = [
   {
     id: 55,
     date: '2026-12-05',
-    text: "Work you start for your owner's message is saved as their ask by itself; asks_save is optional. A new ask may go to a thread that already works for another ask. Work their tap approved may start in any words. A wake-up, notice, schedule or another bot's message may act on any of your owner's asks; only a webhook request's work may not.",
-    gone: [/save all its separate new asks together with asks_save/i, /saves exactly this line with asks_save/i, /a saved ask's first work in a thread always waits/i]
+    text: "Work you start for your owner's message is saved as their ask by itself; asks_save is optional. A new ask may go to a thread that already works for another ask, but a send there with no ask continues that thread's ask: for a separate job and report, save the new ask with asks_save and pass it. Work their tap approved may start in any words. A wake-up, notice, schedule or another bot's message may act on any of your owner's asks; only a webhook request's work may not. This replaces \"On a wake-up or notice, continue only its assigned work.\"",
+    gone: [/save all its separate new asks together with asks_save/i, /saves exactly this line with asks_save/i, /a saved ask's first work in a thread always waits/i, /On a wake-up or notice, continue only its assigned work/i]
   }
 ]
 

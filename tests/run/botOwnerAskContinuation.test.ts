@@ -1242,4 +1242,98 @@ describe('continuing an owner ask (issue #2541)', () => {
     expect(other.data!.ask).not.toBe(ask)
     expect(botItems(w.memory, w.botId).map((item) => item.text).sort()).toEqual(['Fix the login page', 'Fix the signup page'])
   })
+
+  it('a new ask\'s first work from a wake never lands on a thread the owner stopped; the owner\'s own message does', async () => {
+    const w = await world()
+    const login = await launched(w)
+    w.end(login.firstRun, 'interrupted', 'user')
+    await w.jobEnded(login.threadId)
+    await finish(w.f, (await w.queuedTurn('job:')).turn.payload, 'completed', { text: '[SILENT]' })
+    const owner = await w.ownerTurn('Rename the auth module there later.')
+    const [rename] = (await owner.call('asks_save', { asks: ['Rename the auth module'] })).data!.asks as Array<{ ask: string }>
+    const wake = await w.f.bots.addWake(w.botId, owner.id, { brief: 'Start the rename.', dueAt: new Date(w.f.clock.now + 60_000).toISOString() })
+    if ('held' in wake) throw new Error('held')
+    await finish(w.f, owner.turn.payload, 'completed', { text: 'Later.' })
+    const woken = await w.wakeFires(wake.dueAt)
+    expect(refused(await woken.call('thread_send', { threadId: login.threadId, ask: rename!.ask, content: 'Rename the auth module.' }))).toMatch(/only your owner restarts/)
+    expect(w.sends).toHaveLength(0)
+    await finish(w.f, woken.turn.payload, 'completed', { text: '[SILENT]' })
+    const again = await w.ownerTurn('Go ahead with the rename there.')
+    expect(refused(await again.call('thread_send', { threadId: login.threadId, ask: rename!.ask, content: 'Rename the auth module.' }))).toBeUndefined()
+  })
+
+  it('another bot\'s plain message holds the recipient\'s saved-ask work to the device the sender\'s turn is held to', async () => {
+    const w = await world()
+    const beta = (await w.otherBot('Beta')).botId
+    const asking = await w.ownerTurn('Tidy the docs.', beta)
+    const [docs] = (await asking.call('asks_save', { asks: ['Tidy the docs'] })).data!.asks as Array<{ ask: string }>
+    await finish(w.f, asking.turn.payload, 'completed', { text: 'Later.' })
+    // The owner writes to Alpha from a phone held to Ask first; Alpha messages Beta.
+    const phone = await w.ownerTurn('Tell Beta to get on with the docs.', w.botId, { limit: 'ask' })
+    expect((await phone.call('bot_send', { bot: 'Beta', message: 'Please tidy the docs now.' })).isError).toBeFalsy()
+    await finish(w.f, phone.turn.payload, 'completed', { text: 'Told Beta.' })
+    const told = await w.queuedTurn('botmsg:', beta)
+    expect(w.f.store.activation(told.id)?.trigger).toMatchObject({ owner: { limit: 'ask' } })
+    expect(refused(await told.call('thread_create', { kind: 'thread', ask: docs!.ask, title: 'Docs', message: 'Tidy the docs.', projectId: 'project' }))).toBeUndefined()
+    expect(w.f.store.get('SELECT device_json FROM bot_owner_ask_launches WHERE ask_id = ?', docs!.ask)?.device_json).toBe('ask')
+  })
+
+  it('a second send of an ask whose thread another ask shares keeps the device it came from on that ask\'s job', () => {
+    const w = { f: fixture = botFixture() }
+    const open = (id: string, ask: string, limit?: PermissionMode) => w.f.store.openJob({ id, botId: 'b', activationId: 'a', threadId: 't', title: 'T', request: 'R', askedBy: 'owner', ownerAsk: ask, ...(limit ? { device: { limit } } : {}) })
+    open('job-a', 'ask-a')
+    // Ask B's job is the thread's newest.
+    w.f.clock.now += 1000
+    open('job-b', 'ask-b')
+    expect(open('job-a2', 'ask-a', 'ask').id).toBe('job-a')
+    expect(w.f.store.jobDevice('job-a')).toMatchObject({ limit: 'ask' })
+    expect(w.f.store.jobDevice('job-b')).toBeUndefined()
+  })
+
+  it('a new ask\'s first work queued behind another ask\'s running turn keeps that ask\'s notes', async () => {
+    const w = await world()
+    const login = await launched(w)
+    w.f.runs.markStarting(login.firstRun)
+    w.f.runs.markRunning(login.firstRun)
+    const owner = await w.ownerTurn('Rename the auth module there too.')
+    expect((await owner.call('thread_send', { threadId: login.threadId, intent: 'note', attention: 'none', content: 'FYI: staging is down.' })).isError).toBeFalsy()
+    const pending = () => w.f.runs.inbox.listPending(login.threadId).filter((row) => (row.payload as { kind?: string }).kind === 'agent_note')
+    expect(pending().map((row) => (row.payload as { assignment?: string }).assignment)).toEqual([login.ask])
+    const [rename] = (await owner.call('asks_save', { asks: ['Rename the auth module'] })).data!.asks as Array<{ ask: string }>
+    expect(refused(await owner.call('thread_send', { threadId: login.threadId, ask: rename!.ask, queue: true, content: 'Rename the auth module.' }))).toBeUndefined()
+    expect(pending().map((row) => (row.payload as { assignment?: string }).assignment)).toEqual([login.ask])
+  })
+
+  it('an ask\'s new attempt that joins another ask\'s running turn drops the notes it left on its old thread', async () => {
+    const w = await world()
+    const login = await launched(w, 'Fix the login page.')
+    w.end(login.firstRun, 'completed')
+    await w.jobEnded(login.threadId)
+    const docs = await launched(w, 'Write the docs.')
+    w.f.runs.markStarting(docs.firstRun)
+    w.f.runs.markRunning(docs.firstRun)
+    const steerRun = vi.fn(async (_threadId: string, runId: string) => ({ status: 'accepted' as const, runId, sequence: 1, replayed: false }))
+    ;(w.host as { steerRun?: unknown }).steerRun = steerRun
+    const owner = await w.ownerTurn('Do the login fix in the docs thread instead.')
+    expect((await owner.call('thread_send', { threadId: login.threadId, intent: 'note', attention: 'none', content: 'FYI: use the new tokens.' })).isError).toBeFalsy()
+    const [left] = w.f.runs.inbox.listPending(login.threadId).filter((row) => (row.payload as { kind?: string }).kind === 'agent_note')
+    expect(left!.payload).toMatchObject({ assignment: login.ask })
+    const moved = await owner.call('thread_send', { threadId: docs.threadId, ask: login.ask, retryFrom: w.f.bots.tools.ownerAsks!.attempt(w.botId, login.ask), content: 'Fix the login page here.' })
+    expect(moved.data).toMatchObject({ delivery: 'presented', ask: login.ask })
+    expect(w.f.runs.inbox.get(left!.inboxId)).toMatchObject({ status: 'acknowledged', deliveredBy: null })
+  })
+
+  it('the ask Mousse saves for work on a named model is the same however that model signs in', async () => {
+    const w = await world()
+    const owner = await w.ownerTurn('Research flats on Opus.')
+    const work = (credential: string) => w.f.bots.tools.ownerAsks!.reserve(w.botId, owner.id, owner.turn.payload.threadId, {
+      kind: 'work', destination: 'bot',
+      payload: { title: 'Flats', brief: 'Research flats.', model: { pick: { instanceId: 'claude', model: 'opus', credential }, name: { name: 'Opus', entry: 'Claude Code' } } }
+    })!
+    const first = work('subscription')
+    const again = work('api')
+    expect(again.ask).toBe(first.ask)
+    expect(again.key).toBe(first.key)
+    expect(again.fresh).toBeUndefined()
+  })
 })

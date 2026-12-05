@@ -1983,6 +1983,9 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
       const savedJob = saved.policy.settle(saved.botId, saved.activationId, saved.launch, {
         threadId, ...(result.followUp ? {} : { runId: result.runId }), title, project: projectName(host.threadMeta?.(threadId)?.projectId) ?? undefined, sent: content
       })
+      // An ask's new attempt that joined here: its notes waiting on the thread it left are dropped there. The asks that
+      // share this thread keep theirs.
+      if (!saved.launch.operation) dropLeftNotes(saved.launch.ask, threadId)
       return { outcome: json({ threadId, title: title ?? null, ...result, delivery, ...(savedJob ? { job: { ...savedJob, next: BOT_JOB_NEXT } } : {}),
         ask: saved.launch.ask, attempt: requestKey, ...(saved.launch.operation ? { continued: true } : {}), note }) }
     }
@@ -2724,6 +2727,8 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
         // its send creates.
         let notJoined: string | undefined
         const sharesThread = saved !== undefined && !saved.launch.operation && (trackedOwnerThread(ctx, threadId) ?? saved.launch.ask) !== saved.launch.ask
+        // Another ask still running there keeps its notes: the new ask shares the thread rather than taking it over.
+        const keepsOtherNotes = sharesThread && engine.getActiveRun(threadId) !== null
         // A restart the owner tapped (its fixed carry-on message) is never a join, whatever its launch says.
         const joinsSaved = (saved?.launch.operation === 'continue' || sharesThread) && !saved!.launch.fence && saved!.launch.payload.content !== RESTART_CHOICE_MESSAGE
         // A restart never joins or steers a run: one running now came after the run it restarts, and is not its to touch.
@@ -2768,7 +2773,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
           // And this ask's notes waiting on a thread it left are dropped there. A replay too: a call whose reply was lost
           // after its run was admitted never cleaned up (both only drop pending notes, so a second pass drops nothing).
           if (saved && !saved.launch.operation) {
-            dropPinnedNotes(threadId, saved.launch.ask)
+            if (!keepsOtherNotes) dropPinnedNotes(threadId, saved.launch.ask)
             dropLeftNotes(saved.launch.ask, threadId)
           }
           const job = saved

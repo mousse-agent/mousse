@@ -242,7 +242,7 @@ type HeldChatDraft = { n: number; text: string; replyTo?: string; chips: BotChip
  * delivered under, so a retry of the send finds it (absent on a hold kept before it was kept). `budgetFrom`: where the
  * sender's chain counted from when it was held (`chainBudgetFrom`); `joined`: the ids of repeats that joined it (issue #2044).
  */
-interface HeldBotMessage { to: string; toName: string; message: string; sender: BotMessageSender; messageId?: string; budgetFrom?: number; joined?: string[] }
+interface HeldBotMessage { to: string; toName: string; message: string; sender: BotMessageSender; messageId?: string; budgetFrom?: number; joined?: string[]; webhookRooted?: true }
 
 /**
  * The id of a message sent under a request key (`sendBotMessage`): a UUID derived from who sends it and the call's key,
@@ -2325,7 +2325,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * Why the bot cannot run is returned, not thrown, so the message is still kept; `startQueuedChat`
    * starts the activation after the commit.
    */
-  queueChatInTx(botId: string, key: string, input: string, activationId: string, owner?: BotOwnerTurn, options?: { fromBot?: BotMessageSender; fromThread?: BotThreadSender; threadMessageNodes?: readonly string[]; fast?: boolean; spoken?: true; issued?: BotIssuedFor; workReply?: { workId: string; dispatch: number } }): BotEngineError | undefined {
+  queueChatInTx(botId: string, key: string, input: string, activationId: string, owner?: BotOwnerTurn, options?: { fromBot?: BotMessageSender; webhookRooted?: true; fromThread?: BotThreadSender; threadMessageNodes?: readonly string[]; fast?: boolean; spoken?: true; issued?: BotIssuedFor; workReply?: { workId: string; dispatch: number } }): BotEngineError | undefined {
     if (this.store.activationByKey(key)) return undefined
     let admitted: ReturnType<BotEngine['admissible']>
     try {
@@ -2342,6 +2342,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       kind: 'manual', input,
       ...(saved ? { owner: saved } : {}),
       ...(options?.fromBot ? { fromBot: options.fromBot } : {}),
+      ...(options?.webhookRooted ? { webhookRooted: true as const } : {}),
       ...(options?.fromThread ? { fromThread: options.fromThread } : {}),
       ...(options?.threadMessageNodes?.length ? { threadMessageNodes: options.threadMessageNodes } : {}),
       ...(options?.fast ? { fast: true } : {}),
@@ -11192,10 +11193,12 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   }
 
   /**
-   * Whether a webhook request started the chain turn `row` belongs to: a scheduled run a request delivered, or work one
-   * started (followed up its `from` chain). Such a turn hands out no work: the request's text is not the owner's.
+   * Whether a webhook request started the chain turn `row` belongs to: a scheduled run a request delivered, work one
+   * started (followed up its `from` chain), or another bot's message one of those sent. Such a turn hands out no work: the request's text is not the owner's.
    */
   webhookRooted(row: BotActivationRow, depth = 0): boolean {
+    // Another bot's message sent from such a chain carries it on (`sendBotMessage`).
+    if (row.trigger.kind === 'manual' && row.trigger.webhookRooted) return true
     if (row.trigger.kind === 'schedule') return row.idempotencyKey.startsWith(`sched:${row.botId}:${row.trigger.scheduleId}:${webhookOccurrenceKey('')}`)
     if (row.trigger.kind !== 'work') return false
     const parent = this.store.activation(row.trigger.from)
@@ -11250,7 +11253,11 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     if (!messageId) return undefined
     const payload = (request.payload ?? {}) as { title?: unknown; firstMessage?: unknown; content?: unknown; brief?: unknown }
     const label = [payload.title, payload.firstMessage, payload.content, payload.brief].find((text): text is string => typeof text === 'string' && text.trim() !== '') ?? ''
-    return this.ownerAsks.autoSave(botId, messageId, from, JSON.stringify([request.kind, request.destination, request.payload]), label, memory, limit)
+    // A model the owner named counts by its choice alone (entry, model, effort): a sign-in that changed between two
+    // attempts of the same work is still the same work.
+    const model = (payload as { model?: { pick?: { instanceId?: unknown; model?: unknown; effort?: unknown } } }).model?.pick
+    const identity = model ? { ...(payload as object), model: [model.instanceId, model.model, model.effort ?? null] } : payload
+    return this.ownerAsks.autoSave(botId, messageId, from, JSON.stringify([request.kind, request.destination, identity]), label, memory, limit)
   }
 
   /** An ask turn `from` may act on: one the owner set in motion, any ask assigned to the bot; any other, its binding. */
@@ -11335,14 +11342,23 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     if (!strict) return { operation: 'continue' }
     if (status === 'uncertain')
       throw new Error(`Run ${runId} was cut off while a tool call may have been running, so a bot does not start it again. Ask your owner to open the thread and press Continue: it shows what may have run.`)
-    const stopped = stoppedSince || ((status === 'interrupted' || status === 'cancelled') && (cause === 'user' || cause === 'launcher'))
-    if (stopped && !owner && !restart) {
-      const job = this.store.latestJobOn(botId, threadId)
-      throw new Error(`Run ${runId} was stopped, so only your owner restarts this work. Ask them with question_ask, giving a choice that carries restart: ["${job?.id ?? '<job id>'}"]; their tap restarts exactly that job.`)
-    }
+    if (!owner && !restart) this.stopFence(botId, threadId, target)
     // A restart the owner tapped starts the thread again after exactly the run the choice checked (`fence`): the Run
     // Engine refuses it if any run came after that one meanwhile, whatever started it.
     return { operation: 'continue', ...(restart && bound && !owner && target ? { fence: bound.run } : {}) }
+  }
+
+  /**
+   * Refuses work sent to `threadId` when its newest run was stopped (by a person, or by a Stop after it was admitted) and
+   * nothing runs there now: only the owner restarts it, with their own message or a restart choice they tap.
+   */
+  private stopFence(botId: string, threadId: string, target: OwnerAskTarget | undefined): void {
+    const last = target?.active ? undefined : target?.last
+    if (!last) return
+    const { runId, status, cause, stoppedSince } = last
+    if (!(stoppedSince || ((status === 'interrupted' || status === 'cancelled') && (cause === 'user' || cause === 'launcher')))) return
+    const job = this.store.latestJobOn(botId, threadId)
+    throw new Error(`Run ${runId} was stopped, so only your owner restarts this work. Ask them with question_ask, giving a choice that carries restart: ["${job?.id ?? '<job id>'}"]; their tap restarts exactly that job.`)
   }
 
   /** Why a turn may not act on work it was not given (`ask`, when it named one), and the step open to it instead. */
@@ -11443,6 +11459,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       // (their tap, a wake, a notice, a schedule, another of their bots' message) under their original request, with no
       // second word from them, in whatever words the work needs. Never a chain that outside input started.
       const mayStart = owner || scope.ownerRooted
+      // Only the owner's own message, or their tap on a restart choice naming the thread, goes past their Stop there.
+      if (input.kind === 'send' && !owner && !scope.restarts.has(input.destination)) this.stopFence(botId, input.destination, input.target)
       return this.ownerAsks.reserve({ ...input, ask, mayStart, botId, from, caller, limit, workEnded })
     },
     unsavedSend: (botId, from, threadId, target) => {
@@ -11518,10 +11536,12 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       return ask && this.ownerAsks.isCurrentThread(botId, ask, threadId) ? ask : undefined
     },
     remoteEnded: (botId, threadId, runId, status, stoppedBy) => {
-      const job = this.store.openJobOn(botId, threadId)
-      // The run that computer confirmed ended, and how: its notice is issued for exactly that run (`BotIssuedFor`).
-      if (job?.ownerAsk && this.ownerAsks.remoteRunMatches(botId, job.ownerAsk, threadId, runId))
-        this.stepJob(job, { status, title: job.title, runId, ...(status === 'stopped' && stoppedBy ? { stoppedBy } : {}) })
+      // The run that computer confirmed ended, and how: its notice is issued for exactly that run (`BotIssuedFor`). Each
+      // ask that shares the thread has its own job there, ended by its own run.
+      for (const job of this.store.openJobsOn(threadId)) {
+        if (job.botId === botId && job.ownerAsk && this.ownerAsks.remoteRunMatches(botId, job.ownerAsk, threadId, runId))
+          this.stepJob(job, { status, title: job.title, runId, ...(status === 'stopped' && stoppedBy ? { stoppedBy } : {}) })
+      }
     },
     item: (botId, from, input) => {
       const scope = this.assignedOwnerWork(botId, from)
@@ -14059,7 +14079,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       return { to: target.name, held: { holdId: same.holdId }, replayed: true, joined: true }
     }
     if (pastLimit) {
-      const hold = this.store.holdChainStep(botId, 'message', { to: target.botId, toName: target.name, message, sender, messageId, budgetFrom } satisfies HeldBotMessage, heldMessageId(messageId))
+      const hold = this.store.holdChainStep(botId, 'message', { to: target.botId, toName: target.name, message, sender, messageId, budgetFrom, ...(this.webhookRooted(row) ? { webhookRooted: true as const } : {}) } satisfies HeldBotMessage, heldMessageId(messageId))
       this.changed({ botId })
       return { to: target.name, held: { holdId: hold.holdId } }
     }
@@ -14070,9 +14090,11 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     }
     const activationId = newActivationId()
     // A handoff moves the ask's assignment in the transaction that delivers the message, so the sender's own launch and
-    // the recipient's never both happen; the recipient's turn is held to the device the owner tapped from.
-    const device = input.handoff !== undefined ? this.deviceOfId(botId, from) : undefined
-    if (device?.readOnly) throw new BotEngineError('invalid_params', `This turn only reads your owner's threads, so it can't hand an ask on. Nothing was sent.`)
+    // the recipient's never both happen. The recipient's turn is held to the device the sender's turn is held to (the one
+    // the owner wrote or tapped from), whatever the message, and to a webhook chain's limits when one sent it.
+    const device = this.deviceOfId(botId, from)
+    const webhookRooted = this.webhookRooted(row)
+    if (input.handoff !== undefined && device?.readOnly) throw new BotEngineError('invalid_params', `This turn only reads your owner's threads, so it can't hand an ask on. Nothing was sent.`)
     let handed: string | undefined
     const refused = this.store.db.transaction(() => {
       if (input.handoff !== undefined) {
@@ -14092,7 +14114,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
           throw new BotEngineError('queue_full', `${target.name} has too many messages waiting, so nothing was sent and the ask is still yours. Tell your owner, or hand it on again once ${target.name} has caught up.`)
         return undefined
       }
-      return this.deliverBotMessageInTx(botId, target.botId, sender, message, activationId, messageId)
+      return this.deliverBotMessageInTx(botId, target.botId, sender, message, activationId, messageId, { ...(device ? { device } : {}), ...(webhookRooted ? { webhookRooted: true as const } : {}) })
     })
     if (refused) throw new BotEngineError(refused.code, `${target.name} can't take messages now. Nothing was sent: tell your owner instead.`)
     this.changed({ botId: target.botId })
@@ -14297,13 +14319,13 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * Posts a bot's message in `to`'s chat, labelled as the sender's, and queues the chat turn that reads it, under
    * `messageId`; nothing more when a message under that id was delivered already.
    */
-  private deliverBotMessageInTx(botId: string, to: string, sender: BotMessageSender, message: string, activationId: string, messageId: string = randomUUID(), elsewhere?: { device: BotOwnerTurn; computer?: string }): BotEngineError | undefined {
+  private deliverBotMessageInTx(botId: string, to: string, sender: BotMessageSender, message: string, activationId: string, messageId: string = randomUUID(), elsewhere?: { device?: BotOwnerTurn; computer?: string; webhookRooted?: true }): BotEngineError | undefined {
     if (this.store.activationByKey(botMessageKey(botId, messageId))) return undefined
     // The turn this message starts is told when an answer from it would be past the exchange's limit.
     const last = this.pastExchangeLimit(Math.max(1, sender.chain) + 1)
     // From a bot of another computer: held to that computer's limit here, and told where it came from.
     const input = botMessageInput({ fromName: sender.name, message, last, limit: this.guardrails().botExchangeLimit, ...(elsewhere?.computer ? { computer: elsewhere.computer } : {}) })
-    const error = this.queueChatInTx(to, botMessageKey(botId, messageId), input, activationId, elsewhere?.device, { fromBot: sender })
+    const error = this.queueChatInTx(to, botMessageKey(botId, messageId), input, activationId, elsewhere?.device, { fromBot: sender, ...(elsewhere?.webhookRooted ? { webhookRooted: true as const } : {}) })
     // The owner reads it in the receiving bot's chat, labelled as the sender's.
     if (!error) this.chat.post({ id: botMessageRowId(botId, messageId), botId: to, author: 'bot', kind: 'notice', text: botMessageRowText(sender.name, message), lane: 'chat' })
     return error
@@ -14392,7 +14414,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       if (!this.store.settleChainHold(hold.holdId, 'continued')) return false
       // Under the id the send was held with, so a retry of that send finds it delivered.
       // The owner's Continue starts the exchange again: what it sends is the first message of a new one.
-      const refused = this.deliverBotMessageInTx(hold.botId, target.botId, { ...message.sender, chain: 1 }, message.message, activationId, message.messageId)
+      const refused = this.deliverBotMessageInTx(hold.botId, target.botId, { ...message.sender, chain: 1 }, message.message, activationId, message.messageId, message.webhookRooted ? { webhookRooted: true } : undefined)
       if (refused) throw new BotEngineError(refused.code, `${target.name} can't take messages now.`)
       return true
     })

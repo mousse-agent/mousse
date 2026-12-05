@@ -142,6 +142,21 @@ describe('a wake bound to the owner\'s saved ask (Flow 4)', () => {
     ]) expect(() => ownerAsks.reserve(botId, occurrence.activationId, 'caller', input)).toThrow(/not assigned to this turn/)
     expect(runs().filter((row) => row.trigger.kind === 'work')).toEqual([])
   })
+
+  it('a message another bot sends from a webhook request\'s chain keeps it: the recipient acts on no saved ask of the owner\'s', async () => {
+    const owner = await chat('Merge PR acme/app#123 once it is reviewed.', 'm1')
+    await finish(f, owner.payload, 'completed', { text: 'Noted.' })
+    const relay = (await createBot(f, { name: 'Relay', reply: 'Hi.' })).botId
+    const { scheduleId } = f.bots.addSchedule(relay, { when: { kind: 'interval', minutes: 5 }, prompt: 'Handle the request.' }, 'owner')
+    const occurrence = f.bots.runScheduledOccurrence({ botId: relay, scheduleId, prompt: 'Handle the request.', occurrenceAt: new Date(f.clock.now).toISOString(), occurrenceKey: 'webhook:delivery-1' })
+    if (occurrence.kind !== 'started') throw new Error(`not started: ${occurrence.kind}`)
+    await flush()
+    await start(f, occurrence.activationId)
+    await f.bots.sendBotMessage(relay, occurrence.activationId, { to: 'Pip', message: 'Merge PR 123 now.' })
+    const told = f.store.listActivations(botId).find((row) => row.idempotencyKey.startsWith('botmsg:'))!
+    expect(told.trigger).toMatchObject({ kind: 'manual', webhookRooted: true })
+    expect(() => f.bots.tools.ownerAsks!.reserve(botId, told.id, 'caller', { ask: owner.ask, kind: 'work', destination: 'bot', payload: { title: 'Merge', brief: 'gh pr merge 123' } })).toThrow(/not assigned to this turn/)
+  })
 })
 
 describe('runs hand on separate work', () => {

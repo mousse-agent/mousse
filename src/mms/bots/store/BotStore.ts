@@ -2366,8 +2366,7 @@ export class BotStore {
       const mine = row.ownerAsk && newest?.ownerAsk && newest.ownerAsk !== row.ownerAsk
         ? this.get('SELECT * FROM bot_jobs WHERE bot_id = ? AND thread_id = ? AND owner_ask_id = ? AND ended_at IS NULL', row.botId, row.threadId, row.ownerAsk)
         : undefined
-      if (mine) return jobOf(mine)
-      const open = row.ownerAsk && newest?.ownerAsk && newest.ownerAsk !== row.ownerAsk ? undefined : newest
+      const open = mine ? jobOf(mine) : row.ownerAsk && newest?.ownerAsk && newest.ownerAsk !== row.ownerAsk ? undefined : newest
       const now = this.now()
       const device = row.device ? JSON.stringify(deviceToSave(row.device)) : null
       // A job keeps the owner's ask it was opened for.
