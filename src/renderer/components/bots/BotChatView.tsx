@@ -1398,6 +1398,28 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
     held.height = element.scrollHeight
     if (!held.heading) setAway(!held.atEnd)
   }, [openExchanges, expandedMessages])
+  // Anything that changes size after it is drawn (approval cards below the chat narrowing it, an image or applet loading
+  // in a message) moves the end without a scroll: a reader at the end stays there, one who scrolled up stays put.
+  useLayoutEffect(() => {
+    const element = transcript.current
+    if (!element || typeof ResizeObserver === 'undefined') return
+    const sizes = new ResizeObserver(() => {
+      const held = anchor.current
+      if (!held.atEnd || held.landing) return
+      if (element.scrollHeight - element.scrollTop - element.clientHeight >= 1) element.scrollTop = element.scrollHeight
+      held.height = element.scrollHeight
+    })
+    sizes.observe(element)
+    for (const child of element.children) sizes.observe(child)
+    const rows = new MutationObserver((changes) => {
+      for (const change of changes) {
+        change.addedNodes.forEach((node) => { if (node instanceof Element) sizes.observe(node) })
+        change.removedNodes.forEach((node) => { if (node instanceof Element) sizes.unobserve(node) })
+      }
+    })
+    rows.observe(element, { childList: true })
+    return () => { rows.disconnect(); sizes.disconnect() }
+  }, [])
   const toEnd = () => {
     const element = transcript.current
     if (element?.scrollTo) element.scrollTo({ top: element.scrollHeight, behavior: 'smooth' })
