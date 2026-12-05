@@ -194,6 +194,37 @@ describe('MediaStreamRegistry', () => {
     expect((await registry.handleRequest(new Request(thumbnail, { method: 'HEAD' }))).status).toBe(404)
   })
 
+  it('at the limit pushes out the video used longest ago, never one a player is reading', async () => {
+    const registry = new MediaStreamRegistry(4)
+    const payload = makePayload(64)
+    const status = async (url: string) => (await registry.handleRequest(new Request(url, { method: 'HEAD' }))).status
+    const urls = Array.from({ length: 64 }, () => registerBuffer(registry, payload).url)
+    // A player reads the first; every other one is asked for after it, the second one last.
+    const playing = (await registry.handleRequest(new Request(urls[0]))).body!.getReader()
+    await playing.read()
+    for (const url of [...urls.slice(2), urls[1]]) await status(url)
+
+    registerBuffer(registry, payload)
+    expect(await Promise.all([urls[0], urls[1], urls[2], urls[3]].map(status))).toEqual([200, 200, 404, 200])
+    expect((await playing.read()).done).toBe(false)
+  })
+
+  it('opens no new video when every open one is being read', async () => {
+    const registry = new MediaStreamRegistry(4)
+    const payload = makePayload(64)
+    const players = []
+    for (let index = 0; index < 64; index++) {
+      const { url } = registerBuffer(registry, payload)
+      const player = (await registry.handleRequest(new Request(url))).body!.getReader()
+      await player.read()
+      players.push(player)
+    }
+    expect(() => registerBuffer(registry, payload)).toThrow('Too many videos are playing')
+    // One player let go: its stream can be pushed out again.
+    await players[0].cancel()
+    expect(() => registerBuffer(registry, payload)).not.toThrow()
+  })
+
   it('returns 200 with empty body for a 0-byte video file', async () => {
     const registry = new MediaStreamRegistry(16)
     const readPiece = vi.fn()
