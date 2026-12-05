@@ -1,6 +1,7 @@
 import { lstat, readdir, rm, rmdir, unlink } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { assertLifecyclePathAsync } from '../lifecycle/ResourceLifecycleStore'
+import { walkOwnedContentAsync } from '../lifecycle/verifiedDelete'
 
 /**
  * Ignored content in a thread's worktree, as storage cleanup judges it before retiring the worktree.
@@ -90,7 +91,9 @@ export function sizeText(bytes: number): string {
 /**
  * Deletes the rebuildable `folders` (relative to `root`, from {@link rebuildableFolders}). Links are never followed: a
  * folder that is a link or junction loses only the link, and a link inside a folder only itself. Every folder above one
- * must be a real folder inside `root`.
+ * must be a real folder inside `root`. Before a folder goes, the verified walk (`walkOwnedContentAsync`) lists it without
+ * reading any file: it refuses to cross onto another drive or mount, and a repository found in it (a `.git` at any depth)
+ * is not something a build makes again. Either refuses the delete with nothing removed, so the caller keeps the worktree.
  */
 export async function removeRebuildableFoldersAsync(root: string, folders: readonly string[]): Promise<void> {
   for (const folder of folders) {
@@ -104,6 +107,9 @@ export async function removeRebuildableFoldersAsync(root: string, folders: reado
       continue
     }
     if (!stat.isDirectory()) continue
+    const entries = await walkOwnedContentAsync(path, false, { digests: false, otherLinks: true, limits: { entries: Infinity, fileBytes: Infinity, bytes: Infinity } })
+    const repository = entries.find((entry) => entry.path.split('/').includes('.git'))
+    if (repository) throw new Error(`${folder}/${repository.path} is another repository, which cannot be rebuilt`)
     await rm(path, { recursive: true, force: true, maxRetries: 3 })
   }
 }

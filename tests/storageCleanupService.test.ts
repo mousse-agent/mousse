@@ -1926,13 +1926,14 @@ describe('what keeps a worktree under the live rules', () => {
     writeFileSync(join(f.worktree, '.task-notes.json'), '{"tier":5}\r\n')
     mkdirSync(join(f.worktree, 'tmp', 'deep'), { recursive: true }); writeFileSync(join(f.worktree, 'tmp', 'deep', 'notes.txt'), 'scratch')
     const dependency = join(f.worktree, 'node_modules', 'pkg', 'node_modules', 'dep'); mkdirSync(dependency, { recursive: true }); writeFileSync(join(dependency, 'index.js'), 'module.exports = 1\n')
-    // A dependency installed from Git is a repository of its own; inside a rebuildable folder it keeps nothing.
-    const fromGit = join(f.worktree, 'node_modules', 'from-git'); mkdirSync(fromGit, { recursive: true }); git(fromGit, ['init', '-q'])
     age(f)
   }
 
   it('retires a worktree with only small ignored files and rebuildable folders; Restore from the trash brings all of it back', async () => {
     const f = fixture(); setPolicy(f, inactive()); ignoredTree(f)
+    // A dependency installed from Git is a repository of its own: it does not keep the worktree from the trash, where
+    // nothing is deleted until the trash looks again.
+    const fromGit = join(f.worktree, 'node_modules', 'from-git'); mkdirSync(fromGit, { recursive: true }); git(fromGit, ['init', '-q']); age(f)
     expect(item(await f.service.run('manual'))).toMatchObject({ outcome: 'removed' })
     expect(existsSync(f.worktree)).toBe(false)
     await new ThreadWorkspaceManager(f.location).restore(f.repo)
@@ -1955,6 +1956,19 @@ describe('what keeps a worktree under the live rules', () => {
     expect(readFileSync(join(f.worktree, '.task-notes.json'), 'utf8')).toBe('{"tier":5}\r\n')
     expect(readFileSync(join(f.worktree, 'tmp', 'deep', 'notes.txt'), 'utf8')).toBe('scratch')
     expect(existsSync(join(f.worktree, 'node_modules'))).toBe(false)
+  }, 120_000)
+
+  it('leaves a worktree whole in the trash when a folder that looks rebuildable holds a repository, and Restore brings it all back', async () => {
+    const f = fixture(); setPolicy(f, inactive())
+    appendFileSync(join(f.repo, '.git', 'info', 'exclude'), 'out/\n')
+    const repository = join(f.worktree, 'out', 'tool'); mkdirSync(repository, { recursive: true }); git(repository, ['init', '-q']); writeFileSync(join(repository, 'work.txt'), 'only copy'); age(f)
+    expect(item(await f.service.run('manual'))).toMatchObject({ outcome: 'removed' })
+    const { trashPath } = JSON.parse(readFileSync(manifestPath(f), 'utf8'))
+    f.clockState.offset += 2 * HOUR
+    expect((await f.service.run('manual')).items.find((entry) => entry.rule === 'trash')).toMatchObject({ outcome: 'kept', threadId: 'task', reason: expect.stringContaining('out/tool/.git is another repository') })
+    expect(readFileSync(join(trashPath, 'out', 'tool', 'work.txt'), 'utf8')).toBe('only copy')
+    await new ThreadWorkspaceManager(f.location).restore(f.repo)
+    expect(readFileSync(join(f.worktree, 'out', 'tool', 'work.txt'), 'utf8')).toBe('only copy')
   }, 120_000)
 
   it('keeps the small ignored files before the move, so Restore brings them back even when the folder in the trash is gone', async () => {
