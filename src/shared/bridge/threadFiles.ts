@@ -2,10 +2,9 @@
  * Files another of the user's devices (a paired phone or computer) sends with a message to a thread here: documents,
  * text, code, data, archives and short videos, beside the images a message already carries. They go up as the routed
  * send's `files` value (`orchestrator.send` version 11, `queue.enqueue` version 4; videos from `ROUTED_VIDEO_FILES_SINCE`),
- * staged like images when large, and are written to
- * the thread's attachment folder, where a file pasted into the thread's composer is kept too. The message then names
- * each one by its path in an `[Attached files: …]` marker (`attachedFilesMarker.ts`), as a file attached here does, so
- * the thread's agent reads it the same way. No Node imports: `net.info` and the phone spec read these too.
+ * staged like images when large, and are written to the thread's attachment folder, where a file pasted into the
+ * thread's composer is kept too. The message then names each one by its path in an `[Attached files: …]` marker
+ * (`attachedFilesMarker.ts`), as a file attached here does, so the thread's agent reads it the same way. No Node imports: `net.info` and the phone spec read these too.
  */
 
 /** The key of a routed send that carries files. */
@@ -13,7 +12,7 @@ export const ROUTED_FILES_KEY = 'files'
 /** The row versions that added `files`. */
 export const ROUTED_FILES_SINCE = { 'orchestrator.send': 11, 'queue.enqueue': 4 } as const
 /**
- * The row versions from which `files` may hold videos (`THREAD_VIDEO_EXTENSIONS`). The keys are the same; an older owner
+ * The row versions from which `files` may hold videos (MP4, M4V, MOV, WebM, OGV). The keys are the same; an older owner
  * refuses a video as `file_unsupported`, so a sender offers one only to an owner at these versions.
  */
 export const ROUTED_VIDEO_FILES_SINCE = { 'orchestrator.send': 12, 'queue.enqueue': 5 } as const
@@ -42,12 +41,6 @@ export const THREAD_ATTACHMENTS_THREAD = /^[A-Za-z0-9_-]{1,128}$/
  */
 export type ThreadFileKind = 'pdf' | 'zip' | 'ole' | 'rtf' | 'gzip' | '7z' | 'tar' | 'text' | 'mp4' | 'mov' | 'webm' | 'ogg'
 
-/**
- * The video extensions, short screen recordings above all. They share the limits of every other file (`THREAD_FILES_MAX_BYTES`
- * for a message, and the size a device reads back): there is no streaming.
- */
-export const THREAD_VIDEO_EXTENSIONS = ['mp4', 'm4v', 'mov', 'webm', 'ogv'] as const
-
 const kinds = (kind: ThreadFileKind, extensions: string): Record<string, ThreadFileKind> =>
   Object.fromEntries(extensions.split(' ').map((extension) => [extension, kind]))
 
@@ -63,6 +56,7 @@ export const THREAD_FILE_TYPES: Readonly<Record<string, ThreadFileKind>> = {
   ...kinds('gzip', 'gz tgz'),
   ...kinds('7z', '7z'),
   ...kinds('tar', 'tar'),
+  // Short videos, screen recordings above all, within the same limits as every other file: there is no streaming.
   ...kinds('mp4', 'mp4 m4v'),
   ...kinds('mov', 'mov'),
   ...kinds('webm', 'webm'),
