@@ -4626,7 +4626,9 @@ export function registerGuiIpc(
     guiMms.request('providers.getUsage')
   )
   registerHandler('providers:usageSlots', async () => guiMms.request('providers.usageSlots'))
-  registerHandler('providers:limitTrends', async (_e, range: LimitTrendRange) => guiMms.request('providers.limitTrends', { range }))
+  // With `node`, another computer's trends, through the routed row (`routed.providers.limitTrends`).
+  registerHandler('providers:limitTrends', async (_e, range: LimitTrendRange, node?: unknown) =>
+    guiMms.request('providers.limitTrends', { range, ...(typeof node === 'string' && node ? { node } : {}) }))
   registerHandler('providers:watchUsage', async (_e, providerId: string) => guiMms.request('providers.watchUsage', { providerId }))
   registerHandler('usage:history', async (_e, request: UsageHistoryRequest) => guiMms.request('usage.history', request))
   registerHandler('providers:useLimitReset', async (_e, request: { providerId: string; creditId?: string }) =>

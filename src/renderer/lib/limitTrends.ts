@@ -1,4 +1,4 @@
-import type { LimitTrendRange, LimitTrendWindow } from '../../shared/limitTrends'
+import type { LimitTrend, LimitTrendRange, LimitTrendWindow, LimitTrendWindowId } from '../../shared/limitTrends'
 
 const MINUTE = 60_000
 const HOUR = 60 * MINUTE
@@ -50,4 +50,44 @@ export function trendValues(window: Pick<LimitTrendWindow, 'id' | 'points'>, sta
     values.push(value)
   }
   return values
+}
+
+/** A reply from another computer that is not a list of limit trends: shown as unreadable, never drawn. */
+export class LimitTrendsReplyError extends Error {
+  override name = 'LimitTrendsReplyError'
+}
+
+const WINDOW_IDS: readonly LimitTrendWindowId[] = ['five_hour', 'seven_day']
+const isRecord = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value)
+const fail = (why: string): never => { throw new LimitTrendsReplyError(why) }
+const finite = (value: unknown): number => (typeof value === 'number' && Number.isFinite(value) ? value : fail('Bad number'))
+const text = (value: unknown, max: number): string => (typeof value === 'string' && value.length <= max ? value : fail('Bad text'))
+const list = (value: unknown, max: number): unknown[] => (Array.isArray(value) && value.length <= max ? value : fail('Bad list'))
+
+/** Checks another computer's limit trends field by field and keeps only what the chart draws. */
+export function parseLimitTrends(value: unknown): LimitTrend[] {
+  if (!isRecord(value)) fail('Not an object')
+  return list((value as Record<string, unknown>).trends, 500).map((trend): LimitTrend => {
+    if (!isRecord(trend)) fail('Bad trend')
+    const row = trend as Record<string, unknown>
+    return {
+      id: text(row.id, 512),
+      label: text(row.label, 512),
+      windows: list(row.windows, WINDOW_IDS.length).map((entry): LimitTrendWindow => {
+        if (!isRecord(entry)) fail('Bad window')
+        const window = entry as Record<string, unknown>
+        const id = WINDOW_IDS.find((candidate) => candidate === window.id) ?? fail('Bad window')
+        return {
+          id,
+          label: text(window.label, 256),
+          points: list(window.points, 50_000).map((point): [number, number] => {
+            const [at, used] = list(point, 2)
+            return [finite(at), finite(used)]
+          }),
+          resets: list(window.resets, 50_000).map(finite),
+          ...(window.nextReset === undefined ? {} : { nextReset: finite(window.nextReset) })
+        }
+      })
+    }
+  })
 }

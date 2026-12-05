@@ -639,6 +639,11 @@
     "digest": "d0958f14ecb183be",
     "security": "6f4539c345ae2836"
   },
+  "providers.limitTrends": {
+    "version": 1,
+    "digest": "df46d24a9d441c13",
+    "security": "2455464eaace895f"
+  },
   "providers.local.checkTools": {
     "version": 1,
     "digest": "637569c737339148",

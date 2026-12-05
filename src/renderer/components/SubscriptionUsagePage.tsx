@@ -6,6 +6,8 @@ import { UsageTabs, readUsageTab, rememberUsageTab, type UsageTab } from './Usag
 import { UsageLimitTrends } from './UsageLimitTrends'
 import { paceRemaining } from '../lib/usagePace'
 import type { LimitTrend, LimitTrendRange } from '../../shared/limitTrends'
+import { LimitTrendsReplyError, parseLimitTrends } from '../lib/limitTrends'
+import { machineStatusLabel } from '../lib/storageUsage'
 import { AlertTriangle, ExternalLink, RefreshCw } from '../lib/icons'
 import { useComputers } from '../lib/computers'
 import {
@@ -406,6 +408,12 @@ export function SubscriptionUsageView({ usage, loading, failed, now, computers, 
   </section>
 }
 
+/** Why another computer's limit trends could not be read: its Mousse has no routed read yet, or the History tab's words. */
+const OUTDATED = 'outdated'
+function trendFailure(error: unknown): string {
+  if ((error as { code?: unknown } | null)?.code === 'computer_outdated') return OUTDATED
+  return error instanceof LimitTrendsReplyError ? 'Sent an unreadable reply' : machineStatusLabel(error)
+}
 // What the page asks of the app, defined once so the cards and rows they reach keep their props.
 const manageUsage = (url: string) => void window.mousse.providers.openLoginUrl(url)
 const saveProxyKey: SaveProxyKey = (providerId, key) => window.mousse.providers.setUsageProxyKey(providerId, key)
@@ -442,20 +450,24 @@ export function SubscriptionUsagePage({ onClose }: { onClose: () => void }) {
   const rememberHistoryAgents = useCallback((agents: readonly UsageAgentId[]) => {
     setHistoryAgents((current) => agents.every((agent) => current.includes(agent)) ? current : [...new Set([...current, ...agents])])
   }, [])
-  const trendsHere = effective === THIS_COMPUTER || effective === ALL_COMPUTERS
-  const [trendRead, setTrendRead] = useState<{ range: LimitTrendRange; trends: LimitTrend[]; failed?: true } | null>(null)
-  // A read of the usage keeps new limit readings: the trends are read again once none is running.
-  const busy = loading || reading.size > 0
+  // This computer's trends, or with another computer picked, that computer's own (its routed `providers.limitTrends`).
+  // All computers shows this computer's alone.
+  const trendNode = effective === THIS_COMPUTER || effective === ALL_COMPUTERS ? undefined : effective
+  const trendSource = trendNode ?? THIS_COMPUTER
+  const [trendRead, setTrendRead] = useState<{ source: string; range: LimitTrendRange; trends: LimitTrend[]; failed?: string } | null>(null)
+  // A read of this computer's usage keeps new limit readings: its trends are read again once none is running.
+  const busy = !trendNode && (loading || reading.size > 0)
   useEffect(() => {
-    if (tab !== 'limits' || !trendsHere || busy) return
+    if (tab !== 'limits' || busy) return
     let current = true
-    void Promise.resolve(window.mousse.providers.limitTrends?.(trendRange))
-      .then((reply) => {
-        if (current) setTrendRead({ range: trendRange, trends: Array.isArray(reply?.trends) ? reply.trends : [] })
-      })
-      .catch(() => { if (current) setTrendRead({ range: trendRange, trends: [], failed: true }) })
+    const read = trendNode
+      ? window.mousse.providers.limitTrends(trendRange, trendNode).then(parseLimitTrends)
+      : Promise.resolve(window.mousse.providers.limitTrends?.(trendRange)).then((reply) => (Array.isArray(reply?.trends) ? reply.trends : []))
+    void read
+      .then((trends) => { if (current) setTrendRead({ source: trendSource, range: trendRange, trends }) })
+      .catch((error: unknown) => { if (current) setTrendRead({ source: trendSource, range: trendRange, trends: [], failed: trendFailure(error) }) })
     return () => { current = false }
-  }, [tab, trendRange, trendsHere, busy])
+  }, [tab, trendRange, trendNode, trendSource, busy])
   // Each provider's read belongs to the latest run that asked for it: a newer read of the same provider
   // (Refresh all, or its own Refresh) makes an older one's answer stale; other providers' reads carry on.
   const generation = useRef(0)
@@ -596,7 +608,8 @@ export function SubscriptionUsagePage({ onClose }: { onClose: () => void }) {
     if (!hiddenClaude(provider)) addProvider(provider.id, provider.label)
   }
   if (providerFamily && !providers.has(providerFamily)) addProvider(providerFamily, providerFamily)
-  const currentTrends = trendsHere && trendRead?.range === trendRange ? trendRead.trends : []
+  const trendsShown = trendRead?.source === trendSource && trendRead.range === trendRange
+  const currentTrends = trendsShown ? trendRead.trends : []
   const scopedTrends = currentTrends.filter((trend) => !providerFamily || usageProviderFamily(trend.id) === providerFamily)
   const accountProviders = (usage?.providers ?? []).filter((provider) =>
     provider.accounts?.some((account) => scopedTrends.some((trend) => trend.id === `${provider.id}#${account.id}` || trend.id.startsWith(`${provider.id}#${account.id}#`)))
@@ -605,8 +618,11 @@ export function SubscriptionUsagePage({ onClose }: { onClose: () => void }) {
   const groupedTrends = scopedTrends.filter((trend) => !accountProviders.some((provider) => provider.id === trend.id))
   const accountTrends = accountProviders.length > 0 && groupedTrends.every((trend) => usageProviderFamily(trend.id) === usageProviderFamily(accountProviders[0]!.id))
   const unsupportedProvider = providerFamily && !historyAgent ? providers.get(providerFamily) : undefined
-  const emptyTrends = !trendsHere ? 'Limit trends are only available on the computer that recorded them'
-    : trendRead?.failed ? 'Couldn’t read limit trends' : 'No limit readings yet'
+  const trendComputer = others.find((other) => other.id === trendNode)?.name ?? 'that computer'
+  const trendFailed = trendsShown ? trendRead.failed : undefined
+  const emptyTrends = trendFailed === OUTDATED ? `Update Mousse on ${trendComputer} to see its limit trends here.`
+    : trendFailed && trendNode ? `Couldn’t read limit trends. ${trendComputer}: ${trendFailed.toLowerCase()}.`
+      : trendFailed ? 'Couldn’t read limit trends' : 'No limit readings yet'
   return <SubscriptionUsageView
     usage={usage}
     loading={loading}
@@ -649,7 +665,7 @@ export function SubscriptionUsagePage({ onClose }: { onClose: () => void }) {
       trends={groupedTrends}
       range={trendRange}
       empty={emptyTrends}
-      loading={trendsHere && trendRead?.range !== trendRange}
+      loading={!trendsShown}
       accounts={!!accountTrends}
       {...(computers && effective === ALL_COMPUTERS ? { source: selfName } : {})}
     />}
