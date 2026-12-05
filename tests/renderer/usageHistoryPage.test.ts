@@ -11,7 +11,7 @@ import { USAGE_AGENT_LABELS, type UsageAgentId, type UsageHistoryRequest, type U
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
-const { SubscriptionUsagePage } = await import('../../src/renderer/components/SubscriptionUsagePage')
+const { SubscriptionUsagePage, USAGE_REFRESH_MS } = await import('../../src/renderer/components/SubscriptionUsagePage')
 const { useAppStore } = await import('../../src/renderer/stores/appStore')
 const { useComputersStore, NO_COMPUTERS } = await import('../../src/renderer/lib/computers')
 
@@ -307,6 +307,41 @@ describe('history across computers', () => {
     expect(q('[data-testid="usage-limit-trends"]')?.textContent).not.toContain('only')
   })
 
+  it("one computer picked on Limits: leaves out a provider-wide trend whose accounts that computer charts, by its own sign-ins", async () => {
+    computers(['nod_laptop', 'Laptop'])
+    limitTrends.mockImplementation(async (_range: string, node?: string) => (node === 'nod_laptop'
+      ? { trends: [kept(50)[0]!, { ...kept(30)[0]!, id: 'claude-subscription#work', label: 'Claude subscription · work' }], accounts: ['claude-subscription'] }
+      : { trends: kept(30) }) as never)
+    await render()
+    await click(tab('Limits'))
+    await pick('usage-computer', 'Laptop')
+    // One series left, the account's: drawn on its own, not averaged with the provider-wide one.
+    const chart = q('[data-testid="usage-limit-trends"]')!.textContent!
+    expect(chart).not.toContain('Average left across')
+    expect(chart).toContain('Even pace')
+  })
+
+  it("one computer picked on Limits: reads that computer's trends again every five minutes while Limits shows", async () => {
+    computers(['nod_laptop', 'Laptop'])
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    try {
+      await render()
+      await click(tab('Limits'))
+      await pick('usage-computer', 'Laptop')
+      const reads = () => limitTrends.mock.calls.filter(([, node]) => node === 'nod_laptop').length
+      const before = reads()
+      expect(before).toBeGreaterThan(0)
+      await act(async () => { vi.advanceTimersByTime(USAGE_REFRESH_MS) })
+      await settle()
+      expect(reads()).toBe(before + 1)
+      await click(tab('History'))
+      await act(async () => { vi.advanceTimersByTime(USAGE_REFRESH_MS) })
+      await settle()
+      expect(reads()).toBe(before + 1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
   it("one computer picked on Limits: says to update Mousse there when its Mousse has no limit trends to send, or why it can't read them", async () => {
     computers(['nod_old', 'Old desktop'], ['nod_shy', 'Shy box'], ['nod_odd', 'Odd box'])
     limitTrends.mockImplementation(async (_range: string, node?: string) => {

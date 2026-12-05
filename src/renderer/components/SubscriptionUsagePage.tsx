@@ -5,7 +5,7 @@ import { USAGE_AGENT_LABELS, type UsageAgentId } from '../../shared/usageHistory
 import { UsageTabs, readUsageTab, rememberUsageTab, type UsageTab } from './UsageTabs'
 import { UsageLimitTrends } from './UsageLimitTrends'
 import { paceRemaining } from '../lib/usagePace'
-import type { LimitTrend, LimitTrendRange } from '../../shared/limitTrends'
+import { accountTrendProviders, type LimitTrend, type LimitTrendRange } from '../../shared/limitTrends'
 import { LimitTrendsReplyError, parseLimitTrends } from '../lib/limitTrends'
 import { machineStatusLabel } from '../lib/storageUsage'
 import { AlertTriangle, ExternalLink, RefreshCw } from '../lib/icons'
@@ -454,20 +454,27 @@ export function SubscriptionUsagePage({ onClose }: { onClose: () => void }) {
   // All computers shows this computer's alone.
   const trendNode = effective === THIS_COMPUTER || effective === ALL_COMPUTERS ? undefined : effective
   const trendSource = trendNode ?? THIS_COMPUTER
-  const [trendRead, setTrendRead] = useState<{ source: string; range: LimitTrendRange; trends: LimitTrend[]; failed?: string } | null>(null)
+  const [trendRead, setTrendRead] = useState<{ source: string; range: LimitTrendRange; trends: LimitTrend[]; accounts?: string[]; failed?: string } | null>(null)
   // A read of this computer's usage keeps new limit readings: its trends are read again once none is running.
   const busy = !trendNode && (loading || reading.size > 0)
+  // Another computer's trends are read again on the page's own refresh cadence while Limits shows them.
+  const [trendTick, setTrendTick] = useState(0)
+  useEffect(() => {
+    if (tab !== 'limits' || !trendNode) return
+    const timer = setInterval(() => setTrendTick((tick) => tick + 1), USAGE_REFRESH_MS)
+    return () => clearInterval(timer)
+  }, [tab, trendNode])
   useEffect(() => {
     if (tab !== 'limits' || busy) return
     let current = true
     const read = trendNode
       ? window.mousse.providers.limitTrends(trendRange, trendNode).then(parseLimitTrends)
-      : Promise.resolve(window.mousse.providers.limitTrends?.(trendRange)).then((reply) => (Array.isArray(reply?.trends) ? reply.trends : []))
+      : Promise.resolve(window.mousse.providers.limitTrends?.(trendRange)).then((reply) => ({ trends: Array.isArray(reply?.trends) ? reply.trends : [] }))
     void read
-      .then((trends) => { if (current) setTrendRead({ source: trendSource, range: trendRange, trends }) })
+      .then((reply) => { if (current) setTrendRead({ source: trendSource, range: trendRange, ...reply }) })
       .catch((error: unknown) => { if (current) setTrendRead({ source: trendSource, range: trendRange, trends: [], failed: trendFailure(error) }) })
     return () => { current = false }
-  }, [tab, trendRange, trendNode, trendSource, busy])
+  }, [tab, trendRange, trendNode, trendSource, busy, trendTick])
   // Each provider's read belongs to the latest run that asked for it: a newer read of the same provider
   // (Refresh all, or its own Refresh) makes an older one's answer stale; other providers' reads carry on.
   const generation = useRef(0)
@@ -611,12 +618,14 @@ export function SubscriptionUsagePage({ onClose }: { onClose: () => void }) {
   const trendsShown = trendRead?.source === trendSource && trendRead.range === trendRange
   const currentTrends = trendsShown ? trendRead.trends : []
   const scopedTrends = currentTrends.filter((trend) => !providerFamily || usageProviderFamily(trend.id) === providerFamily)
-  const accountProviders = (usage?.providers ?? []).filter((provider) =>
-    provider.accounts?.some((account) => scopedTrends.some((trend) => trend.id === `${provider.id}#${account.id}` || trend.id.startsWith(`${provider.id}#${account.id}#`)))
-  )
+  // Which providers chart their accounts one by one: by this computer's sign-ins, or by the other computer's own,
+  // which it names in its reply (this computer has none of them).
+  const accountProviders = trendNode
+    ? (trendsShown ? trendRead.accounts ?? [] : []).filter((id) => scopedTrends.some((trend) => trend.id.startsWith(`${id}#`)))
+    : accountTrendProviders(scopedTrends, usage?.providers ?? [])
   // Once a provider reports its accounts individually, its older provider-level reading would double-count them.
-  const groupedTrends = scopedTrends.filter((trend) => !accountProviders.some((provider) => provider.id === trend.id))
-  const accountTrends = accountProviders.length > 0 && groupedTrends.every((trend) => usageProviderFamily(trend.id) === usageProviderFamily(accountProviders[0]!.id))
+  const groupedTrends = scopedTrends.filter((trend) => !accountProviders.includes(trend.id))
+  const accountTrends = accountProviders.length > 0 && groupedTrends.every((trend) => usageProviderFamily(trend.id) === usageProviderFamily(accountProviders[0]!))
   const unsupportedProvider = providerFamily && !historyAgent ? providers.get(providerFamily) : undefined
   const trendComputer = others.find((other) => other.id === trendNode)?.name ?? 'that computer'
   const trendFailed = trendsShown ? trendRead.failed : undefined

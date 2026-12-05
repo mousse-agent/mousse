@@ -1,4 +1,4 @@
-import type { LimitTrend, LimitTrendRange, LimitTrendWindow, LimitTrendWindowId } from '../../shared/limitTrends'
+import type { LimitTrend, LimitTrendRange, LimitTrendsResponse, LimitTrendWindow, LimitTrendWindowId } from '../../shared/limitTrends'
 
 const MINUTE = 60_000
 const HOUR = 60 * MINUTE
@@ -65,9 +65,10 @@ const text = (value: unknown, max: number): string => (typeof value === 'string'
 const list = (value: unknown, max: number): unknown[] => (Array.isArray(value) && value.length <= max ? value : fail('Bad list'))
 
 /** Checks another computer's limit trends field by field and keeps only what the chart draws. */
-export function parseLimitTrends(value: unknown): LimitTrend[] {
+export function parseLimitTrends(value: unknown): Required<LimitTrendsResponse> {
   if (!isRecord(value)) fail('Not an object')
-  return list((value as Record<string, unknown>).trends, 500).map((trend): LimitTrend => {
+  const reply = value as Record<string, unknown>
+  const trends = list(reply.trends, 500).map((trend): LimitTrend => {
     if (!isRecord(trend)) fail('Bad trend')
     const row = trend as Record<string, unknown>
     return {
@@ -90,4 +91,5 @@ export function parseLimitTrends(value: unknown): LimitTrend[] {
       })
     }
   })
+  return { trends, accounts: reply.accounts === undefined ? [] : list(reply.accounts, 500).map((id) => text(id, 512)) }
 }
