@@ -139,7 +139,7 @@ export function routeLink(href: string, context?: { threadId?: string; projectId
     return true
   }
   if (route.kind === 'bot') {
-    if (route.messageId) openBotMessage(route.botId, route.messageId)
+    if (route.messageId) void openBotMessage(route.botId, route.messageId)
     else void useChatsStore.getState().openBot(route.botId)
     return true
   }

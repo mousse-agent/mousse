@@ -19,6 +19,8 @@ import { MathInline } from '../../markdown/math/MathView'
 import { readMathClass } from '../../markdown/math/math-markup'
 import { parseQualifiedId, qualifyId, unqualifyId } from '../../../shared/threadRef'
 import { useAppStore } from '../../stores/appStore'
+import { botIdHere, useSelfNode } from '../../lib/computers'
+import { openBotMessage } from '../../lib/botMessageLink'
 
 /**
  * Files a bot names in its chat: each path is a chip with the file's name (its full path on hover). A click opens it
@@ -130,6 +132,25 @@ export function useChatThreadId(threadId: string | undefined, botId: string | un
 }
 
 /**
+ * The bot an id in a chat's message names (a link to a bot or one of its messages, the sender of a bot's message), as
+ * this window names it. A bot of another computer writes the bots of its computer by their own ids there, which are
+ * `<bot's node>:<id>` here; an id that names its computer keeps it, and this computer's is named by its plain id. The
+ * owner's own message (`byOwner`) keeps its plain ids: the owner wrote them here, for this computer's bots.
+ */
+export function chatBotId(botId: string, chatBot: string | undefined, remote: boolean, byOwner: boolean, self: string | undefined): string {
+  const named = parseQualifiedId(botId)
+  if (named) return botIdHere(named.node, named.id, self)
+  const node = remote && !byOwner && chatBot ? parseQualifiedId(chatBot)?.node : undefined
+  return node ? botIdHere(node, botId, self) : botId
+}
+
+/** `chatBotId` with this computer's node, read only for a chat of another computer's bot or a qualified id. */
+export function useChatBotId(botId: string | undefined, chatBot: string | undefined, remote: boolean, byOwner: boolean): string | undefined {
+  const self = useSelfNode(botId !== undefined && (remote || parseQualifiedId(botId) !== undefined))
+  return botId === undefined ? undefined : chatBotId(botId, chatBot, remote, byOwner, self)
+}
+
+/**
  * A link in a bot's message: a file of this computer is its chip, a thread its chip too, a link the app refuses is
  * plain text. `byOwner`: the owner wrote it, not the bot.
  */
@@ -139,6 +160,7 @@ export function BotLink({ href: written, children, byOwner = false, ...props }: 
   const href = written && restoreMousseHref(written)
   const route = !path && href ? classifyLink(href) : undefined
   const threadId = useChatThreadId(route?.kind === 'thread' ? route.threadId : undefined, host?.botId, host?.remote === true, byOwner)
+  const botId = useChatBotId(route?.kind === 'bot' ? route.botId : undefined, host?.botId, host?.remote === true, byOwner)
   if (path) return <BotPathChip path={path} />
   if (!href || !route || route.kind === 'reject') return <span>{children}</span>
   // A bot of another computer links no file here.
@@ -151,8 +173,10 @@ export function BotLink({ href: written, children, byOwner = false, ...props }: 
   // A thread link is the same chip a thread's reply shows: the thread's title and live status.
   if (route.kind === 'thread') return <ThreadChip {...(host?.botId ? { botId: host.botId } : {})} threadId={threadId ?? route.threadId} label={threadLinkLabel(href, children)} />
   // One of the owner's bots tagged in it: that bot's face and name, which open its chat.
-  if (route.kind === 'bot' && !route.messageId) return <BotTag botId={route.botId}>{children}</BotTag>
-  return <a {...props} href={href} className="an-md-link" onClick={(event) => { event.preventDefault(); routeLink(href) }}>
+  if (route.kind === 'bot' && !route.messageId) return <BotTag botId={botId ?? route.botId}>{children}</BotTag>
+  // One message of a bot's chat: that bot as this window names it.
+  const follow = route.kind === 'bot' && route.messageId ? () => void openBotMessage(botId ?? route.botId, route.messageId!) : () => routeLink(href)
+  return <a {...props} href={href} className="an-md-link" onClick={(event) => { event.preventDefault(); follow() }}>
     <LinkLabel href={href}>{children}</LinkLabel>
   </a>
 }
