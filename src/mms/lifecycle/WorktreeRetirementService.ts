@@ -23,6 +23,7 @@ import type { ConversationBranch, ThreadAction } from '../../shared/threadAction
 import { READ_ONLY_GIT_ENV } from '../git/readOnlyGit'
 import { repoProgramEnv, withoutRepoProgramsAsync } from '../git/repoPrograms'
 import { gitRunError, LISTING_MAX_BUFFER, runGitProcess } from '../git/runGitProcess'
+import { IGNORED_LISTING_ARGS, parseIgnoredListing, rebuildableFolders, removeRebuildableFoldersAsync } from '../worktree/ignoredContent'
 import { renameFolderAsync } from './renameFolder'
 import { isIdNamedMousseBranch, isMousseBranchName, isValidBranchName } from '../../shared/mousseBranches'
 import { assertGitAllowedAsync, withOwnedBranches } from '../git/gitPolicy'
@@ -348,9 +349,10 @@ function rebuildWaits(why: string): Error {
   return new Error(`The rebuild waits: ${why.replace(/[.]$/, '')}.`)
 }
 /** The latest change time of anything in a folder, links not followed; `Infinity` when it is too large to tell. Never blocks. */
-async function newestChange(root: string): Promise<number> {
+async function newestChange(root: string, skip: ReadonlySet<string> = new Set()): Promise<number> {
   let newest = 0, seen = 0
   const walk = async (path: string, stat: Stats, depth: number): Promise<boolean> => {
+    if (depth > 0 && skip.has(relative(root, path).split(sep).join('/'))) return true
     if (++seen > 100_000 || depth > 64) return false
     newest = Math.max(newest, stat.mtimeMs, stat.ctimeMs)
     if (stat.isDirectory() && !stat.isSymbolicLink()) {
@@ -463,7 +465,14 @@ export class WorktreeRetirementService {
     if (!/^[a-f0-9]{64}$/.test(value.checkoutFingerprint) || !value.rootIdentity || !Object.values(value.rootIdentity).every(Number.isFinite) || value.sparse && (typeof value.sparse.patterns !== 'string' || typeof value.sparse.cone !== 'boolean')) throw new Error('Manifest reconstruction state is invalid')
     return value
   }
-  async prepare(input: RetirementInput): Promise<WorktreeReconstructionManifest> {
+  async prepare(input: RetirementInput, options: {
+    /**
+     * Ignored content does not refuse the retirement: rebuildable folders (`ignoredContent.ts`) are left out of the proof
+     * and deleted with the folder from the trash, and every other ignored file is kept first in a kept copy owned by the
+     * thread's journal, which a rebuild writes back. Storage cleanup's rules judged that content already.
+     */
+    keepIgnored?: boolean
+  } = {}): Promise<WorktreeReconstructionManifest> {
     // A rebuild that did not finish: the folder there is not the worktree, and its record is the only proof of it.
     if (this.rebuildUnfinished(input.taskId, input.worktreePath)) throw new Error('The worktree is being rebuilt; it is kept until the rebuild is finished')
     const identity = await this.inspectIdentity(input.worktreePath, input.branch, input.repositoryId)
@@ -485,7 +494,8 @@ export class WorktreeRetirementService {
     const baseSha = input.baseSha ?? source.baseSha ?? resultSha
     await lifecycleReadAsync(input.worktreePath, ['cat-file', '-e', `${baseSha}^{commit}`])
     // A snapshot the manifest keeps is compared in its exact bytes when it records them: the rebuild writes those.
-    const { content, auxiliary, sparse } = await this.inspectContent(input.worktreePath, snapshot?.tree, dirty && snapshot!.exactTree ? { exactTree: snapshot!.exactTree } : {})
+    const skip = options.keepIgnored ? new Set(rebuildableFolders(parseIgnoredListing(await lifecycleReadAsync(input.worktreePath, [...IGNORED_LISTING_ARGS], undefined, LISTING_MAX_BUFFER)))) : undefined
+    const { content, auxiliary, sparse, uncaptured } = await this.inspectContent(input.worktreePath, snapshot?.tree, { ...(dirty && snapshot!.exactTree ? { exactTree: snapshot!.exactTree } : {}), ...(skip ? { collectUncaptured: true, skip } : {}) })
     const contents = { content, auxiliary, ...(sparse ? { sparse } : {}) }
     const key = hash(input.worktreePath).slice(0, 32)
     const prefix = `refs/mousse/lifecycle/${this.store.profileId}/${input.taskId}/${key}`
@@ -503,6 +513,13 @@ export class WorktreeRetirementService {
       const next = pins.find(([name]) => name === ref)?.[1]
       if (!old || old === next || await this.reachedElsewhere(input.worktreePath, old, ref, next)) continue
       keep.push([`${prefix}/kept/${old}`, old])
+    }
+    // Ignored files no snapshot holds are kept in a copy checked against the proof, pinned with the record's own pins.
+    if (uncaptured.length) {
+      const copy = await this.keepFiles(input.worktreePath, manifest, uncaptured, content, [], undefined, 'Retiring the worktree')
+      if ('kept' in copy) throw new Error(copy.kept)
+      manifest.keptFiles = [{ sha: copy.sha, paths: copy.paths }]
+      keep.push([`${prefix}/kept/${copy.sha}`, copy.sha])
     }
     const keptRefs = [...new Set([...earlier, ...keep.map(([ref]) => ref)])]
     if (keptRefs.length) manifest.keptRefs = keptRefs
@@ -702,7 +719,10 @@ export class WorktreeRetirementService {
     await this.settleTrashRegistration(manifest)
     const now = options.now ?? Date.now()
     if (now - Date.parse(manifest.trashedAt!) < WORKTREE_TRASH_QUIET_MS) return { kept: 'Waiting in the trash', waiting: true }
-    if (now - await newestChange(trashPath) < WORKTREE_TRASH_QUIET_MS) return { kept: 'Files in it changed within the last hour', waiting: true }
+    // Rebuildable folders (`node_modules/`, build outputs) are neither kept nor waited for: they are deleted as they are,
+    // once the rest of the folder has been quiet, before anything is captured.
+    const rebuildable = rebuildableFolders(parseIgnoredListing(await lifecycleReadAsync(trashPath, [...IGNORED_LISTING_ARGS], undefined, LISTING_MAX_BUFFER)))
+    if (now - await newestChange(trashPath, new Set(rebuildable)) < WORKTREE_TRASH_QUIET_MS) return { kept: 'Files in it changed within the last hour', waiting: true }
     await this.verifyPins(manifest)
     // A worktree Git has locked stays in the trash before anything is captured: every run would otherwise capture it
     // again, and keep another copy of its ignored files, only to stop at the check before the rename. That check stays,
@@ -712,6 +732,8 @@ export class WorktreeRetirementService {
     // In use (Windows: open files) is asked before anything is captured, so whatever it lets through is in the snapshot.
     const busy = options.inUse?.(trashPath)
     if (busy) return { kept: busy }
+    try { await removeRebuildableFoldersAsync(trashPath, rebuildable) }
+    catch (error) { return { kept: `Kept in the trash at ${trashPath}: a folder that can be rebuilt could not be deleted (${(error as Error).message.split(/\r?\n/)[0]})` } }
     // A folder whose files Mousse may not delete keeps the worktree in the trash, whole, instead of a delete that stops partway.
     const readOnly = await readOnlyFolderAsync(trashPath)
     if (readOnly !== undefined) return { kept: `Mousse may not delete the files in ${readOnly || 'its top folder'}, so the worktree stays in the trash. Make that folder writable to let it be deleted.` }
@@ -916,10 +938,10 @@ export class WorktreeRetirementService {
    * uses, with its byte cap) and checks that what the copy read of each is the bytes `proof` names: a file written between
    * the two reads differs, and keeps the folder. `gone` are paths no longer there, left out of the copy. Writes no pin.
    */
-  private async keepFiles(top: string, manifest: WorktreeReconstructionManifest, paths: string[], proof: readonly ContentEntry[], gone: readonly string[] = [], clearing?: HalfBuiltClearing): Promise<{ ref: string; sha: string; paths: string[]; kinds: { kinds?: Record<string, RestoreKind> } } | { kept: string }> {
-    const where = clearing ? `What an earlier rebuild left is kept at ${top}` : `Kept in the trash at ${top}`
+  private async keepFiles(top: string, manifest: WorktreeReconstructionManifest, paths: string[], proof: readonly ContentEntry[], gone: readonly string[] = [], clearing?: HalfBuiltClearing, retiring?: 'Retiring the worktree'): Promise<{ ref: string; sha: string; paths: string[]; kinds: { kinds?: Record<string, RestoreKind> } } | { kept: string }> {
+    const where = retiring ? `The ignored files in ${top} could not be kept` : clearing ? `What an earlier rebuild left is kept at ${top}` : `Kept in the trash at ${top}`
     let copy: Awaited<ReturnType<typeof keepCopy>>
-    try { copy = await keepCopy({ owner: this.store.require(manifest.taskId).location, top, operationType: 'worktree-cleanup', action: clearing ? 'Rebuilding the worktree' : 'Deleting it from the trash', paths, ...(gone.length ? { gone } : {}) }) }
+    try { copy = await keepCopy({ owner: this.store.require(manifest.taskId).location, top, operationType: 'worktree-cleanup', action: retiring ?? (clearing ? 'Rebuilding the worktree' : 'Deleting it from the trash'), paths, ...(gone.length ? { gone } : {}) }) }
     catch (error) { return { kept: `${where}: ${(error as Error).message.split(/\r?\n/)[0]}` } }
     const expected = new Map(proof.map((entry) => [entry.path, entry]))
     for (const path of paths) if (copy.digests.get(path) !== expected.get(path)?.digest) return { kept: `${where}: ${path} changed while its copy was being kept` }
@@ -1872,9 +1894,10 @@ export class WorktreeRetirementService {
    * acceptable, because the snapshot holds them, and the files are compared with it instead of with HEAD. What a
    * snapshot does not hold is refused: staged changes, an unresolved conflict, a merge or rebase in progress, a sparse checkout.
    * With `collectUncaptured`, files neither the snapshot nor the auxiliary payloads hold (ignored files, say) are listed
-   * in `uncaptured` instead of refused, for the caller to keep in a copy of their own.
+   * in `uncaptured` instead of refused, for the caller to keep in a copy of their own. `skip` names folders (`a/b`) that
+   * are neither walked nor listed: rebuildable folders, deleted with the worktree.
    */
-  async inspectContent(path: string, snapshotTree?: string, options: { collectUncaptured?: boolean; exactTree?: string } = {}): Promise<Pick<WorktreeReconstructionManifest, 'content' | 'auxiliary' | 'sparse'> & { uncaptured: string[] }> {
+  async inspectContent(path: string, snapshotTree?: string, options: { collectUncaptured?: boolean; exactTree?: string; skip?: ReadonlySet<string> } = {}): Promise<Pick<WorktreeReconstructionManifest, 'content' | 'auxiliary' | 'sparse'> & { uncaptured: string[] }> {
     if (!snapshotTree) {
       if (await lifecycleReadAsync(path, ['status', '--porcelain=v1', '--untracked-files=all'], undefined, LISTING_MAX_BUFFER)) throw new Error('Dirty, conflicted or untracked content requires retention')
     } else {
@@ -1882,7 +1905,7 @@ export class WorktreeRetirementService {
       if (await lifecycleReadAsync(path, ['ls-files', '-u'], undefined, LISTING_MAX_BUFFER)) throw new Error('Conflicted content requires retention')
       if (await lifecycleReadAsync(path, ['diff', '--cached', '--name-only'], undefined, LISTING_MAX_BUFFER)) throw new Error('Staged changes require retention')
     }
-    const entries = await walkOwnedContentAsync(path, true)
+    const entries = await walkOwnedContentAsync(path, true, options.skip ? { skip: options.skip } : {})
     const tracked = new Map((await lifecycleReadAsync(path, ['ls-tree', '-r', '-z', snapshotTree ?? 'HEAD'], undefined, LISTING_MAX_BUFFER)).split('\0').filter(Boolean).map((line) => { const tab = line.indexOf('\t'), header = line.slice(0, tab).split(' '); return [line.slice(tab + 1), { mode: header[0], sha: header[2] }] }))
     const configTrue = async (key: string): Promise<boolean> => { try { return await lifecycleGitAsync(path, ['config', '--bool', key]) === 'true' } catch { return false } }
     const sparseEnabled = await configTrue('core.sparseCheckout')

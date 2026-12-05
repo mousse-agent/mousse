@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { execSync, spawn, type ChildProcess } from 'node:child_process'
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { basename, join, relative, sep } from 'node:path'
+import { basename, dirname, join, relative, sep } from 'node:path'
 import { ScopedArtifactWriter } from '../src/browser-worker/artifacts'
 import { REPORT_ENTRY_LIMIT, STORAGE_POLICY_DEFAULTS, summarizeCleanupReport, type StorageCleanupItem, type StorageCleanupReport, type StoragePolicy } from '../src/shared/storage'
 import { measureTree } from '../src/mms/lifecycle/diskMeasure'
@@ -13,7 +13,8 @@ import { buildResourceInventory } from '../src/mms/lifecycle/ResourceInventory'
 import { ResourceLifecycleCoordinator } from '../src/mms/lifecycle/ResourceLifecycleCoordinator'
 import { ResourceLifecycleStore } from '../src/mms/lifecycle/ResourceLifecycleStore'
 import { readdir } from 'node:fs/promises'
-import { cleanupMarkerPath, findNestedRepository, onlyControlFiles, readCleanupMarker, StorageCleanupService } from '../src/mms/lifecycle/StorageCleanupService'
+import { IGNORED_COPY_LIMITS } from '../src/mms/worktree/ignoredContent'
+import { cleanupMarkerPath, distinctRows, findNestedRepository, onlyControlFiles, readCleanupMarker, StorageCleanupService } from '../src/mms/lifecycle/StorageCleanupService'
 import { StoragePolicyStore } from '../src/mms/lifecycle/StoragePolicyStore'
 import { StorageSweepClock } from '../src/mms/lifecycle/sweepClock'
 import { WorktreeRetirementService } from '../src/mms/lifecycle/WorktreeRetirementService'
@@ -46,6 +47,8 @@ const copyBase = committedGitTemplate((repo) => {
 
 interface FixtureOptions {
   installationHome?: string
+  /** False: the live thread index does not list the thread (its project was removed), as `getThread` then answers. */
+  listed?: boolean
   idle?: (taskId: string) => string | undefined
   otherWork?: (path: string, exceptThreadId?: string) => string | undefined
   codeHost?: { cachedDefaultBranch(cwd: string): string | undefined }
@@ -77,7 +80,7 @@ function fixture(options: FixtureOptions = {}) {
   const policy = new StoragePolicyStore(store, clock)
   const thread = { id: 'task', name: 'Task one', projectId: 'project-1', createdAt: OLD.toISOString(), ...options.thread }
   const service = new StorageCleanupService({
-    store, threads: { getThread: (id) => id === 'task' ? thread as never : undefined }, purge: coordinator.cleanup, policy, clock,
+    store, threads: { getThread: (id) => id === 'task' && options.listed !== false ? thread as never : undefined }, purge: coordinator.cleanup, policy, clock,
     idle: options.idle ?? (() => undefined), otherWork: options.otherWork, installationHome: options.installationHome ?? home, codeHost: options.codeHost, now, measure: options.measure, probeRemoval: options.probeRemoval
   })
   const f = { root, home, location, repo, repositoryId, worktree, branch, sha, store, coordinator, clock, clockState, policy, service, thread, now }
@@ -326,18 +329,6 @@ describe('content gates', () => {
     expect(existsSync(f.worktree)).toBe(true)
   }, 90_000)
 
-  it('keeps an ignored file and names its path', async () => {
-    const f = fixture(); setPolicy(f, inactive())
-    commit(f, '.gitignore', 'cache.log\n'); writeFileSync(join(f.worktree, 'cache.log'), 'ignored')
-    expect(item(await f.service.run('manual'))).toMatchObject({ outcome: 'kept', reason: 'Has ignored files (cache.log)' })
-  }, 60_000)
-
-  it('keeps a nested repository inside an ignored folder, for the ignored files, without walking it', async () => {
-    const f = fixture(); setPolicy(f, inactive()); commit(f, '.gitignore', 'vendor/\n')
-    const nested = join(f.worktree, 'vendor', 'dep'); mkdirSync(nested, { recursive: true }); git(nested, ['init', '-q']); writeFileSync(join(nested, 'work.txt'), 'only copy')
-    expect(item(await f.service.run('manual'))).toMatchObject({ outcome: 'kept', reason: 'Has ignored files (vendor/)' })
-    expect(readFileSync(join(nested, 'work.txt'), 'utf8')).toBe('only copy')
-  }, 60_000)
 
   it('keeps a worktree directory replaced by a link or junction', async () => {
     const f = fixture(); setPolicy(f, inactive())
@@ -1886,11 +1877,12 @@ describe('the hourly run does not hold up the daemon', () => {
     expect(await findNestedRepository(root)).toEqual({ nested: 'd7/inner', truncated: false })
   }, 60_000)
 
-  it('keeps a worktree with node_modules for its ignored files without looking for another repository', async () => {
-    const f = fixture(); setPolicy(f, inactive()); commit(f, '.gitignore', 'node_modules/\n')
+  it('retires a worktree whose only ignored folder is node_modules without looking inside it for another repository', async () => {
+    const f = fixture(); setPolicy(f, inactive()); appendFileSync(join(f.repo, '.git', 'info', 'exclude'), 'node_modules/\n')
     mkdirSync(join(f.worktree, 'node_modules', 'pkg'), { recursive: true }); writeFileSync(join(f.worktree, 'node_modules', 'pkg', 'index.js'), 'x')
+    // Looked at, this would read as another repository and keep the worktree.
     mkdirSync(join(f.worktree, 'node_modules', 'pkg', '.git'))
-    expect(item(await f.service.run('manual'))).toMatchObject({ outcome: 'kept', reason: 'Has ignored files (node_modules/)' })
+    expect(item(await f.service.run('manual'))).toMatchObject({ outcome: 'removed' })
   }, 60_000)
 
   it('rules out non-control ignored directories without reading them, while still allowing Mousse control files', async () => {
@@ -1919,4 +1911,115 @@ describe('the hourly run does not hold up the daemon', () => {
     mkdirSync(join(f.worktree, '.mousse'), { recursive: true }); writeFileSync(join(f.worktree, '.mousse', 'task-progress.json'), '{}')
     expect(item(await f.service.run('manual'))).toMatchObject({ outcome: 'removed' })
   }, 60_000)
+})
+
+describe('what keeps a worktree under the live rules', () => {
+  // Ignored content, the inputs: Mousse control files (elsewhere); a small ignored file with exact bytes; a small ignored
+  // folder; a rebuildable folder at the top and inside a dependency; a repository inside a rebuildable folder; a link out
+  // of a rebuildable folder; more ignored files or bytes than a copy takes; an ignored folder holding another repository
+  // (above); a file with other hard links; a deleted thread's worktree (kept for any ignored file, as before).
+  const ignoredTree = (f: Fixture) => {
+    // Ignored through the repository's own exclude file: a committed .gitignore would be a commit to publish.
+    appendFileSync(join(f.repo, '.git', 'info', 'exclude'), '.task-notes.json\ntmp/\nnode_modules/\n')
+    writeFileSync(join(f.worktree, '.task-notes.json'), '{"tier":5}\r\n')
+    mkdirSync(join(f.worktree, 'tmp', 'deep'), { recursive: true }); writeFileSync(join(f.worktree, 'tmp', 'deep', 'notes.txt'), 'scratch')
+    const dependency = join(f.worktree, 'node_modules', 'pkg', 'node_modules', 'dep'); mkdirSync(dependency, { recursive: true }); writeFileSync(join(dependency, 'index.js'), 'module.exports = 1\n')
+    // A dependency installed from Git is a repository of its own; inside a rebuildable folder it keeps nothing.
+    const fromGit = join(f.worktree, 'node_modules', 'from-git'); mkdirSync(fromGit, { recursive: true }); git(fromGit, ['init', '-q'])
+    age(f)
+  }
+
+  it('retires a worktree with only small ignored files and rebuildable folders; Restore from the trash brings all of it back', async () => {
+    const f = fixture(); setPolicy(f, inactive()); ignoredTree(f)
+    expect(item(await f.service.run('manual'))).toMatchObject({ outcome: 'removed' })
+    expect(existsSync(f.worktree)).toBe(false)
+    await new ThreadWorkspaceManager(f.location).restore(f.repo)
+    expect(readFileSync(join(f.worktree, '.task-notes.json'), 'utf8')).toBe('{"tier":5}\r\n')
+    expect(readFileSync(join(f.worktree, 'tmp', 'deep', 'notes.txt'), 'utf8')).toBe('scratch')
+    expect(existsSync(join(f.worktree, 'node_modules', 'pkg', 'node_modules', 'dep', 'index.js'))).toBe(true)
+  }, 90_000)
+
+  it('once the trash deletes it, Restore writes the small ignored files back byte for byte and leaves out what can be rebuilt; a link out of node_modules is not followed', async () => {
+    const f = fixture(); setPolicy(f, inactive()); ignoredTree(f)
+    const outside = join(f.root, 'shared-modules'); mkdirSync(outside); writeFileSync(join(outside, 'keep.js'), 'shared\n')
+    symlinkSync(outside, join(f.worktree, 'node_modules', 'linked'), process.platform === 'win32' ? 'junction' : 'dir')
+    expect(item(await f.service.run('manual'))).toMatchObject({ outcome: 'removed' })
+    const { trashPath } = JSON.parse(readFileSync(manifestPath(f), 'utf8'))
+    f.clockState.offset += 2 * HOUR
+    expect((await f.service.run('manual')).items.find((entry) => entry.rule === 'trash')).toMatchObject({ outcome: 'removed', threadId: 'task' })
+    expect(existsSync(trashPath)).toBe(false)
+    expect(readFileSync(join(outside, 'keep.js'), 'utf8')).toBe('shared\n')
+    expect((await new ThreadWorkspaceManager(f.location).restore(f.repo)).lifecycle).toBe('ready')
+    expect(readFileSync(join(f.worktree, '.task-notes.json'), 'utf8')).toBe('{"tier":5}\r\n')
+    expect(readFileSync(join(f.worktree, 'tmp', 'deep', 'notes.txt'), 'utf8')).toBe('scratch')
+    expect(existsSync(join(f.worktree, 'node_modules'))).toBe(false)
+  }, 120_000)
+
+  it('keeps the small ignored files before the move, so Restore brings them back even when the folder in the trash is gone', async () => {
+    const f = fixture(); setPolicy(f, inactive()); ignoredTree(f)
+    expect(item(await f.service.run('manual'))).toMatchObject({ outcome: 'removed' })
+    const { trashPath } = JSON.parse(readFileSync(manifestPath(f), 'utf8'))
+    rmSync(trashPath, { recursive: true, force: true }); git(f.repo, ['worktree', 'prune'])
+    expect((await new ThreadWorkspaceManager(f.location).restore(f.repo)).lifecycle).toBe('ready')
+    expect(readFileSync(join(f.worktree, '.task-notes.json'), 'utf8')).toBe('{"tier":5}\r\n')
+    expect(readFileSync(join(f.worktree, 'tmp', 'deep', 'notes.txt'), 'utf8')).toBe('scratch')
+    expect(existsSync(join(f.worktree, 'node_modules'))).toBe(false)
+  }, 90_000)
+
+  it.each([
+    ['more files than a copy takes', { files: 2 }, (f: Fixture) => { for (const name of ['a', 'b', 'c']) writeFileSync(join(f.worktree, 'tmp', name), name) }, 'Has ignored files (tmp/), more than 2 files to keep a copy of'],
+    ['more bytes than a copy takes', { bytes: 10 }, (f: Fixture) => { writeFileSync(join(f.worktree, 'tmp', 'big.bin'), Buffer.alloc(11)) }, 'Has ignored files (tmp/), more than 10 bytes to keep a copy of'],
+    ['a file with other hard links', {}, (f: Fixture) => { writeFileSync(join(f.worktree, 'tmp', 'one'), 'x'); linkSync(join(f.worktree, 'tmp', 'one'), join(f.worktree, 'tmp', 'two')) }, expect.stringMatching(/^Has ignored files that cannot be copied \(tmp\/(one|two) has other hard links\)$/)]
+  ])('keeps a worktree with %s, and its files', async (_name, limits, write, reason) => {
+    const saved = { ...IGNORED_COPY_LIMITS }
+    Object.assign(IGNORED_COPY_LIMITS, limits)
+    try {
+      const f = fixture(); setPolicy(f, inactive()); appendFileSync(join(f.repo, '.git', 'info', 'exclude'), 'tmp/\n'); mkdirSync(join(f.worktree, 'tmp')); write(f); age(f)
+      expect(item(await f.service.run('manual'))).toMatchObject({ outcome: 'kept', reason })
+      expect(readdirSync(join(f.worktree, 'tmp')).length).toBeGreaterThan(0)
+    } finally { Object.assign(IGNORED_COPY_LIMITS, saved) }
+  }, 60_000)
+
+  it.each([
+    ['a setup that never finished, folder gone', 'provisioning', false, undefined],
+    ['a ready workspace, folder gone', 'ready', false, undefined],
+    ['a setup that never finished, folder there', 'provisioning', true, 'Workspace is not ready']
+  ])('%s', async (_name, lifecycle, folderThere, reason) => {
+    const f = fixture(); setPolicy(f, inactive())
+    updateWorkspace(f, (workspace) => { workspace.lifecycle = lifecycle; if (!folderThere) workspace.worktreePath = join(dirname(f.worktree), 'never-made') })
+    age(f)
+    const report = await f.service.run('manual')
+    if (reason) expect(item(report)).toMatchObject({ outcome: 'kept', reason })
+    else expect(item(report)).toBeUndefined()
+    expect((await f.service.plan()).filter((entry) => entry.threadId === 'task').map((entry) => entry.reason)).toEqual(reason ? [reason] : [])
+  }, 60_000)
+
+  it('judges the worktree of a thread the live index does not list by the same rules, named from its records, never as "Thread not found"', async () => {
+    const f = fixture({ listed: false, idle: (id) => { throw new Error(`Thread not found: ${id}`) } }); setPolicy(f, inactive())
+    writeFileSync(join(f.location, 'meta.json'), JSON.stringify({ id: 'task', name: 'Its project was removed' })); age(f)
+    // Its lifecycle record was made by this test; the thread is judged 40 days on.
+    f.clockState.offset = 40 * DAY
+    const report = await f.service.run('manual')
+    expect(item(report)).toMatchObject({ outcome: 'removed', label: 'Its project was removed' })
+    expect(JSON.stringify(report)).not.toContain('Thread not found')
+    expect(existsSync(f.worktree)).toBe(false)
+  }, 60_000)
+
+  it('names two threads that share a name apart, in the dry run and the report', async () => {
+    const f = fixture(); setPolicy(f, inactive())
+    // A second thread called "Task one", whose setup never finished, in a folder that is there.
+    const location = join(f.home, 'thread-data', 'task-two'), folder = join(f.root, 'task-two-folder'); mkdirSync(location, { recursive: true }); mkdirSync(folder)
+    writeFileSync(join(location, 'meta.json'), JSON.stringify({ id: 'task-two', name: 'Task one' }))
+    writeFileSync(join(location, 'workspace.json'), JSON.stringify({ ...JSON.parse(readFileSync(join(f.location, 'workspace.json'), 'utf8')), threadId: 'task-two', worktreePath: folder, lifecycle: 'provisioning' }))
+    f.store.registerTask({ taskId: 'task-two', location })
+    const labels = (rows: Array<{ threadId?: string; label: string }>) => rows.filter((row) => row.threadId === 'task' || row.threadId === 'task-two').map((row) => row.label).sort()
+    expect(labels(await f.service.plan())).toEqual(['Task one (task)', 'Task one (task-two)'])
+    expect(labels((await f.service.run('manual')).items)).toEqual(['Task one (task)', 'Task one (task-two)'])
+  }, 60_000)
+
+  it('drops a row repeated exactly, and keeps rows of one thread that say different things', () => {
+    const row = { threadId: 't1', rule: 'trash', label: 'One: worktree in the trash', outcome: 'kept', reason: 'Repository is busy' }
+    expect(distinctRows([row, { ...row }], (entry) => entry.outcome)).toEqual([row])
+    expect(distinctRows([row, { ...row, outcome: 'removed', reason: 'Deleted' }], (entry) => entry.outcome)).toHaveLength(2)
+  })
 })
