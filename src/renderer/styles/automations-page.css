@@ -167,8 +167,13 @@ html[data-theme='high-contrast'] .automations-page {
   border-radius: 4px;
 }
 
-.scheduled-link-btn:hover {
+.scheduled-link-btn:hover:not(:disabled) {
   text-decoration: underline;
+}
+
+.scheduled-link-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
 }
 
 .scheduled-prompt {
