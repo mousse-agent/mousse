@@ -239,22 +239,6 @@
       "expiresAt": "2026-12-05T14:02:03.339Z"
     },
     {
-      "task": "leave-deleted-remote-thread",
-      "session": "Animatrix-7551fb",
-      "machine": "Animatrix",
-      "branch": "leave-deleted-remote-thread",
-      "paths": [
-        "src/renderer/lib/leaveDeletedThread.ts",
-        "tests/renderer/leaveDeletedThread.test.ts",
-        "tests/guiIpcThreadRouting.test.ts",
-        "src/mms/bridge/routed/OwnerRoutes.ts",
-        "src/shared/errors.ts",
-        "tests/net/bridge/routed/lifecycleReplyLinked.test.ts"
-      ],
-      "claimedAt": "2026-12-05T12:14:41.351Z",
-      "expiresAt": "2026-12-05T14:37:01.474Z"
-    },
-    {
       "task": "remote-bot-file-cache-stale-content",
       "session": "Animatrix-499bd6",
       "machine": "Animatrix",
