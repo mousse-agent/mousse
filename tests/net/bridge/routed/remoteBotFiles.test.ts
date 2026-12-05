@@ -205,6 +205,55 @@ describe('the copies of another computer’s bots’ files', () => {
     expect(copy.info).toEqual({ width: 1, height: 1, hash: sha(after) })
   })
 
+  // A file that is not a picture, or a picture from an older computer, comes with no content hash: only its size and
+  // first page say whether the copy here is it.
+  it('reads a file handed again under its name for a newer message, the same size and first page, and only checks it for the same message, after a restart too', async () => {
+    const before = png(3 * PAGE, 1)
+    there.set('clip.mp4', { name: 'clip.mp4', data: before })
+    await files().fetch(NODE, BOT, 'clip.mp4', undefined, undefined, undefined, 'bm_1')
+    reads = []
+    // A new cache, as after a restart: the copy was read for this message, so its first page is checked and it is kept.
+    const same = await files().fetch(NODE, BOT, 'clip.mp4', undefined, undefined, undefined, 'bm_1')
+    expect(readFileSync(same.path).equals(before)).toBe(true)
+    expect(reads).toEqual(['clip.mp4@0'])
+
+    const after = Buffer.from(before)
+    after[after.length - 1] = 9
+    there.set('clip.mp4', { name: 'clip.mp4', data: after })
+    reads = []
+    const cache = files()
+    const handed = await cache.fetch(NODE, BOT, 'clip.mp4', undefined, undefined, undefined, 'bm_2')
+    expect(readFileSync(handed.path).equals(after)).toBe(true)
+    expect(reads).toEqual(['clip.mp4@0', `clip.mp4@${PAGE}`, `clip.mp4@${2 * PAGE}`])
+    reads = []
+    await cache.fetch(NODE, BOT, 'clip.mp4', undefined, undefined, undefined, 'bm_2')
+    expect(reads).toEqual(['clip.mp4@0'])
+  })
+
+  it('keeps a copy for a newer message when its computer’s content hash says the bytes are the same', async () => {
+    describes = true
+    const cache = files()
+    there.set('chart.png', { name: 'chart.png', data: png(3 * PAGE, 1) })
+    await cache.fetch(NODE, BOT, 'chart.png', undefined, undefined, undefined, 'bm_1')
+    reads = []
+    await cache.fetch(NODE, BOT, 'chart.png', undefined, undefined, undefined, 'bm_2')
+    expect(reads).toEqual(['chart.png@0'])
+  })
+
+  it('takes a file just sent from here as the copy of the first message that opens it, and reads it for another', async () => {
+    const cache = files()
+    const data = png(3 * PAGE, 1)
+    const from = join(dir, 'clip.mp4')
+    writeFileSync(from, data)
+    there.set('attachments/m1/clip.mp4', { name: 'clip.mp4', data })
+    await cache.seed(NODE, BOT, 'attachments/m1/clip.mp4', 'clip.mp4', from)
+    await cache.fetch(NODE, BOT, 'attachments/m1/clip.mp4', undefined, undefined, undefined, 'bm_1')
+    expect(reads).toEqual(['attachments/m1/clip.mp4@0'])
+    reads = []
+    await cache.fetch(NODE, BOT, 'attachments/m1/clip.mp4', undefined, undefined, undefined, 'bm_2')
+    expect(reads).toHaveLength(3)
+  })
+
   it('reads a picture drawn as wide as its box from a newer computer, apart from the file’s copy, and shows it again by its message’s hash without asking', async () => {
     describes = true
     const cache = files()

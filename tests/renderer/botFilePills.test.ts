@@ -58,7 +58,8 @@ describe('a bot message\'s file pills', () => {
   it('open a file of a bot of another computer from its copy here, read from there first', async () => {
     show([{ name: 'report.csv', path: '', remote: 'sent/2026-12-04/report.csv' }], true)
     await act(async () => { pill('report.csv')!.click() })
-    expect(remote.read).toHaveBeenCalledWith('bot-1', 'sent/2026-12-04/report.csv', undefined)
+    // The message it is opened from goes with the read: this computer checks its copy against it.
+    expect(remote.read).toHaveBeenCalledWith('bot-1', 'sent/2026-12-04/report.csv', undefined, undefined, 'bm_1')
     expect(open).toHaveBeenCalledWith('C:\\copies\\report.csv')
   })
 
@@ -85,6 +86,7 @@ describe('a bot message\'s file pills', () => {
     show([file], true, 'bm_2')
     await act(async () => { pill('report.csv')!.click() })
     expect(remote.read).toHaveBeenCalledTimes(2)
+    expect(remote.read).toHaveBeenLastCalledWith('bot-1', 'sent/2026-12-04/report.csv', undefined, undefined, 'bm_2')
   })
 
   it('read a file again once when its copy here is gone', async () => {

@@ -19,9 +19,10 @@ import { isImageFile } from '../components/bots/imageSources'
 
 /**
  * Reads the copy of a bot's file on this computer (`bots.remote.file`). `hash`: the content hash its message gives, so a
- * copy here with those bytes is answered without asking the bot's computer.
+ * copy here with those bytes is answered without asking the bot's computer. `messageId`: the message the file is opened
+ * from; a copy read for another message is read again unless the bot's computer says its bytes are the same.
  */
-export type RemoteFileRead = (botId: string, ref: string, hash?: string, width?: number) => Promise<{ path: string }>
+export type RemoteFileRead = (botId: string, ref: string, hash?: string, width?: number, messageId?: string) => Promise<{ path: string }>
 
 /** Each file's copy here, once read, by `botId` and place. */
 const copies = new Map<string, string>()
@@ -129,17 +130,19 @@ export function onRemoteFileCopied(listener: (botId: string) => void): () => voi
 /**
  * The copy of one file of `botId` here, read once at a time. `again`: asked for even when a copy is known, since the
  * computer keeps its copies within limits and may have let this one go (it is read again then); the known copy shows
- * meanwhile.
+ * meanwhile. `messageId`: the message the file is opened from, for this computer to check the copy against; a read
+ * under way without it is not joined.
  */
-function copyOf(botId: string, ref: string, read: RemoteFileRead, again = false): Promise<string> {
+function copyOf(botId: string, ref: string, read: RemoteFileRead, again = false, messageId?: string): Promise<string> {
   const key = keyOf(botId, ref)
   const known = copies.get(key)
   if (known && !again) return Promise.resolve(known)
   const pending = loading.get(key)
-  if (pending) return pending
+  if (pending && messageId === undefined) return pending
   const owner = generation
   const ownerBot = forgotten.get(botId) ?? 0
-  const work = read(botId, ref, hashes.get(key)).then((copy) => {
+  const asked = messageId === undefined ? read(botId, ref, hashes.get(key)) : read(botId, ref, hashes.get(key), undefined, messageId)
+  const work = asked.then((copy) => {
     if (owner !== generation || ownerBot !== (forgotten.get(botId) ?? 0)) return copy.path
     const was = copies.get(key)
     copies.set(key, copy.path)
@@ -283,11 +286,11 @@ const readFor = new Map<string, string>()
 export async function remoteFileToOpen(botId: string, ref: string, read: RemoteFileRead, messageId: string | undefined, exists: (path: string) => Promise<unknown>): Promise<string> {
   const key = keyOf(botId, ref)
   const stale = messageId === undefined || readFor.get(key) !== messageId
-  let copy = await copyOf(botId, ref, read, stale)
+  let copy = await copyOf(botId, ref, read, stale, messageId)
   try {
     await exists(copy)
   } catch {
-    copy = await copyOf(botId, ref, read, true)
+    copy = await copyOf(botId, ref, read, true, messageId)
   }
   if (messageId !== undefined) readFor.set(key, messageId)
   return copy
