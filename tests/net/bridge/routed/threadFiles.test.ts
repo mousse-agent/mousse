@@ -6,7 +6,8 @@
  * - type by name: on the list (document, text, code, data, archive, video), off it (program, script host, SVG, other
  *   video containers), no extension
  * - bytes: what the name says, something else under that name (a program as .pdf, binary as .txt, SVG as .xml, a
- *   program or text as a video, another Matroska file as .webm, a box larger than the file), empty
+ *   program or text as a video, another Matroska file as .webm even if "webm" is in its header, an AVIF or HEIC image
+ *   as a video, a box larger than the file), empty
  * - shape: count 0 / 1 / over the limit, size at / over the limit together, extra keys, bad base64, no name
  * - names: a path in the name, a reserved Windows name, the same name twice
  * - reading: a kept file, in pages; another thread's folder; `..`; a relative path; a file gone; SVG; a hard link
@@ -66,9 +67,23 @@ const MP4_LARGE = (() => {
   header.writeBigUInt64BE(32n, 8)
   return Buffer.concat([header, Buffer.from('isom\0\0\0\0isommp41', 'latin1'), MDAT])
 })()
-/** An EBML header of document type `docType`, then a Segment. */
-const ebml = (docType: string) =>
-  Buffer.concat([Buffer.from('1a45dfa3', 'hex'), Buffer.from([0x80 | (3 + docType.length)]), Buffer.from([0x42, 0x82, 0x80 | docType.length]), Buffer.from(docType, 'latin1'), Buffer.from('18538067', 'hex'), Buffer.alloc(40, 5)])
+/** An EBML element: its id, a one-byte size, its data. */
+const element = (id: string, data: Buffer) => Buffer.concat([Buffer.from(id, 'hex'), Buffer.from([0x80 | data.length]), data])
+/** An EBML header of document type `docType` (after `before`, other header elements), then a Segment. */
+const ebml = (docType: string, before: Buffer = Buffer.alloc(0)) => {
+  const body = Buffer.concat([before, element('4282', Buffer.from(docType, 'latin1'))])
+  return Buffer.concat([Buffer.from('1a45dfa3', 'hex'), Buffer.from([0x80 | body.length]), body, Buffer.from('18538067', 'hex'), Buffer.alloc(40, 5)])
+}
+/** A Matroska header that says "webm" in a Void element before its document type. */
+const MATROSKA_SAYING_WEBM = ebml('matroska', element('ec', Buffer.from('webm', 'latin1')))
+/** A WebM header whose document type element runs past the header's end. */
+const WEBM_PAST_HEADER = (() => {
+  const bytes = ebml('webm')
+  bytes[4] = 0x80 | 5
+  return bytes
+})()
+/** An `ftyp` box of `major` and these compatible brands. */
+const brands = (major: string, ...compatible: string[]) => Buffer.concat([box('ftyp', Buffer.from(`${major}\0\0\0\0${compatible.join('')}`, 'latin1')), MDAT])
 const WEBM = ebml('webm')
 const OGV = Buffer.concat([Buffer.from('OggS', 'latin1'), Buffer.from([0, 2]), Buffer.alloc(22, 0), Buffer.from('\x80theora', 'latin1'), Buffer.alloc(40, 4)])
 
@@ -92,6 +107,9 @@ describe('which files a thread takes from another device', () => {
     ['Screen Recording.mov', MOV],
     ['old.mov', OLD_MOV],
     ['capture.webm', WEBM],
+    ['padded.webm', ebml('webm', element('ec', Buffer.alloc(3)))],
+    ['other major brand.mp4', brands('abcd', 'abcd', 'mp42')],
+    ['iPhone.mov', brands('qt  ', 'qt  ')],
     ['clip.ogv', OGV]
   ]
   for (const [name, bytes] of taken)
@@ -116,6 +134,13 @@ describe('which files a thread takes from another device', () => {
     ['a ZIP named as a video', 'clip.m4v', DOCX, 'file_unsupported'],
     ['an Ogg file named as WebM', 'clip.webm', OGV, 'file_unsupported'],
     ['a Matroska file that is not WebM', 'clip.webm', ebml('matroska'), 'file_unsupported'],
+    ['a Matroska file that says "webm" elsewhere in its header', 'clip.webm', MATROSKA_SAYING_WEBM, 'file_unsupported'],
+    ['a document type that only starts with "webm"', 'clip.webm', ebml('webmx'), 'file_unsupported'],
+    ['a document type past the end of the header', 'clip.webm', WEBM_PAST_HEADER, 'file_unsupported'],
+    ['an AVIF image named as a video', 'photo.mp4', brands('avif', 'avif', 'mif1', 'miaf'), 'file_unsupported'],
+    ['a HEIC image named as a video', 'photo.mov', brands('heic', 'mif1', 'heic'), 'file_unsupported'],
+    ['an image brand that lists an ISO brand', 'photo.m4v', brands('mif1', 'mif1', 'isom'), 'file_unsupported'],
+    ['an ftyp box of no video brand', 'clip.mp4', brands('abcd', 'abcd', 'wxyz'), 'file_unsupported'],
     ['an old QuickTime file named as MP4', 'clip.mp4', OLD_MOV, 'file_unsupported'],
     ['a video whose first box is larger than the file', 'clip.mp4', box('ftyp', Buffer.from('isom'), 4096), 'file_unsupported'],
     ['a first box shorter than its header', 'clip.mov', box('ftyp', Buffer.from('qt  '), 4), 'file_unsupported'],

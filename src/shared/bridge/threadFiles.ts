@@ -83,6 +83,22 @@ export function threadFileExtension(name: string): string {
   return /\.([a-z0-9]+)$/i.exec(name.trim())?.[1]?.toLowerCase() ?? ''
 }
 
+const VIDEO_KINDS: ReadonlySet<ThreadFileKind> = new Set(['mp4', 'mov', 'webm', 'ogg'])
+
+/**
+ * Whether a routed send's `files` holds a video by its names. An owner from before `ROUTED_VIDEO_FILES_SINCE` refuses
+ * one, so the caller says to update it before anything is uploaded.
+ */
+export function threadFilesHaveVideo(files: unknown): boolean {
+  if (!Array.isArray(files)) return false
+  return files.some((file) => {
+    const name = (file as { name?: unknown } | null)?.name
+    if (typeof name !== 'string') return false
+    const kind = THREAD_FILE_TYPES[threadFileExtension(name)]
+    return kind !== undefined && VIDEO_KINDS.has(kind)
+  })
+}
+
 /** What `net.info` tells another device about the files a message to a thread here may carry. */
 export interface ThreadFilesInfo {
   v: 1
