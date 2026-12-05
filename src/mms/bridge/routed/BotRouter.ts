@@ -189,8 +189,8 @@ async function sizeOf(file: BotChatAttachment, computer: ComputerRef, taken: Fil
 
 /**
  * A file of `size` bytes as a value of a send (`valueOfFile`): its digest, worked out now off the daemon's turn, and its
- * bytes, read a bounded range at a time when they go. A file that is gone, or no longer the size it was, is refused;
- * one whose bytes changed is found by the other computer's digest check.
+ * bytes, read a bounded range at a time when they go, each only from the same file at the same version. A file that is
+ * gone, replaced or written since is refused before another byte goes.
  */
 async function fileValue(file: BotChatAttachment, size: number): Promise<SendValue> {
   const changed = (): DomainRpcError => new DomainRpcError('bot_attachment_refused', `${file.name} changed while it was sent. Send it again.`)
