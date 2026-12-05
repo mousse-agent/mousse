@@ -168,6 +168,19 @@
       "expiresAt": "2026-12-05T14:02:03.339Z"
     },
     {
+      "task": "leave-deleted-remote-thread",
+      "session": "Animatrix-7551fb",
+      "machine": "Animatrix",
+      "branch": "leave-deleted-remote-thread",
+      "paths": [
+        "src/renderer/lib/leaveDeletedThread.ts",
+        "tests/renderer/leaveDeletedThread.test.ts",
+        "tests/guiIpcThreadRouting.test.ts"
+      ],
+      "claimedAt": "2026-12-05T12:14:41.351Z",
+      "expiresAt": "2026-12-05T14:14:41.351Z"
+    },
+    {
       "task": "mousse/fix-clear-cookies-cache-remote-tab",
       "session": "Animatrix-e2f54e",
       "machine": "Animatrix",
