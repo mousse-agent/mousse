@@ -445,7 +445,7 @@ export class LanFront {
     upstream.on('error', finish)
     inbound.on('close', closed(upstream))
     upstream.on('close', closed(inbound))
-    upstream.once('connect', async () => {
+    const forward = async () => {
       // The helper can exit while the daemon is blocked and another listener can take its port. Check
       // after connecting and before sending the header, which contains the helper's front token.
       if (this.options.helperAlive && !(await this.options.helperAlive())) return finish()
@@ -456,7 +456,8 @@ export class LanFront {
       inbound.pipe(upstream)
       upstream.pipe(inbound)
       inbound.resume()
-    })
+    }
+    upstream.once('connect', () => { void forward().catch(finish) })
   }
 }
 
