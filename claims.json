@@ -31,6 +31,24 @@
       ],
       "claimedAt": "2026-12-05T12:18:54.302Z",
       "expiresAt": "2026-12-05T14:18:54.302Z"
+    },
+    {
+      "task": "show-bot-message-activity",
+      "session": "Animatrix-f81387",
+      "machine": "Animatrix",
+      "branch": "show-bot-message-activity",
+      "paths": [
+        "src/mms/bots/activation/unattended.ts",
+        "src/mms/bots/activation/BotEngine.ts",
+        "src/mms/bots/chat/projection.ts",
+        "src/shared/bots/personal/chat.ts",
+        "src/mms/bridge/remote/BotStreamSources.ts",
+        "src/renderer/stores/botLiveReplies.ts",
+        "tests/bots/botMessages.test.ts",
+        "tests/renderer/botChatView.test.ts"
+      ],
+      "claimedAt": "2026-12-05T18:59:01.090Z",
+      "expiresAt": "2026-12-05T20:59:01.090Z"
     }
   ]
 }
