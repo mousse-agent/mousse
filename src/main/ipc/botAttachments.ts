@@ -1,11 +1,13 @@
 import { randomUUID } from 'node:crypto'
 import { mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { readFile, realpath, stat, writeFile } from 'node:fs/promises'
+import { basename, isAbsolute, join, relative, sep } from 'node:path'
+import { keepThreadFiles } from '../../mms/bridge/routed/threadFiles'
 import { attachmentFileName, attachmentTooLargeText } from '../../shared/bots/personal/attachments'
 import { MAX_BOT_CHAT_ATTACHMENT_BYTES } from '../../shared/bots/personal/methods'
 import { MAX_STAGED_FILE_BYTES, stagedFileTooLargeText } from '../../shared/attachedFilesMarker'
 import { THREAD_ATTACHMENTS_FOLDER, THREAD_ATTACHMENTS_KEEP_MS, THREAD_ATTACHMENTS_THREAD } from '../../shared/bridge/threadFiles'
+import { REMOTE_BOT_FILE_BYTES } from '../../shared/bots/personal/remoteFiles'
 
 const DAY_MS = 24 * 60 * 60 * 1000
 /** How long a pasted file waits in the temporary folder; the service has copied it long before. */
@@ -78,4 +80,48 @@ export async function stageThreadAttachment(temp: string, threadId: unknown, nam
   const path = join(folder, `${randomUUID().slice(0, 8)}-${attachmentFileName(file.name)}`)
   await writeFile(path, file.data, { flag: 'wx', mode: 0o600 })
   return path
+}
+
+/** What `keepAttachedFile` asks of the service. */
+export interface KeepAttachedFileDeps {
+  /** The system's temporary folder. */
+  temp: string
+  /** The folder the thread works in (its project's, or its worktree), or undefined when it has none. Throws for a thread not known here. */
+  workspace(threadId: string): Promise<string | undefined>
+  now?: number
+}
+
+/** True when the real path `path` is the real folder `folder` or inside it. */
+function insideFolder(folder: string, path: string): boolean {
+  const rel = relative(folder, path)
+  return rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel))
+}
+
+/**
+ * The path a message names for a file picked or dropped into a thread's composer here. A file outside the thread's
+ * folder, up to what another device may read (`REMOTE_BOT_FILE_BYTES`), is copied into the thread's attachment folder
+ * (`keepThreadFiles`), where the thread's other devices can open it and where it outlives a temporary file; the copy's
+ * path is returned. Every other file keeps its own path: one in the thread's folder, a larger one, one already in the
+ * attachment folder, one for a thread not made yet or on another computer, and any file whose copy fails, so the
+ * message still goes.
+ */
+export async function keepAttachedFile(deps: KeepAttachedFileDeps, threadId: unknown, path: unknown): Promise<string> {
+  if (typeof path !== 'string' || !path || path.length > 4096 || path.includes('\0') || !isAbsolute(path)) throw new Error('An attached file needs its path.')
+  if (typeof threadId !== 'string' || !THREAD_FOLDER.test(threadId)) return path
+  try {
+    const info = await stat(path)
+    if (!info.isFile() || info.size > REMOTE_BOT_FILE_BYTES) return path
+    const real = await realpath(path)
+    const root = join(deps.temp, THREAD_ATTACHMENTS_FOLDER)
+    const realRoot = await realpath(root).catch(() => undefined)
+    if (realRoot && insideFolder(realRoot, real)) return path
+    const folder = await deps.workspace(threadId)
+    if (folder && insideFolder(await realpath(folder), real)) return path
+    const bytes = await readFile(real)
+    if (bytes.byteLength > REMOTE_BOT_FILE_BYTES) return path
+    const kept = await keepThreadFiles(threadId, [{ name: attachmentFileName(basename(path)), bytes }], { root, now: deps.now ?? Date.now() })
+    return kept.entries[0]?.path ?? path
+  } catch {
+    return path
+  }
 }

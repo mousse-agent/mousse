@@ -126,7 +126,7 @@ import { appearanceSurfaceBase } from '../../shared/themeSurfaces'
 import { showCopyMenu, writePngToClipboard } from '../contextMenu'
 import { setPageKeyboard } from '../zoomShortcuts'
 import { pickExecutable } from './pickExecutable'
-import { stageBotAttachment, stageThreadAttachment } from './botAttachments'
+import { keepAttachedFile, stageBotAttachment, stageThreadAttachment } from './botAttachments'
 import { chooseBrowserViewFiles, type BrowserViewFilesDeps } from './browserViewFiles'
 import { botBrowserWindow, type BotBrowserWindowDeps } from './botBrowserWindow'
 import { stat } from 'node:fs/promises'
@@ -4673,6 +4673,17 @@ export function registerGuiIpc(
     if (scope?.kind === 'thread') return stageThreadAttachment(app.getPath('temp'), scope.threadId, name, bytes)
     throw new Error('A pasted file needs a bot or a thread.')
   })
+  // A file picked or dropped into a thread's composer from outside the thread's folder: a copy is kept with the
+  // thread, so its other devices can open it (`keepAttachedFile`); otherwise, or when the copy fails, its own path.
+  registerHandler('attachments:keep', async (_event, threadId: unknown, path: unknown) => keepAttachedFile({
+    temp: app.getPath('temp'),
+    workspace: async (id) => {
+      const { thread } = await guiMms.request<{ thread?: { projectId?: string } }>('threads.get', { threadId: id })
+      if (!thread) throw new Error('Thread not found')
+      // A chat without a project has no folder of its own (its Files panel shows the home folder).
+      return thread.projectId ? (await guiMms.request<{ root?: string }>('files.root', { threadId: id })).root : undefined
+    }
+  }, threadId, path))
   // A page in a browser without a window (a bot's, or a thread's) asks for files: this computer's own dialog
   // picks them, and the window's renderer gets a one-time token for them, never the paths.
   const browserFilesDeps = (event: Electron.IpcMainInvokeEvent): BrowserViewFilesDeps => {

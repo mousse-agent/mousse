@@ -1158,10 +1158,14 @@ const api = {
     },
     /**
      * A file attached in a thread's composer as a path on this computer: where it is, or, for a pasted one, a
-     * temporary copy under the thread's folder (`new` before the thread is made).
+     * temporary copy under the thread's folder (`new` before the thread is made). A picked or dropped file from
+     * outside the thread's folder is named by a copy kept with the thread (`keepAttachedFile`), which the thread's
+     * other devices can open; when no copy is kept it keeps its own path.
      */
     attachmentPath: async (file: File, threadId?: string | null): Promise<string> => {
-      if (!webUtils.getPathForFile(file) && file.size > MAX_STAGED_FILE_BYTES) throw new Error(stagedFileTooLargeText(file.name))
+      const own = webUtils.getPathForFile(file)
+      if (own) return threadId ? (invoke('attachments:keep', threadId, own) as Promise<string>).catch(() => own) : own
+      if (file.size > MAX_STAGED_FILE_BYTES) throw new Error(stagedFileTooLargeText(file.name))
       return attachmentPath(file, { kind: 'thread', threadId: threadId ?? null })
     },
     initialize: (): Promise<void> => invoke('threads:initialize'),
