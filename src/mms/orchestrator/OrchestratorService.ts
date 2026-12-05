@@ -10,6 +10,8 @@ import { describeQuestionAnswers } from './questionAnswers'
 import type { OpenQuestionCloseReason } from '../run/OpenQuestions'
 import { latestReplyPreview } from '../../shared/threadPreview'
 import type { SecretToolHost } from '../run/mcp/appTools/secrets'
+import { readTerminals } from '../run/mcp/appTools/terminals'
+import type { TerminalReadHost } from '../run/mcp/appTools/host'
 import { maskedCopy, maskInPlace, type SecretMasker } from '../secrets/secretMasking'
 import { admittedSelection, modelChangeNote, previousTurnModel, turnMarker, turnMarkerText } from './contextHandoff'
 import { GOAL_SOURCE, ThreadGoals, type GoalTurn } from './threadGoals'
@@ -1634,6 +1636,33 @@ export class OrchestratorService extends EventEmitter {
    */
   maskThreadMessages(threadId: string, messages: readonly ChatMessage[]): void {
     this.maskThreadSecrets(threadId, messages)
+  }
+
+  /** The threads' terminals as `terminal_read` reads them: from memory, with the store's secrets hidden. */
+  private terminalReadHost(): TerminalReadHost {
+    return {
+      list: (threadId) => this.ptyManager.terminalsOf(threadId),
+      output: (ptyId) => this.ptyManager.terminalOutput(ptyId),
+      mask: (text, threadId) => this.storeMasker?.(threadId)?.(text) ?? text
+    }
+  }
+
+  /**
+   * `terminal_read` of a thread here for an agent on another computer (`pty.agentRead`): the same list and page the tool
+   * returns here, with this profile's secrets hidden before it leaves. `isError`: no such terminal (the read lists them).
+   * A wrong argument throws what the agent should fix.
+   */
+  agentTerminalRead(threadId: string, args: { terminalId?: unknown; lines?: unknown; before?: unknown }): { read: Record<string, unknown>; isError?: true } {
+    const outcome = readTerminals(this.terminalReadHost(), threadId, args)
+    let read: unknown
+    try {
+      read = JSON.parse(outcome.text)
+    } catch {
+      read = undefined
+    }
+    // Masking keeps the JSON whole; should a value ever break it, the masked text still answers, as one field.
+    const value = read && typeof read === 'object' && !Array.isArray(read) ? read as Record<string, unknown> : { threadId, text: outcome.text }
+    return { read: value, ...(outcome.isError ? { isError: true as const } : {}) }
   }
 
   /** Masks every secret the thread may use in the messages, in place (their objects stay the same). */
@@ -5469,11 +5498,7 @@ export class OrchestratorService extends EventEmitter {
       bugReports: () => this.bugReports,
       threadName: (threadId) => this.threadStore?.getThread(threadId)?.name ?? undefined,
       // The thread's terminals, read from memory: no lease, nothing written to them (`terminal_read`).
-      terminals: () => ({
-        list: (threadId) => this.ptyManager.terminalsOf(threadId),
-        output: (ptyId) => this.ptyManager.terminalOutput(ptyId),
-        mask: (text, threadId) => this.storeMasker?.(threadId)?.(text) ?? text
-      }),
+      terminals: () => this.terminalReadHost(),
       tasks: (threadId) => (threadId ? this.getTasksForThread(threadId) : null),
       goals: {
         working: (threadId) => this.goals.goalTurnWanted(threadId),
@@ -7106,7 +7131,8 @@ export class OrchestratorService extends EventEmitter {
       },
       steer: (target, runId, text, options) => service.steer(target, runId, text, { clientRequestId: options.clientRequestId, mark: this.remoteAgentMark(options.actor, true, 'thread_send') }),
       interrupt: (target, runId, options) => service.interrupt(target, runId, { clientRequestId: options.clientRequestId, mark: this.remoteAgentMark(options.actor, false, 'thread_stop') }),
-      archive: (target, archived, options) => service.archive(target, archived, { idem: options.idem, mark: this.remoteAgentMark(options.actor, false, 'thread_archive') })
+      archive: (target, archived, options) => service.archive(target, archived, { idem: options.idem, mark: this.remoteAgentMark(options.actor, false, 'thread_archive') }),
+      terminals: (target, args) => service.terminals(target, args)
     }
   }
 

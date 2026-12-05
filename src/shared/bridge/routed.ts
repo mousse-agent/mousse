@@ -521,6 +521,9 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
     required: ['ptyId'],
     owned: { ptyId: 'pty' }
   }),
+  // An agent's `terminal_read` of a thread there: the owner lists the thread's terminals and cuts one's page as its own
+  // tool does, with its own secrets hidden, so only that page crosses. Behind the terminal switch, as every output read.
+  'pty.agentRead': read('thread', ['threadId', 'terminalId', 'lines', 'before'], { terminal: true }),
   'pty.bot.isAlive': read('bot', ['botId', 'ptyId'], { terminal: true, required: ['botId', 'ptyId'], owned: { ptyId: 'pty' } }),
   'pty.bot.outputSince': read('bot', ['botId', 'ptyId', 'afterSequence'], {
     terminal: true,

@@ -175,6 +175,7 @@ export const GIT_ACCESS = {
   'pty.isAlive': 'none',
   'pty.lookup': 'none',
   'pty.scrollback': 'none',
+  'pty.agentRead': 'none',
   'pty.outputSince': 'none',
   // A bot's terminal opens in the bot's files folder, never a repository of the profile's.
   'pty.bot.create': 'none',

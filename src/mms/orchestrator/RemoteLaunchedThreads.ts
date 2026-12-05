@@ -412,6 +412,17 @@ export class RemoteLaunchedThreads {
     return (await this.read(target, method, params, what, signal ? { signal } : {})).value
   }
 
+  /**
+   * `terminal_read` of a thread there: that computer's own read of the thread's terminals (`pty.agentRead`, behind its
+   * terminal switch for this computer), its secrets hidden there; the ids in it come back qualified. A computer too old
+   * for it is refused as needing an update.
+   */
+  async terminals(target: RemoteTarget, args: { terminalId?: string; lines?: number; before?: number }): Promise<{ read: Record<string, unknown>; isError?: true }> {
+    const { value } = await this.read(target, 'pty.agentRead', args, 'reading its terminals', { known: Boolean(target.record) })
+    if (!isRecord(value) || !isRecord(value.read)) throw new RemoteThreadRefusal('remote_error', `${target.computer} sent a terminal read this computer cannot read.`, target.computer)
+    return { read: value.read, ...(value.isError === true ? { isError: true as const } : {}) }
+  }
+
   // ------------------------------------------------------------------ reading
 
   /** `thread_read` view `events`: one page of the run events there, `limit` at most (the tool's own page). */

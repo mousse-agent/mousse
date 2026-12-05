@@ -229,6 +229,8 @@ describe('the routed method table', () => {
       .map(([method]) => method)
       .sort()
     expect(terminals).toEqual([
+      // An agent's terminal_read there (#2202): a read, behind the switch like every other.
+      'pty.agentRead',
       'pty.bot.create',
       'pty.bot.isAlive',
       'pty.bot.kill',
