@@ -9,6 +9,9 @@ import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { dispatchMethod } from '../../../../src/mms/protocol/handlers'
 import { NetError } from '../../../../src/shared/net'
+import { writeTriggerPayload } from '../../../../src/mms/scheduled/webhookFiles'
+import { RemoteAutomations } from '../../../../src/mms/bridge/routed/remoteAutomations'
+import type { NodeId } from '../../../../src/shared/net'
 import { cleanupAll, linked } from './routerFixture'
 
 let t: Awaited<ReturnType<typeof linked>>
@@ -198,6 +201,144 @@ describe('one owning computer per automation', () => {
     }
     expect(t.caller.scheduled.listJobs()).toHaveLength(before)
   }, 60_000)
+})
+
+/** A request automation of the owner with one delivered request whose body the owner keeps (what Resend replays). */
+function deliveredRequest(name: string, extra: Record<string, unknown> = {}): { id: string; occurrenceId: string; body: string } {
+  const job = t.owner.scheduled.createJob({ name, prompt: 'Handle {{body.action}}', schedule: { kind: 'manual' }, ...extra })
+  t.owner.scheduled.enableWebhook(job.id)
+  const occurrenceId = `occ-${job.id.slice(0, 8)}`
+  const body = '{"action":"kept-on-the-owner"}'
+  writeTriggerPayload(t.owner.getProfileHomeDir(), { occurrenceId, jobId: job.id, receivedAt: new Date().toISOString(), bodyBytes: body.length, body })
+  expect(t.owner.scheduled.hasWebhookPayload(job.id, occurrenceId)).toBe(true)
+  return { id: job.id, occurrenceId, body }
+}
+
+describe('Keep and Resend on another computer’s automation', () => {
+  it('Keep removes the end on the computer that owns it, by its qualified id', async () => {
+    const addedBy = t.thread('Added it')
+    const expiresAt = new Date(Date.now() + 5 * 86_400_000).toISOString()
+    const job = t.owner.scheduled.createJob({ name: 'Agent added', prompt: 'x', schedule: { kind: 'manual' }, createdBy: { threadId: addedBy.id }, expiresAt })
+    const before = t.caller.scheduled.listJobs().length
+    await t.dispatch('automations.keep', { jobId: t.qualified(job.id) })
+    expect(t.owner.scheduled.getJob(job.id)?.expiresAt).toBeUndefined()
+    expect(t.caller.scheduled.listJobs()).toHaveLength(before)
+  }, 60_000)
+
+  it('Resend asks the owner to replay the request it stored; the body never comes here', async () => {
+    const stored = deliveredRequest('Deploy hook')
+    try {
+      const answer = await t.dispatch('automations.request.resend', { jobId: t.qualified(stored.id), occurrenceId: stored.occurrenceId })
+      expect(Object.keys(answer)).toEqual(['occurrenceId'])
+      expect(JSON.stringify(answer)).not.toContain('kept-on-the-owner')
+      expect(t.owner.scheduled.listWebhookDeliveries(stored.id).find((row) => row.occurrenceId === answer.occurrenceId)).toMatchObject({ resentFrom: stored.occurrenceId })
+    } finally {
+      t.owner.scheduled.deleteJob(stored.id)
+    }
+  }, 60_000)
+
+  it('the owner answers neither for an automation it does not share, and holds Resend to this computer’s limit', async () => {
+    const secret = t.owner.threads.createThread('Secret', undefined, undefined, { started: true, localOnly: true })
+    const expiresAt = new Date(Date.now() + 86_400_000).toISOString()
+    const hidden = t.owner.scheduled.createJob({ name: 'Private', prompt: 'x', schedule: { kind: 'manual' }, createdBy: { threadId: secret.id }, expiresAt })
+    expect((await t.refused(t.dispatch('automations.keep', { jobId: t.qualified(hidden.id) }))).code).toBe('job_not_found')
+    expect(t.owner.scheduled.getJob(hidden.id)?.expiresAt).toBe(expiresAt)
+    const privateRequest = deliveredRequest('Private hook', { threadId: secret.id })
+    expect((await t.refused(t.dispatch('automations.request.resend', { jobId: t.qualified(privateRequest.id), occurrenceId: privateRequest.occurrenceId }))).code).toBe('job_not_found')
+    // A person on the owner made it in Full access; this computer may run Auto-accept edits at most.
+    const full = deliveredRequest('Full hook', { permissionMode: 'full', permissionCeiling: 'full' })
+    expect((await t.refused(t.dispatch('automations.request.resend', { jobId: t.qualified(full.id), occurrenceId: full.occurrenceId }))).code).toBe('permission_mode_above_ceiling')
+    for (const id of [privateRequest.id, full.id]) expect(t.owner.scheduled.listWebhookDeliveries(id).some((row) => row.resentFrom)).toBe(false)
+  }, 60_000)
+
+  it('Keep on an ended automation that would run again holds it to this computer’s limit; moving an end not yet come is only a date', async () => {
+    const addedBy = t.thread('Added in full')
+    const weekly = { kind: 'cron', expr: '0 3 * * 1' }
+    const past = new Date(Date.now() - 60_000).toISOString()
+    // A person on the owner let it run in Full access; this computer may run Auto-accept edits at most.
+    const ended = t.owner.scheduled.createJob({ name: 'Ended, full', prompt: 'x', schedule: weekly, createdBy: { threadId: addedBy.id }, expiresAt: past, permissionMode: 'full', permissionCeiling: 'full' })
+    expect((await t.refused(t.dispatch('automations.keep', { jobId: t.qualified(ended.id) }))).code).toBe('permission_mode_above_ceiling')
+    expect(t.owner.scheduled.getJob(ended.id)?.expiresAt).toBe(past)
+    const future = new Date(Date.now() + 86_400_000).toISOString()
+    const running = t.owner.scheduled.createJob({ name: 'Not ended, full', prompt: 'x', schedule: weekly, createdBy: { threadId: addedBy.id }, expiresAt: future, permissionMode: 'full', permissionCeiling: 'full' })
+    await t.dispatch('automations.keep', { jobId: t.qualified(running.id) })
+    expect(t.owner.scheduled.getJob(running.id)?.expiresAt).toBeUndefined()
+    const within = t.owner.scheduled.createJob({ name: 'Ended, ask', prompt: 'x', schedule: weekly, createdBy: { threadId: addedBy.id }, expiresAt: past, permissionMode: 'ask', permissionCeiling: 'ask' })
+    await t.dispatch('automations.keep', { jobId: t.qualified(within.id) })
+    expect(t.owner.scheduled.getJob(within.id)).toMatchObject({ enabled: true })
+    expect(t.owner.scheduled.getJob(within.id)?.expiresAt).toBeUndefined()
+  }, 60_000)
+
+  it('a job of this computer is kept here, as before', async () => {
+    const addedBy = t.caller.threads.createThread('Here')
+    const job = t.caller.scheduled.createJob({ name: 'Mine, added', prompt: 'x', schedule: { kind: 'manual' }, createdBy: { threadId: addedBy.id }, expiresAt: new Date(Date.now() + 86_400_000).toISOString() })
+    await t.dispatch('automations.keep', { jobId: job.id })
+    expect(t.caller.scheduled.getJob(job.id)?.expiresAt).toBeUndefined()
+  }, 60_000)
+
+  it('an owner whose Mousse has no Keep or Resend from here is listed as needing an update, and a call says so', async () => {
+    const addedBy = t.thread('Added on old')
+    const job = t.owner.scheduled.createJob({ name: 'On an old owner', prompt: 'x', schedule: { kind: 'manual' }, createdBy: { threadId: addedBy.id }, expiresAt: new Date(Date.now() + 86_400_000).toISOString() })
+    const current = await t.dispatch('automations.list', {})
+    expect(current.computers[0].needsUpdateFor).toBeUndefined()
+    const client = t.client()
+    const real = client.versions.bind(client)
+    const spy = vi.spyOn(client, 'versions').mockImplementation(async (...args) => {
+      const { 'automations.keep': _keep, 'automations.request.resend': _resend, ...older } = (await real(...args)) ?? {}
+      return older
+    })
+    try {
+      const index = await t.dispatch('automations.list', {})
+      expect(index.computers[0].needsUpdateFor).toEqual(['keep', 'resend'])
+      expect(index.items.find((item: { id: string }) => item.id === t.qualified(job.id)).computer.needsUpdateFor).toEqual(['keep', 'resend'])
+      const refused = await t.refused(t.dispatch('automations.keep', { jobId: t.qualified(job.id) }))
+      expect(refused.code).toBe('computer_outdated')
+      expect(t.owner.scheduled.getJob(job.id)?.expiresAt).toBeDefined()
+    } finally {
+      spy.mockRestore()
+    }
+  }, 60_000)
+})
+
+describe('which actions another computer needs an update for', () => {
+  const node = 'n_other' as NodeId
+  const index = { items: [], computer: { name: 'Other', timeZone: 'UTC' }, unavailable: [], generatedAt: '' }
+  /** A computer that answers its list at once but never says its versions. */
+  const silent = (seen: AbortSignal[], readDeadlineMs = 200) => new RemoteAutomations({
+    client: {
+      call: async () => index,
+      versionsOrRefusal: (_node: NodeId, signal?: AbortSignal) => { if (signal) seen.push(signal); return new Promise<never>(() => undefined) }
+    },
+    computers: () => [{ node, name: 'Other' }],
+    online: () => true,
+    enabled: () => true,
+    self: () => undefined,
+    cacheFile: join(folder(), 'other-computers.json'),
+    readDeadlineMs
+  })
+
+  it('stops waiting for the versions at the list’s deadline and marks nothing', async () => {
+    const seen: AbortSignal[] = []
+    const [part] = await silent(seen).read()
+    expect(part!.computer).toMatchObject({ node, local: false })
+    expect(part!.computer.needsUpdateFor).toBeUndefined()
+    expect(part!.computer.offline).toBeUndefined()
+    // The lookup was told the wait is over, so nothing keeps waiting on the session or its versions.
+    expect(seen).toHaveLength(1)
+    expect(seen[0]!.aborted).toBe(true)
+  }, 10_000)
+
+  it('stops waiting when the caller cancels', async () => {
+    const seen: AbortSignal[] = []
+    const cancel = new AbortController()
+    // The deadline is far off: only the cancel can end the wait.
+    const reading = silent(seen, 60_000).read(cancel.signal)
+    await vi.waitFor(() => expect(seen).toHaveLength(1))
+    cancel.abort()
+    const [part] = await reading
+    expect(part!.computer.needsUpdateFor).toBeUndefined()
+    expect(seen[0]!.aborted).toBe(true)
+  }, 10_000)
 })
 
 describe('the merged list', () => {

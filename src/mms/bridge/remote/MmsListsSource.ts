@@ -5,7 +5,7 @@ import type { Project, Thread, ThreadActivityState, TurnState } from '../../../s
 import type { MmsProfileServices } from '../../MmsProfileServices'
 import { rollUpActivities, visibleThreads, isLocalOnlyThread } from '../../../shared/threadLineage'
 import { mmsJson } from './jsonOutput'
-import { remoteBotSummary } from './RemoteBots'
+import { phoneBotSummary } from './RemoteBots'
 import { withHiddenBots } from './botReach'
 import type { BotReachPort } from '../../protocol/botReachPort'
 import { copyLimits } from '../copyLimits'
@@ -210,7 +210,7 @@ function statusOf(
 }
 
 function botOf(bot: BotSummary, activity: { chip?: BotChip } | undefined): ListsBot {
-  const summary = remoteBotSummary(bot)
+  const summary = phoneBotSummary(bot)
   const last = summary.last ? { ...summary.last, text: clip(summary.last.text, PREVIEW_CHARS) ?? '' } : undefined
   return {
     ...summary,

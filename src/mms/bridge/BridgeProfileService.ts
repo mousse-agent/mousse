@@ -930,6 +930,7 @@ export class BridgeProfileService {
       online: (node) => this.router.isOnline(node),
       name: (node) => this.router.computer(node).name,
       self: () => rt.identity.self()?.node,
+      computerOf: (key) => services.netEngine?.nodeOfEndpoint(key),
       enabled: () => this.bridgeOn(),
       emit: (type, data) => services.events.emit({ channel: 'protocol:event', data: { type, data } }),
       onConnectionClosed: (listener) => services.domains?.onConnectionClosed(listener) ?? (() => undefined)

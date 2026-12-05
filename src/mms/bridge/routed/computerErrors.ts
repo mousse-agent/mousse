@@ -142,10 +142,14 @@ export function onlyThisComputer(): DomainRpcError {
   return new DomainRpcError('forbidden', 'Only a Mousse window or the command line on this computer can work on another computer.')
 }
 
+/**
+ * A method that stays on the computer it is called on, called with a thread or bot of another computer. A window shows
+ * it as a message (`localOnlyRefusal` in `shared/bridge/computerErrors.ts`), so it names the computer and nothing else.
+ */
 export function notAvailableRemotely(computer: ComputerRef, method: string): DomainRpcError {
   return new DomainRpcError(
     'not_available_remotely',
-    `This cannot be done from another computer. Do it on ${computer.name}.`,
+    `This happens on ${computer.name}, not from here.`,
     { node: computer.node, name: computer.name, method }
   )
 }

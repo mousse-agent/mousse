@@ -360,6 +360,23 @@ export interface BotLaunchedThread {
   updatedAt: string
   /** Kept out of the owner's sidebar (`Thread.hidden`): this list is where the owner finds it, and shows it again. */
   hidden?: true
+  /**
+   * The name of the computer it runs on when that is not the bot's own (`threadId` is qualified), as the bot's computer
+   * calls it: a device that can't reach that computer says where it is. Absent from older services.
+   */
+  computer?: string
+  /**
+   * What every computer knows that computer by (its helper identity on the new networking), while `threadId` names it by
+   * the bot's computer's own id for it, which only that computer uses: another device names the thread by this
+   * (`qualifyBotResult`). Absent for a computer paired on the first networking, whose node id is the same everywhere.
+   */
+  computerKey?: string
+  /**
+   * Set by the router of a computer that reads the bot from another one: the thread is on a computer it can't name (its
+   * `computerKey` matches none of its own), so `threadId` keeps the bot's computer's id for it. It is shown, never
+   * opened, read or answered from here.
+   */
+  unreached?: true
 }
 
 /**
