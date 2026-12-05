@@ -141,6 +141,8 @@ describe('with the terminal switch on', () => {
     expect(listed.ptys.map((entry: { ptyId: string; agentId: string }) => [entry.ptyId, entry.agentId]))
       .toEqual([[owned.ptyId, `${PROJECT_SHELL_AGENT_ID}:owner-tab`]])
     await t.dispatch('pty.list', { threadId: q })
+    // A list reads nothing: the window reads only the terminals it shows, which it asks about one by one.
+    expect(t.router.terminals.state().some((term) => term.ptyId === owned.ptyId)).toBe(false)
     await t.dispatch('pty.isAlive', { threadId: q, ptyId: owned.ptyId })
     await eventually(() => expect(attached(owned.ptyId)).toBe(true), { timeout: 20_000 })
     expect(t.router.terminals.state().filter((term) => term.ptyId === owned.ptyId)).toHaveLength(1)
@@ -152,6 +154,12 @@ describe('with the terminal switch on', () => {
     await eventually(() => expect(output(owned.ptyId)).toBe('owner$ '), { timeout: 10_000 })
     shell.pty.say('next line')
     await eventually(() => expect(output(owned.ptyId)).toBe('owner$ next line'), { timeout: 10_000 })
+    // Its tab closes here: this computer stops reading it, and it keeps running there.
+    await t.dispatch('pty.detach', { threadId: q, ptyId: owned.ptyId })
+    expect(t.router.terminals.state().some((term) => term.ptyId === owned.ptyId)).toBe(false)
+    expect(shell.pty.killed).toBe(false)
+    expect(t.owner.ptyManager.isAlive(owned.ptyId)).toBe(true)
+    expect(terminalEvents('pty.exit').some((event) => event.data.ptyId === owned.ptyId)).toBe(false)
     await t.dispatch('pty.kill', { threadId: q, ptyId: owned.ptyId })
   }, 120_000)
 

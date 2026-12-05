@@ -1433,6 +1433,11 @@ export const ROUTED_LOCAL_METHODS: readonly RoutedLocalRule[] = [
       'A window asks its own daemon to keep a thread of another computer in view; the router answers it.'
   },
   {
+    methods: ['pty.detach'],
+    reason:
+      'A window stops this computer reading a terminal it found on another computer; the router closes the stream and the terminal keeps running there.'
+  },
+  {
     methods: ['threads.reorder', 'projects.reorder'],
     reason: 'Sidebar order is an overlay each computer keeps for itself.'
   },
