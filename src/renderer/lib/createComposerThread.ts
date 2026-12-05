@@ -2,7 +2,10 @@ import type { NodeId } from '../../shared/net'
 import type { PermissionMode } from '../../shared/permissionMode'
 import type { ModelOverride } from '../../shared/providerInstances'
 import type { Thread } from '../../shared/types'
+import { showToast } from '../components/ui/Toast'
+import { UNKNOWN_COMPUTER_NAME, useComputersStore } from './computers'
 import type { ComposerWorkspace } from './newThread'
+import { remoteErrorMessage } from './remoteComputers'
 import { errorCodeOf } from './threadSetup'
 
 /** Keep an asynchronous blank-composer creation from overriding later navigation. */
@@ -89,13 +92,20 @@ export async function prepareComposerThread(deps: {
   const expiresAt = workspace.expiryMs !== undefined ? new Date((deps.now?.() ?? Date.now()) + workspace.expiryMs).toISOString() : undefined
   const expiry = expiresAt && !workspace.node ? { expiresAt, ...(workspace.expiryStopsRun ? { expiryStopsRun: true } : {}) } : {}
   // Another computer’s `threads.create` takes no expiry: it is set there right after (`threads.setExpiry`). The chat is
-  // kept if that fails, so its message is still sent; the bar above it then offers the expiry again.
+  // kept if that fails, so its message is still sent, and the person is told it will not archive itself, and why (an
+  // older Mousse there says to update it). Its menu offers the expiry again.
   const expireThere = async (created: Thread): Promise<Thread> => {
-    if (!expiresAt || !workspace.node || !deps.setExpiry) return created
+    const node = workspace.node
+    if (!expiresAt || !node || !deps.setExpiry) return created
     try {
       return await deps.setExpiry(created.id, expiresAt, workspace.expiryStopsRun === true)
     } catch (error) {
-      console.warn("The new chat’s expiry could not be set on its computer", error)
+      const name = useComputersStore.getState().byNode[node]?.name ?? UNKNOWN_COMPUTER_NAME
+      showToast({
+        key: `expiry-not-set:${created.id}`,
+        tone: 'error',
+        message: `This chat won’t archive itself. ${remoteErrorMessage(error, name)}`
+      })
       return created
     }
   }

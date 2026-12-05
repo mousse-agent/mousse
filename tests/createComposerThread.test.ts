@@ -1,5 +1,9 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { Thread } from '../src/shared/types'
+
+// What the person is told, as the toast would show it.
+const toasts = vi.hoisted(() => [] as Array<{ message?: string; tone?: string }>)
+vi.mock('../src/renderer/components/ui/Toast', () => ({ showToast: (input: { message?: string; tone?: string }) => toasts.push(input) }))
 import { composerCreatesThread, createComposerThread, prepareComposerThread } from '../src/renderer/lib/createComposerThread'
 import { isNewEmptyThread } from '../src/renderer/lib/newThread'
 
@@ -242,6 +246,28 @@ describe('blank composer thread on another computer', () => {
     expect(await prepareComposerThread(deps)).toBe(`${node}:draft`)
     expect(deps.create).not.toHaveBeenCalled()
     expect(deps.setWorktreeEnabled).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['is offline', Object.assign(new Error('Studio is offline.'), { code: 'computer_offline' }), 'Studio is offline.'],
+    ['runs an older Mousse', Object.assign(new Error('Update Mousse on Studio to use threads.setExpiry.'), { code: 'computer_outdated' }), 'Update Mousse on Studio'],
+    ['refuses the expiry', Object.assign(new Error('expiresAt must be in the future'), { code: 'invalid_params' }), 'expiresAt must be in the future']
+  ])('says the new chat will not archive itself when that computer %s, and still sends to it', async (_label, error, reason) => {
+    toasts.length = 0
+    const setExpiry = vi.fn(async () => { throw error })
+    const deps = { ...setup(undefined, { projectId: remoteProject, worktreeEnabled: true, node, expiryMs: 60_000 } as never), setExpiry }
+    expect(await prepareComposerThread(deps)).toBe(`${node}:created`)
+    expect(setExpiry).toHaveBeenCalledWith(`${node}:created`, expect.any(String), false)
+    expect(deps.select).toHaveBeenCalledWith(`${node}:created`)
+    expect(toasts).toEqual([expect.objectContaining({ tone: 'error', message: expect.stringContaining('This chat won’t archive itself.') })])
+    expect(toasts[0]!.message).toContain(reason)
+  })
+
+  it('tells nothing when that computer sets the expiry', async () => {
+    toasts.length = 0
+    const deps = { ...setup(undefined, { projectId: remoteProject, worktreeEnabled: true, node, expiryMs: 60_000 } as never), setExpiry: vi.fn(async (id: string) => ({ id, node } as Thread)) }
+    await prepareComposerThread(deps)
+    expect(toasts).toEqual([])
   })
 
   it('keeps the old chat when the computer refuses the new one', async () => {
