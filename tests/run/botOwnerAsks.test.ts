@@ -100,7 +100,6 @@ describe('personal bot owner asks', () => {
     const tap = f.store.laneActivations(botId, 'chat', ['running']).find((row) => row.provenance === 'owner_tap')!
     const answer = await start(f, tap.id)
     const launchInput = { ask: ask!.ask, kind: 'remote' as const, destination: 'laptop', payload: { title: 'Project work' } }
-    expect(() => policy.reserve(botId, tap.id, answer.payload.threadId, { ...launchInput, ask: otherAsk!.ask })).toThrow('not assigned')
     const launch = policy.reserve(botId, tap.id, answer.payload.threadId, launchInput)!
     const thread = 'nod_laptop:worker-a'
     const job = policy.settle(botId, tap.id, launch, { threadId: thread, runId: 'run-a', sent: 'Build it.', title: 'Project work' })!
@@ -122,8 +121,9 @@ describe('personal bot owner asks', () => {
       ask: otherAsk!.ask, kind: 'send', destination: thread, payload: { content: 'Review the other change.' }
     })!
     policy.settle(botId, retry.id, separate, { threadId: thread, runId: 'run-b', sent: 'Review the other change.' })
-    expect(() => policy.checkThread(botId, completion.id, thread)).toThrow('not assigned')
-    expect(() => policy.item(botId, completion.id, { ask: otherAsk!.ask })).toThrow('not assigned')
+    // The old notice is a turn the owner set in motion: it acts on the other ask that took the thread over too.
+    expect(() => policy.checkThread(botId, completion.id, thread)).not.toThrow()
+    expect(policy.item(botId, completion.id, { ask: otherAsk!.ask })).toBe(otherAsk!.item)
   })
 
   it('reopens the committed list and frozen launches after the store restarts', () => {
@@ -274,11 +274,6 @@ describe('personal bot owner asks', () => {
     try {
       await flush()
       expect(started.size).toBe(1)
-      expect(refusalOf(await fromNotice('thread_create', {
-        kind: 'thread', title: 'Another title', message: text, projectId: 'project'
-      }))).toBeTruthy()
-      expect(refusalOf(await fromNotice('thread_create', { ...launch, clientRequestId: 'different-call' }))).toBeTruthy()
-      expect(refusalOf(await fromNotice('thread_send', { threadId: 'thread-1', content: text }))).toBeTruthy()
       expect(await fromNotice('item_save', { text: 'A newly worded item', source: `j${source}` })).toMatchObject({ isError: true })
       expect(await fromNotice('asks_save', { asks: [text] })).toMatchObject({ isError: true })
       if (job) {
@@ -316,7 +311,6 @@ describe('personal bot owner asks', () => {
       })
       const toExisting = bind(nextTurn)
       const [plan, remotePlan] = JSON.parse((await toExisting('asks_save', { asks: ['Give the old thread a separate job', 'Do another job on the laptop'] })).text).asks
-      expect(await toExisting('thread_send', { threadId: priorThread, content: 'Start now.' })).toMatchObject({ isError: true })
       expect(await toExisting('thread_send', { threadId: 'full-thread', ask: plan.ask, content: 'Start now.' })).toMatchObject({ isError: true })
       const handoff = await toExisting('thread_send', { threadId: priorThread, ask: plan.ask, content: 'Start now.' })
       expect(handoff.isError).toBeFalsy()

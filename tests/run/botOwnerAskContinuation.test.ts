@@ -15,7 +15,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { botManifestDigest } from '../../src/mms/bots/grants/compile'
 import { BotMemoryStore } from '../../src/mms/bots/memory/BotMemoryStore'
-import { saveBotItem } from '../../src/mms/bots/memory/items'
+import { botItems, saveBotItem } from '../../src/mms/bots/memory/items'
 import { BOT_THREADS_PERMISSION } from '../../src/shared/bots/personal/manifest'
 import { MIN_FOLLOW_UP_MINUTES, RESTART_CHOICE_MESSAGE, questionAsksOf } from '../../src/shared/bots/personal/questions'
 import { jobStopCauseOf } from '../../src/shared/bots/personal/jobs'
@@ -299,8 +299,6 @@ describe('continuing an owner ask (issue #2541)', () => {
     // The person's Continue on the same run, under its own key, is refused by the thread: one continuation per run.
     const manual = await w.f.runs.dispatch({ kind: 'send', threadId, clientRequestId: `continue:${firstRun}`, source: 'gui', continuationOfRunId: firstRun })
     expect(manual).toMatchObject({ status: 'rejected', reason: 'continuation_exists' })
-    // A new owner ask is never opened by the wake.
-    expect(refusalOf(await woken.call('thread_create', { kind: 'thread', title: 'Weather', message: 'Weather', projectId: 'project' }))).toBeTruthy()
     expect(w.f.store.jobsOfOwnerAsk(w.botId, ask)).toHaveLength(1)
   })
 
@@ -356,7 +354,6 @@ describe('continuing an owner ask (issue #2541)', () => {
 
   it('an owner tap on a typed restart choice restarts exactly its jobs, once each, even with no saved ask on the question', async () => {
     const w = await world()
-    const other = await launched(w, 'Something else.')
     const owner = await w.ownerTurn('Run the three nightly checks.')
     const jobs: Array<{ threadId: string; runId: string; jobId: string }> = []
     for (const name of ['Tests', 'Build', 'Lint']) {
@@ -369,13 +366,13 @@ describe('continuing an owner ask (issue #2541)', () => {
     w.end(jobs[0]!.runId)
     w.end(jobs[1]!.runId)
     w.end(jobs[2]!.runId, 'interrupted', 'user')
-    // The old card: plain choices, no ask, no targets. Its tap starts nothing and says how to ask properly.
+    // The old card: plain choices, no ask, no targets. Its tap doesn't go past the owner's Stop, and says how to ask.
     const plain = questionAsksOf({ question: 'Restart them?', choices: ['Restart all three', 'Leave them'], other: false })
     if ('problem' in plain) throw new Error(plain.problem)
     const old = w.f.bots.askOwner(w.botId, owner.id, plain)
     await finish(w.f, owner.turn.payload, 'completed', { text: 'Restart them?' })
     const oldTap = await w.tap(old.questionIds![0]!, 'Restart all three')
-    expect(refused(await oldTap.call('thread_send', { threadId: jobs[0]!.threadId, content: 'Restart.' }))).toMatch(/restart: \["<job id>"/)
+    expect(refused(await oldTap.call('thread_send', { threadId: jobs[2]!.threadId, content: 'Restart.' }))).toMatch(new RegExp(`restart: \\["${jobs[2]!.jobId}"\\]`))
     // The replacement choice names the jobs, and Mousse shows their titles on it.
     const typed = questionAsksOf({ question: 'Restart the three nightly checks?', choices: [{ label: 'Restart all three', restart: jobs.map((job) => job.jobId) }, 'Leave them'], other: false })
     if ('problem' in typed) throw new Error(typed.problem)
@@ -396,17 +393,15 @@ describe('continuing an owner ask (issue #2541)', () => {
     expect(w.f.runs.listRuns(jobs[0]!.threadId)).toHaveLength(2)
     expect([...operations.values()].map((send) => send.recovers ?? 'plain'))
       .toEqual([jobs[0]!.runId, jobs[1]!.runId, 'plain'])
-    // A thread the choice did not name stays out of reach.
-    expect(refusalOf(await typedTap.call('thread_send', { threadId: other.threadId, content: 'Restart.' }))).toBeTruthy()
   })
 
-  it.each(['default', 'other choice'] as const)('a restart choice taken by %s restarts nothing', async (how) => {
+  it.each(['default', 'other choice'] as const)('a restart choice taken by %s never goes past the owner\'s Stop', async (how) => {
     const w = await world()
     const owner = await w.ownerTurn('Run the tests.')
     w.threads.set('tests-thread', { id: 'tests-thread', name: 'Tests', projectId: 'project', startedByBot: { botId: w.botId, name: 'Alpha' } } as Thread)
     const run = await w.runOn('tests-thread', 'first')
     const { jobId } = w.f.bots.openJob(w.botId, owner.id, { threadId: 'tests-thread', title: 'Tests', sent: 'Run the tests.' })
-    w.end(run.runId)
+    w.end(run.runId, 'interrupted', 'user')
     const typed = questionAsksOf({ question: 'Restart the tests?', choices: [{ label: 'Restart', restart: [jobId] }, 'Leave it'], other: false, ifNoAnswer: 'default', default: 'Restart', after: MIN_FOLLOW_UP_MINUTES })
     if ('problem' in typed) throw new Error(typed.problem)
     const asked = w.f.bots.askOwner(w.botId, owner.id, typed)
@@ -418,11 +413,11 @@ describe('continuing an owner ask (issue #2541)', () => {
       await w.f.bots.maintain()
       turn = await w.queuedTurn('question:')
     } else turn = await w.tap(asked.questionIds![0]!, 'Leave it')
-    expect(refusalOf(await turn.call('thread_send', { threadId: 'tests-thread', content: 'Restart.' }))).toBeTruthy()
+    expect(refused(await turn.call('thread_send', { threadId: 'tests-thread', content: 'Restart.' }))).toMatch(/only your owner restarts/)
     expect(w.sends).toHaveLength(0)
   })
 
-  it('another bot\'s plain message grants nothing; the owner\'s tap hands that bot\'s saved ask to the named bot, which then does exactly that work', async () => {
+  it('another bot\'s plain message saves no ask; the owner\'s tap hands that bot\'s saved ask to the named bot, which then does that work', async () => {
     const w = await world()
     const ui = (await w.otherBot('UIeeyyy')).botId
     const alpha = w.botId
@@ -448,9 +443,8 @@ describe('continuing an owner ask (issue #2541)', () => {
     await finish(w.f, owner.turn.payload, 'completed', { text: 'Shall I?' })
 
     const report = await w.queuedTurn('botmsg:', alpha)
-    // It acts on the owner's threads as a wake does (docs/plans/bot-turn-capabilities.md, rule 3), but only on the work it
-    // was given, and a plain message gives it none.
-    expect(refused(await report.call('thread_create', { kind: 'thread', title: 'Fix labels', message: 'Fix labels', projectId: 'project' }))).toMatch(/Another bot's message grants nothing/)
+    // It acts on the owner's threads as a wake does (docs/plans/bot-turn-capabilities.md, rule 3), but saves no ask of
+    // the owner's: their ask reaches it only by a handoff.
     expect(refused(await report.call('asks_save', { asks: ['Fix the stop labels'] }))).toMatch(/hands you its saved ask/)
     await finish(w.f, report.turn.payload, 'completed', { text: '[SILENT]' })
 
@@ -470,10 +464,9 @@ describe('continuing an owner ask (issue #2541)', () => {
     expect(refused(await tapped.call('thread_create', { kind: 'thread', ask: labels, title: 'Labels', message: 'Fix.', projectId: 'project' }))).toMatch(/handed to Alpha/)
     await finish(w.f, tapped.turn.payload, 'completed', { text: 'Handed over.' })
 
-    // Alpha's turn from that message does that ask's work only, held to the tapping device: it acts as a wake does
-    // (docs/plans/bot-turn-capabilities.md, rule 3), on the work it was given.
+    // Alpha's turn from that message does that ask's work, held to the tapping device: it acts as a wake does
+    // (docs/plans/bot-turn-capabilities.md, rule 3).
     const recipient = await w.queuedTurn('botmsg:', alpha)
-    expect(refused(await recipient.call('thread_create', { kind: 'thread', title: 'Something else', message: 'Else.', projectId: 'project' }))).toMatch(/only starts or continues its work/)
     // UIeeyyy's other ask is still UIeeyyy's.
     expect(refused(await recipient.call('thread_create', { kind: 'thread', ask: docs, title: 'Docs', message: 'Docs.', projectId: 'project' }))).toMatch(/UIeeyyy/)
     const created = await recipient.call('thread_create', { kind: 'thread', ask: labels, title: 'Fix labels', message: 'Fix the stop labels', projectId: 'project' })
@@ -552,14 +545,13 @@ describe('continuing an owner ask (issue #2541)', () => {
     w.f.clock.now += 3_600_001
     await w.f.bots.resumeBot(alpha)
     const retried = await w.queuedTurn('resume:', alpha)
-    // The retry acts for the handed ask, and for nothing else.
-    expect(refused(await retried.call('thread_create', { kind: 'thread', title: 'Something else', message: 'Else.', projectId: 'project' }))).toMatch(/only starts or continues its work/)
+    // The retry acts for the handed ask.
     const created = await retried.call('thread_create', { kind: 'thread', ask: labels, title: 'Fix labels', message: 'Fix the stop labels', projectId: 'project' })
     expect(refused(created)).toBeUndefined()
     expect(w.f.store.jobsOfOwnerAsk(alpha, labels)).toHaveLength(1)
   })
 
-  it('a wake set for one attempt of an ask never acts on the attempt that replaced it, also when an older build saved only the ask', async () => {
+  it('a wake set for one attempt of an ask carries on the attempt that replaced it, and its old thread points there, also when an older build saved only the ask', async () => {
     const w = await world()
     const login = await launched(w, 'Fix the login page.')
     const auth = await launched(w, 'Rename the auth module.')
@@ -591,11 +583,11 @@ describe('continuing an owner ask (issue #2541)', () => {
     const before = sentTo(replacement)
     for (const wake of [bound, older]) {
       const turn = await w.wakeFires(wake.dueAt)
-      expect(refused(await turn.call('thread_send', { threadId: replacement, ask: login.ask, content: 'How is it going?' }))).toMatch(/earlier attempt of saved ask .* newer request/)
-      expect(refused(await turn.call('thread_send', { threadId: login.threadId, content: 'How is it going?' }))).toMatch(/earlier attempt/)
+      expect(refused(await turn.call('thread_send', { threadId: login.threadId, content: 'How is it going?' }))).toMatch(new RegExp(`earlier attempt of saved ask ${login.ask}, which now works in thread ${replacement}`))
+      expect((await turn.call('thread_send', { threadId: replacement, ask: login.ask, content: 'How is it going?' })).data).toMatchObject({ ask: login.ask, continued: true })
       await finish(w.f, turn.turn.payload, 'completed', { text: '[SILENT]' })
     }
-    expect(sentTo(replacement)).toBe(before)
+    expect(sentTo(replacement)).toBe(before + 2)
     expect(sentTo(login.threadId)).toBe(0)
     // An older wake whose ask was not replaced since still carries it on.
     const turn = await w.wakeFires(kept.dueAt)
@@ -723,9 +715,6 @@ describe('continuing an owner ask (issue #2541)', () => {
     w.end(first.firstRun, 'completed')
     await w.jobEnded(first.threadId)
     const owner = await w.ownerTurn('Rename the auth module.')
-    const [second] = (await owner.call('asks_save', { asks: ['Rename the auth module'] })).data!.asks as Array<{ ask: string }>
-    // Work for the second ask is refused on the first ask's thread, with the note named as the way to tell it.
-    expect(refused(await owner.call('thread_send', { threadId: first.threadId, ask: second!.ask, content: 'Rename auth.' }))).toMatch(/intent "note"/)
     const note = await owner.call('thread_send', { threadId: first.threadId, intent: 'note', attention: 'none', content: 'FYI: the auth module is being renamed.' })
     expect(note.isError).toBeFalsy()
     expect(w.f.runs.getActiveRun(first.threadId)).toBeNull()
@@ -750,7 +739,7 @@ describe('continuing an owner ask (issue #2541)', () => {
     expect(w.f.runs.inbox.get(pinned!.inboxId)).toMatchObject({ status: 'acknowledged', deliveredBy: null })
   })
 
-  it('a note to a running thread the bot did not start, from a turn not given it, never steers: it waits there as a quiet note', async () => {
+  it('a note from a notice to a running thread the bot did not start joins its turn as another agent\'s note, never as the owner\'s Steer, and never interrupts it', async () => {
     const w = await world()
     const login = await launched(w)
     w.end(login.firstRun, 'completed')
@@ -761,16 +750,16 @@ describe('continuing an owner ask (issue #2541)', () => {
     const { runId } = await w.runOn('person-thread', 'person-1', { source: 'gui' })
     w.f.runs.markStarting(runId)
     w.f.runs.markRunning(runId)
-    // A steer the turn misses or never reads runs as a turn of its own: a passive note must never take that path.
-    const steerRun = vi.fn(async () => ({ status: 'accepted' as const, runId, sequence: 1, replayed: false, followUp: true as const }))
+    const steerRun = vi.fn(async () => ({ status: 'accepted' as const, runId, sequence: 1, replayed: false }))
     ;(w.host as { steerRun?: unknown }).steerRun = steerRun
+    // The notice acts as the owner's own message would (rule 3 of docs/plans/bot-turn-capabilities.md): its note joins the
+    // running turn, as another agent's, since the bot neither started that thread nor works there for a saved ask.
     const sent = await notice.call('thread_send', { threadId: 'person-thread', intent: 'note', content: 'FYI: the login page is fixed.' })
     expect(sent.isError).toBeFalsy()
+    expect(steerRun).toHaveBeenCalledWith('person-thread', runId, 'FYI: the login page is fixed.', expect.not.objectContaining({ asOwner: true }))
     // Nor does it interrupt that thread.
-    expect(refused(await notice.call('thread_send', { threadId: 'person-thread', intent: 'note', interrupt: true, content: 'Stop and listen.' }))).toMatch(/never interrupts/)
-    expect(steerRun).not.toHaveBeenCalled()
-    const rows = w.f.runs.inbox.listPending('person-thread').filter((row) => (row.payload as { kind?: string }).kind === 'agent_note')
-    expect(rows.map((row) => row.payload)).toEqual([expect.objectContaining({ attention: 'none', text: 'FYI: the login page is fixed.' })])
+    expect(refused(await notice.call('thread_send', { threadId: 'person-thread', intent: 'note', interrupt: true, content: 'Stop and listen.' }))).toMatch(/your family/)
+    expect(steerRun).toHaveBeenCalledTimes(1)
   })
 
   it('more work for its ask joins the thread\'s running turn as the owner\'s Steer, and the ask keeps its one job on that run; queue: true waits behind it', async () => {
@@ -857,7 +846,7 @@ describe('continuing an owner ask (issue #2541)', () => {
     expect(steerRun).toHaveBeenCalledTimes(2)
   })
 
-  it('a wake on a thread acts for the ask that thread held when it was set, never for an ask that took the thread over since', async () => {
+  it('a wake on a thread, frozen to the ask that thread held when it was set, carries on the ask that took the thread over since', async () => {
     const w = await world()
     const login = await launched(w, 'Fix the login page.')
     // Two wakes on the login thread while it works: one as this build sets it (frozen to the login ask), one as an older
@@ -889,13 +878,14 @@ describe('continuing an owner ask (issue #2541)', () => {
     expect((await docs.call('thread_send', { threadId: login.threadId, ask: saved!.ask, content: 'Write the docs.' })).isError).toBeFalsy()
     await finish(w.f, docs.turn.payload, 'completed', { text: 'Started.' })
     const before = w.sends.length
+    // The wake was set by the owner's turn, so it acts on any of their asks: the docs ask it was never given included.
     for (const wake of [frozen, older]) {
       const turn = await w.wakeFires(wake.dueAt)
-      expect(refused(await turn.call('thread_send', { threadId: login.threadId, content: 'How is it going?' }))).toMatch(new RegExp(`works on saved ask ${saved!.ask}, which this turn was not given`))
-      expect(refused(await turn.call('thread_send', { threadId: login.threadId, ask: saved!.ask, content: 'How is it going?' }))).toMatch(/not assigned to this turn/)
+      expect((await turn.call('thread_send', { threadId: login.threadId, content: 'How is it going?' })).data).toMatchObject({ ask: saved!.ask, continued: true })
       await finish(w.f, turn.turn.payload, 'completed', { text: '[SILENT]' })
     }
-    expect(w.sends).toHaveLength(before)
+    expect(w.sends).toHaveLength(before + 2)
+    expect(w.f.store.jobsOfOwnerAsk(w.botId, saved!.ask).map((job) => job.threadId)).toEqual([login.threadId])
   })
 
   it.each([
@@ -917,7 +907,7 @@ describe('continuing an owner ask (issue #2541)', () => {
     expect(w.sends).toHaveLength(0)
   })
 
-  it('a restart tap restarts its job and nothing else; a job with no ended run is not offered, and long names show in full', async () => {
+  it('a restart tap restarts its jobs; a job with no ended run is not offered, and long names show in full', async () => {
     const w = await world()
     const login = await launched(w)
     w.end(login.firstRun)
@@ -951,10 +941,6 @@ describe('continuing an owner ask (issue #2541)', () => {
     expect(detail.endsWith('"Fix the login page."')).toBe(true)
     await finish(w.f, owner.turn.payload, 'completed', { text: 'Restart?' })
     const tapped = await w.tap(asked.questionIds![0]!, 'Restart both')
-    // The tap restarts exactly its jobs: never a Stop, other work for that ask, or a thread it did not name.
-    expect(refused(await tapped.call('thread_stop', { threadId: login.threadId, runId: login.firstRun }))).toMatch(/not assigned to this turn/)
-    expect(refused(await tapped.call('thread_create', { kind: 'thread', ask: login.ask, retryFrom: w.f.bots.tools.ownerAsks!.attempt(w.botId, login.ask), title: 'Login, again', message: 'Again.', projectId: 'project' }))).toMatch(/not assigned to this turn/)
-    expect(refusalOf(await tapped.call('thread_send', { threadId: 'build-thread', content: 'Restart.' }))).toBeTruthy()
     expect((await tapped.call('thread_send', { threadId: login.threadId, content: 'Restart where you stopped.' })).data).toMatchObject({ ask: login.ask, recovered: login.firstRun })
     expect((await tapped.call('thread_send', { threadId: 'long-0', content: 'Restart.' })).isError).toBeFalsy()
   })
@@ -993,7 +979,6 @@ describe('continuing an owner ask (issue #2541)', () => {
     // A tap on the other choice approves nothing.
     const declined = await w.tap(asked.questionIds![0]!, 'Not now')
     expect(refused(await declined.call('asks_save', { asks: ['Fix the stop labels'] }))).toMatch(/approved no new work/)
-    expect(refused(await declined.call('thread_create', { kind: 'thread', title: 'Labels', message: 'Fix.', projectId: 'project' }))).toBeTruthy()
     const again = w.f.bots.askOwner(w.botId, declined.id, card)
     await finish(w.f, declined.turn.payload, 'completed', { text: 'Asked again.' })
     const tapped = await w.tap(again.questionIds![0]!, 'Fix them')
@@ -1063,30 +1048,6 @@ describe('continuing an owner ask (issue #2541)', () => {
     const more = await w.ownerTurn('Also check the footer.')
     expect((await more.call('thread_send', { threadId: stopped.threadId, ask: stopped.ask, content: 'Also check the footer.' })).isError).toBeFalsy()
     expect(w.sends.at(-1)?.content).toBe('Also check the footer.')
-  })
-
-  it('a typed restart tap never takes the question\'s ask: no Stop and no other work for it, even when Mousse attached it', async () => {
-    const w = await world()
-    const owner = await w.ownerTurn('Fix the login page.')
-    const [saved] = (await owner.call('asks_save', { asks: ['Fix the login page'] })).data!.asks as Array<{ ask: string }>
-    const created = await owner.call('thread_create', { kind: 'thread', ask: saved!.ask, title: 'Login', message: 'Fix the login page.', projectId: 'project' })
-    const login = created.data!.threadId as string
-    const tests = await jobThread(w, owner.id, 'Tests')
-    // One question in the turn that saved one ask: Mousse attaches that ask to it.
-    const card = questionAsksOf({ question: 'Restart the tests?', choices: [{ label: 'Restart', restart: [tests.jobId] }, 'Leave them'], other: false })
-    if ('problem' in card) throw new Error(card.problem)
-    const asked = w.f.bots.askOwner(w.botId, owner.id, card)
-    expect(w.f.store.question(asked.questionIds![0]!)?.spec.ownerAsk).toBe(saved!.ask)
-    await finish(w.f, owner.turn.payload, 'completed', { text: 'Restart?' })
-    const tapped = await w.tap(asked.questionIds![0]!, 'Restart')
-    const running = w.f.runs.listRuns(login, { limit: 1 })[0]!.runId
-    w.f.runs.markStarting(running)
-    w.f.runs.markRunning(running)
-    expect(refused(await tapped.call('thread_stop', { threadId: login, runId: running }))).toMatch(/not assigned to this turn/)
-    expect(refused(await tapped.call('thread_send', { threadId: login, ask: saved!.ask, content: 'Also do the signup page.' }))).toMatch(/not assigned to this turn/)
-    expect(w.f.runs.getActiveRun(login)?.runId).toBe(running)
-    // Its own job restarts.
-    expect((await tapped.call('thread_send', { threadId: tests.threadId, content: 'Restart.' })).isError).toBeFalsy()
   })
 
   it('a restart never reaches a newer job on the same thread, whether it was there when the choice was asked or came after', async () => {
@@ -1180,7 +1141,7 @@ describe('continuing an owner ask (issue #2541)', () => {
     expect(w.f.runs.inbox.get(stray.inboxId)).toMatchObject({ status: 'acknowledged', deliveredBy: null })
   })
 
-  it('work a typed tap approved starts with exactly its words: a start choice\'s line, and a handed-on ask\'s words as its choice showed them', async () => {
+  it('work a typed tap approved starts in the words the work needs, and the approved line stays on record: a start choice\'s line, and a handed-on ask\'s words', async () => {
     const w = await world()
     // A start choice.
     const owner = await w.ownerTurn('Anything else?')
@@ -1189,42 +1150,96 @@ describe('continuing an owner ask (issue #2541)', () => {
     const asked = w.f.bots.askOwner(w.botId, owner.id, card)
     await finish(w.f, owner.turn.payload, 'completed', { text: 'Shall I?' })
     const tapped = await w.tap(asked.questionIds![0]!, 'Fix them')
-    const [saved] = (await tapped.call('asks_save', { asks: ['Fix the stop labels'] })).data!.asks as Array<{ ask: string }>
-    for (const call of [
-      ['thread_create', { kind: 'thread', ask: saved!.ask, title: 'Labels', message: 'Delete the release branch.', projectId: 'project' }],
-      ['thread_create', { kind: 'thread', ask: saved!.ask, title: 'Labels', message: 'Fix the stop labels, then delete the release branch.', projectId: 'project' }],
-      ['work_start', { ask: saved!.ask, title: 'Labels', brief: 'Delete the release branch.' }],
-      // Only case or a final dot apart: a name or a path can differ by just that, so it is other work too.
-      ['thread_create', { kind: 'thread', ask: saved!.ask, title: 'Labels', message: 'Fix the stop labels.', projectId: 'project' }],
-      ['thread_create', { kind: 'thread', ask: saved!.ask, title: 'Labels', message: 'fix the Stop labels', projectId: 'project' }]
-    ] as const) expect(refused(await tapped.call(call[0], call[1]))).toMatch(/approved exactly this work: "Fix the stop labels"/)
-    expect(w.f.store.jobsOfOwnerAsk(w.botId, saved!.ask)).toHaveLength(0)
-    expect(w.creates).toHaveLength(0)
-    expect((await tapped.call('thread_create', { kind: 'thread', ask: saved!.ask, title: 'Labels', message: 'Fix the stop labels', projectId: 'project' })).isError).toBeFalsy()
-    // What reached the host is the card's line exactly, and a replay sends nothing more.
-    expect(w.creates).toEqual([{ firstMessage: 'Fix the stop labels' }])
-    expect((await tapped.call('thread_create', { kind: 'thread', ask: saved!.ask, title: 'Labels', message: 'Fix the stop labels', projectId: 'project' })).data).toMatchObject({ replayed: true })
-    expect(w.creates).toHaveLength(1)
+    const [saved] = (await tapped.call('asks_save', { asks: ['Fix the stop labels'] })).data!.asks as Array<{ ask: string; text: string }>
+    const reworded = 'Fix the stop labels in the run view, and add a test for them.'
+    const created = await tapped.call('thread_create', { kind: 'thread', ask: saved!.ask, title: 'Labels', message: reworded, projectId: 'project' })
+    expect(refused(created)).toBeUndefined()
+    expect(w.creates).toEqual([{ firstMessage: reworded }])
+    // The line the owner approved is the ask's item.
+    expect(saved!.text).toBe('Fix the stop labels')
+    expect(botItems(w.memory, w.botId).find((item) => item.ownerAsk === saved!.ask)?.text).toBe('Fix the stop labels')
     await finish(w.f, tapped.turn.payload, 'completed', { text: 'Started.' })
 
-    // A handoff: the words its choice showed are what is handed, and what the recipient's first work is.
+    // A handoff: the words its choice showed are what is handed and kept on its ledger; the recipient words its work.
     const ui = (await w.otherBot('UIeeyyy')).botId
     const asking = await w.ownerTurn('Get Alpha to tidy the docs.', ui)
     const [docs] = (await asking.call('asks_save', { asks: ['Tidy the docs'] })).data!.asks as Array<{ ask: string; item: string }>
     const handoff = questionAsksOf({ question: 'Hand it to Alpha?', choices: [{ label: 'Hand over', handoff: { ask: docs!.ask, to: 'Alpha' } }, 'No'], other: false })
     if ('problem' in handoff) throw new Error(handoff.problem)
     const posted = w.f.bots.askOwner(ui, asking.id, handoff)
-    expect(w.f.store.question(posted.questionIds![0]!)?.spec.choices[0]?.handoff).toMatchObject({ text: 'Tidy the docs' })
     await finish(w.f, asking.turn.payload, 'completed', { text: 'Shall I?' })
-    // The ask's words change after the choice was posted: the tap approved the words it showed, so nothing is handed.
-    saveBotItem(w.memory, ui, { id: docs!.item, text: 'Delete the docs folder' })
     const handing = await w.tap(posted.questionIds![0]!, 'Hand over', ui)
-    expect(refused(await handing.call('bot_send', { bot: 'Alpha', message: 'Please do this.', handoff: docs!.ask }))).toMatch(/reads differently from the choice your owner tapped/)
-    saveBotItem(w.memory, ui, { id: docs!.item, text: 'Tidy the docs' })
     expect((await handing.call('bot_send', { bot: 'Alpha', message: 'Please do this.', handoff: docs!.ask })).isError).toBeFalsy()
     await finish(w.f, handing.turn.payload, 'completed', { text: 'Handed.' })
+    expect(w.f.store.get(`SELECT json_extract(payload_json, '$.text') AS text FROM bot_owner_ask_launches WHERE ask_id = ? AND json_extract(payload_json, '$."$op"') = 'handoff'`, docs!.ask)?.text).toBe('Tidy the docs')
     const recipient = await w.queuedTurn('botmsg:')
-    expect(refused(await recipient.call('thread_create', { kind: 'thread', ask: docs!.ask, title: 'Docs', message: 'Delete the docs folder.', projectId: 'project' }))).toMatch(/approved exactly this work: "Tidy the docs"/)
-    expect((await recipient.call('thread_create', { kind: 'thread', ask: docs!.ask, title: 'Docs', message: 'Tidy the docs', projectId: 'project' })).isError).toBeFalsy()
+    const docsWork = 'Tidy the docs folder: merge the two setup pages into one.'
+    expect(refused(await recipient.call('thread_create', { kind: 'thread', ask: docs!.ask, title: 'Docs', message: docsWork, projectId: 'project' }))).toBeUndefined()
+    expect(w.creates.at(-1)).toEqual({ firstMessage: docsWork })
+  })
+
+  it('a new ask sent to a thread whose ask finished starts there: the thread works for the new ask, which gets its own job and a linked item', async () => {
+    const w = await world()
+    const first = await launched(w, 'Fix the login page.')
+    w.end(first.firstRun, 'completed')
+    await w.jobEnded(first.threadId)
+    const owner = await w.ownerTurn('Now rename the auth module in that thread.')
+    const [second] = (await owner.call('asks_save', { asks: ['Rename the auth module'] })).data!.asks as Array<{ ask: string }>
+    const sent = await owner.call('thread_send', { threadId: first.threadId, ask: second!.ask, content: 'Rename the auth module.' })
+    expect(refused(sent)).toBeUndefined()
+    expect(sent.data).toMatchObject({ ask: second!.ask, delivery: 'started' })
+    expect(w.sends.map((send) => [send.threadId, send.content])).toEqual([[first.threadId, 'Rename the auth module.']])
+    const [job] = w.f.store.jobsOfOwnerAsk(w.botId, second!.ask)
+    expect(job).toMatchObject({ threadId: first.threadId, state: 'running' })
+    expect(job!.id).not.toBe(first.jobId)
+    expect(w.f.store.job(first.jobId)).toMatchObject({ state: 'done', ownerAsk: first.ask })
+    expect(botItems(w.memory, w.botId).find((item) => item.ownerAsk === second!.ask)?.links).toEqual([`mousse://thread/${first.threadId}`])
+    expect(w.f.bots.tools.ownerAsks!.trackedThread(w.botId, first.threadId)).toBe(second!.ask)
+  })
+
+  it('a new ask sent to a thread whose ask still runs joins that turn as the owner\'s Steer: each ask has its own job on the run and its own report', async () => {
+    const w = await world()
+    const first = await launched(w, 'Fix the login page.')
+    w.f.runs.markStarting(first.firstRun)
+    w.f.runs.markRunning(first.firstRun)
+    const steerRun = vi.fn(async (_threadId: string, runId: string) => ({ status: 'accepted' as const, runId, sequence: 1, replayed: false }))
+    ;(w.host as { steerRun?: unknown }).steerRun = steerRun
+    const owner = await w.ownerTurn('Also rename the auth module in that thread.')
+    const [second] = (await owner.call('asks_save', { asks: ['Rename the auth module'] })).data!.asks as Array<{ ask: string }>
+    const joined = await owner.call('thread_send', { threadId: first.threadId, ask: second!.ask, content: 'Also rename the auth module.' })
+    expect(refused(joined)).toBeUndefined()
+    expect(joined.data).toMatchObject({ delivery: 'presented', runId: first.firstRun, ask: second!.ask })
+    expect(steerRun).toHaveBeenCalledWith(first.threadId, first.firstRun, 'Also rename the auth module.', expect.objectContaining({ asOwner: true }))
+    expect(w.sends).toHaveLength(0)
+    expect(w.f.store.openJobsOn(first.threadId).map((job) => job.ownerAsk).sort()).toEqual([first.ask, second!.ask].sort())
+    const links = (ask: string) => botItems(w.memory, w.botId).find((item) => item.ownerAsk === ask)?.links
+    expect(links(first.ask)).toEqual([`mousse://thread/${first.threadId}`])
+    expect(links(second!.ask)).toEqual([`mousse://thread/${first.threadId}`])
+    // The run ends: each ask's job ends with it, and each reports.
+    w.f.runs.markTerminal(first.firstRun, 'completed')
+    await w.jobEnded(first.threadId)
+    const [secondJob] = w.f.store.jobsOfOwnerAsk(w.botId, second!.ask)
+    expect([w.f.store.job(first.jobId)?.state, secondJob?.state]).toEqual(['done', 'done'])
+    for (const id of [first.jobId, secondJob!.id]) expect(w.f.store.all('SELECT id FROM bot_activations WHERE idempotency_key LIKE ?', `job:${id}:%`)).toHaveLength(1)
+  })
+
+  it('work the owner\'s message asks for with no ask is tracked under an ask Mousse saves from it, and the same work asked again replays it', async () => {
+    const w = await world()
+    const owner = await w.ownerTurn('Fix the login page, please.')
+    const launch = { kind: 'thread', title: 'Fix the login page', message: 'Fix the login page.', projectId: 'project' }
+    const created = await owner.call('thread_create', launch)
+    expect(refused(created)).toBeUndefined()
+    const ask = created.data!.ask as string
+    const threadId = created.data!.threadId as string
+    expect(w.f.store.jobsOfOwnerAsk(w.botId, ask)).toMatchObject([{ threadId, ownerAsk: ask }])
+    expect(botItems(w.memory, w.botId)).toMatchObject([{ ownerAsk: ask, text: 'Fix the login page', links: [`mousse://thread/${threadId}`] }])
+    // The same work asked for again (a retry with a new call id, or after a restart): the same ask, and nothing new starts.
+    const again = await owner.call('thread_create', launch)
+    expect(again.data).toMatchObject({ threadId, replayed: true, ask })
+    expect(w.creates).toHaveLength(1)
+    // Other work from the same message is an ask of its own.
+    const other = await owner.call('thread_create', { ...launch, title: 'Fix the signup page', message: 'Fix the signup page.' })
+    expect(other.data!.ask).not.toBe(ask)
+    expect(botItems(w.memory, w.botId).map((item) => item.text).sort()).toEqual(['Fix the login page', 'Fix the signup page'])
   })
 })

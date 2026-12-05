@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { botItem, saveBotItem } from './memory/items'
 import type { BotMemoryStore } from './memory/BotMemoryStore'
 import type { BotStore } from './store/BotStore'
@@ -8,6 +8,8 @@ import { threadLink } from '../../shared/threadLink'
 import { isPermissionMode, narrowPermissionMode, type PermissionMode } from '../../shared/permissionMode'
 
 export const OWNER_ASK_REQUEST_PREFIX = 'bot-owner-ask:'
+/** The ids of the asks Mousse saves by itself from a turn's work (`OwnerAsks.autoSave`). */
+const AUTO_ASK_PREFIX = 'ask_auto_'
 
 export type OwnerAskLaunchKind = 'thread' | 'remote' | 'work' | 'send'
 
@@ -132,26 +134,57 @@ export class OwnerAsks {
     )?.seq
     if (typeof source !== 'number') throw new Error("The owner's message is unavailable. No work started.")
     return this.store.db.transaction(() => {
+      // What an earlier call saved for the message, never an ask Mousse saved from its work by itself (`autoSave`).
       const previous = this.store.all(
-        'SELECT ask_id, item_id FROM bot_owner_asks WHERE bot_id = ? AND message_id = ? ORDER BY ordinal', botId, messageId
+        `SELECT ask_id, item_id FROM bot_owner_asks WHERE bot_id = ? AND message_id = ? AND ask_id NOT LIKE '${AUTO_ASK_PREFIX}%' ORDER BY ordinal`, botId, messageId
       )
       if (previous.length) return previous.map((row) => ({
         ask: String(row.ask_id), item: String(row.item_id), text: botItem(memory, botId, String(row.item_id))?.text
       }))
       if (!texts.length) throw new Error('Give at least one ask.')
-      return texts.map((text, ordinal) => {
-        const ask = `ask_${randomUUID()}`
+      const first = this.nextOrdinal(botId, messageId)
+      return texts.map((text, index) => {
         const label = text.trim().replace(/\s+/g, ' ')
         if (!label || label.length > MAX_BOT_ITEM_TEXT_CHARS) throw new Error('Give each ask one short line.')
-        const result = saveBotItem(memory, botId, { text: label, source, lane: 'chat', activationId, inConversation: true, ownerAsk: ask })
-        if ('error' in result) throw new Error(result.reason)
-        this.store.run(
-          'INSERT INTO bot_owner_asks(ask_id, bot_id, message_id, ordinal, activation_id, item_id, permission_limit, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-          ask, botId, messageId, ordinal, activationId, result.item.id, limit ?? null, this.store.now()
-        )
-        return { ask, item: result.item.id, text: result.item.text }
+        return this.insertAsk(botId, messageId, first + index, activationId, `ask_${randomUUID()}`, label, source, memory, limit)
       })
     })
+  }
+
+  /**
+   * The owner's ask Mousse saves by itself when a turn their message started sends work with no ask (`label`: one line
+   * of that work). Its id comes from the message and the work (`request`), so the same work asked for again, by a retry
+   * or after a restart, finds the same ask, whose launch then replays instead of starting a second time.
+   */
+  autoSave(botId: string, messageId: string, activationId: string, request: string, label: string, memory: BotMemoryStore, limit?: PermissionMode): string {
+    const source = this.store.get(
+      "SELECT seq FROM bot_journal WHERE bot_id = ? AND source_key = ? AND kind = 'owner_msg' AND redacted_at IS NULL",
+      botId, `bm:${messageId}`
+    )?.seq
+    if (typeof source !== 'number') throw new Error("The owner's message is unavailable. No work started.")
+    const ask = `${AUTO_ASK_PREFIX}${createHash('sha256').update(JSON.stringify([botId, messageId, request])).digest('hex').slice(0, 32)}`
+    return this.store.db.transaction(() => {
+      if (this.store.get('SELECT 1 FROM bot_owner_asks WHERE ask_id = ?', ask)) return ask
+      const line = label.trim().replace(/\s+/g, ' ')
+      const text = !line ? 'Work you asked for' : line.length > MAX_BOT_ITEM_TEXT_CHARS ? `${line.slice(0, MAX_BOT_ITEM_TEXT_CHARS - 1).trimEnd()}…` : line
+      this.insertAsk(botId, messageId, this.nextOrdinal(botId, messageId), activationId, ask, text, source, memory, limit)
+      return ask
+    })
+  }
+
+  private nextOrdinal(botId: string, messageId: string): number {
+    const max = this.store.get('SELECT MAX(ordinal) AS n FROM bot_owner_asks WHERE bot_id = ? AND message_id = ?', botId, messageId)?.n
+    return typeof max === 'number' ? max + 1 : 0
+  }
+
+  private insertAsk(botId: string, messageId: string, ordinal: number, activationId: string, ask: string, label: string, source: number, memory: BotMemoryStore, limit?: PermissionMode) {
+    const result = saveBotItem(memory, botId, { text: label, source, lane: 'chat', activationId, inConversation: true, ownerAsk: ask })
+    if ('error' in result) throw new Error(result.reason)
+    this.store.run(
+      'INSERT INTO bot_owner_asks(ask_id, bot_id, message_id, ordinal, activation_id, item_id, permission_limit, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+      ask, botId, messageId, ordinal, activationId, result.item.id, limit ?? null, this.store.now()
+    )
+    return { ask, item: result.item.id, text: result.item.text }
   }
 
   item(botId: string, ask: string): string | undefined {

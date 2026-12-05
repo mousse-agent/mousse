@@ -125,7 +125,7 @@ const questionFields = {
         ask: Type.String({ description: 'One of your saved asks (ask_…) that is still yours and has no work started.' }),
         to: Type.String({ description: 'The name of the bot on this computer to hand it to.' })
       }, { description: 'Chat only: your owner\'s tap on this choice hands that saved ask to that bot: the tap\'s turn sends it with thread_send to bot:<name> (handoff: the ask), and that bot does its work. Mousse shows the ask and the bot on the choice.' })),
-      start: Type.Optional(Type.String({ description: 'Chat only: one line of new work your owner\'s tap on this choice approves. That turn saves exactly this line with asks_save and starts it; Mousse shows it on the choice. Not for work another bot asked of you: that bot hands its saved ask on instead.' }))
+      start: Type.Optional(Type.String({ description: 'Chat only: one line of new work your owner\'s tap on this choice approves. That turn starts it, and Mousse saves this line as your owner\'s ask; Mousse shows it on the choice. Not for work another bot asked of you: that bot hands its saved ask on instead.' }))
     })
   ]), { description: `${MIN_QUESTION_CHOICES} to ${MAX_QUESTION_CHOICES} answers to tap, each different.` })),
   yesNo: Type.Optional(Type.Literal(true, { description: 'The answers are Yes and No (instead of choices).' })),
@@ -230,11 +230,11 @@ export const BOT_TOOLS: Tool[] = [
   },
   {
     name: 'work_start',
-    description: "Your own work beside the chat, not a thread your owner opens: use the saved ask to start the remaining work, with the whole task in brief. Pass what is already known, the owner's constraints, what still needs doing, and what the final answer needs. Work sees your memory but not this chat. Separate saved asks can run at once. Check an uncertain start with its existing ask. The owner can see work in activity.",
+    description: "Your own work beside the chat, not a thread your owner opens: start the remaining work, with the whole task in brief. Pass what is already known, the owner's constraints, what still needs doing, and what the final answer needs. Work sees your memory but not this chat. Separate asks can run at once. Check an uncertain start with its existing ask. The owner can see work in activity.",
     parameters: Type.Object({
       title: Type.String({ description: 'A few words the owner will recognise, like "Vacuum comparison".' }),
       brief: Type.String({ description: 'The whole task, standing on its own.' }),
-      ask: Type.Optional(Type.String({ description: 'The ask asks_save returned for this work.' })),
+      ask: Type.Optional(Type.String({ description: 'The saved ask this work is for; left out, Mousse saves one.' })),
       retryFrom: Type.Optional(Type.String({ description: 'The previous attempt ID when the owner asks to retry after it ended.' })),
       level: Type.Optional(Type.Union(BOT_WORK_LEVELS.map((level) => Type.Literal(level)), { description: 'How hard it is: light for a quick lookup or a small routine job, medium for most work, hard for research, a long or difficult problem, or when the owner asks you to think harder. Left out: your usual level.' })),
       model: Type.Optional(Type.Object({

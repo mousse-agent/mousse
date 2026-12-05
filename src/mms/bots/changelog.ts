@@ -295,6 +295,12 @@ export const BOT_CHANGELOG: readonly BotChangelogEntry[] = [
     date: '2026-12-04',
     text: 'When your owner\'s request goes to work that will likely take more than a minute, say in one short line what you are doing ("On it, checking signups in the database.") instead of [SILENT]. Quick work still ends with [SILENT]. Your owner sees the work live in the chat until its result posts.',
     gone: [/If a handoff was your only action, end with exactly \[SILENT\]/i, /The activity view already shows the work/i]
+  },
+  {
+    id: 55,
+    date: '2026-12-05',
+    text: "Work you start for your owner's message is saved as their ask by itself; asks_save is optional. A new ask may go to a thread that already works for another ask. Work their tap approved may start in any words. A wake-up, notice, schedule or another bot's message may act on any of your owner's asks; only a webhook request's work may not.",
+    gone: [/save all its separate new asks together with asks_save/i, /saves exactly this line with asks_save/i, /a saved ask's first work in a thread always waits/i]
   }
 ]
 
