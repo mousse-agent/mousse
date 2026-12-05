@@ -222,6 +222,21 @@
       "expiresAt": "2026-12-05T16:19:39.124Z"
     },
     {
+      "task": "remote-draft-composer-options",
+      "session": "Animatrix-28446d",
+      "machine": "Animatrix",
+      "branch": "remote-draft-composer-options",
+      "paths": [
+        "src/renderer/lib/computerModels.ts",
+        "src/mms/bridge/remote/MmsBackend.ts",
+        "src/shared/bridge/routed.ts",
+        "src/renderer/components/ChatComposer.tsx",
+        "src/renderer/components/OrchestratorChat.tsx"
+      ],
+      "claimedAt": "2026-12-05T14:19:57.989Z",
+      "expiresAt": "2026-12-05T16:19:57.989Z"
+    },
+    {
       "task": "remote-handed-files-open-like-local",
       "session": "Animatrix-97d598",
       "machine": "Animatrix",
