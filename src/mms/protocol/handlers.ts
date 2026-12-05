@@ -2258,6 +2258,8 @@ function readsFolder(method: string): boolean {
 async function waitForRequestFolders(ctx: HandlerContext, method: string, params: unknown, browsedRoot?: string): Promise<void> {
   if (!readsFolder(method)) return
   const folders = browsedRoot ? [browsedRoot] : requestFolders(ctx, params, !Object.hasOwn(GIT_READ_KEYS, method))
+  // A terminal of no thread that names no folder starts in the home folder (`pty.create`): wait for that one.
+  if (method === 'pty.create' && isObject(params) && params.threadId === '__unbound__' && params.cwd === undefined) folders.push(homedir())
   if (folders.length === 0) return
   const threadId = isObject(params) && typeof params.threadId === 'string' ? params.threadId : undefined
   const shutdown = ctx.mms.requestShutdownSignal
