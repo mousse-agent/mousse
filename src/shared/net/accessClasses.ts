@@ -206,6 +206,9 @@ export const METHOD_ACCESS: Readonly<Record<string, AccessClass>> = Object.freez
     'sourceControl.projectSource': 'view',
     'folders.browse': 'work',
     'automations.list': 'view',
+    // The Automations inbox there: its runs, items and Tuning notes, and the Needs you counts.
+    'automations.inbox.list': 'view',
+    'automations.inbox.counts': 'view',
     // Reads of the computer's files and Git: not a view of the thread.
     'workspace.getStatus': 'work',
     'actions.getAffectedFiles': 'work',
@@ -377,6 +380,11 @@ export const METHOD_ACCESS: Readonly<Record<string, AccessClass>> = Object.freez
     // Keep removes an automation's end there; Resend starts a run there with a request it stored.
     'automations.keep': 'work',
     'automations.request.resend': 'work',
+    // Resolve, Undo, Too noisy / Should have told me, and removing a Tuning note change what that computer keeps.
+    'automations.inbox.resolve': 'work',
+    'automations.inbox.undo': 'work',
+    'automations.inbox.calibrate': 'work',
+    'automations.tuning.remove': 'work',
     // Settings → Providers of this computer, from another one: reading it is a view; changing it is work. Checking an
     // entry again starts its agent and may reset what is known of it, so it is work too.
     'providers.events': 'view',
