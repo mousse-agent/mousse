@@ -1,7 +1,7 @@
 import { lstat, readdir, rm, rmdir, unlink } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { assertLifecyclePathAsync } from '../lifecycle/ResourceLifecycleStore'
-import { walkOwnedContentAsync } from '../lifecycle/verifiedDelete'
+import { walkOwnedContentAsync, type ContentEntry } from '../lifecycle/verifiedDelete'
 
 /**
  * Ignored content in a thread's worktree, as storage cleanup judges it before retiring the worktree.
@@ -88,28 +88,41 @@ export function sizeText(bytes: number): string {
   return unit === 0 ? `${bytes} bytes` : `${value >= 10 ? Math.round(value) : Math.round(value * 10) / 10} ${units[unit]}`
 }
 
+/** A folder laid out as a bare repository (`HEAD`, `objects/`, `refs/`), as Git finds one without a `.git` name. */
+function bareRepository(entries: readonly ContentEntry[]): ContentEntry | undefined {
+  const kinds = new Map(entries.map((entry) => [entry.path, entry.kind]))
+  const at = (folder: string, name: string): string => folder ? `${folder}/${name}` : name
+  return entries.find((entry) => entry.kind === 'directory' && kinds.get(at(entry.path, 'HEAD')) === 'file' && kinds.get(at(entry.path, 'objects')) === 'directory' && kinds.get(at(entry.path, 'refs')) === 'directory')
+}
+
 /**
  * Deletes the rebuildable `folders` (relative to `root`, from {@link rebuildableFolders}). Links are never followed: a
  * folder that is a link or junction loses only the link, and a link inside a folder only itself. Every folder above one
- * must be a real folder inside `root`. Before a folder goes, the verified walk (`walkOwnedContentAsync`) lists it without
- * reading any file: it refuses to cross onto another drive or mount, and a repository found in it (a `.git` at any depth)
- * is not something a build makes again. Either refuses the delete with nothing removed, so the caller keeps the worktree.
+ * must be a real folder inside `root`. Every folder is checked before any is removed, so a refusal leaves `root` whole:
+ * a folder on another drive or mount than `root` is refused, and the verified walk (`walkOwnedContentAsync`) lists the
+ * rest without reading any file, refusing to cross onto another drive or mount below it. A repository found in one (a
+ * `.git` at any depth, or a folder laid out as a bare repository) is not something a build makes again, and is refused.
  */
 export async function removeRebuildableFoldersAsync(root: string, folders: readonly string[]): Promise<void> {
+  const rootDevice = (await lstat(root)).dev
+  const removals: Array<{ path: string; link: boolean }> = []
   for (const folder of folders) {
     const path = resolve(root, folder)
     await assertLifecyclePathAsync(root, dirname(path))
     let stat
     try { stat = await lstat(path) } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue; throw error }
-    if (stat.isSymbolicLink()) {
-      // A junction or a link to a folder is removed as a folder on Windows; the folder it names is left alone.
-      try { await unlink(path) } catch (error) { if (!['EPERM', 'EISDIR'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error; await rmdir(path) }
-      continue
-    }
+    if (stat.isSymbolicLink()) { removals.push({ path, link: true }); continue }
     if (!stat.isDirectory()) continue
+    // The walk compares each entry with the folder it starts at, so that folder is compared with the worktree here.
+    if (stat.dev !== rootDevice) throw new Error(`${folder} is on another drive or mount, which is not deleted`)
     const entries = await walkOwnedContentAsync(path, false, { digests: false, otherLinks: true, limits: { entries: Infinity, fileBytes: Infinity, bytes: Infinity } })
-    const repository = entries.find((entry) => entry.path.split('/').includes('.git'))
-    if (repository) throw new Error(`${folder}/${repository.path} is another repository, which cannot be rebuilt`)
-    await rm(path, { recursive: true, force: true, maxRetries: 3 })
+    const repository = entries.find((entry) => entry.path.split('/').includes('.git')) ?? bareRepository(entries)
+    if (repository) throw new Error(`${repository.path ? `${folder}/${repository.path}` : folder} is another repository, which cannot be rebuilt`)
+    removals.push({ path, link: false })
+  }
+  for (const { path, link } of removals) {
+    if (!link) { await rm(path, { recursive: true, force: true, maxRetries: 3 }); continue }
+    // A junction or a link to a folder is removed as a folder on Windows; the folder it names is left alone.
+    try { await unlink(path) } catch (error) { if (!['EPERM', 'EISDIR'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error; await rmdir(path) }
   }
 }

@@ -1,15 +1,17 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { execFileSync } from 'node:child_process'
+import { join, resolve, sep } from 'node:path'
 
-/** Folders `lstat` reports on another device: a drive or mount inside a rebuildable folder, which a test cannot make for real. */
+/** Folders `lstat` reports on another device, with everything below them: a drive or mount, which a test cannot make for real. */
 const otherDevice = new Set<string>()
 vi.mock('node:fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs/promises')>()
   const lstat = (async (path: Parameters<typeof actual.lstat>[0], options?: Parameters<typeof actual.lstat>[1]) => {
     const stat = await actual.lstat(path, options as never)
-    if (!otherDevice.has(resolve(String(path)))) return stat
+    const at = resolve(String(path))
+    if (![...otherDevice].some((mount) => at === mount || at.startsWith(mount + sep))) return stat
     return Object.assign(Object.create(Object.getPrototypeOf(stat)), stat, { dev: typeof stat.dev === 'bigint' ? stat.dev + 1n : stat.dev + 1 })
   }) as typeof actual.lstat
   return { ...actual, default: { ...actual, lstat }, lstat }
@@ -27,7 +29,8 @@ function worktree(): string {
 }
 
 describe('deleting a rebuildable folder', () => {
-  // The inputs: a plain folder; a mount inside it (another device); a repository inside it, deep or at its top.
+  // The inputs: a plain folder; a mount inside it, or the folder itself a mount (another device); a repository inside it,
+  // deep or at its top, with a .git or bare; a refusal of a later folder after an earlier one passed.
   it('deletes a folder that holds only what a build makes', async () => {
     const root = worktree()
     await removeRebuildableFoldersAsync(root, ['node_modules'])
@@ -51,5 +54,27 @@ describe('deleting a rebuildable folder', () => {
     const repository = join(root, ...at); mkdirSync(join(repository, '.git'), { recursive: true }); writeFileSync(join(repository, 'work.txt'), 'only copy')
     await expect(removeRebuildableFoldersAsync(root, ['out'])).rejects.toThrow(message)
     expect(existsSync(join(repository, 'work.txt'))).toBe(true)
+  })
+
+  it('refuses a folder that is itself a mount, and deletes nothing', async () => {
+    const root = worktree()
+    otherDevice.add(resolve(join(root, 'node_modules')))
+    await expect(removeRebuildableFoldersAsync(root, ['node_modules'])).rejects.toThrow('node_modules is on another drive or mount')
+    expect(existsSync(join(root, 'node_modules', 'pkg', 'lib', 'index.js'))).toBe(true)
+  })
+
+  it('refuses a folder holding a bare repository, and deletes nothing', async () => {
+    const root = worktree()
+    const mirror = join(root, 'out', 'mirror.git'); mkdirSync(join(root, 'out'))
+    execFileSync('git', ['init', '-q', '--bare', mirror])
+    await expect(removeRebuildableFoldersAsync(root, ['out'])).rejects.toThrow('out/mirror.git is another repository')
+    expect(existsSync(join(mirror, 'HEAD'))).toBe(true)
+  })
+
+  it('checks every folder before it deletes any: a refusal of the second leaves the first in place', async () => {
+    const root = worktree()
+    mkdirSync(join(root, 'out', 'tool', '.git'), { recursive: true })
+    await expect(removeRebuildableFoldersAsync(root, ['node_modules', 'out'])).rejects.toThrow('out/tool/.git is another repository')
+    expect(existsSync(join(root, 'node_modules', 'pkg', 'lib', 'index.js'))).toBe(true)
   })
 })
