@@ -29,7 +29,9 @@ describe('another computer’s purge records over a real link', () => {
     // Keep the real purge ledger in progress so it is visible to the computer asking for inventory.
     const projection = vi.spyOn(threads, 'projectPurgedIndex').mockRejectedValueOnce(new Error('Search index projection interrupted'))
     try {
-      await expect(t.owner.deleteThreadForGood(thread.id, { human: true, discard: true })).rejects.toMatchObject({ code: 'resource_purge_failed' })
+      // Delete answers once the thread is in the trash; the purge that follows stops part way.
+      await t.owner.deleteThreadForGood(thread.id, { human: true, discard: true })
+      await t.owner.storageCleanup.deletesSettled()
     } finally { projection.mockRestore() }
 
     // As an NTFS file index can be: the record's own digest covers it, so it is rewritten with the id.

@@ -1560,14 +1560,6 @@ html .threads-context-menu-item[aria-disabled='true']:hover:not(:focus-visible) 
   overflow-wrap: anywhere;
 }
 
-.archived-delete-error {
-  margin: 8px 0 0;
-  color: var(--danger);
-  font-size: 12px;
-  line-height: 1.4;
-  overflow-wrap: anywhere;
-}
-
 /* Where a dragged project or thread will land. */
 .threads-sidebar-project.drop-before,
 .threads-sidebar-project.drop-after {

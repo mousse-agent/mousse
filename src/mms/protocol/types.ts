@@ -680,6 +680,7 @@ export type ProtocolEventType =
   | 'run.interrupted-on-boot'
   | 'projects.updated'
   | 'threads.updated'
+  | 'threads.deleteReturned'
   | 'threads.row'
   | 'threads.touched'
   | 'pullRequests.updated'

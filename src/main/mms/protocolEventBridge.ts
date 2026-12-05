@@ -317,6 +317,11 @@ export function bridgeProtocolEvent(
       )
       return true
     }
+    // Storage cleanup could not finish a delete and put the thread back in Archived: the windows say why.
+    case 'threads.deleteReturned': {
+      broadcast('threads:deleteReturned', event.data)
+      return true
+    }
     case 'meetings.activeChanged': {
       broadcast('meetings:activeChanged', undefined)
       return true

@@ -86,11 +86,11 @@ async function check() {
   await rowAction('delete')
   await until(() => evaluate(`Boolean(document.querySelector('[data-testid="archived-delete-confirm"]'))`), Boolean, 'Delete confirmation')
   await screenshot('03-delete-confirm')
-  // The daemon refuses a mutation while the app has requests in flight and says why; the dialog stays open with that reason, so press Delete again.
+  // The daemon refuses a mutation while the app has requests in flight and says why in a toast; its Retry asks again, so confirm again.
   let pressed = 0
   await until(async () => {
     const state = await lifecycleState()
-    if (state !== 'purged' && Date.now() - pressed > 3000) await evaluate(`(() => { const button = document.querySelector('[data-testid="archived-delete-confirm"]'); if (button && !button.disabled) button.click() })()`).then(() => { pressed = Date.now() })
+    if (state !== 'purged' && Date.now() - pressed > 3000) await evaluate(`(() => { const button = document.querySelector('[data-testid="archived-delete-confirm"]'); if (button) return button.click(); document.querySelector('.ui-toast [data-action="retry"]')?.click() })()`).then(() => { pressed = Date.now() })
     return state
   }, (state) => state === 'purged', 'Permanent delete', 60000)
   await until(() => evaluate(`!${threadRow} && !document.querySelector('[role="dialog"]')`), Boolean, 'Deleted thread leaves the list')

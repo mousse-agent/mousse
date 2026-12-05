@@ -109,6 +109,14 @@ async function profile() {
   return { f, adapter, run, pending, thread, close, sends }
 }
 
+/** Delete answers with the thread in the trash, its delete recorded; storage cleanup purges it right after. */
+async function expectDeleted(services: MmsProfileServices, reply: { lifecycle: { state: string } }): Promise<void> {
+  expect(reply.lifecycle.state).toBe('trashed')
+  const { taskId } = reply.lifecycle as { taskId?: string }
+  await services.storageCleanup.deletesSettled()
+  expect(services.threads.lifecycleStore.require(taskId!).state).toBe('purged')
+}
+
 const stopsFor = (services: MmsProfileServices) => vi.spyOn(services as unknown as { stopRunsForDelete: (ids: readonly string[]) => Promise<void> }, 'stopRunsForDelete')
 
 /** Puts a file only this thread has in its scratch folder: unpublished work only a person in the app may discard. */
@@ -195,7 +203,7 @@ describe('deleting a thread while its turn runs', () => {
         // Archived while its turn still runs: the archive's own Stop has not ended it yet.
         archived(p.f.services.threads, target.id)
         const reply = await client.request<{ threads: Thread[]; lifecycle: { state: string } }>('threads.delete', { threadId: target.id })
-        expect(reply.lifecycle.state).toBe('purged')
+        await expectDeleted(p.f.services, reply)
         expect(reply.threads.some((listed) => listed.id === target.id)).toBe(false)
         expect(p.f.services.threads.getThread(target.id)).toBeUndefined()
         // Nothing of it runs any more, and the queued message never became a turn.
@@ -225,7 +233,7 @@ describe('deleting a thread while its turn runs', () => {
       await waitFor(() => p.f.services.questions.listPendingForThread(target.id).length === 1, 'the question to be pending')
       archived(p.f.services.threads, target.id)
       const reply = await p.f.rpc.request<{ lifecycle: { state: string } }>('threads.delete', { threadId: target.id })
-      expect(reply.lifecycle.state).toBe('purged')
+      await expectDeleted(p.f.services, reply)
       expect(p.f.services.questions.listPendingForThread(target.id)).toEqual([])
       expect(p.adapter.live(target.id)).toBe(0)
     } finally {
@@ -258,7 +266,7 @@ describe('deleting a thread while its turn runs', () => {
         return preview(...args)
       })
       const reply = await p.f.rpc.request<{ lifecycle: { state: string } }>('threads.delete', { threadId: target.id })
-      expect(reply.lifecycle.state).toBe('purged')
+      await expectDeleted(p.f.services, reply)
       expect(p.f.services.threads.getThread(target.id)).toBeUndefined()
     } finally {
       release()
@@ -375,7 +383,7 @@ describe('other threads keep working through a delete', () => {
       archived(p.f.services.threads, target.id)
       const stops = stopsFor(p.f.services)
       const reply = await p.f.rpc.request<{ lifecycle: { state: string } }>('threads.delete', { threadId: target.id })
-      expect(reply.lifecycle.state).toBe('purged')
+      await expectDeleted(p.f.services, reply)
       expect(p.f.services.threads.getThread(target.id)).toBeUndefined()
       expect(p.adapter.live(target.id)).toBe(0)
       // Only the deleted thread was stopped.
@@ -405,7 +413,7 @@ describe('other threads keep working through a delete', () => {
       expect(p.f.services.getOwnedActivity()['rpc:orchestrator.send']).toBeGreaterThanOrEqual(1)
       // Before, the delete's admission waited 2 s for that send and was refused (`profile_busy`).
       const reply = await p.f.rpc.request<{ lifecycle: { state: string } }>('threads.delete', { threadId: target.id })
-      expect(reply.lifecycle.state).toBe('purged')
+      await expectDeleted(p.f.services, reply)
       untouched(p, other.id)
     } finally {
       await p.close()
@@ -431,7 +439,7 @@ describe('other threads keep working through a delete', () => {
       await waitFor(() => p.f.services.orchestrator.getOwnedActivity().send === 2, 'the other send to be handled')
       archived(p.f.services.threads, target.id)
       const reply = await p.f.rpc.request<{ lifecycle: { state: string } }>('threads.delete', { threadId: target.id })
-      expect(reply.lifecycle.state).toBe('purged')
+      await expectDeleted(p.f.services, reply)
       expect(p.adapter.live(target.id)).toBe(0)
       release()
       await waitFor(() => p.adapter.live(other.id) === 1, 'the other thread\'s turn to start')
@@ -452,7 +460,7 @@ describe('other threads keep working through a delete', () => {
       for (const id of [parent.id, child.id, other.id, otherChild.id]) await p.run(id, false)
       archived(p.f.services.threads, parent.id)
       const reply = await p.f.rpc.request<{ lifecycle: { state: string } }>('threads.delete', { threadId: parent.id })
-      expect(reply.lifecycle.state).toBe('purged')
+      await expectDeleted(p.f.services, reply)
       expect(p.f.services.threads.getThread(child.id)).toBeUndefined()
       expect(p.adapter.live(parent.id) + p.adapter.live(child.id)).toBe(0)
       expect(p.adapter.live(other.id)).toBe(1)
@@ -472,7 +480,7 @@ describe('other threads keep working through a delete', () => {
       await p.run(other.id, false)
       archived(p.f.services.threads, target.id)
       const reply = await p.f.rpc.request<{ lifecycle: { state: string } }>('threads.delete', { threadId: target.id })
-      expect(reply.lifecycle.state).toBe('purged')
+      await expectDeleted(p.f.services, reply)
       expect(p.adapter.live(other.id)).toBe(1)
       // A person's delete keeps the worktree and its branch (#812/#817).
       expect(existsSync(workspace.worktreePath)).toBe(true)
@@ -539,7 +547,7 @@ describe('other threads keep working through a delete', () => {
       // Counted under the caller's thread, not as the profile's.
       expect(p.f.services.mcpManager.getActiveWork().find((entry) => entry.label === 'mcp-call')?.scope).toEqual({ threadIds: [other.id] })
       const reply = await p.f.rpc.request<{ lifecycle: { state: string } }>('threads.delete', { threadId: target.id })
-      expect(reply.lifecycle.state).toBe('purged')
+      await expectDeleted(p.f.services, reply)
       expect(p.adapter.live(target.id)).toBe(0)
       release()
       expect(await call).toEqual({ text: 'said' })
@@ -559,6 +567,7 @@ describe('other threads keep working through a delete', () => {
       // `BotEngine` trashes a deleted bot's threads through this seam (`MmsProfileServices`' `trashThread`).
       const host = (p.f.services.personalBots as unknown as { host: BotEngineHost }).host
       await host.trashThread!(home.id)
+      await p.f.services.storageCleanup.deletesSettled()
       expect(p.f.services.threads.lifecycleStore.get(home.id)?.state).toBe('purged')
       untouched(p, other.id)
     } finally {
@@ -580,7 +589,7 @@ describe('other threads keep working through a delete', () => {
       await hold.admitted()
       expect(hold.scopes).toEqual([{ threadIds: [other.id] }])
       const reply = await p.f.rpc.request<{ lifecycle: { state: string } }>('threads.delete', { threadId: target.id })
-      expect(reply.lifecycle.state).toBe('purged')
+      await expectDeleted(p.f.services, reply)
       // Still in flight through the whole delete.
       expect(p.f.services.getOwnedActivity()['rpc:threads.get']).toBe(1)
       hold.release()
@@ -603,7 +612,7 @@ describe('other threads keep working through a delete', () => {
       await p.run(parent.id, false)
       archived(p.f.services.threads, child.id)
       const reply = await p.f.rpc.request<{ lifecycle: { state: string } }>('threads.delete', { threadId: child.id })
-      expect(reply.lifecycle.state).toBe('purged')
+      await expectDeleted(p.f.services, reply)
       expect(p.f.services.threads.getThread(child.id)).toBeUndefined()
       // The parent's turn, its worktree and its record of it are as they were.
       expect(p.adapter.live(parent.id)).toBe(1)

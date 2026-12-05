@@ -44,6 +44,7 @@ it.each([false, true])('drains browser polls and preserves the final fence for a
       expect(readFileSync(join(location, 'preserved.txt'), 'utf8')).toBe('only copy')
     } else {
       expect(result.ok).toBe(true)
+      await f.services.storageCleanup.deletesSettled()
       expect(f.services.threads.lifecycleStore.require(thread.id).state).toBe('purged')
       expect(existsSync(location)).toBe(false)
     }
@@ -93,6 +94,7 @@ it('settles admitted browser polls before the delete that finishes a purge', asy
     release(); await poll
     await operation
     mock.mockRestore()
+    await f.services.storageCleanup.deletesSettled()
     expect(f.services.threads.lifecycleStore.require(thread.id).state).toBe('purged')
     await expect(peer.request('threads.list', {})).resolves.toHaveProperty('threads')
   } finally { release(); await poll?.catch(() => {}); await operation?.catch(() => {}); vi.restoreAllMocks(); await f.close() }

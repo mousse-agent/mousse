@@ -86,8 +86,11 @@ describe('the thread menu from a phone', () => {
     })
     expect(mms.threads.getThread(thread.id)).toBeDefined()
     await call(api, 'threads.archive', { threadId: thread.id, archived: true })
-    expect(await call(api, 'threads.delete', { threadId: thread.id, discard: true })).toMatchObject({ lifecycle: { state: 'purged' } })
+    // It answers once the thread is in the trash, gone from every list; storage cleanup removes it right after.
+    expect(await call(api, 'threads.delete', { threadId: thread.id, discard: true })).toMatchObject({ lifecycle: { state: 'trashed' } })
     expect(mms.threads.getThread(thread.id)).toBeUndefined()
+    await mms.storageCleanup.deletesSettled()
+    expect(mms.threads.lifecycleStore.require(thread.id).state).toBe('purged')
   })
 
   it('accepts only the keys the handlers read', () => {
