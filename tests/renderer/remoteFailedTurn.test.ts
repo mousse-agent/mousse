@@ -59,6 +59,14 @@ let send: ReturnType<typeof vi.fn>
 let select: ReturnType<typeof vi.fn>
 /** What the studio's `providers.events` answers next. */
 let studioEvents: unknown[]
+/** The studio's entry as its list reads now. */
+let studioSnapshot: Record<string, unknown>
+/** The thread's queue, as that computer pushes it and answers `queue.list`. */
+let queued: unknown[]
+let pushQueue: ((update: { threadId: string; items: unknown[] }) => void) | undefined
+/** What that computer answers `orchestrator.sendAccepted`. */
+let accepted: boolean
+let acceptedAsked: number
 
 function stubBridge(): void {
   const pending = () => new Promise(() => undefined)
@@ -79,12 +87,16 @@ function stubBridge(): void {
     threads: section({ get: async (id: string) => (id === REMOTE.id ? REMOTE : LOCAL), select: (...args: unknown[]) => select(...args) }),
     orchestrator: section({ isTurnActive: async () => false, sendToThread: (...args: unknown[]) => send(...args) }),
     chatReferences: section({ resolve: async (reference: unknown) => reference }),
+    queue: section({
+      list: async () => queued,
+      onUpdated: (handler: typeof pushQueue) => { pushQueue = handler; return () => { pushQueue = undefined } }
+    }),
     providers: section({
       snapshots: async () => [],
       instances: section({ update: (...args: unknown[]) => localUpdate(...args) }),
       remote: async (node: string, method: string, params: Record<string, unknown>) => {
         remoteCalls.push({ node, method, params })
-        if (method === 'providers.snapshots') return [studioEntry]
+        if (method === 'providers.snapshots') return [studioSnapshot]
         if (method === 'providers.instances.update') return { operationId: 'op-1', instanceId: params.instanceId, kind: 'rollback' }
         if (method === 'providers.events') {
           const events = studioEvents
@@ -95,9 +107,14 @@ function stubBridge(): void {
       }
     }),
     platformRequest: section({
-      request: (method: string) => method === 'bridge.hub.composerOptions'
-        ? Promise.resolve({ providers: catalog(), defaultModel: null, permission: { defaultMode: 'ask' }, skills: [] })
-        : pending()
+      request: (method: string) => {
+        if (method === 'bridge.hub.composerOptions') return Promise.resolve({ providers: catalog(), defaultModel: null, permission: { defaultMode: 'ask' }, skills: [] })
+        if (method === 'orchestrator.sendAccepted') {
+          acceptedAsked += 1
+          return Promise.resolve({ accepted })
+        }
+        return pending()
+      }
     })
   }
   ;(window as unknown as { mousse: unknown }).mousse = new Proxy(sections, {
@@ -135,6 +152,11 @@ beforeEach(async () => {
   Element.prototype.scrollIntoView ??= () => {}
   remoteCalls = []
   studioEvents = []
+  studioSnapshot = studioEntry
+  queued = []
+  pushQueue = undefined
+  accepted = false
+  acceptedAsked = 0
   localUpdate = vi.fn(async () => ({ operationId: 'local-op', instanceId: 'claude-studio', kind: 'rollback' }))
   send = vi.fn(() => new Promise(() => undefined))
   select = vi.fn(async () => undefined)
@@ -214,5 +236,63 @@ describe("a send another computer's thread did not confirm", () => {
     expect(sent()).toHaveLength(0)
     expect(box().value).toBe('hello there')
     expect(host.textContent).toContain('It did not arrive, so it is back in the composer.')
+  })
+})
+
+describe("a queued send another computer's thread did not confirm", () => {
+  it('that left the queue is asked about by its request id, and is not given back when that computer took it', async () => {
+    const { useAppStore } = await import('../../src/renderer/stores/appStore')
+    send.mockResolvedValue({ message: '', actions: [], requestAcknowledged: false, error: { code: 'outcome_uncertain', message: 'Studio did not confirm this.', details: { node: STUDIO } } })
+    await render(REMOTE, [{ id: 'm-1', role: 'user', content: 'First', timestamp: now }, { id: 'm-2', role: 'assistant', content: 'Reply', timestamp: now }])
+    // A message already waits in the queue there, so this one queues behind it.
+    queued = [{ id: 'q-0', threadId: REMOTE.id, content: 'Earlier', mode: 'chat', enqueuedAt: now, order: 0, intent: 'normal', state: 'pending', source: 'gui' }]
+    await act(async () => { pushQueue?.({ threadId: REMOTE.id, items: queued }) })
+    await settle(3)
+    const box = () => host.querySelector<HTMLTextAreaElement>('textarea.composer-input')!
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(box(), 'queued words')
+      box().dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await settle(3)
+    // By the time the thread is read again, both have left the queue: that computer started them.
+    queued = []
+    accepted = true
+    await act(async () => { box().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })) })
+    await settle(30)
+    expect(send).toHaveBeenCalledOnce()
+    expect(acceptedAsked).toBe(1)
+    expect(box().value).toBe('')
+    expect(host.textContent).not.toContain('back in the composer')
+    expect(useAppStore.getState().composerDrafts[REMOTE.id] ?? '').toBe('')
+  })
+})
+
+describe('a rollback on another computer', () => {
+  const started = { operationId: 'op-1', instanceId: 'claude-studio', kind: 'rollback' as const }
+
+  it('sends nothing when the window switched profiles while it waited to follow that computer', async () => {
+    const { useAppStore } = await import('../../src/renderer/stores/appStore')
+    const { remoteRollbackCalls } = await import('../../src/renderer/lib/remoteProviderRollback')
+    useAppStore.setState({ profileId: 'prf_test' } as never)
+    const calls = remoteRollbackCalls(STUDIO)
+    const starting = calls.start('claude-studio', '2.1.0')
+    useAppStore.setState({ profileId: 'prf_other' } as never)
+    await expect(starting).rejects.toThrow(/switched profiles/)
+    expect(studioReads('providers.instances.update')).toEqual([])
+  })
+
+  it.each([
+    ['it no longer offers that version: it runs it now', undefined, 'completed'],
+    ['it still offers that version', { version: '2.1.0', kept: true }, 'failed']
+  ])('whose end never comes is read from that computer’s list after a while: done when %s', async (_when, rollback, phase) => {
+    const { useAppStore } = await import('../../src/renderer/stores/appStore')
+    const { remoteRollbackCalls } = await import('../../src/renderer/lib/remoteProviderRollback')
+    useAppStore.setState({ profileId: 'prf_test' } as never)
+    studioSnapshot = { ...studioEntry, install: { state: 'installed' }, rollback }
+    const calls = remoteRollbackCalls(STUDIO, 50)
+    await calls.start('claude-studio', '2.1.0')
+    const ended = await calls.outcome(started)
+    expect(ended.phase).toBe(phase)
+    if (phase === 'failed') expect((ended as { error: { message: string } }).error.message).toBe('Couldn’t confirm the rollback on Studio. Check Settings → Providers there.')
   })
 })

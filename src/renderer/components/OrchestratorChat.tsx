@@ -1536,7 +1536,16 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
                 )
                 return accepted
               }
-              if (optimisticQueueId) return (await window.mousse.queue.list(thread)).some((item) => item.clientRequestId === requestId)
+              // A queued message still waits in the queue; one gone from it may have started a turn there, so its
+              // admission is asked by its request id before it is called missing.
+              if (optimisticQueueId) {
+                if ((await window.mousse.queue.list(thread)).some((item) => item.clientRequestId === requestId)) return true
+                if (!node) return false
+                const { accepted } = await window.mousse.platformRequest.request<{ accepted: boolean }>(
+                  'orchestrator.sendAccepted', { threadId: thread, clientRequestId: requestId }
+                )
+                return accepted
+              }
               // Files are named by that computer: whether this send arrived is asked by its request id, never told from
               // another message with the same words. So is a send whose thread is no longer the one in view.
               if (routed || !stillVisible()) {
@@ -1556,8 +1565,10 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
             // It arrived: the same text sent later is a new message, not a repeat of this one.
             sendIds.current.settle(signature, requestId, outcome === 'arrived' ? 'arrived' : 'unknown')
             // It did not arrive while the person was in another thread: its text and files wait in that thread's composer.
+            // Only while it is still this send: a retry with the same id may be on its way and settle it instead.
+            const stillThisSend = sendIds.current.retry(signature)?.id === requestId
             if (!stillVisible()) {
-              if (outcome === 'missing' && onUnsent && pane.getState().profileId === profileId) onUnsent()
+              if (outcome === 'missing' && stillThisSend && onUnsent && pane.getState().profileId === profileId) onUnsent()
               return
             }
             if (outcome === 'missing' && sendIds.current.retry(signature)?.id === requestId && reportUnsent) {
@@ -1567,6 +1578,10 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
               if (onUnsent) onUnsent()
               else setInput((current) => current || extractChatReferences(content).text)
             } else if (outcome === 'arrived') setSendError(null)
+            // Asked again until the tries ran out, and still nothing known: said, and nothing is taken back.
+            else if (outcome === 'unknown' && node && stillThisSend && !reportUnsent) {
+              setSendError(`${sendErrorLine(error)} Couldn’t check whether it arrived: look at the thread before sending it again.`, error)
+            }
           })
           return 'uncertain' as const
         }
