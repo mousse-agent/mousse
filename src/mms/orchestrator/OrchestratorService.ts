@@ -176,7 +176,7 @@ import { taskCheckpoint } from '../run/delegation/checkpoint'
 import { remoteSubagentPreamble, subagentPreamble, withoutSubagentPreamble } from '../run/delegation/guidance'
 import { parseQualifiedId, qualifyId } from '../../shared/threadRef'
 import { RemoteThreadLaunches, type RemoteLaunchOutcome } from './RemoteThreadLaunches'
-import { COMPUTERS_UNREADABLE, RemoteLaunchedThreads, RemoteThreadRefusal } from './RemoteLaunchedThreads'
+import { COMPUTERS_UNREADABLE, RemoteLaunchedThreads, RemoteThreadRefusal, type RemoteTarget, type RemoteUncertain } from './RemoteLaunchedThreads'
 import { notUsedMessage } from '../../shared/bridge/computerErrors'
 import { RemoteHeldSends } from './remoteHeldSends'
 import { ROUTED_AGENT_BOT_SINCE, ROUTED_AGENT_THREAD_MODEL_SINCE, type RoutedAgentBot, type RoutedAgentMark } from '../../shared/bridge/routed'
@@ -967,7 +967,7 @@ const SUBAGENT_ANSWER_RECEIPT = 'answer_subagent:'
 
 /** The tools with which the owner's bot acts on their threads ("use your threads"), as `botSenderOf` holds them. */
 type BotThreadActTool =
-  | 'thread_create' | 'thread_send' | 'thread_stop' | 'thread_archive' | 'thread_update'
+  | 'thread_create' | 'thread_send' | 'thread_stop' | 'thread_archive' | 'thread_update' | 'thread_fork'
   | 'queue_enqueue' | 'queue_update' | 'approval_respond'
 
 /** The queue tool a queue command came from: every change but an enqueue is one `op` of `queue_update`. */
@@ -7141,8 +7141,53 @@ export class OrchestratorService extends EventEmitter {
       steer: (target, runId, text, options) => service.steer(target, runId, text, { clientRequestId: options.clientRequestId, mark: this.remoteAgentMark(options.actor, true, 'thread_send') }),
       interrupt: (target, runId, options) => service.interrupt(target, runId, { clientRequestId: options.clientRequestId, mark: this.remoteAgentMark(options.actor, false, 'thread_stop') }),
       archive: (target, archived, options) => service.archive(target, archived, { idem: options.idem, mark: this.remoteAgentMark(options.actor, false, 'thread_archive') }),
-      terminals: (target, args) => service.terminals(target, args)
+      terminals: (target, args) => service.terminals(target, args),
+      fork: (target, input, options) => this.forkRemoteThreadAsAgent(service, target, input, options)
     }
+  }
+
+  /**
+   * `thread_fork` of a thread on another computer: that computer forks it for this agent (`RemoteLaunchedThreads.fork`),
+   * and the fork is recorded here as a thread the caller launched there, as a `thread_create` thread there is, so the
+   * caller reads, waits on and messages it as its own and a Stop of the caller reaches it. One key per request: a retry
+   * answers the same fork and records it once.
+   */
+  private async forkRemoteThreadAsAgent(
+    service: RemoteLaunchedThreads,
+    target: RemoteTarget,
+    input: { atRunOrdinal?: number | 'latest_stable'; title?: string; seedFrom?: 'checkpoint' | 'current_head' },
+    options: { clientRequestId: string; actor: AgentActor }
+  ): Promise<{ status: 'done'; threadId: string; computer: string; transferId?: string; permissionMode?: string; replayed: boolean } | RemoteUncertain> {
+    const engine = this.requireRunEngine()
+    const key = options.clientRequestId
+    const stored = engine.remoteLaunches.get(key)
+    if (stored?.remoteThreadId) return { status: 'done', threadId: qualifyId(stored.node, stored.remoteThreadId), computer: stored.computerName, ...(stored.remoteMode ? { permissionMode: stored.remoteMode } : {}), replayed: true }
+    const mark = this.remoteAgentMark(options.actor, false, 'thread_fork', key)
+    const forked = await service.fork(target, { ...input, clientRequestId: key }, { idem: key, mark })
+    if (forked.status !== 'done') return forked
+    const remoteMode = isPermissionMode(forked.permissionMode) ? forked.permissionMode : null
+    engine.store.db.transaction(() => {
+      if (engine.remoteLaunches.get(key)) return
+      engine.remoteLaunches.create({
+        creationKey: key,
+        launcherThreadId: options.actor.threadId,
+        launcherRunId: options.actor.runId,
+        node: target.node,
+        computerName: target.computer,
+        title: input.title?.trim() || 'Fork',
+        // The fork's project there is its source's; this computer does not name it.
+        remoteProjectId: null,
+        worktree: false,
+        hidden: null,
+        instanceId: null,
+        model: null,
+        permissionMode: mark.mode as PermissionMode,
+        firstMessage: null,
+        mark
+      })
+      engine.remoteLaunches.update(key, { remoteThreadId: forked.remoteThreadId, state: 'launched', ...(remoteMode ? { remoteMode } : {}) })
+    })
+    return { status: 'done', threadId: qualifyId(target.node, forked.remoteThreadId), computer: target.computer, ...(forked.transferId ? { transferId: forked.transferId } : {}), ...(remoteMode ? { permissionMode: remoteMode } : {}), replayed: forked.replayed }
   }
 
   /**
