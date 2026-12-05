@@ -151,18 +151,6 @@
       "expiresAt": "2026-12-04T16:42:35.856Z"
     },
     {
-      "task": "issue-2746-headless-codex-auth-helper",
-      "session": "Animatrix-9db083",
-      "machine": "Animatrix",
-      "branch": "issue-2746-headless-codex-auth-helper",
-      "paths": [
-        "src/mms/run/mcp/attachment.ts",
-        "tests/harness/codexBroker.test.ts"
-      ],
-      "claimedAt": "2026-12-05T11:52:49.341Z",
-      "expiresAt": "2026-12-05T13:52:49.341Z"
-    },
-    {
       "task": "remote-composer-gaps",
       "session": "Animatrix-49a954",
       "machine": "Animatrix",
