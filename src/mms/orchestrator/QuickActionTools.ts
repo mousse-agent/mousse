@@ -45,15 +45,22 @@ export function validateStagedQuickAction(input: Record<string, unknown>): strin
   return undefined
 }
 
+/**
+ * Where a created action went: the Actions list of the calling thread's project (kept by the computer that holds the
+ * project, so every computer that shows the project lists it), or, with no project, this computer's windows.
+ */
+export type QuickActionPlace = { project: string } | void
+
 export class QuickActionTools {
-  constructor(private publishCreated: (action: CreatedQuickAction) => void) {}
+  constructor(private publishCreated: (action: CreatedQuickAction, threadId?: string) => QuickActionPlace) {}
 
   getToolDefinitions(): Tool[] {
     return [
       {
         name: 'create_quick_action',
         description:
-          'Create a reusable quick-action button in the Actions list of the thread side card. ' +
+          'Create a reusable quick-action button in the Actions list of the thread side card ' +
+          "(the thread's project's Actions list, on every computer that shows the project; with no project, this computer's). " +
           'Call only when the user asks for a reusable action, shortcut, or button. ' +
           'It asks the user first unless the permission mode allows edits; ' +
           'never claim the action exists until the tool result confirms it was created. ' +
@@ -80,11 +87,13 @@ export class QuickActionTools {
   /**
    * Creates the quick action. Whether to ask first is decided before this runs, by the run's permission mode (or a
    * personal bot's grant). `signal`: the call was abandoned (its turn stopped, its request closed); nothing is created after it.
+   * `threadId`: the calling thread, whose project gets the action.
    */
   async execute(
     name: string,
     args: Record<string, unknown>,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    threadId?: string
   ): Promise<{ text: string; isError: boolean }> {
     try {
       if (name !== 'create_quick_action') {
@@ -107,11 +116,13 @@ export class QuickActionTools {
         createdAt: timestamp,
         updatedAt: timestamp
       }
-      this.publishCreated(created)
+      const place = this.publishCreated(created, threadId)
       return {
         text:
           `Quick action created: "${created.label}" (${describeQuickActionKind(created.kind)}). ` +
-          `It is now available in the thread side card's Actions list.`,
+          (place
+            ? `It is now available in the Actions list of the project "${place.project}", in the side card of its threads.`
+            : `It is now available in the thread side card's Actions list.`),
         isError: false
       }
     } catch (err) {

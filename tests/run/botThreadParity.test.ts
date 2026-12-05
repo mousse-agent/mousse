@@ -377,7 +377,7 @@ describe('a bot uses what a thread\'s agent can', () => {
       const { call, asked } = await world({ host: { quickActions: new QuickActionTools(created) } })
       expect(await call('create_quick_action', { label: 'Run tests', kind: 'send-current', payload: 'Run the tests.' })).toMatchObject({ error: false, text: expect.stringMatching(/Quick action created/) })
       expect(asked).toEqual([])
-      expect(created).toHaveBeenCalledWith(expect.objectContaining({ label: 'Run tests' }))
+      expect(created).toHaveBeenCalledWith(expect.objectContaining({ label: 'Run tests' }), 'work')
     })
 
     it('refuses task_create, task_list, and task_update on personal bots', async () => {

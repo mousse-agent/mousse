@@ -44,7 +44,7 @@ export function quickActionTools(host: AppToolHost): MousseTool[] {
         response: JSON.stringify(args, null, 2)
       }, 'start')
       ctx.markEffect?.()
-      const result = await quickActions.execute(tool.name, args, ctx.signal)
+      const result = await quickActions.execute(tool.name, args, ctx.signal, ctx.caller.threadId)
       ctx.timeline?.record({
         kind: 'build_tool_result',
         title: `Quick action ${tool.name}`,
