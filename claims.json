@@ -34,6 +34,21 @@
       "expiresAt": "2026-12-05T14:34:06.284Z"
     },
     {
+      "task": "issue-2202-remote-automation-keep-resend",
+      "session": "Animatrix-f6ffcc",
+      "machine": "Animatrix",
+      "branch": "issue-2202-remote-automation-keep-resend",
+      "paths": [
+        "src/shared/bridge/routed.ts",
+        "src/main/ipc/registerGuiIpc.ts",
+        "src/renderer/components/automations",
+        "src/renderer/services/automationsClient.ts",
+        "src/mms/automations"
+      ],
+      "claimedAt": "2026-12-05T12:47:35.806Z",
+      "expiresAt": "2026-12-05T14:47:35.806Z"
+    },
+    {
       "task": "issue-2202-window-thread-classification",
       "session": "Animatrix-95c897",
       "machine": "Animatrix",
