@@ -269,6 +269,41 @@ function DocumentPreview({ path, kind }: { path: string; kind: DocumentViewKind 
   return <DocumentViewer key={path} kind={kind} path={path} data={read.data} compact />
 }
 
+type VideoOpen = { state: 'loading' } | { state: 'failed' } | { state: 'ready'; url: string }
+
+/**
+ * A video, played from the file in byte ranges (the Files panel's stream), with the player's own play, seek, volume
+ * and full screen. Its stream is released when the pane closes or opens another file. One that can't be played says
+ * so and offers its folder, to open it in another app.
+ */
+function VideoPreview({ path }: { path: string }) {
+  const host = useContext(BotFilesContext)
+  const [open, setOpen] = useState<VideoOpen>({ state: 'loading' })
+  useEffect(() => {
+    const fs = window.mousse.fs
+    const release = (url: string) => { void fs.releaseMediaUrl(url).catch(() => undefined) }
+    let live = true
+    let url: string | undefined
+    setOpen({ state: 'loading' })
+    const at = fileLocation(path)
+    fs.openMediaUrl(at.path, undefined, null, at.root).then((media) => {
+      if (!live) return release(media.url)
+      url = media.url
+      setOpen({ state: 'ready', url: media.url })
+    }, () => { if (live) setOpen({ state: 'failed' }) })
+    return () => {
+      live = false
+      if (url) release(url)
+    }
+  }, [path])
+  if (open.state === 'loading') return <p className="bot-file-state">Opening…</p>
+  if (open.state === 'failed') return <div className="bot-file-video-failed">
+    <p className="bot-file-state" role="status">This video can't be played here.</p>
+    <button type="button" className="settings-btn" onClick={() => fileActions.showInFolder(path, host?.failed)}>Show in folder</button>
+  </div>
+  return <video className="bot-file-video" aria-label={pathName(path)} src={open.url} controls playsInline preload="metadata" onError={() => setOpen({ state: 'failed' })} />
+}
+
 function TextPreview({ path }: { path: string }) {
   const read = useFileText(path, true)
   if (read.state === 'loading') return <p className="bot-file-state">Opening…</p>
@@ -286,15 +321,17 @@ export function BotFilePane({ botId, path, onClose }: { botId: string; path: str
   const host = useContext(BotFilesContext)
   const kind = viewKindForPath(path)
   const isDocument = isDocumentView(kind)
+  const isVideo = kind === 'video'
   return <aside className="bot-file-pane" aria-label={`File ${label}`}>
     <header className="bot-file-head">
       <span className="bot-file-name" title={path}>{label}</span>
       <button type="button" className="bot-file-button" title="Show in folder" aria-label="Show in folder" onClick={() => fileActions.showInFolder(path, host?.failed)}><FolderOpen size={15} aria-hidden /></button>
       <button type="button" className="bot-file-button" title="Close" aria-label="Close file" onClick={onClose}><X size={15} aria-hidden /></button>
     </header>
-    <div className={`bot-file-body${isDocument ? ' is-document' : ''}`}>
+    <div className={`bot-file-body${isDocument ? ' is-document' : isVideo ? ' is-video' : ''}`}>
       {IMAGE_FILE.test(path) ? <ImagePreview path={path} />
         : isDocument ? <DocumentPreview key={path} path={path} kind={kind} />
+        : isVideo ? <VideoPreview key={path} path={path} />
         : <TextPreview key={path} path={path} />}
     </div>
   </aside>

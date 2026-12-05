@@ -21,6 +21,8 @@ interface ResolvedWorkspace {
    * thread's files in meanwhile (`files.list` there). The Files panel shows it; `path` stays null for the Git section.
    */
   filesFolder?: string
+  /** For a thread of another computer whose worktree a storage rule retired there: the folder it comes back at. */
+  retiredFolder?: string
 }
 
 /** Said when a storage rule retired the thread's worktree: it comes back when the thread runs or its files are opened. */
@@ -49,10 +51,12 @@ async function resolveRoutedWorkspace(threadId: string, fresh: boolean): Promise
     if (execution?.projectPath && lifecycle === 'ready') {
       return { path: execution.projectPath, workspaceThreadId: threadId, workspaceGeneration: execution.generation ?? metadata.generation }
     }
+    const retired = Boolean(status.retiredByCleanup) || lifecycle === 'missing'
     return {
       path: null,
       workspaceThreadId: threadId,
-      unavailable: status.retiredByCleanup || lifecycle === 'missing' ? WORKTREE_NOT_ON_DISK : WORKTREE_NOT_READY
+      unavailable: retired ? WORKTREE_NOT_ON_DISK : WORKTREE_NOT_READY,
+      ...(retired && execution?.projectPath ? { retiredFolder: execution.projectPath } : {})
     }
   } catch (error) {
     return { path: null, workspaceThreadId: threadId, unavailable: failureText(error) }
@@ -353,22 +357,63 @@ function routedFilesRoot(workspace: ResolvedWorkspace): { root: string; pending?
   return { root: '', unavailable: workspace.unavailable ?? NO_THREAD_FOLDER }
 }
 
+type RoutedFilesRoot = ReturnType<typeof routedFilesRoot>
+
+/** Restores still running, by profile and thread: the Files panel and the terminal open the folder at the same moment. */
+const restoring = new Map<string, Promise<RoutedFilesRoot>>()
+
 /**
- * {@link routedFilesRoot} for `threadId`, outside a component (a file link). `files.root` answers a window of the
- * thread's own computer only. Shares a lookup already running for the thread.
+ * {@link routedFilesRoot}, first bringing back a worktree a storage rule retired on that computer, as `files.root` does
+ * for a thread of this one. The workspace lookup there only reads; listing the thread's folder there (`files.list`)
+ * restores the worktree, and a fresh lookup then names it. A restore that fails says why.
+ *
+ * Only on demand: a restore undoes the retirement and counts as use there, so a surface nobody looks at only reads.
+ * `accept` says whether the caller wants the folder at all (a file link outside it is refused anyway): a folder it
+ * does not want is named without being brought back.
  */
-export async function remoteFilesRoot(profileId: string | null, threadId: string): Promise<{ root: string; pending?: boolean; unavailable?: string }> {
-  return routedFilesRoot(await resolveShared(`${profileId}:${threadId}`, threadId))
+async function openRoutedFilesRoot(scope: string, threadId: string, fresh = 0, accept?: (folder: string) => boolean): Promise<RoutedFilesRoot> {
+  const workspace = await resolveShared(scope, threadId, fresh)
+  const found = routedFilesRoot(workspace)
+  if (found.unavailable !== WORKTREE_NOT_ON_DISK) return found
+  if (accept && workspace.retiredFolder && !accept(workspace.retiredFolder)) return { root: workspace.retiredFolder }
+  const running = restoring.get(scope)
+  if (running) return running
+  const restore = (async (): Promise<RoutedFilesRoot> => {
+    try {
+      await window.mousse.fs.listDir('', undefined, threadId)
+    } catch (error) {
+      return { root: '', unavailable: failureText(error) }
+    }
+    return routedFilesRoot(await resolveShared(scope, threadId, nextFresh()))
+  })().finally(() => { if (restoring.get(scope) === restore) restoring.delete(scope) })
+  restoring.set(scope, restore)
+  return restore
+}
+
+/**
+ * {@link openRoutedFilesRoot} for `threadId`, outside a component (a file link the person opened). `files.root` answers
+ * a window of the thread's own computer only. Shares a lookup already running for the thread. With `accept`, a retired
+ * worktree whose folder the caller would refuse is named, not brought back.
+ */
+export async function remoteFilesRoot(profileId: string | null, threadId: string, accept?: (folder: string) => boolean): Promise<RoutedFilesRoot> {
+  return openRoutedFilesRoot(`${profileId}:${threadId}`, threadId, 0, accept)
 }
 
 /**
  * The folder the Files panel and the terminal name for the selected thread. Empty with `unavailable` when the
  * lookup finished without one, so a panel says why instead of loading forever.
+ *
+ * `restore`: the person is looking at the folder (Files shown). Only then does a worktree that another computer
+ * retired come back there; a hidden or warming panel only reads. A thread of this computer is unaffected.
  */
-export function useFilesRoot(): { root: string; label: string; loading: boolean; unavailable?: string } {
+export function useFilesRoot(restore = false): { root: string; label: string; loading: boolean; unavailable?: string } {
   const activeThreadId = useAppStore((s) => s.activeThreadId)
   const profileId = useAppStore((s) => s.profileId)
+  const remote = Boolean(activeThreadId && isQualifiedId(activeThreadId))
+  const demand = remote && restore
   const scope = `${profileId}:${activeThreadId ?? '__blank__'}`
+  // Per demand for a thread of another computer, so a panel that is shown loads until its restore answers.
+  const answerKey = `${scope}:${demand}`
   const [resolved, setResolved] = useState<{ scope: string; root: string; unavailable?: string } | null>(null)
   // Follow the daemon's Files root when a turn makes the first checkout or a later workspace change replaces it.
   const changed = useSyncExternalStore(subscribeChanges, () => activeThreadId ? changedAt.get(activeThreadId) ?? 0 : 0, noChange)
@@ -378,13 +423,16 @@ export function useFilesRoot(): { root: string; label: string; loading: boolean;
   useEffect(() => {
     let cancelled = false
     const settle = (root: string, unavailable?: string): void => {
-      if (!cancelled) setResolved({ scope, root, ...(root ? {} : { unavailable: unavailable || 'No folder' }) })
+      if (!cancelled) setResolved({ scope: answerKey, root, ...(root ? {} : { unavailable: unavailable || 'No folder' }) })
     }
-    if (activeThreadId && isQualifiedId(activeThreadId)) {
+    if (activeThreadId && remote) {
       // `files.root` answers a window of the thread's own computer only. A thread of another computer names its folder
       // through the routed workspace lookup the side card shares; listing and reading go to that computer by thread.
-      void resolveShared(scope, activeThreadId, changed).then((workspace) => {
-        const found = routedFilesRoot(workspace)
+      // A worktree retired there comes back first when the folder is shown, as it does for a thread of this computer.
+      const lookup = demand
+        ? openRoutedFilesRoot(scope, activeThreadId, changed)
+        : resolveShared(scope, activeThreadId, changed).then(routedFilesRoot)
+      void lookup.then((found) => {
         if (found.root) settle(found.root)
         // A worktree still being made: the next turn phase or worktree change looks again.
         else if (found.pending && hasProject) return
@@ -397,9 +445,9 @@ export function useFilesRoot(): { root: string; label: string; loading: boolean;
       (error: unknown) => settle('', failureText(error))
     )
     return () => { cancelled = true }
-  }, [activeThreadId, scope, changed, turnPhase, hasProject])
+  }, [activeThreadId, scope, answerKey, remote, demand, changed, turnPhase, hasProject])
 
-  const loading = resolved?.scope !== scope
+  const loading = resolved?.scope !== answerKey
   const root = loading ? '' : resolved.root
   return { root, label: root || '~', loading, ...(!loading && resolved.unavailable ? { unavailable: resolved.unavailable } : {}) }
 }

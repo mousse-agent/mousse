@@ -17,6 +17,8 @@ let root: Root
 let host: HTMLElement
 let orchestrator: Record<string, unknown>
 let threads: Record<string, unknown>
+/** A file's own path on this computer: '' for a pasted one. */
+let ownPath: (file: File) => string
 
 /** `window.mousse` for the chat: `orchestrator` and `threads` overrides answer; any other call stays pending. */
 function stubBridge(): void {
@@ -34,7 +36,7 @@ function stubBridge(): void {
     orchestrator: section(orchestrator),
     threads: section(threads),
     // A pasted file has no path of its own.
-    fileDrag: section({ pathOf: () => '' }),
+    fileDrag: section({ pathOf: (file: File) => ownPath(file) }),
     skills: section({ list: () => Promise.resolve({ skills: [] }) })
   }
   ;(window as unknown as { mousse: unknown }).mousse = new Proxy(sections, {
@@ -109,6 +111,7 @@ beforeEach(async () => {
     sendToThread: vi.fn(async () => ({ message: '', actions: [] })),
     isTurnActive: vi.fn(async () => false)
   }
+  ownPath = () => ''
   threads = {
     // A pasted file has no path of its own: the app writes it under the thread's temporary folder.
     attachmentPath: vi.fn(async (file: File, threadId: string | null) => `/tmp/mousse-attachments/${threadId}/1a2b3c4d-${file.name}`)
@@ -289,5 +292,78 @@ describe('an image attached in the composer', () => {
     for (let index = 0; index < 16; index += 1) await paste([png(`shot-${index}.png`)])
     await paste([png('one-too-many.png')])
     expect(host.textContent).toContain("one-too-many.png wasn't attached")
+  })
+})
+
+describe('a file picked from outside the thread folder, sent as a copy kept with the thread', () => {
+  const own = '/Users/me/Recordings/x.mp4'
+  const copy = '/tmp/mousse-attachments/thread-a/1a2b3c4d-x.mp4'
+  let clip: File
+
+  beforeEach(() => {
+    clip = new File([new Uint8Array([0, 0, 0, 24])], 'x.mp4', { type: 'video/mp4' })
+    ownPath = (file) => (file === clip ? own : '')
+    threads.attachmentPath = vi.fn(async () => copy)
+    threads.discardAttachmentCopy = vi.fn(async () => true)
+  })
+
+  async function sendClip(text = 'what happens at 0:03?'): Promise<void> {
+    await mount()
+    expect(await paste([clip])).toBe(true)
+    await type(text)
+    await pressEnter()
+  }
+
+  it('names the copy and keeps it once the message is sent', async () => {
+    await sendClip()
+    const [, request] = (orchestrator.sendToThread as ReturnType<typeof vi.fn>).mock.calls[0]! as [string, { content: string }]
+    expect(request.content).toContain(`[Attached files: x.mp4 (${copy})]`)
+    expect(threads.discardAttachmentCopy).not.toHaveBeenCalled()
+  })
+
+  it('keeps the copy when the send has no answer, as the message may be there', async () => {
+    orchestrator.sendToThread = vi.fn(async () => { throw Object.assign(new Error('No answer'), { code: 'outcome_uncertain' }) })
+    await sendClip()
+    expect(orchestrator.sendToThread).toHaveBeenCalled()
+    expect(threads.discardAttachmentCopy).not.toHaveBeenCalled()
+  })
+
+  it('removes the copy when the send is refused, and a send again makes a new one', async () => {
+    orchestrator.sendToThread = vi.fn(async () => { throw Object.assign(new Error('Thread not found'), { code: 'thread_not_found' }) })
+    await sendClip()
+    expect(threads.discardAttachmentCopy).toHaveBeenCalledWith(copy)
+    expect(chipNames()).toContain('x.mp4')
+    await pressEnter()
+    expect(threads.attachmentPath).toHaveBeenCalledTimes(2)
+  })
+
+  it('removes the copy when the message stops before it goes', async () => {
+    await sendClip('y'.repeat(512 * 1024 + 1))
+    expect(orchestrator.sendToThread).not.toHaveBeenCalled()
+    expect(threads.discardAttachmentCopy).toHaveBeenCalledWith(copy)
+  })
+
+  it('removes the copy kept for the first file when a later file of the message cannot be attached', async () => {
+    const notes = new File(['notes'], 'notes.txt', { type: 'text/plain' })
+    threads.attachmentPath = vi.fn(async (file: File) => {
+      if (file === notes) throw new Error("Error invoking remote method 'attachments:stage': Error: The computer has no room for these files.")
+      return copy
+    })
+    await mount()
+    expect(await paste([clip])).toBe(true)
+    expect(await paste([notes])).toBe(true)
+    await type('look')
+    await pressEnter()
+    expect(threads.attachmentPath).toHaveBeenCalledTimes(2)
+    expect(orchestrator.sendToThread).not.toHaveBeenCalled()
+    expect(host.textContent).toContain('The computer has no room for these files.')
+    expect(threads.discardAttachmentCopy).toHaveBeenCalledWith(copy)
+  })
+
+  it("leaves a pasted file's temporary file alone when the send is refused", async () => {
+    ownPath = () => ''
+    orchestrator.sendToThread = vi.fn(async () => { throw Object.assign(new Error('Thread not found'), { code: 'thread_not_found' }) })
+    await sendClip()
+    expect(threads.discardAttachmentCopy).not.toHaveBeenCalled()
   })
 })

@@ -12,7 +12,7 @@
  */
 import type { NodeCapability } from '../net/capabilities'
 import type { BotLook } from '../bots/personal/look'
-import { ROUTED_FILES_KEY, ROUTED_FILES_SINCE } from './threadFiles'
+import { ROUTED_FILES_KEY, ROUTED_FILES_SINCE, ROUTED_VIDEO_FILES_SINCE } from './threadFiles'
 
 /** What a row acts on. */
 export type RoutedTarget =
@@ -557,7 +557,8 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
     // Version 9: `agentBot`, the personal bot that sent an agent's message (`ROUTED_AGENT_BOT_KEY`).
     // Version 10: `agentChain`, the sender's chain: past the limit the message is held there (`ROUTED_AGENT_CHAIN_KEY`).
     // Version 11: `files`, documents and other files sent with the message, which may be staged (`bridge/threadFiles.ts`).
-    { required: ['content'], ...staging(['content', 'images', ROUTED_FILES_KEY]), version: 11, since: { [ROUTED_STAGED_KEY]: 2, refuseWhilePaused: 3, conversationBranchId: 4, expect: 5, [ROUTED_SEND_WINDOW_KEY]: 6, [ROUTED_AGENT_KEY]: 7, [ROUTED_DEADLINE_KEY]: ROUTED_DEADLINE_SINCE, [ROUTED_AGENT_BOT_KEY]: ROUTED_AGENT_BOT_SINCE, [ROUTED_AGENT_CHAIN_KEY]: ROUTED_AGENT_CHAIN_SINCE, [ROUTED_FILES_KEY]: ROUTED_FILES_SINCE['orchestrator.send'] } }
+    // Version 12: `files` may hold short videos (MP4, M4V, MOV, WebM, OGV), with the same limits; same keys.
+    { required: ['content'], ...staging(['content', 'images', ROUTED_FILES_KEY]), version: ROUTED_VIDEO_FILES_SINCE['orchestrator.send'], since: { [ROUTED_STAGED_KEY]: 2, refuseWhilePaused: 3, conversationBranchId: 4, expect: 5, [ROUTED_SEND_WINDOW_KEY]: 6, [ROUTED_AGENT_KEY]: 7, [ROUTED_DEADLINE_KEY]: ROUTED_DEADLINE_SINCE, [ROUTED_AGENT_BOT_KEY]: ROUTED_AGENT_BOT_SINCE, [ROUTED_AGENT_CHAIN_KEY]: ROUTED_AGENT_CHAIN_SINCE, [ROUTED_FILES_KEY]: ROUTED_FILES_SINCE['orchestrator.send'] } }
   ),
   // Version 3 (both): `agent`, an agent's steer or Stop (`ROUTED_AGENT_KEY`).
   'orchestrator.steer': chat(
@@ -604,10 +605,11 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   }),
   // Version 3: `agent`, a message an agent queues (`ROUTED_AGENT_KEY`).
   // Version 4: `files`, as `orchestrator.send` version 11.
+  // Version 5: `files` may hold short videos, as `orchestrator.send` version 12; same keys.
   'queue.enqueue': chat(
     'thread',
     ['threadId', 'content', 'mode', 'images', 'requestId', ROUTED_STAGED_KEY, ROUTED_AGENT_KEY, ROUTED_FILES_KEY],
-    { required: ['content'], ...staging(['content', 'images', ROUTED_FILES_KEY]), version: 4, since: { [ROUTED_STAGED_KEY]: 2, [ROUTED_AGENT_KEY]: 3, [ROUTED_FILES_KEY]: ROUTED_FILES_SINCE['queue.enqueue'] } }
+    { required: ['content'], ...staging(['content', 'images', ROUTED_FILES_KEY]), version: ROUTED_VIDEO_FILES_SINCE['queue.enqueue'], since: { [ROUTED_STAGED_KEY]: 2, [ROUTED_AGENT_KEY]: 3, [ROUTED_FILES_KEY]: ROUTED_FILES_SINCE['queue.enqueue'] } }
   ),
   'queue.edit': chat(
     'thread',

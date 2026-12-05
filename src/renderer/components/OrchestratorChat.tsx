@@ -64,7 +64,7 @@ import {
   type QuestionCardHandle
 } from './ComposerQuestionModal'
 import { filesToImagePayloads, isImageMimeType } from '../utils/imageAttachments'
-import { composerFilePaths, fileAttachments, prestageImages, MESSAGE_TOO_LONG, REMOTE_FILES_REFUSAL, REMOTE_PASTE_TOO_LONG } from '../lib/composerFilePaths'
+import { composerFilePaths, discardComposerCopies, fileAttachments, prestageImages, MESSAGE_TOO_LONG, REMOTE_FILES_REFUSAL, REMOTE_PASTE_TOO_LONG } from '../lib/composerFilePaths'
 import { preparedSend } from '../lib/attachmentPreparation'
 import { useAttachmentPreparation } from '../hooks/useAttachmentPreparation'
 import { parseUserMessageContent } from '../utils/messageAttachments'
@@ -1822,6 +1822,12 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     // a message typed since.
     const unsentText = (current: string, sent: string) =>
       spokenText !== undefined ? current : !current || current === sent ? draft : keptTyped && current === keptTyped ? draft + keptTyped : current
+    // A file from outside the thread's folder goes as a copy kept with the thread (`composerFilePaths`). Until the
+    // message may have left (`copies.mayHaveGone`), a send that stops removes the copies again; one refused for certain
+    // afterwards does too (`copies.refused`). A send whose outcome is unknown keeps them.
+    let copies: { files: typeof attachedFiles; threadId: string | null; paths: ReadonlyMap<string, string>; mayHaveGone: boolean; refused: boolean } | undefined
+    const mayHaveGone = () => { if (copies) copies.mayHaveGone = true }
+    const refusedForCertain = () => { if (copies) copies.refused = true }
     try {
     // The thread this send starts is listed now, before anything below awaits: the sidebar paints its row in the next
     // frame, named from the prompt and Working, and the thread's own row takes its place when the service lists it.
@@ -1863,6 +1869,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     if (!fitted) return
     // Files other than images go as paths: a pasted one is written to a temporary file first.
     const filePaths = await composerFilePaths(fitted.files, activeThreadId)
+    copies = { files: fitted.files, threadId: activeThreadId, paths: filePaths, mayHaveGone: false, refused: false }
     const pastedTexts = await Promise.all(inlinePastes.map(async (attached) => ({ name: attachedFileName(attached), text: await attached.file.text() })))
     if (pane.getState().profileId !== resolutionProfile || pane.getState().activeThreadId !== resolutionThread) return
     let text = removeInlineSkillToken(
@@ -1909,6 +1916,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     // `/goal <text>` on a new chat: the text is the first message, and the goal of the thread the send makes.
     let goalToAdopt: string | undefined
     if (command) {
+      if (command.kind === 'done' || command.kind === 'info') mayHaveGone()
       if (command.kind === 'done') {
         setInput(typedSince())
         return true
@@ -1942,6 +1950,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
       // It shows in the reply at once, as sent, until the copy the service writes there arrives.
       const steerRow = steerThread && steerThread === queue.threadId ? queue.beginComposerSteer(sentTrimmed) : null
       let steered: OrchestratorSteerResult
+      mayHaveGone()
       try {
         steered = await window.mousse.orchestrator.steer(sentTrimmed, steerThread ?? undefined)
       } catch {
@@ -1953,6 +1962,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
       if (steerRow) queue.endComposerSteer(steerRow, steered === true || steered === false)
       if (steerRow && steered === false) steerShown = steerRow
       if (steered && typeof steered === 'object' && steered.refused) {
+        refusedForCertain()
         restoreReply()
         if (stillVisible()) {
           setSendError(steered.message || STEER_NOT_ARRIVED)
@@ -2009,6 +2019,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     if (asked && card && (text || images.length > 0)) {
       // It answers a question instead: it is not on its way into the reply.
       if (steerShown) queue.endComposerSteer(steerShown, false)
+      mayHaveGone()
       const answered = card.answerWithMessage(text, images)
       if (!answered) {
         clearSent()
@@ -2205,6 +2216,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     if (typedMeanwhile) setInput(typedMeanwhile)
     // `/goal` on a new chat: the goal is set before its text is sent, so the first turn runs under it and its end decides.
     const goalThread = goalToAdopt ? targetThreadId : null
+    mayHaveGone()
     if (goalToAdopt && goalThread) {
       try {
         await window.mousse.platformRequest.request('threads.goal', { threadId: goalThread, action: 'adopt', text: goalToAdopt })
@@ -2229,6 +2241,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     // Refused: nothing runs, so the goal set for it goes too. (An unconfirmed send may have arrived; it keeps the goal.)
     if (goalThread && sent === false) void window.mousse.platformRequest.request('threads.goal', { threadId: goalThread, action: 'clear' }).catch(() => undefined)
     if (sent === false) {
+      refusedForCertain()
       restoreUnsent()
       return
     } else if (sent !== 'uncertain') {
@@ -2244,6 +2257,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
       }
     } finally {
       releaseWorkspacePending()
+      if (copies && (!copies.mayHaveGone || copies.refused)) discardComposerCopies(copies.files, copies.threadId, copies.paths)
       // Not sent (a failed create or setup, a refusal, the chat left): the message leaves the transcript, so its
       // Working time stops, and the composer, which kept it with its files, shows it again.
       if (firstPrompt && !firstPrompt.taken) {

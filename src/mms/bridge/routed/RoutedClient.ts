@@ -21,6 +21,7 @@ import {
   type RoutedStreamOpened
 } from '../../../shared/bridge/routed'
 import { qualifyRoutedResult } from '../../../shared/bridge/routedIds'
+import { ROUTED_FILES_KEY, ROUTED_VIDEO_FILES_SINCE, threadFilesHaveVideo } from '../../../shared/bridge/threadFiles'
 import { isBotFileAccessRefusalReason } from '../../../shared/bots/personal/fileAccess'
 import { REMOTE_BOT_LARGE_FILE_BYTES } from '../../../shared/bots/personal/remoteFiles'
 import { engineLimits } from '../../netEngine/limits'
@@ -265,6 +266,10 @@ export class RoutedClient {
     const droppable = ROUTED_DROPPABLE_KEYS[method] ?? []
     for (const [key, value] of Object.entries(params))
       if (value !== undefined && !known.has(key) && !droppable.includes(key)) return { outdated: true, key }
+    // The owner knows `files` but not videos in it: it would refuse them only after they were uploaded.
+    const videoSince = (ROUTED_VIDEO_FILES_SINCE as Readonly<Record<string, number>>)[method]
+    if (videoSince !== undefined && version < videoSince && threadFilesHaveVideo(params[ROUTED_FILES_KEY]))
+      return { outdated: true, key: ROUTED_FILES_KEY }
     return { outdated: false, version }
   }
 

@@ -130,9 +130,13 @@ function fsyncDir(path: string): void {
   try { fsyncSync(fd) } finally { closeSync(fd) }
 }
 
-function createSchema(db: DatabaseSync): void {
-  // auto_vacuum only takes effect before the first table exists.
+function configureStagedDatabase(db: DatabaseSync): void {
+  db.exec('PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL;')
+  // Set auto_vacuum before the first table and before starting a transaction.
   db.exec('PRAGMA auto_vacuum=INCREMENTAL')
+}
+
+function createSchema(db: DatabaseSync): void {
   db.exec(SCHEMA)
   db.exec(`PRAGMA user_version=${THREAD_DB_FORMAT}`)
 }
@@ -675,9 +679,9 @@ export class ThreadDbEngine {
     const tmp = join(dir, tmpName)
     const db = new DatabaseSync(sqliteFilePath(tmp))
     try {
-      db.exec('PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL;')
-      createSchema(db)
+      configureStagedDatabase(db)
       db.exec('BEGIN')
+      createSchema(db)
       insertAll(db, dir, { messages: [], agents: [], tasks: [], llmContext: undefined, mousseAgentSessions: [] }, { createdAt: new Date().toISOString() })
       db.exec('COMMIT')
     } finally {
@@ -718,7 +722,7 @@ export class ThreadDbEngine {
       const db = new DatabaseSync(sqliteFilePath(tmp))
       let rows: number
       try {
-        db.exec('PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL;')
+        configureStagedDatabase(db)
         createSchema(db)
         db.exec('BEGIN')
         rows = insertAll(db, stage, source, {

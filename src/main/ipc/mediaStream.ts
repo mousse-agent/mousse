@@ -58,6 +58,8 @@ export interface MediaStreamEntry {
   size: number
   mtimeMs?: number
   readPiece: (offset: number, length: number) => Promise<AssetPiece>
+  /** Called once when the stream is let go (released, its window gone, or pushed out by newer ones). */
+  onRelease?: () => void
 }
 
 interface StoredMediaStream extends MediaStreamEntry {
@@ -97,7 +99,7 @@ export class MediaStreamRegistry {
       if (thumbnail) throw new Error('Too many video previews are open')
       const oldest = [...this.handles.values()].find((handle) => handle.thumbnail)?.token
         ?? this.handles.keys().next().value
-      if (oldest) this.handles.delete(oldest)
+      if (oldest) this.drop(oldest)
     }
     this.handles.set(token, { ...entry, token, thumbnail })
     return { token, url: `${MOUSSE_MEDIA_SCHEME}://asset/${token}` }
@@ -109,13 +111,24 @@ export class MediaStreamRegistry {
     const handle = this.handles.get(token)
     if (!handle) return false
     if (senderId !== undefined && handle.senderId !== senderId) return false
-    this.handles.delete(token)
+    this.drop(token)
     return true
+  }
+
+  private drop(token: string): void {
+    const handle = this.handles.get(token)
+    if (!handle) return
+    this.handles.delete(token)
+    try {
+      handle.onRelease?.()
+    } catch {
+      // A release callback never stops the others.
+    }
   }
 
   releaseForSender(senderId: number): void {
     for (const [token, handle] of this.handles) {
-      if (handle.senderId === senderId) this.handles.delete(token)
+      if (handle.senderId === senderId) this.drop(token)
     }
   }
 
