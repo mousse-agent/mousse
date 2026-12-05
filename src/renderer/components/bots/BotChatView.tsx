@@ -20,7 +20,7 @@ import { watchOffscreen } from '../../lib/offscreenMotion'
 import { BotFace, type BotFaceState } from './face/BotFace'
 import type { VoiceSessionState } from '../../voice/VoiceSession'
 import { BotSteps } from './BotSteps'
-import { BotFilesProvider, BotMarkdown, BotPathChip, OwnerMarkdown, chatThreadId, fileActions } from './BotFiles'
+import { BotFilesProvider, BotMarkdown, BotPathChip, OwnerMarkdown, chatBotId, chatThreadId, fileActions, useChatBotId } from './BotFiles'
 import { BotMessageFold } from './BotMessageFold'
 import { BotAppletPane, BotMessageApplets, type BotOpenApplet } from './BotApplets'
 import { shownApplets } from '../../../shared/bots/personal/remoteApplets'
@@ -87,6 +87,7 @@ import { useBotCutReplies, useBotLiveReply, useHasBotLiveReply } from '../../sto
 import { useFlowingText } from '../../chat/components/agent-elements/reply-flow'
 import { FindInThreadBar } from '../../chat/components/agent-elements/find/FindInThreadBar'
 import { ComputerBadgeView } from '../ComputerBadge'
+import { useSelfNode } from '../../lib/computers'
 
 const EMPTY: BotChatMessage[] = []
 const NO_FILES: AttachedFile[] = []
@@ -456,8 +457,10 @@ const BotMessage = memo(function BotMessage({ bot, message: row, onAction, settl
   // Another of the owner's bots sent it: drawn as that bot's own bubble, its face beside it and its name on top.
   const from = useMemo(() => botMessageFrom(row), [row])
   const fromThread = threadSenderOf(row)
-  // The sender as the owner's bots list has it now (its look, its name), by its id; an older row names it only.
-  const sender = useBotsStore((s) => (from ? s.bots.find((other) => (from.botId ? other.id === from.botId : other.name === from.name)) : undefined))
+  // The sender as the owner's bots list has it now (its look, its name), by its id; an older row names it only. In the
+  // chat of another computer's bot, a sender of that computer is named by its id there.
+  const senderId = useChatBotId(from?.botId, bot.id, remote, false)
+  const sender = useBotsStore((s) => (from ? s.bots.find((other) => (senderId ? other.id === senderId : other.name === from.name)) : undefined))
   const [stepsOpen, setStepsOpen] = useState(false)
   const steps = message.chips
   const commands = cards?.filter((card) => watcherInSteps(card, hiddenWatchers))
@@ -586,13 +589,15 @@ const namesLine = (names: readonly string[]) => (names.length > 2 ? `${names.sli
  * sent 2 messages". It opens the run under it and folds it again; folding a run read past brings the line back into
  * view.
  */
-function BotExchangeLine({ exchange, open, onToggle }: { exchange: BotExchange; open: boolean; onToggle(id: string): void }) {
+function BotExchangeLine({ exchange, open, onToggle, chatBot, remote }: { exchange: BotExchange; open: boolean; onToggle(id: string): void; chatBot: string; remote: boolean }) {
   const bots = useBotsStore((s) => s.bots)
+  const self = useSelfNode(remote)
   const line = useRef<HTMLParagraphElement>(null)
   const senders = exchange.senders.map((from) => {
     // A thread has no face: it is named by its title alone.
     if (from.threadId) return { key: `thread:${from.threadId}`, name: from.name, look: undefined }
-    const sender = bots.find((other) => (from.botId ? other.id === from.botId : other.name === from.name))
+    const senderId = from.botId ? chatBotId(from.botId, chatBot, remote, false, self) : undefined
+    const sender = bots.find((other) => (senderId ? other.id === senderId : other.name === from.name))
     return { key: from.botId ?? from.name, name: senderName(from, sender), look: sender?.look ?? DEFAULT_BOT_LOOK }
   })
   const faces = senders.flatMap((sender) => (sender.look ? [{ key: sender.key, look: sender.look }] : []))
@@ -1611,7 +1616,7 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
           // Each row is two children, what goes above its message and the message, as the live turn's row is: the
           // message keeps its place (and the live bubble that becomes it), and the line stays mounted as it opens.
           const lead = exchange && (index === exchange.start || index === start)
-            ? <Fragment>{day}<BotExchangeLine exchange={exchange} open={exchangeOpen} onToggle={toggleExchange} /></Fragment>
+            ? <Fragment>{day}<BotExchangeLine exchange={exchange} open={exchangeOpen} onToggle={toggleExchange} chatBot={bot.id} remote={remote} /></Fragment>
             : day
           if (exchange && !exchangeOpen) return lead && <Fragment key={key}>{lead}{null}</Fragment>
           const sending = index >= rows.length
