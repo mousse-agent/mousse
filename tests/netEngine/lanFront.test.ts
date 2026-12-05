@@ -5,7 +5,9 @@
  */
 import { once } from 'node:events'
 import { connect, createServer, type AddressInfo, type Server, type Socket } from 'node:net'
+import { Worker } from 'node:worker_threads'
 import { afterEach, describe, expect, it } from 'vitest'
+import { lanFrontWorkerBuild, sharedBuild } from '../support/build'
 import {
   LanFront,
   readFront,
@@ -121,6 +123,56 @@ function front(made: FrontMdns[] = []): LanFront {
 }
 
 describe('LAN front', () => {
+  it('keeps the same peer socket responsive while the daemon waits on synchronous disk I/O', async () => {
+    const target = await helperFront()
+    closing.push(() => target.server.close())
+    const listenPort = await freePort()
+    const script = await lanFrontWorkerBuild()
+    const daemonScript = await sharedBuild({
+      entryPoints: ['tests/fixtures/blockedLanFrontDaemon.ts'],
+      outfile: 'blockedLanFrontDaemon.mjs',
+      bundle: true,
+      format: 'esm',
+      platform: 'node'
+    })
+    const gate = new Int32Array(new SharedArrayBuffer(4))
+    const daemon = new Worker(daemonScript, {
+      workerData: {
+        info: { port: target.port, token: TOKEN, listenPort, fixed: true, addrs: ['127.0.0.1'] },
+        script,
+        gate: gate.buffer
+      }
+    })
+    const timeout = AbortSignal.timeout(5000)
+    let peer: Socket | undefined
+    try {
+      expect(await once(daemon, 'message', { signal: timeout })).toEqual(['ready'])
+      peer = connect(listenPort, '127.0.0.1')
+      await once(peer, 'connect', { signal: timeout })
+      peer.write('before')
+      expect((await once(peer, 'data', { signal: timeout }))[0].toString()).toBe('before')
+
+      daemon.postMessage('block')
+      expect(await once(daemon, 'message', { signal: timeout })).toEqual(['blocked'])
+      peer.write('during')
+      expect((await once(peer, 'data', { signal: timeout }))[0].toString()).toBe('during')
+      expect(target.headers).toHaveLength(1)
+      expect(target.sockets).toHaveLength(1)
+
+      const exited = once(daemon, 'exit', { signal: timeout })
+      Atomics.store(gate, 0, 1)
+      Atomics.notify(gate, 0)
+      daemon.postMessage('close')
+      expect(await exited).toEqual([0])
+    } finally {
+      peer?.destroy()
+      Atomics.store(gate, 0, 1)
+      Atomics.notify(gate, 0)
+      await daemon.terminate()
+      for (const socket of target.sockets) socket.destroy()
+    }
+  }, 15_000)
+
   it('passes a connection to the helper after the line naming its peer, and carries bytes both ways', async () => {
     const target = await helperFront()
     closing.push(() => target.server.close())

@@ -129,7 +129,7 @@ interface Listening {
 }
 
 /** Most front events kept while the hello is read; the hello's own plan comes first, these after it, in order. */
-const EARLY_MAX = 64
+export const EARLY_MAX = 64
 
 /** An address a plan could not listen on, and why (`EADDRINUSE`: another program holds the port). */
 interface Unbound {

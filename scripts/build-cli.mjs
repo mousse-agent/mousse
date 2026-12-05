@@ -146,6 +146,18 @@ export function getUsageHistoryWorkerBuildOptions(projectRoot = root, outDir = '
   }
 }
 
+/** A self-contained worker beside both daemon bundles, including the multicast DNS library. */
+export function getLanFrontWorkerBuildOptions(projectRoot = root, outDir = 'out/cli') {
+  return {
+    entryPoints: [resolve(projectRoot, 'src/mms/netEngine/helper/frontWorkerMain.ts')],
+    outfile: resolve(projectRoot, outDir, 'lanFrontWorker.cjs'),
+    bundle: true,
+    platform: 'node',
+    format: 'cjs',
+    target: 'node20'
+  }
+}
+
 /** The ChatGPT token helper on its own (`out/cli/chatgpt-token.js`): Node built-ins only. */
 export function getChatgptTokenBuildOptions(projectRoot = root) {
   return {
@@ -215,6 +227,8 @@ export async function buildCli(opts = {}) {
     await cachedBuild(getThreadDbWorkerBuildOptions(root, 'out/main'), { projectRoot: root, name: 'thread-db-worker-main', reuse })
     await cachedBuild(getUsageHistoryWorkerBuildOptions(root, 'out/cli'), { projectRoot: root, name: 'usage-history-worker-cli', reuse })
     await cachedBuild(getUsageHistoryWorkerBuildOptions(root, 'out/main'), { projectRoot: root, name: 'usage-history-worker-main', reuse })
+    await cachedBuild(getLanFrontWorkerBuildOptions(root, 'out/cli'), { projectRoot: root, name: 'lan-front-worker-cli', reuse })
+    await cachedBuild(getLanFrontWorkerBuildOptions(root, 'out/main'), { projectRoot: root, name: 'lan-front-worker-main', reuse })
     if (log) console.log(`${cli.reused ? 'Reused' : 'Built'} ${outfile}`)
     return { cliReused: cli.reused, workerReused: worker.reused }
   }
@@ -250,6 +264,8 @@ export async function buildCli(opts = {}) {
   await cachedBuild(getThreadDbWorkerBuildOptions(root, 'out/main'), { projectRoot: root, name: 'thread-db-worker-main' })
   await cachedBuild(getUsageHistoryWorkerBuildOptions(root, 'out/cli'), { projectRoot: root, name: 'usage-history-worker-cli' })
   await cachedBuild(getUsageHistoryWorkerBuildOptions(root, 'out/main'), { projectRoot: root, name: 'usage-history-worker-main' })
+  await cachedBuild(getLanFrontWorkerBuildOptions(root, 'out/cli'), { projectRoot: root, name: 'lan-front-worker-cli' })
+  await cachedBuild(getLanFrontWorkerBuildOptions(root, 'out/main'), { projectRoot: root, name: 'lan-front-worker-main' })
   const browserOptions = getBrowserWorkerBuildOptions(root)
   let browserContext
   try {

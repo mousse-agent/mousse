@@ -72,8 +72,8 @@ import type { LoopbackClientTunnel, LoopbackTarget } from './loopback'
 import type { EngineConnection, EngineStream } from './session/transport'
 import { AppChannel, helperCode, type AppPipe } from './helper/appChannel'
 import { EngineHelper } from './helper/connections'
-import { LanFront, readFront } from './helper/front'
-import { makeFrontMdns } from './helper/frontMdns'
+import { readFront } from './helper/front'
+import { WorkerLanFront } from './helper/frontWorker'
 import {
   findNetHelper,
   helperProfileId,
@@ -223,6 +223,9 @@ export class NetEngineService implements EngineDirectoryPort {
   private helper?: EngineHelper
   /** Runs the helper process, once `startHelper` asked for it. */
   private supervisor?: HelperSupervisor
+  private activeFront?: WorkerLanFront
+  /** The bundled LAN worker for a service run directly from source by the network tests. */
+  frontWorkerScript?: string
   /** Why this profile's networking could not start, or turned itself off, until it starts again. */
   private problem?: string
   /** The engine commit an installed app's helper must be built from, read at its launch. */
@@ -2847,32 +2850,36 @@ export class NetEngineService implements EngineDirectoryPort {
    * this service so the OS names Mousse, never `mousse-helper`. Closed when the helper's channel closes. A helper that
    * does not list `front` listens by itself, as before.
    */
-  private frontFor(helper: EngineHelper): LanFront {
-    const log = (line: string) => console.warn(line)
-    const front: LanFront = new LanFront({
-      log,
-      makeMdns: () => makeFrontMdns(log),
-      onBound: (answer) => {
+  private frontFor(helper: EngineHelper): WorkerLanFront {
+    const front = new WorkerLanFront({
+      script: this.frontWorkerScript,
+      log: (line) => console.warn(line),
+      onFailure: () => helper.channel.close(),
+      onBound: (answer, listenPort) => {
         if (this.helper !== helper) return
         if (Array.isArray(answer.routes)) helper.info.routes = strings(answer.routes)
         if (Array.isArray(answer.unbound)) helper.info.unbound = strings(answer.unbound)
         // A kept port another program held moved to a free one: the helper keeps it, and Reach shows it.
-        const port = typeof answer.port === 'number' ? answer.port : front.listenPort()
+        const port = typeof answer.port === 'number' ? answer.port : listenPort
         if (port !== undefined) helper.info.port = port
         this.changed()
       }
     })
     front.watch(helper)
-    helper.channel.onClose(() => front.close())
+    helper.channel.onClose(() => { void front.close() })
     return front
   }
 
-  private async useFront(helper: EngineHelper, front: LanFront): Promise<void> {
+  private async useFront(helper: EngineHelper, front: WorkerLanFront): Promise<void> {
     const info = helper.has('front') ? readFront(helper.info.front) : undefined
     if (!info) {
-      front.close()
+      await front.close()
       return
     }
+    // The previous worker must release its listeners before this helper can bind the same port.
+    await this.activeFront?.close()
+    if (this.helper !== helper) return
+    this.activeFront = front
     await front.attach(helper, info)
   }
 
