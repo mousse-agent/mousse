@@ -696,6 +696,8 @@ export class GuiMmsController extends EventEmitter {
   async request<T = unknown>(method: string, params?: unknown, timeoutMs?: number, options?: { fresh?: boolean }): Promise<T> {
     const sender = this.senderAls.getStore()
     const transition = method === 'profiles.bind' && sender
+    // The profile the window asked under: a refusal is shown only while the window is still on it.
+    const asked = sender ? this.getWindowBindingForSender(sender.id) : null
     if (transition) {
       this.profileTransitions.set(sender.id, (this.profileTransitions.get(sender.id) ?? 0) + 1)
       this.emit('window-profile-changing', {senderId: sender.id})
@@ -721,9 +723,10 @@ export class GuiMmsController extends EventEmitter {
     } catch (error) {
       if (transition) await this.followServiceBinding(sender)
       // A window's call that named a thread of another computer and reached a method that stays on the computer it is
-      // called on: the window says so, whatever the caller does with the failure (`window-local-only-refusal`).
+      // called on: the window says so, whatever the caller does with the failure (`window-local-only-refusal`). It
+      // carries the binding the call was made under, so a window that switched profile since is not told.
       const refusal = localOnlyRefusal(error)
-      if (refusal && sender) this.emit('window-local-only-refusal', { senderId: sender.id, refusal })
+      if (refusal && sender && asked) this.emit('window-local-only-refusal', { senderId: sender.id, binding: asked, refusal })
       throw error
     } finally {
       if (transition) {

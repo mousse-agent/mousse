@@ -1,4 +1,4 @@
-import { showToast } from '../components/ui/Toast'
+import { isToastShown, showToast } from '../components/ui/Toast'
 import { localOnlyRefusal, type LocalOnlyRefusal } from '../../shared/bridge/computerErrors'
 import { isSessionClosing, readableError } from './errorText'
 
@@ -12,7 +12,10 @@ function localOnlyKey(refusal: Pick<LocalOnlyRefusal, 'node' | 'method'>): strin
   return `local-only:${refusal.node}:${refusal.method}`
 }
 
-/** The same refusal again within this long is not shown again, so a read the window repeats does not stack toasts. */
+/**
+ * The same refusal again within this long is not shown again, so a read the window repeats does not stack toasts. Nor is
+ * it while a toast for it is on screen: one that names the action, with its Retry, is never replaced by this one.
+ */
 export const LOCAL_ONLY_REPEAT_MS = 30_000
 const localOnlyShown = new Map<string, number>()
 
@@ -24,7 +27,7 @@ const localOnlyShown = new Map<string, number>()
 export function showLocalOnlyRefusal(refusal: LocalOnlyRefusal, now = Date.now()): void {
   const key = localOnlyKey(refusal)
   const shown = localOnlyShown.get(key)
-  if (shown !== undefined && now - shown < LOCAL_ONLY_REPEAT_MS) return
+  if ((shown !== undefined && now - shown < LOCAL_ONLY_REPEAT_MS) || isToastShown(key)) return
   localOnlyShown.set(key, now)
   showToast({ message: refusal.message, tone: 'error', key })
 }
@@ -48,6 +51,8 @@ export async function runWithToast(verb: string, run: () => Promise<unknown>, op
     // A refusal that names the computer already has its toast (`showLocalOnlyRefusal`): this one, which names the
     // action too, takes its place.
     const refusal = localOnlyRefusal(error)
+    // It counts as shown: the same refusal soon after, as a read the window repeats, adds nothing.
+    if (refusal) localOnlyShown.set(localOnlyKey(refusal), Date.now())
     showToast({
       message: failureLine(verb, error),
       tone: 'error',

@@ -5,12 +5,15 @@
  * is then called through the real preload and the real main handlers, against a service that answers through the real
  * `ThreadRouter`, so what happens to the thread is observed, not written down:
  *
- * - routed: a call carries the thread to the router, which sends it to that computer (or answers it itself).
+ * - routed: the router reached the thread's computer for a call (its client or a stream), or answered it itself; or the
+ *   call is one the router leaves to this computer's handler on purpose (`HANDLED_HERE`, with the test that shows it).
  * - refused: a call reaches a method that stays on this computer; the window says "This happens on <computer>".
  * - no thread: the API calls the service, but no call names the thread.
  * - no call: the API never calls the service.
  *
- * Every API that does not route is listed below with why, so a new one has to be classified on purpose.
+ * A call that fails before the router decides, or that the router lets through to this computer's handler without a
+ * reason, fails the test: naming the thread is not proof it was routed. Every API that does not route is listed below
+ * with why, so a new one has to be classified on purpose.
  */
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { mkdtempSync, rmSync } from 'node:fs'
@@ -125,6 +128,8 @@ const KNOWN_GAPS: Readonly<Record<string, string>> = {
 /** Arguments for APIs the types alone do not give enough to reach the service with. */
 const ARGS: Readonly<Record<string, (thread: string) => unknown[]>> = {
   'threads.applySettings': (thread) => [thread, { permissionMode: 'default' }, 1],
+  // An automation of another computer is named the way its threads are.
+  'scheduled.update': (thread) => [qualifyId(NODE, 'job-1'), { threadId: thread }],
   'browser.chooseViewFiles': (thread) => [{ threadId: thread, viewId: 'view-1', holdId: 'hold_1', multiple: false }]
 }
 
@@ -167,7 +172,8 @@ function threadApis(): ThreadApi[] {
     if (depth > 3 || !(type.flags & ts.TypeFlags.Object)) return undefined
     const value: Record<string, unknown> = {}
     for (const property of type.getProperties())
-      if (property.name === 'threadId') value.threadId = REMOTE
+      // The thread a call starts from (`originThreadId`) is the same thread of that computer.
+      if (property.name === 'threadId' || property.name === 'originThreadId') value[property.name] = REMOTE
       else if (!(property.flags & ts.SymbolFlags.Optional)) value[property.name] = sample(typeOf(property), depth + 1)
     return value
   }
@@ -201,21 +207,47 @@ function threadApis(): ThreadApi[] {
 // ---------------------------------------------------------------------------------------------------------
 // The service, answered by the real router
 
-type Verdict = 'routed' | 'refused' | 'here'
-const calls: Array<{ api: string | undefined; method: string; params: unknown; verdict: Verdict }> = []
+/**
+ * What the router did with one service call: forwarded it to the thread's computer (its client was called), answered it
+ * itself (a result without the client), refused it as local-only, let it through to this computer's handler (`here`),
+ * or failed it before any of that (`failed`, with the error). `pending` until the router answers; a call still waiting
+ * counts as routed once the router reached the thread's computer for it (`forwarded`).
+ */
+type Verdict = 'routed' | 'refused' | 'here' | 'failed' | 'pending'
+interface Call { api: string | undefined; method: string; params: unknown; verdict: Verdict; forwarded: boolean; error?: string }
+const calls: Call[] = []
 const calling = new AsyncLocalStorage<string>()
+/** The service call the router is working on, so its client marks that call as forwarded. */
+const forwarding = new AsyncLocalStorage<Call>()
 const inert = (base: object = {}): object => new Proxy(base, {
   get: (target, key) => (key in target ? (target as Record<PropertyKey, unknown>)[key] : () => undefined)
 })
+const forwarded = (): void => { const call = forwarding.getStore(); if (call) call.forwarded = true }
 const router = new ThreadRouter({
-  services: {} as never,
+  // Terminal output the router reads goes to this computer's windows as events.
+  services: { events: { emit() {} } } as never,
   net: { runtime: () => ({ identity: { self: () => ({ node: 'nod_9876543210abcdefghjkmnpqrs' }) } }) } as never,
   peers: { client: () => ({}) as never, computers: () => [], online: () => true, name: () => 'Studio PC', nextChange: async () => undefined },
   enabled: () => true,
-  hub: inert() as never,
+  // The thread's computer, through its client or a stream the hub attaches: every way the router reaches it marks the
+  // call as forwarded.
+  hub: inert({ attach: async () => { forwarded(); throw new Error('This test attaches no streams.') } }) as never,
   signal: new AbortController().signal,
-  client: { call: async () => ({}) } as never
+  client: {
+    call: async () => { forwarded(); return {} },
+    openStream: async () => { forwarded(); throw new Error('This test opens no streams.') },
+    versionsOrRefusal: async () => { forwarded(); return {} }
+  } as never
 })
+/**
+ * Methods the router leaves to this computer's handler even with another computer's thread, on purpose, and the test
+ * that shows that handler works for it. A call of any other method that names another computer's thread and is let
+ * through is a gap.
+ */
+const HANDLED_HERE: Readonly<Record<string, string>> = {
+  'threads.focus': 'The handler holds the thread through ThreadRouter.focus, which attaches it on its computer (tests/net/bridge/routed/router.test.ts).',
+  'threads.reorder': 'A window’s drag places another computer’s rows among this computer’s own; order is an overlay each computer keeps (tests/net/bridge/routed/mergedListsLinked.test.ts).'
+}
 /** What main's own follow-up reads need to go on; the outcome is decided by the call before them. */
 const REPLIES: Readonly<Record<string, unknown>> = {
   'projects.list': { projects: [] },
@@ -223,31 +255,34 @@ const REPLIES: Readonly<Record<string, unknown>> = {
   capabilities: { methods: [] }
 }
 const request = async (method: string, params?: unknown): Promise<unknown> => {
-  const call = { api: calling.getStore(), method, params, verdict: 'here' as Verdict }
+  const call: Call = { api: calling.getStore(), method, params, verdict: 'pending', forwarded: false }
   calls.push(call)
   try {
-    const routed = await router.dispatch(
+    const routed = await forwarding.run(call, () => router.dispatch(
       { mms: {} as never, globalSequence: () => 0, connection: { id: 'window-1', clientType: 'gui', capabilities: new Set() } } as unknown as HandlerContext,
       method,
       params ?? {}
-    )
-    if (routed) call.verdict = 'routed'
+    ))
+    call.verdict = routed ? 'routed' : 'here'
     return routed?.result ?? REPLIES[method] ?? {}
   } catch (error) {
-    // The router throws only for a call that names another computer: anything but its local-only refusal was routed.
-    call.verdict = localOnlyRefusal(error) ? 'refused' : 'routed'
+    // Only a call the router forwarded, or refused as local-only, counts; any other failure is the test's to explain.
+    call.verdict = localOnlyRefusal(error) ? 'refused' : call.forwarded ? 'routed' : 'failed'
+    if (call.verdict === 'failed') call.error = `${(error as { code?: string }).code ?? 'error'}: ${(error as Error).message}`
     throw error
   }
 }
 const editorClient = { hello: { capabilities: [FILE_WORKSPACE_BINDING_CAPABILITY] }, request } as never
 const bus = new EventEmitter()
+/** The profile the window is bound to now; a test switches it. */
+let windowBinding: { profileId: string; epoch: number } | null = { profileId: 'profile', epoch: 1 }
 const guiMms = inert({
   request,
   on: bus.on.bind(bus),
   runWithSender: (_sender: unknown, run: () => unknown) => run(),
   supports: async () => true,
   getCurrentSenderId: () => sender.id,
-  getWindowBindingForSender: () => ({ profileId: 'profile', epoch: 1 }),
+  getWindowBindingForSender: () => windowBinding,
   getWindowBinding: () => ({ profileId: 'profile', epoch: 1 }),
   getBaseBinding: () => ({ profileId: 'profile', epoch: 1 }),
   readThreadEditorFile: (params: Record<string, unknown>, expectedRoot?: string) => readThreadEditorFile(editorClient, params, expectedRoot),
@@ -271,7 +306,7 @@ const mentionsThread = (value: unknown): boolean => {
   try { return JSON.stringify(value ?? null).includes(REMOTE) } catch { return false }
 }
 
-type Outcome = 'routed' | 'refused' | 'no thread' | 'no call'
+type Outcome = 'routed' | 'refused' | 'no thread' | 'no call' | 'failed' | 'let through' | 'no answer'
 
 /** What the API does with a thread of another computer, and the service calls it made. */
 async function outcomeOf(entry: ThreadApi): Promise<{ outcome: Outcome; calls: string[]; error?: string }> {
@@ -288,14 +323,24 @@ async function outcomeOf(entry: ThreadApi): Promise<{ outcome: Outcome; calls: s
     }
   })
   const own = calls.filter((call) => call.api === entry.path)
-  const outcome: Outcome = own.some((call) => call.verdict === 'refused')
-    ? 'refused'
-    : own.some((call) => call.verdict === 'routed' || mentionsThread(call.params))
-      ? 'routed'
-      : own.length
-        ? 'no thread'
-        : 'no call'
-  return { outcome, calls: own.map((call) => `${call.method} (${call.verdict}${mentionsThread(call.params) ? '' : ', no thread'})`), ...(error ? { error } : {}) }
+  const letThrough = (call: Call) => call.verdict === 'here' && mentionsThread(call.params)
+  const stuck = (call: Call) => call.verdict === 'pending' && !call.forwarded
+  const outcome: Outcome = own.some((call) => call.verdict === 'failed')
+    ? 'failed'
+    : own.some(stuck)
+      ? 'no answer'
+    : own.some((call) => call.verdict === 'refused')
+      ? 'refused'
+      : own.some((call) => letThrough(call) && !Object.hasOwn(HANDLED_HERE, call.method))
+        ? 'let through'
+        : own.some((call) => call.verdict === 'routed' || call.forwarded || letThrough(call))
+          ? 'routed'
+          : own.length
+            ? 'no thread'
+            : 'no call'
+  const describe = (call: Call) =>
+    `${call.method} (${call.verdict === 'failed' ? `failed before routing: ${call.error}` : call.verdict === 'pending' && call.forwarded ? 'routed, still waiting' : call.verdict}${mentionsThread(call.params) ? '' : ', no thread'})`
+  return { outcome, calls: own.map(describe), ...(error ? { error } : {}) }
 }
 
 describe('window APIs that name a thread', () => {
@@ -309,6 +354,18 @@ describe('window APIs that name a thread', () => {
       const listed = Object.entries(lists).filter(([, list]) => Object.hasOwn(list, entry.path)).map(([name]) => name)
       const seen = `${outcome}${made.length ? `: ${made.join(', ')}` : ''}${error ? ` [failed: ${error}]` : ''}`
       if (listed.length > 1) problems.push(`${entry.path} is listed in ${listed.join(' and ')}; keep one.`)
+      if (outcome === 'failed') {
+        problems.push(`${entry.path} failed before the router could route it (${seen}). Give it arguments that reach the router in ARGS in ${THIS_FILE}, or fix the call.`)
+        continue
+      }
+      if (outcome === 'no answer') {
+        problems.push(`${entry.path} called the service, and the router neither answered nor reached the thread's computer in time (${seen}). Find what it waits on.`)
+        continue
+      }
+      if (outcome === 'let through') {
+        problems.push(`${entry.path} reaches this computer's handler with another computer's thread (${seen}). Route the method, or add it to HANDLED_HERE in ${THIS_FILE} with the test that shows its handler works for that thread.`)
+        continue
+      }
       if (outcome === 'routed') {
         if (listed.length) problems.push(`${entry.path} routes now (${seen}). Remove it from ${listed.join(', ')} in ${THIS_FILE}.`)
         continue
@@ -326,6 +383,9 @@ describe('window APIs that name a thread', () => {
       if (list === 'WINDOW_LOCAL' && outcome !== 'no call') problems.push(`${entry.path} is in WINDOW_LOCAL but calls the service (${seen}). Route it, or move it to LOCAL_ONLY with why.`)
       if (!lists[list!]![entry.path]!.trim()) problems.push(`${entry.path} needs a reason in ${list}.`)
     }
+    const reachedHere = new Set(calls.filter((call) => call.verdict === 'here' && mentionsThread(call.params)).map((call) => call.method))
+    for (const method of Object.keys(HANDLED_HERE))
+      if (!reachedHere.has(method)) problems.push(`${method} in HANDLED_HERE is not reached with another computer's thread any more. Remove it from ${THIS_FILE}.`)
     const known = new Set(apis.map((entry) => entry.path))
     for (const [name, list] of Object.entries(lists))
       for (const path of Object.keys(list))
@@ -342,6 +402,7 @@ describe('a refusal that names the computer', () => {
     act(() => dismissToast())
     resetLocalOnlyRefusalsForTests()
     electron.windows.length = 0
+    windowBinding = { profileId: 'profile', epoch: 1 }
   })
   const toasts = () => [...document.querySelectorAll('[role="status"], [role="alert"]')].map((node) => node.textContent ?? '')
 
@@ -358,14 +419,30 @@ describe('a refusal that names the computer', () => {
     const refusal = localOnlyRefusal(failure)
     expect(refusal).toEqual({ node: NODE, name: 'Studio PC', method: 'files.root', message: 'This happens on Studio PC, not from here.' })
     // GuiMmsController emits it for the window that asked (tests/guiWindowConnection.test.ts); main sends it to that window.
-    await act(async () => { bus.emit('window-local-only-refusal', { senderId: sender.id, refusal }) })
+    const asked = { profileId: 'profile', epoch: 1 }
+    await act(async () => { bus.emit('window-local-only-refusal', { senderId: sender.id, binding: asked, refusal }) })
     expect(send).toHaveBeenCalledExactlyOnceWith('app:localOnlyRefusal', refusal)
     expect(toasts().some((text) => text.includes('This happens on Studio PC, not from here.'))).toBe(true)
 
     // The same refusal again soon after, as a read the window repeats, does not stack another.
-    await act(async () => { bus.emit('window-local-only-refusal', { senderId: sender.id, refusal }) })
+    await act(async () => { bus.emit('window-local-only-refusal', { senderId: sender.id, binding: asked, refusal }) })
     expect(toasts().filter((text) => text.includes('Studio PC'))).toHaveLength(1)
     stop()
+  })
+
+  it('is not told to a window that switched profile since the call, or is switching now', async () => {
+    const send = vi.fn()
+    electron.windows.push({ isDestroyed: () => false, webContents: { id: sender.id, send } })
+    const refusal = { node: NODE, name: 'Studio PC', method: 'files.root', message: 'This happens on Studio PC, not from here.' }
+    const asked = { profileId: 'profile', epoch: 1 }
+    for (const now of [{ profileId: 'other', epoch: 2 }, { profileId: 'profile', epoch: 2 }, null]) {
+      windowBinding = now
+      bus.emit('window-local-only-refusal', { senderId: sender.id, binding: asked, refusal })
+    }
+    expect(send).not.toHaveBeenCalled()
+    windowBinding = asked
+    bus.emit('window-local-only-refusal', { senderId: sender.id, binding: asked, refusal })
+    expect(send).toHaveBeenCalledExactlyOnceWith('app:localOnlyRefusal', refusal)
   })
 
   it('shows once per action, and an action that shows its own failure takes the message’s place', async () => {
@@ -383,5 +460,21 @@ describe('a refusal that names the computer', () => {
       await runWithToast('delete', async () => { throw { code: 'not_available_remotely', message: refusal.message, details: { node: NODE, name: 'Studio PC', method: 'threads.purge' } } })
     })
     expect(toasts().filter((text) => text.includes('Studio PC'))).toEqual([expect.stringContaining('Could not delete · This happens on Studio PC, not from here.')])
+  })
+
+  it('never replaces an action’s own toast, and counts it as shown', async () => {
+    await act(async () => root.render(createElement(ToastHost)))
+    const refusal = { node: NODE, name: 'Studio PC', method: 'threads.purge', message: 'This happens on Studio PC, not from here.' }
+    const refused = async () => { throw { code: 'not_available_remotely', message: refusal.message, details: { node: NODE, name: 'Studio PC', method: 'threads.purge' } } }
+    await act(async () => { await runWithToast('delete', refused, { retry: true }) })
+    // The same refusal much later, while the action's toast is still on screen (hovered, or the window in the background).
+    await act(async () => showLocalOnlyRefusal(refusal, Date.now() + LOCAL_ONLY_REPEAT_MS + 1))
+    const shown = [...document.querySelectorAll<HTMLElement>('[role="status"], [role="alert"]')].filter((node) => node.textContent?.includes('Studio PC'))
+    expect(shown.map((node) => node.textContent)).toEqual([expect.stringContaining('Could not delete')])
+    expect([...shown[0]!.querySelectorAll('button')].map((button) => button.textContent)).toContain('Retry')
+    // Closed, then the same refusal soon after: the action's toast already said it.
+    act(() => dismissToast())
+    await act(async () => showLocalOnlyRefusal(refusal, Date.now() + 1))
+    expect(toasts().filter((text) => text.includes('Studio PC'))).toEqual([])
   })
 })

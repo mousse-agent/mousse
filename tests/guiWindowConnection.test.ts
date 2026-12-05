@@ -323,7 +323,9 @@ describe("a window's own service connection", () => {
 
     // The caller still gets the failure; the window that asked is told which computer the action needs.
     await expect(gui.runWithSender(sender, () => gui.request('integrations.snapshot', {}))).rejects.toMatchObject({ code: 'not_available_remotely' })
-    expect(told).toEqual([{ senderId: 912, refusal: { node: studio, name: 'Studio PC', method: 'integrations.snapshot', message: 'This happens on Studio PC, not from here.' } }])
+    // With the profile the window asked under, so a window that switched profile since is not told (registerGuiIpc).
+    expect(gui.getWindowBindingForSender(912)).toMatchObject({ profileId: expect.any(String) })
+    expect(told).toEqual([{ senderId: 912, binding: gui.getWindowBindingForSender(912), refusal: { node: studio, name: 'Studio PC', method: 'integrations.snapshot', message: 'This happens on Studio PC, not from here.' } }])
 
     // Any other failure, and a request no window made, tell no window.
     vi.mocked(mms.domains.dispatch).mockImplementation(() => { throw new DomainRpcError('invalid_params', 'No.') })
