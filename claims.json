@@ -2,50 +2,6 @@
   "version": 1,
   "claims": [
     {
-      "task": "issue-2706-browser-tab-watch",
-      "session": "Animatrix-45ada2",
-      "machine": "Animatrix",
-      "branch": "issue-2706-browser-tab-watch",
-      "paths": [
-        "src/mms/browser/viewer/ThreadBrowsers.ts",
-        "src/mms/browser/viewer/WatchedBrowser.ts",
-        "tests/threadBrowserTabs.test.ts"
-      ],
-      "claimedAt": "2026-12-04T16:20:47.982Z",
-      "expiresAt": "2026-12-04T18:20:47.982Z"
-    },
-    {
-      "task": "issue-2706-electron-guest-capture",
-      "session": "Animatrix-f12268",
-      "machine": "Animatrix",
-      "branch": "issue-2706-electron-guest-capture",
-      "paths": [
-        "src/main/browser/automation",
-        "src/main/browser/AttachedBrowserHost.ts",
-        "tests/guestCapture.test.ts",
-        "tests/fixtures/agent-platform/electron-attached-browser"
-      ],
-      "claimedAt": "2026-12-04T14:17:06.881Z",
-      "expiresAt": "2026-12-04T16:17:06.881Z"
-    },
-    {
-      "task": "issue-2706-view-stream-negotiation",
-      "session": "Animatrix-533214",
-      "machine": "Animatrix",
-      "branch": "issue-2706-view-stream-negotiation",
-      "paths": [
-        "src/mms/netEngine/session/transport.ts",
-        "src/mms/netEngine/helper/connections.ts",
-        "src/mms/netEngine/session/host.ts",
-        "src/mms/netEngine/sessions.ts",
-        "src/mms/netEngine/NetEngineService.ts",
-        "src/shared/netEngine/local.ts",
-        "src/mms/netEngine/limits.ts"
-      ],
-      "claimedAt": "2026-12-04T13:40:18.546Z",
-      "expiresAt": "2026-12-04T16:42:35.856Z"
-    },
-    {
       "task": "remote-quick-action-refresh",
       "session": "Animatrix-43aa17",
       "machine": "Animatrix",
@@ -59,6 +15,20 @@
       ],
       "claimedAt": "2026-12-05T12:18:54.302Z",
       "expiresAt": "2026-12-05T14:18:54.302Z"
+    },
+    {
+      "task": "routed-limit-trends",
+      "session": "Animatrix-cf032e",
+      "machine": "Animatrix",
+      "branch": "routed-limit-trends",
+      "paths": [
+        "src/shared/bridge/routed.ts",
+        "src/renderer/components/SubscriptionUsagePage.tsx",
+        "src/renderer/lib/limitTrends.ts",
+        "src/mms/protocol/handlers.ts"
+      ],
+      "claimedAt": "2026-12-05T18:23:05.740Z",
+      "expiresAt": "2026-12-05T20:23:05.740Z"
     }
   ]
 }
