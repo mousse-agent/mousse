@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { open, stat } from 'node:fs/promises'
 import { isAbsolute } from 'node:path'
-import { BOT_METHODS, BOT_PERSON_KEY, type BotMethod, type BotMethodRow } from '../../../shared/bots/personal/methodTable'
+import { BOT_METHODS, BOT_PERSON_KEY, BOT_SPOKEN_SEND_VERSION, type BotMethod, type BotMethodRow } from '../../../shared/bots/personal/methodTable'
 import { MAX_BOT_CHAT_ATTACHMENTS, type BotChatAttachment, type BotComputerChoice, type BotElsewhereComputer } from '../../../shared/bots/personal/methods'
 import { BOT_FILE_ACCESS_REFUSALS, isBotFileAccessRefusalReason } from '../../../shared/bots/personal/fileAccess'
 import { BOT_DEVICES_REFUSALS, type BotDevicesRefusal } from '../../../shared/bots/personal/deviceAccess'
@@ -661,6 +661,8 @@ export class BotRouter implements BotRouterPort {
         if (run) owner[BOT_OFFER_RUN_KEY] = run
       } else if (version >= BOT_OFFERS_SEND_VERSION) owner[BOT_OFFERS_KEY] = BOT_OFFERS_VERSION
     }
+    // A voice chat's message to a bot's computer from before `spoken`: sent as typed, as to an older daemon here.
+    if (sending && ref && owner.spoken !== undefined && (await this.sendVersion(node, 'bots.chat.send')) < BOT_SPOKEN_SEND_VERSION) delete owner.spoken
     // Make private from this window (`offers: false`): the bot takes no offered messages on its computer either, when
     // that computer takes the word (`bots.devices.set` version 2); an older one keeps them as they were.
     if (method === 'bots.devices.set' && owner.offers !== undefined) {
