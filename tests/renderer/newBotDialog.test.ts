@@ -32,7 +32,7 @@ const { ChatWorkspace } = await import('../../src/renderer/components/chats/Chat
 // App mounts New bot apart from the chat pane; Automations mounts the dialog itself.
 const { NewBotDialog, NewBotDialogHost } = await import('../../src/renderer/components/bots/NewBotDialog')
 const { useChatsStore } = await import('../../src/renderer/stores/chatsStore')
-const { setBotsClient, useBotsStore } = await import('../../src/renderer/stores/botsStore')
+const { setBotsClient, setNewBotRecheckForTests, useBotsStore } = await import('../../src/renderer/stores/botsStore')
 const { forgetOwnerNameClaims } = await import('../../src/renderer/lib/ownerAddress')
 
 let root: Root
@@ -460,7 +460,7 @@ describe('Create bot always answers', () => {
     // No step can fix this one: it stays where Create bot was pressed.
     expect(stepNow()).toBe('runsOn')
     const alert = dialog()?.querySelector('[role="alert"]')?.textContent ?? ''
-    expect(alert).toBe('Mousse couldn’t finish making the bot. What you wrote is kept: press Create bot to try again. It won’t make the same bot twice.')
+    expect(alert).toBe('Mousse couldn’t finish making the bot. What you wrote is kept: press Create bot to try again.')
     expect(alert).not.toMatch(/Reference|Something went wrong/)
     expect(useChatsStore.getState().activeBotId).toBeNull()
     expect(await filledIn()).toEqual(FILLED)
@@ -962,10 +962,12 @@ describe('Lives on: a new bot made on another computer', () => {
     expect(creates()[0]![1]).toMatchObject({ slots: { talk: SONNET, light: SONNET, medium: SONNET, hard: SONNET }, access: { mode: 'this_computer' } })
   })
 
+  // #2746: these replace tests that expected the bot to be made on this computer instead. The computer picked stays
+  // picked; Create bot (and Ctrl+Enter) waits for it and never sends the bot anywhere else.
   it.each([
-    ['goes offline', [{ node: 'nod_laptop', name: 'Laptop', offline: true }], 'Laptop is offline now, so the bot is made on this computer.'],
-    ['lowers this computer to Use', [], 'Laptop no longer gives this computer Full bot access, so the bot is made on this computer.']
-  ])('the computer picked %s: says so, and its models and devices are cleared', async (_case, after, notice) => {
+    ['goes offline', [{ node: 'nod_laptop', name: 'Laptop', offline: true }], 'Laptop is offline. Create bot waits until it’s back, or pick another computer.', 'Laptop · offline'],
+    ['lowers this computer to Use', [], 'Laptop no longer gives this computer Full bot access. Pick another computer to create the bot.', 'Laptop · no access']
+  ])('the computer picked %s before Create bot: it stays picked, Create bot waits, and nothing is made on this computer', async (_case, after, notice, shown) => {
     fake.remoteComputers = [{ node: 'nod_laptop', name: 'Laptop' }]
     choicesByComputer()
     await open([])
@@ -973,17 +975,32 @@ describe('Lives on: a new bot made on another computer', () => {
     await onLaptop()
     await click(nextButton())
     await click(deviceSwitch('Pocket')!)
-    await click(stepTab('Runs on'))
     await act(async () => { useBotsStore.setState({ remoteComputers: after }) })
     await settle()
+    // Said on the last step, where Create bot is, and the button waits; Ctrl+Enter sends nothing either.
+    expect(stepNow()).toBe('devices')
     expect(dialog()!.textContent).toContain(notice)
-    expect(vi.mocked(fake.client.modelChoices).mock.calls.at(-1)).toEqual([undefined])
-    expect(rowPicker('Talk')?.getAttribute('aria-label')).toBe("New bot's Talk model: Pick a model")
-    expect(rowPicker('Work')?.getAttribute('aria-label')).toBe("New bot's Work model: Pick a model")
-    expect(useBotsStore.getState().newBotDraft).toMatchObject({ node: null, devices: [] })
+    expect(createButton()?.disabled).toBe(true)
+    await keyDown(dialog()!.querySelector('form')!, { key: 'Enter', ctrlKey: true })
+    await settle()
+    expect(creates()).toEqual([])
+    // Still the laptop's: its models and devices stay, and this computer's models are never asked for.
+    expect(useBotsStore.getState().newBotDraft).toMatchObject({ node: 'nod_laptop', devices: ['nod_pocket'], slots: { talk: OPUS, light: OPUS, medium: OPUS, hard: OPUS } })
+    expect(vi.mocked(fake.client.modelChoices).mock.calls.at(-1)).toEqual(['nod_laptop'])
+    await click(stepTab('Runs on'))
+    expect(livesOn()?.textContent).toContain(shown)
+    // Back: its models are read again, and Create bot sends the bot there.
+    await act(async () => { useBotsStore.setState({ remoteComputers: [{ node: 'nod_laptop', name: 'Laptop' }] }) })
+    await settle()
+    expect(vi.mocked(fake.client.modelChoices).mock.calls.at(-1)).toEqual(['nod_laptop'])
+    await click(nextButton())
+    await click(createButton())
+    await settle()
+    expect(creates()).toHaveLength(1)
+    expect(creates()[0]![1]).toMatchObject({ node: 'nod_laptop', access: { mode: 'chosen', nodes: ['nod_pocket'] } })
   })
 
-  it('a computer that does not answer: says so, and the bot is made here', async () => {
+  it('a computer whose models are not read: it stays picked, Create bot waits, and Try again reads them', async () => {
     fake.remoteComputers = [{ node: 'nod_laptop', name: 'Laptop' }]
     choicesByComputer()
     await open([])
@@ -992,11 +1009,171 @@ describe('Lives on: a new bot made on another computer', () => {
     await click(livesOn()!)
     await pickOption('Laptop')
     await settle()
-    expect(dialog()!.textContent).toContain('Laptop did not answer, so the bot is made on this computer.')
-    expect(livesOn()?.textContent).toContain('This computer')
-    await pickBoth('Sonnet')
+    expect(dialog()!.textContent).toContain('Laptop didn’t answer. Create bot waits until it does, or pick another computer.')
+    expect(livesOn()?.textContent).toContain('Laptop')
+    expect(createButton()?.disabled).toBe(true)
+    await keyDown(dialog()!.querySelector('form')!, { key: 'Enter', ctrlKey: true })
+    await settle()
+    expect(creates()).toEqual([])
+    await click(buttonNamed('Try again'))
+    await settle()
+    await pickBoth('Opus')
+    await click(nextButton())
     await click(createButton())
     await settle()
-    expect(creates()[0]![1]).not.toHaveProperty('node')
+    expect(creates()[0]![1]).toMatchObject({ node: 'nod_laptop' })
+  })
+})
+
+describe('A create the other computer did not confirm (#2746)', () => {
+  const livesOn = () => dialog()!.querySelector<HTMLElement>('[aria-label="Computer the new bot lives on"]')
+  const settle = async () => { for (let turn = 0; turn < 4; turn += 1) await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)) }) }
+  /** Waits (real time, a few ms per turn) until `done` holds: the re-check runs on a timer. */
+  const until = async (done: () => boolean) => {
+    for (let turn = 0; turn < 200 && !done(); turn += 1) await act(async () => { await new Promise((resolve) => setTimeout(resolve, 5)) })
+    expect(done()).toBe(true)
+  }
+  const LAPTOP = { node: 'nod_laptop', name: 'Laptop' }
+  const OPUS = { instanceId: 'claude', model: 'opus' }
+  const provider = (label: string, id: string) => [{ id: 'claude', instanceId: 'claude', label: `${label} Claude`, models: [{ id, label: id === 'opus' ? 'Opus' : 'Sonnet', efforts: ['low', 'medium', 'high'], defaultEffort: 'medium', thinkingOff: false }] }]
+  const choicesByComputer = () => vi.mocked(fake.client.modelChoices).mockImplementation(async (node?: string) => (node === 'nod_laptop'
+    ? { models: [], providers: provider('Laptop', 'opus'), computer: 'this_computer', computers: [{ id: 'this_computer', name: 'Laptop' }] }
+    : { models: [], providers: provider('Desk', 'sonnet'), computer: 'this_computer', computers: [{ id: 'this_computer', name: 'Desk' }] }) as never)
+  const sentNote = () => dialog()?.querySelector('[data-testid="bot-new-sent"]')?.textContent
+  const sentCalls = () => vi.mocked(fake.client.create).mock.calls.map(([input]) => input)
+  /** The laptop's answer is lost with the create on its way, and the laptop goes offline. */
+  const lostOnce = () => vi.mocked(fake.client.create).mockImplementationOnce(async () => {
+    fake.remoteComputers = [{ ...LAPTOP, offline: true }]
+    throw Object.assign(new Error('Laptop went offline before it confirmed this. It may have happened; check when it is back.'), { code: 'outcome_uncertain' })
+  })
+  /** New bot on the laptop, every field filled in, sent once and not confirmed. */
+  async function sentUnconfirmed() {
+    fake.remoteComputers = [LAPTOP]
+    choicesByComputer()
+    await open([])
+    await fillIn()
+    await click(nextButton())
+    await click(livesOn()!)
+    await pickOption('Laptop')
+    await settle()
+    await pick('Talk', 'Opus')
+    await pick('Work', 'Opus')
+    lostOnce()
+    await click(createButton())
+    await settle()
+  }
+
+  beforeEach(() => { setNewBotRecheckForTests({ everyMs: 5, forMs: 400 }) })
+  afterEach(() => { setNewBotRecheckForTests(null) })
+
+  it('says so on the step it was sent from, keeps what was sent through draft changes and closing, and sends exactly that again once the computer is back', async () => {
+    await sentUnconfirmed()
+    const [first] = sentCalls()
+    expect(first).toMatchObject({ node: 'nod_laptop', name: 'Garden', description: 'Remind me to water the plants.', slots: { talk: OPUS, light: OPUS, medium: OPUS, hard: OPUS } })
+    // The last step says it, and its button asks again instead of making a bot; nothing is made on this computer.
+    expect(stepNow()).toBe('runsOn')
+    expect(sentNote()).toBe('Laptop didn’t confirm the new bot, so it may already be there. Mousse asks again once Laptop answers.')
+    expect(createButton()).toBeUndefined()
+    expect(buttonNamed('Try again')?.disabled).toBe(false)
+    expect(useChatsStore.getState().activeBotId).toBeNull()
+    // It stays on that step: the others can't change what is sent again.
+    await click(stepTab('Look'))
+    expect(stepNow()).toBe('runsOn')
+    // Whatever changes meanwhile (the draft, the computers, their models) is not what is sent again.
+    await act(async () => {
+      useBotsStore.getState().setNewBotDraft({ name: 'Other', description: 'Something else.', node: null, slots: null, devices: ['nod_pocket'] })
+      useBotsStore.setState({ remoteComputers: [] })
+    })
+    vi.mocked(fake.client.modelChoices).mockImplementation(async () => { throw Object.assign(new Error('No answer'), { code: 'timeout' }) })
+    // Closing and opening again keeps it.
+    await click(dialog()!.querySelector<HTMLElement>('[aria-label="Close"]')!)
+    expect(dialog()).toBeNull()
+    await act(async () => useBotsStore.getState().openNewBot())
+    expect(sentNote()).toContain('Laptop didn’t confirm the new bot')
+    // The laptop answers again: the same request goes once more, to the laptop, and the bot it made opens.
+    fake.remoteComputers = [LAPTOP]
+    await until(() => sentCalls().length === 2)
+    await settle()
+    expect(sentCalls()[1]).toEqual(first)
+    expect(useBotsStore.getState().newBotSent).toBeNull()
+    expect(dialog()).toBeNull()
+    expect(useChatsStore.getState().activeBotId).toBe('new1')
+    expect(useBotsStore.getState().bots.find((bot) => bot.id === 'new1')?.lives).toEqual({ node: 'nod_laptop', name: 'Laptop', level: 'full' })
+  })
+
+  it('confirmed after New bot was closed: the bot is listed, and nothing opens', async () => {
+    await sentUnconfirmed()
+    await click(dialog()!.querySelector<HTMLElement>('[aria-label="Close"]')!)
+    fake.remoteComputers = [LAPTOP]
+    await until(() => sentCalls().length === 2)
+    await settle()
+    expect(useBotsStore.getState().bots.map((bot) => bot.id)).toContain('new1')
+    expect(useBotsStore.getState().newBotOpen).toBe(false)
+    expect(useChatsStore.getState().activeBotId).toBeNull()
+  })
+
+  it('still unconfirmed after the wait, and when asking again fails for another reason: says it may be made, and Try again sends the same request', async () => {
+    await sentUnconfirmed()
+    const [first] = sentCalls()
+    // The laptop stays offline past the wait: nothing is sent by itself.
+    await until(() => useBotsStore.getState().newBotSent?.phase === 'unresolved')
+    expect(sentCalls()).toHaveLength(1)
+    expect(sentNote()).toBe('Laptop didn’t confirm the new bot, so it may already be there. Try again asks with the same request, so it won’t make a second bot.')
+    // Asked again while it is still offline, or this computer lost access meanwhile: still unknown, and said so.
+    vi.mocked(fake.client.create).mockRejectedValueOnce(Object.assign(new Error('Laptop is offline.'), { code: 'computer_offline' }))
+    await click(buttonNamed('Try again'))
+    await settle()
+    expect(sentNote()).toContain('Laptop didn’t confirm the new bot, so it may already be there.')
+    expect(dialog()!.querySelector('[role="alert"]')?.textContent).toBe('Laptop is offline.')
+    vi.mocked(fake.client.create).mockRejectedValueOnce(Object.assign(new Error('Laptop no longer gives this computer Full bot access.'), { code: 'computer_forbidden' }))
+    await keyDown(dialog()!.querySelector('form')!, { key: 'Enter', ctrlKey: true })
+    await settle()
+    expect(sentNote()).toContain('it may already be there')
+    // Back: the same request, the same id, to the same computer.
+    await click(buttonNamed('Try again'))
+    await settle()
+    expect(sentCalls()).toHaveLength(4)
+    for (const again of sentCalls().slice(1)) expect(again).toEqual(first)
+    expect(useChatsStore.getState().activeBotId).toBe('new1')
+  })
+
+  it('asked again and refused for its model: an ordinary refusal on Runs on, which the owner can fix', async () => {
+    await sentUnconfirmed()
+    fake.remoteComputers = [LAPTOP]
+    vi.mocked(fake.client.create).mockRejectedValueOnce(Object.assign(new Error('That model isn’t available now.'), { code: 'model_unavailable' }))
+    await until(() => sentCalls().length === 2 && useBotsStore.getState().newBotSent === null)
+    await settle()
+    expect(dialog()!.querySelector('[role="alert"]')?.textContent).toBe('That model isn’t available now.')
+    expect(buttonNamed('Create bot')).toBeDefined()
+    expect(livesOn()?.textContent).toContain('Laptop')
+  })
+
+  it('Make a new request: the draft can change, says the first may still have made a bot, and the next create is a new request', async () => {
+    await sentUnconfirmed()
+    const [first] = sentCalls()
+    await click(buttonNamed('Make a new request'))
+    expect(dialog()!.textContent).toContain('The earlier request may still have made a bot on Laptop.')
+    expect(useBotsStore.getState().newBotSent).toBeNull()
+    // Picking this computer is the owner's own choice now.
+    await click(livesOn()!)
+    await pickOption('This computer')
+    await settle()
+    await pick('Talk', 'Sonnet')
+    await pick('Work', 'Sonnet')
+    await click(createButton())
+    await settle()
+    const second = sentCalls()[1]!
+    expect(second).not.toHaveProperty('node')
+    expect(second.clientRequestId).not.toBe(first!.clientRequestId)
+    expect(useChatsStore.getState().activeBotId).toBe('new1')
+  })
+
+  it('another profile forgets it: nothing is sent once the laptop is back', async () => {
+    await sentUnconfirmed()
+    await act(async () => useBotsStore.getState().activate('p2'))
+    expect(useBotsStore.getState().newBotSent).toBeNull()
+    fake.remoteComputers = [LAPTOP]
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 40)) })
+    expect(sentCalls()).toHaveLength(1)
   })
 })

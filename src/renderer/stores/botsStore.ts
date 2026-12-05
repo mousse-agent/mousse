@@ -131,11 +131,48 @@ const EMPTY_NEW_BOT: NewBotDraft = { look: null, name: '', description: '', mode
  * refuses is What it does's. Anything else (no answer, a busy service) stays where Create bot was pressed.
  */
 export function newBotStepForFailure(cause: unknown, current: NewBotStep): NewBotStep {
-  const code = cause && typeof cause === 'object' && 'code' in cause ? String((cause as { code: unknown }).code) : ''
+  const code = failureCode(cause)
   if (code === 'model_unavailable') return 'runsOn'
   if (code === 'invalid_params' || code === 'bot_invalid') return 'about'
   return current
 }
+
+const failureCode = (cause: unknown): string => (cause && typeof cause === 'object' && 'code' in cause ? String((cause as { code: unknown }).code) : '')
+
+/** What New bot sends to make a bot: `node` is the other computer it lives on (Lives on), absent for this computer. */
+export interface NewBotCreateInput { look: BotLook; name?: string; description: string; model?: string; slots?: BotModelSlots; image?: BotModelPick; access?: NewBotAccess; sandbox?: NewBotSandbox; node?: string }
+
+/**
+ * A create that was sent and never confirmed (#2746): the answer was lost, timed out or the computer went away with it
+ * on its way, so the bot may or may not be there. What was sent, where it went and its request id stay together until a
+ * definite answer, whatever the draft, the computers or their models do meanwhile: asking again sends exactly them, and
+ * the bot's computer answers with the bot it already made for that id, or makes it once. Kept for this window's
+ * session, like the draft; a reload or another profile forgets it.
+ */
+export interface NewBotSent {
+  input: NewBotCreateInput
+  clientRequestId: string
+  /** The other computer it went to, by its name then; null for this computer. */
+  where: string | null
+  /**
+   * waiting: asked again by itself once that computer answers again, until `until`; checking: being asked again now;
+   * unresolved: the wait ran out, or asking again did not settle it either. Only Try again asks then.
+   */
+  phase: 'waiting' | 'checking' | 'unresolved'
+  until: number
+  /** Why asking again failed when the failure says nothing about the first request (offline again, refused for access). */
+  lastError?: string
+}
+
+/** Failures that leave open whether the create was carried out: it may have made the bot. */
+const UNCONFIRMED_CREATE = new Set(['outcome_uncertain', 'deadline_exceeded', 'timeout', 'cancelled', 'workspace_connection_lost'])
+/** Refusals of the request itself by the service that would make the bot: no bot was made for it. */
+const REFUSED_CREATE = new Set(['invalid_params', 'bot_invalid', 'model_unavailable'])
+/** How often an unconfirmed create checks whether its computer answers again, and for how long, before asking once more. */
+const NEW_BOT_RECHECK = { everyMs: 5_000, forMs: 120_000 }
+let newBotRecheck = NEW_BOT_RECHECK
+/** Tests shorten the wait for an unconfirmed create; null puts the real one back. */
+export function setNewBotRecheckForTests(timing: { everyMs: number; forMs: number } | null): void { newBotRecheck = timing ?? NEW_BOT_RECHECK }
 
 interface BotsState {
   profileId: string | null
@@ -177,6 +214,10 @@ interface BotsState {
   busy: boolean
   newBotOpen: boolean
   newBotDraft: NewBotDraft
+  /** A create sent and not confirmed: New bot shows it and asks again only with it. */
+  newBotSent: NewBotSent | null
+  /** An unconfirmed create the owner set aside to make a new one: New bot says it may still have made a bot. */
+  newBotEarlier: { where: string | null } | null
   aboutOpen: boolean
   /** About brings this part into view once it opens: Pick a model's rows. */
   aboutFocus: 'runs-on' | null
@@ -289,9 +330,14 @@ interface BotsState {
   setNewBotStep(step: NewBotStep): void
   /**
    * One create at a time: a second call while one is on its way gets the same answer. `node`: made on that other
-   * computer (New bot's "Lives on"), where this one has Full bot access.
+   * computer (New bot's "Lives on"), where this one has Full bot access. While a create is unconfirmed (`newBotSent`),
+   * it asks again with that one instead, whatever `input` says.
    */
-  create(input: { look: BotLook; name?: string; description: string; model?: string; slots?: BotModelSlots; image?: BotModelPick; access?: NewBotAccess; sandbox?: NewBotSandbox; node?: string }): Promise<BotSummary | null>
+  create(input: NewBotCreateInput): Promise<BotSummary | null>
+  /** Asks again with the unconfirmed create, exactly as it was sent, to the same computer. */
+  retryCreate(): Promise<BotSummary | null>
+  /** Sets the unconfirmed create aside so the draft can be changed and sent as a new request, which may make a second bot. */
+  createAnew(): void
   update(botId: string, change: { name?: string; look?: BotLook }): Promise<boolean>
   /**
    * The owner edits the bot's prompt in About (its description; null: back to the default). Its next turn works under
@@ -369,6 +415,12 @@ function handOverPreviews(botId: string, pending: readonly BotChatMessage[], inc
 const olderLoads = new Map<string, Promise<void>>()
 let pendingCreate: { key: string; clientRequestId: string } | undefined
 let createOperation: Promise<BotSummary | null> | undefined
+/** The next check of whether an unconfirmed create's computer answers again. */
+let recheckTimer: ReturnType<typeof setTimeout> | undefined
+function stopRecheck(): void {
+  if (recheckTimer !== undefined) clearTimeout(recheckTimer)
+  recheckTimer = undefined
+}
 /** Bots made here that no list has carried yet. */
 const created = new Set<string>()
 const readSeq = new Map<string, number>()
@@ -577,6 +629,77 @@ export const useBotsStore = create<BotsState>((set, get) => {
     return created.size ? [...listed, ...get().bots.filter((bot) => created.has(bot.id))] : listed
   }
   const putBot = (bot: BotSummary) => set((state) => ({ bots: replaceBot(state.bots, bot), ...celebrate(state.bots, [bot]) }))
+  /**
+   * Sends a create with its request id: the first time (`again` null), or once more as the unconfirmed one (`again`),
+   * which is never rebuilt from the draft, the computers or their models.
+   */
+  const sendCreate = (input: NewBotCreateInput, clientRequestId: string, again: NewBotSent | null): Promise<BotSummary | null> => {
+    const owner = epoch
+    stopRecheck()
+    set({ busy: true, error: null, errorBotId: null, ...(again ? { newBotSent: withoutLastError({ ...again, phase: 'checking' }) } : {}) })
+    const operation = (async () => {
+      try {
+        const made = await bots().create({ ...input, clientRequestId })
+        if (owner !== epoch) return null
+        // Made on another computer: it lives there, where this computer has Full bot access.
+        const there = input.node ? get().remoteComputers.find((computer) => computer.node === input.node) : undefined
+        const bot: BotSummary = input.node && !made.lives ? { ...made, lives: { node: input.node, name: there?.name ?? again?.where ?? 'the other computer', level: 'full' } } : made
+        pendingCreate = undefined
+        created.add(bot.id)
+        set((state) => ({ bots: replaceBot(state.bots, bot), busy: false, newBotOpen: false, newBotDraft: EMPTY_NEW_BOT, newBotSent: null, newBotEarlier: null }))
+        return bot
+      } catch (cause) {
+        if (owner !== epoch) return null
+        const code = failureCode(cause)
+        if (again && REFUSED_CREATE.has(code)) {
+          // The bot's computer read this request and refused it: no bot was made for it, then or now. From here it is an
+          // ordinary refusal, and the same words sent again keep the request id.
+          pendingCreate = { key: JSON.stringify(input), clientRequestId }
+          set((state) => ({ newBotSent: null, error: createFailureText(cause), errorBotId: null, busy: false, newBotDraft: { ...state.newBotDraft, step: newBotStepForFailure(cause, state.newBotDraft.step) } }))
+        } else if (again) {
+          // No answer again, offline again, or refused before it was read (access lowered meanwhile): the first request
+          // is still unknown. Only Try again asks next.
+          const lastError = UNCONFIRMED_CREATE.has(code) ? undefined : errorText(cause)
+          set({ newBotSent: { ...withoutLastError(again), phase: 'unresolved', ...(lastError ? { lastError } : {}) }, busy: false })
+        } else if (UNCONFIRMED_CREATE.has(code)) {
+          pendingCreate = undefined
+          const where = input.node ? (get().remoteComputers.find((computer) => computer.node === input.node)?.name ?? 'The other computer') : null
+          set({ newBotSent: { input, clientRequestId, where, phase: 'waiting', until: Date.now() + newBotRecheck.forMs }, busy: false })
+          watchSent(owner)
+        } else {
+          set((state) => ({ error: createFailureText(cause), errorBotId: null, busy: false, newBotDraft: { ...state.newBotDraft, step: newBotStepForFailure(cause, state.newBotDraft.step) } }))
+        }
+        // An answer that never came may still have made the bot: the list shows it if so.
+        void get().refresh()
+        return null
+      }
+    })()
+    createOperation = operation
+    void operation.finally(() => { if (createOperation === operation) createOperation = undefined })
+    return operation
+  }
+  /**
+   * An unconfirmed create waits for its computer to answer a list again (this computer's own list for a bot made
+   * here), then asks once more with the same request. It stops when the wait runs out, the owner asks or sets it
+   * aside, or the profile changes.
+   */
+  const watchSent = (owner: number) => {
+    stopRecheck()
+    const tick = async () => {
+      recheckTimer = undefined
+      const sent = get().newBotSent
+      if (owner !== epoch || sent?.phase !== 'waiting') return
+      const node = sent.input.node
+      const answers = node
+        ? Boolean((await remoteList())?.computers.some((computer) => computer.node === node && !computer.offline))
+        : await bots().list().then(() => true, () => false)
+      if (owner !== epoch || get().newBotSent !== sent) return
+      if (answers) { void get().retryCreate(); return }
+      if (Date.now() >= sent.until) { set({ newBotSent: { ...sent, phase: 'unresolved' } }); return }
+      recheckTimer = setTimeout(() => { void tick() }, newBotRecheck.everyMs)
+    }
+    recheckTimer = setTimeout(() => { void tick() }, newBotRecheck.everyMs)
+  }
   /** "Done": a bot that was working and is now idle after a good run plays happy for a moment. */
   const celebrate = (before: BotSummary[], after: BotSummary[]): Pick<BotsState, 'happy'> | Record<string, never> => {
     const happy = { ...get().happy }
@@ -643,7 +766,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
 
   return {
     profileId: null, bots: [], remoteComputers: [], allComputers: [], loaded: false, chats: {}, chatLoad: {}, live: {}, activity: {}, statuses: {}, pending: {}, details: {}, happy: {}, drafts: {}, attachments: {}, references: {}, replyingTo: {},
-    reactionsMissing: false, snoozeMissing: false, questionsMissing: false, error: null, errorBotId: null, busy: false, newBotOpen: false, newBotDraft: EMPTY_NEW_BOT, aboutOpen: false, aboutFocus: null, dialog: null,
+    reactionsMissing: false, snoozeMissing: false, questionsMissing: false, error: null, errorBotId: null, busy: false, newBotOpen: false, newBotDraft: EMPTY_NEW_BOT, newBotSent: null, newBotEarlier: null, aboutOpen: false, aboutFocus: null, dialog: null,
     memory: {}, memoryError: {}, memoryOpen: null, memoryEditMissing: false, notes: {}, modelInfo: {}, talkUsage: {}, modelRows: {}, marks: {}, filter: DEFAULT_BOT_FILTER,
 
     activate(profileId) {
@@ -655,6 +778,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
       olderLoads.clear()
       pendingCreate = undefined
       createOperation = undefined
+      stopRecheck()
       created.clear()
       readSeq.clear()
       focusedRemote.clear()
@@ -664,7 +788,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
       resetRemotePictures()
       clearBotLiveReplies()
       set({ profileId, bots: [], remoteComputers: [], allComputers: [], loaded: false, chats: {}, chatLoad: {}, live: {}, activity: {}, statuses: {}, pending: {}, details: {}, happy: {}, drafts: {}, attachments: {}, references: {}, replyingTo: {},
-        reactionsMissing: false, snoozeMissing: false, questionsMissing: false, error: null, errorBotId: null, busy: false, newBotOpen: false, newBotDraft: EMPTY_NEW_BOT, aboutOpen: false, aboutFocus: null, dialog: null,
+        reactionsMissing: false, snoozeMissing: false, questionsMissing: false, error: null, errorBotId: null, busy: false, newBotOpen: false, newBotDraft: EMPTY_NEW_BOT, newBotSent: null, newBotEarlier: null, aboutOpen: false, aboutFocus: null, dialog: null,
     memory: {}, memoryError: {}, memoryOpen: null, memoryEditMissing: false, notes: {}, modelInfo: {}, talkUsage: {}, modelRows: {}, marks: {}, filter: DEFAULT_BOT_FILTER })
       marksInFlight = 0
       listShown = false
@@ -1244,33 +1368,26 @@ export const useBotsStore = create<BotsState>((set, get) => {
 
     create(input) {
       if (createOperation) return createOperation
-      const owner = epoch
+      // An unconfirmed create is only ever sent again as it was (#2746).
+      if (get().newBotSent) return get().retryCreate()
       const key = JSON.stringify(input)
       if (pendingCreate?.key !== key) pendingCreate = { key, clientRequestId: crypto.randomUUID() }
-      const clientRequestId = pendingCreate.clientRequestId
-      set({ busy: true, error: null, errorBotId: null })
-      const operation = (async () => {
-        try {
-          const made = await bots().create({ ...input, clientRequestId })
-          if (owner !== epoch) return null
-          // Made on another computer: it lives there, where this computer has Full bot access.
-          const there = input.node ? get().remoteComputers.find((computer) => computer.node === input.node) : undefined
-          const bot: BotSummary = input.node && !made.lives ? { ...made, lives: { node: input.node, name: there?.name ?? 'the other computer', level: 'full' } } : made
-          pendingCreate = undefined
-          created.add(bot.id)
-          set((state) => ({ bots: replaceBot(state.bots, bot), busy: false, newBotOpen: false, newBotDraft: EMPTY_NEW_BOT }))
-          return bot
-        } catch (cause) {
-          if (owner !== epoch) return null
-          set((state) => ({ error: createFailureText(cause), errorBotId: null, busy: false, newBotDraft: { ...state.newBotDraft, step: newBotStepForFailure(cause, state.newBotDraft.step) } }))
-          // An answer that never came may still have made the bot: the list shows it if so.
-          void get().refresh()
-          return null
-        }
-      })()
-      createOperation = operation
-      void operation.finally(() => { if (createOperation === operation) createOperation = undefined })
-      return operation
+      return sendCreate(input, pendingCreate.clientRequestId, null)
+    },
+
+    retryCreate() {
+      if (createOperation) return createOperation
+      const sent = get().newBotSent
+      return sent ? sendCreate(sent.input, sent.clientRequestId, sent) : Promise.resolve(null)
+    },
+
+    createAnew() {
+      const sent = get().newBotSent
+      if (!sent || createOperation) return
+      stopRecheck()
+      // A new request from here: what is sent next gets its own id.
+      pendingCreate = undefined
+      set({ newBotSent: null, newBotEarlier: { where: sent.where }, error: null, errorBotId: null })
     },
 
     async update(botId, change) {
@@ -1434,14 +1551,20 @@ useBotsStore.subscribe((state, previous) => {
 const PLAIN_CREATE_FAILURES = new Set(['invalid_params', 'bot_invalid', 'bots_unavailable', 'model_unavailable'])
 
 /**
- * What New bot says when Create bot fails. No answer, a lost connection or an unexpected error all
- * mean the same to the owner: try again, which reuses the request and never makes the bot twice.
+ * What New bot says when Create bot fails and the bot was not made. A create that may have been made is not a failure:
+ * New bot shows it as unconfirmed (`NewBotSent`). Sent again unchanged, a create reuses its request id.
  */
 export function createFailureText(cause: unknown): string {
-  const code = cause && typeof cause === 'object' && 'code' in cause ? String((cause as { code: unknown }).code) : ''
   const text = errorText(cause)
-  if (PLAIN_CREATE_FAILURES.has(code) && text) return text
-  return 'Mousse couldn’t finish making the bot. What you wrote is kept: press Create bot to try again. It won’t make the same bot twice.'
+  if (PLAIN_CREATE_FAILURES.has(failureCode(cause)) && text) return text
+  return 'Mousse couldn’t finish making the bot. What you wrote is kept: press Create bot to try again.'
+}
+
+/** A copy of an unconfirmed create without the reason its last ask failed. */
+function withoutLastError(sent: NewBotSent): NewBotSent {
+  if (sent.lastError === undefined) return sent
+  const { lastError: _dropped, ...rest } = sent
+  return rest
 }
 
 let pollers = 0

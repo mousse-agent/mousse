@@ -595,6 +595,14 @@ button.bot-image:focus-visible > img { opacity: 0.82; }
 .bot-new-step .bot-look-picker { margin-bottom: 0; }
 .chat-dialog .bot-new-step .bot-new-text { flex: 1; min-height: 76px; }
 .chat-dialog .bot-new-error { margin: auto 0 0; padding-top: 10px; }
+/* The steps' fields, greyed together while an unconfirmed create waits, laid out as if the fieldset were not there. */
+.bot-new-fields { display: contents; }
+.bot-new-fields:disabled > * { opacity: .6; }
+/* New bot's notes (an unconfirmed create, why Create bot waits, an error) sit together under the step, above its buttons. */
+.bot-new-notes { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; padding-top: 10px; }
+.bot-new-notes:empty { display: none; }
+.chat-dialog .bot-new-notes .bot-new-error { margin: 0; padding-top: 0; }
+.bot-new-notes .bot-ghost-button { margin-left: 8px; padding: 2px 9px; }
 /* Runs on: the computer, then the model rows (About's), stacked; with Advanced open they still fit the step's height. */
 .bot-new-runs-on-step { display: flex; flex-direction: column; gap: 4px; }
 .bot-new-runs-on { display: flex; flex-direction: column; gap: 4px; font-size: 12.5px; color: var(--text-secondary); }
