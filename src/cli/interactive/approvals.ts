@@ -5,6 +5,7 @@
  */
 
 import { ALWAYS_OPTION_NOTE } from '../../shared/permissionKeys'
+import { shortThreadId } from '../../shared/threadSelection'
 import type { ApprovalRuleInfo, PendingApprovalInfo, UserQuestion, UserQuestionOption } from '../../shared/types'
 
 export interface ApprovalClient {
@@ -51,7 +52,7 @@ export function rejectOption(question: UserQuestion): UserQuestionOption | undef
 
 /** The lines that show a request: what it asks, why, what happens after a restart, and the options. */
 export function describeApproval(entry: PendingApproval): string[] {
-  const lines = [`Approval ${entry.requestId} (thread ${entry.threadId.slice(0, 8)})`]
+  const lines = [`Approval ${entry.requestId} (thread ${shortThreadId(entry.threadId)})`]
   for (const question of entry.questions) {
     lines.push(...question.prompt.split('\n').map((line) => `  ${line}`))
     lines.push(`  Options: ${question.options.map((option) => `${option.id} (${option.label})`).join(', ')}`)
@@ -82,7 +83,8 @@ export async function answerApproval(
     return { ok: false, reason: `unknown_option` }
   const answers: Record<string, string> = { [questionId]: optionId }
   if (options.feedback?.trim()) answers.feedback = options.feedback.trim()
-  return client.request<AnswerResult>('orchestrator.answerQuestions', { requestId, answers })
+  // With its thread, the answer goes to the computer that runs the thread (`<computer id>:<thread id>`).
+  return client.request<AnswerResult>('orchestrator.answerQuestions', { requestId, answers, ...(options.threadId ? { threadId: options.threadId } : {}) })
 }
 
 /** The thread's "Always for this thread" rules. */

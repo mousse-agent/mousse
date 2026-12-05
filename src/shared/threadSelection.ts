@@ -3,6 +3,8 @@
  * (exact id, short id prefix, 1-based list index, or unambiguous name).
  */
 
+import { parseQualifiedId } from './threadRef'
+
 export interface SelectableThread {
   id: string
   name?: string
@@ -87,7 +89,7 @@ export function formatThreadList(
   const shown = threads.slice(0, max)
   shown.forEach((thread, i) => {
     const marker = thread.id === currentId ? ' *' : ''
-    const short = thread.id.slice(0, 8)
+    const short = shortThreadId(thread.id)
     const name = thread.name?.trim() || '(unnamed)'
     lines.push(`${i + 1}. ${short}  ${name}${marker}`)
   })
@@ -97,7 +99,12 @@ export function formatThreadList(
   lines.push('')
   lines.push('Usage: /threads [id|index|name] — select without wiping history')
   if (currentId) {
-    lines.push(`Current: ${currentId.slice(0, 8)}`)
+    lines.push(`Current: ${shortThreadId(currentId)}`)
   }
   return lines.join('\n')
+}
+
+/** How the command line names a thread: the start of a local id, and the whole id of another computer's thread (`<computer id>:<thread id>`), which is what selects it. */
+export function shortThreadId(id: string): string {
+  return parseQualifiedId(id) ? id : id.slice(0, 8)
 }

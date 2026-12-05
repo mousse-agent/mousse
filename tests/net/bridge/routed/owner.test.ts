@@ -191,6 +191,16 @@ describe('the routed methods the owner registers', () => {
     expect([...launches].sort()).toEqual(['pty.create command', 'pty.create cwd', 'pty.create env', 'pty.create shellArgs'])
   }, 60_000)
 
+  it("takes a person's Steer and a voice chat's message with a send, never with an agent's mark", () => {
+    const row = ROUTED_METHODS['orchestrator.send']!
+    const send = { threadId: 'thread-1', content: 'Look at this' }
+    const agent = { thread: 'sender-thread', run: 'sender-run', title: 'Planner', hops: 1, mode: 'accept_edits' }
+    expect(() => validateRoutedParams('orchestrator.send', row, { ...send, steer: true, steerRunId: 'run-1', spoken: true })).not.toThrow()
+    for (const key of ['steer', 'steerRunId', 'spoken'])
+      expect(() => validateRoutedParams('orchestrator.send', row, { ...send, [key]: key === 'steerRunId' ? 'run-1' : true, [ROUTED_AGENT_KEY]: agent }), key)
+        .toThrow(expect.objectContaining({ code: 'bad_request' }))
+  })
+
   it('refuses the extra key over the wire before anything is admitted', async () => {
     const { f, thread } = await owner()
     const t = thread()

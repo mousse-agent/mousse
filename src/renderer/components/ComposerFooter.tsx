@@ -99,6 +99,8 @@ export interface ComposerPermissionProps {
   mode: PermissionMode
   /** The first message is being admitted with the mode selected at Send. */
   disabled?: boolean
+  /** `mode` was picked and is being applied where the thread runs (another computer): what the chip says meanwhile. */
+  pending?: string
   /** The most the picker offers: a subagent's lineage ceiling, or the limit a thread's computer gives this device. */
   ceiling?: PermissionMode
   /** Why nothing above `ceiling` is offered, when it is not a lineage. */
@@ -366,7 +368,7 @@ function ComposerRunControls({ run, permission, nextTurn }: { run: ComposerRunPr
 
   return (
     <div className="composer-run-controls">
-      {permissionControl ? <PermissionChip control={permissionControl} disabled={permission?.disabled} nextTurn={nextTurn} /> : null}
+      {permissionControl ? <PermissionChip control={permissionControl} disabled={permission?.disabled} pending={permission?.pending} nextTurn={nextTurn} /> : null}
       <div className="composer-model-picker" ref={modelPickerRef}>
         {!modelReadOnly && (modelMenuOpen || modelMenuLeaving) && (
           <>

@@ -1057,3 +1057,82 @@ describe('a large image sent with a message', () => {
   }, 120_000)
 })
 
+
+describe("a person's Steer that goes with the message", () => {
+  /** A client that sees the owner's `orchestrator.send` at `version`, and the routed sends it makes, in order. */
+  const reporting = (version: number, sends: Array<Record<string, unknown>>) =>
+    clientWith((real) => ({
+      rpc: async (method: string, params: unknown, options: unknown) => {
+        if (method === 'routed.orchestrator.send') sends.push(params as Record<string, unknown>)
+        const answer = await real.rpc(method, params, options)
+        if (method !== 'net.info') return answer
+        const info = answer as { routed: Record<string, number> }
+        return { ...info, routed: { ...info.routed, 'orchestrator.send': version } }
+      }
+    }))
+  const queuedReply = (threadId: string, content: string) =>
+    ({ accepted: true, queued: true, queueItem: { id: `item-${content}`, threadId, content, state: 'pending', intent: 'normal', enqueuedAt: new Date().toISOString(), order: 0 } })
+
+  it('reaches an owner that takes it with the message, and a run of another thread is refused there', async () => {
+    const thread = t.thread()
+    const id = t.qualified(thread.id)
+    const send = vi.spyOn(t.owner.orchestrator, 'send').mockResolvedValue({ accepted: true, steerApplied: true } as never)
+    try {
+      await t.dispatch('orchestrator.send', { threadId: id, content: 'Look at this', requestId: 'steer-new-1', steer: true, spoken: true })
+      expect(send).toHaveBeenCalledOnce()
+      expect(send.mock.calls[0]![0]).toMatchObject({ spoken: true })
+      expect(send.mock.calls[0]![2]).toMatchObject({ steer: true })
+      // A run id the thread does not own never reaches the send.
+      expect(await t.refused(t.dispatch('orchestrator.send', { threadId: id, content: 'Elsewhere', requestId: 'steer-new-2', steer: true, steerRunId: 'run:thread:other:ordinal:1' }))).toBeDefined()
+      expect(send).toHaveBeenCalledOnce()
+    } finally {
+      send.mockRestore()
+    }
+  }, 60_000)
+
+  it.each([
+    ['sent now', () => ({ ok: true }), { steerApplied: true }],
+    ['refused', () => ({ ok: false }), { steerRefused: expect.any(String) }]
+  ] as const)('goes to an older owner as the message, then Send now: %s, and says which', async (_label, promote, outcome) => {
+    const thread = t.thread()
+    const id = t.qualified(thread.id)
+    const sends: Array<Record<string, unknown>> = []
+    const send = vi.spyOn(t.owner.orchestrator, 'send').mockResolvedValue(queuedReply(thread.id, 'Look') as never)
+    const now = vi.spyOn(t.owner.orchestrator, 'promoteQueueItem').mockImplementation(promote as never)
+    try {
+      await withClient(reporting(12, sends), async () => {
+        const answer = await t.dispatch('orchestrator.send', { threadId: id, content: 'Look', requestId: `steer-old-${_label}`, steer: true, spoken: true })
+        expect(answer).toMatchObject({ queued: true, queueItem: { id: 'item-Look' }, ...outcome })
+      })
+      expect(JSON.stringify(sends[0])).not.toMatch(/"steer"|"spoken"/)
+      expect(send.mock.calls[0]![2]).not.toHaveProperty('steer')
+      expect(now).toHaveBeenCalledWith(thread.id, 'item-Look', expect.anything())
+    } finally {
+      send.mockRestore()
+      now.mockRestore()
+    }
+  }, 60_000)
+
+  it('keeps its place among the thread\'s sends to an older owner', async () => {
+    const thread = t.thread()
+    const id = t.qualified(thread.id)
+    const sends: Array<Record<string, unknown>> = []
+    const order: string[] = []
+    const send = vi.spyOn(t.owner.orchestrator, 'send').mockImplementation(async (input: unknown) => {
+      const content = typeof input === 'string' ? input : (input as { content: string }).content
+      order.push(content)
+      return { accepted: true } as never
+    })
+    try {
+      await withClient(reporting(12, sends), async () => {
+        await Promise.all([
+          t.dispatch('orchestrator.send', { threadId: id, content: 'First, with Steer', requestId: 'order-1', steer: true }),
+          t.dispatch('orchestrator.send', { threadId: id, content: 'Second', requestId: 'order-2' })
+        ])
+      })
+      expect(order).toEqual(['First, with Steer', 'Second'])
+    } finally {
+      send.mockRestore()
+    }
+  }, 60_000)
+})

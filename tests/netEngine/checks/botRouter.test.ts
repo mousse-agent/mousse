@@ -26,6 +26,7 @@ import { newId, type NodeId } from '../../../src/shared/net'
 import { parseQualifiedId, qualifyId } from '../../../src/shared/threadRef'
 import { botFileRef } from '../../../src/shared/bots/personal/remoteFiles'
 import { MAX_BOT_CHAT_ATTACHMENT_BYTES } from '../../../src/shared/bots/personal/methods'
+import { BOT_SPOKEN_SEND_VERSION } from '../../../src/shared/bots/personal/methodTable'
 import { localImagePath, markdownImages } from '../../../src/shared/replyImages'
 import { pictureFailure } from '../../../src/renderer/lib/pictureLoad'
 import { dispatchMethod } from '../../../src/mms/protocol/handlers'
@@ -280,6 +281,30 @@ describe('a window’s calls about a bot of another computer', () => {
       send.mockRestore()
     }
   }, 120_000)
+
+  it("hands a voice chat's message to the bot's computer as spoken, and sends one from before that word the message alone", async () => {
+    const send = vi.spyOn(owner.mms.personalBots!.service, 'chatAccept')
+    const client = viewer.mms.bridge.router.client
+    // The class's own, not whatever an earlier test left spied on the instance.
+    const offered = (Object.getPrototypeOf(client) as RoutedClient).botVersions
+    try {
+      await viewer.dispatch('bots.chat.send', { botId: q, text: 'Spoken here', clientRequestId: 'router-spoken-1', spoken: true })
+      expect(send).toHaveBeenLastCalledWith(expect.objectContaining({ text: 'Spoken here', spoken: true }))
+      const older = vi.spyOn(client, 'botVersions').mockImplementation(async (...args) => {
+        const versions = await offered.apply(client, args)
+        return versions && { ...versions, 'bots.chat.send': BOT_SPOKEN_SEND_VERSION - 1 }
+      })
+      try {
+        await viewer.dispatch('bots.chat.send', { botId: q, text: 'Spoken there', clientRequestId: 'router-spoken-2', spoken: true })
+      } finally {
+        older.mockRestore()
+      }
+      expect(send).toHaveBeenLastCalledWith(expect.objectContaining({ text: 'Spoken there' }))
+      expect(send.mock.lastCall![0]).not.toHaveProperty('spoken')
+    } finally {
+      send.mockRestore()
+    }
+  }, 60_000)
 
   it('replays a stale folder approval refusal and grants only the requested read on a fresh answer', async ({ onTestFinished }) => {
     const service = owner.mms.personalBots!.service
