@@ -135,11 +135,13 @@ function ThreadFileImage({ path, alt }: { path: string; alt?: string }) {
 
 /**
  * Why a picture file of another computer's thread can't be shown, in a few words. One over the most that computer hands
- * over says so and where it can be seen; a computer too old to hand over a picture the reply shows in HTML says to update it.
+ * over says so and where it can be seen. An update says which Mousse is too old: that computer's (it can't hand over a
+ * picture the reply shows in HTML, or was cut off for its version), or this one's; "Update needed" when that is not known.
  */
 function replyPictureFailureLine(reason: PictureFailure, computer: string): string {
   if (reason === "too_large") return `Over ${Math.round(REPLY_IMAGE_MAX_BYTES / (1024 * 1024))} MB: open it on ${computer}`;
-  if (reason === "update") return `Update Mousse on ${computer} to show it`;
+  if (reason === "update_there") return `Update Mousse on ${computer} to show it`;
+  if (reason === "update_here") return "Update Mousse here to show it";
   return pictureFailureLine(reason, computer);
 }
 

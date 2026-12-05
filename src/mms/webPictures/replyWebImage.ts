@@ -1,7 +1,7 @@
 import { unified } from 'unified'
 import remarkParse from 'remark-parse'
 import type { Nodes, Root } from 'mdast'
-import { localImagePath, markdownImages, webImageAddress } from '../../shared/replyImages'
+import { localImagePath, webImageAddress } from '../../shared/replyImages'
 
 /**
  * Whether a reply shows a picture, from the web or by a file's path, read the way the chat draws it: the same Markdown
@@ -12,8 +12,38 @@ import { localImagePath, markdownImages, webImageAddress } from '../../shared/re
  * of its own choosing.
  */
 
-/** An HTML picture's address (`<img src="…">`), in an HTML node the parser kept as written. */
-const HTML_IMAGE = /<img\b[^>]*?\ssrc\s*=\s*(?:"([^"]*)"|'([^']*)')/gi
+/** An HTML comment, anywhere in an HTML node; one left open runs to the node's end. Nothing in it is drawn. */
+const HTML_COMMENT = /<!--[\s\S]*?(?:-->|$)/g
+/** The start of an `<img>` tag. */
+const IMG_TAG = /<img(?=[\s/>])/gi
+/** One attribute of a tag, from where the last one ended: its name and its value, double-, single- or unquoted. */
+const ATTRIBUTE = /(?:\s|\/(?!>))*([^\s"'>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/y
+
+/**
+ * The address each `<img>` tag of an HTML node shows: its own `src` attribute (the first one, as a browser reads a
+ * repeated attribute), read attribute by attribute, so `src=` or `>` inside another attribute's value is no address.
+ * Tags inside HTML comments are left out.
+ */
+function htmlImageSources(html: string): string[] {
+  const text = html.replace(HTML_COMMENT, '')
+  const sources: string[] = []
+  IMG_TAG.lastIndex = 0
+  for (let tag = IMG_TAG.exec(text); tag; tag = IMG_TAG.exec(text)) {
+    let at = tag.index + tag[0].length
+    let src: string | undefined
+    for (;;) {
+      ATTRIBUTE.lastIndex = at
+      const attribute = ATTRIBUTE.exec(text)
+      if (!attribute) break
+      at = ATTRIBUTE.lastIndex
+      if (src === undefined && attribute[1]!.toLowerCase() === 'src') src = attribute[2] ?? attribute[3] ?? attribute[4] ?? ''
+    }
+    IMG_TAG.lastIndex = at
+    if (src !== undefined) sources.push(decodeEntities(src))
+  }
+  return sources
+}
+
 const ENTITIES: Record<string, string> = { amp: '&', quot: '"', apos: "'", lt: '<', gt: '>' }
 const decodeEntities = (value: string): string => value.replace(/&(amp|quot|apos|lt|gt|#\d+|#x[0-9a-f]+);/gi, (whole, name: string) => {
   if (name[0] === '#') {
@@ -30,12 +60,12 @@ function shownSources(text: string): string[] {
   const images: string[] = []
   const references: string[] = []
   const walk = (node: Nodes): void => {
-    if (node.type === 'definition') definitions.set(node.identifier, node.url)
-    else if (node.type === 'image') images.push(node.url)
+    // The first definition of a label is the one a reference uses (CommonMark): a later one with the same label is ignored.
+    if (node.type === 'definition') {
+      if (!definitions.has(node.identifier)) definitions.set(node.identifier, node.url)
+    } else if (node.type === 'image') images.push(node.url)
     else if (node.type === 'imageReference') references.push(node.identifier)
-    else if (node.type === 'html' && !node.value.trimStart().startsWith('<!--')) {
-      for (const match of node.value.matchAll(HTML_IMAGE)) images.push(decodeEntities(match[1] ?? match[2] ?? ''))
-    }
+    else if (node.type === 'html') images.push(...htmlImageSources(node.value))
     if ('children' in node) for (const child of node.children) walk(child as Nodes)
   }
   walk(tree)
@@ -70,12 +100,10 @@ export function replyWebImage(text: string, src: string): string | null {
 /**
  * The picture file `src` names when `text` shows that file as a picture, outside code; null otherwise. `src` may be
  * spelled as the text writes it or as a renderer hands it on (`C:%5Cshots%5Cpage.png`): both name the same file once
- * decoded (`localImagePath`). A Markdown picture is also found the way older versions found it (`markdownImages`), so a
- * path the Markdown parser reads differently still qualifies.
+ * decoded (`localImagePath`). Read only as the chat draws the reply: a picture in an HTML comment or in code is none.
  */
 export function replyFileImage(text: string, src: string): string | null {
   const path = localImagePath(src)
   if (!path) return null
-  const names = (image: string) => localImagePath(image) === path
-  return markdownImages(text).some((image) => names(image.src)) || sourcesOf(text).some(names) ? path : null
+  return sourcesOf(text).some((image) => localImagePath(image) === path) ? path : null
 }

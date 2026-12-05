@@ -284,7 +284,10 @@ describe("an image file a reply of another computer's thread shows", () => {
 
   it.each([
     ['the reply shows no such picture', { code: 'image_not_found', message: 'That reply shows no such picture.' }, 'File not found'],
-    ['that computer is too old for it', { code: 'computer_needs_update', message: 'Update Mousse on Mac mini to do this.' }, 'Update Mousse on Another computer to show it'],
+    ['that computer is too old for the call', { code: 'computer_outdated', message: 'Update Mousse on Mac mini to do this.' }, 'Update Mousse on Another computer to show it'],
+    ['that computer was cut off for its version', { code: 'computer_needs_update', message: 'Mac mini needs a Mousse update.', details: { needsUpdate: 'there' } }, 'Update Mousse on Another computer to show it'],
+    ['this computer was cut off for its version', { code: 'computer_needs_update', message: 'Update Mousse here to use Mac mini.', details: { needsUpdate: 'here' } }, 'Update Mousse here to show it'],
+    ['an update whose side is not known', { code: 'computer_needs_update', message: 'Update needed.' }, 'Update needed'],
     ['the picture is over what that computer hands over', { code: 'image_too_large', message: 'That picture is too large to show from another computer.' }, 'Over 25 MB: open it on Another computer'],
     ['the file is gone', { code: 'file_unavailable', message: "ENOENT: no such file or directory, open 'C:\\Users\\me\\shots\\page.png'" }, 'File not found'],
     ['this device may not view the thread', { code: 'computer_forbidden', message: 'Not allowed.' }, 'Access denied on Another computer'],
