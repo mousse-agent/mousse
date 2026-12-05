@@ -101,6 +101,24 @@ export function threadFileExtension(name: string): string {
 
 const VIDEO_KINDS: ReadonlySet<ThreadFileKind> = new Set(['mp4', 'mov', 'webm', 'ogg'])
 
+/** Whether a thread takes a file of this name from another device, by its extension (its bytes are checked there). */
+export function threadFileTypeTaken(name: string): boolean {
+  return Object.hasOwn(THREAD_FILE_TYPES, threadFileExtension(name))
+}
+
+/** What a message to a thread of another computer may carry as files, by the row versions that computer advertises. */
+export interface RoutedFilesSupport {
+  /** Documents and other files (`ROUTED_FILES_SINCE`). */
+  files: boolean
+  /** Videos among them (`ROUTED_VIDEO_FILES_SINCE`). */
+  videos: boolean
+}
+
+export function routedFilesSupport(versions: Readonly<Record<string, number>> | undefined): RoutedFilesSupport {
+  const from = (since: Readonly<Record<string, number>>) => Object.entries(since).every(([method, version]) => (versions?.[method] ?? 0) >= version)
+  return { files: from(ROUTED_FILES_SINCE), videos: from(ROUTED_VIDEO_FILES_SINCE) }
+}
+
 /**
  * Whether a routed send's `files` holds a video by its names. An owner from before `ROUTED_VIDEO_FILES_SINCE` refuses
  * one, so the caller says to update it before anything is uploaded.

@@ -555,6 +555,12 @@ export interface OrchestratorSendRequest {
   acknowledgeUncertain?: boolean
   mode?: ChatMode
   images?: ChatImageAttachment[]
+  /**
+   * Files sent with a message to a thread on another computer, their bytes as base64 (`bridge/threadFiles.ts`): that
+   * computer keeps them with the thread and names them in the message by its own paths. A thread here gets its files as
+   * paths in `content` instead, so this is dropped for one.
+   */
+  files?: Array<{ name: string; data: string }>
   /** Caller-owned logical send identity, retained after an uncertain response. */
   requestId?: string
   /** MMS-only receipt reference. Public ingress never accepts this field. */

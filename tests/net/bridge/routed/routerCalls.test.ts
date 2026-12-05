@@ -496,15 +496,36 @@ describe('what a computer refused, in words', () => {
           asked.length = 0
           const refusal = await t.refused(t.dispatch(method, params))
           expect(refusal, method).toMatchObject({ code: 'computer_outdated', details: { method, key: 'files' } })
-          expect(refusal.message).toMatch(/^Update Mousse on .* to do this\.$/)
+          expect(refusal.message).toMatch(/^Update Mousse on .* to send it files\.$/)
           expect(asked.filter((name) => name !== 'net.info'), method).toEqual([])
         }
         expect(send).not.toHaveBeenCalled()
+        // A window asks before it sends: files, not videos.
+        await expect(t.dispatch('computers.threadFiles', { node: t.node })).resolves.toEqual({ files: true, videos: false })
         // A document still goes to that computer.
         const notes = { name: 'notes.md', data: Buffer.from('# Notes\n').toString('base64') }
         await expect(t.dispatch('orchestrator.send', { threadId: id, content: 'notes', files: [notes], requestId: 'doc-1' })).resolves.toBeDefined()
         expect(send).toHaveBeenCalledTimes(1)
       })
+      // A computer from before files: a window's message with a document is refused naming the files, not "this".
+      const beforeFiles = clientWith((real) => ({
+        rpc: async (method: string, params: unknown, options: unknown) => {
+          const answer = await real.rpc(method, params, options)
+          if (method !== 'net.info') return answer
+          const info = answer as { routed: Record<string, number> }
+          return { ...info, routed: { ...info.routed, 'orchestrator.send': 10, 'queue.enqueue': 3 } }
+        }
+      }))
+      await withClient(beforeFiles, async () => {
+        await expect(t.dispatch('computers.threadFiles', { node: t.node })).resolves.toEqual({ files: false, videos: false })
+        const notes = { name: 'notes.md', data: Buffer.from('# Notes\n').toString('base64') }
+        const refusal = await t.refused(t.dispatch('orchestrator.send', { threadId: id, content: 'notes', files: [notes], requestId: 'doc-2' }))
+        expect(refusal).toMatchObject({ code: 'computer_outdated', details: { method: 'orchestrator.send', key: 'files' } })
+        expect(refusal.message).toMatch(/^Update Mousse on .* to send it files\.$/)
+        expect(send).toHaveBeenCalledTimes(1)
+      })
+      // A computer at this version takes both.
+      await expect(t.dispatch('computers.threadFiles', { node: t.node })).resolves.toEqual({ files: true, videos: true })
     } finally {
       send.mockRestore()
     }
@@ -572,6 +593,35 @@ describe('a file a remote thread wrote outside its folder', () => {
       }
     })
     expect(sent.filter((method) => method !== 'net.info')).toEqual([])
+  }, 60_000)
+})
+
+describe("a GitHub pull request a remote thread's message links", () => {
+  const says = (threadId: string, text: string) =>
+    t.owner.orchestrator.replaceConversationState(threadId, [
+      { id: 'm1', role: 'assistant', content: text, timestamp: '2026-12-05T00:00:00.000Z' }
+    ], { version: 2, fidelity: 'native', activeStartIndex: 0, messages: [] })
+  const identity = { host: 'github.com', nameWithOwner: 'acme/private', number: 7 }
+
+  it("is read on the thread's computer, with its GitHub login, and only one the thread links", async () => {
+    const thread = t.thread()
+    says(thread.id, 'Opened [the pull request](https://github.com/acme/private/pull/7).')
+    const ownerRead = vi.spyOn(t.owner.gitService.codeHost, 'getPullRequestDetailByIdentity')
+      .mockResolvedValue({ identity, number: 7, title: 'Private change' } as never)
+    const callerRead = vi.spyOn(t.caller.gitService.codeHost, 'getPullRequestDetailByIdentity')
+    try {
+      const answer = await t.dispatch('pullRequests.view', { threadId: t.qualified(thread.id), ...identity })
+      expect(answer.detail).toMatchObject({ number: 7, title: 'Private change' })
+      expect(ownerRead).toHaveBeenCalledWith(identity, expect.anything())
+
+      const refusal = await t.refused(t.dispatch('pullRequests.view', { threadId: t.qualified(thread.id), ...identity, number: 8 }))
+      expect(refusal).toMatchObject({ code: 'pull_request_not_linked' })
+      expect(ownerRead).toHaveBeenCalledTimes(1)
+      expect(callerRead).not.toHaveBeenCalled()
+    } finally {
+      ownerRead.mockRestore()
+      callerRead.mockRestore()
+    }
   }, 60_000)
 })
 

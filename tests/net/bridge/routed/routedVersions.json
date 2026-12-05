@@ -789,6 +789,11 @@
     "digest": "2a27f073e7829290",
     "security": "ceacd93869361a7a"
   },
+  "pullRequests.view": {
+    "version": 1,
+    "digest": "7250765e1f6d52d3",
+    "security": "04f7c680ffd36337"
+  },
   "pullRequests.watch": {
     "version": 1,
     "digest": "4bcc011389a86ed9",
