@@ -221,8 +221,8 @@ import { parseChatReference } from '../../shared/chatReferences'
 import type { ReviewFilesResult, ReviewRange, ReviewScope } from '../../shared/review'
 import { repoRelativePaths } from '../git/repoPaths'
 import { isGitRepository, listChangedFiles, readFileVersions, worktreeRange } from '../git/reviewDiff'
-import { locateTurnFile, routedTurnFileRefusal, threadWroteFile, turnFilePath } from '../git/turnFile'
-import { writtenFilePaths } from '../../shared/turnFiles'
+import { locateTurnFile, routedTurnFileCheck, threadWroteFile, turnFilePath } from '../git/turnFile'
+import { TURN_FILE_READS, writtenFilePaths, type TurnFileRead } from '../../shared/turnFiles'
 import { resolveReviewScope } from '../actions/reviewRange'
 import { deleteStep, timedDelete } from '../lifecycle/deleteTiming'
 import { BOT_FILE_MAX_WIDTH, BOT_FILE_MIN_WIDTH } from '../../shared/bots/personal/remoteFiles'
@@ -5562,8 +5562,9 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       // A file the thread's agent wrote, wherever it is on this computer: the changed-files summary under a turn opens
       // it as a diff against its own repository, or as a file. Read-only, and only for a path the thread's own Edit and
       // Write calls name. A window of this computer asks for any such file; another of the user's computers (a routed
-      // call, as a person there) never for one on a network share, in a folder of sign-ins and keys, or in Mousse's data
-      // folders outside the thread's own folder (`routedTurnFileRefusal`). The CLI and agents' shells are refused.
+      // call, as a person there) never for one on a network share, in Git's own folder, in a folder of sign-ins and keys,
+      // or in Mousse's data folders outside the thread's own folder (`routedTurnFileCheck`), and a plain file's content
+      // only while it is still the file that check approved. The CLI and agents' shells are refused.
       const p = isObject(params) ? params : {}
       const routed = ctx.connection?.clientType === 'bridge' && ctx.connection.bridgeCaller !== undefined
       if (!routed && (!isLocalWindow(ctx) || ctx.connection?.bridgeCaller))
@@ -5571,6 +5572,9 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const lookup = threadLookupContext(ctx, p)
       const requested = asString(p.path, 'path', 4096)
       if (requested.includes('\0')) throw new DomainRpcError('invalid_params', 'That is not a file path.')
+      // How much comes back: without `read` a diff's two sides; `exists` only whether it is there; `file` also a plain file's content.
+      if (p.read !== undefined && !TURN_FILE_READS.includes(p.read as TurnFileRead)) throw new DomainRpcError('invalid_params', 'read must be exists or file')
+      const read = p.read as TurnFileRead | undefined
       let folder: string | null = null
       try {
         folder = projectRootContext(ctx, { threadId: lookup.threadId })
@@ -5582,11 +5586,13 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const written = writtenFilePaths(ctx.mms.orchestrator.getMessagesForPersistence(lookup.threadId))
       if (!threadWroteFile(written, path, folder))
         throw new DomainRpcError('forbidden', 'Only a file this thread’s agent wrote opens here')
+      let approved: string | undefined
       if (routed) {
-        const refusal = await routedTurnFileRefusal(path, { folder, dataFolders: [ctx.mms.getHomeDir(), ctx.mms.getProfileHomeDir()] })
-        if (refusal) throw new DomainRpcError('forbidden', refusal)
+        const checked = await routedTurnFileCheck(path, { folder, dataFolders: [ctx.mms.getHomeDir(), ctx.mms.getProfileHomeDir()] })
+        if ('refusal' in checked) throw new DomainRpcError('forbidden', checked.refusal)
+        approved = checked.approved
       }
-      return await locateTurnFile(path)
+      return await locateTurnFile(path, read, approved)
     }
     case 'actions.undoLatest': {
       const p = isObject(params) ? params : {}
