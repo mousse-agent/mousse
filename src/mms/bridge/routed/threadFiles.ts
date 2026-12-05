@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import type { BigIntStats } from 'node:fs'
 import { lstat, mkdir, readdir, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, dirname, isAbsolute, join } from 'node:path'
@@ -277,6 +278,11 @@ export function withAttachedFiles(content: string, entries: readonly AttachedFil
 /** The name a kept file was given (`<unique>-<name>`), without its unique start. */
 const shownName = (stored: string): string => stored.replace(/^[0-9a-f]{8}-/, '')
 
+/** A write time in nanoseconds as milliseconds, as `stat` reports `mtimeMs`. */
+function msOf(ns: bigint): number {
+  return Number(ns / 1_000_000_000n) * 1000 + Number(ns % 1_000_000_000n) / 1e6
+}
+
 /**
  * A page of a file in the thread's attachment folder, for another device: only a file directly in
  * `<root>/<threadId>` (a file pasted into the thread here, or one a device sent with a message), reached by its real
@@ -296,16 +302,16 @@ export async function readThreadFilePage(threadId: string, path: string, offset 
   // Each page says when the file was written, so a reader can tell a changed file from the copy it keeps, and pages of
   // two versions apart. The file at the path before the read, the file the read opened, and the file at the path after
   // it must be one file in one version, or the page is refused: its bytes are never sent with another version's time,
-  // even when a file is swapped in and back during the read.
+  // even when a file is swapped in and back during the read. The time sent is that checked version's own.
   const named = join(folder, basename(path))
-  const version = () => lstat(named, { bigint: true }).then((info) => `${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}`, () => undefined)
+  const look = () => lstat(named, { bigint: true }).catch(() => undefined)
+  const version = (info: BigIntStats | undefined) => info && `${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}`
   try {
-    const before = await version()
+    const before = await look()
     const { version: opened, ...page } = await readBotFilePage(folder, basename(path), offset, { version: true })
-    const mtimeMs = await lstat(named).then((info) => info.mtimeMs, () => undefined)
-    if (before === undefined || mtimeMs === undefined || opened !== before || (await version()) !== before)
+    if (!before || opened !== version(before) || version(await look()) !== version(before))
       throw refused('file_changed', 'The file changed while it was read. Try again.')
-    return { ...page, name: shownName(page.name), mtimeMs }
+    return { ...page, name: shownName(page.name), mtimeMs: msOf(before.mtimeNs) }
   } catch (error) {
     if (!(error instanceof NetError)) throw error
     if (error.code === 'stream_unknown') throw missing()

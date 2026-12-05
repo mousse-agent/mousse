@@ -18,6 +18,9 @@ describe("a new chat's thread setup", () => {
   it('names a bound send the daemon refused, and leaves any other refusal to the usual line', () => {
     expect(boundSendRefusal({ code: 'thread_settings_changed', message: 'changed' })).toBe('Not sent: settings changed. Check and send again.')
     expect(boundSendRefusal({ code: 'computer_outdated', message: 'x', details: { name: 'Studio' } })).toBe('Update Mousse on Studio to send from here.')
+    // Files that computer can't take keep its own words: the message without them still goes.
+    expect(boundSendRefusal({ code: 'computer_outdated', message: 'Update Mousse on Studio to send it files.', details: { name: 'Studio', key: 'files' } }))
+      .toBe('Update Mousse on Studio to send it files.')
     expect(boundSendRefusal({ code: 'thread_busy', message: 'Wait for the current turn to finish.' })).toBeUndefined()
     expect(boundSendRefusal({ code: 'thread_busy', message: 'Wait for the current turn to finish.' }, true)).toBe('Not sent: this chat is busy. Send again when it is free.')
   })

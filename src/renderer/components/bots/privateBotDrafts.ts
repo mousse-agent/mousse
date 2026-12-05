@@ -46,9 +46,10 @@ export function changePrivateBotDraft(botId:string,text:string):void {
   updatePrivateBotDraft(botId,{text:privateText?text:undefined,dismissed:false,highlighted:false,error:undefined,notice:undefined})
   useBotsStore.getState().setDraft(botId,privateText?'':text)
 }
-export function savedPrivateBotDraft(botId:string,value:string,name:string):void {
+// `keep`: how long it was granted for, which a bot of another computer may narrow from the picked one.
+export function savedPrivateBotDraft(botId:string,value:string,name:string,keep?:SecretKeep):void {
   const entry=privateBotDraft(botId)
-  const expiresAt=entry.keep==='day'?Date.now()+SECRET_DAY_MS:Infinity
+  const expiresAt=(keep??entry.keep)==='day'?Date.now()+SECRET_DAY_MS:Infinity
   const saved=[...entry.saved,{value,name,expiresAt}]
   if(Number.isFinite(expiresAt)) {
     const timer=setTimeout(()=>{expiryTimers.delete(timer);const current=drafts.get(botId);if(current) {drafts.set(botId,{...current,saved:current.saved.filter(item=>item.expiresAt>Date.now())});notify()}},SECRET_DAY_MS)

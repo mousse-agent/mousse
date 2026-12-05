@@ -20,6 +20,8 @@
 /* A bot of another computer: the computer's icon beside its name; faded while that computer is offline. */
 .bot-row-computer { flex: none; align-self: center; color: var(--text-secondary); }
 .bot-row[data-away] > * { opacity: 0.55; }
+/* Its computer's list could not be read just now: shown as last known. */
+.bot-row[data-stale] > * { opacity: 0.7; }
 /* Marks kept on this computer: pinned, muted, and hidden (shown by Filter → Show hidden, faded). */
 .bot-row-mark { flex: none; align-self: center; display: inline-flex; color: var(--text-secondary); }
 .bot-row[data-hidden] > * { opacity: 0.55; }
@@ -498,6 +500,9 @@ button.bot-image:focus-visible > img { opacity: 0.82; }
 .bot-picture.is-failed { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; padding: 8px; font-size: var(--bot-meta, 12.5px); color: var(--text-secondary); text-align: center; cursor: default; }
 .bot-picture.is-failed > span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .bot-picture-why { opacity: .75; }
+/* Retry in the box of a picture of another computer that could not be read. */
+.bot-picture-retry { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 7px; background: transparent; color: var(--text-secondary); cursor: pointer; }
+.bot-picture-retry:hover { background: var(--ui-hover); color: var(--text-primary); }
 .bot-carousel { max-width: 100%; border-radius: 12px; outline: none; }
 .bot-carousel-strip { position: relative; }
 .bot-carousel-strip.fades-after .bot-carousel-track { -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 40px), transparent); mask-image: linear-gradient(to right, #000 calc(100% - 40px), transparent); }
@@ -919,6 +924,9 @@ html[data-theme] .bot-sysinstr-dialog textarea.bot-sysinstr-field:focus { backgr
 .bot-thread-line:is(:hover, :focus-visible) { --tint: 19%; }
 .bot-thread-line[data-tone='idle']:is(:hover, :focus-visible) { --tint: 10%; }
 .bot-thread-line:is([data-tone='idle'], [data-tone='done'], [data-tone='failed']):not(:hover, :focus-visible) { opacity: .66; }
+/* On a computer this one can't reach: dimmed, and nothing to open; one not known yet opens nothing either. */
+.bot-thread-line[data-away] { --tint: 0%; opacity: .66; }
+.bot-thread-line[aria-disabled='true'] { cursor: default; }
 .bot-thread-top { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .bot-thread-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-primary); }
 .bot-thread-state { flex: none; display: inline-flex; align-items: center; gap: 4px; color: color-mix(in srgb, var(--tone) 72%, var(--text-primary)); }

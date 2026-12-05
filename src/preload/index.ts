@@ -25,7 +25,7 @@ import type { WindowResizeEdge } from '../shared/windowResize'
 import { UPDATE_IPC, type UpdateChannel, type UpdateState } from '../shared/updates'
 import { REMOTE_UPDATE_IPC, type RemoteUpdateToast } from '../shared/remoteUpdates'
 import { ipcResult } from '../shared/ipcFailure'
-import type { ComputerFailureKind } from '../shared/bridge/computerErrors'
+import type { ComputerFailureKind, LocalOnlyRefusal } from '../shared/bridge/computerErrors'
 import type { SubagentSummary, SubagentsUpdatedEvent } from '../shared/subagents'
 import type { ThreadBackgroundWork } from '../shared/backgroundWork'
 import type { ThreadArchiveRefusal } from '../shared/archiveBlockers'
@@ -751,9 +751,12 @@ const api = {
       invoke('pullRequests:get', ref, branch, force),
     detail: (ref: PullRequestRef, number: number, force?: boolean): Promise<PullRequestDetail> =>
       invoke('pullRequests:detail', ref, number, force),
-    /** One pull request read by explicit repository identity (`host`, `owner/repo`, `number`), e.g. from a chat link. */
-    view: (identity: PullRequestIdentity, force?: boolean): Promise<PullRequestDetail> =>
-      invoke('pullRequests:view', identity, force),
+    /**
+     * One pull request read by explicit repository identity (`host`, `owner/repo`, `number`), e.g. from a chat link. With
+     * `threadId`, a thread of another computer whose message links it: read there, with that computer's GitHub login.
+     */
+    view: (identity: PullRequestIdentity, force?: boolean, threadId?: string): Promise<PullRequestDetail> =>
+      invoke('pullRequests:view', identity, force, threadId),
     draft: (scope: PullRequestScope, base?: string): Promise<PullRequestDraft> =>
       invoke('pullRequests:draft', scope, base),
     create: (scope: PullRequestScope, input: PullRequestFormInput): Promise<CreatePullRequestResult> =>
@@ -1750,6 +1753,15 @@ const api = {
       const handler = (_: Electron.IpcRendererEvent, toast: ThreadToastPayload) => cb(toast)
       ipcRenderer.on('notifications:threadToast', handler)
       return () => ipcRenderer.removeListener('notifications:threadToast', handler)
+    },
+    /**
+     * A call of this window named a thread of another computer and reached something that happens only on the computer
+     * it is called on: the message says which computer (`LocalOnlyRefusal`).
+     */
+    onLocalOnlyRefusal: (cb: (refusal: LocalOnlyRefusal) => void): (() => void) => {
+      const handler = (_: Electron.IpcRendererEvent, refusal: LocalOnlyRefusal) => cb(refusal)
+      ipcRenderer.on('app:localOnlyRefusal', handler)
+      return () => ipcRenderer.removeListener('app:localOnlyRefusal', handler)
     }
   },
   /** Registry commands and keys captured outside the renderer. */

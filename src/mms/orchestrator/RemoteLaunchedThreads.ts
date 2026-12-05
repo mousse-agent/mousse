@@ -8,7 +8,7 @@ import type { RemoteLaunchRecord, RemoteLaunchRecords, RemoteLaunchStop } from '
 import type { RunWaitReply, RunWaitRun } from '../run/runWait'
 import { TERMINAL_RUN_STATUSES, type RunRecord, type RunStatus, type ThreadEvent } from '../run/types'
 import type { MessageRow } from '../run/mcp/appTools/messageRows'
-import type { ThreadActivityState } from '../../shared/types'
+import type { GitStatusSnapshot, ThreadActivityState } from '../../shared/types'
 import { archivedAtOf } from '../../shared/archivedAt'
 import { computerFailureLine, isUnreachedCode, notUsedMessage } from '../../shared/bridge/computerErrors'
 
@@ -450,6 +450,22 @@ export class RemoteLaunchedThreads {
     const thread = isRecord(got.value) && isRecord(got.value.thread) ? got.value.thread : {}
     const runs = isRecord(listed.value) && Array.isArray(listed.value.runs) ? listed.value.runs.filter(isRecord) : []
     return { thread, runs }
+  }
+
+  /**
+   * `git_status` with a thread there: the Git panel's own read of its checkout (`git.status`), so that computer applies
+   * the same device access and folder rules as for its Git panel seen from here.
+   */
+  async gitStatus(target: RemoteTarget): Promise<GitStatusSnapshot> {
+    const { value } = await this.read(target, 'git.status', {}, 'reading its Git status', { known: Boolean(target.record) })
+    if (!isRecord(value) || !isRecord(value.status)) throw new RemoteThreadRefusal('remote_error', `${target.computer} sent a Git status this computer cannot read.`, target.computer)
+    return value.status as unknown as GitStatusSnapshot
+  }
+
+  /** `git_diff` with a thread there: the Git panel's diff of one file of its checkout (`git.diff`). */
+  async gitDiff(target: RemoteTarget, path: string, staged: boolean): Promise<string> {
+    const { value } = await this.read(target, 'git.diff', { path, ...(staged ? { staged: true } : {}) }, 'reading its Git diff', { known: Boolean(target.record) })
+    return isRecord(value) && typeof value.diff === 'string' ? value.diff : ''
   }
 
   // ------------------------------------------------------------------ waiting

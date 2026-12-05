@@ -984,7 +984,9 @@ export class MmsProfileServices {
           asks: (id) => this.questions.listPendingForThread(id).length > 0,
           projectName
         }, creators, { doneSince })
-        return launchedHereAndThere(local, this.remoteLists, creators, { doneSince, projectName })
+        // A thread on another computer carries what every computer knows that computer by (its helper identity), so a
+        // device reading the bot names it as that device does.
+        return launchedHereAndThere(local, this.remoteLists, creators, { doneSince, projectName, computerKey: (node) => this.netEngine.endpointOf(node as NodeId) })
       },
       // A question of a thread a bot started, shown to its owner to answer through it; and Forget reaching the rows of
       // the answers it relayed (docs/plans/owner-answer-relay.md).
