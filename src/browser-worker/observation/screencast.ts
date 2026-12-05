@@ -545,7 +545,9 @@ export class ViewerCaptures {
         capture = {
           info, viewport: { width: 1280, height: 720 }, viewportRead: false, shapeUnsure: true, width: 0, recent: [], frameSeq: 0, stateSeq: this.bump(),
           handedSeq: 0, quietSeq: -1, held: [], behind: false, loading: this.options.loading?.(info.cdpSessionId) ?? false,
-          settleMs: this.settleMs, echoUntil: 0, echoChecks: 0, repeatGapMs: 0, actedAt: 0, watchers: new Set(), scroll: { x: 0, y: 0 }, latestSize: 0
+          settleMs: this.settleMs, echoUntil: 0, echoChecks: 0, repeatGapMs: 0, actedAt: 0, watchers: new Set(), scroll: { x: 0, y: 0 }, latestSize: 0,
+          // Watched first while the page is being laid out at a new size: what it paints meanwhile places nothing.
+          ...(this.resizing ? { resizedUnseen: true } : {})
         }
         const problem = this.options.problem?.(info.cdpSessionId)
         if (problem) capture.problem = problem

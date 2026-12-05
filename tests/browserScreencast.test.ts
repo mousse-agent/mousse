@@ -205,6 +205,31 @@ describe('the pictures of a watched tab', () => {
     captures.dispose()
   })
 
+  it('a tab first watched while the page is being laid out at a new size: what it paints meanwhile places nothing', async () => {
+    let page = { width: 1280, height: 720, scale: 1, seq: 0 }
+    let layout = { width: 1280, height: 720 }
+    const { cdp, paint } = fakeCdp({ layout: () => layout })
+    const captures = new ViewerCaptures(cdp, { behind: () => false, document: () => 'doc_a', page: () => page })
+    page = { width: 600, height: 1000, scale: 1, seq: 1 }
+    captures.pageResizing()
+    const state = await join(captures, TAB_A, 'w1', { maxWidth: 600 })
+    const first = ask(captures, TAB_A, 'w1', state, { maxWidth: 600 })
+    paint('cdp-a', 'OLD')
+    const old = await after(first)
+    expect(old.picture).toMatchObject({ data: 'OLD@70', spot: { sizeSeq: -1 } })
+    layout = { width: 600, height: 1000 }
+    captures.pageResized()
+    let seen: ViewerUpdate = old
+    let last: ViewerUpdate['picture']
+    for (let tick = 0; tick < 20; tick += 1) {
+      const answered = await after(ask(captures, TAB_A, 'w1', seen, { maxWidth: 600, waitMs: 100 }), 150)
+      if (answered.picture) last = answered.picture
+      seen = answered
+    }
+    expect(last).toMatchObject({ sharp: true, viewport: { width: 600, height: 1000 }, spot: { sizeSeq: 1 } })
+    captures.dispose()
+  })
+
   it('a picture Chromium paints in another shape than the page is never shown stretched: a still at the page’s shape is', async () => {
     /** The start of a JPEG of this size, as Chromium's pictures begin (its frame header names its size). */
     const jpeg = (width: number, height: number) => Buffer.from([0xff, 0xd8, 0xff, 0xc0, 0x00, 0x11, 0x08, height >> 8, height & 255, width >> 8, width & 255, 0x03, 0x01, 0x22, 0x00, 0x02, 0x11, 0x01, 0x03, 0x11, 0x01]).toString('base64')
