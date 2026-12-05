@@ -17,6 +17,9 @@ import { BOT_LARGE_FILE_VERSION, BOT_LARGE_SEND_VERSION } from './remoteFiles'
  * window (`clientType` gui); `this_computer`, its window or its command line. A call that came through Bridge (another
  * computer's routed call) is refused either way, with `forbidden` and `refusal`'s words.
  */
+/** The `bots.chat.send` version from which a bot's computer takes `spoken`; an older one is sent the message without it. */
+export const BOT_SPOKEN_SEND_VERSION = 5
+
 export interface BotMethodCallers {
   callers: 'window' | 'this_computer'
   refusal: string
@@ -140,7 +143,8 @@ export const BOT_METHODS = {
     // 3: `offers` (`BOT_OFFERS_KEY`), set by the sending computer's router: it takes offered messages (`bot_offer`).
     // 4: `offers: 2`, it also reports what becomes of each; and `run` (`BOT_OFFER_RUN_KEY`), the token of a message sent
     // under its chat grant, which the turn's offers carry back.
-    remote: chats(['botId', 'text', 'clientRequestId'], ['replyTo', 'staged', 'sent', 'offers', 'run'], 4)
+    // 5: `spoken`, a voice chat's message: the bot keeps its reply short, to be read aloud (`BOT_SPOKEN_SEND_VERSION`).
+    remote: chats(['botId', 'text', 'clientRequestId'], ['replyTo', 'staged', 'sent', 'offers', 'run', 'spoken'], BOT_SPOKEN_SEND_VERSION)
   },
   // What became of an offered message, from the computer it is for (issue #2490): sent by that computer's router itself,
   // never a window (`fromBot`), and taken only for an offer made for that device.
@@ -272,7 +276,10 @@ export const BOT_METHODS = {
   // `bot:<name>`): it shows in this bot's chat as that bot's and starts a chat turn here that no person started. Use, as
   // any message to the bot. `from`: the sending bot (`{ botId, name, chain }`); `clientRequestId`: the message's id, so
   // a retry is the same message; `since`: when the sender's owner last wrote to it (the repeat guard's start).
-  'bots.botMessage.send': { level: 'use', remote: { ...chats(['botId', 'from', 'message', 'clientRequestId'], ['since']), fromBot: true } },
+  // Version 2 takes a webhook's origin (`webhookRooted`).
+  'bots.botMessage.send': { level: 'use', remote: { ...chats(['botId', 'from', 'message', 'clientRequestId'], ['since', 'webhookRooted'], 2), fromBot: true } },
+  // News for a bot here from the bot of the calling computer it messaged (`BotEngine.receiveRelayNews`).
+  'bots.botMessage.news': { level: 'use', remote: { ...chats(['botId', 'from', 'messageId', 'clientRequestId', 'state', 'text'], ['questions']), fromBot: true } },
   // A message to the bot from a thread's agent on the calling computer, whose person tagged this bot in the message that
   // opened the turn (`thread_send` to `bot:<id>`): a turn in this bot's chat, framed as from that thread, as
   // `message_parent` is. Never a bot's or the owner's message. `thread`: `{ id, title }` there; `clientRequestId`: the

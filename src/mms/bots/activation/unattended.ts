@@ -3,11 +3,12 @@ import type { BotActivationRow } from '../store/BotStore'
 
 /**
  * The chat turns no person started and no person waits on: a wake-up (`wake:`), a thread's notice (`job:`) or message
- * (`threadmsg:`), and another bot's message (`botmsg:`). They may end silently (`[SILENT]`), and while they run the
- * chat shows nothing of them: no typing, working line or streaming words. A question's default answer (`question:`)
- * always says what it went with, so it is not one of them.
+ * (`threadmsg:`), another bot's message (`botmsg:`, also one from the owner's own bot that runs as theirs: it runs
+ * beside the owner's own chat, never in its place) and news from a bot this bot messaged (`botnews:`). They may end silently
+ * (`[SILENT]`), and while they run the chat shows nothing of them: no typing, working line or streaming words. A
+ * question's default answer (`question:`) always says what it went with, so it is not one of them.
  */
-const UNATTENDED_CHAT_KEYS = ['wake:', 'job:', 'botmsg:', THREAD_MESSAGE_KEY_PREFIX] as const
+const UNATTENDED_CHAT_KEYS = ['wake:', 'job:', 'botmsg:', 'botnews:', THREAD_MESSAGE_KEY_PREFIX] as const
 
 export function unattendedChatTurn(row: Pick<BotActivationRow, 'lane' | 'idempotencyKey'>): boolean {
   return row.lane === 'chat' && UNATTENDED_CHAT_KEYS.some((key) => row.idempotencyKey.startsWith(key))

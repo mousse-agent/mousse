@@ -123,13 +123,20 @@ function launchOf<T>(ask: string, row: Record<string, unknown>): OwnerAskLaunch<
   }
 }
 
+/**
+ * The chat rows an owner's ask is saved from: the owner's own message, or the row of a message from one of their own
+ * bots (`BotOwnerBotMark`, `bm_botmsg_…`), which Mousse handles as theirs. Only the engine names the message, and only
+ * the one that started a turn that reads as the owner's (`BotEngine.answeredOwnerMessageOf`).
+ */
+const OWNER_SOURCE = "(kind = 'owner_msg' OR (kind = 'notice' AND source_key LIKE 'bm:bm!_botmsg!_%' ESCAPE '!'))"
+
 /** The chat message and its durable item are fixed before a tool can reserve an effect. */
 export class OwnerAsks {
   constructor(private readonly store: BotStore) {}
 
   save(botId: string, messageId: string, activationId: string, texts: readonly string[], memory: BotMemoryStore, limit?: PermissionMode) {
     const source = this.store.get(
-      "SELECT seq FROM bot_journal WHERE bot_id = ? AND source_key = ? AND kind = 'owner_msg' AND redacted_at IS NULL",
+      `SELECT seq FROM bot_journal WHERE bot_id = ? AND source_key = ? AND ${OWNER_SOURCE} AND redacted_at IS NULL`,
       botId, `bm:${messageId}`
     )?.seq
     if (typeof source !== 'number') throw new Error("The owner's message is unavailable. No work started.")
@@ -158,7 +165,7 @@ export class OwnerAsks {
    */
   autoSave(botId: string, messageId: string, activationId: string, request: string, label: string, memory: BotMemoryStore, limit?: PermissionMode): string {
     const source = this.store.get(
-      "SELECT seq FROM bot_journal WHERE bot_id = ? AND source_key = ? AND kind = 'owner_msg' AND redacted_at IS NULL",
+      `SELECT seq FROM bot_journal WHERE bot_id = ? AND source_key = ? AND ${OWNER_SOURCE} AND redacted_at IS NULL`,
       botId, `bm:${messageId}`
     )?.seq
     if (typeof source !== 'number') throw new Error("The owner's message is unavailable. No work started.")
