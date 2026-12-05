@@ -1057,6 +1057,59 @@ describe('Lives on: a new bot made on another computer', () => {
     expect(creates()[0]![1]).toMatchObject({ node: 'nod_server', slots: { talk: SONNET, light: SONNET, medium: SONNET, hard: SONNET } })
   })
 
+  it('back online, the computer picked is read again before Create bot or Ctrl+Enter sends anything: its models may have changed', async () => {
+    fake.remoteComputers = [{ node: 'nod_laptop', name: 'Laptop' }]
+    choicesByComputer()
+    await open([])
+    await toRunsOn('Sort my inbox.')
+    await onLaptop()
+    await click(nextButton())
+    expect(stepNow()).toBe('devices')
+    await act(async () => { useBotsStore.setState({ remoteComputers: [{ node: 'nod_laptop', name: 'Laptop', offline: true }] }) })
+    await settle()
+    // Back, with its read still on its way: the picks from before still show, and nothing is sent.
+    const read = deferred<never>()
+    vi.mocked(fake.client.modelChoices).mockImplementationOnce(() => read.promise)
+    await act(async () => { useBotsStore.setState({ remoteComputers: [{ node: 'nod_laptop', name: 'Laptop' }] }) })
+    await settle()
+    expect(createButton()?.disabled).toBe(true)
+    await keyDown(dialog()!.querySelector('form')!, { key: 'Enter', ctrlKey: true })
+    await settle()
+    expect(creates()).toEqual([])
+    await act(async () => read.resolve({ models: [], providers: provider('Laptop', 'opus'), computer: 'this_computer', computers: [{ id: 'this_computer', name: 'Laptop' }], reachOnCreate: true,
+      devices: [{ node: 'nod_desk', name: 'Desk', kind: 'computer', caller: true }, { node: 'nod_pocket', name: 'Pocket', kind: 'phone' }] } as never))
+    await settle()
+    expect(createButton()?.disabled).toBe(false)
+    await click(createButton())
+    await settle()
+    expect(creates()[0]![1]).toMatchObject({ node: 'nod_laptop', slots: { talk: OPUS } })
+  })
+
+  it('the laptop, another computer, then the laptop again: Ctrl+Enter sends nothing until the laptop\'s models are read again', async () => {
+    fake.remoteComputers = [{ node: 'nod_laptop', name: 'Laptop' }, { node: 'nod_server', name: 'Server' }]
+    choicesByComputer()
+    await open([])
+    await toRunsOn('Sort my inbox.')
+    await onLaptop()
+    const server = deferred<never>(), laptopAgain = deferred<never>()
+    vi.mocked(fake.client.modelChoices).mockImplementationOnce(() => server.promise).mockImplementationOnce(() => laptopAgain.promise)
+    await click(livesOn()!)
+    await pickOption('Server')
+    await click(livesOn()!)
+    await pickOption('Laptop')
+    await settle()
+    await keyDown(dialog()!.querySelector('form')!, { key: 'Enter', ctrlKey: true })
+    await settle()
+    expect(creates()).toEqual([])
+    await act(async () => laptopAgain.resolve({ models: [], providers: provider('Laptop', 'opus'), computer: 'this_computer', computers: [{ id: 'this_computer', name: 'Laptop' }] } as never))
+    await settle()
+    await pickBoth('Opus')
+    await keyDown(dialog()!.querySelector('form')!, { key: 'Enter', ctrlKey: true })
+    await settle()
+    expect(creates()).toHaveLength(1)
+    expect(creates()[0]![1]).toMatchObject({ node: 'nod_laptop', slots: { talk: OPUS, medium: OPUS } })
+  })
+
   it('an older read of the same computer that fails after a newer one answered does not say it didn\'t answer', async () => {
     fake.remoteComputers = [{ node: 'nod_laptop', name: 'Laptop' }]
     const older = deferred<never>()
@@ -1103,14 +1156,16 @@ describe('A create the other computer did not confirm (#2746)', () => {
     ? { models: [], providers: provider('Laptop', 'opus'), computer: 'this_computer', computers: [{ id: 'this_computer', name: 'Laptop' }] }
     : { models: [], providers: provider('Desk', 'sonnet'), computer: 'this_computer', computers: [{ id: 'this_computer', name: 'Desk' }] }) as never)
   const sentNote = () => dialog()?.querySelector('[data-testid="bot-new-sent"]')?.textContent
+  /** What New bot shows was sent, by row. */
+  const sentRows = () => Object.fromEntries([...(dialog()?.querySelectorAll('.bot-new-sent-summary .bot-new-row') ?? [])].map((row) => [row.querySelector('dt')!.textContent, row.querySelector('dd')!.textContent]))
   const sentCalls = () => vi.mocked(fake.client.create).mock.calls.map(([input]) => input)
   /** The laptop's answer is lost with the create on its way, and the laptop goes offline. */
   const lostOnce = () => vi.mocked(fake.client.create).mockImplementationOnce(async () => {
     fake.remoteComputers = [{ ...LAPTOP, offline: true }]
     throw Object.assign(new Error('Laptop went offline before it confirmed this. It may have happened; check when it is back.'), { code: 'outcome_uncertain' })
   })
-  /** New bot on the laptop, every field filled in, sent once and not confirmed. */
-  async function sentUnconfirmed() {
+  /** New bot on the laptop, every field filled in, sent once and not confirmed (`lose`: how; `before`: just before it goes). */
+  async function sentUnconfirmed(lose: () => void = lostOnce, before?: () => void) {
     fake.remoteComputers = [LAPTOP]
     choicesByComputer()
     await open([])
@@ -1121,7 +1176,8 @@ describe('A create the other computer did not confirm (#2746)', () => {
     await settle()
     await pick('Talk', 'Opus')
     await pick('Work', 'Opus')
-    lostOnce()
+    lose()
+    before?.()
     await click(createButton())
     await settle()
   }
@@ -1129,19 +1185,18 @@ describe('A create the other computer did not confirm (#2746)', () => {
   beforeEach(() => { setNewBotRecheckForTests({ everyMs: 5, forMs: 400 }) })
   afterEach(() => { setNewBotRecheckForTests(null) })
 
-  it('says so on the step it was sent from, keeps what was sent through draft changes and closing, and sends exactly that again once the computer is back', async () => {
+  it('says so with what was sent, keeps it through draft changes and closing, and sends exactly that again once the computer is back', async () => {
     await sentUnconfirmed()
     const [first] = sentCalls()
     expect(first).toMatchObject({ node: 'nod_laptop', name: 'Garden', description: 'Remind me to water the plants.', slots: { talk: OPUS, light: OPUS, medium: OPUS, hard: OPUS } })
-    // The last step says it, and its button asks again instead of making a bot; nothing is made on this computer.
-    expect(stepNow()).toBe('runsOn')
+    // It says so, with what was sent in place of the steps, and its button asks again instead of making a bot.
+    expect(stepNow()).toBe('sent')
+    expect(stepLabels()).toEqual([])
+    expect(sentRows()).toMatchObject({ Name: 'Garden', 'What it does': 'Remind me to water the plants.', 'Lives on': 'Laptop', Talk: expect.stringContaining('Opus'), Work: expect.stringContaining('Opus') })
     expect(sentNote()).toBe('Laptop didn’t confirm the new bot, so it may already be there. Mousse asks again once Laptop answers.')
     expect(createButton()).toBeUndefined()
     expect(buttonNamed('Try again')?.disabled).toBe(false)
     expect(useChatsStore.getState().activeBotId).toBeNull()
-    // It stays on that step: the others can't change what is sent again.
-    await click(stepTab('Look'))
-    expect(stepNow()).toBe('runsOn')
     // Whatever changes meanwhile (the draft, the computers, their models) is not what is sent again.
     await act(async () => {
       useBotsStore.getState().setNewBotDraft({ name: 'Other', description: 'Something else.', node: null, slots: null, devices: ['nod_pocket'] })
@@ -1200,15 +1255,102 @@ describe('A create the other computer did not confirm (#2746)', () => {
     expect(useChatsStore.getState().activeBotId).toBe('new1')
   })
 
-  it('asked again and refused for its model: an ordinary refusal on Runs on, which the owner can fix', async () => {
-    await sentUnconfirmed()
-    fake.remoteComputers = [LAPTOP]
-    vi.mocked(fake.client.create).mockRejectedValueOnce(Object.assign(new Error('That model isn’t available now.'), { code: 'model_unavailable' }))
+  // The bridge's own codes for a request to this computer's service that failed in transit (requestErrors.ts).
+  it.each(['service_timeout', 'service_connection_lost'])('a create that failed with %s on the way is unconfirmed, not an ordinary failure', async (code) => {
+    // The laptop stays offline, so nothing asks again before the assertions.
+    await sentUnconfirmed(() => vi.mocked(fake.client.create).mockImplementationOnce(async () => {
+      fake.remoteComputers = [{ ...LAPTOP, offline: true }]
+      throw Object.assign(new Error('Mousse stopped answering.'), { code })
+    }))
+    expect(sentNote()).toContain('Laptop didn’t confirm the new bot')
+    expect(useBotsStore.getState().newBotSent?.clientRequestId).toBe(sentCalls()[0]!.clientRequestId)
+  })
+
+  it.each(['by itself', 'with Try again'])('asked again %s and refused for its model: back on Runs on with that computer\'s models read again, so another can be picked', async (how) => {
+    // The laptop stays online throughout: only the answer was lost. With Try again, nothing asks by itself first.
+    if (how === 'with Try again') setNewBotRecheckForTests({ everyMs: 10_000, forMs: 20_000 })
+    let reads = 0
+    await sentUnconfirmed(() => vi.mocked(fake.client.create).mockRejectedValueOnce(Object.assign(new Error('No answer'), { code: 'outcome_uncertain' })), () => {
+      // From this create on, the laptop offers Sonnet, not Opus, and refuses the request asked again for it.
+      vi.mocked(fake.client.create).mockRejectedValueOnce(Object.assign(new Error('That model isn’t available now.'), { code: 'model_unavailable' }))
+      vi.mocked(fake.client.modelChoices).mockImplementation(async (node?: string) => ({ models: [], providers: provider(node === 'nod_laptop' ? 'Laptop' : 'Desk', 'sonnet'), computer: 'this_computer', computers: [{ id: 'this_computer', name: 'Laptop' }] }) as never)
+      reads = vi.mocked(fake.client.modelChoices).mock.calls.length
+    })
+    if (how === 'with Try again') await click(buttonNamed('Try again'))
     await until(() => sentCalls().length === 2 && useBotsStore.getState().newBotSent === null)
     await settle()
     expect(dialog()!.querySelector('[role="alert"]')?.textContent).toBe('That model isn’t available now.')
-    expect(buttonNamed('Create bot')).toBeDefined()
+    expect(stepNow()).toBe('runsOn')
     expect(livesOn()?.textContent).toContain('Laptop')
+    expect(vi.mocked(fake.client.modelChoices).mock.calls.slice(reads)).toContainEqual(['nod_laptop'])
+    await pick('Talk', 'Sonnet')
+    await pick('Work', 'Sonnet')
+    await click(createButton())
+    await settle()
+    expect(sentCalls()[2]).toMatchObject({ node: 'nod_laptop', slots: { talk: { model: 'sonnet' }, medium: { model: 'sonnet' } } })
+  })
+
+  it('reopened while that computer is offline: the summary shows what was sent from the last step, devices too, and a later offer does not change it', async () => {
+    fake.remoteComputers = [LAPTOP]
+    vi.mocked(fake.client.modelChoices).mockImplementation(async (node?: string) => (node === 'nod_laptop'
+      ? { models: [], providers: provider('Laptop', 'opus'), computer: 'this_computer', computers: [{ id: 'this_computer', name: 'Laptop' }], reachOnCreate: true, devices: [{ node: 'nod_pocket', name: 'Pocket', kind: 'phone' }] }
+      : { models: [], providers: provider('Desk', 'sonnet'), computer: 'this_computer', computers: [{ id: 'this_computer', name: 'Desk' }] }) as never)
+    await open([])
+    await fillIn()
+    await click(nextButton())
+    await click(livesOn()!)
+    await pickOption('Laptop')
+    await settle()
+    await pick('Talk', 'Opus')
+    await pick('Work', 'Opus')
+    await click(nextButton())
+    expect(stepNow()).toBe('devices')
+    await click(dialog()!.querySelector<HTMLElement>('[role="switch"][aria-label^="Pocket reaches"]')!)
+    lostOnce()
+    await click(createButton())
+    await settle()
+    const [first] = sentCalls()
+    await click(dialog()!.querySelector<HTMLElement>('[aria-label="Close"]')!)
+    await act(async () => useBotsStore.setState({ remoteComputers: [{ ...LAPTOP, offline: true }] }))
+    await act(async () => useBotsStore.getState().openNewBot())
+    await settle()
+    expect(sentRows()).toMatchObject({ 'Lives on': 'Laptop', Devices: 'This computer and 1 other device' })
+    expect(sentRows().Talk).toContain('pus')
+    // Back, offering Sonnet only: its read changes the draft's rows, not what was sent or what is shown.
+    vi.mocked(fake.client.modelChoices).mockImplementation(async () => ({ models: [], providers: provider('Laptop', 'sonnet'), computer: 'this_computer', computers: [{ id: 'this_computer', name: 'Laptop' }] }) as never)
+    await act(async () => useBotsStore.setState({ remoteComputers: [LAPTOP] }))
+    await settle()
+    expect(sentRows().Talk).toContain('opus')
+    await click(buttonNamed('Try again'))
+    await settle()
+    expect(sentCalls()[1]).toEqual(first)
+    expect(first).toMatchObject({ slots: { talk: OPUS }, access: { mode: 'chosen', nodes: ['nod_pocket'] } })
+  })
+
+  it('a model menu left open closes once Create bot sends, and stays closed once the create is unconfirmed', async () => {
+    fake.remoteComputers = [LAPTOP]
+    choicesByComputer()
+    await open([])
+    await fillIn()
+    await click(nextButton())
+    await click(livesOn()!)
+    await pickOption('Laptop')
+    await settle()
+    await pick('Talk', 'Opus')
+    await pick('Work', 'Opus')
+    const pending = deferred<never>()
+    vi.mocked(fake.client.create).mockImplementationOnce(() => pending.promise)
+    await click(rowPicker('Talk')!)
+    expect(document.querySelectorAll('[role="option"]').length).toBeGreaterThan(0)
+    await keyDown(dialog()!.querySelector('form')!, { key: 'Enter', ctrlKey: true })
+    expect(sentCalls()).toHaveLength(1)
+    expect(document.querySelectorAll('[role="option"]')).toHaveLength(0)
+    const rows = useBotsStore.getState().newBotDraft.slots
+    await act(async () => { fake.remoteComputers = [{ ...LAPTOP, offline: true }]; pending.reject(Object.assign(new Error('No answer'), { code: 'outcome_uncertain' })) })
+    await settle()
+    expect(useBotsStore.getState().newBotDraft.slots).toBe(rows)
+    expect(document.querySelectorAll('[role="option"]')).toHaveLength(0)
+    expect(sentRows().Talk).toContain('Opus')
   })
 
   it('Make a new request: the draft can change, says the first may still have made a bot, and the next create is a new request', async () => {
@@ -1231,12 +1373,18 @@ describe('A create the other computer did not confirm (#2746)', () => {
     expect(useChatsStore.getState().activeBotId).toBe('new1')
   })
 
-  it('a list that answers after the wait ran out sends nothing: the wait ends on time', async () => {
+  it('a list still on its way when the wait runs out sends nothing when it answers: the wait ends on time', async () => {
     setNewBotRecheckForTests({ everyMs: 5, forMs: 60 })
-    await sentUnconfirmed()
-    // Every list from here hangs until after the wait.
+    // Every list from just before the create hangs, so the first check is on its way when the wait ends.
     const slow = deferred<{ bots: never[]; computers: typeof LAPTOP[] }>()
-    vi.mocked(fake.client.remoteList).mockImplementation(() => slow.promise)
+    let lists = 0
+    await sentUnconfirmed(lostOnce, () => {
+      lists = vi.mocked(fake.client.remoteList).mock.calls.length
+      vi.mocked(fake.client.remoteList).mockImplementation(() => slow.promise)
+    })
+    expect(useBotsStore.getState().newBotSent?.phase).toBe('waiting')
+    // The refresh after the failure asks once; the check asks again and waits.
+    await until(() => vi.mocked(fake.client.remoteList).mock.calls.length >= lists + 2)
     await until(() => useBotsStore.getState().newBotSent?.phase === 'unresolved')
     expect(sentNote()).toContain('Try again asks with the same request')
     // The laptop answers that list at last: still nothing is sent by itself.
@@ -1293,6 +1441,59 @@ describe('A create the other computer did not confirm (#2746)', () => {
       // B is a New bot for B again, with B's words.
       expect(textNow()).toBe('Summarise my mail for B.')
       expect(stepNow()).toBe('about')
+    })
+
+    // A's create is still on its way when A's New bot goes (the pane changed) and B's opens.
+    it.each(['is confirmed', 'is not confirmed, then is with Try again'])('B opened while A\'s create is on its way keeps A\'s words until it %s, then takes its own', async (outcome) => {
+      const onA = vi.fn(), onB = vi.fn()
+      fake.remoteComputers = [LAPTOP]
+      choicesByComputer()
+      await act(async () => useChatsStore.getState().activate('p1'))
+      await mountFor('Water the plants for A.', onA)
+      await click(nextButton())
+      await click(livesOn()!)
+      await pickOption('Laptop')
+      await settle()
+      await pick('Talk', 'Opus')
+      await pick('Work', 'Opus')
+      const pending = deferred<never>()
+      vi.mocked(fake.client.create).mockImplementationOnce(() => pending.promise)
+      await click(createButton())
+      await act(async () => root.render(null))
+      await mountFor('Summarise my mail for B.', onB)
+      expect(textNow()).toBe('Water the plants for A.')
+      if (outcome === 'is confirmed') {
+        await act(async () => pending.resolve({ id: 'madeA', name: 'Plants', description: 'Water the plants for A.', look: { colour: 'teal', accessory: 'cap' }, state: 'idle', stateText: '', unread: 0, createdAt: '2026-12-05T06:00:00.000Z' } as never))
+      } else {
+        await act(async () => { fake.remoteComputers = [{ ...LAPTOP, offline: true }]; pending.reject(Object.assign(new Error('No answer'), { code: 'outcome_uncertain' })) })
+        await settle()
+        expect(sentRows()).toMatchObject({ 'What it does': 'Water the plants for A.' })
+        expect(textNow()).toBe('Water the plants for A.')
+        fake.remoteComputers = [LAPTOP]
+        await click(buttonNamed('Try again'))
+      }
+      await settle()
+      expect(textNow()).toBe('Summarise my mail for B.')
+      expect(stepNow()).toBe('about')
+      expect(onB).not.toHaveBeenCalled()
+    })
+
+    it('App\'s New bot opened after A\'s closed: A\'s bot confirmed from there is listed, and App\'s New bot stays open, ready for a new bot', async () => {
+      const onA = vi.fn()
+      await sentForA(onA)
+      await act(async () => root.render(null))
+      await act(async () => root.render(createElement(NewBotDialogHost)))
+      await act(async () => useBotsStore.getState().openNewBot())
+      expect(sentNote()).toContain('Laptop didn’t confirm the new bot')
+      fake.remoteComputers = [LAPTOP]
+      await click(buttonNamed('Try again'))
+      await settle()
+      expect(useBotsStore.getState().bots.map((bot) => bot.id)).toContain('new1')
+      expect(onA).not.toHaveBeenCalled()
+      expect(useChatsStore.getState().activeBotId).toBeNull()
+      expect(dialog()).not.toBeNull()
+      expect(sentNote()).toBeUndefined()
+      expect(stepNow()).toBe('look')
     })
 
     it('A\'s New bot still open: the bot confirmed by itself once the laptop is back is handed to A, once', async () => {

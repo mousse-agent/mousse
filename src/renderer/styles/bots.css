@@ -595,9 +595,11 @@ button.bot-image:focus-visible > img { opacity: 0.82; }
 .bot-new-step .bot-look-picker { margin-bottom: 0; }
 .chat-dialog .bot-new-step .bot-new-text { flex: 1; min-height: 76px; }
 .chat-dialog .bot-new-error { margin: auto 0 0; padding-top: 10px; }
-/* The steps' fields, greyed together while an unconfirmed create waits, laid out as if the fieldset were not there. */
-.bot-new-fields { display: contents; }
-.bot-new-fields:disabled > * { opacity: .6; }
+/* An unconfirmed create's summary: what was sent, read only, one row each, value on the right, cut to one line. */
+.bot-new-sent-summary { margin: 0; font-size: 12.5px; }
+.bot-new-sent-summary .bot-new-row { min-height: 30px; }
+.bot-new-sent-summary dt { color: var(--text-secondary); flex: none; }
+.bot-new-sent-summary dd { margin: 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-primary); }
 /* New bot's notes (an unconfirmed create, why Create bot waits, an error) sit together under the step, above its buttons. */
 .bot-new-notes { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; padding-top: 10px; }
 .bot-new-notes:empty { display: none; }

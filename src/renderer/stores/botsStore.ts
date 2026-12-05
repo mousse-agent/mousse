@@ -166,8 +166,14 @@ export interface NewBotSent {
   from?: string
 }
 
-/** Failures that leave open whether the create was carried out: it may have made the bot. */
-const UNCONFIRMED_CREATE = new Set(['outcome_uncertain', 'deadline_exceeded', 'timeout', 'cancelled', 'workspace_connection_lost'])
+/** App's own New bot, however often it opens (`create`'s `from`); each one opened for an automation has its own. */
+export const NEW_BOT_HOST = 'new-bot'
+/**
+ * Failures that leave open whether the create was carried out: it may have made the bot. `service_timeout` and
+ * `service_connection_lost` are how a window's request to this computer's service fails in transit; asking again with
+ * the same request id is safe even when it never left (`Not connected`).
+ */
+const UNCONFIRMED_CREATE = new Set(['outcome_uncertain', 'deadline_exceeded', 'timeout', 'cancelled', 'workspace_connection_lost', 'service_timeout', 'service_connection_lost'])
 /** Refusals of the request itself by the service that would make the bot: no bot was made for it. */
 const REFUSED_CREATE = new Set(['invalid_params', 'bot_invalid', 'model_unavailable'])
 /** How often an unconfirmed create checks whether its computer answers again, and for how long, before asking once more. */
@@ -220,6 +226,10 @@ interface BotsState {
   newBotSent: NewBotSent | null
   /** An unconfirmed create the owner set aside to make a new one: New bot says it may still have made a bot. */
   newBotEarlier: { where: string | null } | null
+  /** A create is on its way (sent, or asked again): New bot opened for something else waits for it before it takes its own words. */
+  newBotSending: boolean
+  /** How many creates were refused so far: New bot reads its choices again after each (a model gone, say). */
+  newBotRefusals: number
   aboutOpen: boolean
   /** About brings this part into view once it opens: Pick a model's rows. */
   aboutFocus: 'runs-on' | null
@@ -648,7 +658,13 @@ export const useBotsStore = create<BotsState>((set, get) => {
   const sendCreate = (input: NewBotCreateInput, clientRequestId: string, again: NewBotSent | null, from?: string): Promise<BotSummary | null> => {
     const owner = epoch
     stopRecheck()
-    set({ busy: true, error: null, errorBotId: null, ...(again ? { newBotSent: withoutLastError({ ...again, phase: 'checking' }) } : {}) })
+    set({ busy: true, newBotSending: true, error: null, errorBotId: null, ...(again ? { newBotSent: withoutLastError({ ...again, phase: 'checking' }) } : {}) })
+    // A refusal New bot can fix: on the step that fixes it, with its choices read again (the shared way for Create bot,
+    // Try again and the ask that runs by itself).
+    const refused = (cause: unknown) => set((state) => ({
+      newBotSent: null, newBotRefusals: state.newBotRefusals + 1, error: createFailureText(cause), errorBotId: null, busy: false, newBotSending: false,
+      newBotDraft: { ...state.newBotDraft, step: newBotStepForFailure(cause, state.newBotDraft.step) }
+    }))
     const operation = (async () => {
       try {
         const made = await bots().create({ ...input, clientRequestId })
@@ -658,10 +674,13 @@ export const useBotsStore = create<BotsState>((set, get) => {
         const bot: BotSummary = input.node && !made.lives ? { ...made, lives: { node: input.node, name: there?.name ?? again?.where ?? 'the other computer', level: 'full' } } : made
         pendingCreate = undefined
         created.add(bot.id)
-        // Read before the dialog can close: only the New bot it was sent from, if still open, is handed it.
-        const hand = again?.from ? confirmed.get(again.from) : undefined
-        set((state) => ({ bots: replaceBot(state.bots, bot), busy: false, newBotOpen: false, newBotDraft: EMPTY_NEW_BOT, newBotSent: null, newBotEarlier: null }))
-        hand?.(bot)
+        // Read before the dialog can close: only the New bot it was sent from, if still open, is handed it, and only App's
+        // own New bot closes for it; one opened since for something else stays open, its request now settled.
+        const origin = again ? again.from : from
+        const hand = origin ? confirmed.get(origin) : undefined
+        const closes = origin === undefined || origin === NEW_BOT_HOST
+        set((state) => ({ bots: replaceBot(state.bots, bot), busy: false, newBotSending: false, newBotOpen: closes ? false : state.newBotOpen, newBotDraft: EMPTY_NEW_BOT, newBotSent: null, newBotEarlier: null }))
+        if (again) hand?.(bot)
         return bot
       } catch (cause) {
         if (owner !== epoch) return null
@@ -670,19 +689,19 @@ export const useBotsStore = create<BotsState>((set, get) => {
           // The bot's computer read this request and refused it: no bot was made for it, then or now. From here it is an
           // ordinary refusal, and the same words sent again keep the request id.
           pendingCreate = { key: JSON.stringify(input), clientRequestId }
-          set((state) => ({ newBotSent: null, error: createFailureText(cause), errorBotId: null, busy: false, newBotDraft: { ...state.newBotDraft, step: newBotStepForFailure(cause, state.newBotDraft.step) } }))
+          refused(cause)
         } else if (again) {
           // No answer again, offline again, or refused before it was read (access lowered meanwhile): the first request
           // is still unknown. Only Try again asks next.
           const lastError = UNCONFIRMED_CREATE.has(code) ? undefined : errorText(cause)
-          set({ newBotSent: { ...withoutLastError(again), phase: 'unresolved', ...(lastError ? { lastError } : {}) }, busy: false })
+          set({ newBotSent: { ...withoutLastError(again), phase: 'unresolved', ...(lastError ? { lastError } : {}) }, busy: false, newBotSending: false })
         } else if (UNCONFIRMED_CREATE.has(code)) {
           pendingCreate = undefined
           const where = input.node ? (get().remoteComputers.find((computer) => computer.node === input.node)?.name ?? 'The other computer') : null
-          set({ newBotSent: { input, clientRequestId, where, phase: 'waiting', until: Date.now() + newBotRecheck.forMs, ...(from ? { from } : {}) }, busy: false })
+          set({ newBotSent: { input, clientRequestId, where, phase: 'waiting', until: Date.now() + newBotRecheck.forMs, ...(from ? { from } : {}) }, busy: false, newBotSending: false })
           watchSent(owner)
         } else {
-          set((state) => ({ error: createFailureText(cause), errorBotId: null, busy: false, newBotDraft: { ...state.newBotDraft, step: newBotStepForFailure(cause, state.newBotDraft.step) } }))
+          refused(cause)
         }
         // An answer that never came may still have made the bot: the list shows it if so.
         void get().refresh()
@@ -788,7 +807,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
 
   return {
     profileId: null, bots: [], remoteComputers: [], allComputers: [], loaded: false, chats: {}, chatLoad: {}, live: {}, activity: {}, statuses: {}, pending: {}, details: {}, happy: {}, drafts: {}, attachments: {}, references: {}, replyingTo: {},
-    reactionsMissing: false, snoozeMissing: false, questionsMissing: false, error: null, errorBotId: null, busy: false, newBotOpen: false, newBotDraft: EMPTY_NEW_BOT, newBotSent: null, newBotEarlier: null, aboutOpen: false, aboutFocus: null, dialog: null,
+    reactionsMissing: false, snoozeMissing: false, questionsMissing: false, error: null, errorBotId: null, busy: false, newBotOpen: false, newBotDraft: EMPTY_NEW_BOT, newBotSent: null, newBotEarlier: null, newBotSending: false, newBotRefusals: 0, aboutOpen: false, aboutFocus: null, dialog: null,
     memory: {}, memoryError: {}, memoryOpen: null, memoryEditMissing: false, notes: {}, modelInfo: {}, talkUsage: {}, modelRows: {}, marks: {}, filter: DEFAULT_BOT_FILTER,
 
     activate(profileId) {
@@ -810,7 +829,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
       resetRemotePictures()
       clearBotLiveReplies()
       set({ profileId, bots: [], remoteComputers: [], allComputers: [], loaded: false, chats: {}, chatLoad: {}, live: {}, activity: {}, statuses: {}, pending: {}, details: {}, happy: {}, drafts: {}, attachments: {}, references: {}, replyingTo: {},
-        reactionsMissing: false, snoozeMissing: false, questionsMissing: false, error: null, errorBotId: null, busy: false, newBotOpen: false, newBotDraft: EMPTY_NEW_BOT, newBotSent: null, newBotEarlier: null, aboutOpen: false, aboutFocus: null, dialog: null,
+        reactionsMissing: false, snoozeMissing: false, questionsMissing: false, error: null, errorBotId: null, busy: false, newBotOpen: false, newBotDraft: EMPTY_NEW_BOT, newBotSent: null, newBotEarlier: null, newBotSending: false, newBotRefusals: 0, aboutOpen: false, aboutFocus: null, dialog: null,
     memory: {}, memoryError: {}, memoryOpen: null, memoryEditMissing: false, notes: {}, modelInfo: {}, talkUsage: {}, modelRows: {}, marks: {}, filter: DEFAULT_BOT_FILTER })
       marksInFlight = 0
       listShown = false
