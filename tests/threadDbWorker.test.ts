@@ -1,10 +1,12 @@
 import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { build } from 'esbuild'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { getThreadDbWorkerBuildOptions } from '../scripts/build-cli.mjs'
 import { ThreadDbClient, WORKER_BACKOFF_CODE } from '../src/mms/data/threadDb/threadDbClient'
+import { THREAD_DB_FORMAT } from '../src/mms/data/threadDb/threadDbEngine'
 import { ThreadDbStore } from '../src/mms/data/threadDb/threadDbStore'
 import type { ChatMessage } from '../src/shared/types'
 
@@ -27,6 +29,30 @@ describe('thread database workers', () => {
   afterAll(async () => {
     await client.close()
     rmSync(out, { recursive: true, force: true })
+  })
+
+  it('creates a valid incremental-vacuum database and preserves it on a second create', async () => {
+    const { mkdirSync } = await import('node:fs')
+    const folder = join(out, 'create')
+    mkdirSync(folder)
+    const created = client.callSync('create', folder)
+    const db = new DatabaseSync(join(folder, 'thread.db'), { readOnly: true })
+    try {
+      expect(db.prepare('PRAGMA auto_vacuum').get()?.auto_vacuum).toBe(2) // INCREMENTAL
+      expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(THREAD_DB_FORMAT)
+      expect(db.prepare('PRAGMA quick_check').get()?.quick_check).toBe('ok')
+    } finally {
+      db.close()
+    }
+
+    const store = new ThreadDbStore(client)
+    expect(store.load(folder).messages).toEqual([])
+    const message: ChatMessage = { id: 'saved', role: 'user', content: 'keep this', timestamp: 't' }
+    expect(store.save(folder, { messages: [message] }).inserted).toBe(1)
+    const saved = await client.call('load', folder)
+    expect(saved.info.dbId).toBe(created.dbId)
+    expect(client.callSync('create', folder)).toEqual(saved.info)
+    expect(await client.call('load', folder)).toEqual(saved)
   })
 
   it('runs saves synchronously and reads off the event loop', async () => {
