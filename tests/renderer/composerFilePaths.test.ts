@@ -343,6 +343,23 @@ describe('a file picked from outside the thread folder, sent as a copy kept with
     expect(threads.discardAttachmentCopy).toHaveBeenCalledWith(copy)
   })
 
+  it('removes the copy kept for the first file when a later file of the message cannot be attached', async () => {
+    const notes = new File(['notes'], 'notes.txt', { type: 'text/plain' })
+    threads.attachmentPath = vi.fn(async (file: File) => {
+      if (file === notes) throw new Error("Error invoking remote method 'attachments:stage': Error: The computer has no room for these files.")
+      return copy
+    })
+    await mount()
+    expect(await paste([clip])).toBe(true)
+    expect(await paste([notes])).toBe(true)
+    await type('look')
+    await pressEnter()
+    expect(threads.attachmentPath).toHaveBeenCalledTimes(2)
+    expect(orchestrator.sendToThread).not.toHaveBeenCalled()
+    expect(host.textContent).toContain('The computer has no room for these files.')
+    expect(threads.discardAttachmentCopy).toHaveBeenCalledWith(copy)
+  })
+
   it("leaves a pasted file's temporary file alone when the send is refused", async () => {
     ownPath = () => ''
     orchestrator.sendToThread = vi.fn(async () => { throw Object.assign(new Error('Thread not found'), { code: 'thread_not_found' }) })

@@ -34,7 +34,7 @@ export function fileAttachments<T extends ComposerFile>(files: readonly T[]): T[
 /**
  * Each path-sent file's path on this computer, by attached id: its own path when it has one (dropped, picked, or
  * given back with a path), else a temporary copy written for the thread. Throws with a line to show when a file
- * can't be staged.
+ * can't be staged, after removing the copies it kept for the files before it.
  */
 export async function composerFilePaths(files: readonly ComposerFile[], threadId: string | null | undefined): Promise<Map<string, string>> {
   const pending = fileAttachments(files)
@@ -49,6 +49,8 @@ export async function composerFilePaths(files: readonly ComposerFile[], threadId
     try {
       paths.set(attached.id, await stagedPath(attached.file, threadId ?? null))
     } catch (error) {
+      // The message does not go: the copies kept for the files before this one are removed again.
+      discardComposerCopies(pending, threadId, paths)
       throw new Error(ipcErrorLine(error) || `${attached.file.name} couldn't be attached.`)
     }
   }
