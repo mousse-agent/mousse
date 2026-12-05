@@ -162,6 +162,8 @@ export interface NewBotSent {
   until: number
   /** Why asking again failed when the failure says nothing about the first request (offline again, refused for access). */
   lastError?: string
+  /** The New bot it was sent from (`create`'s `from`): only that one, while it is open, is handed the bot once confirmed. */
+  from?: string
 }
 
 /** Failures that leave open whether the create was carried out: it may have made the bot. */
@@ -333,7 +335,7 @@ interface BotsState {
    * computer (New bot's "Lives on"), where this one has Full bot access. While a create is unconfirmed (`newBotSent`),
    * it asks again with that one instead, whatever `input` says.
    */
-  create(input: NewBotCreateInput): Promise<BotSummary | null>
+  create(input: NewBotCreateInput, from?: string): Promise<BotSummary | null>
   /** Asks again with the unconfirmed create, exactly as it was sent, to the same computer. */
   retryCreate(): Promise<BotSummary | null>
   /** Sets the unconfirmed create aside so the draft can be changed and sent as a new request, which may make a second bot. */
@@ -417,6 +419,16 @@ let pendingCreate: { key: string; clientRequestId: string } | undefined
 let createOperation: Promise<BotSummary | null> | undefined
 /** The next check of whether an unconfirmed create's computer answers again. */
 let recheckTimer: ReturnType<typeof setTimeout> | undefined
+/** Each open New bot's hand for a bot confirmed by asking again, by its `from`: a create goes back only where it was sent from. */
+const confirmed = new Map<string, (bot: BotSummary) => void>()
+/**
+ * While a New bot is open, it is handed the bot when a create it sent, and was not confirmed, is confirmed by asking
+ * again (Try again, or by itself). Returns the way to stop, for closing or unmounting.
+ */
+export function onNewBotConfirmed(from: string, hand: (bot: BotSummary) => void): () => void {
+  confirmed.set(from, hand)
+  return () => { if (confirmed.get(from) === hand) confirmed.delete(from) }
+}
 function stopRecheck(): void {
   if (recheckTimer !== undefined) clearTimeout(recheckTimer)
   recheckTimer = undefined
@@ -633,7 +645,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
    * Sends a create with its request id: the first time (`again` null), or once more as the unconfirmed one (`again`),
    * which is never rebuilt from the draft, the computers or their models.
    */
-  const sendCreate = (input: NewBotCreateInput, clientRequestId: string, again: NewBotSent | null): Promise<BotSummary | null> => {
+  const sendCreate = (input: NewBotCreateInput, clientRequestId: string, again: NewBotSent | null, from?: string): Promise<BotSummary | null> => {
     const owner = epoch
     stopRecheck()
     set({ busy: true, error: null, errorBotId: null, ...(again ? { newBotSent: withoutLastError({ ...again, phase: 'checking' }) } : {}) })
@@ -646,7 +658,10 @@ export const useBotsStore = create<BotsState>((set, get) => {
         const bot: BotSummary = input.node && !made.lives ? { ...made, lives: { node: input.node, name: there?.name ?? again?.where ?? 'the other computer', level: 'full' } } : made
         pendingCreate = undefined
         created.add(bot.id)
+        // Read before the dialog can close: only the New bot it was sent from, if still open, is handed it.
+        const hand = again?.from ? confirmed.get(again.from) : undefined
         set((state) => ({ bots: replaceBot(state.bots, bot), busy: false, newBotOpen: false, newBotDraft: EMPTY_NEW_BOT, newBotSent: null, newBotEarlier: null }))
+        hand?.(bot)
         return bot
       } catch (cause) {
         if (owner !== epoch) return null
@@ -664,7 +679,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
         } else if (UNCONFIRMED_CREATE.has(code)) {
           pendingCreate = undefined
           const where = input.node ? (get().remoteComputers.find((computer) => computer.node === input.node)?.name ?? 'The other computer') : null
-          set({ newBotSent: { input, clientRequestId, where, phase: 'waiting', until: Date.now() + newBotRecheck.forMs }, busy: false })
+          set({ newBotSent: { input, clientRequestId, where, phase: 'waiting', until: Date.now() + newBotRecheck.forMs, ...(from ? { from } : {}) }, busy: false })
           watchSent(owner)
         } else {
           set((state) => ({ error: createFailureText(cause), errorBotId: null, busy: false, newBotDraft: { ...state.newBotDraft, step: newBotStepForFailure(cause, state.newBotDraft.step) } }))
@@ -689,16 +704,23 @@ export const useBotsStore = create<BotsState>((set, get) => {
       recheckTimer = undefined
       const sent = get().newBotSent
       if (owner !== epoch || sent?.phase !== 'waiting') return
+      const expire = () => set({ newBotSent: { ...sent, phase: 'unresolved' } })
+      // The wait ends at `until` whatever the lists do: a list still on its way then answers nothing.
+      const left = sent.until - Date.now()
+      if (left <= 0) { expire(); return }
       const node = sent.input.node
-      const answers = node
-        ? Boolean((await remoteList())?.computers.some((computer) => computer.node === node && !computer.offline))
-        : await bots().list().then(() => true, () => false)
+      const listed = node
+        ? remoteList().then((list) => Boolean(list?.computers.some((computer) => computer.node === node && !computer.offline)))
+        : bots().list().then(() => true, () => false)
+      let deadline: ReturnType<typeof setTimeout> | undefined
+      const answers = await Promise.race([listed, new Promise<boolean>((resolve) => { deadline = setTimeout(() => resolve(false), left) })])
+      clearTimeout(deadline)
       if (owner !== epoch || get().newBotSent !== sent) return
+      if (Date.now() >= sent.until) { expire(); return }
       if (answers) { void get().retryCreate(); return }
-      if (Date.now() >= sent.until) { set({ newBotSent: { ...sent, phase: 'unresolved' } }); return }
-      recheckTimer = setTimeout(() => { void tick() }, newBotRecheck.everyMs)
+      recheckTimer = setTimeout(() => { void tick() }, Math.min(newBotRecheck.everyMs, sent.until - Date.now()))
     }
-    recheckTimer = setTimeout(() => { void tick() }, newBotRecheck.everyMs)
+    recheckTimer = setTimeout(() => { void tick() }, Math.min(newBotRecheck.everyMs, newBotRecheck.forMs))
   }
   /** "Done": a bot that was working and is now idle after a good run plays happy for a moment. */
   const celebrate = (before: BotSummary[], after: BotSummary[]): Pick<BotsState, 'happy'> | Record<string, never> => {
@@ -1366,13 +1388,13 @@ export const useBotsStore = create<BotsState>((set, get) => {
 
     setNewBotStep(step) { set((state) => ({ error: state.errorBotId === null ? null : state.error, newBotDraft: { ...state.newBotDraft, step } })) },
 
-    create(input) {
+    create(input, from) {
       if (createOperation) return createOperation
       // An unconfirmed create is only ever sent again as it was (#2746).
       if (get().newBotSent) return get().retryCreate()
       const key = JSON.stringify(input)
       if (pendingCreate?.key !== key) pendingCreate = { key, clientRequestId: crypto.randomUUID() }
-      return sendCreate(input, pendingCreate.clientRequestId, null)
+      return sendCreate(input, pendingCreate.clientRequestId, null, from)
     },
 
     retryCreate() {

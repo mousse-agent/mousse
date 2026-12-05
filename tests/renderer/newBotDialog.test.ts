@@ -1023,6 +1023,69 @@ describe('Lives on: a new bot made on another computer', () => {
     await settle()
     expect(creates()[0]![1]).toMatchObject({ node: 'nod_laptop' })
   })
+
+  // Reads of the choices answer in any order: only the newest, for the computer still picked, is applied.
+  it('an older read of another computer\'s models that answers last changes nothing: the computer picked now keeps its models and Create bot', async () => {
+    fake.remoteComputers = [{ node: 'nod_laptop', name: 'Laptop' }, { node: 'nod_server', name: 'Server' }]
+    const laptopLate = deferred<never>()
+    const server = deferred<never>()
+    let laptopReads = 0
+    vi.mocked(fake.client.modelChoices).mockImplementation(async (node?: string) => {
+      if (node === 'nod_laptop') return (laptopReads += 1) === 1 ? Promise.reject(Object.assign(new Error('No answer'), { code: 'timeout' })) : laptopLate.promise
+      if (node === 'nod_server') return server.promise
+      return { models: [], providers: provider('Desk', 'sonnet'), computer: 'this_computer', computers: [{ id: 'this_computer', name: 'Desk' }] } as never
+    })
+    await open([])
+    await toRunsOn('Sort my inbox.')
+    await click(livesOn()!)
+    await pickOption('Laptop')
+    await settle()
+    // Try again on the laptop, then the server picked while that read is still on its way.
+    await click(buttonNamed('Try again'))
+    await click(livesOn()!)
+    await pickOption('Server')
+    await act(async () => server.resolve({ models: [], providers: provider('Server', 'sonnet'), computer: 'this_computer', computers: [{ id: 'this_computer', name: 'Server' }] } as never))
+    await settle()
+    // The laptop answers last, with picks of its own to start from.
+    await act(async () => laptopLate.resolve({ models: [], providers: provider('Laptop', 'opus'), computer: 'this_computer', computers: [{ id: 'this_computer', name: 'Laptop' }], last: { talk: OPUS, light: OPUS, medium: OPUS, hard: OPUS } } as never))
+    await settle()
+    expect(useBotsStore.getState().newBotDraft).toMatchObject({ node: 'nod_server', slots: { talk: null, light: null, medium: null, hard: null } })
+    await pickBoth('Sonnet')
+    expect(createButton()?.disabled).toBe(false)
+    await click(createButton())
+    await settle()
+    expect(creates()[0]![1]).toMatchObject({ node: 'nod_server', slots: { talk: SONNET, light: SONNET, medium: SONNET, hard: SONNET } })
+  })
+
+  it('an older read of the same computer that fails after a newer one answered does not say it didn\'t answer', async () => {
+    fake.remoteComputers = [{ node: 'nod_laptop', name: 'Laptop' }]
+    const older = deferred<never>()
+    const newer = deferred<never>()
+    let laptopReads = 0
+    vi.mocked(fake.client.modelChoices).mockImplementation(async (node?: string) => {
+      if (node !== 'nod_laptop') return { models: [], providers: provider('Desk', 'sonnet'), computer: 'this_computer', computers: [{ id: 'this_computer', name: 'Desk' }] } as never
+      laptopReads += 1
+      return laptopReads === 1 ? Promise.reject(Object.assign(new Error('No answer'), { code: 'timeout' })) : laptopReads === 2 ? older.promise : newer.promise
+    })
+    await open([])
+    await toRunsOn('Sort my inbox.')
+    await click(livesOn()!)
+    await pickOption('Laptop')
+    await settle()
+    // Try again twice: the second answers first, then the first fails.
+    await click(buttonNamed('Try again'))
+    await click(buttonNamed('Try again'))
+    await act(async () => newer.resolve({ models: [], providers: provider('Laptop', 'opus'), computer: 'this_computer', computers: [{ id: 'this_computer', name: 'Laptop' }] } as never))
+    await settle()
+    await act(async () => older.reject(Object.assign(new Error('No answer'), { code: 'timeout' })))
+    await settle()
+    expect(dialog()!.textContent).not.toContain('didn’t answer')
+    await pickBoth('Opus')
+    expect(createButton()?.disabled).toBe(false)
+    await click(createButton())
+    await settle()
+    expect(creates()[0]![1]).toMatchObject({ node: 'nod_laptop' })
+  })
 })
 
 describe('A create the other computer did not confirm (#2746)', () => {
@@ -1166,6 +1229,81 @@ describe('A create the other computer did not confirm (#2746)', () => {
     expect(second).not.toHaveProperty('node')
     expect(second.clientRequestId).not.toBe(first!.clientRequestId)
     expect(useChatsStore.getState().activeBotId).toBe('new1')
+  })
+
+  it('a list that answers after the wait ran out sends nothing: the wait ends on time', async () => {
+    setNewBotRecheckForTests({ everyMs: 5, forMs: 60 })
+    await sentUnconfirmed()
+    // Every list from here hangs until after the wait.
+    const slow = deferred<{ bots: never[]; computers: typeof LAPTOP[] }>()
+    vi.mocked(fake.client.remoteList).mockImplementation(() => slow.promise)
+    await until(() => useBotsStore.getState().newBotSent?.phase === 'unresolved')
+    expect(sentNote()).toContain('Try again asks with the same request')
+    // The laptop answers that list at last: still nothing is sent by itself.
+    await act(async () => slow.resolve({ bots: [], computers: [LAPTOP] }))
+    await settle()
+    expect(sentCalls()).toHaveLength(1)
+    expect(useBotsStore.getState().newBotSent?.phase).toBe('unresolved')
+  })
+
+  describe('opened from Automations: a bot goes back only to the automation it was sent for', () => {
+    const textNow = () => useBotsStore.getState().newBotDraft.description
+    /** New bot as an automation mounts it, with its own words and its own hand for the bot. */
+    const mountFor = async (words: string, onCreated: (bot: unknown) => void, onClose = () => {}) => {
+      await act(async () => root.render(createElement(NewBotDialog, { initialDescription: words, onCreated, onClose })))
+    }
+    /** Automation A's New bot sends a create to the laptop that is not confirmed. */
+    async function sentForA(onA: (bot: unknown) => void, onClose = () => {}) {
+      fake.remoteComputers = [LAPTOP]
+      choicesByComputer()
+      await act(async () => useChatsStore.getState().activate('p1'))
+      await mountFor('Water the plants for A.', onA, onClose)
+      expect(stepNow()).toBe('about')
+      await click(nextButton())
+      await click(livesOn()!)
+      await pickOption('Laptop')
+      await settle()
+      await pick('Talk', 'Opus')
+      await pick('Work', 'Opus')
+      lostOnce()
+      await click(createButton())
+      await settle()
+      expect(sentNote()).toContain('Laptop didn’t confirm the new bot')
+    }
+
+    it.each(['closed', 'unmounted'])('A\'s New bot %s, then B\'s opened: A\'s bot confirmed there is not handed to B, and B gets its own words after', async (how) => {
+      const onA = vi.fn(), onB = vi.fn()
+      await sentForA(onA, () => { void root.render(null) })
+      if (how === 'closed') await click(dialog()!.querySelector<HTMLElement>('[aria-label="Close"]')!)
+      else await act(async () => root.render(null))
+      expect(dialog()).toBeNull()
+      await mountFor('Summarise my mail for B.', onB)
+      // B shows A's request as it was sent, not B's words, until it is settled.
+      expect(sentNote()).toContain('Laptop didn’t confirm the new bot')
+      expect(textNow()).toBe('Water the plants for A.')
+      // Asked again from B, and confirmed: A's bot is listed, and handed to neither.
+      fake.remoteComputers = [LAPTOP]
+      await click(buttonNamed('Try again'))
+      await settle()
+      expect(sentCalls()).toHaveLength(2)
+      expect(useBotsStore.getState().bots.map((bot) => bot.id)).toContain('new1')
+      expect(onA).not.toHaveBeenCalled()
+      expect(onB).not.toHaveBeenCalled()
+      expect(useChatsStore.getState().activeBotId).toBeNull()
+      // B is a New bot for B again, with B's words.
+      expect(textNow()).toBe('Summarise my mail for B.')
+      expect(stepNow()).toBe('about')
+    })
+
+    it('A\'s New bot still open: the bot confirmed by itself once the laptop is back is handed to A, once', async () => {
+      const onA = vi.fn()
+      await sentForA(onA)
+      fake.remoteComputers = [LAPTOP]
+      await until(() => onA.mock.calls.length > 0)
+      await settle()
+      expect(onA).toHaveBeenCalledTimes(1)
+      expect(onA.mock.calls[0]![0]).toMatchObject({ id: 'new1', lives: { node: 'nod_laptop' } })
+    })
   })
 
   it('another profile forgets it: nothing is sent once the laptop is back', async () => {

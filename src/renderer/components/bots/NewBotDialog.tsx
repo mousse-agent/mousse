@@ -5,7 +5,7 @@ import type { BotSummary } from '../../../shared/bots/personal/chat'
 import { BOT_MODEL_SLOT_KEYS, type BotModelPick, type BotModelSlotKey, type BotModelSlots } from '../../../shared/bots/personal/definition'
 import type { BotRunsOnChoices, BotShownRows, BotsPersonalV2Result } from '../../../shared/bots/personal/methods'
 import { isPinned } from '../../../shared/bots/personal/modelSlots'
-import { botsClient, useBotsStore, type NewBotSent, type NewBotStep } from '../../stores/botsStore'
+import { botsClient, onNewBotConfirmed, useBotsStore, type NewBotSent, type NewBotStep } from '../../stores/botsStore'
 import { useChatsStore } from '../../stores/chatsStore'
 import { useAppStore } from '../../stores/appStore'
 import { WizardSteps } from '../ui/WizardSteps'
@@ -54,30 +54,39 @@ export function NewBotDialog({ initialDescription = '', onCreated, onClose }: { 
   const sent = useBotsStore((s) => s.newBotSent)
   const earlier = useBotsStore((s) => s.newBotEarlier)
   const { setNewBotDraft, setNewBotStep } = useBotsStore.getState()
-  // Closed by the owner: a create confirmed after that adds the bot to the list without opening it.
-  const closed = useRef(false)
-  const close = () => { closed.current = true; useBotsStore.getState().closeNewBot(); onClose?.() }
+  // Which New bot sends a create (#2746): App's own is one New bot however often it opens; each one opened for an
+  // automation is its own, so a bot confirmed later goes back only to the automation it was made for.
+  const [from] = useState(() => (onCreated ? `new-bot:${crypto.randomUUID()}` : 'new-bot'))
+  const created = useRef(onCreated)
+  created.current = onCreated
   const made = useRef<string | null>(null)
   const finish = async (bot: BotSummary) => {
     if (made.current === bot.id) return
     made.current = bot.id
-    if (onCreated) onCreated(bot)
+    if (created.current) created.current(bot)
     else await useChatsStore.getState().openBot(bot.id)
   }
-  // Asked again, by Try again or by itself once the computer answers: a bot confirmed while New bot is open opens as
-  // Create bot's would.
-  const checking = sent?.phase === 'checking'
+  // A create this New bot sent and that was confirmed by asking again (Try again, or by itself once its computer
+  // answers) opens as Create bot's would, while this New bot is open: closed or unmounted, the bot is only listed.
+  const stopConfirmed = useRef<(() => void) | null>(null)
   useEffect(() => {
-    if (!checking) return
-    void useBotsStore.getState().retryCreate().then((bot) => { if (bot && !closed.current) void finish(bot) })
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- once per ask; `finish` reads only refs and props
-  }, [checking])
-  // Opened from Automations: the automation's words become the draft's sentence, shown on its step, before the first paint.
+    const stop = onNewBotConfirmed(from, (bot) => { void finish(bot) })
+    stopConfirmed.current = stop
+    return stop
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once per mount; `finish` reads only refs
+  }, [from])
+  const close = () => { stopConfirmed.current?.(); useBotsStore.getState().closeNewBot(); onClose?.() }
+  // Opened from Automations: the automation's words become the draft's sentence, shown on its step, before the first
+  // paint. While another create waits unconfirmed, what it sent stays shown; these words come in once it is settled or
+  // set aside.
+  const seeded = useRef<string | null>(null)
+  const pinned = sent !== null
   useLayoutEffect(() => {
-    if (!initialDescription.trim()) return
+    if (!initialDescription.trim() || seeded.current === initialDescription || pinned) return
+    seeded.current = initialDescription
     setNewBotDraft({ description: initialDescription.slice(0, 500) })
     setNewBotStep('about')
-  }, [initialDescription, setNewBotDraft, setNewBotStep])
+  }, [initialDescription, pinned, setNewBotDraft, setNewBotStep])
   // The first time it opens, a look is picked and kept with the draft.
   const [firstLook] = useState(() => pickDistinctLook(bots.map((bot) => bot.look)))
   const look = draft.look ?? firstLook
@@ -99,13 +108,17 @@ export function NewBotDialog({ initialDescription = '', onCreated, onClose }: { 
   const [choices, setChoices] = useState<BotsPersonalV2Result<'bots.model.choices'> | null | undefined>(undefined)
   // The computer whose offer `choices` is (null: this one's), for the pickers: another's is shown as it lists it.
   const [choicesOf, setChoicesOf] = useState<string | null>(null)
+  // Each read of the choices, numbered: only the newest, for the computer still picked, is applied, whether it is the
+  // read on picking, Try again, or the read after a refused create, and whatever order the answers come in.
+  const choicesRead = useRef(0)
   const loadChoices = useCallback(() => {
-    let live = true
+    const read = ++choicesRead.current
+    const live = () => read === choicesRead.current && useBotsStore.getState().newBotDraft.node === node
     // A computer that is offline or gone is not asked; it is asked again once it is back.
-    if (!reachable) return () => { live = false }
+    if (!reachable) return
     // Another computer's choices are its own: its models, and its devices.
     botsClient().modelChoices(node ?? undefined).then((next) => {
-      if (!live) return
+      if (!live()) return
       setUnanswered(null)
       setChoices(next)
       setChoicesOf(node)
@@ -116,14 +129,14 @@ export function NewBotDialog({ initialDescription = '', onCreated, onClose }: { 
       const image = useBotsStore.getState().newBotDraft.image
       if (image && !offeredListing(next.imageProviders ?? [], image)) useBotsStore.setState((state) => ({ newBotDraft: { ...state.newBotDraft, image: null } }))
     }, () => {
-      if (!live) return
+      if (!live()) return
       if (!node) { setChoices((known) => known ?? null); return }
       // The other computer did not answer: it stays picked, and Create bot waits until its models are read.
       setUnanswered(node)
     })
-    return () => { live = false }
   }, [node, reachable])
-  useEffect(loadChoices, [loadChoices])
+  // Another computer picked, or this one going offline, leaves any read on its way unapplied.
+  useEffect(() => { loadChoices(); return () => { choicesRead.current += 1 } }, [loadChoices])
   // Create bot goes to the computer picked only once it is online and its own models were read.
   const homeReady = !node || (reachable && choicesOf === node && unanswered !== node)
   const homeNote = !node || homeReady ? null
@@ -185,7 +198,7 @@ export function NewBotDialog({ initialDescription = '', onCreated, onClose }: { 
     // Read now, not from this render: a second click before the next render must not create again.
     const state = useBotsStore.getState()
     if (state.busy) return
-    // Unconfirmed (#2746): only that request goes, as it was sent; the answer comes through `checking`.
+    // Unconfirmed (#2746): only that request goes, as it was sent; the New bot it was sent from is handed the bot.
     if (state.newBotSent) { void state.retryCreate(); return }
     const description = state.newBotDraft.description.trim()
     if (!description) return
@@ -215,7 +228,7 @@ export function NewBotDialog({ initialDescription = '', onCreated, onClose }: { 
       const refused = ownerNameRefusal(failure)
       nameNotSaved = refused ? `: ${refused}` : ''
     })
-    const bot = await state.create({ look: state.newBotDraft.look ?? look, description, ...(name ? { name } : {}), ...(slots ? { slots } : model ? { model } : {}), ...(image ? { image } : {}), ...(access ? { access } : {}), ...(sandbox ? { sandbox } : {}), ...(dest ? { node: dest } : {}) })
+    const bot = await state.create({ look: state.newBotDraft.look ?? look, description, ...(name ? { name } : {}), ...(slots ? { slots } : model ? { model } : {}), ...(image ? { image } : {}), ...(access ? { access } : {}), ...(sandbox ? { sandbox } : {}), ...(dest ? { node: dest } : {}) }, from)
     if (bot) await finish(bot)
     // Refused because a pick is gone: Runs on (where the store returned) offers what is there now, and that row is empty.
     else if ((slots || model) && !useBotsStore.getState().newBotSent) loadChoices()
