@@ -566,6 +566,8 @@ const api = {
     > => invoke('pty:list', threadId),
     /** `threadId` names the terminal's thread; a thread on another computer needs it. */
     isAlive: (ptyId: string, threadId?: string): Promise<boolean> => invoke('pty:isAlive', ptyId, threadId),
+    /** Stops reading a terminal of another computer whose tab closed here; it keeps running there. */
+    detach: (ptyId: string, threadId?: string): Promise<void> => invoke('pty:detach', ptyId, threadId),
     lookup: (
       ptyId: string,
       threadId?: string

@@ -3431,6 +3431,10 @@ export function registerGuiIpc(
     const res = await guiMms.request<{ ptys: unknown[] }>('pty.list', { threadId })
     return res.ptys
   })
+  // The tab of a terminal found on another computer closed: this computer stops reading it; it keeps running there.
+  registerHandler('pty:detach', async (_e, ptyId: string, threadId?: unknown) => {
+    await guiMms.request('pty.detach', withThreadId({ ptyId }, threadId))
+  })
   registerHandler('pty:isAlive', async (_e, ptyId: string, threadId?: unknown) => {
     const res = await guiMms.request<{ alive: boolean }>('pty.isAlive', withThreadId({ ptyId }, threadId))
     return res.alive

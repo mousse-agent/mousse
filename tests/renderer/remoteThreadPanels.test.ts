@@ -61,7 +61,7 @@ function bridge(getStatus: () => Promise<unknown>, extra: Record<string, unknown
     workspace: { getStatus },
     git: { onHeadsChanged: () => () => undefined },
     fs: { listDir, listDrives: async () => ({ home: '/home/me', drives: [] }) },
-    pty: { list: async () => [], isAlive: async () => true, create, resize: async () => undefined, kill: async () => undefined, onData: () => () => undefined, onExit: () => () => undefined },
+    pty: { list: async () => [], isAlive: async () => true, create, resize: async () => undefined, kill: async () => undefined, detach: async () => undefined, onData: () => () => undefined, onExit: () => () => undefined },
     ...extra
   }
   return { listDir, create }
@@ -344,11 +344,12 @@ describe('Terminals already running on the thread’s computer', () => {
     const answers = [...listed]
     const list = vi.fn(async (_threadId?: string) => (answers.length > 1 ? answers.shift()! : answers[0]!))
     const kill = vi.fn(async () => undefined)
+    const detach = vi.fn(async (_ptyId: string, _threadId?: string) => undefined)
     const { create } = bridge(() => new Promise(() => undefined))
     const mousse = (window as unknown as { mousse: { pty: Record<string, unknown> } }).mousse
-    Object.assign(mousse.pty, { list, kill, isAlive: vi.fn(isAlive), onData: (cb: typeof output) => { output = cb; return () => undefined } })
+    Object.assign(mousse.pty, { list, kill, detach, isAlive: vi.fn(isAlive), onData: (cb: typeof output) => { output = cb; return () => undefined } })
     useComputersStore.setState({ loaded: true, routed: true, byNode: { [NODE]: { node: NODE, name: 'Mac mini', online: true } } })
-    return { list, kill, create, emit: (ptyId: string, data: string) => act(() => output?.({ ptyId, data })) }
+    return { list, kill, detach, create, emit: (ptyId: string, data: string) => act(() => output?.({ ptyId, data })) }
   }
 
   function showTerminals() {
@@ -384,7 +385,7 @@ describe('Terminals already running on the thread’s computer', () => {
 
   it('leaves it running there when the panel goes away or its tab is closed, and does not list it again', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
-    const { kill } = ownerBridge([[OWNER_SHELL]])
+    const { kill, detach } = ownerBridge([[OWNER_SHELL]])
     showTerminals()
     // A shell of this computer stays open beside it, so the panel stays on screen and keeps listing.
     useAppStore.getState().addProjectTerminalTab(REMOTE, { local: true })
@@ -399,13 +400,82 @@ describe('Terminals already running on the thread’s computer', () => {
     // Each tab says which computer it runs on, since both are shown in this thread.
     const closeButtons = [...host.querySelectorAll<HTMLButtonElement>('.main-view-tab-close')]
     expect(closeButtons.map((button) => button.getAttribute('aria-label'))).toEqual(['Close Terminal · This computer', 'Close Terminal 2 · Mac mini'])
+    // Nothing is let go of until its tab closes; then this computer stops reading it, and nothing is stopped there.
+    expect(detach).not.toHaveBeenCalled()
     await act(async () => closeButtons[1]!.click())
     await flush()
     expect(tabsOf('pty-owner')).toHaveLength(0)
+    expect(detach.mock.calls).toEqual([['pty-owner', REMOTE]])
     expect(useAppStore.getState().mainView).toBe('terminal')
     await nextList()
     expect(tabsOf('pty-owner')).toHaveLength(0)
     expect(kill).not.toHaveBeenCalled()
+  })
+
+  // Why the list failed, as the window's call reports it: the switch for this device's terminals is off there, or that
+  // computer is offline, or no answer came in time.
+  it.each([
+    {
+      why: 'its terminals are off for this computer',
+      error: new Error("Error invoking remote method 'pty:list': Error: Terminals from this device are off on Mac mini."),
+      says: 'Terminals from this computer are off on Mac mini. On Mac mini, open Devices and turn on Terminals for this computer.'
+    },
+    {
+      why: 'that computer is offline',
+      error: { code: 'computer_offline', message: 'Mac mini is offline.' },
+      says: 'Terminals running there can’t be shown. Mac mini is offline.'
+    },
+    {
+      why: 'no answer came in time',
+      error: { code: 'service_timeout', message: 'Request timeout: pty.list' },
+      says: 'Terminals running there can’t be shown.'
+    }
+  ])('says why they are not shown when $why, and shows them on Retry', async ({ error, says }) => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    // A terminal no earlier test closed (a closed one is not listed again).
+    const shell = { ptyId: 'pty-unlisted', agentId: OWNER_SHELL.agentId }
+    const { list } = ownerBridge([[shell]])
+    list.mockRejectedValueOnce(error)
+    showTerminals()
+    await act(async () => root.render(createElement(ProjectTerminalPanel)))
+    await flush()
+    const notice = () => [...host.querySelectorAll('[role="status"]')].find((row) => row.textContent?.includes('Retry'))
+    expect(notice()?.textContent).toContain(says)
+    expect(tabsOf('pty-unlisted')).toHaveLength(0)
+    // A shell of this window can still be opened meanwhile: the line does not take the panel's place.
+    expect([...host.querySelectorAll('button')].some((button) => button.textContent === 'New terminal')).toBe(true)
+    const retry = [...notice()!.querySelectorAll('button')].find((button) => button.textContent === 'Retry')!
+    await act(async () => retry.click())
+    await flush()
+    expect(list).toHaveBeenCalledTimes(2)
+    expect(notice()).toBeUndefined()
+    expect(tabsOf('pty-unlisted')).toHaveLength(1)
+  })
+
+  it('keeps what Retry found when an older list fails after it', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const shell = { ptyId: 'pty-after-retry', agentId: OWNER_SHELL.agentId }
+    const { list } = ownerBridge([[shell]])
+    let failPoll: (error: unknown) => void = () => undefined
+    list
+      .mockRejectedValueOnce(new Error('Mac mini is offline.'))
+      .mockImplementationOnce(() => new Promise((_resolve, reject) => (failPoll = reject)))
+    showTerminals()
+    await act(async () => root.render(createElement(ProjectTerminalPanel)))
+    await flush()
+    const notice = () => [...host.querySelectorAll('[role="status"]')].find((row) => row.textContent?.includes('Retry'))
+    expect(notice()).toBeDefined()
+    // The next poll goes out and is slow; Retry is answered first.
+    await act(async () => { vi.advanceTimersByTime(5000) })
+    expect(list).toHaveBeenCalledTimes(2)
+    await act(async () => [...notice()!.querySelectorAll('button')].find((button) => button.textContent === 'Retry')!.click())
+    await flush()
+    expect(notice()).toBeUndefined()
+    expect(tabsOf('pty-after-retry')).toHaveLength(1)
+    // The older poll then fails: what Retry found stands.
+    await act(async () => failPoll(new Error('Mac mini is offline.')))
+    await flush()
+    expect(notice()).toBeUndefined()
   })
 
   it('keeps it in the same tab through a moment its computer does not answer, and shows its output when it is back', async () => {

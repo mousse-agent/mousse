@@ -172,9 +172,12 @@ export function MainViewTabs() {
     }
     if (item.view === 'terminal' && item.resourceId) {
       const tab = store.projectTerminalTabs.find((entry) => entry.id === item.resourceId)
-      // A terminal this window found running on the thread's computer is only let go of here: it keeps running there.
-      if (tab?.attached && tab.ptyId && tab.ownerThreadId) closeAttachedTerminal(tab.ownerThreadId, tab.ptyId)
-      else if (tab?.ptyId) void window.mousse.pty.kill(tab.ptyId, terminalRoute(tab)).catch(() => {})
+      // A terminal this window found running on the thread's computer is only let go of here: it keeps running there,
+      // and this computer stops reading it.
+      if (tab?.attached && tab.ptyId && tab.ownerThreadId) {
+        closeAttachedTerminal(tab.ownerThreadId, tab.ptyId)
+        void window.mousse.pty.detach(tab.ptyId, terminalRoute(tab)).catch(() => {})
+      } else if (tab?.ptyId) void window.mousse.pty.kill(tab.ptyId, terminalRoute(tab)).catch(() => {})
       store.closeProjectTerminalTab(item.resourceId)
       const remaining = store.projectTerminalTabs.filter(
         (tab) => tab.id !== item.resourceId && (tab.ownerThreadId === store.activeThreadId || tab.ownerThreadId === null)

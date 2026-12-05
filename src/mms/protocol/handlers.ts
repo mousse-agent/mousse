@@ -2598,7 +2598,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         'threads.get',
         // These name the thread only so a router can find its computer; they worked for a thread being trashed before.
         'orchestrator.answerQuestions', 'orchestrator.dismissQuestions', 'runs.get', 'runs.resumeNow', 'runs.cancelPause',
-        'git.cancelOperation', 'pty.isAlive', 'pty.lookup', 'pty.write', 'pty.resize', 'pty.kill'].includes(method) &&
+        'git.cancelOperation', 'pty.isAlive', 'pty.lookup', 'pty.write', 'pty.resize', 'pty.kill', 'pty.detach'].includes(method) &&
       ctx.mms.threads?.lifecycleStore?.get(params.threadId)) {
     ctx.mms.threads.assertThreadAdmission(params.threadId)
   }
@@ -4384,6 +4384,13 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       if (lookup.alive) {
         ctx.mms.threadRuntimes.unregisterPty(lookup.threadId, ptyId)
       }
+      return { ok: true }
+    }
+    case 'pty.detach': {
+      // Letting go of a terminal found on another computer is the router's (`ThreadRouter`); a terminal of this computer
+      // is read without a stream of its own, so there is nothing to let go of.
+      const p = isObject(params) ? params : {}
+      asString(p.ptyId, 'ptyId', 256)
       return { ok: true }
     }
     case 'pty.isAlive': {
