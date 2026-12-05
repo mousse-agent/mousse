@@ -24,20 +24,6 @@
       "expiresAt": "2026-12-05T17:15:46.318Z"
     },
     {
-      "task": "issue-2706-browser-session-ownership",
-      "session": "Animatrix-45ada2",
-      "machine": "Animatrix",
-      "branch": "issue-2706-browser-session-ownership",
-      "paths": [
-        "src/mms/browser/viewer/ThreadBrowsers.ts",
-        "src/mms/browser/viewer/WatchedBrowser.ts",
-        "tests/threadBrowsers.test.ts",
-        "docs/agents-workflows-profiles-browser-architecture.md"
-      ],
-      "claimedAt": "2026-12-04T13:15:02.360Z",
-      "expiresAt": "2026-12-04T15:30:45.344Z"
-    },
-    {
       "task": "issue-2706-browser-tab-watch",
       "session": "Animatrix-45ada2",
       "machine": "Animatrix",
@@ -91,21 +77,6 @@
       ],
       "claimedAt": "2026-12-05T14:55:36.348Z",
       "expiresAt": "2026-12-05T16:55:36.348Z"
-    },
-    {
-      "task": "remote-bot-parity-gaps",
-      "session": "Animatrix-4e5906",
-      "machine": "Animatrix",
-      "branch": "remote-bot-parity-gaps",
-      "paths": [
-        "src/renderer/components/bots",
-        "src/renderer/stores/botTerminalsStore.ts",
-        "src/mms/bridge/remote/RemoteBots.ts",
-        "src/renderer/lib/settingsNavigation.ts",
-        "src/renderer/components/providers/ProvidersSettings.tsx"
-      ],
-      "claimedAt": "2026-12-05T14:44:26.555Z",
-      "expiresAt": "2026-12-05T16:44:26.555Z"
     },
     {
       "task": "remote-quick-action-refresh",
