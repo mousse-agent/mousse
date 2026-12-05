@@ -2802,6 +2802,11 @@ export interface BrowserTabState {
   zoomFactor: number
   deviceToolbarOpen: boolean
   devicePreset: string
+  /**
+   * Opened as this computer's tab in a thread of another computer ("Local browser"): it browses here, with this
+   * window's sign-ins, and is private to this window. No agent is offered it, here or on the thread's computer.
+   */
+  local?: true
 }
 
 export interface BrowserState {
@@ -2828,5 +2833,15 @@ export interface ProjectTerminalTab {
   exited: boolean
   /** The quick action that opened this terminal: its shell is started with it as its label (`PtyCreateRequest.label`). */
   quickAction?: string
+  /**
+   * A shell on this computer shown in a thread of another computer ("Local terminal"): it starts in this computer's
+   * checkout of the thread's repository, or the home folder, and belongs to no thread.
+   */
+  local?: true
+  /**
+   * A terminal that was already running on the thread's computer when this window found it (`pty.list`). This window
+   * shows it but did not start it: closing the tab here leaves it running there.
+   */
+  attached?: true
 }
 export type { PlatformRequestApi, PlatformRequestErrorShape, PlatformRequestMethod, PlatformResponse } from './platform'

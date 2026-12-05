@@ -752,8 +752,12 @@ html.platform-darwin .titlebar-left {
 }
 
 .surface-menu-state {
+  min-width: 0;
+  overflow: hidden;
   color: var(--ui-faint, var(--text-secondary));
   font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .surface-menu-row-label {

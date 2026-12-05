@@ -36,8 +36,9 @@ import {
   type BrowserNoticeState
 } from './browser/BrowserToolbarParts'
 import { BrowserLoadErrorPage } from './browser/BrowserLoadErrorPage'
+import { isPrivateBrowserTab } from '../lib/localTabs'
 import { isPageLoadRejection, isShownLoadFailure, type BrowserLoadFailure } from './browser/browserLoadError'
-import { browserTabPartition, tabLoopbackNode } from '../../shared/browser/remoteTabs'
+import { browserTabPartition } from '../../shared/browser/remoteTabs'
 
 const BLANK_URL = 'about:blank'
 
@@ -647,9 +648,10 @@ function ProfileBrowserPanel({ profileId, active }: { profileId: string; active:
     if (webview) {
       webviews.current.set(id, webview)
       const tab = useAppStore.getState().browserTabs.find((entry) => entry.id === id)
-      // A tab whose localhost is another computer's (it shows a thread of that computer) is no agent's here: it is
-      // never registered, and browses in that computer's session.
-      if (!registrations.current.has(id) && !(tab && tabLoopbackNode(tab))) {
+      // A tab of a thread of another computer is no agent's here: one whose localhost is that computer's browses in its
+      // session, and this computer's own tab there ("Local browser") browses as any tab does. Neither is registered,
+      // since a tab registered with no thread would be free for any agent here to take.
+      if (!registrations.current.has(id) && !(tab && isPrivateBrowserTab(tab))) {
         // A thread's own tab is offered only to that thread's agent, so it never drives a tab hidden from its thread.
         const threadId = tab?.ownerThreadId
         const openRequestId = openRequests.current.get(id)
@@ -877,9 +879,10 @@ function ProfileBrowserPanel({ profileId, active }: { profileId: string; active:
                       <span className="browser-menu-label"><Smartphone size={14} />Device toolbar</span>{activeTab.deviceToolbarOpen && <Check size={14} />}
                     </button>
                     <div className="browser-menu-zoom"><span>Zoom</span><button type="button" aria-label="Zoom out" title="Zoom out" onClick={() => changeZoom(-0.1)}><Minus size={14} aria-hidden="true" /></button><span>{Math.round(activeTab.zoomFactor * 100)}%</span><button type="button" aria-label="Zoom in" title="Zoom in" onClick={() => changeZoom(0.1)}><Plus size={14} aria-hidden="true" /></button></div>
-                    <button type="button" role="menuitemcheckbox" aria-checked={activeTab.ownerThreadId === null} onClick={() => { updateTab(activeTab.id, { ownerThreadId: activeTab.ownerThreadId === null ? activeThreadId : null }); setMenuOpen(false) }}>
+                    {/* This computer's tab in a thread of another computer stays in that thread, private to it. */}
+                    {!isPrivateBrowserTab(activeTab) && <button type="button" role="menuitemcheckbox" aria-checked={activeTab.ownerThreadId === null} onClick={() => { updateTab(activeTab.id, { ownerThreadId: activeTab.ownerThreadId === null ? activeThreadId : null }); setMenuOpen(false) }}>
                       <span className="browser-menu-label"><BrowserTab size={14} />Keep tab in every thread</span>{activeTab.ownerThreadId === null && <Check size={14} />}
-                    </button>
+                    </button>}
                     <div className="browser-menu-separator" />
                     <button type="button" role="menuitem" onClick={() => { setMenuOpen(false); setConfirmClearCookies(true) }}>
                       <span className="browser-menu-label"><Cookie size={14} />Clear cookies…</span>

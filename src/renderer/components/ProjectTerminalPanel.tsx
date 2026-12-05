@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
 import '@xterm/xterm/css/xterm.css'
-import { PROJECT_SHELL_AGENT_ID } from '../../shared/types'
+import { PROJECT_SHELL_AGENT_ID, isProjectShellAgentId } from '../../shared/types'
 import { isQualifiedId } from '../../shared/threadRef'
 import { useFilesRoot } from '../hooks/useActiveProjectPath'
 import { xtermFont, getXtermTheme, followXtermAppearance } from '../lib/xtermTheme'
@@ -17,6 +17,7 @@ import {
 } from '../utils/terminalSession'
 import { DelayedLoader } from './ui/DelayedLoader'
 import { errorText } from '../lib/errorText'
+import { attachedTerminalClosed, localCheckoutPath, terminalRoute, terminalRunsElsewhere } from '../lib/localTabs'
 
 /**
  * True when the tab's thread is the shown new chat on this computer: its composer pick (project, worktree) is applied
@@ -35,8 +36,23 @@ interface TerminalInstance {
   ptyId: string
   terminal: Terminal
   fitAddon: FitAddon
-  /** The terminal's thread, which a terminal on another computer is reached by. */
+  /** The terminal's thread, which a terminal on another computer is reached by; none for a shell on this computer. */
   threadId?: string
+  /** Found running on the thread's computer (`ProjectTerminalTab.attached`): its tab closing does not stop it. */
+  attached: boolean
+}
+
+/** How often the terminals of a thread of another computer are listed while its Terminal panel is on screen. */
+const OWNER_TERMINALS_POLL_MS = 5000
+
+/**
+ * Where a shell on this computer starts in a thread of another computer: this computer's checkout of the thread's
+ * repository, else none, which opens it in the home folder. Never the other computer's folder.
+ */
+function localShellFolder(threadId: string | null): string | undefined {
+  const state = useAppStore.getState()
+  const projectId = state.threads.find((thread) => thread.id === threadId)?.projectId
+  return localCheckoutPath(state.projects, projectId)
 }
 
 export function ProjectTerminalPanel() {
@@ -60,6 +76,8 @@ export function ProjectTerminalPanel() {
   const instancesRef = useRef<Map<string, TerminalInstance>>(new Map())
   const spawningRef = useRef<Set<string>>(new Set())
   const activePtyRef = useRef<string | null>(null)
+  // The newest `mountTerminal`, for the list of another computer's terminals (its effect is set up before it).
+  const mountRef = useRef<(tabId: string, ptyId: string) => void>(() => {})
   const fitFrameRef = useRef<number | null>(null)
   // Why a tab has no shell, by tab. A tab that failed to start waits for Retry instead of trying again on every change.
   const [notices, setNotices] = useState<Record<string, TerminalNotice>>({})
@@ -91,6 +109,38 @@ export function ProjectTerminalPanel() {
     }
     void load()
     const timer = setInterval(() => void load(), 5000)
+    return () => {
+      cancelled = true
+      clearInterval(timer)
+    }
+  }, [mainView, mainAreaOpen, activeThreadId])
+
+  // A thread of another computer: the terminals already running there (opened in that computer's window, or from
+  // another device) are shown beside this window's own, each in a tab that reads its stream. Listing them starts no
+  // shell; a terminal some tab here already shows is not added again, and one whose tab was closed here stays closed.
+  useEffect(() => {
+    if (mainView !== 'terminal' || !mainAreaOpen || !activeThreadId || !isQualifiedId(activeThreadId)) return
+    const threadId = activeThreadId
+    let cancelled = false
+    const load = async (): Promise<void> => {
+      let list: Awaited<ReturnType<typeof window.mousse.pty.list>>
+      try {
+        list = await window.mousse.pty.list(threadId)
+      } catch {
+        /* The list is a courtesy: an offline computer, or one whose terminal switch is off, shows nothing more. */
+        return
+      }
+      if (cancelled || useAppStore.getState().activeThreadId !== threadId) return
+      const found = list
+        .filter((entry) => isProjectShellAgentId(entry.agentId) && !attachedTerminalClosed(threadId, entry.ptyId))
+        .map((entry) => entry.ptyId)
+      for (const { tabId, ptyId } of useAppStore.getState().addAttachedTerminalTabs(threadId, found)) {
+        // Shown at once: what it printed before arrives once, as soon as the stream is read (`AttachedTerminals`).
+        mountRef.current(tabId, ptyId)
+      }
+    }
+    void load()
+    const timer = setInterval(() => void load(), OWNER_TERMINALS_POLL_MS)
     return () => {
       cancelled = true
       clearInterval(timer)
@@ -194,8 +244,8 @@ export function ProjectTerminalPanel() {
         if (wrapper.style.display !== 'none') fitTerminal(ptyId, false)
       })
 
-      const threadId =
-        useAppStore.getState().projectTerminalTabs.find((entry) => entry.id === tabId)?.ownerThreadId ?? undefined
+      const tab = useAppStore.getState().projectTerminalTabs.find((entry) => entry.id === tabId)
+      const threadId = tab ? terminalRoute(tab) : undefined
       terminal.onData((data) => {
         // Typing into a terminal that has exited fails on every key; that is expected, not an error.
         void window.mousse.pty.write(ptyId, data, threadId).catch(() => {})
@@ -206,25 +256,32 @@ export function ProjectTerminalPanel() {
         ptyId,
         terminal,
         fitAddon,
-        threadId
+        threadId,
+        attached: tab?.attached === true
       })
       if (shown) fitTerminal(ptyId, false)
     },
     [fitTerminal]
   )
+  mountRef.current = mountTerminal
 
   const spawnShellForTab = useCallback(
     async (tabId: string) => {
       if (spawningRef.current.has(tabId)) return
       let tab = useAppStore.getState().projectTerminalTabs.find((entry) => entry.id === tabId)
-      const remoteTab = Boolean(tab?.ownerThreadId && isQualifiedId(tab.ownerThreadId))
-      let cwd = remoteTab ? undefined : tab?.cwd || terminalCwd || undefined
-      if (!tab || (!cwd && !remoteTab)) return
+      const remoteTab = Boolean(tab && terminalRunsElsewhere(tab))
+      // A shell on this computer shown in a thread of another computer starts in this computer's checkout, or home.
+      const localInRemote = Boolean(tab?.local && tab.ownerThreadId && isQualifiedId(tab.ownerThreadId))
+      let cwd = remoteTab
+        ? undefined
+        : localInRemote ? tab!.cwd || localShellFolder(tab!.ownerThreadId) : tab?.cwd || terminalCwd || undefined
+      if (!tab || (!cwd && !remoteTab && !localInRemote)) return
       spawningRef.current.add(tabId)
 
       try {
         if (tab.ptyId) {
-          await window.mousse.pty.kill(tab.ptyId, tab.ownerThreadId ?? undefined).catch(() => {})
+          // A terminal found running there is let go of here, never stopped: its Restart opens a new one of this window.
+          if (!tab.attached) await window.mousse.pty.kill(tab.ptyId, terminalRoute(tab)).catch(() => {})
           unmountTerminal(tab.ptyId)
           updateProjectTerminalTab(tabId, clearStalePtyBinding(tab))
         }
@@ -251,13 +308,14 @@ export function ProjectTerminalPanel() {
         const { ptyId } = await window.mousse.pty.create({
           agentId: `${PROJECT_SHELL_AGENT_ID}:${tabId}`,
           ...(cwd ? { cwd } : {}),
-          // The tab's own thread, not whichever thread the window shows now; a tab kept in every thread has none.
-          threadId: tab.ownerThreadId,
+          // The tab's own thread, not whichever thread the window shows now; a tab kept in every thread has none, and
+          // neither has a shell on this computer, which is no thread's, here or there.
+          threadId: tab.local ? null : tab.ownerThreadId,
           // A quick action's terminal: agents are told what runs in it by the action's name.
           ...(tab.quickAction ? { label: tab.quickAction } : {})
         })
         setTabNotice(tabId, null)
-        updateProjectTerminalTab(tabId, { ptyId, ...(cwd ? { cwd } : {}), exited: false })
+        updateProjectTerminalTab(tabId, { ptyId, ...(cwd ? { cwd } : {}), exited: false, ...(tab.attached ? { attached: undefined } : {}) })
         mountTerminal(tabId, ptyId)
         const state = useAppStore.getState()
         const key = state.activeThreadId ?? '__standalone__'
@@ -289,12 +347,29 @@ export function ProjectTerminalPanel() {
       if (tab.ownerThreadId !== activeThreadId && tab.ownerThreadId !== null) return
 
       let isAlive = false
+      let unanswered = false
       if (tab.ptyId) {
         try {
-          isAlive = await window.mousse.pty.isAlive(tab.ptyId, tab.ownerThreadId ?? undefined)
+          isAlive = await window.mousse.pty.isAlive(tab.ptyId, terminalRoute(tab))
         } catch {
           isAlive = false
+          unanswered = true
         }
+        // The tab changed while the check ran (its terminal exited and was replaced): this reply is about a gone terminal.
+        if (useAppStore.getState().projectTerminalTabs.find((entry) => entry.id === tabId)?.ptyId !== tab.ptyId) return
+      }
+      // A terminal on another computer that did not answer (offline, a timeout), whether this window opened it or found
+      // it there, keeps its tab and terminal: its stream is read again when the computer is back (`AttachedTerminals`),
+      // and the next list finds it in this tab. Nothing is stopped or started meanwhile.
+      if (terminalRunsElsewhere(tab) && tab.ptyId && unanswered) {
+        if (!instancesRef.current.has(tab.ptyId)) mountTerminal(tab.id, tab.ptyId)
+        return
+      }
+      // A terminal found running there that its computer says is gone ended there: it is not started again from here.
+      if (tab.attached && tab.ptyId && !isAlive) {
+        unmountTerminal(tab.ptyId)
+        updateProjectTerminalTab(tabId, { ptyId: null, exited: true })
+        return
       }
 
       const action = resolveTerminalShellAction({
@@ -345,9 +420,10 @@ export function ProjectTerminalPanel() {
     const live = new Set(tabs.flatMap((tab) => (tab.ptyId ? [tab.ptyId] : [])))
     for (const ptyId of instancesRef.current.keys()) {
       if (live.has(ptyId)) continue
-      const threadId = instancesRef.current.get(ptyId)?.threadId
+      const instance = instancesRef.current.get(ptyId)
       unmountTerminal(ptyId)
-      void window.mousse.pty.kill(ptyId, threadId).catch(() => {})
+      // A terminal this window found running on the thread's computer keeps running there when its tab closes here.
+      if (!instance?.attached) void window.mousse.pty.kill(ptyId, instance?.threadId).catch(() => {})
     }
   }, [tabs, unmountTerminal])
 

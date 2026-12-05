@@ -694,12 +694,18 @@ export interface AppState {
    */
   revertStopRequest: (threadId: string, requestedAt?: number) => void
   setMainView: (view: MainView) => void
-  addProjectTerminalTab: (ownerThreadId: string | null) => string
+  /** `local`: a shell on this computer in a thread of another computer (`ProjectTerminalTab.local`). */
+  addProjectTerminalTab: (ownerThreadId: string | null, options?: { local?: boolean }) => string
+  /**
+   * Adds a tab for each terminal of a thread of another computer that no tab here shows yet (`ProjectTerminalTab.attached`),
+   * in one step, and answers the tabs it added. The shown tab stays as it was.
+   */
+  addAttachedTerminalTabs: (threadId: string, ptyIds: readonly string[]) => Array<{ tabId: string; ptyId: string }>
   closeProjectTerminalTab: (tabId: string) => void
   setActiveProjectTerminalTab: (threadId: string | null, tabId: string) => void
   updateProjectTerminalTab: (
     tabId: string,
-    patch: Partial<Pick<ProjectTerminalTab, 'ownerThreadId' | 'ptyId' | 'cwd' | 'exited' | 'title' | 'quickAction'>>
+    patch: Partial<Pick<ProjectTerminalTab, 'ownerThreadId' | 'ptyId' | 'cwd' | 'exited' | 'title' | 'quickAction' | 'attached'>>
   ) => void
   openDocument: (title: string, markdown: string) => string
   /** Shows a thread's applet in the side panel's Documents tab, reusing its tab when it is already open. */
@@ -711,7 +717,8 @@ export interface AppState {
   setActiveDocumentTab: (tabId: string) => void
   setChatMode: (mode: ChatMode) => void
   activateProfile: (profileId: string) => void
-  addBrowserTab: (ownerThreadId: string | null) => string
+  /** `local`: this computer's tab in a thread of another computer (`BrowserTabState.local`). */
+  addBrowserTab: (ownerThreadId: string | null, options?: { local?: boolean }) => string
   /** Create a default tab only when none are visible for this thread (incl. pinned). Idempotent. */
   ensureBrowserTab: (ownerThreadId: string | null) => string
   closeBrowserTab: (id: string) => void
@@ -1657,14 +1664,14 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
     return threadActivity === s.threadActivity ? s : { threadActivity }
   }),
   setMainView: (mainView) => set({ mainView, sidebarMode: 'projects' }),
-  addProjectTerminalTab: (ownerThreadId) => {
+  addProjectTerminalTab: (ownerThreadId, options) => {
     const id = crypto.randomUUID()
     const key = ownerThreadId ?? '__standalone__'
     // The tab strip numbers plain terminals by position (`surfaceTabItems`).
     set((s) => ({
       projectTerminalTabs: [
         ...s.projectTerminalTabs,
-        { id, ownerThreadId, ptyId: null, title: 'Terminal', exited: false }
+        { id, ownerThreadId, ptyId: null, title: 'Terminal', exited: false, ...(options?.local ? { local: true as const } : {}) }
       ],
       activeProjectTerminalTabByThread: {
         ...s.activeProjectTerminalTabByThread,
@@ -1694,6 +1701,20 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
         [threadId ?? '__standalone__']: tabId
       }
     })),
+  addAttachedTerminalTabs: (threadId, ptyIds) => {
+    const added: Array<{ tabId: string; ptyId: string }> = []
+    set((s) => {
+      // Checked inside the update, so two lists answered at once never add one terminal twice.
+      const shown = new Set(s.projectTerminalTabs.flatMap((tab) => (tab.ptyId ? [tab.ptyId] : [])))
+      const tabs = [...new Set(ptyIds)].filter((ptyId) => !shown.has(ptyId)).map((ptyId) => {
+        const tab: ProjectTerminalTab = { id: crypto.randomUUID(), ownerThreadId: threadId, ptyId, title: 'Terminal', exited: false, attached: true }
+        added.push({ tabId: tab.id, ptyId })
+        return tab
+      })
+      return tabs.length ? { projectTerminalTabs: [...s.projectTerminalTabs, ...tabs] } : s
+    })
+    return added
+  },
   updateProjectTerminalTab: (tabId, patch) =>
     set((s) => ({
       projectTerminalTabs: s.projectTerminalTabs.map((tab) =>
@@ -1832,7 +1853,7 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
       loading: false
     }
   }),
-  addBrowserTab: (ownerThreadId) => {
+  addBrowserTab: (ownerThreadId, options) => {
     const id = crypto.randomUUID()
     browserTabsOpenedThisSession.add(id)
     const key = ownerThreadId ?? '__standalone__'
@@ -1844,7 +1865,8 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
         title: 'New tab',
         zoomFactor: 1,
         deviceToolbarOpen: false,
-        devicePreset: 'responsive'
+        devicePreset: 'responsive',
+        ...(options?.local ? { local: true as const } : {})
       }],
       browserActiveTabByThread: { ...s.browserActiveTabByThread, [key]: id }
     }))
