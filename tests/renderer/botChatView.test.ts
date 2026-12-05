@@ -1312,8 +1312,8 @@ describe('a reply as it is written', () => {
   const writer = summary('inbox', { name: 'Inbox helper', state: 'working', stateText: 'Working…', homeThreadId: 'home1', chat: { activationId: 'act_c1' } })
   const frame = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 40)) })
   const add = async (message: object, threadId = 'home1') => { await act(async () => { for (const cb of thread.added) cb({ threadId, message }) }); await frame() }
-  const write = async (content: string, over: object = {}) => {
-    await act(async () => { for (const cb of thread.updated) cb({ threadId: 'home1', message: { id: 'r1', role: 'assistant', content, timestamp: AT, streaming: true, ...over } }) })
+  const write = async (content: string, over: object = {}, threadId = 'home1') => {
+    await act(async () => { for (const cb of thread.updated) cb({ threadId, message: { id: 'r1', role: 'assistant', content, timestamp: AT, streaming: true, ...over } }) })
     await frame()
   }
   // The reply's words; the typing row it took over from stays in its bubble, unseen.
@@ -1338,6 +1338,17 @@ describe('a reply as it is written', () => {
     expect(live()).toBeNull()
     expect(transcript().querySelector('.bot-typing')).toBeNull()
     expect(transcript().textContent).not.toContain('Checking the job')
+  })
+
+  it('shows typing and streams the reply from a bot message’s thread', async () => {
+    const chat = { activationId: 'act_notice', fromBot: true as const, threadId: 'notices1' }
+    await openWriting({ ...writer, chat })
+    expect(transcript().querySelector('[role="status"][aria-label="Inbox helper is typing"]')).not.toBeNull()
+
+    await write('Reply from the home thread.\n\n')
+    expect(live()).toBeNull()
+    await write('Reply to the other bot.\n\n', {}, 'notices1')
+    expect(live()?.textContent).toContain('Reply to the other bot.')
   })
 
   it('keeps a stored action card single while another chat reply streams and the card settles', async () => {

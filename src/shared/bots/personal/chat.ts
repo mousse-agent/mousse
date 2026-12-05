@@ -268,8 +268,8 @@ export interface BotSummary {
   homeThreadId?: string
   /** Messages to other bots or wakes past the limit between bots, waiting for the owner's Continue or Stop (issue #1443). */
   chainHold?: BotChainHoldView
-  /** The chat turn that runs now (its status line and Stop); absent while the chat is free. `offline`: it waits for the internet. */
-  chat?: { activationId: string; offline?: true }
+  /** The turn shown in the chat. `fromBot` runs on the notices thread, named once it starts. */
+  chat?: { activationId: string; offline?: true; fromBot?: true; threadId?: string }
   /** Work that runs or waits beside the chat (docs/plans/bot-always-free.md), oldest first. */
   work?: BotWorkItem[]
   /**

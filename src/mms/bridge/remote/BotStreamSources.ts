@@ -326,11 +326,11 @@ export function botStreamSource(services: BotStreamsServices, reader: string, bo
       let stopped = false
       let pending: ReturnType<typeof setTimeout> | undefined
       let last = ''
-      let home: string | undefined
+      let replyThread: string | undefined
       try {
         const first = row()
         last = JSON.stringify(first)
-        home = first.homeThreadId
+        replyThread = first.chat?.fromBot ? first.chat.threadId : first.homeThreadId
       } catch {
         // Read again at the next change.
       }
@@ -355,7 +355,7 @@ export function botStreamSource(services: BotStreamsServices, reader: string, bo
             // A bot deleted meanwhile: the bot's computer ends the stream (`BridgeProfileService`).
             return
           }
-          home = next.homeThreadId ?? home
+          replyThread = next.chat?.fromBot ? next.chat.threadId : next.homeThreadId
           const text = JSON.stringify(next)
           if (text === last) return
           last = text
@@ -388,7 +388,7 @@ export function botStreamSource(services: BotStreamsServices, reader: string, bo
       }
       const reply = (added: boolean) => (payload: { threadId?: string; message?: { id?: unknown; role?: unknown; kind?: unknown; content?: unknown; hidden?: unknown; timestamp?: unknown } }): void => {
         const message = payload?.message
-        if (!home || payload?.threadId !== home || !message || typeof message.id !== 'string' || message.hidden === true) return
+        if (!replyThread || payload?.threadId !== replyThread || !message || typeof message.id !== 'string' || message.hidden === true) return
         const role = typeof message.role === 'string' ? message.role : ''
         const text = role === 'assistant' && typeof message.content === 'string' ? clipped(message.content) : undefined
         // Only what changes the reply shown: its words, or a new message or step that ends it.

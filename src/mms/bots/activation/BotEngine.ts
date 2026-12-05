@@ -8,7 +8,7 @@ import { pageChangePath, writePageChange, removePageChange } from '../pageChange
 import { PageChecks, pageSetting, type PageSetting } from '../pageChecks'
 import { WORK_WAIT_RULES, workWaitInput, workWaitRule, workReadiness, workWaitLine, parkedNeedsOwner, type WorkWaitLookups, type WorkWaitFacts, type WorkWaitReason } from './workWaiting'
 import { BOT_RELAY_OWNER_ONLY_TEXT, BOT_TURN_KINDS, turnRefusals, turnRights, type BotTurnRights } from './turnKinds'
-import { chatSideOf, fastNotice, noticeClass, unattendedChatTurn, type ChatSide } from './unattended'
+import { chatSideOf, fastNotice, hiddenChatActivity, noticeClass, unattendedChatTurn, type ChatSide } from './unattended'
 import { BOT_CHAT_ACTION_MS, BotActions, BotActionChanged, actionContinuation, removeHiddenArguments, botAsksFirst, maskedActionData, readableActionTitle, type ActionRow } from '../actions/BotActions'
 import { callForBot, type BotMcp } from '../mcp/BotMcp'
 import { BotTellings } from '../chat/BotTellings'
@@ -778,7 +778,7 @@ interface RoomSettled {
 }
 
 interface LiveDispatch {
-  /** A chat turn no person started or waits on (`unattendedChatTurn`): the chat shows none of its activity. */
+  /** Whether this turn keeps its activity out of the chat. */
   outOfSight?: true
   controller: AbortController
   timer: { clear(): void } | undefined
@@ -4050,7 +4050,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       lastProgressMono: startedMono, workedMono: startedMono, offlineChecks: 0, steering: new Map(), steerSeq: 0, compactions: 0, regiven: 0,
       powers: powersOf(compiled.permissions), consultPowers: new Map(),
       held: effective, subagentStarts: new Map(), subagentsRead: new Set(),
-      ...(unattendedChatTurn(row) ? { outOfSight: true as const } : {})
+      ...(hiddenChatActivity(row) ? { outOfSight: true as const } : {})
     })
     this.liveRuns.set(payload.runId, row.id)
     this.watchOffline(row.id, dispatch.n)
@@ -10124,10 +10124,12 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
 
   /**
    * The bot's working activation, its live chip and its status, chat lane first (each piece of work's come as `activity`).
-   * A chat turn no person started or waits on (`unattendedChatTurn`) is out of sight, so it is never the one.
+   * An owner-started chat turn comes before a bot-message turn.
    */
   liveActivity(botId: string): { activationId: string; chip?: BotChip; status?: string } | undefined {
-    const working = [...this.store.laneActivations(botId, 'chat', ['running']).filter((row) => !unattendedChatTurn(row)), ...this.store.laneActivations(botId, 'run', ['running'])][0]
+    const chat = this.store.laneActivations(botId, 'chat', ['running'])
+    const working = chat.find((row) => !unattendedChatTurn(row)) ?? chat.find((row) => !hiddenChatActivity(row))
+      ?? this.store.laneActivations(botId, 'run', ['running'])[0]
     if (!working) return undefined
     const chip = this.liveChips.get(working.id)?.chip
     const status = this.liveStatuses.get(working.id)
@@ -12345,7 +12347,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
 
   /**
    * `bots.chat.stop`: the owner's reply stops (`BotSummary.chat`): the owner's side's turn that runs or waits at a wall,
-   * and one waiting to start (`ChatSide`). A notice turn, out of sight, goes on.
+   * and one waiting to start (`ChatSide`). Notice turns go on.
    */
   async stopChat(botId: string): Promise<void> {
     this.entry(botId)

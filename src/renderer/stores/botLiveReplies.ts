@@ -10,9 +10,9 @@ import { assistantDisplayText } from '../chat/adapters/mousseToUI'
  * A bot's reply as its chat turn writes it, shown in its chat before the turn ends. Display only: the message the
  * chat keeps is the one the service posts when the turn settles, which replaces this.
  *
- * Its source is the bot's home thread, where its chat turns run: the service already sends every window that thread's
- * reply as it streams (at most one update every 50 ms, `TEXT_EMIT_MS`), so nothing new is asked of it. A bot of another
- * computer has its home thread there: while a window shows its chat, its stream carries the same messages
+ * Its source is the thread serving the chat turn: the service already sends windows that thread's reply as it streams
+ * (at most one update every 50 ms, `TEXT_EMIT_MS`). While a window shows a bot of another computer, its chat stream
+ * carries the same messages
  * (`bots.reply`, `noteBotReply`). Updates reach
  * the readers at most once per animation frame, and only the live bubble reads the text, so the chat around it never
  * renders for a token.
@@ -32,13 +32,15 @@ import { assistantDisplayText } from '../chat/adapters/mousseToUI'
  */
 
 interface LiveReply {
-  /** The home thread's reply message it follows. */
+  /** The reply message it follows. */
   messageId: string
   text: string
   /** When its first words came (ISO): where a stopped reply sits among the chat's rows. */
   startedAt: string
   /** The chat turn it belongs to, once the bot's summary has named it. */
   activationId?: string
+  /** Whether the turn answers another bot. */
+  fromBot?: true
   /** The newest chat message held when it began: its own message comes after it. */
   afterSeq: number
   /** The chat's turn has ended and its message has not come yet. */
@@ -71,7 +73,7 @@ const timers = new Map<string, ReturnType<typeof setTimeout>>()
  * Text updates held for the next frame, by bot. Each keeps the chat as it stood when its words came (the newest seq,
  * the turn): its message, if it is posted before the frame, comes after that and still ends it.
  */
-const held = new Map<string, { messageId: string; text: string; afterSeq: number; activationId?: string }>()
+const held = new Map<string, Pick<LiveReply, 'messageId' | 'text' | 'afterSeq' | 'activationId' | 'fromBot'>>()
 /** The last replies, by bot, whose message was posted or that settled: a late update of one never shows it again. */
 const finished = new Map<string, string[]>()
 const FINISHED_KEPT = 8
@@ -90,7 +92,7 @@ function notify(botId: string): void {
 }
 
 function botOfThread(threadId: string): BotSummary | undefined {
-  return sources.bots().find((bot) => bot.homeThreadId === threadId)
+  return sources.bots().find((bot) => (bot.chat?.fromBot ? bot.chat.threadId : bot.homeThreadId) === threadId)
 }
 
 /** What of a home-thread reply the chat may show: its words, without a Stop's mark, an applet's source or the runtime's placeholder. */
@@ -165,6 +167,7 @@ function flush(): void {
   for (const [botId, update] of held) {
     held.delete(botId)
     const bot = sources.bots().find((entry) => entry.id === botId)
+    if (update.activationId && bot?.chat && update.activationId !== bot.chat.activationId) continue
     const current = replies.get(botId)
     if (current?.messageId === update.messageId) {
       if (current.text === update.text) continue
@@ -172,7 +175,7 @@ function flush(): void {
     } else {
       // A new reply of the turn (after a thought, or the next dispatch) replaces the one before.
       const activationId = update.activationId ?? bot?.chat?.activationId ?? (current && !current.ended ? current.activationId : undefined)
-      const reply: LiveReply = { messageId: update.messageId, text: update.text, startedAt: new Date().toISOString(), afterSeq: update.afterSeq, ...(activationId ? { activationId } : {}) }
+      const reply: LiveReply = { ...update, startedAt: new Date().toISOString(), ...(activationId ? { activationId } : {}) }
       // Its message was posted before this frame: it never shows beside it.
       if (answered(botId, reply)) {
         finish(botId, reply.messageId)
@@ -214,8 +217,7 @@ function noteReply(bot: BotSummary, message: ReplyNote, added: boolean): void {
     return
   }
   if (!isReplyText(message)) return
-  // Only the chat's own turn is written live. A turn no person started or waits on (a wake-up, a thread's notice) is out
-  // of sight: the service names no chat turn for it, and only what it posts shows.
+  // A wake-up or a thread's notice only shows what it posts. The service names the turn that can stream.
   if (!chatTurnShown(bot)) return
   const text = liveReplyText(message.content)
   if (!text) {
@@ -231,8 +233,8 @@ function noteReply(bot: BotSummary, message: ReplyNote, added: boolean): void {
     finish(bot.id, message.id)
     return
   }
-  const since = prior?.messageId === message.id ? prior : { afterSeq: lastSeq(bot.id), activationId: bot.chat?.activationId }
-  held.set(bot.id, { messageId: message.id, text, afterSeq: since.afterSeq, ...(since.activationId ? { activationId: since.activationId } : {}) })
+  const since = prior?.messageId === message.id ? prior : { afterSeq: lastSeq(bot.id), activationId: bot.chat?.activationId, fromBot: bot.chat?.fromBot }
+  held.set(bot.id, { ...since, messageId: message.id, text })
   schedule()
 }
 
@@ -250,6 +252,11 @@ export function noteBots(): void {
     const chat = sources.bots().find((bot) => bot.id === botId)?.chat
     if (!reply.activationId && chat) replies.set(botId, { ...reply, activationId: chat.activationId })
     else if (reply.activationId && chat?.activationId !== reply.activationId && !reply.ended) {
+      // The other side of the chat took over. It has its own typing row and reply.
+      if (chat && chat.fromBot !== reply.fromBot) {
+        drop(botId)
+        continue
+      }
       replies.set(botId, { ...reply, ended: true })
       timers.set(botId, setTimeout(() => settle(botId, reply.messageId), SETTLE_MS))
     }

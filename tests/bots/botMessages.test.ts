@@ -120,6 +120,8 @@ describe('a message to another bot', () => {
     expect(got.prepared.prompt).toContain('"Plusy", another of your owner\'s bots, sent you a message.')
     expect(got.prepared.prompt).toContain('<mousse_notice kind="owner_bot_message" reply="if-needed">\n')
     expect(got.prepared.prompt).toContain('<quoted from="bot Plusy">\nThe login page returns a 500.\nSeen at 09:00.\n</quoted>')
+    expect(f.bots.service.summary(alpha).chat).toMatchObject({ activationId: got.activation.id, fromBot: true, threadId: got.payload.threadId })
+    expect(f.bots.service.chatList(alpha).live?.activationId).toBe(got.activation.id)
     // Alpha's reply goes to its own chat, for the owner.
     await finish(f, got.payload, 'completed', { text: 'Plusy found a bug on the login page. I logged it.' })
     expect(chatOf(f, alpha).at(-1)).toMatchObject({ author: 'bot', kind: 'text', text: 'Plusy found a bug on the login page. I logged it.' })
@@ -141,6 +143,8 @@ describe('a message to another bot', () => {
     expect(ownerChatTurn(notice.activation)).toBe(true)
 
     if (active) {
+      expect(f.bots.service.summary(alpha).chat?.activationId).toBe(active.activation.id)
+      expect(f.bots.service.chatList(alpha).live?.activationId).toBe(active.activation.id)
       expect(active.prepared.preamble).not.toContain(message)
       await finish(f, active.payload, 'completed', { text: 'One meeting.' })
     } else {
