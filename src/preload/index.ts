@@ -255,6 +255,10 @@ ipcRenderer.on('app:openThread', (_event, threadId: string) => {
 
 const api = {
   platform: process.platform,
+  lanFirewall: {
+    status: (): Promise<import('../shared/netEngine/lanFirewall').LanFirewallStatus> => invoke('lanFirewall:status'),
+    openSettings: (): Promise<boolean> => invoke('lanFirewall:openSettings')
+  },
   startupAppearance: readStartupAppearanceArgument(process.argv),
   /** This computer's home folder, for showing paths as `~/…`. */
   homeFolder: readHomeFolderArgument(process.argv),
