@@ -191,6 +191,11 @@ export class AttachedThreads {
     return `${node}|${threadId}`
   }
 
+  /** Whether the connection `lease` holds the thread in view (`focus`). */
+  holds(lease: string, node: NodeId, threadId: string): boolean {
+    return this.leases.get(lease)?.has(this.key(node, threadId)) ?? false
+  }
+
   private focused(attachment: Attachment): boolean {
     const key = this.key(attachment.node, attachment.threadId)
     for (const held of this.leases.values()) if (held.has(key)) return true

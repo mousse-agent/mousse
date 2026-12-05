@@ -172,6 +172,8 @@ const THREAD_TOOL_RENDERERS = { ...CHAT_TOOL_RENDERERS, secret_request: SecretRe
 export const STEER_UNCONFIRMED = 'The steer was not confirmed. Checking whether it reached the reply…'
 /** The running turn could not take the steer: it was queued at the end instead. */
 export const STEER_QUEUED = 'The reply could not take that steer, so it was queued instead.'
+/** Send now on a steer's queued message (another computer's older Mousse) got no answer. */
+export const STEER_SEND_NOW_UNCONFIRMED = 'The steer was not confirmed. If it did not reach the reply, it waits in the queue.'
 /** That steer did not arrive: its text is back in the composer. */
 export const STEER_NOT_ARRIVED = 'The steer did not reach the reply, so it is back in the composer.'
 /** Send's tooltip while a first message waits for the profile's permission mode to be read (`modeUnread`). */
@@ -448,10 +450,12 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   }, [remoteDraft, typing, activeThreadId, workspace.node, workspace.projectId, workspace.worktreeEnabled, workspace.baseBranch, workspace.localOnly])
   const remoteNode = (remoteDraft ? workspace.node : activeThread?.node) as NodeId | undefined
   // A thread there also offers its project's skills: one of its chats, or the empty one a new chat there was given while
-  // the send will still use it. A new chat whose project changed since is read without it, so the old project's skills
-  // are not offered for a thread that will not have them.
+  // the send will still use it. A new chat whose project changed since is read with the project it is drafted in now, so
+  // it offers the skills the thread it makes will have.
   const remoteThreadId = remoteNode && activeThread && (activeThread.node ?? undefined) === remoteNode && !createsThread ? parseQualifiedId(activeThread.id)?.id : undefined
-  const remoteOptions = useComputerComposerOptions(remoteNode, remoteThreadId)
+  const draftProjectRef = remoteNode && !remoteThreadId ? parseQualifiedId(workspace.projectId) : undefined
+  const remoteDraftProjectId = draftProjectRef && draftProjectRef.node === remoteNode ? draftProjectRef.id : undefined
+  const remoteOptions = useComputerComposerOptions(remoteNode, { threadId: remoteThreadId, projectId: remoteDraftProjectId })
   const computerName = useCallback((node: NodeId) => runOnDevices.find((device) => device.node === node)?.name ?? UNKNOWN_COMPUTER_NAME, [runOnDevices])
   const { snapshots: providerSnapshots } = useProviderSnapshots(projectScope(remoteNode ? undefined : workspace.projectId))
   const providers = useMemo(
@@ -528,6 +532,12 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   // A chat that runs on another computer offers that computer's skills, which its turn loads, and never this one's: a
   // skill it does not have would be left out of the turn without a word.
   const enabledSkills: ComposerSkill[] = remoteNode ? remoteOptions.skills ?? NO_SKILLS : localSkills
+  // That computer's skills not in hand (still reading, unreachable, or it could not list them) are not "No skills".
+  const skillsUnavailable = remoteNode && !remoteOptions.skills
+    ? remoteOptions.models === 'loading' || remoteOptions.models === 'unknown'
+      ? `Reading the skills on ${computerName(remoteNode)}…`
+      : `The skills on ${computerName(remoteNode)} can't be read right now.`
+    : undefined
   const [modelMenuOpen, setModelMenuOpen] = useState(false)
   // Pasted/dropped files and voice notes are kept per-thread in memory (not the
   // shared React state that used to leak screenshots into every other chat).
@@ -1315,8 +1325,8 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
         ...(expect ? { expect } : {}),
         ...(options?.spoken ? { spoken: true as const } : {}),
         // Steer goes with the message: the service sends it into the turn, or keeps it first to join the turn being set
-        // up, whatever this window shows by the time the send answers. Another computer's thread is asked below instead.
-        ...(steer && targetThreadId && !isQualifiedId(targetThreadId) ? { steer: true, ...(steerRunId ? { steerRunId } : {}) } : {})
+        // up, whatever this window shows by the time the send answers. Another computer's thread takes it the same way.
+        ...(steer && targetThreadId ? { steer: true, ...(steerRunId ? { steerRunId } : {}) } : {})
       }
       // What the transcript and the queue show until the saved copy arrives, and what finds that copy: the text as sent
       // (the image placeholder included) and the files after it, as that computer appends them.
@@ -1443,11 +1453,10 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
         admit()
         sendIds.current.settle(signature, requestId, 'answered')
         if (pane.getState().profileId !== profileId) return
-        // Another computer's thread needs a separate Send now for the original thread.
-        if (steer && !request.steer && result.queued && result.queueItem && !result.steerApplied && targetThreadId && targetThreadId === queue.threadId) {
-          if (stillVisible()) void queue.steer(result.queueItem.id, result.queueItem)
-          else if (pane.getState().profileId === profileId) void window.mousse.queue.promoteToSteer(targetThreadId, result.queueItem.id).catch(() => undefined)
-        }
+        // A computer whose Mousse takes no Steer with a send took the message alone, then was asked to send it now: said
+        // when that was refused (it waits in the queue) or got no answer (the queue shows it if it still waits).
+        if (stillVisible() && result.steerRefused) setSendError(STEER_QUEUED)
+        else if (stillVisible() && result.steerUncertain) setSendError(STEER_SEND_NOW_UNCONFIRMED)
         // A queue push can replace the copy before the send answers. Reconcile it even after navigation.
         if (optimisticQueueId) {
           setOptimisticQueueItems((current) => current.flatMap((item) =>
@@ -1768,8 +1777,18 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
    * questions or a composer command was taken; anything else was refused or stopped and said so. `onThread` names the
    * thread a new chat's send made, just before the chat moves to it.
    */
-  const handleSend = async (skillMode?: SkillChatMode, options?: { steer?: boolean; skipQuestions?: boolean; spoken?: true; text?: string; onAdmitted?: () => void; onThread?: (threadId: string) => void }) => {
+  const handleSend = async (skillMode?: SkillChatMode, options?: { steer?: boolean; skipQuestions?: boolean; spoken?: true; text?: string; onAdmitted?: () => void; onThread?: (threadId: string) => void }): Promise<boolean | undefined> => {
     if (!pane.getState().workspaceReady) return
+    // A first message for another computer runs in a mode its rules decide. Send is held until they are read; a message
+    // that comes another way (spoken) waits for them here, then goes through the Send of the render that has them. A
+    // chat left meanwhile sends nothing.
+    if (remoteModeUnread && (newChat || sendingFirst)) {
+      const shown = activeThreadId
+      const read = await new Promise<boolean>((resolve) => remoteRulesWaiters.current.add(resolve))
+      const now = pane.getState()
+      if (!read || now.profileId !== profileId || now.activeThreadId !== shown) return
+      return handleSendRef.current?.(skillMode, options)
+    }
     const spokenText = options?.text
     const draft = spokenText ?? input
     // The thread's reply opens a typed message (`lib/composerReply.ts`); spoken words go without it. Set once the
@@ -1954,10 +1973,11 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     }
     // What a steer sends: the message with its reply's quote.
     const sentTrimmed = text.trim()
-    // A retry of a send-with-Steer must take the receipt-based path even if the reply now takes direct Steer.
+    // A retry of a send-with-Steer must take the receipt-based path even if the reply now takes direct Steer: here or on
+    // another computer, with the same files, it goes again with its request id and the run it was for.
     let retrySteer: SteerRetry | undefined
-    if (!command && activeThreadId && !isQualifiedId(activeThreadId) && sendIds.current.hasRetry) {
-      const signature = await sendSignature(profileId, activeThreadId, text, skillMode ?? chatMode, images, true)
+    if (!command && activeThreadId && sendIds.current.hasRetry) {
+      const signature = await sendSignature(profileId, activeThreadId, text, skillMode ?? chatMode, images, true, routedPayloads)
       if (!stillVisible()) return
       const retry = sendIds.current.retry(signature)
       if (retry) retrySteer = { signature, ...retry }
@@ -1987,7 +2007,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
       text = command.text
       if (command.adoptGoal) goalToAdopt = command.text
     } else if (retrySteer || (options?.steer && !skillMode && !trimmed.startsWith('/') && (
-      images.length > 0 || routedPayloads.length > 0 || (activeThreadId && !isQualifiedId(activeThreadId) &&
+      images.length > 0 || routedPayloads.length > 0 || (activeThreadId &&
         (turnState?.phase === 'queued' || (promptThreadsOnTheWay.has(activeThreadId) && !replyTakesSteer)))
     ))) {
       // While the run starts, send the Steer with the message. The same send also carries images.
@@ -2486,6 +2506,16 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     }
   }
 
+  // The modes picked for threads of another computer while that computer applies them, by thread, each with the request
+  // it belongs to: the chip of that thread shows its pick as pending until its own request ends, wherever the window
+  // is meanwhile. The ref is the same map, read at once by a second pick.
+  const [remoteModesPending, setRemoteModesPending] = useState<Readonly<Record<string, { mode: PermissionMode; request: number }>>>({})
+  const remoteModesPendingRef = useRef(remoteModesPending)
+  const remoteModeRequests = useRef(0)
+  const updateRemoteModesPending = (change: (pending: typeof remoteModesPending) => typeof remoteModesPending) => {
+    remoteModesPendingRef.current = change(remoteModesPendingRef.current)
+    setRemoteModesPending(remoteModesPendingRef.current)
+  }
   // Applies from the next turn; a running turn and a pending approval keep what they were asked under.
   const handlePermissionSelect = async (mode: PermissionMode) => {
     // The next new chat on this computer (or the other one this chat runs on) starts in it; a thread's pick only once
@@ -2500,6 +2530,28 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
       return
     }
     const current = pane.getState().threads.find((t) => t.id === activeThreadId)
+    if (node) {
+      // That computer decides (its limit for this device, a subagent's ceiling): its answer is shown, never a guess.
+      const threadId = activeThreadId
+      // One change at a time per thread: a second pick waits for that computer's answer to the first.
+      if (remoteModesPendingRef.current[threadId]) return
+      const request = ++remoteModeRequests.current
+      updateRemoteModesPending((pending) => ({ ...pending, [threadId]: { mode, request } }))
+      try {
+        const updated = await window.mousse.threads.setPermissionMode(threadId, mode)
+        remember()
+        if (updated) pane.getState().upsertThread(updated)
+      } catch (error) {
+        setSendError(sendErrorLine(error), error)
+      } finally {
+        updateRemoteModesPending((pending) => {
+          if (pending[threadId]?.request !== request) return pending
+          const { [threadId]: _ended, ...rest } = pending
+          return rest
+        })
+      }
+      return
+    }
     if (current) pane.getState().upsertThread({ ...current, permissionMode: mode })
     try {
       const updated = await window.mousse.threads.setPermissionMode(activeThreadId, mode)
@@ -2518,8 +2570,10 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   const remoteProjectMode = remoteProjectDefaults?.permissionMode ?? undefined
   // A new chat there with no mode picked and none set for its project starts in the mode last picked for that computer.
   const rememberedRemoteMode = remoteNode && createsThread && !remoteProjectMode ? lastPickedMode : undefined
-  // Either is held to that computer's limit for this device, so it waits for that computer's rules.
-  const remoteModeUnread = Boolean(remoteNode && (remoteProjectMode || rememberedRemoteMode) && !remoteOptions.loaded)
+  // Every mode there is held to that computer's default and its limit for this device: until its rules are read the chip
+  // shows no mode, as for this computer's unread default (`modeUnread`), and a first message waits for them.
+  const remoteModeUnread = Boolean(remoteNode && !remoteOptions.loaded)
+  const modePendingHere = remoteNode && activeThreadId ? remoteModesPending[activeThreadId] : undefined
   const remoteMode = remoteNode
     ? remotePermissionView({
         threadMode: pickedMode ?? (createsThread ? (remoteModeUnread ? undefined : remoteProjectMode ?? rememberedRemoteMode) : activeThread?.permissionMode),
@@ -2528,14 +2582,28 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     : undefined
   const shownPermissionMode = remoteMode ? remoteMode.mode : permissionMode
   // While a first message starts, the chip shows the mode it was sent with, not the blank draft's.
-  const chipPermissionMode = firstSendMode ?? shownPermissionMode
+  const chipPermissionMode = firstSendMode ?? modePendingHere?.mode ?? shownPermissionMode
   // The mode shown would be this profile's default (the thread has no mode of its own; a new chat has none picked or
   // remembered) and that default is not read yet: the chip shows no mode rather than one the thread may not run in, and
   // a first message, which runs only in the mode shown, waits for it.
   const modeUnread = !remoteMode && !defaultModeKnown && (createsThread ? !pickedMode && !remembered?.permissionMode && !lastPickedMode : !activeThread?.permissionMode && !(ownEmptyThread && lastPickedMode))
   const sendingFirst = sendIsFirst(activeThread, turnState?.phase, activeThreadActivity)
   const firstSendWaits = (remoteModeUnread || modeUnread) && (newChat || sendingFirst)
-  const permissionPickDisabled = firstSendShown || workspacePending || (composerWorking && sendingFirst)
+  const permissionPickDisabled = firstSendShown || workspacePending || (composerWorking && sendingFirst) || Boolean(modePendingHere)
+  // First messages waiting in Send for that computer's rules (`handleSend`): woken once they are read, or told no when
+  // the chat goes away.
+  const remoteRulesWaiters = useRef(new Set<(read: boolean) => void>())
+  useEffect(() => {
+    if (remoteModeUnread) return
+    const waiting = [...remoteRulesWaiters.current]
+    remoteRulesWaiters.current.clear()
+    for (const wake of waiting) wake(true)
+  }, [remoteModeUnread])
+  useEffect(() => () => {
+    const waiting = [...remoteRulesWaiters.current]
+    remoteRulesWaiters.current.clear()
+    for (const wake of waiting) wake(false)
+  }, [])
   const shownCeiling = remoteMode
     ? remotePermissionCeiling(activeThread?.lineage ? permissionCeiling : undefined, remoteMode.limit, remoteComputer?.name ?? UNKNOWN_COMPUTER_NAME)
     : { ceiling: activeThread?.lineage ? permissionCeiling : undefined }
@@ -2818,6 +2886,9 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
               threadTagRefusal={threadTagRefusal}
               mentionBots={mentionBots}
               enabledSkills={enabledSkills}
+              skillsUnavailable={skillsUnavailable}
+              // No page here sets up another computer's skills.
+              onOpenSkillsSettings={remoteNode ? null : undefined}
               run={{
                 providers,
                 selectedProviderId,
@@ -2863,7 +2934,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
               </>}
               searchMentions={searchMentions}
               mentionScope={mentionScope}
-              permission={modeUnread && !firstSendMode ? undefined : { mode: chipPermissionMode, disabled: permissionPickDisabled, ceiling: shownCeiling.ceiling, ceilingReason: shownCeiling.reason, onSelect: (mode) => void handlePermissionSelect(mode) }}
+              permission={(modeUnread || remoteModeUnread) && !firstSendMode ? undefined : { mode: chipPermissionMode, disabled: permissionPickDisabled, ...(modePendingHere && remoteNode ? { pending: `Waiting for ${computerName(remoteNode)}…` } : {}), ceiling: shownCeiling.ceiling, ceilingReason: shownCeiling.reason, onSelect: (mode) => void handlePermissionSelect(mode) }}
               sendModeThreadId={activeThreadId ?? undefined}
               replyFocusKey={replyFocusKey}
               reply={composerReply && activeThreadId && !composerHeld ? {

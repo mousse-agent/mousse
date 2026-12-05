@@ -64,16 +64,19 @@ export interface ListedContext {
  * computers after them. Every result a handler returns as the list of threads, and every event of the
  * list, goes through this, so a local rename or create never drops the rows of other computers. Give
  * `scope` when `threads` is one project's (or the standalone) slice, so only that group's remote rows
- * are added.
+ * are added. The command line gets them only when it asks (`otherComputers`), so a command that picks "the open
+ * thread" from the list still picks one of this computer's.
  */
 export function listedThreadsFor(
   ctx: ListedContext,
   threads: readonly Thread[],
   inventory: readonly Thread[] = threads,
-  scope?: { projectId: string | null }
+  scope?: { projectId: string | null },
+  options: { otherComputers?: boolean } = {}
 ): Thread[] {
   const local = visibleThreadsFor(ctx.connection, threads, inventory)
-  if (ctx.connection?.clientType !== 'gui') return local
+  const type = ctx.connection?.clientType
+  if (type !== 'gui' && !(type === 'cli' && options.otherComputers)) return local
   const remote = ctx.mms?.remoteLists?.threads(scope)
   return remote?.length ? [...local, ...remote] : local
 }
