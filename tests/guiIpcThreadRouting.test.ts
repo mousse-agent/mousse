@@ -5,7 +5,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { EventEmitter } from 'node:events'
-import { homedir, tmpdir } from 'node:os'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 type Handler = (event: unknown, ...args: unknown[]) => unknown
@@ -218,13 +218,13 @@ describe('a terminal on another computer', () => {
     await expect(invoke('pty:create', { agentId: '__project-shell__:d', threadId: 42 })).rejects.toThrow('Invalid terminal thread')
   })
 
-  it('opens a shell of this computer that names no folder in the home folder, and one that names its checkout there', async () => {
+  it('sends a shell of this computer that names no folder with no folder (the service starts it at home), and one that names its checkout there', async () => {
     // "Local terminal" in a thread of another computer: no thread, here or there.
     presentation.setActiveThreadId(REMOTE)
     await invoke('pty:create', { agentId: '__project-shell__:e', threadId: null })
     await invoke('pty:create', { agentId: '__project-shell__:f', threadId: null, cwd: 'J:\work\app' })
     expect(sent('pty.create').map((call) => call.params)).toEqual([
-      { threadId: '__unbound__', agentId: '__project-shell__:e', cwd: homedir() },
+      { threadId: '__unbound__', agentId: '__project-shell__:e' },
       { threadId: '__unbound__', agentId: '__project-shell__:f', cwd: 'J:\work\app' }
     ])
   })

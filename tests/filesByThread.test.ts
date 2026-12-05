@@ -304,4 +304,11 @@ describe('files and Git reads by thread, through the daemon', () => {
       expect(waitForFolders).toHaveBeenCalledWith(undefined, [p.path], expect.anything(), { whenNotAnswering: 'fail' })
     })
   })
+
+  it('waits for the home folder before a terminal of no thread that names no folder starts there', async () => {
+    // Stopped at the wait, so no shell starts.
+    const waitForFolders = vi.spyOn(mms.orchestrator, 'waitForThreadFolders').mockResolvedValue('stopped')
+    await expect(window.request('pty.create', { threadId: '__unbound__', agentId: '__project-shell__:home' })).rejects.toMatchObject({ code: 'thread_stopped' })
+    expect(waitForFolders).toHaveBeenCalledWith('__unbound__', [homedir()], expect.anything(), { whenNotAnswering: 'fail' })
+  })
 })
