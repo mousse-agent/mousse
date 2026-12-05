@@ -1,10 +1,11 @@
+import { useSyncExternalStore } from 'react'
 import { BOT_FILE_MAX_WIDTH, BOT_FILE_MIN_WIDTH, botFileRef } from '../../../shared/bots/personal/remoteFiles'
 import { parseQualifiedId } from '../../../shared/threadRef'
-import type { PictureLoad } from '../../lib/pictureLoad'
+import type { PictureFailure, PictureLoad } from '../../lib/pictureLoad'
 import { originalUrl, pictureUrl, usePicture } from '../../lib/remotePictures'
 import { readBotWebPicture, readRemoteFile } from '../../stores/botsStore'
 import { webPictureKey } from '../../lib/webPictures'
-import { remoteBotPicture, remoteBotPictureKey } from '../../stores/remoteBotFiles'
+import { remoteBotPicture, remoteBotPictureKey, remoteCopyFailure, remoteCopyFailuresVersion, retryRemoteCopy, subscribeRemoteCopyFailures } from '../../stores/remoteBotFiles'
 
 /**
  * Pictures a bot of another computer names in its words by a full path there: one in its files folder shows from that
@@ -47,4 +48,18 @@ export function remoteBotOriginalUrl(botId: string, ref: string): Promise<string
 /** Its address once shown. */
 export function remoteBotPictureUrl(botId: string, ref: string): string | undefined {
   return pictureUrl(remoteBotPictureKey(botId, ref))
+}
+
+/**
+ * Why the copy here of a file a bot of another computer sent (a picture among its files, `ref` its place there) could
+ * not be read, or undefined while it is read or once it is. Its box says why, with Retry (`retryRemotePicture`).
+ */
+export function useRemoteCopyFailure(botId: string | undefined, ref: string | undefined): PictureFailure | undefined {
+  useSyncExternalStore(subscribeRemoteCopyFailures, remoteCopyFailuresVersion)
+  return botId && ref ? remoteCopyFailure(botId, ref) : undefined
+}
+
+/** Retry on such a picture: its copy is read again now. */
+export function retryRemotePicture(botId: string, ref: string): void {
+  retryRemoteCopy(botId, ref, readRemoteFile)
 }
