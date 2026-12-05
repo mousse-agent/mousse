@@ -132,6 +132,89 @@ describe('Files of a thread on another computer', () => {
   })
 })
 
+/**
+ * That computer's workspace lookup for a worktree a storage rule retired there: it only reads, so it says so (naming
+ * the folder the worktree comes back at) until a call that restores the worktree there (`files.list` by the thread)
+ * has run; then it names the ready worktree. `restores` counts those calls.
+ */
+function retiredThere() {
+  const state = { restored: false, freshLookups: 0, restores: 0 }
+  const getStatus = vi.fn(async (_threadId: string, fresh?: boolean) => {
+    if (fresh) state.freshLookups++
+    return state.restored
+      ? { metadata: { lifecycle: 'ready', generation: 2 }, execution: { projectPath: '/remote/worktree', primaryPath: '/remote/project', lifecycle: 'ready' } }
+      : { metadata: { lifecycle: 'missing', generation: 1 }, execution: { projectPath: '/remote/worktree', primaryPath: '/remote/project', lifecycle: 'missing' }, retiredByCleanup: { at: '2026-12-01T00:00:00.000Z', rule: 'idle' } }
+  })
+  const restoringListDir = async (): Promise<FileEntry[]> => {
+    if (!state.restored) state.restores++
+    state.restored = true
+    return [{ name: 'README.md', path: 'README.md', kind: 'file' } as FileEntry]
+  }
+  return { state, getStatus, restoringListDir }
+}
+
+describe('Files of a thread whose worktree that computer retired', () => {
+  it('brings the worktree back there and lists it, as Files does for a thread of this computer', async () => {
+    const { state, getStatus, restoringListDir } = retiredThere()
+    const { listDir } = bridge(getStatus)
+    listDir.mockImplementation(restoringListDir)
+    showRemoteThread(qualifyId(NODE, 'p1'))
+    await act(async () => root.render(createElement(FilesPanel)))
+    await flush()
+    expect(rows()).toEqual(['README.md'])
+    expect(host.textContent).not.toContain('The thread’s folder is unavailable.')
+    // The restoring call went to that computer by the thread; the folder was then looked up again, not from memory.
+    expect(listDir).toHaveBeenCalledWith('', undefined, REMOTE)
+    expect(state.freshLookups).toBeGreaterThan(0)
+  })
+
+  it('leaves it retired while Files is kept hidden, and brings it back when Files is shown', async () => {
+    const { state, getStatus, restoringListDir } = retiredThere()
+    const { listDir } = bridge(getStatus)
+    listDir.mockImplementation(restoringListDir)
+    showRemoteThread(qualifyId(NODE, 'p1'))
+    useAppStore.setState({ mainView: 'chat' as never })
+    await act(async () => root.render(createElement(FilesPanel, { showing: false })))
+    await flush()
+    expect(state.restores).toBe(0)
+    expect(listDir).not.toHaveBeenCalled()
+    useAppStore.setState({ mainView: 'files' })
+    await act(async () => root.render(createElement(FilesPanel, { showing: true })))
+    await flush()
+    expect(state.restores).toBe(1)
+    expect(rows()).toEqual(['README.md'])
+  })
+
+  it('leaves it retired when only the terminal is open, which starts its shell there without a folder from here', async () => {
+    const { state, getStatus, restoringListDir } = retiredThere()
+    const { listDir } = bridge(getStatus)
+    listDir.mockImplementation(restoringListDir)
+    showRemoteThread(qualifyId(NODE, 'p1'))
+    useAppStore.setState({ mainView: 'terminal', projectTerminalTabs: [] })
+    await act(async () => root.render(createElement(ProjectTerminalPanel)))
+    await flush()
+    expect(getStatus).toHaveBeenCalled()
+    expect(state.restores).toBe(0)
+    expect(listDir).not.toHaveBeenCalled()
+  })
+
+  it('says why when the worktree cannot be brought back there', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const { getStatus } = retiredThere()
+    const { listDir } = bridge(getStatus)
+    listDir.mockRejectedValue(new Error('The project folder on Mac mini is gone'))
+    showRemoteThread(qualifyId(NODE, 'p1'))
+    await act(async () => root.render(createElement(FilesPanel)))
+    await flush()
+    await act(async () => { vi.advanceTimersByTime(LOADER_DELAY_MS) })
+    expect(host.querySelector('[aria-label="Loading files"]')).toBeNull()
+    expect(host.textContent).toContain('The thread’s folder is unavailable.')
+    // The reason is the notice's tooltip.
+    expect(host.querySelector('[role="status"]')?.getAttribute('title')).toContain('The project folder on Mac mini is gone')
+    expect(rows()).toEqual([])
+  })
+})
+
 describe('Opening and saving a file of a thread on another computer', () => {
   const READY = { metadata: { lifecycle: 'ready', generation: 1 }, execution: { projectPath: '/remote/worktree', primaryPath: '/remote/project', lifecycle: 'ready' } }
 
@@ -170,6 +253,40 @@ describe('Opening and saving a file of a thread on another computer', () => {
     expect(host.textContent).not.toContain('Read-only')
     await act(async () => editor.props!.onChange!('const a = 2\n'))
     await vi.waitFor(() => expect(writeFile).toHaveBeenCalledWith('src/app.ts', 'const a = 2\n', undefined, REMOTE, undefined, undefined))
+  })
+
+  it('opens a linked file of a worktree that computer retired, bringing the worktree back there first', async () => {
+    const { state, getStatus, restoringListDir } = retiredThere()
+    const { readFileInWorkspace, listDir } = fileBridge(getStatus)
+    listDir.mockImplementation(restoringListDir)
+    await showFiles()
+    // Retired again after the shown panel brought it back: only the link can restore it now.
+    state.restored = false
+    state.restores = 0
+    listDir.mockClear()
+    await act(async () => openFileInPanel({ path: '/remote/worktree/src/app.ts', threadId: REMOTE }))
+    await flush()
+    expect(state.restores).toBe(1)
+    expect(readFileInWorkspace).toHaveBeenCalledWith('src/app.ts', REMOTE, undefined)
+    expect(listDir.mock.invocationCallOrder[0]).toBeLessThan(readFileInWorkspace.mock.invocationCallOrder[0]!)
+    expect(document.body.textContent).not.toContain('is unavailable')
+  })
+
+  it('refuses a linked file outside the folder of a worktree that computer retired, without bringing it back', async () => {
+    const { state, getStatus, restoringListDir } = retiredThere()
+    const { readFileInWorkspace, listDir } = fileBridge(getStatus)
+    listDir.mockImplementation(restoringListDir)
+    showRemoteThread(qualifyId(NODE, 'p1'))
+    useAppStore.setState({ mainView: 'chat' as never })
+    // Files kept hidden, so only the link could restore the worktree.
+    await act(async () => root.render(createElement(Fragment, null, createElement(FilesPanel, { showing: false }), createElement(ToastHost))))
+    await flush()
+    await act(async () => openFileInPanel({ path: '/etc/hosts', threadId: REMOTE }))
+    await flush()
+    expect(document.body.textContent).toContain('This file is outside the thread’s folder on Mac mini.')
+    expect(state.restores).toBe(0)
+    expect(listDir).not.toHaveBeenCalled()
+    expect(readFileInWorkspace).not.toHaveBeenCalled()
   })
 
   it('says to update Mousse there when that computer cannot save yet, and keeps the edit', async () => {

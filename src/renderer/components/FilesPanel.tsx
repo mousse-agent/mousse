@@ -249,7 +249,7 @@ export function FilesPanel({ showing = true }: FilesPanelProps) {
   const deactivateFile = useFileWorkspaceStore((s) => s.deactivateFile)
   const openPaths = workspace?.openPaths ?? []
   const selectedPath = workspace?.activePath ?? null
-  const { root: filesRoot, loading: filesRootLoading, unavailable: filesRootUnavailable } = useFilesRoot()
+  const { root: filesRoot, loading: filesRootLoading, unavailable: filesRootUnavailable } = useFilesRoot(showing)
   // A thread of another computer shows its own folder; so does an app whose main process cannot browse others yet.
   const remote = Boolean(thread?.node) || typeof window.mousse.fs.listDrives !== 'function'
   // Where the person went in this panel, per thread; a thread they never moved in follows its own folder.
@@ -731,7 +731,8 @@ export function FilesPanel({ showing = true }: FilesPanelProps) {
       if (remote) {
         // A thread of another computer: its folder comes from that computer (`files.root` answers a window there only),
         // which reads and saves files inside that folder only.
-        const found = await remoteFilesRoot(ownerProfileId, targetThreadId!)
+        // A retired worktree comes back there only for a file inside it.
+        const found = await remoteFilesRoot(ownerProfileId, targetThreadId!, (folder) => !outsideFolder(linkedPath, folder))
         if (!stillCurrent()) return
         const computer = (targetThread?.node && useComputersStore.getState().byNode[targetThread.node]?.name) || UNKNOWN_COMPUTER_NAME
         const refusal = !found.root
