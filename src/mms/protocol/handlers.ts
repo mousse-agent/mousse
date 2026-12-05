@@ -55,7 +55,7 @@ import { PROVIDER_STT_MAX_BYTES } from '../../shared/dictation'
 import { PROVIDER_TTS_MAX_CHARS } from '../../shared/readAloud'
 import type { ExternalEffect, ThreadAction } from '../../shared/threadActions'
 import type { ThreadWorkspaceMetadata } from '../../shared/workspace'
-import { relinked, sameLinkedPullRequest, type GitPullRequestInfo, type PullRequestDetail, type PullRequestMergeMethod, type PullRequestPushTarget, type PullRequestWatchMode, type RepositoryIdentity, type ThreadPullRequestLink } from '../../shared/pullRequests'
+import { relinked, sameLinkedPullRequest, type GitPullRequestInfo, type PullRequestDetail, type PullRequestIdentity, type PullRequestMergeMethod, type PullRequestPushTarget, type PullRequestWatchMode, type RepositoryIdentity, type ThreadPullRequestLink } from '../../shared/pullRequests'
 import { PULL_REQUEST_EXISTS, PullRequestReadError } from '../git/GitHubCodeHost'
 import { PullRequestThreadError, PullRequestThreadService } from '../git/PullRequestThreadService'
 import { PullRequestWatchError } from '../git/PullRequestWatchService'
@@ -1019,6 +1019,21 @@ function replyTexts(message: ChatMessage): string[] {
   const texts = [message.content]
   for (const part of message.presentationParts ?? []) if (part.type === 'text') texts.push(part.text)
   return texts
+}
+
+/**
+ * Whether a message of the thread links the pull request (`https://<host>/<owner>/<repo>/pull/<number>`, any case, also
+ * with `www.`), in its text or a text part. A routed `pullRequests.view` reads only such a pull request with this
+ * computer's GitHub login, so another computer reads nothing through it that the thread does not already point at.
+ */
+async function threadLinksPullRequest(ctx: HandlerContext, threadId: string, identity: PullRequestIdentity): Promise<boolean> {
+  await ctx.mms.threads.warmThread?.(threadId).catch(() => undefined)
+  const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const link = new RegExp(
+    `https?://(?:www\\.)?${escape(identity.host)}/${escape(identity.nameWithOwner)}/pull/${identity.number}(?![0-9])`,
+    'i'
+  )
+  return ctx.mms.orchestrator.getMessages(threadId).some((message) => replyTexts(message).some((text) => link.test(text)))
 }
 
 /**
@@ -3442,7 +3457,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       if (!before) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
       await ctx.mms.threads.warmThread?.(threadId).catch(() => undefined)
       const messages = ctx.mms.orchestrator.getMessages(threadId)
-      // Only local desktop/CLI callers may read linked GitHub PR/issue metadata through this computer's `gh` CLI (same boundary as `pullRequests.view`).
+      // Only local desktop/CLI callers may read linked GitHub PR/issue metadata through this computer's `gh` CLI.
       const allowLinkLookup = connectionIsLocal(ctx.connection) && !ctx.connection?.bridgeCaller && !ctx.routedAgent
       const title = allowLinkLookup
         ? await ctx.mms.orchestrator.generateThreadTitle(messages, threadId)
@@ -6416,7 +6431,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
     }
     case 'pullRequests.view': {
       const p = isObject(params) ? params : {}
-      rejectUnknownKeys(p, ['host', 'nameWithOwner', 'number', 'force'])
+      rejectUnknownKeys(p, ['threadId', 'host', 'nameWithOwner', 'number', 'force'])
       const host = asString(p.host, 'host', 256).trim().toLowerCase()
       const nameWithOwner = asString(p.nameWithOwner, 'nameWithOwner', 256).trim()
       const number = asBoundedInt(p.number, 'number', { min: 1, max: Number.MAX_SAFE_INTEGER })
@@ -6427,6 +6442,14 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         || segments.some((segment) => !segment || segment.startsWith('-') || !/^[A-Za-z0-9._-]+$/.test(segment))
       ) {
         throw new DomainRpcError('invalid_params', 'host and nameWithOwner must name a valid repository')
+      }
+      // With a thread (a link in a thread a window of another computer shows, routed here): only a pull request that
+      // thread's messages link.
+      const threadId = asOptionalString(p.threadId, 256)
+      if (threadId !== undefined) {
+        if (!ctx.mms.threads.getThread(threadId)) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
+        if (!await threadLinksPullRequest(ctx, threadId, { host, nameWithOwner, number }))
+          throw new DomainRpcError('pull_request_not_linked', 'No message of that thread links this pull request.', { threadId })
       }
       const detail = await readPullRequestDetailByIdentity(ctx, { host, nameWithOwner, number }, asOptionalBoolean(p.force, 'force') === true)
       notePullRequestStates(ctx, [detail])

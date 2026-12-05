@@ -4149,8 +4149,9 @@ export function registerGuiIpc(
     })
     return response.detail
   })
-  registerHandler('pullRequests:view', async (_e, identity: PullRequestIdentity | undefined, force?: boolean) => {
+  registerHandler('pullRequests:view', async (_e, identity: PullRequestIdentity | undefined, force?: boolean, threadId?: string) => {
     const response = await guiMms.request<{ detail: PullRequestDetail }>('pullRequests.view', {
+      ...(typeof threadId === 'string' && threadId ? { threadId } : {}),
       host: identity?.host,
       nameWithOwner: identity?.nameWithOwner,
       number: identity?.number,

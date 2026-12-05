@@ -28,7 +28,7 @@ import { isQualifiedId } from '../../shared/threadRef'
 import type { SubagentSummary } from '../../shared/subagents'
 import type { ThreadBackgroundWork } from '../../shared/backgroundWork'
 import type { AppletReference } from '../../shared/applets'
-import type { PullRequestIdentity } from '../../shared/pullRequests'
+import type { ViewedPullRequest } from '../../shared/pullRequests'
 import type { ChatMode } from '../../shared/types'
 import { DEFAULT_CHAT_MODE } from '../../shared/types'
 import { workspacePendingKey } from '../lib/newThread'
@@ -529,7 +529,7 @@ export interface AppState {
   /** Surfaces the user opened in the side panel. Agents is added on its own. */
   openedSurfaceKinds: MainView[]
   /** PR opened from a link in the active thread. Null shows the thread's own PR. */
-  viewedPullRequest: PullRequestIdentity | null
+  viewedPullRequest: ViewedPullRequest | null
   openSurfaceKind: (kind: MainView) => void
   closeSurfaceKind: (kind: MainView) => void
   projectTerminalTabs: ProjectTerminalTab[]
@@ -1028,7 +1028,7 @@ function personalWorkspaceOf(profileId: string, threadId: string | null = null) 
     sidebarMode: 'projects' as WorkspaceMode,
     mainView: DEFAULT_MAIN_VIEW as MainView,
     openedSurfaceKinds: [] as MainView[],
-    viewedPullRequest: null as PullRequestIdentity | null,
+    viewedPullRequest: null as ViewedPullRequest | null,
     mainAreaWidth: null as number | null,
     threadsSidebarWidth: DEFAULT_THREADS_SIDEBAR_WIDTH,
     threadsSidebarOpen: true,

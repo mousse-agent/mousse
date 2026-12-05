@@ -458,6 +458,12 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   ),
   'pullRequests.get': read('folder', [...FOLDER, 'branch', 'force']),
   'pullRequests.detail': read('folder', [...FOLDER, 'number', 'force'], { required: ['number'] }),
+  // A GitHub pull request a message of the thread links (a chat link), read with this computer's GitHub login, so a
+  // private one the person's own login there can read opens on another computer too. Only one the thread's own messages
+  // link: a window of another computer reads no other pull request through this login (`handlers.ts`).
+  'pullRequests.view': read('thread', ['threadId', 'host', 'nameWithOwner', 'number', 'force'], {
+    required: ['host', 'nameWithOwner', 'number']
+  }),
   'pullRequests.baseBranches': read('folder', [...FOLDER]),
   'pullRequests.mergeMethod': read('folder', [...FOLDER]),
   'pullRequests.watchStatus': read('thread', ['threadId']),
@@ -1408,10 +1414,6 @@ export interface RoutedLocalRule {
  * classified deliberately: either a row above, or a rule here.
  */
 export const ROUTED_LOCAL_METHODS: readonly RoutedLocalRule[] = [
-  {
-    methods: ['pullRequests.view'],
-    reason: 'Reads a GitHub pull request linked in a chat message through this computer’s GitHub CLI without binding to a remote project folder.'
-  },
   {
     methods: ['git.heads'],
     reason: 'The sidebar batches IDs owned by its local profile. Remote workspaces are looked up individually on their owners.'
