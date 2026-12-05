@@ -153,7 +153,7 @@ async function snapshotOf(kind: TurnKind, told: string[] = []) {
       browserRuntime: () => ({ resolveTarget: () => ({ backend: 'managed-chromium' }), dispatch: async () => ({}) }) as never,
       skills: () => ({}) as never,
       web: {} as never,
-      quickActions: {} as never,
+      quickActions: { projectOf: () => undefined } as never,
       monitors: () => ({}) as never,
       threadWakes: () => ({}) as never,
       pullRequestWatch: () => ({}) as never,
