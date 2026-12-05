@@ -156,6 +156,20 @@
       "expiresAt": "2026-12-05T14:02:03.339Z"
     },
     {
+      "task": "mousse/fix-clear-cookies-cache-remote-tab",
+      "session": "Animatrix-e2f54e",
+      "machine": "Animatrix",
+      "branch": "mousse/fix-clear-cookies-cache-remote-tab",
+      "paths": [
+        "src/main/ipc/registerGuiIpc.ts",
+        "src/preload/index.ts",
+        "src/renderer/components/BrowserPanel.tsx",
+        "src/shared/browser/remoteTabs.ts"
+      ],
+      "claimedAt": "2026-12-05T12:08:32.015Z",
+      "expiresAt": "2026-12-05T14:08:32.015Z"
+    },
+    {
       "task": "remote-thread-attachment-playback",
       "session": "Animatrix-c90327",
       "machine": "Animatrix",
