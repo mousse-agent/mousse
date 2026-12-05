@@ -22,6 +22,13 @@ import { SettingsStore } from '../../src/mms/settings/SettingsStore'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
+// jsdom draws no lines in the code viewer: the single-file view shows the text it is given, so the test reads what the
+// Documents tab passes it. The diff view stays the real one.
+vi.mock('@pierre/diffs/react', async (importOriginal) => {
+  const { createElement: element } = await import('react')
+  return { ...(await importOriginal<object>()), File: ({ file }: { file: { contents: string } }) => element('pre', { className: 'file-text' }, file.contents) }
+})
+
 let root: Root
 let host: HTMLElement
 
@@ -271,13 +278,16 @@ describe('a changed file of a thread on another computer', () => {
   })
 
   /** `review.turnFile` as that computer answers it: a plain file's content only when asked for (`read: 'file'`). */
-  const answering = (file: ReviewFileSide, reads: string[]) => {
+  /** That computer's answers; `file` is what the file holds when it is read. */
+  const answering = (file: ReviewFileSide | (() => ReviewFileSide), reads: string[]) => {
     ;(window.mousse.review as { turnFile: unknown }).turnFile = async ({ path, read }: { path: string; read?: string }) => {
-      // The open list also asks where each file stands (`kind`) for its "No longer exists" mark; only opening is counted.
-      if (read !== 'kind') reads.push(read ?? 'default')
-      return read === 'file' ? { kind: 'plain', path, file } : { kind: 'plain', path }
+      // The open list also asks whether each file is there (`exists`) for its "No longer exists" mark; only opening is counted.
+      if (read === 'exists') return { kind: 'present', path }
+      reads.push(read ?? 'default')
+      return read === 'file' ? { kind: 'plain', path, file: typeof file === 'function' ? file() : file } : { kind: 'plain', path }
     }
   }
+  const shownText = (panel: HTMLElement) => panel.querySelector('.turn-file-content .file-text')?.textContent
   const mountPanel = async () => {
     const panel = document.createElement('div')
     document.body.append(panel)
@@ -289,7 +299,8 @@ describe('a changed file of a thread on another computer', () => {
 
   it('shows a file outside the thread’s folder here, read-only, as it is now', async () => {
     const reads: string[] = []
-    answering({ content: 'first line\nsecond line\n', size: 23 }, reads)
+    let content = 'first line\nsecond line\n'
+    answering(() => ({ content, size: content.length }), reads)
     const opened: unknown[] = []
     const listen = (event: Event) => opened.push((event as CustomEvent).detail)
     window.addEventListener('mousse:open-file', listen)
@@ -309,14 +320,33 @@ describe('a changed file of a thread on another computer', () => {
     expect(reads).toEqual(['default', 'file'])
     expect(panel.querySelector('.turn-file-diff-path')!.textContent).toBe(outside)
     expect(panel.querySelector('.turn-file-diff-note')!.textContent).toBe('No uncommitted change')
-    expect(panel.querySelector('.turn-file-content')).not.toBeNull()
+    expect(shownText(panel)).toBe('first line\nsecond line\n')
     expect(panel.querySelector('[aria-label="Open file"]')).toBeNull()
     expect(panel.querySelector('[aria-label="Hunk actions"]')).toBeNull()
-    // Reload reads it again from that computer.
+    // Reload reads it again from that computer, as it is now.
+    content = 'first line\nchanged since\n'
     click(panel.querySelector('[aria-label="Reload"]'))
     await settle()
     expect(reads).toEqual(['default', 'file', 'default', 'file'])
-    expect(panel.querySelector('.turn-file-content')).not.toBeNull()
+    expect(shownText(panel)).toBe('first line\nchanged since\n')
+    close()
+  })
+
+  it('shows what a new click read when the file’s tab is already open', async () => {
+    const reads: string[] = []
+    let content = 'before\n'
+    answering(() => ({ content, size: content.length }), reads)
+    await clickFile(outside)
+    const { panel, close } = await mountPanel()
+    expect(shownText(panel)).toBe('before\n')
+    // The file changes; a click on it in the summary reads it again and the open tab shows that read.
+    content = 'after\n'
+    click(host.querySelector(`[aria-label="Review ${outside}"]`))
+    await settle()
+    expect(useAppStore.getState().documentTabs).toHaveLength(1)
+    expect(shownText(panel)).toBe('after\n')
+    // The tab took the click's read instead of reading again.
+    expect(reads).toEqual(['default', 'file', 'default', 'file'])
     close()
   })
 

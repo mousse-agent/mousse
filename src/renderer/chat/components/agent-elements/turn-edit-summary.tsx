@@ -195,10 +195,10 @@ function collectEdits(messages: UIMessage[], root: string | null, fold: Fold): {
       const output = asRecord(part.output) ?? asRecord(part.result);
       for (const { filePath, added, removed } of partChanges(kind, input, output)) {
         const path = relativePath(filePath, root, fold);
-        const current = byPath.get(path) ?? { path, source: filePath, added: 0, removed: 0 };
+        const current = byPath.get(fold(path)) ?? { path, source: filePath, added: 0, removed: 0 };
         current.added += added;
         current.removed += removed;
-        byPath.set(path, current);
+        byPath.set(fold(path), current);
       }
     }
   }

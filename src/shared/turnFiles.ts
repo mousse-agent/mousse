@@ -18,20 +18,20 @@ export type TurnFileResult =
   | { kind: 'plain'; path: string; file?: ReviewFileSide }
   | { kind: 'diff'; path: string; version: ReviewFileResult }
 
-/** Where the file stands, without its content: the answer to `read: 'kind'`. */
-export interface TurnFileKind {
-  kind: TurnFileResult['kind']
+/** Only whether something is at the path: the answer to `read: 'exists'`. Git is not asked. */
+export interface TurnFilePresence {
+  kind: 'missing' | 'present'
   path: string
 }
 
 /**
- * How much `review.turnFile` returns. Without it, where the file stands and a `diff`'s two sides. `kind`: only where it
- * stands, so another computer can tell that a file is gone without the whole diff crossing the network. `file`: as
+ * How much `review.turnFile` returns. Without it, where the file stands and a `diff`'s two sides. `exists`: only
+ * whether the file is still there, without Git, so another computer can tell that a file is gone cheaply. `file`: as
  * without it, and a `plain` file's content, so a file outside the thread's folder on another computer can be read
  * from here (the Files tab there reads only inside the folder). An owner older than these refuses the key.
  */
-export type TurnFileRead = 'kind' | 'file'
-export const TURN_FILE_READS: readonly TurnFileRead[] = ['kind', 'file']
+export type TurnFileRead = 'exists' | 'file'
+export const TURN_FILE_READS: readonly TurnFileRead[] = ['exists', 'file']
 
 export interface TurnFileParams<R extends TurnFileRead | undefined = TurnFileRead | undefined> {
   threadId: string
@@ -41,7 +41,7 @@ export interface TurnFileParams<R extends TurnFileRead | undefined = TurnFileRea
 }
 
 /** What `review.turnFile` answers for `read`. */
-export type TurnFileReply<R extends TurnFileRead | undefined> = R extends 'kind' ? TurnFileKind : TurnFileResult
+export type TurnFileReply<R extends TurnFileRead | undefined> = R extends 'exists' ? TurnFilePresence : TurnFileResult
 
 const WRITING_TOOLS = new Set(['edit', 'multiedit', 'notebookedit', 'write', 'writefile', 'declarefiles'])
 

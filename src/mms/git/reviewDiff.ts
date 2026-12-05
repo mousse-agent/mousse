@@ -1,5 +1,5 @@
 import { createReadStream } from 'node:fs'
-import { lstat, open, readlink, realpath } from 'node:fs/promises'
+import { lstat, open, readlink, realpath, type FileHandle } from 'node:fs/promises'
 import { dirname, isAbsolute, join, relative } from 'node:path'
 import { leavesFolder } from '../files/pathGuard'
 import { checkRepoPrograms, guardedGit, NO_DIFF_PROGRAMS } from './repoPrograms'
@@ -337,19 +337,36 @@ async function readGitObject(cwd: string, side: { kind: 'commit'; sha: string } 
 async function readBounded(path: string): Promise<{ buffer: Buffer; size: number }> {
   const handle = await open(path, 'r')
   try {
-    const buffer = Buffer.allocUnsafe(REVIEW_MAX_FILE_BYTES + 1)
-    let filled = 0
-    while (filled < buffer.length) {
-      const { bytesRead } = await handle.read(buffer, filled, buffer.length - filled, filled)
-      if (bytesRead === 0) break
-      filled += bytesRead
-    }
-    // Past the cap the true size is unknown without reading on; report what the file says now.
-    const size = filled > REVIEW_MAX_FILE_BYTES ? Math.max((await handle.stat()).size, filled) : filled
-    return { buffer: buffer.subarray(0, filled), size }
+    return await readHandleBounded(handle)
   } finally {
     await handle.close()
   }
+}
+
+/**
+ * An open file's content as the review shows a side: too large past the byte cap, binary, or its text within the line
+ * cap. The handle stays open; the caller closes it.
+ */
+export async function readOpenFile(handle: FileHandle): Promise<ReviewFileSide> {
+  const { size: known } = await handle.stat()
+  if (known > REVIEW_MAX_FILE_BYTES) return { tooLarge: true, size: known, reason: 'bytes' }
+  const { buffer, size } = await readHandleBounded(handle)
+  if (size > REVIEW_MAX_FILE_BYTES) return { tooLarge: true, size, reason: 'bytes' }
+  if (buffer.subarray(0, BINARY_SNIFF_BYTES).includes(0)) return { binary: true, size }
+  return classify(buffer.toString('utf8'), size)
+}
+
+async function readHandleBounded(handle: FileHandle): Promise<{ buffer: Buffer; size: number }> {
+  const buffer = Buffer.allocUnsafe(REVIEW_MAX_FILE_BYTES + 1)
+  let filled = 0
+  while (filled < buffer.length) {
+    const { bytesRead } = await handle.read(buffer, filled, buffer.length - filled, filled)
+    if (bytesRead === 0) break
+    filled += bytesRead
+  }
+  // Past the cap the true size is unknown without reading on; report what the file says now.
+  const size = filled > REVIEW_MAX_FILE_BYTES ? Math.max((await handle.stat()).size, filled) : filled
+  return { buffer: buffer.subarray(0, filled), size }
 }
 
 function isInside(root: string, path: string): boolean {
@@ -383,14 +400,6 @@ async function readWorktreeFile(cwd: string, path: string): Promise<ReviewFileSi
     if (code === 'ENOENT' || code === 'ENOTDIR') return null
     throw error
   }
-}
-
-/**
- * A file as it is now, bounded as the review reads it: null when nothing (or no file) is at `name` in `folder`, a link
- * as its link text (never followed), and binary or too large said instead of read.
- */
-export function readCurrentFile(folder: string, name: string): Promise<ReviewFileSide> {
-  return readWorktreeFile(folder, name)
 }
 
 async function readSide(cwd: string, side: ReviewSide | null, path: string): Promise<ReviewFileSide> {

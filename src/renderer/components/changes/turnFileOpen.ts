@@ -54,7 +54,7 @@ export function turnFileOpen(input: { listed: boolean; located: TurnFileLookup; 
 }
 
 /** The file looked up where the thread runs; a computer too old for it is named instead of failing quietly. */
-async function lookUp(threadId: string, file: string, read?: Exclude<TurnFileRead, 'kind'>): Promise<TurnFileLookup> {
+async function lookUp(threadId: string, file: string, read?: Exclude<TurnFileRead, 'exists'>): Promise<TurnFileLookup> {
   try {
     return await window.mousse.review.turnFile({ threadId, path: file, ...(read ? { read } : {}) })
   } catch (error) {

@@ -219,7 +219,7 @@ describe('in the chat', () => {
 describe('the summary of a thread on another computer', () => {
   const REMOTE = 'nod_0123456789abcdefghjkmnpqrs:t1'
   const turnId = 'run:t1:1'
-  /** What each `review.turnFile` call asked for: only where the file stands (`kind`), never its diff. */
+  /** What each `review.turnFile` call asked for: only whether the file is there (`exists`), never its diff. */
   let asked: Array<{ path: string; read?: string }>
   let ownerFolder: string
   beforeEach(() => {
@@ -231,7 +231,7 @@ describe('the summary of a thread on another computer', () => {
       ({ root: ownerFolder, scope, range: { from: null, to: { kind: 'worktree' } }, truncated: false, mergeCommits: 0, files: recorded[turnId] ?? [] })
     mousse.review!.turnFile = async ({ path, read }: { path: string; read?: string }) => {
       asked.push({ path, ...(read ? { read } : {}) })
-      return goneOutside.has(path) ? { kind: 'missing', path } : { kind: 'plain', path }
+      return goneOutside.has(path) ? { kind: 'missing', path } : { kind: 'present', path }
     }
     useAppStore.setState({ activeThreadId: REMOTE })
   })
@@ -248,6 +248,10 @@ describe('the summary of a thread on another computer', () => {
     await settle(20)
   }
   const labels = () => rows().map((button) => button.getAttribute('aria-label'))
+  const stat = (path: string) => ({
+    added: row(path)!.querySelector('.turn-edits-add')?.textContent,
+    removed: row(path)!.querySelector('.turn-edits-del')?.textContent
+  })
   const gone = () => rows().filter((button) => button.hasAttribute('data-gone')).map((button) => button.getAttribute('aria-label'))
 
   it('on Windows, seen from a Mac: names that differ only in case are one file, and found in their folder', async () => {
@@ -256,12 +260,14 @@ describe('the summary of a thread on another computer', () => {
     recorded[turnId] = [entry('src/App.ts', 3, 1)]
     onDisk = { src: ['App.ts'], docs: ['README.md'] }
     goneOutside = new Set(['D:\\Notes\\todo.txt'])
-    // The agent spelled the folder and the file in another case than Git and the disk do.
-    draw(['C:\\work\\proj\\src\\app.ts', 'C:\\work\\proj\\docs\\readme.md', 'D:\\Notes\\todo.txt'])
+    // The agent spelled the folder and the file in another case than Git and the disk do, and one file two ways.
+    draw(['C:\\work\\proj\\src\\app.ts', 'C:\\work\\proj\\docs\\readme.md', 'C:\\Work\\Proj\\docs\\README.md', 'D:\\Notes\\todo.txt'])
     await open()
     expect(labels()).toEqual(['Review src/App.ts', 'Review docs/readme.md', 'Review D:/Notes/todo.txt'])
+    // Both edits of the one file count on its row.
+    expect(stat('docs/readme.md')).toEqual({ added: '+2', removed: '−2' })
     expect(gone()).toEqual(['Review D:/Notes/todo.txt'])
-    expect(asked).toEqual([{ path: 'D:\\Notes\\todo.txt', read: 'kind' }])
+    expect(asked).toEqual([{ path: 'D:\\Notes\\todo.txt', read: 'exists' }])
   })
 
   it('on a Mac, seen from Windows: names that differ only in case are two files, each looked for as spelled', async () => {
@@ -273,8 +279,11 @@ describe('the summary of a thread on another computer', () => {
     draw(['/Users/me/proj/src/a.ts', '/Users/me/proj/src/A.ts', '/Users/me/notes.txt', '/Users/me/Notes.txt'])
     await open()
     expect(labels()).toEqual(['Review src/a.ts', 'Review src/A.ts', 'Review /Users/me/notes.txt', 'Review /Users/me/Notes.txt'])
+    // Each keeps its own counts.
+    expect(stat('/Users/me/notes.txt')).toEqual({ added: '+1', removed: '−1' })
+    expect(stat('/Users/me/Notes.txt')).toEqual({ added: '+1', removed: '−1' })
     expect(gone()).toEqual(['Review src/A.ts', 'Review /Users/me/Notes.txt'])
-    expect(asked.every((call) => call.read === 'kind')).toBe(true)
+    expect(asked.every((call) => call.read === 'exists')).toBe(true)
   })
 
   it('calls no file gone that a computer too old to say only where it stands could not look up', async () => {

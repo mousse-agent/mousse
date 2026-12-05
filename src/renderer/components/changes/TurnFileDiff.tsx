@@ -13,7 +13,7 @@ import { scopeKey } from '../review/reviewComments'
 import { placeholderFor } from '../review/reviewModel'
 import { DelayedLoader } from '../ui/DelayedLoader'
 import { ChangesDiff, NO_LIGATURES, type HunkActions, type LineRange } from './ChangesDiff'
-import { takeTurnFile } from './turnFileHandoff'
+import { takeTurnFile, useTurnFileHandoffs } from './turnFileHandoff'
 import './changes.css'
 
 type TurnFileTab = DocumentTab & { turnFile: NonNullable<DocumentTab['turnFile']> }
@@ -88,7 +88,8 @@ export function TurnFileDiff({ tab, tabs }: { tab: TurnFileTab; tabs: ReactNode 
   const [focusedHunk, setFocusedHunk] = useState<number | null>(null)
   const selectionRef = useRef<LineRange | null>(null)
   const target = useMemo(() => ({ threadId, scope: WORKTREE }), [threadId])
-  const firstRead = useRef(true)
+  // A click on the file in a summary hands over what it read, also while this tab is already open.
+  const handoffs = useTurnFileHandoffs(threadId, path)
   const reads = useRef(0)
 
   useEffect(() => {
@@ -99,15 +100,14 @@ export function TurnFileDiff({ tab, tabs }: { tab: TurnFileTab; tabs: ReactNode 
       if (result.kind === 'missing') setView({ state: 'failed', message: 'This file no longer exists', retry: false })
       else setView({ state: 'shown', shown: result.kind === 'diff' ? { kind: 'diff', version: result.version } : { kind: 'file', file: result.file ?? null }, read: ++reads.current })
     }
-    // The click that opened the tab already read it; Reload reads again.
-    const handed = firstRead.current ? takeTurnFile(threadId, path) : undefined
-    firstRead.current = false
+    // The click that opened (or reopened) the tab already read it; Reload reads again.
+    const handed = takeTurnFile(threadId, path)
     if (handed) show(handed)
     else void readTurnFile(threadId, path).then(show, (error: unknown) => { if (current) setView(failed(error)) })
     return () => {
       current = false
     }
-  }, [available, threadId, path, reload])
+  }, [available, threadId, path, reload, handoffs])
 
   const shown = view.state === 'shown' ? view.shown : null
   const diff = shown?.kind === 'diff' ? shown.version : null
