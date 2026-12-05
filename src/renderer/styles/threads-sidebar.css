@@ -758,9 +758,31 @@ html[data-theme='high-contrast'] .threads-sidebar-thread.threads-sidebar-card.pr
 }
 
 /* "Group by status": the threads at work, folded under the list. Its heading reads like "Needs me", and its chevron
-   turns down while it is open, like Archived's. */
+   turns down while it is open, like Archived's. It sits outside the list's scroll, pinned above Archived: its auto
+   top margin keeps it at the bottom of the pane when the list is short, and the list above gives up the room when
+   it is long. Open, it takes up to 35vh and only its rows scroll, so its heading stays in view. */
 .threads-sidebar-working {
-  margin-top: 8px;
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  max-height: 35vh;
+  margin-top: auto;
+  padding-top: 4px;
+}
+
+.threads-sidebar-working + .threads-sidebar-footer {
+  margin-top: 0;
+}
+
+.threads-sidebar-working-scroll {
+  flex: 0 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.threads-sidebar-working-scroll:has(> .ui-collapse[data-motion]) {
+  overflow-y: hidden;
 }
 
 .threads-sidebar-working .threads-sidebar-heading-toggle {
