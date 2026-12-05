@@ -1,9 +1,11 @@
 // @vitest-environment jsdom
 /**
  * The composer of a thread on another computer works with that computer: `/` and `@` list its skills (the thread's
- * project's too), `/new` starts the new chat there, the model picker's Add provider opens its Providers, the context
- * popover shows where it compacts, and a file or project of this computer is refused in plain words. A thread of this
- * computer keeps this computer's. Mounted over a stubbed bridge; that computer answers `bridge.hub.composerOptions`.
+ * project's too, and a new chat's project's before its thread exists), skills it cannot list say so, `/new` starts the
+ * new chat there, the model picker's Add provider opens its Providers, the context popover shows where it compacts, the
+ * permission chip waits for that computer's rules and answer, and a file or project of this computer is refused in
+ * plain words. A thread of this computer keeps this computer's. Mounted over a stubbed bridge; that computer answers
+ * `bridge.hub.composerOptions` and `threads.setPermissionMode`.
  */
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -13,6 +15,7 @@ import type { SkillDescriptor } from '../../src/shared/integrations'
 import type { LlmProviderOption, MousseSettings } from '../../src/shared/settings'
 import type { ContextUsageSnapshot, Thread } from '../../src/shared/types'
 import { setContextRingInComposer } from '../../src/renderer/lib/contextRingSetting'
+import { resetComputerModelsForTest } from '../../src/renderer/lib/computerModels'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -44,16 +47,24 @@ const settings = (): MousseSettings => ({
 /** A skill of this computer only. */
 const localSkill: SkillDescriptor = { id: 'mousse-profile:here-only', name: 'here-only', description: 'Only on this computer', rootPath: '/s', skillPath: '/s/SKILL.md', scope: 'global', source: 'mousse-profile' }
 
-/** What the studio's composer offers: a new chat there gets its personal skills, its thread its project's too. */
-function studioOptions(params: { threadId?: string }) {
+const DEPLOY = { id: 'mousse-project:deploy', name: 'deploy', description: 'Ship the studio build', scope: 'project', source: 'mousse-project' }
+const LINT = { id: 'mousse-project:lint', name: 'lint', description: 'Lint the app', scope: 'project', source: 'mousse-project' }
+const PERSONAL = { id: 'mousse-profile:personal', name: 'personal', description: 'A personal skill there' }
+
+/**
+ * What the studio's composer offers: a new chat there in no project gets its personal skills, its thread (thread-a,
+ * in p1) and a new chat drafted in one of its projects that project's too. `studioSkills` stands in for its answer:
+ * `unreadable` leaves the skills out, as a computer that could not list them does.
+ */
+function studioOptions(params: { threadId?: string; projectId?: string }) {
+  const project = params.threadId === 'thread-a' ? 'p1' : params.projectId
+  const skills = studioSkills === 'none' ? [] : project === 'p1' ? [DEPLOY] : project ? [LINT] : [PERSONAL]
   return {
     providers: studioProviders,
     defaultModel: null,
-    permission: { defaultMode: 'ask' },
+    permission: studioPermission,
     context: { compactionEnabled: true, compactionTokens: 300_000, idleCompaction: 'suggest' },
-    skills: params.threadId === 'thread-a'
-      ? [{ id: 'mousse-project:deploy', name: 'deploy', description: 'Ship the studio build', scope: 'project', source: 'mousse-project' }]
-      : [{ id: 'mousse-profile:personal', name: 'personal', description: 'A personal skill there' }]
+    ...(studioSkills === 'unreadable' ? {} : { skills })
   }
 }
 
@@ -64,9 +75,15 @@ let host: HTMLElement
 let createAndSelect: ReturnType<typeof vi.fn>
 /** A new chat's thread being made (it never answers: these tests check what happens before). */
 let create: ReturnType<typeof vi.fn>
-let composerOptionsCalls: Array<{ target: string; threadId?: string }>
+let composerOptionsCalls: Array<{ target: string; threadId?: string; projectId?: string }>
 /** The models the studio offers; none until a provider is added there. */
 let studioProviders: LlmProviderOption[]
+let studioSkills: 'listed' | 'none' | 'unreadable'
+let studioPermission: { defaultMode: string; limit?: string }
+/** Holds the studio's answers to `bridge.hub.composerOptions` until it settles, when set. */
+let studioAnswers: Promise<void> | undefined
+/** The studio's `threads.setPermissionMode`. */
+let setPermissionMode: ReturnType<typeof vi.fn>
 
 function stubBridge(): void {
   const pending = () => new Promise(() => undefined)
@@ -84,14 +101,19 @@ function stubBridge(): void {
       getOptions: () => Promise.resolve({ themes: [], accentColors: [], llmProviders: catalog(), agentTypes: [] })
     }),
     skills: section({ list: () => Promise.resolve({ skills: [localSkill] }) }),
-    threads: section({ createAndSelect: (...args: unknown[]) => createAndSelect(...args), create: (...args: unknown[]) => create(...args) }),
+    threads: section({
+      createAndSelect: (...args: unknown[]) => createAndSelect(...args),
+      create: (...args: unknown[]) => create(...args),
+      setPermissionMode: (...args: unknown[]) => setPermissionMode(...args)
+    }),
     orchestrator: section({ getContextUsage: async () => usage(), isTurnActive: async () => false }),
     chatReferences: section({ resolve: async (reference: unknown) => reference }),
     platformRequest: section({
-      request: (method: string, params: { target: string; threadId?: string }) => {
+      request: async (method: string, params: { target: string; threadId?: string; projectId?: string }) => {
         if (method !== 'bridge.hub.composerOptions') return pending()
         composerOptionsCalls.push(params)
-        return Promise.resolve(studioOptions(params))
+        await studioAnswers
+        return studioOptions(params)
       }
     })
   }
@@ -163,6 +185,12 @@ beforeEach(() => {
   composerOptionsCalls = []
   create = vi.fn(() => new Promise(() => undefined))
   studioProviders = catalog()
+  studioSkills = 'listed'
+  studioPermission = { defaultMode: 'ask' }
+  studioAnswers = undefined
+  setPermissionMode = vi.fn(() => new Promise(() => undefined))
+  // What another computer offers is read afresh in each test.
+  resetComputerModelsForTest()
   stubBridge()
   host = document.createElement('div')
   document.body.append(host)
@@ -196,14 +224,26 @@ describe('skills in the composer', () => {
 
   it.each([
     ['in the project of the empty thread it was given there', `${STUDIO}:p1`, 'deploy', 'personal'],
-    // A send makes a new thread in the other project, which does not have the first project's skills.
-    ['moved to another project there', `${STUDIO}:p2`, 'personal', 'deploy']
+    // A send makes a new thread in the other project, which has that project's skills, not the first project's.
+    ['moved to another project there', `${STUDIO}:p2`, 'lint', 'deploy']
   ])("lists a new chat's skills on that computer %s", async (_name, projectId, listed, notListed) => {
     const empty = { ...REMOTE, name: 'New Chat', projectId: `${STUDIO}:p1`, startedAt: undefined } as unknown as Thread
     await render(empty, { draft: { node: STUDIO, projectId, worktreeEnabled: false } })
     await type('/')
     expect(suggestions().some((row) => row.includes(listed))).toBe(true)
     expect(suggestions().some((row) => row.includes(notListed))).toBe(false)
+  })
+
+  it.each([
+    ['cannot list them, it says so', 'unreadable', "The skills on Studio can't be read right now."],
+    ['has none, it says No skills', 'none', 'No skills']
+  ] as const)("when that computer %s, with no link to this computer's Settings", async (_name, skills, line) => {
+    studioSkills = skills
+    await render(REMOTE)
+    await type('/skills ')
+    const list = host.querySelector('[aria-label="Skill suggestions"]')!
+    expect(list.textContent).toContain(line)
+    expect(list.querySelector('button')).toBeNull()
   })
 
   it("lists this computer's skills for a thread of this computer", async () => {
@@ -244,6 +284,28 @@ describe("a new chat in a project of the other computer", () => {
     useAppStore.setState({ projects: [{ id: PROJECT, name: 'app', path: '/Users/me/app', node: STUDIO }] } as never)
     await render(draft, { draft: { projectId: PROJECT, node: STUDIO, worktreeEnabled: true } })
   }
+
+  it("lists the project's skills there before its thread is made", async () => {
+    await show()
+    expect(composerOptionsCalls).toContainEqual({ target: STUDIO, projectId: 'prj-app' })
+    await type('/skills ')
+    expect(suggestions().some((row) => row.includes('lint'))).toBe(true)
+    expect(suggestions().some((row) => row.includes('personal'))).toBe(false)
+  })
+
+  it("shows no permission mode and holds Send until that computer's rules are read, then shows its default held to its limit", async () => {
+    let answer!: () => void
+    studioAnswers = new Promise((resolve) => { answer = resolve })
+    studioPermission = { defaultMode: 'full', limit: 'accept_edits' }
+    await show()
+    await type('Fix the build')
+    expect(chip()).toBeNull()
+    expect(button('Send message')?.title).toBe('Waiting for your settings to load')
+    await act(async () => answer())
+    await settle()
+    expect(chip()?.getAttribute('aria-label')).toMatch(/^Permissions: Auto-accept edits\./)
+    expect(button('Send message')?.title).not.toBe('Waiting for your settings to load')
+  })
 
   it('is made there once its first message has text, so its worktree is made while it is typed, and Send uses it', async () => {
     const { resetRemoteChats } = await import('../../src/renderer/lib/remoteChatPreparation')
@@ -337,6 +399,53 @@ describe('files and projects dropped on the composer', () => {
     await drop({ kind: 'file', title: 'notes.md', path: 'C:/work/notes.md' })
     expect(pills()).toEqual(['notes.md'])
     expect(document.body.textContent).not.toContain("can't open it")
+  })
+})
+
+const chip = () => host.querySelector<HTMLButtonElement>('.composer-permission-chip')
+
+describe('the permission chip of a thread there', () => {
+  /** Picks `mode` from the chip's menu. */
+  async function pick(mode: string): Promise<void> {
+    await click(chip())
+    await click([...document.querySelectorAll<HTMLButtonElement>('.composer-permission-mode')].find((row) => row.textContent?.includes(mode)))
+  }
+
+  it("shows no mode until that computer's rules are read", async () => {
+    let answer!: () => void
+    studioAnswers = new Promise((resolve) => { answer = resolve })
+    await render(REMOTE)
+    expect(chip()).toBeNull()
+    await act(async () => answer())
+    await settle()
+    expect(chip()?.getAttribute('aria-label')).toBe('Permissions: Ask before acting')
+  })
+
+  it("shows a pick as waiting while that computer applies it, then that computer's answer", async () => {
+    let applied!: (thread: Thread) => void
+    setPermissionMode = vi.fn(() => new Promise((resolve) => { applied = resolve }))
+    await render(REMOTE)
+    await pick('Full access')
+    expect(setPermissionMode).toHaveBeenCalledWith(REMOTE.id, 'full')
+    expect(chip()?.getAttribute('aria-label')).toBe('Permissions: Full access')
+    expect(chip()?.getAttribute('aria-busy')).toBe('true')
+    expect(chip()?.disabled).toBe(true)
+    // That computer applied a narrower mode than picked.
+    await act(async () => applied({ ...REMOTE, permissionMode: 'accept_edits' } as Thread))
+    await settle()
+    expect(chip()?.getAttribute('aria-label')).toBe('Permissions: Auto-accept edits')
+    expect(chip()?.hasAttribute('aria-busy')).toBe(false)
+  })
+
+  it('puts the mode back and says why when that computer refuses the pick', async () => {
+    let refuse!: (error: Error) => void
+    setPermissionMode = vi.fn(() => new Promise((_resolve, reject) => { refuse = reject }))
+    await render(REMOTE)
+    await pick('Full access')
+    await act(async () => refuse(new Error('Studio lets this device use Ask before acting at most.')))
+    await settle()
+    expect(chip()?.getAttribute('aria-label')).toBe('Permissions: Ask before acting')
+    expect(document.body.textContent).toContain('Studio lets this device use Ask before acting at most.')
   })
 })
 

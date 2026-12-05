@@ -619,6 +619,35 @@ describe('remote composer methods on a real profile', () => {
     expect(JSON.stringify(options)).not.toMatch(/skillPath|rootPath/)
   })
 
+  it("offers a new chat drafted in a project that project's skills, refuses a project it does not have, and leaves out skills it cannot list", async () => {
+    const { mms, api } = await profile()
+    const folder = realpathSync(mkdtempSync(join(tmpdir(), 'mousse-remote-composer-project-')))
+    resources.push(() => rmSync(folder, { recursive: true, force: true }))
+    const project = mms.projects.openProject(folder)
+    const skill = (id: string, scope: 'global' | 'project'): SkillDescriptor => ({
+      id, installationId: id, name: id.split(':')[1], description: 'About ' + id, rootPath: '/tmp/' + id,
+      skillPath: '/tmp/' + id + '/SKILL.md', scope, source: scope === 'project' ? 'mousse-project' : 'mousse-profile', enabled: true, isActive: true
+    })
+    // The project's own skill is found only when its folder is looked in.
+    const discover = vi.spyOn(mms.skillsRegistry, 'discover').mockImplementation(async (options) => ({
+      sources: [], diagnostics: [],
+      skills: [skill('mousse-profile:personal', 'global'), ...(options?.projectPath === folder ? [skill('mousse-project:deploy', 'project')] : [])]
+    }))
+    mms.settings.set({
+      integrations: { skills: { enabled: true, enableForMainAgent: true, enabledSkills: ['mousse-profile:personal', 'mousse-project:deploy'] } }
+    } as Parameters<typeof mms.settings.set>[0])
+    const names = async (params: Record<string, unknown>) =>
+      ((await call(api, 'composer.options', params)) as { skills?: Array<{ name: string }> }).skills?.map((entry) => entry.name)
+    expect(await names({ projectId: project.id })).toEqual(['personal', 'deploy'])
+    expect(await names({})).toEqual(['personal'])
+    await expect(call(api, 'composer.options', { projectId: 'prj-not-here' })).rejects.toMatchObject({ code: 'bad_request' })
+    // Skills that cannot be listed are not "none": the answer leaves them out, and its models still come.
+    discover.mockRejectedValue(new Error('unreadable'))
+    const options = (await call(api, 'composer.options', { projectId: project.id })) as Record<string, unknown>
+    expect(options).not.toHaveProperty('skills')
+    expect(Array.isArray(options.providers)).toBe(true)
+  })
+
   it('offers only the skills a turn would load, and refuses other skill modes', async () => {
     const { mms, api } = await profile()
     const thread = mms.threads.createThread('Skills')

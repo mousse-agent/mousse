@@ -712,6 +712,7 @@ export class BridgeProfileService {
         // a routed call's is.
         reach: (node, signal) => this.router.client.reach(node, signal),
         explain: (error, node, method) => this.router.client.explain(error, node, method),
+        versions: (node) => this.router.client.versionsOrRefusal(node),
         bind: (stream, node) => this.peers.bind(stream, node),
         verifyStream: (stream) => this.peers.verifyStream(stream),
         resolveResult: (value, client, target, rpc, method, signal) =>

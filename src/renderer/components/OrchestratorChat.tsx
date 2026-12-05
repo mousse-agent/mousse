@@ -448,10 +448,12 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   }, [remoteDraft, typing, activeThreadId, workspace.node, workspace.projectId, workspace.worktreeEnabled, workspace.baseBranch, workspace.localOnly])
   const remoteNode = (remoteDraft ? workspace.node : activeThread?.node) as NodeId | undefined
   // A thread there also offers its project's skills: one of its chats, or the empty one a new chat there was given while
-  // the send will still use it. A new chat whose project changed since is read without it, so the old project's skills
-  // are not offered for a thread that will not have them.
+  // the send will still use it. A new chat whose project changed since is read with the project it is drafted in now, so
+  // it offers the skills the thread it makes will have.
   const remoteThreadId = remoteNode && activeThread && (activeThread.node ?? undefined) === remoteNode && !createsThread ? parseQualifiedId(activeThread.id)?.id : undefined
-  const remoteOptions = useComputerComposerOptions(remoteNode, remoteThreadId)
+  const draftProjectRef = remoteNode && !remoteThreadId ? parseQualifiedId(workspace.projectId) : undefined
+  const remoteDraftProjectId = draftProjectRef && draftProjectRef.node === remoteNode ? draftProjectRef.id : undefined
+  const remoteOptions = useComputerComposerOptions(remoteNode, { threadId: remoteThreadId, projectId: remoteDraftProjectId })
   const computerName = useCallback((node: NodeId) => runOnDevices.find((device) => device.node === node)?.name ?? UNKNOWN_COMPUTER_NAME, [runOnDevices])
   const { snapshots: providerSnapshots } = useProviderSnapshots(projectScope(remoteNode ? undefined : workspace.projectId))
   const providers = useMemo(
@@ -528,6 +530,12 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   // A chat that runs on another computer offers that computer's skills, which its turn loads, and never this one's: a
   // skill it does not have would be left out of the turn without a word.
   const enabledSkills: ComposerSkill[] = remoteNode ? remoteOptions.skills ?? NO_SKILLS : localSkills
+  // That computer's skills not in hand (still reading, unreachable, or it could not list them) are not "No skills".
+  const skillsUnavailable = remoteNode && !remoteOptions.skills
+    ? remoteOptions.models === 'loading' || remoteOptions.models === 'unknown'
+      ? `Reading the skills on ${computerName(remoteNode)}…`
+      : `The skills on ${computerName(remoteNode)} can't be read right now.`
+    : undefined
   const [modelMenuOpen, setModelMenuOpen] = useState(false)
   // Pasted/dropped files and voice notes are kept per-thread in memory (not the
   // shared React state that used to leak screenshots into every other chat).
@@ -2486,6 +2494,8 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     }
   }
 
+  // A mode picked for a thread of another computer, while that computer applies it: the chip shows it as pending.
+  const [remoteModePending, setRemoteModePending] = useState<{ threadId: string; mode: PermissionMode } | null>(null)
   // Applies from the next turn; a running turn and a pending approval keep what they were asked under.
   const handlePermissionSelect = async (mode: PermissionMode) => {
     // The next new chat on this computer (or the other one this chat runs on) starts in it; a thread's pick only once
@@ -2500,6 +2510,21 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
       return
     }
     const current = pane.getState().threads.find((t) => t.id === activeThreadId)
+    if (node) {
+      // That computer decides (its limit for this device, a subagent's ceiling): its answer is shown, never a guess.
+      const threadId = activeThreadId
+      setRemoteModePending({ threadId, mode })
+      try {
+        const updated = await window.mousse.threads.setPermissionMode(threadId, mode)
+        remember()
+        if (updated) pane.getState().upsertThread(updated)
+      } catch (error) {
+        setSendError(sendErrorLine(error), error)
+      } finally {
+        setRemoteModePending((pending) => (pending?.threadId === threadId && pending.mode === mode ? null : pending))
+      }
+      return
+    }
     if (current) pane.getState().upsertThread({ ...current, permissionMode: mode })
     try {
       const updated = await window.mousse.threads.setPermissionMode(activeThreadId, mode)
@@ -2518,8 +2543,10 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   const remoteProjectMode = remoteProjectDefaults?.permissionMode ?? undefined
   // A new chat there with no mode picked and none set for its project starts in the mode last picked for that computer.
   const rememberedRemoteMode = remoteNode && createsThread && !remoteProjectMode ? lastPickedMode : undefined
-  // Either is held to that computer's limit for this device, so it waits for that computer's rules.
-  const remoteModeUnread = Boolean(remoteNode && (remoteProjectMode || rememberedRemoteMode) && !remoteOptions.loaded)
+  // Every mode there is held to that computer's default and its limit for this device: until its rules are read the chip
+  // shows no mode, as for this computer's unread default (`modeUnread`), and a first message waits for them.
+  const remoteModeUnread = Boolean(remoteNode && !remoteOptions.loaded)
+  const modePendingHere = remoteModePending && remoteModePending.threadId === activeThreadId && remoteNode ? remoteModePending : undefined
   const remoteMode = remoteNode
     ? remotePermissionView({
         threadMode: pickedMode ?? (createsThread ? (remoteModeUnread ? undefined : remoteProjectMode ?? rememberedRemoteMode) : activeThread?.permissionMode),
@@ -2528,14 +2555,14 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     : undefined
   const shownPermissionMode = remoteMode ? remoteMode.mode : permissionMode
   // While a first message starts, the chip shows the mode it was sent with, not the blank draft's.
-  const chipPermissionMode = firstSendMode ?? shownPermissionMode
+  const chipPermissionMode = firstSendMode ?? modePendingHere?.mode ?? shownPermissionMode
   // The mode shown would be this profile's default (the thread has no mode of its own; a new chat has none picked or
   // remembered) and that default is not read yet: the chip shows no mode rather than one the thread may not run in, and
   // a first message, which runs only in the mode shown, waits for it.
   const modeUnread = !remoteMode && !defaultModeKnown && (createsThread ? !pickedMode && !remembered?.permissionMode && !lastPickedMode : !activeThread?.permissionMode && !(ownEmptyThread && lastPickedMode))
   const sendingFirst = sendIsFirst(activeThread, turnState?.phase, activeThreadActivity)
   const firstSendWaits = (remoteModeUnread || modeUnread) && (newChat || sendingFirst)
-  const permissionPickDisabled = firstSendShown || workspacePending || (composerWorking && sendingFirst)
+  const permissionPickDisabled = firstSendShown || workspacePending || (composerWorking && sendingFirst) || Boolean(modePendingHere)
   const shownCeiling = remoteMode
     ? remotePermissionCeiling(activeThread?.lineage ? permissionCeiling : undefined, remoteMode.limit, remoteComputer?.name ?? UNKNOWN_COMPUTER_NAME)
     : { ceiling: activeThread?.lineage ? permissionCeiling : undefined }
@@ -2818,6 +2845,9 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
               threadTagRefusal={threadTagRefusal}
               mentionBots={mentionBots}
               enabledSkills={enabledSkills}
+              skillsUnavailable={skillsUnavailable}
+              // No page here sets up another computer's skills.
+              onOpenSkillsSettings={remoteNode ? null : undefined}
               run={{
                 providers,
                 selectedProviderId,
@@ -2863,7 +2893,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
               </>}
               searchMentions={searchMentions}
               mentionScope={mentionScope}
-              permission={modeUnread && !firstSendMode ? undefined : { mode: chipPermissionMode, disabled: permissionPickDisabled, ceiling: shownCeiling.ceiling, ceilingReason: shownCeiling.reason, onSelect: (mode) => void handlePermissionSelect(mode) }}
+              permission={(modeUnread || remoteModeUnread) && !firstSendMode ? undefined : { mode: chipPermissionMode, disabled: permissionPickDisabled, ...(modePendingHere && remoteNode ? { pending: `Waiting for ${computerName(remoteNode)}…` } : {}), ceiling: shownCeiling.ceiling, ceilingReason: shownCeiling.reason, onSelect: (mode) => void handlePermissionSelect(mode) }}
               sendModeThreadId={activeThreadId ?? undefined}
               replyFocusKey={replyFocusKey}
               reply={composerReply && activeThreadId && !composerHeld ? {
