@@ -189,7 +189,7 @@
         "tests/net/bridge/routed/routerCalls.test.ts"
       ],
       "claimedAt": "2026-12-05T11:49:42.319Z",
-      "expiresAt": "2026-12-05T15:40:41.749Z"
+      "expiresAt": "2026-12-05T16:06:18.040Z"
     },
     {
       "task": "issue-2746-thread-db-create-transaction",
