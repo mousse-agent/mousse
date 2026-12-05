@@ -20,6 +20,17 @@
       "expiresAt": "2026-12-05T16:10:15.908Z"
     },
     {
+      "task": "issue-2202-fork-remote",
+      "session": "Animatrix-5dc5ed",
+      "machine": "Animatrix",
+      "branch": "issue-2202-fork-remote",
+      "paths": [
+        "src/mms/bridge/routed/remoteAgent.ts"
+      ],
+      "claimedAt": "2026-12-05T14:55:40.535Z",
+      "expiresAt": "2026-12-05T16:55:40.535Z"
+    },
+    {
       "task": "issue-2706-browser-addresses",
       "session": "Animatrix-885ba1",
       "machine": "Animatrix",
