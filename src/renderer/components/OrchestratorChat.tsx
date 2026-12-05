@@ -172,6 +172,8 @@ const THREAD_TOOL_RENDERERS = { ...CHAT_TOOL_RENDERERS, secret_request: SecretRe
 export const STEER_UNCONFIRMED = 'The steer was not confirmed. Checking whether it reached the reply…'
 /** The running turn could not take the steer: it was queued at the end instead. */
 export const STEER_QUEUED = 'The reply could not take that steer, so it was queued instead.'
+/** Send now on a steer's queued message (another computer's older Mousse) got no answer. */
+export const STEER_SEND_NOW_UNCONFIRMED = 'The steer was not confirmed. If it did not reach the reply, it waits in the queue.'
 /** That steer did not arrive: its text is back in the composer. */
 export const STEER_NOT_ARRIVED = 'The steer did not reach the reply, so it is back in the composer.'
 /** Send's tooltip while a first message waits for the profile's permission mode to be read (`modeUnread`). */
@@ -1443,6 +1445,10 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
         admit()
         sendIds.current.settle(signature, requestId, 'answered')
         if (pane.getState().profileId !== profileId) return
+        // A computer whose Mousse takes no Steer with a send took the message alone, then was asked to send it now: said
+        // when that was refused (it waits in the queue) or got no answer (the queue shows it if it still waits).
+        if (stillVisible() && result.steerRefused) setSendError(STEER_QUEUED)
+        else if (stillVisible() && result.steerUncertain) setSendError(STEER_SEND_NOW_UNCONFIRMED)
         // A queue push can replace the copy before the send answers. Reconcile it even after navigation.
         if (optimisticQueueId) {
           setOptimisticQueueItems((current) => current.flatMap((item) =>
@@ -1949,10 +1955,11 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     }
     // What a steer sends: the message with its reply's quote.
     const sentTrimmed = text.trim()
-    // A retry of a send-with-Steer must take the receipt-based path even if the reply now takes direct Steer.
+    // A retry of a send-with-Steer must take the receipt-based path even if the reply now takes direct Steer: here or on
+    // another computer, with the same files, it goes again with its request id and the run it was for.
     let retrySteer: SteerRetry | undefined
-    if (!command && activeThreadId && !isQualifiedId(activeThreadId) && sendIds.current.hasRetry) {
-      const signature = await sendSignature(profileId, activeThreadId, text, skillMode ?? chatMode, images, true)
+    if (!command && activeThreadId && sendIds.current.hasRetry) {
+      const signature = await sendSignature(profileId, activeThreadId, text, skillMode ?? chatMode, images, true, routedPayloads)
       if (!stillVisible()) return
       const retry = sendIds.current.retry(signature)
       if (retry) retrySteer = { signature, ...retry }

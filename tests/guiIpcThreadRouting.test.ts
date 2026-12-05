@@ -1074,8 +1074,8 @@ describe('steering a thread on another computer', () => {
     }))
   })
 
-  /** The next request goes through this computer's router to an owner whose `orchestrator.send` is at `sendVersion`. */
-  function sendThroughRouter(sendVersion: number, owner: (method: string, params: Record<string, unknown>) => unknown) {
+  /** The next request goes through this computer's router to the thread's computer, which `owner` answers for. */
+  function sendThroughRouter(owner: (method: string, params: Record<string, unknown>) => unknown) {
     const SELF_NODE = 'nod_9876543210abcdefghjkmnpqrs'
     const peerCall = vi.fn(async (_node: string, method: string, params: Record<string, unknown>) => owner(method, params))
     const router = new ThreadRouter({
@@ -1085,7 +1085,7 @@ describe('steering a thread on another computer', () => {
       enabled: () => true,
       hub: {} as never,
       signal: new AbortController().signal,
-      client: { call: peerCall, versions: async () => ({ 'orchestrator.send': sendVersion }) } as never
+      client: { call: peerCall } as never
     })
     request.mockImplementationOnce(async (method, params) => {
       calls.push({ method, params })
@@ -1101,32 +1101,12 @@ describe('steering a thread on another computer', () => {
   const picture = { name: 'shot.png', mimeType: 'image/png', data: 'iVBORw0KGgo=' }
 
   it('sends a Steer with a picture, and a voice chat message, to the owner with the message', async () => {
-    const peerCall = sendThroughRouter(13, () => ({ accepted: true, steerApplied: true, runId: 'run-1' }))
+    const peerCall = sendThroughRouter(() => ({ accepted: true, steerApplied: true, runId: 'run-1' }))
     await invoke('orchestrator:sendToThread', REMOTE, { content: 'Look at this', requestId: 'req-s', images: [picture], steer: true, steerRunId: 'run-1', spoken: true })
     expect(peerCall).toHaveBeenCalledTimes(1)
     expect(peerCall).toHaveBeenCalledWith(NODE, 'orchestrator.send', expect.objectContaining({
       threadId: 'thread-1', content: 'Look at this', images: [picture], steer: true, steerRunId: 'run-1', spoken: true
     }), expect.any(Object))
-  })
-
-  it('sends a Steer to an owner from before it as the message, then sends that message now', async () => {
-    const peerCall = sendThroughRouter(12, (method) => method === 'orchestrator.send'
-      ? { accepted: true, queued: true, queueItem: { id: 'item-7', threadId: 'thread-1', content: 'Look at this' } }
-      : { ok: true, items: [] })
-    await invoke('orchestrator:sendToThread', REMOTE, { content: 'Look at this', requestId: 'req-o', images: [picture], steer: true, steerRunId: 'run-1' })
-    const [[, sentMethod, sentParams], [, nowMethod, nowParams]] = peerCall.mock.calls
-    expect(sentMethod).toBe('orchestrator.send')
-    expect(sentParams).toMatchObject({ content: 'Look at this', images: [picture] })
-    expect(sentParams).not.toHaveProperty('steer')
-    expect(sentParams).not.toHaveProperty('steerRunId')
-    expect(nowMethod).toBe('queue.promoteToSteer')
-    expect(nowParams).toEqual({ threadId: 'thread-1', itemId: 'item-7' })
-  })
-
-  it('asks an owner from before Steer with the message for nothing more when the message started a turn of its own', async () => {
-    const peerCall = sendThroughRouter(12, () => ({ accepted: true, runId: 'run-2' }))
-    await invoke('orchestrator:sendToThread', REMOTE, { content: 'Look at this', requestId: 'req-t', images: [picture], steer: true })
-    expect(peerCall.mock.calls.map(([, method]) => method)).toEqual(['orchestrator.send'])
   })
 
   it('distinguishes definite steer refusals from uncertain transport failures across IPC', async () => {

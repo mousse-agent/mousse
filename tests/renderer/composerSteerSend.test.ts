@@ -725,6 +725,61 @@ describe('follow-ups while switching between starting threads', () => {
     expect(rows()).toHaveLength(0)
   })
 
+  describe('on a thread of another computer', () => {
+    const remote = 'nod_0123456789abcdefghjkmnpqrs:thread-r'
+    const openRemote = async () => {
+      const { useAppStore } = await import('../../src/renderer/stores/appStore')
+      useAppStore.setState({
+        activeThreadId: remote, composerDrafts: {},
+        threads: [{ id: remote, node: 'nod_0123456789abcdefghjkmnpqrs', name: 'R', order: 0, createdAt: now, startedAt: now, updatedAt: now }] as never,
+        turnStates: { [remote]: { threadId: remote, phase: 'queued', turnId: 'run-r', updatedAt: now } }
+      })
+      let answer!: (response: OrchestratorResponse) => void
+      let refuse!: (error: Error) => void
+      const sendToThread = vi.fn((_threadId: string, _request: OrchestratorSendRequest) =>
+        new Promise<OrchestratorResponse>((resolve, reject) => { answer = resolve; refuse = reject })
+      )
+      orchestrator.isTurnActive = vi.fn(async () => true)
+      orchestrator.steer = vi.fn(async () => true)
+      orchestrator.sendToThread = sendToThread
+      await mount(() => { window.mousse.queue.list = async () => [] })
+      window.mousse.threads.select = vi.fn(async () => undefined)
+      return { sendToThread, answer: (response: OrchestratorResponse) => answer(response), refuse: (error: Error) => refuse(error) }
+    }
+
+    it('sends a Steer whose reply was lost again with its request id and the run it was for', async () => {
+      const w = await openRemote()
+      window.mousse.platformRequest.request = (async () => ({ accepted: false })) as typeof window.mousse.platformRequest.request
+      await send('From R', { ctrlKey: true })
+      expect(w.sendToThread).toHaveBeenCalledOnce()
+      const original = w.sendToThread.mock.calls[0]![1]
+      expect(original).toMatchObject({ steer: true, steerRunId: 'run-r' })
+      await act(async () => { w.refuse(Object.assign(new Error('Reply lost'), { code: 'outcome_uncertain' })) })
+      await settle()
+      expect(composerInput().value).toBe('From R')
+      // The turn now takes a direct Steer; the retry still goes as the same send, never as a second, text-only steer.
+      const { useAppStore } = await import('../../src/renderer/stores/appStore')
+      await act(async () => useAppStore.getState().setTurnState({ threadId: remote, phase: 'streaming', turnId: 'run-next', updatedAt: now }))
+      await send('From R', { ctrlKey: true })
+      expect(orchestrator.steer).not.toHaveBeenCalled()
+      expect(w.sendToThread).toHaveBeenCalledTimes(2)
+      expect(w.sendToThread.mock.calls[1]![1]).toMatchObject({ requestId: original.requestId, steer: true, steerRunId: 'run-r' })
+    })
+
+    it.each([
+      ['refused', { steerRefused: 'The reply could not take that steer, so it was queued instead.' }, 'The reply could not take that steer, so it was queued instead.'],
+      ['not confirmed', { steerUncertain: true as const }, 'The steer was not confirmed. If it did not reach the reply, it waits in the queue.']
+    ])("says when that computer's Send now on the queued message was %s", async (_label, outcome, line) => {
+      const w = await openRemote()
+      await send('From R', { ctrlKey: true })
+      const request = w.sendToThread.mock.calls[0]![1]
+      const queueItem: QueuedMessage = { id: 'r-saved', threadId: remote, clientRequestId: request.requestId, content: 'From R', state: 'pending', intent: 'normal', enqueuedAt: now, order: 0 }
+      await act(async () => w.answer({ message: '', actions: [], accepted: true, queued: true, queueItem, ...outcome }))
+      await settle()
+      expect(host.textContent).toContain(line)
+    })
+  })
+
   it('restores a refused Steer and its attachment to A while B remains open', async () => {
     const w = await openThreads()
     vi.stubGlobal('URL', Object.assign(URL, { createObjectURL: () => 'blob:refused', revokeObjectURL: () => undefined }))

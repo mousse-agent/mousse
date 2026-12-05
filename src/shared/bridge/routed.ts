@@ -148,8 +148,9 @@ export const ROUTED_SEND_WINDOW_KEY = 'window'
 export const ROUTED_DROPPABLE_KEYS: Readonly<Record<string, readonly string[]>> = Object.freeze({
   'sourceControl.clone': ['checkoutLink'],
   // An owner from before `agentBot` labels a bot's message as any agent's. One from before `spoken` replies as to a
-  // typed message, as an older daemon here does.
-  'orchestrator.send': [ROUTED_SEND_WINDOW_KEY, 'agentBot', 'agentChain', 'spoken'],
+  // typed message, as an older daemon here does. One from before Steer with the message takes the message alone, and
+  // the router then asks it to send that message now (`ThreadRouter`), told by `RoutedCallOptions.onDropped`.
+  'orchestrator.send': [ROUTED_SEND_WINDOW_KEY, 'agentBot', 'agentChain', 'spoken', 'steer', 'steerRunId'],
   // An owner from before it shows every thread; it never had a way to hide one. One from before `subagent` records the
   // thread as one an agent started, without saying it is that agent's subagent.
   'threads.create': ['hidden', 'subagent'],
@@ -213,7 +214,8 @@ export const ROUTED_AGENT_METHODS: Readonly<Record<string, number>> = Object.fre
 export const ROUTED_DEADLINE_KEY = 'deadlineMinutes'
 /**
  * The version of `orchestrator.send` that added a person's Steer (`steer`, `steerRunId`) and `spoken`. An owner from before
- * it is sent the message without Steer and then asked to send it now (`ThreadRouter`), as windows here did before.
+ * it is sent the message without them (`ROUTED_DROPPABLE_KEYS`), and then asked to send it now (`ThreadRouter`), as windows
+ * here did before.
  */
 export const ROUTED_SEND_STEER_SINCE = 13
 
