@@ -34,21 +34,6 @@
       "expiresAt": "2026-12-05T15:10:57.837Z"
     },
     {
-      "task": "issue-2202-window-thread-classification",
-      "session": "Animatrix-95c897",
-      "machine": "Animatrix",
-      "branch": "issue-2202-window-thread-classification",
-      "paths": [
-        "src/main/mms/GuiMmsController.ts",
-        "src/main/ipc/registerGuiIpc.ts",
-        "src/renderer/lib/actionToast.ts",
-        "src/mms/bridge/routed/computerErrors.ts",
-        "tests/windowThreadApis.test.ts"
-      ],
-      "claimedAt": "2026-12-05T12:47:22.776Z",
-      "expiresAt": "2026-12-05T14:47:22.776Z"
-    },
-    {
       "task": "issue-2706-browser-addresses",
       "session": "Animatrix-885ba1",
       "machine": "Animatrix",
