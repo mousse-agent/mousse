@@ -276,7 +276,10 @@ export const BOT_METHODS = {
   // `bot:<name>`): it shows in this bot's chat as that bot's and starts a chat turn here that no person started. Use, as
   // any message to the bot. `from`: the sending bot (`{ botId, name, chain }`); `clientRequestId`: the message's id, so
   // a retry is the same message; `since`: when the sender's owner last wrote to it (the repeat guard's start).
-  'bots.botMessage.send': { level: 'use', remote: { ...chats(['botId', 'from', 'message', 'clientRequestId'], ['since']), fromBot: true } },
+  // Version 2 takes a webhook's origin (`webhookRooted`).
+  'bots.botMessage.send': { level: 'use', remote: { ...chats(['botId', 'from', 'message', 'clientRequestId'], ['since', 'webhookRooted'], 2), fromBot: true } },
+  // News for a bot here from the bot of the calling computer it messaged (`BotEngine.receiveRelayNews`).
+  'bots.botMessage.news': { level: 'use', remote: { ...chats(['botId', 'from', 'messageId', 'clientRequestId', 'state', 'text'], ['questions']), fromBot: true } },
   // A message to the bot from a thread's agent on the calling computer, whose person tagged this bot in the message that
   // opened the turn (`thread_send` to `bot:<id>`): a turn in this bot's chat, framed as from that thread, as
   // `message_parent` is. Never a bot's or the owner's message. `thread`: `{ id, title }` there; `clientRequestId`: the

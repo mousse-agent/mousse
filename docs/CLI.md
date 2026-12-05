@@ -130,7 +130,7 @@ mousse-cli service install --headless       # Linux: add ELECTRON_DISABLE_SANDBO
 | `--model <id>` | Override orchestrator model |
 | `--api-key <key>` | With `--provider`: replaces the saved key of that model provider, which must be added already (`config providers`). The key is saved in `auth.json`, shared by every profile on this device, never in `mousse.conf`. |
 | `-c`, `--continue` | Continue the most recent thread session |
-| `--session <id>` | Use a specific thread/session id |
+| `--session <id>` | Use a specific thread/session id. A thread on another of your computers is named `<computer id>:<thread id>` ([Threads on another computer](#threads-on-another-computer)) |
 | `--home <dir>` | Set `MOUSSE_HOME` (default: `~/.mousse`) |
 | `-v`, `--version` | Print version |
 | `-h`, `--help` | Show help |
@@ -184,6 +184,30 @@ mousse-cli --mode json -p "What agents are running?"
 mousse-cli -c -p "Continue where we left off"
 mousse-cli --session abc123 -p "Follow up on the plan"
 ```
+
+### Threads on another computer
+
+A thread on another of your computers is named `<computer id>:<thread id>`, the id the app uses for it. The commands
+below take that id wherever they take a thread id. The call goes to that computer, which does the work with its own
+checks (Settings → Devices there): nothing is copied between computers.
+
+| Command | With a thread on another computer |
+|---------|-----------------------------------|
+| `mousse-cli --session <id> -p "…"` | Sends the message there and prints the reply when the turn ends there. A reply over 4,000 characters is cut, with a note. While the turn waits for an answer there, it says so once and keeps waiting. Ctrl+C stops the turn the message started (before that computer has answered the send, the thread). If the reply cannot be read after the message was accepted, it says so with the request and run ids and exits 3: run it again with `--request-id <id>` to wait again without sending twice. |
+| `/stop`, `/steer <text>` (one-shot or interactive) | Stop or steer the turn there. |
+| Interactive `--session <id>` | Shows the thread's replies and requests as they come, like a window. |
+| `/threads` | Lists your other computers' threads after this computer's, by `<computer id>:<thread id>`. |
+| `workspace`, `publish`, `undo`, `redo`, `revert-code`, `fork`, `operation` | Run there. |
+| `approvals --thread <id>`, `approvals rules <id>`, `approvals reset <id>` | Read and change that thread's requests and rules there. |
+| `approvals answer <request> <option> --thread <id>` | Answers the request there. Without `--thread`, only this computer's requests are answered. |
+| `agents list\|stop --session <id>` | Run there. |
+| `workflow run\|history --session <id>`, a `/workflow` message | Refused: workflows run on the computer they are started on. |
+
+A command that picks a thread for you (`-c`, or "the one open thread") picks one of this computer's. When the other
+computer runs an older Mousse that does not have an action yet, the command prints `Update Mousse on <computer> to do this.`
+(for a one-shot message: `Sent. Update Mousse on <computer> to see its reply here.`). When that computer is offline or
+does not let this one work on its threads, the command says so and does nothing. The `bridge get|send|steer|abort`
+commands are the older Bridge Hub commands, which name the computer and the thread separately.
 
 ## automation
 

@@ -101,6 +101,12 @@ describe('bot method params', () => {
       expect(validateRemoteBotParams('bots.threadMessage.send', { botId: BOT, thread: { id: 'thr_1', title: 'Fix login' }, message: text, clientRequestId: '00000000-0000-4000-8000-000000000002' })).toBeTruthy()
     }
     bad('bots.botMessage.send', { botId: BOT, from: { botId: BOT, name: 'Alpha', chain: 1 }, message: 'x'.repeat(64_001), clientRequestId: '00000000-0000-4000-8000-000000000003' })
+    // Whether a webhook chain sent it (version 2): true or false, nothing else.
+    const message = { botId: BOT, from: { botId: BOT, name: 'Alpha', chain: 1 }, message: 'Hi', clientRequestId: '00000000-0000-4000-8000-000000000004' }
+    expect(validateRemoteBotParams('bots.botMessage.send', { ...message, webhookRooted: true })).toBeTruthy()
+    expect(validateRemoteBotParams('bots.botMessage.send', { ...message, webhookRooted: false })).toBeTruthy()
+    bad('bots.botMessage.send', { ...message, webhookRooted: 'yes' })
+    bad('bots.botMessage.send', { ...message, owner: { kind: 'message' } })
     // Every other call keeps its smaller cap.
     bad('bots.chat.send', { botId: BOT, text: '界'.repeat(30_000), clientRequestId: 'r-2' })
   })
@@ -295,6 +301,7 @@ describe('bot method params', () => {
       'bots.applets.state.get': { capability: 'read', mutating: false },
       'bots.applets.state.save': { capability: 'chat', mutating: true },
       'bots.botMessage.send': { capability: 'chat', mutating: true },
+      'bots.botMessage.news': { capability: 'chat', mutating: true },
       'bots.threadMessage.send': { capability: 'chat', mutating: true },
       'bots.memory.list': { capability: 'read', mutating: false },
       'bots.update': { capability: 'write', mutating: true },
@@ -737,6 +744,7 @@ describe('the bot level of the calling device', () => {
       'bots.memory.list': { botId: BOT },
       'bots.chat.send': { botId: BOT, text: 'Hi', clientRequestId: 'r1' },
       'bots.botMessage.send': { botId: BOT, from: { botId: 'bot-0123456789ac', name: 'Loki', chain: 1 }, message: 'Hi', clientRequestId: '00000000-0000-4000-8000-000000000000' },
+      'bots.botMessage.news': { botId: BOT, from: { botId: 'bot-0123456789ac', name: 'Loki' }, messageId: '00000000-0000-4000-8000-000000000000', clientRequestId: '00000000-0000-4000-8000-000000000002', state: 'done', text: 'Done.' },
       'bots.threadMessage.send': { botId: BOT, thread: { id: 'thread-1', title: 'Desk' }, message: 'Hi', clientRequestId: '00000000-0000-4000-8000-000000000001' },
       'bots.offers.outcome': { botId: BOT, offerId: '0d6b3b62-8a5b-4b0c-9f1e-2f6c1d1a7b10', state: 'delivered', to: 'Alpha' },
       'bots.chat.stop': { botId: BOT },
@@ -796,7 +804,7 @@ describe('the bot level of the calling device', () => {
   }
   const names = Object.keys(REMOTE_BOT_METHODS) as RemoteBotMethod[]
   /** The rows another device may call at Use; every other remote row needs Full. */
-  const USE_ROWS = ['bots.botMessage.send', 'bots.threadMessage.send', 'bots.offers.outcome', 'bots.get', 'bots.chat.list', 'bots.chat.attachment', 'bots.chat.file', 'bots.stage', 'bots.send.open', 'bots.applets.get', 'bots.applets.state.get', 'bots.applets.state.save', 'bots.memory.list', 'bots.chat.send', 'bots.chat.stop', 'bots.work.stop', 'bots.chat.markRead', 'bots.questions.answer', 'bots.reminders.snooze', 'bots.chat.react', 'bots.chat.webPicture', 'bots.actions.answer', 'bots.chainHold.answer', 'bots.secrets.share', 'bots.secrets.list', 'bots.secrets.revoke', 'bots.browser.get']
+  const USE_ROWS = ['bots.botMessage.send', 'bots.botMessage.news', 'bots.threadMessage.send', 'bots.offers.outcome', 'bots.get', 'bots.chat.list', 'bots.chat.attachment', 'bots.chat.file', 'bots.stage', 'bots.send.open', 'bots.applets.get', 'bots.applets.state.get', 'bots.applets.state.save', 'bots.memory.list', 'bots.chat.send', 'bots.chat.stop', 'bots.work.stop', 'bots.chat.markRead', 'bots.questions.answer', 'bots.reminders.snooze', 'bots.chat.react', 'bots.chat.webPicture', 'bots.actions.answer', 'bots.chainHold.answer', 'bots.secrets.share', 'bots.secrets.list', 'bots.secrets.revoke', 'bots.browser.get']
   /** Methods over a port that counts every read, for a device at `level`. */
   const counted = (level: BotLevel) => {
     const seen = { reads: 0 }
