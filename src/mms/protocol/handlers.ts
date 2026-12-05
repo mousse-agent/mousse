@@ -222,7 +222,7 @@ import type { ReviewFilesResult, ReviewRange, ReviewScope } from '../../shared/r
 import { repoRelativePaths } from '../git/repoPaths'
 import { isGitRepository, listChangedFiles, readFileVersions, worktreeRange } from '../git/reviewDiff'
 import { locateTurnFile, routedTurnFileRefusal, threadWroteFile, turnFilePath } from '../git/turnFile'
-import { writtenFilePaths } from '../../shared/turnFiles'
+import { TURN_FILE_READS, writtenFilePaths, type TurnFileRead } from '../../shared/turnFiles'
 import { resolveReviewScope } from '../actions/reviewRange'
 import { deleteStep, timedDelete } from '../lifecycle/deleteTiming'
 import { BOT_FILE_MAX_WIDTH, BOT_FILE_MIN_WIDTH } from '../../shared/bots/personal/remoteFiles'
@@ -5569,6 +5569,9 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const lookup = threadLookupContext(ctx, p)
       const requested = asString(p.path, 'path', 4096)
       if (requested.includes('\0')) throw new DomainRpcError('invalid_params', 'That is not a file path.')
+      // How much comes back: without `read` a diff's two sides; `kind` only where the file stands; `file` also a plain file's content.
+      if (p.read !== undefined && !TURN_FILE_READS.includes(p.read as TurnFileRead)) throw new DomainRpcError('invalid_params', 'read must be kind or file')
+      const read = p.read as TurnFileRead | undefined
       let folder: string | null = null
       try {
         folder = projectRootContext(ctx, { threadId: lookup.threadId })
@@ -5584,7 +5587,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         const refusal = await routedTurnFileRefusal(path, { folder, dataFolders: [ctx.mms.getHomeDir(), ctx.mms.getProfileHomeDir()] })
         if (refusal) throw new DomainRpcError('forbidden', refusal)
       }
-      return await locateTurnFile(path)
+      return await locateTurnFile(path, read)
     }
     case 'actions.undoLatest': {
       const p = isObject(params) ? params : {}

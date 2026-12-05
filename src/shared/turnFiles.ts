@@ -1,5 +1,5 @@
 import { normalizeToolName } from './agentActivity'
-import type { ReviewFileResult } from './review'
+import type { ReviewFileResult, ReviewFileSide } from './review'
 import type { ChatMessage } from './types'
 
 /**
@@ -8,20 +8,40 @@ import type { ChatMessage } from './types'
  *
  * - `missing`: nothing is at the path any more.
  * - `plain`: the file is there, but Git has no change to show for it: it is in no repository, Git ignores it, it
- *   matches the repository's last commit, or Git could not read it.
+ *   matches the repository's last commit, or Git could not read it. Asked with `read: 'file'`, `file` is what it holds
+ *   now, as the review reads a file (bounded; binary or too large said instead; null when it is not a file).
  * - `diff`: the file is in a Git repository (its own, which need not be the thread's) and differs from that
  *   repository's last commit. `version` holds both sides, as `review.file` returns them.
  */
 export type TurnFileResult =
   | { kind: 'missing'; path: string }
-  | { kind: 'plain'; path: string }
+  | { kind: 'plain'; path: string; file?: ReviewFileSide }
   | { kind: 'diff'; path: string; version: ReviewFileResult }
 
-export interface TurnFileParams {
+/** Where the file stands, without its content: the answer to `read: 'kind'`. */
+export interface TurnFileKind {
+  kind: TurnFileResult['kind']
+  path: string
+}
+
+/**
+ * How much `review.turnFile` returns. Without it, where the file stands and a `diff`'s two sides. `kind`: only where it
+ * stands, so another computer can tell that a file is gone without the whole diff crossing the network. `file`: as
+ * without it, and a `plain` file's content, so a file outside the thread's folder on another computer can be read
+ * from here (the Files tab there reads only inside the folder). An owner older than these refuses the key.
+ */
+export type TurnFileRead = 'kind' | 'file'
+export const TURN_FILE_READS: readonly TurnFileRead[] = ['kind', 'file']
+
+export interface TurnFileParams<R extends TurnFileRead | undefined = TurnFileRead | undefined> {
   threadId: string
   /** The path as the agent wrote it: absolute, or relative to the thread's folder. */
   path: string
+  read?: R
 }
+
+/** What `review.turnFile` answers for `read`. */
+export type TurnFileReply<R extends TurnFileRead | undefined> = R extends 'kind' ? TurnFileKind : TurnFileResult
 
 const WRITING_TOOLS = new Set(['edit', 'multiedit', 'notebookedit', 'write', 'writefile', 'declarefiles'])
 

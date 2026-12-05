@@ -925,3 +925,9 @@
 .turn-file-diff-body {
   padding: 8px;
 }
+
+/* A file Git has no change for, as it is now. */
+.turn-file-content {
+  overflow: hidden;
+  border-radius: var(--ui-row-radius);
+}

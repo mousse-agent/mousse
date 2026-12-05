@@ -428,8 +428,9 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   }),
   // A file the thread's agent wrote, wherever it is on the owner (the changed-files summary under a turn opens it), so
   // `path` may be absolute: only a path the thread's own Edit and Write calls name, never one on a network share, in a
-  // folder of sign-ins and keys, or in Mousse's data folders outside the thread's own folder (`handlers.ts`).
-  'review.turnFile': read('thread', ['threadId', 'path'], { required: ['path'], absolutePath: true }),
+  // folder of sign-ins and keys, or in Mousse's data folders outside the thread's own folder (`handlers.ts`). `read`
+  // asks for less (`kind`: no diff) or a plain file's content (`file`) (`TurnFileRead`).
+  'review.turnFile': read('thread', ['threadId', 'path', 'read'], { required: ['path'], absolutePath: true, version: 2, since: { read: 2 } }),
   'git.status': read('folder', [...FOLDER, ...GIT_READ], gitReadV2),
   // How far the branch and its upstream are apart on the remote now, read on the computer that has the folder.
   'git.checkUpstream': read('folder', [...FOLDER]),
