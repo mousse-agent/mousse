@@ -271,9 +271,21 @@ describe("an image file a reply of another computer's thread shows", () => {
     expect(counter()).toBe('2 / 2')
   })
 
+  it('written in HTML is read by that computer too, for the reply that shows it', async () => {
+    const text = `The page:
+
+<img src="${PATH}" alt="page">`
+    await act(async () => root.render(createElement(MessageList, { messages: reply(text), status: 'ready', threadId: REMOTE })))
+    await act(async () => {})
+    expect(readAsset).not.toHaveBeenCalled()
+    expect(replyImage.mock.calls.map(([threadId, messageId, src]) => [threadId, messageId, decodeURIComponent(String(src))])).toEqual([[REMOTE, 'a1', PATH]])
+    expect([...host.querySelectorAll('img')].map((image) => image.getAttribute('src'))).toEqual(['blob:remote-1'])
+  })
+
   it.each([
     ['the reply shows no such picture', { code: 'image_not_found', message: 'That reply shows no such picture.' }, 'File not found'],
-    ['that computer is too old for it', { code: 'computer_needs_update', message: 'Update Mousse on Mac mini to do this.' }, 'Update needed'],
+    ['that computer is too old for it', { code: 'computer_needs_update', message: 'Update Mousse on Mac mini to do this.' }, 'Update Mousse on Another computer to show it'],
+    ['the picture is over what that computer hands over', { code: 'image_too_large', message: 'That picture is too large to show from another computer.' }, 'Over 25 MB: open it on Another computer'],
     ['the file is gone', { code: 'file_unavailable', message: "ENOENT: no such file or directory, open 'C:\\Users\\me\\shots\\page.png'" }, 'File not found'],
     ['this device may not view the thread', { code: 'computer_forbidden', message: 'Not allowed.' }, 'Access denied on Another computer'],
     ['that computer is offline', { code: 'computer_offline', message: 'Mac mini is offline.' }, 'Another computer is offline'],

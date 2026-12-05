@@ -625,6 +625,30 @@ describe("a GitHub pull request a remote thread's message links", () => {
   }, 60_000)
 })
 
+describe('a picture a remote reply shows in HTML', () => {
+  const older = (version: number) => clientWith((real) => ({
+    rpc: async (method: string, params: unknown, options: unknown) => {
+      const answer = await real.rpc(method, params, options)
+      if (method !== 'net.info') return answer
+      const info = answer as { routed: Record<string, number> }
+      return { ...info, routed: { ...info.routed, 'thread.replyImage': version } }
+    }
+  }))
+
+  it('says to update a computer from before HTML pictures, only when that computer says the reply does not show it', async () => {
+    // A thread whose reply that computer does not find the picture in, as one from before HTML pictures answers one.
+    const thread = t.thread()
+    const ask = () => t.refused(t.dispatch('thread.replyImage', { threadId: t.qualified(thread.id), messageId: 'a-1', src: '/shots/page.png' }))
+    await withClient(older(1), async () => {
+      expect(await ask()).toMatchObject({ code: 'computer_outdated', details: { method: 'thread.replyImage' } })
+    })
+    // A computer that reads HTML pictures and still finds none: the reply does not show it.
+    await withClient(older(2), async () => {
+      expect(await ask()).toMatchObject({ code: 'image_not_found' })
+    })
+  }, 60_000)
+})
+
 describe('the Auto permission mode', () => {
   it('is set on a computer that knows it, and reaches an older one as Auto-accept edits', async () => {
     const thread = t.thread()
