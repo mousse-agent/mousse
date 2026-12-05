@@ -2,17 +2,6 @@
   "version": 1,
   "claims": [
     {
-      "task": "issue-2202-schedules-remote",
-      "session": "Animatrix-5dc5ed",
-      "machine": "Animatrix",
-      "branch": "issue-2202-schedules-remote",
-      "paths": [
-        "src/mms/run/mcp/appTools/schedules.ts"
-      ],
-      "claimedAt": "2026-12-05T15:15:46.318Z",
-      "expiresAt": "2026-12-05T17:15:46.318Z"
-    },
-    {
       "task": "issue-2706-browser-tab-watch",
       "session": "Animatrix-45ada2",
       "machine": "Animatrix",
