@@ -844,6 +844,10 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
     pruneRowKeys(new Set(listedInStore.map((thread) => thread.id)))
   }, [pendingRows, listedInStore, storeActivity])
   const approvalThreads = useThreadsAwaitingApproval()
+  // A delete storage cleanup could not finish puts its thread back in Archived; the person is told why.
+  useEffect(() => window.mousse.threads.onDeleteReturned?.(({ threadId, name, reason }) => {
+    showToast({ key: `delete-returned:${threadId}`, tone: 'error', title: name ? `Couldn't delete "${name}"` : "Couldn't delete a thread", message: `It's back in Archived. ${reason}` })
+  }), [])
 
   // Open projects and Archived, like Show more below, survive the sidebar closing and the hover peek.
   const expandedProjects = useSidebarOpenStore((s) => s.groups)

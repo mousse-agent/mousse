@@ -1145,6 +1145,12 @@ const api = {
      * A thread of another computer shows a copy that may be out of date (`cached`): since when it was last known
      * current (`since`, ms) and whether it is being read again (`refreshing`); `cached: false` once it is current.
      */
+    /** A deleted thread storage cleanup could not remove, put back in Archived, with why. */
+    onDeleteReturned: (cb: (returned: { threadId: string; name?: string; reason: string }) => void): (() => void) => {
+      const handler = (_: Electron.IpcRendererEvent, returned: { threadId: string; name?: string; reason: string }) => cb(returned)
+      ipcRenderer.on('threads:deleteReturned', handler)
+      return () => ipcRenderer.removeListener('threads:deleteReturned', handler)
+    },
     onFreshness: (cb: (freshness: ThreadFreshness) => void): (() => void) => {
       const handler = (_: Electron.IpcRendererEvent, freshness: ThreadFreshness) => cb(freshness)
       ipcRenderer.on('threads:freshness', handler)

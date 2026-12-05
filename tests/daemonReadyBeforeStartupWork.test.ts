@@ -70,7 +70,9 @@ describe('daemon start', () => {
       expect(services.threads.lifecycleStore.require(other).state).toBe('active')
 
       release()
-      expect((await deleting).state).toBe('purged')
+      expect((await deleting).state).toBe('trashed')
+      await services.storageCleanup.deletesSettled()
+      expect(services.threads.lifecycleStore.require(other).state).toBe('purged')
       await services.untilStartupLifecycleDone()
       expect(services.threads.lifecycleStore.require(cutShort).state).toBe('purged')
       await vi.waitFor(() => expect(diag.some((line) => /^\[info:startup\] after ready: lifecycle took \d+ ms$/.test(line))).toBe(true))

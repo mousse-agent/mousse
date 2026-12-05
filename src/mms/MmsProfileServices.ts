@@ -186,7 +186,7 @@ import { ResourceLifecycleCoordinator } from './lifecycle/ResourceLifecycleCoord
 import { buildResourceInventory } from './lifecycle/ResourceInventory'
 import { returnTrashedThreadsToArchive } from './lifecycle/trashToArchive'
 import { ThreadDeleter, type DeleteOptions } from './lifecycle/threadDelete'
-import { deleteStep } from './lifecycle/deleteTiming'
+import { deleteStep, timedDelete } from './lifecycle/deleteTiming'
 import { clearCleanupMarker, StorageCleanupService } from './lifecycle/StorageCleanupService'
 import { StorageUsageService } from './lifecycle/StorageUsageService'
 import { StoragePolicyStore } from './lifecycle/StoragePolicyStore'
@@ -1839,7 +1839,9 @@ export class MmsProfileServices {
       },
       // The delete's own request, and the other lifecycle calls, are not waited for (as at its admission); nor are
       // requests of threads the delete does not touch (`deleteGuard`).
-      settle: (threadId, budgetMs, options) => this.waitForDeleteRequests(threadId, budgetMs, options).catch(() => undefined)
+      settle: (threadId, budgetMs, options) => this.waitForDeleteRequests(threadId, budgetMs, options).catch(() => undefined),
+      // Storage cleanup purges an admitted delete in the background; Delete answers once it is in the trash.
+      purgeLater: (threadIds) => this.storageCleanup.purgeDeleted(threadIds)
     })
     this.lifecycle = new ResourceLifecycleCoordinator(this.threads.lifecycleStore, {
       assertCanTrash: (record, options) => this.assertLifecycleIdle(record.taskId, options),
@@ -2052,7 +2054,17 @@ export class MmsProfileServices {
       browserCaptures: { workerArtifactRoot: this.platform.workerArtifactRoot, sessions: (staleBefore) => this.platform.browserSessionStates(staleBefore) },
       // A run that freed space has made the cached numbers wrong.
       onRunComplete: (report) => { if (report.counts.removed > 0) this.storageUsage.rescanSoon() },
-      quiesceDisk: () => { this.threads.quiesceAllThreadStorage(); return this.storageUsage.pause() }
+      onDeletesPurged: () => this.storageUsage.rescanSoon(),
+      quiesceDisk: () => { this.threads.quiesceAllThreadStorage(); return this.storageUsage.pause() },
+      deletes: {
+        finish: async (only) => {
+          // After the start's lifecycle pass, which finishes the deletes a crash cut short and reads the same records.
+          await this.startupLifecycleDone
+          this.threads.assertLifecycleMutationAvailable()
+          return timedDelete(only ? 'purge of a delete' : 'purge of the deletes left', () => this.threadDeletes.finishPending({ only }))
+        },
+        returned: (threadId, reason) => this.deleteGivenUp(threadId, reason)
+      }
     })
     this.storageUsage = new StorageUsageService({
       store: this.threads.lifecycleStore,
@@ -2419,6 +2431,17 @@ export class MmsProfileServices {
     // After the start's lifecycle pass, which finishes the deletes a crash cut short and reads the same records.
     await this.startupLifecycleDone
     return this.threadDeletes.delete(taskId, options)
+  }
+
+  /**
+   * A delete storage cleanup could not finish put its thread back in Archived: every window lists it there again and
+   * tells the person why (`threads.deleteReturned`).
+   */
+  private deleteGivenUp(threadId: string, reason: string): void {
+    const threads = this.threads.listAllThreads()
+    this.events.emit({ channel: 'threads:updated', data: threads })
+    const name = threads.find((thread) => thread.id === threadId)?.name
+    this.events.emit({ channel: 'protocol:event', data: { type: 'threads.deleteReturned', data: { threadId, ...(name ? { name } : {}), reason } } })
   }
 
   /** `threads.delete` before its admission: see `ThreadDeleter.stopBeforeDelete`. */

@@ -37,11 +37,14 @@ import { CLEANUP_QUIET_MS, cleanupRecordFor, DELETING_NAME, listCleanupRecords, 
 import { forgetKeptWorktree, listKeptWorktrees, type KeptWorktree } from './keptWorktrees'
 import { dispatchKeptFilesOwner, projectKeptFilesOwners, registerDispatchKeptFilesFolder } from '../actions/keptCopies'
 import { inBackgroundGitLane } from '../git/gitSpawn'
+import type { PendingDeleteOutcome } from './threadDelete'
 
 const DAY_MS = 86_400_000
 const FIRST_RUN_DELAY_MS = 5 * 60_000
 const RUN_INTERVAL_MS = 60 * 60_000
 const POLICY_CHANGE_DELAY_MS = 60_000
+/** How long the purge of an admitted delete waits, so the delete's reply is not held behind its first synchronous steps. */
+const PURGE_AFTER_REPLY_MS = 150
 const SCHEDULED_BATCH = 20
 const REPOSITORY_LEASE_WAIT_MS = 2_000
 const MEASURE_BUDGET_MS = 20_000
@@ -144,12 +147,23 @@ export interface StorageCleanupDeps {
   removeFile?: (path: string) => void
   /** Told after every run with its report, so disk usage can be measured again when a run freed space. */
   onRunComplete?: (report: StorageCleanupReport) => void
+  /** Told when the purge queue (`purgeDeleted`) removed a deleted thread, outside a run. */
+  onDeletesPurged?: () => void
   /** Stops disk measurement until the returned function is called. A run and an immediate removal hold it while they rename and delete. */
   quiesceDisk?: () => Promise<() => void>
   /** Test seam; defaults to `measureTree`. */
   measure?: typeof measureTree
   /** Test seam: returns why the checkout cannot be removed right now (files in use), or undefined. Defaults to a rename probe on Windows. */
   probeRemoval?: (worktreePath: string) => string | undefined
+  /**
+   * The deletes left in the trash, which cleanup finishes (`ThreadDeleter.finishPending`): the one a Delete just
+   * admitted at once (`purgeDeleted`), and any that are left at every pass. `returned` is told of one that went back to
+   * Archived because it could not be finished, with why, so the person sees it.
+   */
+  deletes?: {
+    finish(only?: ReadonlySet<string>): Promise<PendingDeleteOutcome[]>
+    returned?(taskId: string, reason: string): void
+  }
 }
 
 /** What evaluation decided about one worktree, before any lease is taken. */
@@ -299,6 +313,9 @@ export class StorageCleanupService {
   private readonly removeFile: (path: string) => void
   /** Consecutive runs in which a capture could not be deleted because it looked in use (in memory). */
   private readonly lockedAttempts = new Map<string, number>()
+  /** Threads whose delete was just admitted, waiting for the purge queue (`purgeDeleted`). */
+  private readonly deleteQueue = new Set<string>()
+  private deleteDrain?: Promise<void>
 
   constructor(private readonly deps: StorageCleanupDeps) {
     this.now = deps.now ?? Date.now
@@ -331,6 +348,64 @@ export class StorageCleanupService {
     this.firstRun = this.interval = this.afterPolicyChange = undefined
     await this.current?.catch(() => undefined)
     await this.queuedManual?.catch(() => undefined)
+    this.deleteQueue.clear()
+    await this.deleteDrain?.catch(() => undefined)
+  }
+
+  /**
+   * Purges a delete that was just admitted (`threadIds`: its members), in the background, and returns at once. One
+   * delete at a time, in the order they came; a failure stays in the trash for the next pass (`deletes.finish`).
+   */
+  purgeDeleted(threadIds: readonly string[]): void {
+    if (!this.deps.deletes || this.stopping) return
+    for (const id of threadIds) this.deleteQueue.add(id)
+    this.drainDeletes()
+  }
+
+  /** Resolves once the deletes asked for so far are finished or left for the next pass (tests and shutdown). */
+  async deletesSettled(): Promise<void> {
+    while (this.deleteDrain) await this.deleteDrain.catch(() => undefined)
+  }
+
+  private drainDeletes(): void {
+    if (this.deleteDrain) return
+    const drain = (async () => {
+      // The delete's own reply, and the lists it changed, go out first.
+      await new Promise<void>((resolve) => setTimeout(resolve, PURGE_AFTER_REPLY_MS).unref?.())
+      while (this.deleteQueue.size && !this.stopping) {
+        const only = new Set(this.deleteQueue)
+        this.deleteQueue.clear()
+        try {
+          const outcomes = await inBackgroundGitLane(() => this.deps.deletes!.finish(only))
+          const items = outcomes.map((outcome) => this.deleteItem(outcome))
+          this.recordOutcomes(new Date(this.now()).toISOString(), 'delete', items)
+          if (items.some((item) => item.outcome === 'removed')) this.deps.onDeletesPurged?.()
+        } catch (error) {
+          console.warn('a delete could not be finished now; the next storage cleanup tries again', { error: error instanceof Error ? error.message : String(error) })
+        }
+      }
+    })()
+    this.deleteDrain = drain.finally(() => {
+      this.deleteDrain = undefined
+      if (this.deleteQueue.size && !this.stopping) this.drainDeletes()
+    })
+  }
+
+  /** One finished, kept or given-up delete as a line of the report; a give-up is told to the person (`deletes.returned`). */
+  private deleteItem(outcome: PendingDeleteOutcome): StorageCleanupItem {
+    const { label, projectId } = this.labelFor(outcome.taskId)
+    const base = { rule: 'trash' as const, threadId: outcome.taskId, projectId, label, bytes: 0 }
+    if (outcome.outcome === 'purged') return { ...base, outcome: 'removed', reason: 'Deleted thread' }
+    if (outcome.outcome === 'kept') return { ...base, outcome: 'kept', reason: `Deleted thread waiting to be removed: ${outcome.reason ?? 'tried again at the next pass'}` }
+    const reason = outcome.reason ?? 'It could not be deleted.'
+    try { this.deps.deletes?.returned?.(outcome.taskId, reason) } catch { /* The report still says it. */ }
+    return { ...base, outcome: 'failed', reason: `Back in Archived: ${reason}` }
+  }
+
+  /** Every delete left in the trash, at every pass whatever rules are on (`deletes.finish`). */
+  private async deletePhase(): Promise<StorageCleanupItem[]> {
+    if (!this.deps.deletes || this.stopping) return []
+    return (await this.deps.deletes.finish()).map((outcome) => this.deleteItem(outcome))
   }
 
   /** Runs once, a minute after the policy last changed; further changes restart the minute. */
@@ -525,7 +600,7 @@ export class StorageCleanupService {
     try {
       if (!purge.policy().automaticPurge) {
         const waiting = purge.overdueTaskIds(now, true).length
-        return waiting ? [{ rule: 'trash', label: `${plural(waiting, 'thread')} in the trash`, action: 'keep', reason: 'A delete that did not finish; it finishes at the next start', bytes: 0 }] : []
+        return waiting ? [{ rule: 'trash', label: `${plural(waiting, 'thread')} in the trash`, action: 'keep', reason: 'A delete that did not finish; the next cleanup finishes it', bytes: 0 }] : []
       }
       const ids = purge.overdueTaskIds(now)
       if (!ids.length) return []
@@ -608,6 +683,11 @@ export class StorageCleanupService {
       try { items.push(...await this.dispatchWorktreeItems(allowed)) }
       catch (error) { items.push({ rule: 'dispatch-worktree', label: 'Dispatch worktrees', bytes: 0, outcome: 'failed', reason: (error as Error).message }) }
     }
+    // Deletes left in the trash are finished whatever rules are on; a confirmed plan touches only what it named.
+    if (!allowed) {
+      try { items.push(...await this.deletePhase()) }
+      catch (error) { items.push({ rule: 'trash', label: 'Deleted threads', bytes: 0, outcome: 'failed', reason: (error as Error).message }) }
+    }
     // Worktrees already in the trash are settled whatever rules are on now; a confirmed plan touches only what it named.
     if (!allowed && !clock.suspended && !this.stopping) {
       try { items.push(...await this.worktreeTrashItems(startedMs)) }
@@ -629,8 +709,9 @@ export class StorageCleanupService {
     }
     const report = this.buildReport(trigger, startedMs, items, suspended, clockNote)
     this.recordOutcomes(report.completedAt, trigger, items)
-    // An hourly run with no rule on has nothing to say and must not replace the last manual report.
-    if (trigger === 'manual' || hasRule) {
+    // An hourly run with no rule on has nothing to say and must not replace the last manual report, unless it finished
+    // or gave up a delete.
+    if (trigger === 'manual' || hasRule || items.some((item) => item.rule === 'trash' && item.threadId && item.outcome !== 'kept')) {
       try { atomicWriteJsonSync(this.reportPath, report) } catch { /* The report is still returned. */ }
     }
     try { this.deps.onRunComplete?.(report) } catch { /* A listener never changes what the run reports. */ }
@@ -1544,7 +1625,7 @@ export class StorageCleanupService {
     if (!purge.policy().automaticPurge) {
       // Only worth a line when something in the trash is already past its retention.
       const waiting = purge.overdueTaskIds(now, true).length
-      return waiting ? [{ rule: 'trash', label: `${plural(waiting, 'thread')} in the trash`, bytes: 0, outcome: 'kept', reason: 'A delete that did not finish; it finishes at the next start' }] : []
+      return waiting ? [{ rule: 'trash', label: `${plural(waiting, 'thread')} in the trash`, bytes: 0, outcome: 'kept', reason: 'A delete that did not finish; the next cleanup finishes it' }] : []
     }
     const remaining = new Set(snapshot)
     const outcomes: TrashSweepOutcome[] = []
