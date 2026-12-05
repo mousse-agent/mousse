@@ -152,7 +152,7 @@ import { APPLET_GENERATION_GUIDANCE } from '../../shared/appletGuidance'
 import { defaultIntegrationActor } from '../../shared/integrations/actor'
 import { DevGuiTools } from '../devgui/DevGuiTools'
 import { appletPreviewService } from '../applets/preview/AppletPreviewService'
-import { QuickActionTools } from './QuickActionTools'
+import { QuickActionTools, type CreatedQuickAction, type QuickActionPlace } from './QuickActionTools'
 import { WebTools } from './WebTools'
 import { stableStringify } from '../run/json'
 import { toolArgsDigest } from '../run/tools/argsDigest'
@@ -244,6 +244,7 @@ import {
   type OrchestratorContextUsageInput,
   type OrchestratorResponse,
   type OrchestratorSendInput,
+  type Project,
   type PendingUserQuestions,
   type QueuedMessage,
   type QueuedMessageWait,
@@ -5546,6 +5547,29 @@ export class OrchestratorService extends EventEmitter {
   }
 
   /**
+   * Where an agent's new quick action goes. In a project: that project's Actions list, kept here with the project, so
+   * every computer that shows the project reads it again (`projects.quickActions`) once the project list says it changed.
+   * With no project: this computer's windows, which add it to their own list.
+   */
+  private placeQuickAction(action: CreatedQuickAction, threadId?: string): QuickActionPlace {
+    const project = threadId ? this.quickActionProject(threadId) : undefined
+    if (!project || !this.projectManager) {
+      this.emit('quick-action-created', action)
+      return
+    }
+    const { id, label, kind, payload, createdAt, updatedAt } = action
+    this.projectManager.changeQuickAction(project.id, { op: 'save', action: { id, label, kind, payload, createdAt, updatedAt } })
+    this.emit('project-quick-actions-changed', { projectId: project.id })
+    return { project: project.name }
+  }
+
+  /** The project a thread's new quick action goes to (`placeQuickAction`): the thread's own, when this computer has it. */
+  private quickActionProject(threadId: string): Project | undefined {
+    const projectId = this.threadStore?.getThread(threadId)?.projectId
+    return projectId ? this.projectManager?.getProject(projectId) : undefined
+  }
+
+  /**
    * What the Mousse MCP server's tools need from the thread owner (SPEC §15.1). Every call acts as
    * the credential's caller: its thread's session and run.
    */
@@ -5578,7 +5602,10 @@ export class OrchestratorService extends EventEmitter {
       browserRuntime: () => this.browserRuntime,
       skills: () => this.skillsRegistry,
       skillSettings: () => this.settingsStore.get().integrations.skills,
-      quickActions: new QuickActionTools((action) => this.emit('quick-action-created', action)),
+      quickActions: new QuickActionTools(
+        (action, threadId) => this.placeQuickAction(action, threadId),
+        (threadId) => this.quickActionProject(threadId)?.name
+      ),
       running: (turn) => this.runningText(turn, 'list'),
       monitors: () => this.monitors ?? undefined,
       threadWakes: () => this.threadWakes ?? undefined,

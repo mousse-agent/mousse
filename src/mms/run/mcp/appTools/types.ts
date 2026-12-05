@@ -306,9 +306,10 @@ export interface MousseTool {
   permissionKey?: string
   /**
    * The question an `editsWorkspace` or `changesSettings` tool asks the person when the permission mode does not allow it;
-   * a function when the question names what the call would do (the file a theme would use as its wallpaper).
+   * a function when the question names what the call would do (the file a theme would use as its wallpaper), or where
+   * (`caller`: the thread whose project a quick action would go to).
    */
-  approvalPrompt?: string | ((args: Record<string, unknown>) => string)
+  approvalPrompt?: string | ((args: Record<string, unknown>, caller: McpCaller) => string)
   /**
    * The permission mode a call runs in without asking: `edit` (default: any mode that allows edits) or `full` (only Full
    * access; every other mode asks).
