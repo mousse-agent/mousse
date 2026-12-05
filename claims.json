@@ -13,31 +13,6 @@
       "expiresAt": "2026-12-04T07:54:25.008Z"
     },
     {
-      "task": "fix-bot-file-links",
-      "session": "Animatrix-27328b",
-      "machine": "Animatrix",
-      "branch": "fix-bot-file-links",
-      "paths": [
-        "src/renderer/components/bots/botPaths.ts",
-        "src/renderer/components/bots/BotFiles.tsx",
-        "src/renderer/components/bots/botFilesHost.ts",
-        "src/renderer/components/bots/BotChatView.tsx"
-      ],
-      "claimedAt": "2026-12-04T04:34:18.267Z",
-      "expiresAt": "2026-12-04T06:34:18.267Z"
-    },
-    {
-      "task": "fix-quick-action-await-ack",
-      "session": "Animatrix-ce7ae3",
-      "machine": "Animatrix",
-      "branch": "fix-quick-action-await-ack",
-      "paths": [
-        "src/renderer/lib/executeQuickAction.ts"
-      ],
-      "claimedAt": "2026-12-04T04:42:57.327Z",
-      "expiresAt": "2026-12-04T06:42:57.327Z"
-    },
-    {
       "task": "handed-files-thread-replies",
       "session": "Animatrix-671cde",
       "machine": "Animatrix",
@@ -178,7 +153,7 @@
         "docs/bots.md"
       ],
       "claimedAt": "2026-12-05T06:05:21.169Z",
-      "expiresAt": "2026-12-05T08:05:21.169Z"
+      "expiresAt": "2026-12-05T08:44:55.476Z"
     }
   ]
 }
