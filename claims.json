@@ -27,20 +27,6 @@
       ],
       "claimedAt": "2026-12-05T12:18:54.302Z",
       "expiresAt": "2026-12-05T14:18:54.302Z"
-    },
-    {
-      "task": "routed-limit-trends",
-      "session": "Animatrix-cf032e",
-      "machine": "Animatrix",
-      "branch": "routed-limit-trends",
-      "paths": [
-        "src/shared/bridge/routed.ts",
-        "src/renderer/components/SubscriptionUsagePage.tsx",
-        "src/renderer/lib/limitTrends.ts",
-        "src/mms/protocol/handlers.ts"
-      ],
-      "claimedAt": "2026-12-05T18:23:05.740Z",
-      "expiresAt": "2026-12-05T20:23:05.740Z"
     }
   ]
 }
