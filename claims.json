@@ -180,6 +180,20 @@
       "expiresAt": "2026-12-05T16:19:57.989Z"
     },
     {
+      "task": "remote-failed-turn-rollback",
+      "session": "Animatrix-7aee44",
+      "machine": "Animatrix",
+      "branch": "remote-failed-turn-rollback",
+      "paths": [
+        "src/renderer/lib/uncertainSend.ts",
+        "src/renderer/lib/remoteProviderRollback.ts",
+        "src/renderer/lib/providerSnapshots.ts",
+        "src/renderer/components/OrchestratorChat.tsx"
+      ],
+      "claimedAt": "2026-12-05T14:38:13.723Z",
+      "expiresAt": "2026-12-05T16:38:13.723Z"
+    },
+    {
       "task": "remote-quick-action-refresh",
       "session": "Animatrix-43aa17",
       "machine": "Animatrix",
