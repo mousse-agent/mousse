@@ -9,6 +9,7 @@ import type { Thread } from '../../shared/types'
 import { assertLifecyclePath, isLifecycleIdentity, type ResourceLifecycleStore } from './ResourceLifecycleStore'
 import { withArchivedAt } from '../../shared/archivedAt'
 import type { ResourcePurgeService } from './ResourcePurgeService'
+import { deleteStep } from './deleteTiming'
 
 /**
  * Deleting a thread for good. A thread is archived first; deleting it moves it and its subagent threads through
@@ -140,7 +141,7 @@ export class ThreadDeleter {
   private async whenSettled<T>(threadId: string, intent: DeleteIntent, step: (attempt: number) => Promise<T>): Promise<T> {
     const until = Date.now() + this.busyRetryMs
     for (let attempt = 0; ; attempt++) {
-      await this.deps.settle?.(threadId, Math.max(1, Math.min(2_000, until - Date.now())), { keepWork: keepsWork(intent) })
+      await deleteStep('settle', () => this.deps.settle?.(threadId, Math.max(1, Math.min(2_000, until - Date.now())), { keepWork: keepsWork(intent) }))
       try {
         return await step(attempt)
       } catch (error) {
@@ -165,7 +166,7 @@ export class ThreadDeleter {
     // Work that refuses it at once is found first; requests that may still settle are waited for, then all is checked again.
     this.deps.assertCanStop?.(members, { keepWork: keepsWork(intent) })
     if (this.deps.assertRequestsSettled) {
-      await this.deps.assertRequestsSettled(members, { keepWork: keepsWork(intent) })
+      await deleteStep('requestsSettled', () => this.deps.assertRequestsSettled!(members, { keepWork: keepsWork(intent) }))
       this.deps.assertCanStop?.(members, { keepWork: keepsWork(intent) })
     }
     // An expiry takes the thread's files with it as asked; a delete that keeps the work checks what would refuse it.
@@ -173,10 +174,10 @@ export class ThreadDeleter {
       const precheck = this.deps.precheck
       // Files that may be the only copy refuse only a delete that may not discard them.
       const soleCopies = !(intent.human && intent.discard)
-      const found = await Promise.all(members.map(async (id) => ({ id, ...await precheck(id, { soleCopies }) })))
+      const found = await deleteStep('precheck', () => Promise.all(members.map(async (id) => ({ id, ...await precheck(id, { soleCopies }) }))))
       for (const member of found) this.refuseFor(member.id, member.blockers, member.soleCopies.length > 0, intent)
     }
-    await this.deps.stopRuns?.(members)
+    await deleteStep('stopRuns', () => this.deps.stopRuns?.(members))
   }
 
   /** The refusals a preview, or the check before a Stop, can give. */

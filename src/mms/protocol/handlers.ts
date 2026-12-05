@@ -223,6 +223,7 @@ import { isGitRepository, listChangedFiles, readFileVersions, worktreeRange } fr
 import { locateTurnFile, routedTurnFileRefusal, threadWroteFile, turnFilePath } from '../git/turnFile'
 import { writtenFilePaths } from '../../shared/turnFiles'
 import { resolveReviewScope } from '../actions/reviewRange'
+import { deleteStep, timedDelete } from '../lifecycle/deleteTiming'
 import { BOT_FILE_MAX_WIDTH, BOT_FILE_MIN_WIDTH } from '../../shared/bots/personal/remoteFiles'
 
 /** A bot's id, as a bot's terminal names it: a name, never a path (it is the last part of the folder the shell opens). */
@@ -2082,11 +2083,24 @@ export async function dispatchMethod(
 
 async function dispatchAdmitted(ctx: HandlerContext, method: string, params: unknown): Promise<unknown> {
   if (method === 'git.heads') checkGitReadParams(method, params)
-  // Deleting an archived thread stops what still runs in it first, once nothing that would refuse the delete is found:
-  // the send waiting for its turn is a request the delete's admission would otherwise wait for, and refuse. A thread of
-  // another computer (a qualified id) is routed to its owner, which stops it there.
-  if (method === 'threads.delete' && isObject(params) && isLifecycleIdentity(params.threadId))
-    await ctx.mms.stopThreadBeforeDelete?.(params.threadId, { human: deleteByPerson(ctx), discard: params.discard === true })
+  if (method === 'threads.delete') return timedDelete('threads.delete', () => dispatchDelete(ctx, method, params))
+  return dispatchAdmittedNow(ctx, method, params)
+}
+
+/**
+ * Deleting an archived thread stops what still runs in it first, once nothing that would refuse the delete is found:
+ * the send waiting for its turn is a request the delete's admission would otherwise wait for, and refuse. A thread of
+ * another computer (a qualified id) is routed to its owner, which stops it there.
+ */
+async function dispatchDelete(ctx: HandlerContext, method: string, params: unknown): Promise<unknown> {
+  if (isObject(params) && isLifecycleIdentity(params.threadId)) {
+    const threadId = params.threadId
+    await deleteStep('stopBeforeDelete', () => ctx.mms.stopThreadBeforeDelete?.(threadId, { human: deleteByPerson(ctx), discard: params.discard === true }))
+  }
+  return dispatchAdmittedNow(ctx, method, params)
+}
+
+async function dispatchAdmittedNow(ctx: HandlerContext, method: string, params: unknown): Promise<unknown> {
   // Installation lifecycle commands must not wait on themselves in a personal
   // request barrier. Every actual personal service has this ownership method;
   // the fallback preserves legacy isolated handler test doubles.
@@ -2982,12 +2996,12 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       // Archive first, then delete: only an archived thread is deleted, and for good. One a delete left in the trash is finished.
       try {
         refuseDelete(ctx, threadId)
-        const lifecycle = await ctx.mms.deleteThreadForGood(threadId, {
+        const lifecycle = await deleteStep('delete', () => ctx.mms.deleteThreadForGood(threadId, {
           human: deleteByPerson(ctx),
           discard: asOptionalBoolean(p.discard, 'discard') === true,
           operationId: asOptionalString(p.operationId, 256),
           expectedGeneration: lifecycleExpectedGeneration(p)
-        })
+        }))
         const { threads, version } = ctx.mms.threads.listAllThreadsVersioned()
         return { threads: listedThreadsFor(ctx, threads), version, lifecycle: lifecycleForReply(lifecycle) }
       } finally {

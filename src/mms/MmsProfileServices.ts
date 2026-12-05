@@ -186,6 +186,7 @@ import { ResourceLifecycleCoordinator } from './lifecycle/ResourceLifecycleCoord
 import { buildResourceInventory } from './lifecycle/ResourceInventory'
 import { returnTrashedThreadsToArchive } from './lifecycle/trashToArchive'
 import { ThreadDeleter, type DeleteOptions } from './lifecycle/threadDelete'
+import { deleteStep } from './lifecycle/deleteTiming'
 import { clearCleanupMarker, StorageCleanupService } from './lifecycle/StorageCleanupService'
 import { StorageUsageService } from './lifecycle/StorageUsageService'
 import { StoragePolicyStore } from './lifecycle/StoragePolicyStore'
@@ -1821,10 +1822,10 @@ export class MmsProfileServices {
     this.platform.onDispose(() => this.chatNetwork.close())
     this.threadDeletes = new ThreadDeleter({
       store: this.threads.lifecycleStore,
-      purge: { preview: (taskId, options) => this.lifecycle.cleanup.preview(taskId, options), purge: (input) => this.lifecycle.cleanup.purge(input) },
+      purge: { preview: (taskId, options) => deleteStep('preview', () => this.lifecycle.cleanup.preview(taskId, options)), purge: (input) => deleteStep('purge', () => this.lifecycle.cleanup.purge(input)) },
       getThread: (threadId) => this.threads.getThread(threadId),
       listThreads: () => this.threads.listAllThreads(),
-      trash: (threadId, operationId, expectedGeneration, keepWork, chatOnly) => this.trashThread(threadId, operationId, expectedGeneration, keepWork, chatOnly),
+      trash: (threadId, operationId, expectedGeneration, keepWork, chatOnly) => deleteStep('trash', () => this.trashThread(threadId, operationId, expectedGeneration, keepWork, chatOnly)),
       restore: (threadId) => this.restoreThread(threadId),
       archive: (threadId) => this.archiveIfStartedByPerson(threadId),
       stopRuns: (threadIds) => this.stopRunsForDelete(threadIds),
@@ -1913,7 +1914,7 @@ export class MmsProfileServices {
           try { this.personalBots?.afterTrash(owned.map((task) => task.taskId)) } catch (error) { console.warn('bot activations could not be ended after the trash', { error: error instanceof Error ? error.message : String(error) }) }
         }
       },
-      quiesceDisk: () => { this.threads.quiesceAllThreadStorage(); return this.storageUsage.pause() },
+      quiesceDisk: () => deleteStep('quiesceDisk', () => { this.threads.quiesceAllThreadStorage(); return this.storageUsage.pause() }),
       quiesceThreadStorage: (location) => this.threads.quiesceThreadStorage(location),
       beforePurgeRemoval: async (record) => {
         // A delete that keeps the thread's work keeps its snapshots too: nothing is released, and no store is collected.
@@ -2815,7 +2816,7 @@ export class MmsProfileServices {
         const include = (active: string, activeScope: WorkScope | null) =>
           !LIFECYCLE_EXEMPT_METHODS.has(active.replace(/^rpc:/, '')) && blocks(activeScope) !== undefined
         try {
-          await this.requests.waitForIdle(2_000, include)
+          await deleteStep('admission', () => this.requests.waitForIdle(2_000, include))
         } catch (error) {
           if (!(error instanceof Error) || !('code' in error) || error.code !== 'profile_busy')
             throw error
