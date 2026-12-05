@@ -10,9 +10,9 @@ import { assistantDisplayText } from '../chat/adapters/mousseToUI'
  * A bot's reply as its chat turn writes it, shown in its chat before the turn ends. Display only: the message the
  * chat keeps is the one the service posts when the turn settles, which replaces this.
  *
- * Its source is the bot's home thread, where its chat turns run: the service already sends every window that thread's
- * reply as it streams (at most one update every 50 ms, `TEXT_EMIT_MS`), so nothing new is asked of it. A bot of another
- * computer has its home thread there: while a window shows its chat, its stream carries the same messages
+ * Its source is the thread serving the chat turn: the service already sends windows that thread's reply as it streams
+ * (at most one update every 50 ms, `TEXT_EMIT_MS`). While a window shows a bot of another computer, its chat stream
+ * carries the same messages
  * (`bots.reply`, `noteBotReply`). Updates reach
  * the readers at most once per animation frame, and only the live bubble reads the text, so the chat around it never
  * renders for a token.
@@ -32,13 +32,15 @@ import { assistantDisplayText } from '../chat/adapters/mousseToUI'
  */
 
 interface LiveReply {
-  /** The home thread's reply message it follows. */
+  /** The reply message it follows. */
   messageId: string
   text: string
   /** When its first words came (ISO): where a stopped reply sits among the chat's rows. */
   startedAt: string
   /** The chat turn it belongs to, once the bot's summary has named it. */
   activationId?: string
+  /** Whether the turn answers another bot. */
+  fromBot?: true
   /** The newest chat message held when it began: its own message comes after it. */
   afterSeq: number
   /** The chat's turn has ended and its message has not come yet. */
@@ -71,7 +73,12 @@ const timers = new Map<string, ReturnType<typeof setTimeout>>()
  * Text updates held for the next frame, by bot. Each keeps the chat as it stood when its words came (the newest seq,
  * the turn): its message, if it is posted before the frame, comes after that and still ends it.
  */
-const held = new Map<string, { messageId: string; text: string; afterSeq: number; activationId?: string }>()
+type ReplyUpdate = Pick<LiveReply, 'messageId' | 'text' | 'afterSeq' | 'activationId' | 'fromBot'>
+const held = new Map<string, ReplyUpdate>()
+// A bot-message reply can advance on the notices thread while the owner’s turn is shown.
+const botMessageReplies = new Map<string, ReplyUpdate>()
+// Voice can finish an owner reply after the screen moves on to a bot-message turn.
+const pendingOwnerReplies = new Map<string, { reply: LiveReply; timer: ReturnType<typeof setTimeout> }>()
 /** The last replies, by bot, whose message was posted or that settled: a late update of one never shows it again. */
 const finished = new Map<string, string[]>()
 const FINISHED_KEPT = 8
@@ -87,10 +94,6 @@ let sources: Sources = { bots: () => [], messages: () => [] }
 
 function notify(botId: string): void {
   for (const listener of listeners.get(botId) ?? []) listener()
-}
-
-function botOfThread(threadId: string): BotSummary | undefined {
-  return sources.bots().find((bot) => bot.homeThreadId === threadId)
 }
 
 /** What of a home-thread reply the chat may show: its words, without a Stop's mark, an applet's source or the runtime's placeholder. */
@@ -165,6 +168,7 @@ function flush(): void {
   for (const [botId, update] of held) {
     held.delete(botId)
     const bot = sources.bots().find((entry) => entry.id === botId)
+    if (update.activationId && bot?.chat && update.activationId !== bot.chat.activationId) continue
     const current = replies.get(botId)
     if (current?.messageId === update.messageId) {
       if (current.text === update.text) continue
@@ -172,7 +176,7 @@ function flush(): void {
     } else {
       // A new reply of the turn (after a thought, or the next dispatch) replaces the one before.
       const activationId = update.activationId ?? bot?.chat?.activationId ?? (current && !current.ended ? current.activationId : undefined)
-      const reply: LiveReply = { messageId: update.messageId, text: update.text, startedAt: new Date().toISOString(), afterSeq: update.afterSeq, ...(activationId ? { activationId } : {}) }
+      const reply: LiveReply = { ...update, startedAt: new Date().toISOString(), ...(activationId ? { activationId } : {}) }
       // Its message was posted before this frame: it never shows beside it.
       if (answered(botId, reply)) {
         finish(botId, reply.messageId)
@@ -193,19 +197,46 @@ function schedule(): void {
 /** A message of a thread was added or updated (`orchestrator:thread-message`, `-updated`). */
 export function noteThreadMessage(threadId: string, message: ChatMessage | undefined, added: boolean): void {
   if (!message) return
-  const bot = botOfThread(threadId)
+  const bot = sources.bots().find((entry) => !entry.chat?.fromBot && entry.homeThreadId === threadId)
   if (bot) noteReply(bot, message, added)
 }
 
 /**
- * A bot of another computer wrote its reply, while this window shows its chat (`bots.reply`): its home thread lives on
- * that computer, which sends what of its messages the reply needs. Read as a home-thread message here is.
+ * A bot reply that arrives with its source already named. The window can keep it while its summary catches up.
  */
 export function noteBotReply(event: BotReplyEvent | undefined): void {
   if (!event?.botId || typeof event.messageId !== 'string') return
   const bot = sources.bots().find((entry) => entry.id === event.botId)
   if (!bot) return
-  noteReply(bot, { id: event.messageId, role: event.role, ...(event.kind ? { kind: event.kind } : {}), content: event.text ?? '', ...(event.timestamp ? { timestamp: event.timestamp } : {}) }, event.added)
+  const message = { id: event.messageId, role: event.role, kind: event.kind, content: event.text ?? '', timestamp: event.timestamp }
+  if (event.botMessageActivationId) noteBotMessageReply(bot, event.botMessageActivationId, message, event.added)
+  else if (!bot.chat?.fromBot) noteReply(bot, message, event.added)
+}
+
+function noteBotMessageReply(bot: BotSummary, activationId: string, message: ReplyNote, added: boolean): void {
+  if (message.hidden) return
+  const showing = bot.chat?.activationId === activationId
+  if (added && (message.role === 'user' || (message.kind !== undefined && STEP_KINDS.has(message.kind)))) {
+    if (botMessageReplies.get(bot.id)?.activationId === activationId) botMessageReplies.delete(bot.id)
+    if (showing) drop(bot.id)
+    return
+  }
+  if (!isReplyText(message) || finished.get(bot.id)?.includes(message.id)) return
+  const prior = botMessageReplies.get(bot.id)
+  const at = message.timestamp ? Date.parse(message.timestamp) : NaN
+  if (sources.messages(bot.id).some((row) => row.activationId === activationId && row.author === 'bot' && row.kind !== 'error' && Date.parse(row.at) > at)) return
+  const text = liveReplyText(message.content)
+  if (!text) {
+    if (prior?.messageId === message.id) botMessageReplies.delete(bot.id)
+    if (showing && (replies.get(bot.id)?.messageId === message.id || held.get(bot.id)?.messageId === message.id)) drop(bot.id)
+    return
+  }
+  const update: ReplyUpdate = { messageId: message.id, text, afterSeq: prior?.messageId === message.id ? prior.afterSeq : lastSeq(bot.id), activationId, fromBot: true }
+  botMessageReplies.set(bot.id, update)
+  if (showing) {
+    held.set(bot.id, update)
+    schedule()
+  }
 }
 
 function noteReply(bot: BotSummary, message: ReplyNote, added: boolean): void {
@@ -214,8 +245,7 @@ function noteReply(bot: BotSummary, message: ReplyNote, added: boolean): void {
     return
   }
   if (!isReplyText(message)) return
-  // Only the chat's own turn is written live. A turn no person started or waits on (a wake-up, a thread's notice) is out
-  // of sight: the service names no chat turn for it, and only what it posts shows.
+  // A wake-up or a thread's notice only shows what it posts. The service names the turn that can stream.
   if (!chatTurnShown(bot)) return
   const text = liveReplyText(message.content)
   if (!text) {
@@ -232,7 +262,7 @@ function noteReply(bot: BotSummary, message: ReplyNote, added: boolean): void {
     return
   }
   const since = prior?.messageId === message.id ? prior : { afterSeq: lastSeq(bot.id), activationId: bot.chat?.activationId }
-  held.set(bot.id, { messageId: message.id, text, afterSeq: since.afterSeq, ...(since.activationId ? { activationId: since.activationId } : {}) })
+  held.set(bot.id, { ...since, messageId: message.id, text })
   schedule()
 }
 
@@ -249,9 +279,38 @@ export function noteBots(): void {
     }
     const chat = sources.bots().find((bot) => bot.id === botId)?.chat
     if (!reply.activationId && chat) replies.set(botId, { ...reply, activationId: chat.activationId })
-    else if (reply.activationId && chat?.activationId !== reply.activationId && !reply.ended) {
+    else if (reply.activationId && chat?.activationId !== reply.activationId) {
+      if (chat && chat.fromBot !== reply.fromBot) {
+        if (!reply.fromBot) {
+          const previous = pendingOwnerReplies.get(botId)
+          if (previous) clearTimeout(previous.timer)
+          const timer = setTimeout(() => {
+            pendingOwnerReplies.delete(botId)
+            notify(botId)
+          }, SETTLE_MS)
+          pendingOwnerReplies.set(botId, { reply, timer })
+        }
+        drop(botId)
+        continue
+      }
+      if (reply.ended) continue
       replies.set(botId, { ...reply, ended: true })
       timers.set(botId, setTimeout(() => settle(botId, reply.messageId), SETTLE_MS))
+    }
+  }
+  for (const [botId, { reply, timer }] of pendingOwnerReplies) {
+    if (answered(botId, reply) || failed(botId, reply)) {
+      clearTimeout(timer)
+      pendingOwnerReplies.delete(botId)
+    }
+  }
+  for (const [botId, update] of botMessageReplies) {
+    const bot = sources.bots().find((entry) => entry.id === botId)
+    if (!bot || answered(botId, update)) {
+      botMessageReplies.delete(botId)
+    } else if (bot.chat?.activationId === update.activationId && replies.get(botId)?.messageId !== update.messageId) {
+      held.set(botId, update)
+      schedule()
     }
   }
   for (const [botId, list] of cuts) {
@@ -301,7 +360,10 @@ export function clearBotLiveReplies(): void {
   const bots = new Set([...replies.keys(), ...cuts.keys()])
   for (const timer of timers.values()) clearTimeout(timer)
   timers.clear()
+  for (const { timer } of pendingOwnerReplies.values()) clearTimeout(timer)
+  pendingOwnerReplies.clear()
   held.clear()
+  botMessageReplies.clear()
   finished.clear()
   replies.clear()
   cuts.clear()
@@ -318,8 +380,9 @@ export function subscribeBotLiveReply(botId: string, listener: () => void): () =
   }
 }
 
-export function getBotLiveReply(botId: string): Readonly<LiveReply> | undefined {
-  return replies.get(botId)
+export function getOwnerBotLiveReply(botId: string): Readonly<LiveReply> | undefined {
+  const reply = replies.get(botId)
+  return (reply?.fromBot ? undefined : reply) ?? pendingOwnerReplies.get(botId)?.reply
 }
 
 function useBot<T>(botId: string, read: () => T): T {

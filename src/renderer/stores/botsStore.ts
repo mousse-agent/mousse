@@ -804,7 +804,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
   const subscribe = () => {
     for (const stop of unsubscribe) stop()
     const events = personalBotsEvents()
-    // The bot's home thread streams its chat turn's reply: shown as it is written (botLiveReplies.ts).
+    // The thread serving the chat streams the reply as it is written (botLiveReplies.ts).
     const orchestrator = (window.mousse as Partial<typeof window.mousse> | undefined)?.orchestrator
     unsubscribe = [
       orchestrator?.onThreadMessage?.(({ threadId, message }) => noteThreadMessage(threadId, message, true)),

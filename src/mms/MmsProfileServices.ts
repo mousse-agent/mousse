@@ -1394,6 +1394,20 @@ export class MmsProfileServices {
       const stop = watchLaunchedThreads({ runs: this.runEngine, questions: this.questions, threads: this.threads, thread: (id) => this.threads.getThread(id), changed: (creator, threadId) => personalBots.launchedThreadChanged(creator, threadId) })
       this.platform.onDispose(stop)
     }
+    // Name the producing activation on bot-to-bot deltas. A window may still be reading the updated summary.
+    if (personalBots) {
+      const emitBotReply = (added: boolean) => ({ threadId, message }: { threadId: string; message: ChatMessage }): void => {
+        if (message.hidden) return
+        const source = personalBots.botMessageReplySource(threadId, message.turnId)
+        if (!source || (!added && message.role !== 'assistant')) return
+        this.events.emit({ channel: 'protocol:event', data: { type: 'bots.reply', data: {
+          ...source, messageId: message.id, role: message.role, kind: message.kind, timestamp: message.timestamp, added,
+          ...(message.role === 'assistant' ? { text: message.content } : {})
+        } } })
+      }
+      this.orchestrator.on('thread-message', emitBotReply(true))
+      this.orchestrator.on('thread-message-updated', emitBotReply(false))
+    }
     // A step of a bot's turn began: its words just before it are what it is doing now, beside its typing dots.
     if (personalBots) this.orchestrator.on('thread-message', (payload: { threadId?: unknown; message?: ChatMessage }) => {
       if (typeof payload?.threadId !== 'string' || !payload.message || !isStepMessage(payload.message)) return

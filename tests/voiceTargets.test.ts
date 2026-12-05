@@ -86,7 +86,7 @@ it('starts Quick chat on the first send and ends even a turn with no reply text'
   replies.stop()
 })
 
-it('uses the bot’s normal chat send and matches its home-thread stream to the posted reply', async () => {
+it.each(['idle', 'bot-message'] as const)('matches an owner’s voice reply to the posted answer when the chat changes to %s', async (next) => {
   const idle = summary('bot', { homeThreadId: 'home', work: [] })
   const service = fakeBots({ bots: [idle] })
   setBotsClient(service.client)
@@ -107,7 +107,7 @@ it('uses the bot’s normal chat send and matches its home-thread stream to the 
   const [sent] = service.chats.bot
   const answered = message(sent.seq + 1, { id: 'posted', activationId: 'run', author: 'bot', kind: 'text', text: 'Here is my answer.' })
   useBotsStore.setState({
-    bots: [idle],
+    bots: [next === 'idle' ? idle : { ...idle, chat: { activationId: 'act_notice', fromBot: true, threadId: 'notices' } }],
     live: { bot: { activationId: 'run' } }
   })
   expect(replies.texts()).toEqual(['Here is'])
