@@ -120,17 +120,21 @@ const NOT_DRIVEN: Readonly<Record<string, string>> = {
 }
 
 /** Gaps this check found that are not fixed yet: each is a follow-up of #2202. Remove an entry once its API routes. */
-const KNOWN_GAPS: Readonly<Record<string, string>> = {
-  'browser.chooseViewFiles':
-    'A page in the watched browser of another computer’s thread asks for a file: the files go to browser.view.files, which stays on this computer, so the page never gets them.'
-}
+const KNOWN_GAPS: Readonly<Record<string, string>> = {}
+
+/** A file in the attachment folder of `thread-1` on the thread's computer. */
+const ATTACHED = '/tmp/mousse-attachments/thread-1/1a2b3c4d-notes.txt'
 
 /** Arguments for APIs the types alone do not give enough to reach the service with. */
 const ARGS: Readonly<Record<string, (thread: string) => unknown[]>> = {
   'threads.applySettings': (thread) => [thread, { permissionMode: 'default' }, 1],
   // An automation of another computer is named the way its threads are.
   'scheduled.update': (thread) => [qualifyId(NODE, 'job-1'), { threadId: thread }],
-  'browser.chooseViewFiles': (thread) => [{ threadId: thread, viewId: 'view-1', holdId: 'hold_1', multiple: false }]
+  'browser.chooseViewFiles': (thread) => [{ threadId: thread, viewId: 'view-1', holdId: 'hold_1', multiple: false }],
+  // A file in the thread's attachment folder there: main takes no other path for it.
+  'threads.attachedFile': (thread) => [thread, ATTACHED],
+  'threads.attachedFileMedia': (thread) => [thread, ATTACHED],
+  'threads.saveAttachedFile': (thread) => [thread, ATTACHED, 'notes.txt']
 }
 
 // ---------------------------------------------------------------------------------------------------------

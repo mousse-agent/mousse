@@ -14,7 +14,8 @@ import { REMOTE_VIEW_MAX_FPS, REMOTE_VIEW_MAX_WIDTH, REMOTE_VIEW_PART_BYTES, UNP
 /**
  * A thread agent's browser as the user's other computers see it (issue #2706): the same live view a bot's browser has
  * across computers, for a thread that runs here. Its pictures go on one stream per view a window shows, and its state,
- * holds and input through the routed rows (`browser.view.get`, `browser.view.hold`, `browser.view.send`).
+ * holds, input and files for a page's file picker through the routed rows (`browser.view.get`, `browser.view.hold`,
+ * `browser.view.send`, `browser.view.files`).
  *
  * - **No new lane.** A view's stream is a `mousse.rpc` stream of the thread's connection whose first message is a
  *   watch (`browser.watch`), opened as bulk (`THREAD_VIEW_STREAM_METHOD`), so its pictures go behind chat, calls and
@@ -46,7 +47,7 @@ export interface ThreadViewWatch {
 }
 
 /** What another computer's calls and views use of the threads' browsers. */
-export type RemoteThreadBrowsersPort = Pick<ThreadBrowsers, 'view' | 'watch' | 'unwatch' | 'hold' | 'send' | 'endHoldsOf'>
+export type RemoteThreadBrowsersPort = Pick<ThreadBrowsers, 'view' | 'watch' | 'unwatch' | 'hold' | 'send' | 'chooseFiles' | 'endHoldsOf'>
 
 const isThreadId = (value: unknown): value is string => typeof value === 'string' && /^[a-zA-Z0-9:_-]{1,160}$/.test(value)
 
@@ -124,6 +125,14 @@ export class RemoteThreadBrowsers {
 
   send(caller: RpcCaller, threadId: string, viewId: string, holdId: string, inputs: WatchedBrowserSent[]): Promise<{ acks: WatchedBrowserAck[]; lastSeq: number }> {
     return this.browsers().send(threadId, viewId, holdId, inputs, RemoteThreadBrowsers.connectionOf(caller.node))
+  }
+
+  /**
+   * Files the device sent for the page's file picker, already kept here (`browser.view.files`): a one-time token for its
+   * hold's `files` input, bound to that hold and so to the device, as its input is.
+   */
+  chooseFiles(caller: RpcCaller, threadId: string, viewId: string, holdId: string, paths: string[]): Promise<{ token: string; count: number }> {
+    return this.browsers().chooseFiles(threadId, viewId, holdId, paths, RemoteThreadBrowsers.connectionOf(caller.node))
   }
 
   // ------------------------------------------------------------------ the live view (a `mousse.rpc` stream)

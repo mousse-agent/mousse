@@ -4809,6 +4809,7 @@ export function registerGuiIpc(
     return {
       showOpenDialog: (options) => (win ? dialog.showOpenDialog(win, options) : dialog.showOpenDialog(options)),
       stat: (path) => stat(path),
+      readFile: (path) => readFile(path),
       request: ((method: string, params: unknown) => guiMms.request(method as never, params as never)) as BrowserViewFilesDeps['request']
     }
   }

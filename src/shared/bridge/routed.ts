@@ -878,6 +878,15 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   // browser applies once (`WatchedBrowser.send`).
   'browser.view.hold': write('thread', ['threadId', 'viewId', 'request'], { via: 'domain', durable: false, live: true, required: ['viewId', 'request'] }),
   'browser.view.send': write('thread', ['threadId', 'viewId', 'holdId', 'inputs'], { via: 'domain', durable: false, live: true, required: ['viewId', 'holdId', 'inputs'] }),
+  // The files a person chose in the calling computer's own file dialog for the page's file picker, under the device's
+  // hold: sent as a message's `files` are (staged when large, the same limits and types), kept in the thread's attachment
+  // folder, and answered with a one-time token for that hold. It writes files, so it goes through the ledger. It starts
+  // at version 2 so that, like every staged row, an owner at version 1 is never sent `stagedValues`.
+  'browser.view.files': write('thread', ['threadId', 'viewId', 'holdId', ROUTED_FILES_KEY, ROUTED_STAGED_KEY], {
+    via: 'domain',
+    required: ['viewId', 'holdId', ROUTED_FILES_KEY],
+    ...staging([ROUTED_FILES_KEY])
+  }),
   // A bot's terminal (`shared/bots/personal/terminal.ts`): a shell in the bot's files folder here, which the owner
   // resolves and makes itself. The caller names the bot and nothing else about where or how it runs: no folder,
   // command, shell arguments or variables. The rest is a thread's terminal's, held to the bot's terminals instead of a

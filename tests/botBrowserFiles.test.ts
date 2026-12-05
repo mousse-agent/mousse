@@ -4,11 +4,14 @@
  * cancelled, nothing goes; over the limits (16 files, 512 MB in all), or anything that is not a file,
  * a plain refusal and nothing goes; otherwise the paths go to the service on the window's connection,
  * and the renderer gets only the one-time token, never a path. A request that is not one is refused.
+ * A thread of another computer gets the files' names and bytes instead of paths, within the limits and types a message's
+ * files have there; an older computer there is named as needing an update.
  */
 import { describe, expect, it, vi } from 'vitest'
-import { chooseBrowserViewFiles, type BrowserViewFilesDeps } from '../src/main/ipc/browserViewFiles'
+import { chooseBrowserViewFiles, REMOTE_FILES_LIMIT_TEXT, type BrowserViewFilesDeps } from '../src/main/ipc/browserViewFiles'
 import { BOT_BROWSER_FILES_LIMIT_TEXT, BOT_BROWSER_FILES_METHOD } from '../src/shared/bots/personal/browser'
 import { BROWSER_VIEW_FILES_METHOD } from '../src/shared/browser/threadView'
+import { qualifyId } from '../src/shared/threadRef'
 
 const REQUEST = { botId: 'bot-aaaaaaaaaaaa', viewId: 'view-1', holdId: 'hold_1', multiple: false, site: 'upload.example.com' }
 
@@ -20,7 +23,12 @@ function deps(picked: { canceled?: boolean; filePaths?: string[] }, sizes: Recor
     if (size === undefined) throw new Error('missing')
     return { isFile: () => size !== 'folder', size: size === 'folder' ? 0 : size }
   })
-  return { showOpenDialog, request, stat, all: { showOpenDialog, request, stat } as unknown as BrowserViewFilesDeps }
+  const readFile = vi.fn(async (path: string) => {
+    const size = sizes[path]
+    if (typeof size !== 'number') throw new Error('missing')
+    return Buffer.alloc(size, 'a')
+  })
+  return { showOpenDialog, request, stat, readFile, all: { showOpenDialog, request, stat, readFile } as unknown as BrowserViewFilesDeps }
 }
 
 describe('a page\'s file picker answered from this computer\'s own dialog', () => {
@@ -75,5 +83,44 @@ describe('a page\'s file picker answered from this computer\'s own dialog', () =
     const odd = deps({ canceled: true })
     await chooseBrowserViewFiles({ ...REQUEST, site: '<b>bank</b>' }, 'botId', odd.all)
     expect(odd.showOpenDialog).toHaveBeenCalledWith(expect.objectContaining({ title: 'The page asks for a file' }))
+  })
+})
+
+describe("a page of another computer's thread asks for files", () => {
+  const REMOTE = { threadId: qualifyId('nod_0123456789abcdefghjkmnpqrs', 'thread-1'), viewId: 'view-1', holdId: 'hold_1', multiple: true }
+
+  it("sends the files' names and bytes, never a path, and hands the renderer only the token", async () => {
+    const fake = deps({ filePaths: ['/Users/me/note.txt', '/Users/me/clip.mp4'] }, { '/Users/me/note.txt': 3, '/Users/me/clip.mp4': 4 })
+    expect(await chooseBrowserViewFiles(REMOTE, 'threadId', fake.all)).toEqual({ token: 'files_0123456789ab', count: 2 })
+    expect(fake.request).toHaveBeenCalledExactlyOnceWith(BROWSER_VIEW_FILES_METHOD, {
+      threadId: REMOTE.threadId,
+      viewId: 'view-1',
+      holdId: 'hold_1',
+      files: [{ name: 'note.txt', data: Buffer.from('aaa').toString('base64') }, { name: 'clip.mp4', data: Buffer.from('aaaa').toString('base64') }]
+    })
+  })
+
+  it('refuses, before reading anything, what that computer would not take', async () => {
+    // The limits and types of a message's files there: 10 files, 18 MB in all, no programs, no SVG.
+    const eleven = Array.from({ length: 11 }, (_, index) => `/f/${index}.txt`)
+    const rows: Array<[string, { filePaths: string[] }, Record<string, number>, string]> = [
+      ['eleven files', { filePaths: eleven }, Object.fromEntries(eleven.map((path) => [path, 1])), REMOTE_FILES_LIMIT_TEXT],
+      ['over 18 MB', { filePaths: ['/f/a.pdf', '/f/b.pdf'] }, { '/f/a.pdf': 10 * 1024 * 1024, '/f/b.pdf': 9 * 1024 * 1024 }, REMOTE_FILES_LIMIT_TEXT],
+      ['a program', { filePaths: ['/f/setup.exe'] }, { '/f/setup.exe': 1 }, 'setup.exe is not a type Mousse gives a page on another computer.'],
+      ['an SVG', { filePaths: ['/f/logo.svg'] }, { '/f/logo.svg': 1 }, 'logo.svg is not a type Mousse gives a page on another computer.'],
+      ['no extension', { filePaths: ['/f/README'] }, { '/f/README': 1 }, 'README is not a type Mousse gives a page on another computer.']
+    ]
+    for (const [label, picked, sizes, text] of rows) {
+      const fake = deps(picked, sizes)
+      expect(await chooseBrowserViewFiles(REMOTE, 'threadId', fake.all), label).toEqual({ refused: text })
+      expect(fake.readFile, label).not.toHaveBeenCalled()
+      expect(fake.request, label).not.toHaveBeenCalled()
+    }
+  })
+
+  it('says what that computer said: an older Mousse there needs an update', async () => {
+    const fake = deps({ filePaths: ['/Users/me/note.txt'] }, { '/Users/me/note.txt': 3 })
+    fake.request.mockRejectedValueOnce({ code: 'computer_outdated', message: 'Update Mousse on Studio to give its pages files.' })
+    expect(await chooseBrowserViewFiles(REMOTE, 'threadId', fake.all)).toEqual({ refused: 'Update Mousse on Studio to give its pages files.' })
   })
 })

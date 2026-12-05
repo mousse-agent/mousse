@@ -228,36 +228,47 @@ async function sweep(root: string, now: number): Promise<void> {
 
 /** The files a message brought, written; `discard` removes them again when the message is refused. */
 export interface KeptThreadFiles {
-  entries: AttachedFileEntry[]
+  entries: Array<AttachedFileEntry & { path: string }>
   discard(): Promise<void>
 }
 
 /**
  * Writes checked files to the thread's attachment folder (`<root>/<threadId>`), each under a new name of its own
- * (`<unique>-<name>`, never over another file), readable by this user only. Nothing is opened or run.
+ * (`<unique>-<name>`, never over another file), readable by this user only. Nothing is opened or run. With `keepNames`
+ * (files for a page of the thread's browser, which sees each file's name) each goes in a new folder of its own instead,
+ * under its own name (`<unique>/<name>`).
  */
 export async function keepThreadFiles(
   threadId: string,
   files: readonly CheckedThreadFile[],
-  options: { root?: string; now?: number } = {}
+  options: { root?: string; now?: number; keepNames?: boolean } = {}
 ): Promise<KeptThreadFiles> {
   if (!THREAD_ATTACHMENTS_THREAD.test(threadId)) throw refused('invalid_params', 'That thread takes no files.')
   const root = options.root ?? threadAttachmentsRoot()
   await sweep(root, options.now ?? Date.now())
   const folder = join(root, threadId)
+  // The files written, or with `keepNames` the folders made for them.
   const written: string[] = []
   const discard = async () => {
-    await Promise.all(written.map((path) => rm(path, { force: true }).catch(() => undefined)))
+    await Promise.all(written.map((path) => rm(path, { force: true, recursive: true }).catch(() => undefined)))
   }
   try {
     await mkdir(folder, { recursive: true, mode: 0o700 })
     // A link put where the folder goes would send the files elsewhere.
     if (!(await lstat(folder)).isDirectory()) throw new Error('not a folder')
-    const entries: AttachedFileEntry[] = []
+    const entries: Array<AttachedFileEntry & { path: string }> = []
     for (const file of files) {
-      const path = join(folder, `${randomUUID().slice(0, 8)}-${file.name}`)
+      const unique = randomUUID().slice(0, 8)
+      let path = join(folder, `${unique}-${file.name}`)
+      if (options.keepNames) {
+        const own = join(folder, unique)
+        // A new folder, never one that is there already.
+        await mkdir(own, { mode: 0o700 })
+        written.push(own)
+        path = join(own, file.name)
+      }
       await writeFile(path, file.bytes, { flag: 'wx', mode: 0o600 })
-      written.push(path)
+      if (!options.keepNames) written.push(path)
       entries.push({ name: file.name, path })
     }
     return { entries, discard }

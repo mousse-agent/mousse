@@ -104,6 +104,11 @@
     "digest": "b816ec17727d7856",
     "security": "bcd36d70041b9b3d"
   },
+  "browser.view.files": {
+    "version": 2,
+    "digest": "195b2e5243bf80a1",
+    "security": "47802bb364681d96"
+  },
   "browser.view.get": {
     "version": 1,
     "digest": "e65b8538fa7d816f",
