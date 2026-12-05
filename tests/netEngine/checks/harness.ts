@@ -434,8 +434,15 @@ export class Fabric {
         }
       }
     }
-    if (REAL_HELPER || this.network.features.includes('front'))
-      mms.netEngine.frontWorkerScript = await lanFrontWorkerBuild()
+    if (REAL_HELPER || this.network.features.includes('front')) {
+      const script = await lanFrontWorkerBuild()
+      mms.netEngine.frontWorkerScript = script
+      const configure = mms.netEngineLauncher
+      mms.netEngineLauncher = (engine) => {
+        engine.frontWorkerScript = script
+        configure?.(engine)
+      }
+    }
     mms.netEngine.displayName = `${name} computer`
     prepare?.(mms)
     await mms.netEngine.enable()
