@@ -1776,8 +1776,18 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
    * questions or a composer command was taken; anything else was refused or stopped and said so. `onThread` names the
    * thread a new chat's send made, just before the chat moves to it.
    */
-  const handleSend = async (skillMode?: SkillChatMode, options?: { steer?: boolean; skipQuestions?: boolean; spoken?: true; text?: string; onAdmitted?: () => void; onThread?: (threadId: string) => void }) => {
+  const handleSend = async (skillMode?: SkillChatMode, options?: { steer?: boolean; skipQuestions?: boolean; spoken?: true; text?: string; onAdmitted?: () => void; onThread?: (threadId: string) => void }): Promise<boolean | undefined> => {
     if (!pane.getState().workspaceReady) return
+    // A first message for another computer runs in a mode its rules decide. Send is held until they are read; a message
+    // that comes another way (spoken) waits for them here, then goes through the Send of the render that has them. A
+    // chat left meanwhile sends nothing.
+    if (remoteModeUnread && (newChat || sendingFirst)) {
+      const shown = activeThreadId
+      const read = await new Promise<boolean>((resolve) => remoteRulesWaiters.current.add(resolve))
+      const now = pane.getState()
+      if (!read || now.profileId !== profileId || now.activeThreadId !== shown) return
+      return handleSendRef.current?.(skillMode, options)
+    }
     const spokenText = options?.text
     const draft = spokenText ?? input
     // The thread's reply opens a typed message (`lib/composerReply.ts`); spoken words go without it. Set once the
@@ -2494,8 +2504,16 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     }
   }
 
-  // A mode picked for a thread of another computer, while that computer applies it: the chip shows it as pending.
-  const [remoteModePending, setRemoteModePending] = useState<{ threadId: string; mode: PermissionMode } | null>(null)
+  // The modes picked for threads of another computer while that computer applies them, by thread, each with the request
+  // it belongs to: the chip of that thread shows its pick as pending until its own request ends, wherever the window
+  // is meanwhile. The ref is the same map, read at once by a second pick.
+  const [remoteModesPending, setRemoteModesPending] = useState<Readonly<Record<string, { mode: PermissionMode; request: number }>>>({})
+  const remoteModesPendingRef = useRef(remoteModesPending)
+  const remoteModeRequests = useRef(0)
+  const updateRemoteModesPending = (change: (pending: typeof remoteModesPending) => typeof remoteModesPending) => {
+    remoteModesPendingRef.current = change(remoteModesPendingRef.current)
+    setRemoteModesPending(remoteModesPendingRef.current)
+  }
   // Applies from the next turn; a running turn and a pending approval keep what they were asked under.
   const handlePermissionSelect = async (mode: PermissionMode) => {
     // The next new chat on this computer (or the other one this chat runs on) starts in it; a thread's pick only once
@@ -2513,7 +2531,10 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     if (node) {
       // That computer decides (its limit for this device, a subagent's ceiling): its answer is shown, never a guess.
       const threadId = activeThreadId
-      setRemoteModePending({ threadId, mode })
+      // One change at a time per thread: a second pick waits for that computer's answer to the first.
+      if (remoteModesPendingRef.current[threadId]) return
+      const request = ++remoteModeRequests.current
+      updateRemoteModesPending((pending) => ({ ...pending, [threadId]: { mode, request } }))
       try {
         const updated = await window.mousse.threads.setPermissionMode(threadId, mode)
         remember()
@@ -2521,7 +2542,11 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
       } catch (error) {
         setSendError(sendErrorLine(error), error)
       } finally {
-        setRemoteModePending((pending) => (pending?.threadId === threadId && pending.mode === mode ? null : pending))
+        updateRemoteModesPending((pending) => {
+          if (pending[threadId]?.request !== request) return pending
+          const { [threadId]: _ended, ...rest } = pending
+          return rest
+        })
       }
       return
     }
@@ -2546,7 +2571,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   // Every mode there is held to that computer's default and its limit for this device: until its rules are read the chip
   // shows no mode, as for this computer's unread default (`modeUnread`), and a first message waits for them.
   const remoteModeUnread = Boolean(remoteNode && !remoteOptions.loaded)
-  const modePendingHere = remoteModePending && remoteModePending.threadId === activeThreadId && remoteNode ? remoteModePending : undefined
+  const modePendingHere = remoteNode && activeThreadId ? remoteModesPending[activeThreadId] : undefined
   const remoteMode = remoteNode
     ? remotePermissionView({
         threadMode: pickedMode ?? (createsThread ? (remoteModeUnread ? undefined : remoteProjectMode ?? rememberedRemoteMode) : activeThread?.permissionMode),
@@ -2563,6 +2588,20 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   const sendingFirst = sendIsFirst(activeThread, turnState?.phase, activeThreadActivity)
   const firstSendWaits = (remoteModeUnread || modeUnread) && (newChat || sendingFirst)
   const permissionPickDisabled = firstSendShown || workspacePending || (composerWorking && sendingFirst) || Boolean(modePendingHere)
+  // First messages waiting in Send for that computer's rules (`handleSend`): woken once they are read, or told no when
+  // the chat goes away.
+  const remoteRulesWaiters = useRef(new Set<(read: boolean) => void>())
+  useEffect(() => {
+    if (remoteModeUnread) return
+    const waiting = [...remoteRulesWaiters.current]
+    remoteRulesWaiters.current.clear()
+    for (const wake of waiting) wake(true)
+  }, [remoteModeUnread])
+  useEffect(() => () => {
+    const waiting = [...remoteRulesWaiters.current]
+    remoteRulesWaiters.current.clear()
+    for (const wake of waiting) wake(false)
+  }, [])
   const shownCeiling = remoteMode
     ? remotePermissionCeiling(activeThread?.lineage ? permissionCeiling : undefined, remoteMode.limit, remoteComputer?.name ?? UNKNOWN_COMPUTER_NAME)
     : { ceiling: activeThread?.lineage ? permissionCeiling : undefined }

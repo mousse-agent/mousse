@@ -136,14 +136,15 @@ async function until(done: () => boolean): Promise<void> {
 }
 
 /** The chat of `shown`; a new chat (`newChat`) has no messages yet, and `draft` is where it is set to run. */
-async function render(shown: Thread, newChat?: { draft: Record<string, unknown> }): Promise<void> {
+async function render(shown: Thread, newChat?: { draft: Record<string, unknown>; state?: Record<string, unknown> }): Promise<void> {
   const { useAppStore } = await import('../../src/renderer/stores/appStore')
   const { useComputersStore } = await import('../../src/renderer/lib/computers')
   useAppStore.setState({
     profileId: 'prf_test', profileReady: true, workspaceReady: true, loading: false, settingsOpen: false,
     activeThreadId: shown.id, threads: [shown], composerDrafts: {}, composerReferences: {},
     composerWorkspaceDrafts: newChat ? { [shown.id]: newChat.draft } : {},
-    messages: newChat ? [] : [{ id: 'm-1', role: 'user', content: 'First message', timestamp: now }]
+    messages: newChat ? [] : [{ id: 'm-1', role: 'user', content: 'First message', timestamp: now }],
+    ...newChat?.state
   } as never)
   const studio = { node: STUDIO, name: 'Studio', caps: ['read', 'chat', 'write'], keyEpoch: 1, expiresAt: 0, kind: 'computer', self: false, revoked: false, state: 'open' }
   useComputersStore.setState({ loaded: true, routed: true, byNode: { [STUDIO]: { node: STUDIO, name: 'Studio' } }, devices: [studio] } as never)
@@ -278,11 +279,11 @@ describe("a new chat in a project of the other computer", () => {
   let drafts = 0
   /** The chat the studio makes while the first message is typed: empty, in its project. */
   const early = { ...thread(`${STUDIO}:thread-early`, STUDIO), name: 'New Chat', startedAt: undefined, projectId: PROJECT } as unknown as Thread
-  async function show(): Promise<void> {
+  async function show(state?: (draftId: string) => Record<string, unknown>): Promise<void> {
     draft = { ...thread(`draft-remote-${++drafts}`), name: 'New Chat', startedAt: undefined } as unknown as Thread
     const { useAppStore } = await import('../../src/renderer/stores/appStore')
     useAppStore.setState({ projects: [{ id: PROJECT, name: 'app', path: '/Users/me/app', node: STUDIO }] } as never)
-    await render(draft, { draft: { projectId: PROJECT, node: STUDIO, worktreeEnabled: true } })
+    await render(draft, { draft: { projectId: PROJECT, node: STUDIO, worktreeEnabled: true }, ...(state ? { state: state(draft.id) } : {}) })
   }
 
   it("lists the project's skills there before its thread is made", async () => {
@@ -305,6 +306,21 @@ describe("a new chat in a project of the other computer", () => {
     await settle()
     expect(chip()?.getAttribute('aria-label')).toMatch(/^Permissions: Auto-accept edits\./)
     expect(button('Send message')?.title).not.toBe('Waiting for your settings to load')
+  })
+
+  it("a first message sent without the Send button (a warm send, as voice chat's) waits for that computer's rules, then goes", async () => {
+    const { resetRemoteChats } = await import('../../src/renderer/lib/remoteChatPreparation')
+    resetRemoteChats()
+    create = vi.fn(async () => early)
+    let answer!: () => void
+    studioAnswers = new Promise((resolve) => { answer = resolve })
+    await show((id) => ({ composerDrafts: { [id]: 'Fix the build' }, warmSendThreadId: id }))
+    const { useAppStore } = await import('../../src/renderer/stores/appStore')
+    await settle()
+    expect(useAppStore.getState().activeThreadId).toBe(draft.id)
+    await act(async () => answer())
+    await until(() => useAppStore.getState().activeThreadId !== draft.id)
+    expect(useAppStore.getState().activeThreadId).toBe(early.id)
   })
 
   it('is made there once its first message has text, so its worktree is made while it is typed, and Send uses it', async () => {
@@ -435,6 +451,32 @@ describe('the permission chip of a thread there', () => {
     await settle()
     expect(chip()?.getAttribute('aria-label')).toBe('Permissions: Auto-accept edits')
     expect(chip()?.hasAttribute('aria-busy')).toBe(false)
+  })
+
+  it('keeps each thread waiting for its own answer when the window moves to another thread meanwhile', async () => {
+    const other = { ...REMOTE, id: `${STUDIO}:thread-b` } as Thread
+    const answers = new Map<string, (thread: Thread) => void>()
+    setPermissionMode = vi.fn((threadId: string) => new Promise((resolve) => { answers.set(threadId, resolve) }))
+    await render(REMOTE)
+    const { useAppStore } = await import('../../src/renderer/stores/appStore')
+    await act(async () => useAppStore.setState({ threads: [REMOTE, other] } as never))
+    await pick('Full access')
+    await act(async () => useAppStore.setState({ activeThreadId: other.id } as never))
+    await settle()
+    await pick('Auto-accept edits')
+    await act(async () => answers.get(other.id)!({ ...other, permissionMode: 'accept_edits' } as Thread))
+    await settle()
+    await act(async () => useAppStore.setState({ activeThreadId: REMOTE.id } as never))
+    await settle()
+    // The first thread still waits, and takes no second pick meanwhile.
+    expect(chip()?.getAttribute('aria-label')).toBe('Permissions: Full access')
+    expect(chip()?.getAttribute('aria-busy')).toBe('true')
+    expect(chip()?.disabled).toBe(true)
+    await act(async () => answers.get(REMOTE.id)!({ ...REMOTE, permissionMode: 'full' } as Thread))
+    await settle()
+    expect(chip()?.getAttribute('aria-label')).toBe('Permissions: Full access')
+    expect(chip()?.hasAttribute('aria-busy')).toBe(false)
+    expect(setPermissionMode.mock.calls.map((call) => call[0])).toEqual([REMOTE.id, other.id])
   })
 
   it('puts the mode back and says why when that computer refuses the pick', async () => {

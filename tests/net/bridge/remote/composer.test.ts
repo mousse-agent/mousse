@@ -11,6 +11,7 @@ import {
   type RemoteBackendPort
 } from '../../../../src/mms/bridge/remote'
 import { MmsThreadSource } from '../../../../src/mms/bridge/remote/MmsThreadSource'
+import { COMPOSER_SKILLS_WAIT_MS } from '../../../../src/mms/bridge/remote/MmsBackend'
 import {
   REMOTE_MESSAGE_IMAGES_MAX_CHARS,
   STAGED_UPLOAD_TTL_MS
@@ -646,6 +647,29 @@ describe('remote composer methods on a real profile', () => {
     const options = (await call(api, 'composer.options', { projectId: project.id })) as Record<string, unknown>
     expect(options).not.toHaveProperty('skills')
     expect(Array.isArray(options.providers)).toBe(true)
+  })
+
+  it('answers with its permission rules and models when finding the skills stalls, leaving the skills out', async () => {
+    const { mms, api } = await profile()
+    mms.settings.set({ permissions: { defaultMode: 'full' } } as Parameters<typeof mms.settings.set>[0])
+    vi.spyOn(mms.harness!, 'llmProviders').mockResolvedValue([])
+    // Read once so the profile's sign-ins are loaded before the clock is held.
+    await call(api, 'composer.options', {})
+    vi.spyOn(mms.skillsRegistry, 'discover').mockReturnValue(new Promise(() => undefined))
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      let answer: Record<string, unknown> | undefined
+      void call(api, 'composer.options', {}).then((value) => { answer = value as Record<string, unknown> })
+      await vi.advanceTimersByTimeAsync(COMPOSER_SKILLS_WAIT_MS - 1)
+      expect(answer).toBeUndefined()
+      await vi.advanceTimersByTimeAsync(1)
+      expect(answer).toBeDefined()
+      expect(answer).not.toHaveProperty('skills')
+      expect(answer?.permission).toEqual({ defaultMode: 'full' })
+      expect(answer?.providers).toEqual([])
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('offers only the skills a turn would load, and refuses other skill modes', async () => {
