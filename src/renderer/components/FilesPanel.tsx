@@ -31,6 +31,7 @@ import { FileTree, FileTreeToolbar } from './FileTree'
 import { FileTreeMemories } from './fileTreeState'
 import { FilesPathBar, type FilesPlaceItem } from './FilesPathBar'
 import { fileLocation, filesBrowseRoot, isAbsolutePath, joinFolder, normalizeFolderPath, pathInside, resolveTypedPath, samePath } from '../utils/filesBrowse'
+import { fileNameOf } from './bots/imageSources'
 import { absoluteFilesPath } from '../utils/fileReference'
 import { FilesSearchField, FilesSearchResults, useFilesSearch, type FilesSearchOpenRequest } from './FilesSearch'
 import { openLineDetail, type FilesSearchMode } from './filesSearchState'
@@ -738,7 +739,7 @@ export function FilesPanel({ showing = true }: FilesPanelProps) {
         const refusal = !found.root
           ? { message: `The thread’s folder on ${computer} is unavailable.`, detail: found.unavailable ? ipcErrorLine(found.unavailable) : undefined }
           : outsideFolder(linkedPath, found.root)
-            ? { message: `This file is outside the thread’s folder on ${computer}.`, detail: linkedPath }
+            ? { message: `${fileNameOf(linkedPath)} is outside the thread’s folder. Open it on ${computer}.`, detail: linkedPath }
             : null
         if (refusal) {
           showToast({ key: 'remote-file-link', tone: 'error', ...refusal })

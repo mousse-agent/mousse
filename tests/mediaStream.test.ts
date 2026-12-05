@@ -159,6 +159,26 @@ describe('MediaStreamRegistry', () => {
     expect(registry.size).toBe(1)
   })
 
+  it('tells each stream once when it is let go: released, its window gone, or pushed out by newer ones', () => {
+    const registry = new MediaStreamRegistry(16)
+    const entry = (senderId: number, onRelease: () => void) => ({
+      senderId, profileId: 'profile-a', mimeType: 'video/mp4', size: 1, onRelease,
+      readPiece: async () => ({ mimeType: 'video/mp4', size: 1, data: '' })
+    })
+    const released = vi.fn()
+    const gone = vi.fn()
+    const pushed = vi.fn()
+    const { url } = registry.register(entry(1, released))
+    registry.register(entry(2, gone))
+    registry.release(url)
+    registry.release(url)
+    registry.releaseForSender(2)
+    const { url: oldest } = registry.register(entry(3, pushed))
+    for (let index = 0; index < 64; index++) registry.register(entry(3, () => undefined))
+    expect([released.mock.calls.length, gone.mock.calls.length, pushed.mock.calls.length]).toEqual([1, 1, 1])
+    expect(registry.release(oldest)).toBe(false)
+  })
+
   it('keeps playing videos available when thumbnail reads reach capacity', async () => {
     const registry = new MediaStreamRegistry(8)
     const payload = makePayload(8)

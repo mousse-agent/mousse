@@ -1207,6 +1207,21 @@ const api = {
     /** A file a reply hands the person (`files_attach`), read on the thread's computer by the reply and the file's id. */
     handedFile: (threadId: string, messageId: string, fileId: string): Promise<FileAsset & { changed: boolean }> =>
       invoke('threads:handedFile', threadId, messageId, fileId),
+    /**
+     * A video in the attachment folder of another computer's thread, copied whole to this computer and streamed from the
+     * copy. `cachedOnly` (a thumbnail): only a copy already here, else null, so nothing is copied.
+     */
+    attachedFileMedia: (threadId: string, path: string, cachedOnly?: boolean): Promise<FileMediaSource | null> =>
+      invoke('threads:attachedFileMedia', threadId, path, cachedOnly),
+    /** A file in the attachment folder of another computer's thread, copied whole to this computer and read from the copy. */
+    attachedFile: (threadId: string, path: string): Promise<FileAsset & { name: string; hash: string }> =>
+      invoke('threads:attachedFile', threadId, path),
+    /**
+     * Saves the copy of such a file where the person picks; the path saved to, or null when the dialog was closed.
+     * `shown`, the version a preview showed (with the hash of its bytes): refused when the file is no longer that version.
+     */
+    saveAttachedFile: (threadId: string, path: string, name: string, shown?: { size: number; mtimeMs?: number; hash?: string }): Promise<string | null> =>
+      invoke('threads:saveAttachedFile', threadId, path, name, shown),
     /** What each file a reply hands is now: as handed, changed since, or no longer there. */
     handedFileStates: (threadId: string, messageId: string): Promise<{ files: Array<{ id: string; state: HandedFileState }> }> =>
       invoke('threads:handedFileStates', threadId, messageId),

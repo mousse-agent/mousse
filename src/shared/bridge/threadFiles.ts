@@ -35,6 +35,22 @@ export const THREAD_ATTACHMENTS_KEEP_MS = 7 * 24 * 60 * 60 * 1000
 export const THREAD_ATTACHMENTS_THREAD = /^[A-Za-z0-9_-]{1,128}$/
 
 /**
+ * Whether `path`, as a message names it, is a file directly in the attachment folder of thread `threadId` (its id on its
+ * own computer): `<…>/mousse-attachments/<threadId>/<file>`, absolute (a drive, a network share or a POSIX root). By its words
+ * only; the thread's computer checks the real path before it reads anything (`thread.attachedFile`).
+ */
+export function isThreadAttachmentPath(threadId: string, path: string): boolean {
+  const value = path.trim()
+  // A drive (`C:\`), a network share (`\\server\share\`) or a POSIX root; nothing relative.
+  const absolute = /^[A-Za-z]:[\\/]/.test(value) || /^\\\\[^\\/]+\\[^\\/]+\\/.test(value) || (value.startsWith('/') && !value.startsWith('//'))
+  if (!THREAD_ATTACHMENTS_THREAD.test(threadId) || !absolute) return false
+  const parts = value.split(/[\\/]+/)
+  if (parts.length < 4) return false
+  const [folder, thread, file] = parts.slice(-3)
+  return folder === THREAD_ATTACHMENTS_FOLDER && thread === threadId && !!file && file !== '.' && file !== '..'
+}
+
+/**
  * What a file's first bytes must be for its extension: a PDF, a ZIP container (Office Open XML, OpenDocument, EPUB,
  * ZIP), an OLE container (older Office), RTF, gzip, 7-Zip, tar, text (UTF-8 or UTF-16 with a byte-order mark, no
  * zero bytes, never SVG), or a video container: ISO base media (MP4, M4V), QuickTime (MOV), WebM or Ogg.

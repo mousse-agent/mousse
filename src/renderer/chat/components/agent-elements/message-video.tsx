@@ -8,6 +8,7 @@ import { useNearViewport } from "../../../lib/nearViewport";
 import { classifyLink, openFileInPanel } from "../../../utils/chatLinks";
 import { fileLocation, isAbsolutePath } from "../../../utils/filesBrowse";
 import { viewKindForPath } from "../../../utils/fileEditor";
+import { attachmentFailureText, attachmentPlaybackText, isRemoteAttachment, noteAttachmentCopied, threadComputerName, useAttachmentCopies } from "./remote-attachments";
 import "./message-video.css";
 
 export type MessageVideoSource = { path: string; filename: string };
@@ -38,27 +39,56 @@ export function promptVideos(text: string): MessageVideoSource[] {
 
 type VideoThumbnailScope = "workspace" | "file";
 
-/** Keeps a streaming handle only while its thumbnail or player needs it. */
-function useVideoStream(path: string | null, threadId: string | null, thumbnailScope?: VideoThumbnailScope) {
-  const [result, setResult] = useState<{ path: string; threadId: string | null; thumbnailScope?: VideoThumbnailScope; url: string | null }>();
+type VideoStream = {
+  /** The streaming URL; null when it couldn't be opened (or a thumbnail has no copy here yet), undefined while it opens. */
+  url: string | null | undefined;
+  /** Why a video of another computer's thread couldn't be opened, in plain words. */
+  failure?: string;
+};
+
+/**
+ * Keeps a streaming handle only while its thumbnail or player needs it. A video in the attachment folder of another
+ * computer's thread is copied here whole when its player opens and streamed from the copy; its thumbnail shows only
+ * from a copy already here.
+ */
+function useVideoStream(path: string | null, threadId: string | null, thumbnailScope?: VideoThumbnailScope, filename?: string): VideoStream | null {
+  const [result, setResult] = useState<{ path: string; threadId: string | null; thumbnailScope?: VideoThumbnailScope; url: string | null; failure?: string }>();
+  const remote = path !== null && isRemoteAttachment(threadId, path);
+  const copies = useAttachmentCopies();
+  // A thumbnail waiting for a copy looks again once a file is copied here.
+  const copied = remote && thumbnailScope ? copies : 0;
   useEffect(() => {
     if (!path) return;
     const fs = window.mousse?.fs;
     if (!fs?.openMediaUrl) return;
-    // Pasted paths can only request an automatic thumbnail inside the thread's folder.
-    // Opening a local video can also read from its own folder.
-    const target = isQualifiedId(threadId) || thumbnailScope === "workspace" ? { path } : fileLocation(path);
     let cancelled = false;
     let url: string | undefined;
     const release = (handle: string) => { void fs.releaseMediaUrl(handle).catch(() => {}); };
-    void fs.openMediaUrl(target.path, undefined, threadId, target.root, false, Boolean(thumbnailScope)).then((media) => {
-      if (cancelled) release(media.url);
-      else {
-        url = media.url;
-        setResult({ path, threadId, thumbnailScope, url });
+    let opened: Promise<{ url: string } | null>;
+    if (remote) {
+      const attachedFileMedia = window.mousse.threads?.attachedFileMedia;
+      if (!attachedFileMedia) return;
+      opened = attachedFileMedia(threadId!, path, Boolean(thumbnailScope)).then((media) => {
+        if (media && !thumbnailScope) noteAttachmentCopied();
+        return media;
+      });
+    } else {
+      // Pasted paths can only request an automatic thumbnail inside the thread's folder.
+      // Opening a local video can also read from its own folder.
+      const target = isQualifiedId(threadId) || thumbnailScope === "workspace" ? { path } : fileLocation(path);
+      opened = fs.openMediaUrl(target.path, undefined, threadId, target.root, false, Boolean(thumbnailScope));
+    }
+    void opened.then((media) => {
+      if (cancelled) {
+        if (media) release(media.url);
+      } else {
+        url = media?.url;
+        setResult({ path, threadId, thumbnailScope, url: media?.url ?? null });
       }
-    }, () => {
-      if (!cancelled) setResult({ path, threadId, thumbnailScope, url: null });
+    }, (error: unknown) => {
+      if (cancelled) return;
+      const failure = remote && !thumbnailScope ? attachmentFailureText(error, filename ?? fileNameOf(path), threadComputerName(threadId)) : undefined;
+      setResult({ path, threadId, thumbnailScope, url: null, ...(failure ? { failure } : {}) });
     });
     return () => {
       cancelled = true;
@@ -67,11 +97,12 @@ function useVideoStream(path: string | null, threadId: string | null, thumbnailS
         setResult((current) => current?.url === url ? undefined : current);
       }
     };
-  }, [path, threadId, thumbnailScope]);
+  }, [path, threadId, thumbnailScope, remote, copied, filename]);
   if (!path || typeof window === "undefined" || !window.mousse?.fs?.openMediaUrl) return null;
+  if (remote && !window.mousse.threads?.attachedFileMedia) return null;
   return result && result.path === path && result.threadId === threadId && result.thumbnailScope === thumbnailScope
-    ? result.url
-    : undefined;
+    ? { url: result.url, ...(result.failure ? { failure: result.failure } : {}) }
+    : { url: undefined };
 }
 
 export function MessageVideoTile({ video, threadId = null, thumbnailScope, onOpen, onDragStart }: {
@@ -88,7 +119,7 @@ export function MessageVideoTile({ video, threadId = null, thumbnailScope, onOpe
   const canvas = useRef<HTMLCanvasElement>(null);
   const scope = thumbnailScope && isQualifiedId(threadId) ? "workspace" : thumbnailScope;
   const stream = useVideoStream(near && !finished && scope && "path" in video ? video.path : null, threadId, scope);
-  const url = "url" in video ? (near && !finished ? video.url : null) : stream;
+  const url = "url" in video ? (near && !finished ? video.url : null) : stream?.url;
 
   const keepFrame = ({ currentTarget }: SyntheticEvent<HTMLVideoElement>) => {
     const context = canvas.current?.getContext("2d");
@@ -128,13 +159,16 @@ export function MessageVideoModal({ video, threadId, onClose }: {
   threadId: string | null;
   onClose: () => void;
 }) {
-  const url = useVideoStream(video.path, threadId);
+  const stream = useVideoStream(video.path, threadId, undefined, video.filename);
+  // A copy of another computer's attachment has no place in Files there; its failure says what to do instead.
+  const remote = isRemoteAttachment(threadId, video.path);
   return (
     <VideoPlayerModal
       filename={video.filename}
-      url={url}
+      url={stream === null ? null : stream.url}
+      failure={stream?.failure ?? (remote ? attachmentPlaybackText(video.filename, threadComputerName(threadId)) : undefined)}
       onClose={onClose}
-      onOpenInFiles={() => {
+      onOpenInFiles={remote ? undefined : () => {
         onClose();
         openFileInPanel({ path: video.path, threadId: threadId ?? undefined });
       }}
@@ -142,9 +176,11 @@ export function MessageVideoModal({ video, threadId, onClose }: {
   );
 }
 
-export function VideoPlayerModal({ filename, url, onClose, onOpenInFiles }: {
+export function VideoPlayerModal({ filename, url, failure, onClose, onOpenInFiles }: {
   filename: string;
   url: string | null | undefined;
+  /** What to say when it can't be opened or played, in place of the plain notice. */
+  failure?: string;
   onClose: () => void;
   onOpenInFiles?: () => void;
 }) {
@@ -153,7 +189,7 @@ export function VideoPlayerModal({ filename, url, onClose, onOpenInFiles }: {
     <Modal open title={filename} className="chat-video-modal" onClose={onClose}>
       {failed || url === null ? (
         <div className="chat-video-status">
-          <p role="status">This video couldn’t be played.</p>
+          <p role="status">{failure || "This video couldn’t be played."}</p>
           {onOpenInFiles && <button type="button" className="settings-btn" onClick={onOpenInFiles}>Open in Files</button>}
         </div>
       ) : url ? (

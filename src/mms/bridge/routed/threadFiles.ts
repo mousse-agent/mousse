@@ -282,7 +282,7 @@ const shownName = (stored: string): string => stored.replace(/^[0-9a-f]{8}-/, ''
  * `<root>/<threadId>` (a file pasted into the thread here, or one a device sent with a message), reached by its real
  * path, never through a link, never SVG, at most `REMOTE_BOT_FILE_BYTES`, in pages of `REMOTE_BOT_FILE_PAGE_BYTES`.
  */
-export async function readThreadFilePage(threadId: string, path: string, offset = 0, root = threadAttachmentsRoot()): Promise<BotFilePage> {
+export async function readThreadFilePage(threadId: string, path: string, offset = 0, root = threadAttachmentsRoot()): Promise<BotFilePage & { mtimeMs?: number }> {
   const missing = () => refused('file_not_found', 'That file is no longer on the computer.')
   if (!THREAD_ATTACHMENTS_THREAD.test(threadId) || !isAbsolute(path)) throw missing()
   const folder = join(root, threadId)
@@ -293,9 +293,19 @@ export async function readThreadFilePage(threadId: string, path: string, offset 
     throw missing()
   }
   if (!same) throw missing()
+  // Each page says when the file was written, so a reader can tell a changed file from the copy it keeps, and pages of
+  // two versions apart. The file at the path before the read, the file the read opened, and the file at the path after
+  // it must be one file in one version, or the page is refused: its bytes are never sent with another version's time,
+  // even when a file is swapped in and back during the read.
+  const named = join(folder, basename(path))
+  const version = () => lstat(named, { bigint: true }).then((info) => `${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}`, () => undefined)
   try {
-    const page = await readBotFilePage(folder, basename(path), offset)
-    return { ...page, name: shownName(page.name) }
+    const before = await version()
+    const { version: opened, ...page } = await readBotFilePage(folder, basename(path), offset, { version: true })
+    const mtimeMs = await lstat(named).then((info) => info.mtimeMs, () => undefined)
+    if (before === undefined || mtimeMs === undefined || opened !== before || (await version()) !== before)
+      throw refused('file_changed', 'The file changed while it was read. Try again.')
+    return { ...page, name: shownName(page.name), mtimeMs }
   } catch (error) {
     if (!(error instanceof NetError)) throw error
     if (error.code === 'stream_unknown') throw missing()
