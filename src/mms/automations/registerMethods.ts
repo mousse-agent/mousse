@@ -14,8 +14,11 @@ export interface AutomationsDomain {
    * (over Bridge) gets only what it may see; anyone else (the CLI) gets this computer's.
    */
   index(viewer: 'window' | 'computer' | 'local', signal?: AbortSignal): AutomationIndex | Promise<AutomationIndex>
-  /** Keep on an agent-added automation: removes only its end. */
-  keep(jobId: string): ScheduledJob | null
+  /**
+   * Keep on an agent-added automation: removes only its end. `limit` is the device limit of another computer that asked;
+   * a job that would run again (its end had passed) may not run wider than it.
+   */
+  keep(jobId: string, limit?: PermissionMode): ScheduledJob | null
   /**
    * Resend: runs a request automation again with the payload one of its deliveries stored. `limit` is the device limit
    * of another computer that asked (its routed call); the run may not be wider than it.
@@ -362,9 +365,10 @@ export function registerAutomationMethods(
       if (typeof p.jobId !== 'string' || !p.jobId || p.jobId.length > 256) throw new DomainRpcError('invalid_params', 'A job id is required')
       return p
     },
-    async handle(_context, params, binding) {
+    async handle(context, params, binding) {
+      const limit = context.connection?.bridgeCaller?.maxPermissionMode
       try {
-        const job = (await bound(binding)).keep(params.jobId as string)
+        const job = (await bound(binding)).keep(params.jobId as string, limit)
         if (!job) throw new DomainRpcError('job_not_found', 'This automation is gone.')
         return { job }
       } catch (error) {

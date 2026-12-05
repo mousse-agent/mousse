@@ -10,6 +10,8 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { dispatchMethod } from '../../../../src/mms/protocol/handlers'
 import { NetError } from '../../../../src/shared/net'
 import { writeTriggerPayload } from '../../../../src/mms/scheduled/webhookFiles'
+import { RemoteAutomations } from '../../../../src/mms/bridge/routed/remoteAutomations'
+import type { NodeId } from '../../../../src/shared/net'
 import { cleanupAll, linked } from './routerFixture'
 
 let t: Awaited<ReturnType<typeof linked>>
@@ -249,6 +251,24 @@ describe('Keep and Resend on another computer’s automation', () => {
     for (const id of [privateRequest.id, full.id]) expect(t.owner.scheduled.listWebhookDeliveries(id).some((row) => row.resentFrom)).toBe(false)
   }, 60_000)
 
+  it('Keep on an ended automation that would run again holds it to this computer’s limit; moving an end not yet come is only a date', async () => {
+    const addedBy = t.thread('Added in full')
+    const weekly = { kind: 'cron', expr: '0 3 * * 1' }
+    const past = new Date(Date.now() - 60_000).toISOString()
+    // A person on the owner let it run in Full access; this computer may run Auto-accept edits at most.
+    const ended = t.owner.scheduled.createJob({ name: 'Ended, full', prompt: 'x', schedule: weekly, createdBy: { threadId: addedBy.id }, expiresAt: past, permissionMode: 'full', permissionCeiling: 'full' })
+    expect((await t.refused(t.dispatch('automations.keep', { jobId: t.qualified(ended.id) }))).code).toBe('permission_mode_above_ceiling')
+    expect(t.owner.scheduled.getJob(ended.id)?.expiresAt).toBe(past)
+    const future = new Date(Date.now() + 86_400_000).toISOString()
+    const running = t.owner.scheduled.createJob({ name: 'Not ended, full', prompt: 'x', schedule: weekly, createdBy: { threadId: addedBy.id }, expiresAt: future, permissionMode: 'full', permissionCeiling: 'full' })
+    await t.dispatch('automations.keep', { jobId: t.qualified(running.id) })
+    expect(t.owner.scheduled.getJob(running.id)?.expiresAt).toBeUndefined()
+    const within = t.owner.scheduled.createJob({ name: 'Ended, ask', prompt: 'x', schedule: weekly, createdBy: { threadId: addedBy.id }, expiresAt: past, permissionMode: 'ask', permissionCeiling: 'ask' })
+    await t.dispatch('automations.keep', { jobId: t.qualified(within.id) })
+    expect(t.owner.scheduled.getJob(within.id)).toMatchObject({ enabled: true })
+    expect(t.owner.scheduled.getJob(within.id)?.expiresAt).toBeUndefined()
+  }, 60_000)
+
   it('a job of this computer is kept here, as before', async () => {
     const addedBy = t.caller.threads.createThread('Here')
     const job = t.caller.scheduled.createJob({ name: 'Mine, added', prompt: 'x', schedule: { kind: 'manual' }, createdBy: { threadId: addedBy.id }, expiresAt: new Date(Date.now() + 86_400_000).toISOString() })
@@ -278,6 +298,47 @@ describe('Keep and Resend on another computer’s automation', () => {
       spy.mockRestore()
     }
   }, 60_000)
+})
+
+describe('which actions another computer needs an update for', () => {
+  const node = 'n_other' as NodeId
+  const index = { items: [], computer: { name: 'Other', timeZone: 'UTC' }, unavailable: [], generatedAt: '' }
+  /** A computer that answers its list at once but never says its versions. */
+  const silent = (seen: AbortSignal[], readDeadlineMs = 200) => new RemoteAutomations({
+    client: {
+      call: async () => index,
+      versionsOrRefusal: (_node: NodeId, signal?: AbortSignal) => { if (signal) seen.push(signal); return new Promise<never>(() => undefined) }
+    },
+    computers: () => [{ node, name: 'Other' }],
+    online: () => true,
+    enabled: () => true,
+    self: () => undefined,
+    cacheFile: join(folder(), 'other-computers.json'),
+    readDeadlineMs
+  })
+
+  it('stops waiting for the versions at the list’s deadline and marks nothing', async () => {
+    const seen: AbortSignal[] = []
+    const [part] = await silent(seen).read()
+    expect(part!.computer).toMatchObject({ node, local: false })
+    expect(part!.computer.needsUpdateFor).toBeUndefined()
+    expect(part!.computer.offline).toBeUndefined()
+    // The lookup was told the wait is over, so nothing keeps waiting on the session or its versions.
+    expect(seen).toHaveLength(1)
+    expect(seen[0]!.aborted).toBe(true)
+  }, 10_000)
+
+  it('stops waiting when the caller cancels', async () => {
+    const seen: AbortSignal[] = []
+    const cancel = new AbortController()
+    // The deadline is far off: only the cancel can end the wait.
+    const reading = silent(seen, 60_000).read(cancel.signal)
+    await vi.waitFor(() => expect(seen).toHaveLength(1))
+    cancel.abort()
+    const [part] = await reading
+    expect(part!.computer.needsUpdateFor).toBeUndefined()
+    expect(seen[0]!.aborted).toBe(true)
+  }, 10_000)
 })
 
 describe('the merged list', () => {

@@ -378,7 +378,7 @@ export class MousseMainService extends MmsProfileServices {
       const services = await profile(profileId)
       return {
         index: (viewer, signal) => viewer === 'window' ? services.automationIndexForWindow(signal) : viewer === 'computer' ? services.automationIndexForComputer() : services.automationIndex(),
-        keep: (jobId) => services.scheduled.keepJob(jobId),
+        keep: (jobId, limit) => services.scheduled.keepJob(jobId, { beforeRestart: (job) => refuseAboveDeviceLimit(services, limit, job) }),
         resend: (jobId, occurrenceId, limit) => {
           refuseAboveDeviceLimit(services, limit, services.scheduled.getJob(jobId))
           return services.scheduled.resendWebhook(jobId, occurrenceId)

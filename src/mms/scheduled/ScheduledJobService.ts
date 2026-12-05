@@ -575,9 +575,9 @@ export class ScheduledJobService extends EventEmitter {
     return job
   }
 
-  /** Keep: an agent-added automation loses only its end (`ScheduledJobStore.keepJob`). */
-  keepJob(id: string): ScheduledJob | null {
-    this.store.keepJob(id)
+  /** Keep: an agent-added automation loses only its end (`ScheduledJobStore.keepJob`, which `options` passes to). */
+  keepJob(id: string, options?: Parameters<ScheduledJobStore['keepJob']>[1]): ScheduledJob | null {
+    this.store.keepJob(id, options)
     const job = this.store.getJob(id) ?? null
     this.emitUpdated()
     return job
