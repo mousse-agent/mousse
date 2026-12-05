@@ -340,19 +340,6 @@
       "expiresAt": "2026-12-05T13:59:36.045Z"
     },
     {
-      "task": "subagent-card-remote-result",
-      "session": "Animatrix-f055bd",
-      "machine": "Animatrix",
-      "branch": "subagent-card-remote-result",
-      "paths": [
-        "src/renderer/chat/components/agent-elements/tools/SubagentCard.tsx",
-        "src/renderer/chat/components/agent-elements/tools/subagent-card.css",
-        "tests/renderer/subagentCardRemoteResult.test.ts"
-      ],
-      "claimedAt": "2026-12-05T12:19:37.144Z",
-      "expiresAt": "2026-12-05T14:19:37.144Z"
-    },
-    {
       "task": "video-attachments-from-devices",
       "session": "Animatrix-fa221b",
       "machine": "Animatrix",
