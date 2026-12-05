@@ -501,4 +501,46 @@ describe('Edit details, from the inbox', () => {
     await click($('[data-testid="automation-keep"]'))
     expect(mousse.platformRequest.request.mock.calls.filter(([method]) => method === 'automations.keep')).toHaveLength(1)
   })
+
+  it('Keep and Resend on another computer’s automation ask that computer by its qualified id, or say to update Mousse there', async () => {
+    const laptop = { name: 'Laptop', timeZone: ZONE, local: false, node: 'n_lap' }
+    const webhook = { scheme: 'mousse' as const, secretRef: 'scheduled-webhook-j9', createdAt: '2026-11-01T00:00:00.000Z' }
+    const stored = job({ id: 'n_lap:j9', name: 'Laptop hook', schedule: { kind: 'manual' }, nextRunAt: null, trigger: { webhook }, createdBy: { threadId: 'n_lap:t1' }, expiresAt: new Date(Date.now() + 86_400_000).toISOString() })
+    const at = new Date(Date.now() - 600_000).toISOString()
+    const run = { at, state: 'done' as const, request: { occurrenceId: 'occ-1', resendable: true as const } }
+    const request = { url: '', deliveries: [{ at, outcome: 'completed' as const, bytes: 14, occurrenceId: 'occ-1', resendable: true as const }] }
+    const row = (owner: typeof laptop & { needsUpdateFor?: Array<'keep' | 'resend'> }) =>
+      item({ key: 'job:n_lap:j9', name: 'Laptop hook', trigger: 'request', runs: [run], last: run, request, keepable: true, expiresAt: stored.expiresAt, computer: owner })
+    const remote = (owner: typeof laptop & { needsUpdateFor?: Array<'keep' | 'resend'> }) => ({ remoteJobs: [stored], computers: [owner] })
+
+    const mousse = await mount([row(laptop)], [], remote(laptop))
+    mousse.platformRequest.request.mockImplementation(async (method: string) => {
+      if (method === 'automations.list') return { items: [row(laptop)], computer: { name: 'Desk', timeZone: ZONE }, unavailable: [], generatedAt: '', ...remote(laptop) }
+      if (method === 'automations.inbox.list') return EMPTY_INBOX
+      if (method === 'automations.request.resend') return { occurrenceId: 'occ-2' }
+      if (method in LIBRARY) return LIBRARY[method]
+      throw new Error(method)
+    })
+    await openForm('job:n_lap:j9')
+    await click($('[data-testid="automation-resend"]'))
+    expect(mousse.platformRequest.request).toHaveBeenCalledWith('automations.request.resend', { jobId: 'n_lap:j9', occurrenceId: 'occ-1' })
+    await click($('[data-testid="automation-more"]'))
+    await click($('[data-testid="automation-keep"]'))
+    expect(mousse.platformRequest.request).toHaveBeenCalledWith('automations.keep', { jobId: 'n_lap:j9' })
+
+    // A Laptop whose Mousse is too old to take them from here: both are off and say why, and nothing is asked.
+    act(() => root.unmount())
+    setInboxClient(null)
+    useInboxStore.setState({ index: null, inbox: null, loadedAt: 0, editJobId: null })
+    root = createRoot(host)
+    const old = { ...laptop, needsUpdateFor: ['keep', 'resend'] as Array<'keep' | 'resend'> }
+    const outdated = await mount([row(old)], [], remote(old))
+    await openForm('job:n_lap:j9')
+    await click($('[data-testid="automation-more"]'))
+    const blocked = [$<HTMLButtonElement>('[data-testid="automation-keep"]')!, $<HTMLButtonElement>('[data-testid="automation-run-resend"]')!, $<HTMLButtonElement>('[data-testid="automation-resend"]')!]
+    expect(blocked.map((button) => button.disabled)).toEqual([true, true, true])
+    expect(blocked.map((button) => button.title)).toEqual(['Update Mousse on Laptop to use Keep from here', 'Update Mousse on Laptop to resend from here', 'Update Mousse on Laptop to resend from here'])
+    for (const button of blocked) await click(button)
+    expect(outdated.platformRequest.request.mock.calls.filter(([method]) => method === 'automations.keep' || method === 'automations.request.resend')).toEqual([])
+  })
 })

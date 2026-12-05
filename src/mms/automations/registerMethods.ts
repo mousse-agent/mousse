@@ -2,6 +2,7 @@ import { AUTOMATIONS_CAPABILITY, type AutomationIndex, type ManagerTurn } from '
 import { isId } from '../../shared/net'
 import { isKeyName, MAX_KEY_VALUE_BYTES } from '../../shared/automationKeys'
 import type { ScheduledJob } from '../../shared/types'
+import type { PermissionMode } from '../../shared/permissionMode'
 import type { AutomationInbox, InboxCounts, TuningNote } from '../../shared/automationInbox'
 import type { DraftWho } from './AutomationDrafts'
 import { DomainRpcError, domainObject, type DomainHandlerRegistry } from '../protocol/domainRegistry'
@@ -15,8 +16,11 @@ export interface AutomationsDomain {
   index(viewer: 'window' | 'computer' | 'local', signal?: AbortSignal): AutomationIndex | Promise<AutomationIndex>
   /** Keep on an agent-added automation: removes only its end. */
   keep(jobId: string): ScheduledJob | null
-  /** Resend: runs a request automation again with the payload one of its deliveries stored. */
-  resend(jobId: string, occurrenceId: string): { occurrenceId: string }
+  /**
+   * Resend: runs a request automation again with the payload one of its deliveries stored. `limit` is the device limit
+   * of another computer that asked (its routed call); the run may not be wider than it.
+   */
+  resend(jobId: string, occurrenceId: string, limit?: PermissionMode): { occurrenceId: string }
   /** Saved keys: their names in the profile's secret store (never values), and storing one typed into a masked field. */
   keys: { list(): string[]; set(name: string, value: string): void }
   /** Drafts: Turn on (the person's creation), Discard, a blank one to set up by hand, and an answered question. */
@@ -50,7 +54,8 @@ export interface AutomationsDomain {
 
 /**
  * The Automations page's methods: `automations.list` (jobs, bot schedules and pull request watches in one list; the
- * page refreshes it when the scheduler or a bot changes, and every 15 seconds while it is open) and `automations.keep`.
+ * page refreshes it when the scheduler or a bot changes, and every 15 seconds while it is open), `automations.keep` and
+ * `automations.request.resend`. Another computer calls these three on the computer that owns the automation (routed).
  */
 export function registerAutomationMethods(
   domains: DomainHandlerRegistry,
@@ -81,9 +86,11 @@ export function registerAutomationMethods(
       if (typeof p.occurrenceId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(p.occurrenceId)) throw new DomainRpcError('invalid_params', 'A delivery id is required')
       return p
     },
-    async handle(_context, params, binding) {
+    async handle(context, params, binding) {
+      // Another computer asks the owner to resend (`automations.request.resend` is routed); the stored body stays here.
+      const limit = context.connection?.bridgeCaller?.maxPermissionMode
       try {
-        return (await bound(binding)).resend(params.jobId as string, params.occurrenceId as string)
+        return (await bound(binding)).resend(params.jobId as string, params.occurrenceId as string, limit)
       } catch (error) {
         if (error instanceof DomainRpcError) throw error
         throw new DomainRpcError('resend_refused', error instanceof Error ? error.message : String(error))

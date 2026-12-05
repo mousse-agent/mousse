@@ -12,7 +12,7 @@ import {
   ROUTED_AGENT_CHAIN_KEY,
   ROUTED_AGENT_KEY,
   routedKeyForbidden,
-  ROUTED_JOB_METHODS,
+  ROUTED_JOB_ID_KEYS,
   ROUTED_LARGE_READS,
   ROUTED_LARGE_READS_PER_CALLER,
   ROUTED_LEDGER_RESULT_MAX_BYTES,
@@ -1249,7 +1249,7 @@ export class OwnerRoutes {
       if (!(await this.belongs(kind, id, owner))) throw notFoundFor(kind, id, owner)
       if (row.target === 'bot' && kind === 'pty' && !this.openedBy(node, id)) throw notFoundFor(kind, id, owner)
     }
-    if (method.startsWith('scheduled.')) this.assertAutomation(method, params)
+    if (method.startsWith('scheduled.') || Object.hasOwn(ROUTED_JOB_ID_KEYS, method)) this.assertAutomation(method, params)
   }
 
   /**
@@ -1260,8 +1260,9 @@ export class OwnerRoutes {
   private assertAutomation(method: string, params: Record<string, unknown>): void {
     const { services } = this.options
     const isPrivate = privateThreadOf(services.threads)
-    if (ROUTED_JOB_METHODS.includes(method)) {
-      const id = params.id
+    const key = Object.hasOwn(ROUTED_JOB_ID_KEYS, method) ? ROUTED_JOB_ID_KEYS[method] : undefined
+    if (key) {
+      const id = params[key]
       const job = typeof id === 'string' ? services.scheduled.getJob(id) : null
       if (!job || !jobSharedWithComputers(job, isPrivate))
         throw new DomainRpcError('job_not_found', 'This automation is gone.', { id })

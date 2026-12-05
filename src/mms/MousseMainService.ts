@@ -59,6 +59,7 @@ import { registerSpeechHostMethods } from './speech/registerSpeechHostMethods'
 import { registerSpeechRemoteMethods } from './speech/registerSpeechRemoteMethods'
 import { registerNetEngineBrowserProxy, registerNetEngineMethods, registerNetEngineSshServe } from './netEngine/registerMethods'
 import { SshRemote } from './netEngine/ssh/remote'
+import { refuseAboveDeviceLimit } from './scheduled/deviceLimit'
 
 export type { MmsOptions } from './MmsOptions'
 
@@ -378,7 +379,10 @@ export class MousseMainService extends MmsProfileServices {
       return {
         index: (viewer, signal) => viewer === 'window' ? services.automationIndexForWindow(signal) : viewer === 'computer' ? services.automationIndexForComputer() : services.automationIndex(),
         keep: (jobId) => services.scheduled.keepJob(jobId),
-        resend: (jobId, occurrenceId) => services.scheduled.resendWebhook(jobId, occurrenceId),
+        resend: (jobId, occurrenceId, limit) => {
+          refuseAboveDeviceLimit(services, limit, services.scheduled.getJob(jobId))
+          return services.scheduled.resendWebhook(jobId, occurrenceId)
+        },
         keys: services.automationKeys,
         drafts: {
           turnOn: (draftId) => services.automationDrafts.turnOn(draftId),

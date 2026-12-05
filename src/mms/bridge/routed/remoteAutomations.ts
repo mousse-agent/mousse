@@ -1,5 +1,5 @@
 import { existsSync, readFileSync, rmSync } from 'node:fs'
-import type { AutomationComputer, AutomationIndex, AutomationItem } from '../../../shared/automations'
+import { AUTOMATION_ROUTED_ACTIONS, type AutomationComputer, type AutomationIndex, type AutomationItem, type AutomationRoutedAction } from '../../../shared/automations'
 import { qualifyRoutedResult } from '../../../shared/bridge/routedIds'
 import type { NodeId } from '../../../shared/net'
 import { qualifyId } from '../../../shared/threadRef'
@@ -25,7 +25,8 @@ interface CachedPart {
 }
 
 export interface RemoteAutomationsOptions {
-  client: Pick<RoutedClient, 'call'>
+  /** `versions`: the routed rows the computer's Mousse takes, read once per session (Keep and Resend need theirs). */
+  client: Pick<RoutedClient, 'call' | 'versions'>
   /** The user's other computers (as the router lists them); undefined while the roster cannot be read. */
   computers(): ComputerRef[] | undefined
   /** Whether it is online, shown on the page only: whether it is asked is the routed client's to decide. */
@@ -101,7 +102,8 @@ export class RemoteAutomations implements RemoteAutomationsPort {
           const index = raw as unknown as AutomationIndex
           const { items, jobs } = qualifyAutomationIndex(ref.node, this.options.self(), index)
           const timeZone = typeof index.computer?.timeZone === 'string' && index.computer.timeZone ? index.computer.timeZone : base.timeZone
-          const computer: AutomationComputer = { ...base, timeZone }
+          const needsUpdateFor = await this.missingActions(ref.node)
+          const computer: AutomationComputer = { ...base, timeZone, ...(needsUpdateFor.length ? { needsUpdateFor } : {}) }
           const copy: CachedPart = { name: ref.name, timeZone, seenAt: new Date(this.now()).toISOString(), items, jobs }
           if (Buffer.byteLength(JSON.stringify(copy)) <= CACHE_MAX_BYTES) cache[ref.node] = copy
           else delete cache[ref.node]
@@ -115,6 +117,20 @@ export class RemoteAutomations implements RemoteAutomationsPort {
     }))
     if (dirty) this.writeCache(cache)
     return parts
+  }
+
+  /**
+   * Keep and Resend on its automations run on that computer: those its Mousse has no routed row for yet. The versions
+   * were read for the list just now, so this asks nothing more; one that cannot be read marks nothing (a call then says why).
+   */
+  private async missingActions(node: NodeId): Promise<AutomationRoutedAction[]> {
+    let versions: Record<string, number> | undefined
+    try {
+      versions = await this.options.client.versions(node)
+    } catch {
+      return []
+    }
+    return (Object.keys(AUTOMATION_ROUTED_ACTIONS) as AutomationRoutedAction[]).filter((action) => versions?.[AUTOMATION_ROUTED_ACTIONS[action]] === undefined)
   }
 
   private loadCache(): Record<string, CachedPart> {
