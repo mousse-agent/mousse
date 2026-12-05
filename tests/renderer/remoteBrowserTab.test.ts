@@ -2,7 +2,8 @@
 /**
  * A browser tab of a thread that runs on another computer (issue #2706): its page loads in that computer's session,
  * whose loopback goes to that computer, and no agent of this computer is offered it. A tab of a thread here, a tab
- * kept in every thread, and a tab opened as this computer's own (`local`) browse in this profile's own session.
+ * kept in every thread, and a tab opened as this computer's own (`local`) browse in this profile's own session. Clear
+ * cookies and Clear cache clear the session the open tab browses in.
  */
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -20,6 +21,8 @@ const REMOTE = qualifyId(NODE, 'thread-1')
 let root: Root
 let host: HTMLElement
 let registerTab: ReturnType<typeof vi.fn>
+let clearCookies: ReturnType<typeof vi.fn>
+let clearCache: ReturnType<typeof vi.fn>
 
 const tab = (id: string, ownerThreadId: string | null, extra: Partial<BrowserTabState> & { local?: true } = {}): BrowserTabState => ({
   id, url: 'http://localhost:5173/', title: 'Vite', ownerThreadId, zoomFactor: 1, deviceToolbarOpen: false, devicePreset: 'responsive', ...extra
@@ -45,10 +48,12 @@ function ready(id: string): HTMLElement {
 
 beforeEach(() => {
   registerTab = vi.fn(async () => ({ uiTabId: 'ui' }))
+  clearCookies = vi.fn(async () => {})
+  clearCache = vi.fn(async () => {})
   ;(window as unknown as { mousse: unknown }).mousse = {
     platformRequest: { request: vi.fn(async () => ({ allowed: true, pending: [] })) },
     inAppBrowser: { registerTab, onState: () => () => {} },
-    browser: { onViewFrame: () => () => {} }
+    browser: { onViewFrame: () => () => {}, clearCookies, clearCache }
   }
   host = document.createElement('div')
   document.body.append(host)
@@ -79,5 +84,31 @@ describe('a browser tab of a thread on another computer', () => {
     const webview = ready('here')
     expect(webview.getAttribute('partition')).toBe('persist:mousse-profile-profile_a')
     if (!('local' in extra)) expect(registerTab).toHaveBeenCalledWith(expect.objectContaining({ localTabId: 'here', threadId }))
+  })
+})
+
+/** Clicks the browser menu's `item`, and confirms when it asks. */
+async function chooseFromMenu(item: string, confirm?: string) {
+  const button = (text: string) => [...document.querySelectorAll('button')].find((b) => b.textContent?.trim() === text)!
+  act(() => { host.querySelector<HTMLElement>('button[aria-label="Browser menu"]')!.click() })
+  act(() => { button(item).click() })
+  if (confirm) act(() => { button(confirm).click() })
+  await act(async () => { await Promise.resolve() })
+}
+
+describe('clearing browser data', () => {
+  it.each([
+    ['a thread on another computer', REMOTE, {}, NODE],
+    ['a thread of this computer', 'thread-2', {}, undefined],
+    ["a tab opened as this computer's", REMOTE, { local: true as const }, undefined]
+  ])('in %s, clears the session the tab browses in', async (_what, threadId, extra, node) => {
+    show(threadId, [tab('t', threadId, extra)])
+    act(() => root.render(createElement(BrowserPanel)))
+    ready('t')
+    await chooseFromMenu('Clear cookies…', 'Clear cookies')
+    await chooseFromMenu('Clear cache')
+    expect(clearCookies.mock.calls).toEqual([[node]])
+    expect(clearCache.mock.calls).toEqual([[node]])
+    expect(host.querySelector('[role="status"]')?.textContent).toContain('Cache cleared')
   })
 })

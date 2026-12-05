@@ -38,7 +38,7 @@ import {
 import { BrowserLoadErrorPage } from './browser/BrowserLoadErrorPage'
 import { isPrivateBrowserTab } from '../lib/localTabs'
 import { isPageLoadRejection, isShownLoadFailure, type BrowserLoadFailure } from './browser/browserLoadError'
-import { browserTabPartition } from '../../shared/browser/remoteTabs'
+import { browserTabPartition, tabLoopbackNode } from '../../shared/browser/remoteTabs'
 
 const BLANK_URL = 'about:blank'
 
@@ -807,8 +807,10 @@ function ProfileBrowserPanel({ profileId, active }: { profileId: string; active:
   const clearBrowserData = async (what: 'cookies' | 'cache') => {
     setNotice(null)
     try {
-      if (what === 'cookies') await window.mousse.browser.clearCookies()
-      else await window.mousse.browser.clearCache()
+      // A tab of a thread on another computer has its own session: clear that one, not this computer's.
+      const node = activeTab ? tabLoopbackNode(activeTab) : undefined
+      if (what === 'cookies') await window.mousse.browser.clearCookies(node)
+      else await window.mousse.browser.clearCache(node)
       setNotice({ kind: 'done', text: what === 'cookies' ? 'Cookies cleared' : 'Cache cleared' })
     } catch (error) {
       setNotice({ kind: 'error', text: `Couldn’t clear ${what}`, detail: browserErrorMessage(error) })

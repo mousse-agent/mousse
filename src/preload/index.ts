@@ -866,8 +866,9 @@ const api = {
     goForward: (): Promise<BrowserState> => invoke('browser:goForward'),
     reload: (): Promise<BrowserState> => invoke('browser:reload'),
     getState: (): Promise<BrowserState> => invoke('browser:getState'),
-    clearCookies: (): Promise<void> => invoke('browser:clearCookies'),
-    clearCache: (): Promise<void> => invoke('browser:clearCache'),
+    /** Clears the session of the tab's computer (`node`, for a tab of a thread on another computer), else this computer's. */
+    clearCookies: (node?: string): Promise<void> => invoke('browser:clearCookies', node),
+    clearCache: (node?: string): Promise<void> => invoke('browser:clearCache', node),
     setVisible: (visible: boolean): Promise<void> =>
       invoke('browser:setVisible', visible),
     setBounds: (bounds: BrowserBounds): Promise<void> =>

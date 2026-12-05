@@ -92,7 +92,7 @@ import { BrowserViewManager } from '../browser/BrowserViewManager'
 import type { AttachedBrowserHost } from '../browser/AttachedBrowserHost'
 import { DomainRpcError, domainObject } from '../../mms/protocol/domainRegistry'
 import { ipcFailure, type IpcFailure } from '../../shared/ipcFailure'
-import { profileBrowserPartition } from '../browser/browserPolicy'
+import { clearedPartition } from '../../shared/browser/remoteTabs'
 import { ThreadActivityTracker } from '../data/ThreadActivityTracker'
 import { LOCAL_TTS_MODELS, type KokoroTtsModel, type ProviderSpeechRequest, type ProviderSpeechResult } from '../../shared/readAloud'
 import { SPEECH_HOST_METHODS, SPEECH_REMOTE_METHODS, SPEECH_REMOTE_PROGRESS_EVENT } from '../../shared/speechRelay'
@@ -4353,15 +4353,19 @@ export function registerGuiIpc(
     browserView.setProfile(boundBrowserProfile())
     return browserView.getState()
   })
-  registerHandler('browser:clearCookies', async () => {
-    const partition = profileBrowserPartition(boundBrowserProfile())
-    await session.fromPartition(partition).clearStorageData({
+  // A tab of a thread on another computer browses in that computer's session; the window names the computer (`node`).
+  const clearedSession = (node: unknown) => {
+    const partition = clearedPartition(boundBrowserProfile(), node)
+    if (!partition) throw new Error('Unknown computer for this browser tab')
+    return session.fromPartition(partition)
+  }
+  registerHandler('browser:clearCookies', async (_e, node?: unknown) => {
+    await clearedSession(node).clearStorageData({
       storages: ['cookies']
     })
   })
-  registerHandler('browser:clearCache', async () => {
-    const partition = profileBrowserPartition(boundBrowserProfile())
-    await session.fromPartition(partition).clearCache()
+  registerHandler('browser:clearCache', async (_e, node?: unknown) => {
+    await clearedSession(node).clearCache()
   })
   registerHandler('browser:setVisible', (_e, visible: boolean) => {
     browserView.setProfile(boundBrowserProfile())
