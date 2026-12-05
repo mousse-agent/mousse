@@ -1017,6 +1017,7 @@ export class MmsProfileServices {
       ownerAddress: {
         asking: (activationId) => this.ownerAddress.asking(activationId),
         spend: (activationId) => this.ownerAddress.spend(activationId),
+        name: () => this.ownerAddress.name(),
         setName: (name) => {
           const saved = this.ownerAddress.setName(name)
           this.ownerAddressChanged()

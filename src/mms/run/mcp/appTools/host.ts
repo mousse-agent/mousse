@@ -195,6 +195,11 @@ export interface RemoteThreadsHost {
    * too old, offline) is thrown with its code; an answer the link lost is `uncertain`.
    */
   archive(target: RemoteTarget, archived: boolean, options: { actor: AgentActor; idem: string }): Promise<{ status: 'done'; archived: boolean; changed: boolean } | RemoteUncertain>
+  /**
+   * `terminal_read` of a thread there: that computer's own read of its terminals (`pty.agentRead`), with its secrets
+   * hidden there and its ids qualified. `isError`: it has no such terminal (the read lists the ones it has).
+   */
+  terminals?(target: RemoteTarget, args: { terminalId?: string; lines?: number; before?: number }): Promise<{ read: Record<string, unknown>; isError?: true }>
 }
 
 /** A thread an agent created, as the creation decided it (never as the retry's arguments say). */

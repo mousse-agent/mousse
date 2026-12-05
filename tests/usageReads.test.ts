@@ -167,8 +167,7 @@ describe('the protocol methods', () => {
         const kept: string[] = []
         onUsageKept(mms, (id) => kept.push(id))
         // Two windows ask at once: one read, kept and heard.
-        await call(mms, 'providers.watchUsage', { providerId: 'xai' })
-        expect(await call(mms, 'providers.watchUsage', { providerId: 'xai' })).toEqual({ watched: true })
+        expect(await Promise.all([call(mms, 'providers.watchUsage', { providerId: 'xai' }), call(mms, 'providers.watchUsage', { providerId: 'xai' })])).toEqual([{ watched: true }, { watched: true }])
         await vi.advanceTimersByTimeAsync(0)
         expect(mms.providerAccess.usageFor).toHaveBeenCalledTimes(1)
         expect(kept).toEqual(['xai'])

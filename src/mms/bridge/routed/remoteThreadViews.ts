@@ -23,6 +23,10 @@ export interface ThreadViewInput extends RemoteViewInput {
 export const threadViewOutdated = (computer: { name: string }): DomainRpcError =>
   new DomainRpcError('incompatible_peer', `Update Mousse on ${computer.name} to watch its threads' browsers here.`)
 
+/** What an older computer, which takes no files for its threads' pages (`browser.view.files`), says. */
+export const pageFilesOutdated = (computer: { node: string; name: string }): DomainRpcError =>
+  new DomainRpcError('computer_outdated', `Update Mousse on ${computer.name} to give its pages files.`, { node: computer.node, name: computer.name, method: 'browser.view.files' })
+
 export class RemoteThreadViews extends RemoteViews<ThreadViewInput, ThreadBrowserView> {
   constructor(options: RemoteViewsOptions) {
     super(options, {

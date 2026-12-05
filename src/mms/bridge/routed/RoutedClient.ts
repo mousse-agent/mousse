@@ -115,6 +115,11 @@ export interface RoutedCallOptions {
   signal?: AbortSignal
   /** Reports what the owner sends while the call runs. */
   onProgress?: (data: unknown) => void
+  /**
+   * Told, before the call is sent, which of its keys the owner's version does not take, so the call goes without them
+   * (`ROUTED_DROPPABLE_KEYS`). Decided where every call is, so it keeps its place among a thread's sends.
+   */
+  onDropped?: (keys: readonly string[]) => void
 }
 
 function delay(ms: number, signal: AbortSignal): Promise<void> {
@@ -312,6 +317,10 @@ export class RoutedClient {
     if (verdict.outdated) throw computerOutdated(computer, method, verdict.key)
     // A value the owner's version of the row does not take yet is sent as the nearest one it does.
     const params = routedParamsForOwner(method, verdict.version ?? row.version, known)
+    if (options.onDropped) {
+      const dropped = Object.keys(known).filter((key) => !Object.hasOwn(params, key))
+      if (dropped.length) options.onDropped(dropped)
+    }
     // The window that asked closing (or giving up) and the profile closing end the whole call.
     const asked = AbortSignal.any([this.deps.signal, ...(options.signal ? [options.signal] : [])])
     const reply = await this.inOrder(node, method, params, asked, async () => {

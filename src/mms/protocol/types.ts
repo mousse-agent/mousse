@@ -440,6 +440,7 @@ export const PROTOCOL_METHODS = [
   'pty.isAlive',
   'pty.lookup',
   'pty.scrollback',
+  'pty.agentRead',
   'pty.outputSince',
   'pty.bot.create',
   'pty.bot.write',

@@ -134,6 +134,11 @@
     "digest": "a7b1d371766a3165",
     "security": "f6de1278fc74cc34"
   },
+  "browser.view.files": {
+    "version": 2,
+    "digest": "195b2e5243bf80a1",
+    "security": "47802bb364681d96"
+  },
   "browser.view.get": {
     "version": 1,
     "digest": "e65b8538fa7d816f",
@@ -450,9 +455,9 @@
     "security": "926c4af141d1208d"
   },
   "orchestrator.send": {
-    "version": 12,
-    "digest": "0165e6a475253604",
-    "security": "be5412b6059d3319"
+    "version": 13,
+    "digest": "cfde7b8fba9ce5f6",
+    "security": "3c57741c7d7e24e3"
   },
   "orchestrator.sendAccepted": {
     "version": 1,
@@ -663,6 +668,11 @@
     "version": 1,
     "digest": "232e8492957800bd",
     "security": "2455464eaace895f"
+  },
+  "pty.agentRead": {
+    "version": 1,
+    "digest": "380c8fe75ddb98c7",
+    "security": "93fe361153e38aaa"
   },
   "pty.bot.create": {
     "version": 1,

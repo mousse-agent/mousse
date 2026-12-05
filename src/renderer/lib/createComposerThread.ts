@@ -2,7 +2,11 @@ import type { NodeId } from '../../shared/net'
 import type { PermissionMode } from '../../shared/permissionMode'
 import type { ModelOverride } from '../../shared/providerInstances'
 import type { Thread } from '../../shared/types'
+import { computerFailureKind } from '../../shared/bridge/computerErrors'
+import { showToast } from '../components/ui/Toast'
+import { UNKNOWN_COMPUTER_NAME, useComputersStore } from './computers'
 import type { ComposerWorkspace } from './newThread'
+import { remoteErrorMessage } from './remoteComputers'
 import { errorCodeOf } from './threadSetup'
 
 /** Keep an asynchronous blank-composer creation from overriding later navigation. */
@@ -52,6 +56,20 @@ export function composerCreatesThread(
 }
 
 /**
+ * What a chat on another computer keeps when setting its expiry there failed. A reply that was lost, or that did not
+ * come in time, says nothing of whether that computer saved it, so the bar above the chat (which shows an expiry once that computer has one) is the
+ * place to check. A refusal leaves the chat's earlier expiry, if it had one (an empty chat used again), or none.
+ */
+export function expiryNotSetLine(thread: Pick<Thread, 'expiresAt'>, node: NodeId, error: unknown): string {
+  const name = useComputersStore.getState().byNode[node]?.name ?? UNKNOWN_COMPUTER_NAME
+  const kind = computerFailureKind(error)
+  if (kind === 'uncertain' || kind === 'no_answer')
+    return `${name} didn’t confirm when this chat archives itself. The bar above the chat shows it if it was set.`
+  const reason = remoteErrorMessage(error, name)
+  return thread.expiresAt ? `This chat still archives at its earlier time. ${reason}` : `This chat won’t archive itself. ${reason}`
+}
+
+/**
  * Apply the blank composer's workspace selection before the first send. A chat for another computer is
  * created there (`node`), in that computer's project, and is then written to like any other thread.
  */
@@ -89,13 +107,15 @@ export async function prepareComposerThread(deps: {
   const expiresAt = workspace.expiryMs !== undefined ? new Date((deps.now?.() ?? Date.now()) + workspace.expiryMs).toISOString() : undefined
   const expiry = expiresAt && !workspace.node ? { expiresAt, ...(workspace.expiryStopsRun ? { expiryStopsRun: true } : {}) } : {}
   // Another computer’s `threads.create` takes no expiry: it is set there right after (`threads.setExpiry`). The chat is
-  // kept if that fails, so its message is still sent; the bar above it then offers the expiry again.
+  // kept if that fails, so its message is still sent, and the person is told what expiry it has now, and why (an older
+  // Mousse there says to update it). Its menu offers the expiry again.
   const expireThere = async (created: Thread): Promise<Thread> => {
-    if (!expiresAt || !workspace.node || !deps.setExpiry) return created
+    const node = workspace.node
+    if (!expiresAt || !node || !deps.setExpiry) return created
     try {
       return await deps.setExpiry(created.id, expiresAt, workspace.expiryStopsRun === true)
     } catch (error) {
-      console.warn("The new chat’s expiry could not be set on its computer", error)
+      showToast({ key: `expiry-not-set:${created.id}`, tone: 'error', message: expiryNotSetLine(created, node, error) })
       return created
     }
   }
