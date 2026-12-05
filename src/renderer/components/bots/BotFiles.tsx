@@ -175,7 +175,7 @@ export function BotLink({ href: written, children, byOwner = false, ...props }: 
   // One of the owner's bots tagged in it: that bot's face and name, which open its chat.
   if (route.kind === 'bot' && !route.messageId) return <BotTag botId={botId ?? route.botId}>{children}</BotTag>
   // One message of a bot's chat: that bot as this window names it.
-  const follow = route.kind === 'bot' && route.messageId ? () => openBotMessage(botId ?? route.botId, route.messageId!) : () => routeLink(href)
+  const follow = route.kind === 'bot' && route.messageId ? () => void openBotMessage(botId ?? route.botId, route.messageId!) : () => routeLink(href)
   return <a {...props} href={href} className="an-md-link" onClick={(event) => { event.preventDefault(); follow() }}>
     <LinkLabel href={href}>{children}</LinkLabel>
   </a>
