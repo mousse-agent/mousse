@@ -7,7 +7,7 @@ import type { BotReachPort } from '../../protocol/botReachPort'
 import { NetError } from '../../../shared/net'
 import { isBotLevel, type BotLevel } from '../../../shared/net/local'
 import { mmsJson } from './jsonOutput'
-import { fittedBotMessage, fittedBotPage, remoteBotSummary, type RemoteBotMessage, type RemoteBotPage } from './RemoteBots'
+import { fittedBotMessage, fittedBotPage, phoneBotSummary, remoteBotSummary, type RemoteBotMessage, type RemoteBotPage } from './RemoteBots'
 import type { ThreadSourceEvent } from './ThreadStreamAdapter'
 import type { PictureFiles } from '../../bots/chat/messagePictures'
 import { pictureInfos } from '../../pictures/PictureInfos'
@@ -144,10 +144,11 @@ function deviceFiles(service: BotStreamsBotsPort['service'], botId: string): Pic
   return folder ? devicePictureFiles(folder, botId, pictureInfos) : NO_PICTURE_FILES
 }
 
-function rowOf(port: BotStreamsBotsPort, bot: BotSummary): BotFeedRow {
+function rowOf(port: BotStreamsBotsPort, bot: BotSummary, phone: boolean): BotFeedRow {
   const { readSeq, ...telling } = port.feedTelling(bot.id)
   const chip = port.liveActivity(bot.id)?.chip
-  return { ...remoteBotSummary(bot), ...(chip ? { activity: chip } : {}), readSeq, telling }
+  // A phone gets the bot as its lists carry it: only its threads on this computer.
+  return { ...(phone ? phoneBotSummary(bot) : remoteBotSummary(bot)), ...(chip ? { activity: chip } : {}), readSeq, telling }
 }
 
 /** A string's size as the delta encodes it (`canonicalJson` writes a string as `JSON.stringify` does). */
@@ -168,6 +169,15 @@ export function clipped(text: string): string {
   return text.slice(0, last >= 0xd800 && last <= 0xdbff ? low - 1 : low)
 }
 
+/** Whether `reader` is a phone; a reader that can't be told apart now counts as a computer. */
+function isPhone(services: BotStreamsServices, reader: string): boolean {
+  try {
+    return services.botReach?.isPhone?.(reader) === true
+  } catch {
+    return false
+  }
+}
+
 type Source = {
   snapshot(): unknown
   watch(listener: (event: ThreadSourceEvent) => void, onError?: (error: unknown) => void): () => void
@@ -184,7 +194,8 @@ export function botsFeedSource(services: BotStreamsServices, reader: string, mod
     if (port) {
       try {
         const hidden = services.botReach?.hiddenFor(reader)
-        bots = port.service.list().bots.filter((bot) => !hidden?.(bot.id)).map((bot) => rowOf(port, bot))
+        const phone = isPhone(services, reader)
+        bots = port.service.list().bots.filter((bot) => !hidden?.(bot.id)).map((bot) => rowOf(port, bot, phone))
       } catch {
         // Bots that can't be read are listed as none, as the lists do.
         bots = []
@@ -294,7 +305,7 @@ export function botStreamSource(services: BotStreamsServices, reader: string, bo
       throw new NetError('stream_unknown', 'This bot is gone.')
     }
     const told = talk()
-    return { ...rowOf(bots, summary), ...(told ? { talk: told } : {}) }
+    return { ...rowOf(bots, summary, isPhone(services, reader)), ...(told ? { talk: told } : {}) }
   }
   return {
     snapshot: () => {

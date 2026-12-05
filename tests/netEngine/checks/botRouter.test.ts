@@ -796,6 +796,54 @@ describe('a window’s calls about a bot of another computer', () => {
       listed.mockRestore()
     }
   }, 60_000)
+
+  // Each computer names the computers it pairs with by node ids of its own (the new networking): the owner's id for
+  // Studio is not the viewer's. A thread the owner's bot started on a further computer comes with that computer's helper
+  // identity, and the viewer names it by its own id for that computer: Studio's by its id for Studio, its own by its
+  // plain id, and one on a computer it does not pair with as it came. Last here: it pairs a third computer.
+  it('names the threads the bot started on a third computer and on the viewer as the viewer names them, in what the owner answers and in the list', async () => {
+    const studio = await fabric.computer('studio')
+    const studioOnOwner = (await fabric.pair(owner, studio)).callerOnOwner
+    const studioOnViewer = (await fabric.pair(studio, viewer)).ownerOnCaller
+    await fabric.settle()
+    expect(studioOnViewer).not.toBe(studioOnOwner)
+    const unpaired = newId('node')
+    const at = new Date().toISOString()
+    const started = (threadId: string, title: string, node?: NodeId) => {
+      const computerKey = node && owner.mms.netEngine.endpointOf(node)
+      return { threadId: node ? qualifyId(node, threadId) : threadId, title, status: 'running' as const, startedAt: at, updatedAt: at, ...(computerKey ? { computerKey } : {}) }
+    }
+    const threads = [
+      started('here', 'On the owner'),
+      started('s1', 'On Studio', studioOnOwner),
+      started('mine', 'On the viewer', viewerOnOwner),
+      { ...started('far', 'Not paired with the viewer'), threadId: qualifyId(unpaired, 'far'), computerKey: 'ab'.repeat(32) }
+    ]
+    expect(threads.slice(1, 3).every((thread) => typeof thread.computerKey === 'string')).toBe(true)
+    const service = owner.mms.personalBots!.service
+    const get = service.get.bind(service)
+    vi.spyOn(service, 'get').mockImplementation((botId) => {
+      const detail = get(botId)
+      return { ...detail, summary: { ...detail.summary, threads } }
+    })
+    // Its id, and `!` for a row marked unreached: shown in the window, never opened or read there.
+    const ids = (listed: Array<{ threadId: string; unreached?: true }> | undefined) => listed?.map((thread) => `${thread.threadId}${thread.unreached ? '!' : ''}`)
+    const expected = [qualifyId(ownerOnViewer, 'here'), qualifyId(studioOnViewer, 's1'), 'mine', `${qualifyId(unpaired, 'far')}!`]
+    try {
+      const { summary } = await viewer.dispatch('bots.get', { botId: q })
+      expect(ids(summary.threads)).toEqual(expected)
+      // What every computer knows a computer by stays with the router: a window has no use for it.
+      expect(JSON.stringify(summary)).not.toContain('computerKey')
+      // The list reads the feed's row: the same threads, named the same way.
+      const row = registry().row(ownerOnViewer, keeper)!
+      vi.spyOn(registry(), 'rows').mockReturnValue([{ ...row, threads }])
+      const { bots } = await viewer.dispatch('bots.remote.list', {})
+      expect(ids(bots[0].threads)).toEqual(expected)
+    } finally {
+      vi.mocked(service.get).mockRestore()
+      vi.mocked(registry().rows).mockRestore?.()
+    }
+  }, 120_000)
 })
 
 describe('a paired-device picture reaches the host bot’s model', () => {

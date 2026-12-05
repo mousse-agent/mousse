@@ -11,7 +11,7 @@ import type { OwnerRelaySource } from '../../../../shared/ownerRelay'
 import type { RemoteComputerReach, RemoteHeld, RemoteListedThread, RemoteReach, RemoteSearchResult, RemoteSent, RemoteTarget, RemoteUncertain, RemoteWaitResult } from '../../../orchestrator/RemoteLaunchedThreads'
 import type { MessageRow } from './messageRows'
 import type { ThreadEvent } from '../../types'
-import type { ChatMessage, ThreadActivityState, CreateScheduledJobInput, PendingUserQuestions, QueuedMessage, ScheduledJob, Thread, ThreadSetupFailure, UserQuestion, UserQuestionAnswers, UserQuestionAttachments } from '../../../../shared/types'
+import type { ChatMessage, GitStatusSnapshot, ThreadActivityState, CreateScheduledJobInput, PendingUserQuestions, QueuedMessage, ScheduledJob, Thread, ThreadSetupFailure, UserQuestion, UserQuestionAnswers, UserQuestionAttachments } from '../../../../shared/types'
 import type { ArchiveBlocker } from '../../../../shared/archiveBlockers'
 import type { ScheduledJobOptionsInput } from '../../../scheduled/validateJobOptions'
 import type { DevGuiTools } from '../../../devgui/DevGuiTools'
@@ -182,6 +182,9 @@ export interface RemoteThreadsHost {
   messages(target: RemoteTarget, page: { afterIndex: number; limit: number; textOffset: number; textMax: number }): Promise<{ messages: MessageRow[]; total: number }>
   /** `thread_read` view `summary`: the thread record there and its newest runs (newest first), as that computer answers them. */
   summary(target: RemoteTarget): Promise<{ thread: Record<string, unknown>; runs: Array<Record<string, unknown>> }>
+  /** `git_status` and `git_diff` with a thread there: the Git panel's reads of its checkout, as that computer allows them. */
+  gitStatus?(target: RemoteTarget): Promise<GitStatusSnapshot>
+  gitDiff?(target: RemoteTarget, path: string, staged: boolean): Promise<string>
   wait(target: RemoteTarget, request: { runId?: string; timeoutMs: number; signal?: AbortSignal }): Promise<RemoteWaitResult>
   /** `notify`: the sender asked to be told when its message's work settles; for one held there, once Continue sends it. */
   send(target: RemoteTarget, input: { content: string }, options: { clientRequestId: string; actor: AgentActor; notify?: boolean }): Promise<RemoteSent | RemoteHeld | RemoteUncertain>

@@ -369,6 +369,7 @@ export const PROTOCOL_METHODS = [
   'thread.changesSince',
   'orchestrator.send',
   'orchestrator.sendAccepted',
+  'computers.threadFiles',
   'orchestrator.abort',
   'orchestrator.steer',
   'orchestrator.steerNow',

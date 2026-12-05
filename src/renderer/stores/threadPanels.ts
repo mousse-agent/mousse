@@ -1,13 +1,13 @@
 import type { StateCreator, StoreMutatorIdentifier } from 'zustand'
 import type { MainView } from '../../shared/types'
-import type { PullRequestIdentity } from '../../shared/pullRequests'
+import type { ViewedPullRequest } from '../../shared/pullRequests'
 
 /** The side panel as one thread left it. Older workspaces saved only `open` and `view`. */
 export interface SavedThreadPanel {
   open: boolean
   view: MainView
   openedSurfaceKinds?: MainView[]
-  viewedPullRequest?: PullRequestIdentity | null
+  viewedPullRequest?: ViewedPullRequest | null
 }
 
 export interface ThreadPanelFields {
@@ -17,7 +17,7 @@ export interface ThreadPanelFields {
   mainAreaOpen: boolean
   mainView: MainView
   openedSurfaceKinds: MainView[]
-  viewedPullRequest: PullRequestIdentity | null
+  viewedPullRequest: ViewedPullRequest | null
   /** Each thread's side panel, by thread id. */
   panelByThread: Record<string, SavedThreadPanel>
 }

@@ -1,6 +1,7 @@
 import { NetError, forbiddenReason, type ForbiddenReason, type NodeId } from '../../../shared/net'
 import { terminalOffMessage, type RoutedRefusal } from '../../../shared/bridge/routed'
 import { notUsedMessage } from '../../../shared/bridge/computerErrors'
+import { ROUTED_FILES_KEY } from '../../../shared/bridge/threadFiles'
 import { DomainRpcError } from '../../protocol/domainRegistry'
 import type { ComputerStatus } from '../../../shared/netEngine/computerStatus'
 
@@ -104,9 +105,13 @@ export function computerForbidden(
   })
 }
 
-/** An action the other computer's version does not have: only that action says so. */
+/**
+ * An action the other computer's version does not have: only that action says so. Files on a message (`files`, or a
+ * video in them) are named, since the same message without them still goes.
+ */
 export function computerOutdated(computer: ComputerRef, method: string, key?: string): DomainRpcError {
-  return new DomainRpcError('computer_outdated', `Update Mousse on ${computer.name} to do this.`, {
+  const action = key === ROUTED_FILES_KEY ? 'send it files' : 'do this'
+  return new DomainRpcError('computer_outdated', `Update Mousse on ${computer.name} to ${action}.`, {
     node: computer.node,
     name: computer.name,
     method,
@@ -137,10 +142,14 @@ export function onlyThisComputer(): DomainRpcError {
   return new DomainRpcError('forbidden', 'Only a Mousse window or the command line on this computer can work on another computer.')
 }
 
+/**
+ * A method that stays on the computer it is called on, called with a thread or bot of another computer. A window shows
+ * it as a message (`localOnlyRefusal` in `shared/bridge/computerErrors.ts`), so it names the computer and nothing else.
+ */
 export function notAvailableRemotely(computer: ComputerRef, method: string): DomainRpcError {
   return new DomainRpcError(
     'not_available_remotely',
-    `This cannot be done from another computer. Do it on ${computer.name}.`,
+    `This happens on ${computer.name}, not from here.`,
     { node: computer.node, name: computer.name, method }
   )
 }
