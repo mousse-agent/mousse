@@ -126,8 +126,8 @@ export interface ThreadRouterOptions {
  * Sends a call that names a thread or project of another of the user's computers to the computer that
  * runs it, and brings back what it answers as if this computer had run it.
  *
- * It serves windows only (`gui` connections): the CLI and the agents of this computer never route, so
- * an agent cannot act on another computer's threads through the daemon of this one. A call names its
+ * It serves a person on this computer: a window (`gui`) or the command line (`cli`, `routesForPerson`). The agents of
+ * this computer never route through it, so an agent cannot act on another computer's threads as the person. A call names its
  * computer by qualified ids (`<node>:<thread>`); a call that names two computers, or one and this
  * one, is refused. The call is a row of the routed table, so it reaches only what the owner offers.
  */
@@ -397,8 +397,8 @@ export class ThreadRouter implements ThreadRouterPort {
     for (const [key, value] of Object.entries(given)) {
       if (value === undefined || key === 'node') continue
       if (LOCAL_BINDING_KEYS.includes(key)) continue
-      // A window labels a send `gui`; the owner decides the source of a routed call itself.
-      if (key === 'source' && value === 'gui') continue
+      // A window labels a send `gui` and the command line `cli`; the owner decides the source of a routed call itself.
+      if (key === 'source' && (value === 'gui' || value === 'cli')) continue
       // How many messages the app opens a thread with. A routed thread's snapshot comes from the stream this
       // computer reads (`AttachedThreads.snapshot`), which already holds the newest messages; older ones page in.
       if (key === 'newest' && method === 'thread.snapshot') continue

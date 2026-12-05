@@ -21,6 +21,8 @@ import {
 } from './sigintSemantics'
 import { canUsePiTui, loadPiTui } from './piTui'
 import { alwaysOption, describeApproval, handleApprovalCommand, type PendingApproval } from './approvals'
+import { isQualifiedId } from '../../shared/threadRef'
+import { shortThreadId } from '../../shared/threadSelection'
 
 export interface InteractiveChatOptions {
   client: DaemonClient
@@ -49,7 +51,20 @@ export async function runInteractiveChat(opts: InteractiveChatOptions): Promise<
     threadId = created.thread.id
   }
 
-  await client.request('thread.snapshot', { threadId })
+  // A thread on another computer (`<computer id>:<thread id>`) is kept in view while the session shows it, so its
+  // replies and requests stream here as they do to a window; the lease ends with this connection.
+  let focused: string | null = null
+  const show = async (id: string): Promise<void> => {
+    if (focused && focused !== id) await client.request('threads.focus', { threadId: focused, focused: false }).catch(() => undefined)
+    focused = null
+    if (isQualifiedId(id)) {
+      await client.request('threads.focus', { threadId: id, focused: true })
+      focused = id
+    }
+    await client.request('thread.snapshot', { threadId: id })
+  }
+
+  await show(threadId)
   await client.client.subscribe(0).catch(() => undefined)
 
   const state: InteractiveSessionState = {
@@ -114,8 +129,10 @@ export async function runInteractiveChat(opts: InteractiveChatOptions): Promise<
   }
 
   const listThreads = async (): Promise<Array<{ id: string; name?: string }>> => {
+    // The other computers' threads too, by the ids that select them (`<computer id>:<thread id>`), as a window lists them.
     const res = await client.request<{ threads: { id: string; name?: string }[] }>(
-      'threads.list'
+      'threads.list',
+      { otherComputers: true }
     )
     return res.threads
   }
@@ -195,7 +212,7 @@ export async function runInteractiveChat(opts: InteractiveChatOptions): Promise<
     },
     bindThread: (id: string) => {
       state.threadId = id
-      void client.request('thread.snapshot', { threadId: id })
+      void show(id).catch((err: unknown) => writeLine(`Error: ${err instanceof Error ? err.message : String(err)}`))
     },
     setModelOverride: (override) => {
       state.modelOverride = override
@@ -343,7 +360,7 @@ export async function runInteractiveChat(opts: InteractiveChatOptions): Promise<
   }
 
   if (initialMessage?.trim()) await handleLine(initialMessage.trim())
-  writeLine(`Mousse — thread ${state.threadId?.slice(0, 8)}  /help for commands  Ctrl+C stops; twice exits`)
+  writeLine(`Mousse — thread ${state.threadId ? shortThreadId(state.threadId) : undefined}  /help for commands  Ctrl+C stops; twice exits`)
 
   startReadlinePrompt()
 

@@ -13,6 +13,9 @@ import {
   resolveThreadId
 } from '../mmsContext'
 import { runInteractiveChat } from '../interactive/runInteractive'
+import { isQualifiedId } from '../../shared/threadRef'
+import { shortThreadId } from '../../shared/threadSelection'
+import { waitForRemoteReply, type RemoteReply } from '../remoteReply'
 import { createInterface } from 'readline'
 
 export async function runChat(args: ParsedArgs): Promise<void> {
@@ -70,7 +73,8 @@ export async function runChat(args: ParsedArgs): Promise<void> {
   const ctx = await openMms(globals)
   const client = ctx.client
   const threadId = await resolveThreadId(ctx, globals)
-  await loadOrchestratorThread(ctx, threadId)
+  // A thread on another computer (`<computer id>:<thread id>`) is loaded by that computer when the message reaches it.
+  if (!isQualifiedId(threadId)) await loadOrchestratorThread(ctx, threadId)
 
   const trimmed = message.trim()
 
@@ -149,7 +153,8 @@ export async function runChat(args: ParsedArgs): Promise<void> {
   }
   process.on('SIGINT', onSigInt)
   const requestId = flagString(args.flags, 'request-id') ?? randomUUID()
-  let response: { error?: import('../../shared/errors').AppErrorShape; message?: string; actions?: unknown[]; queued?: boolean; workflowRun?: WorkflowChatRun }
+  let response: { error?: import('../../shared/errors').AppErrorShape; message?: string; actions?: unknown[]; queued?: boolean; workflowRun?: WorkflowChatRun; runId?: string }
+  let remote: RemoteReply | undefined
   try {
     response = await client.request('orchestrator.send', {
       threadId: tid,
@@ -159,6 +164,10 @@ export async function runChat(args: ParsedArgs): Promise<void> {
       clientRequestId: requestId,
       source: 'cli'
     })
+    // A thread on another computer answers once the turn has started there: its reply is waited for there. Ctrl+C
+    // still stops the turn (above), and the wait then ends with how it ended.
+    if (isQualifiedId(tid) && !response.queued && !response.error && !response.message && !response.workflowRun && response.runId)
+      remote = await waitForRemoteReply(client, tid, response.runId, { note: (text) => process.stderr.write(`${text}\n`) })
   } catch (error) {
     await closeMmsContext(ctx)
     if (!message.startsWith('/')) throw error
@@ -182,25 +191,30 @@ export async function runChat(args: ParsedArgs): Promise<void> {
     return
   }
 
+  if (remote?.outdated) process.stderr.write(`Sent. Update Mousse on ${remote.outdated.name} to see its reply here.\n`)
+  if (remote?.fullChars) process.stderr.write(`(The reply is ${remote.fullChars} characters long; the rest is in the thread in Mousse.)\n`)
+  const reply = remote ? remote.text : response.message
+  const error = response.error ?? (remote?.error ? { code: 'run_not_completed', message: remote.error } : undefined)
   writeOutput(
     globals.mode,
     globals.mode === 'json'
       ? {
-          message: response.message,
+          message: reply,
           actions: response.actions,
           queued: response.queued,
-          ...(response.error ? { error: response.error } : {}),
+          ...(error ? { error } : {}),
           requestId,
           threadId: tid,
           source: 'cli'
         }
       : response.queued
-        ? `(queued for thread ${tid.slice(0, 8)}) ${message}`
-        : response.message ?? '',
+        ? `(queued for thread ${shortThreadId(tid)}) ${message}`
+        : reply ?? '',
     (data: unknown) => String(data)
   )
+  if (remote?.error && globals.mode !== 'json') process.stderr.write(`Error: ${remote.error}\n`)
 
-  if (response.error) process.exitCode = 2
+  if (error) process.exitCode = 2
   await closeMmsContext(ctx)
 }
 
