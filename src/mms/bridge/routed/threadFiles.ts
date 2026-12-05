@@ -62,7 +62,29 @@ export function bytesMatchKind(kind: ThreadFileKind, bytes: Buffer): boolean {
       return bytes.length >= 512 && bytes.subarray(257, 262).toString('latin1') === 'ustar'
     case 'text':
       return isText(bytes) && !looksLikeSvg(bytes, true)
+    case 'mp4':
+      return startsWithBox(bytes, ['ftyp'])
+    case 'mov':
+      // Newer QuickTime files start like MP4; older ones with their movie, media data or padding atom.
+      return startsWithBox(bytes, ['ftyp', 'moov', 'mdat', 'wide'])
+    case 'webm':
+      // The EBML header, whose document type says WebM (not another Matroska file).
+      return starts('1a45dfa3') && bytes.subarray(4, 64).includes('webm')
+    case 'ogg':
+      return bytes.subarray(0, 4).toString('latin1') === 'OggS'
   }
+}
+
+/**
+ * Whether `bytes` start with an ISO base media / QuickTime box of one of `types` that fits in the file: a 32-bit
+ * big-endian size of at least its 8-byte header, 1 for a 64-bit size after the type, or 0 for "to the end".
+ */
+function startsWithBox(bytes: Buffer, types: readonly string[]): boolean {
+  if (bytes.length < 8 || !types.includes(bytes.subarray(4, 8).toString('latin1'))) return false
+  const size = bytes.readUInt32BE(0)
+  if (size === 0) return true
+  if (size === 1) return bytes.length >= 16 && bytes.readBigUInt64BE(8) >= 16n && bytes.readBigUInt64BE(8) <= BigInt(bytes.length)
+  return size >= 8 && size <= bytes.length
 }
 
 /** One file of a message as a device sent it, checked: its safe name and its bytes. */

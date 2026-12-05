@@ -119,10 +119,15 @@ A paired phone or computer with chat access can send documents with a thread
 message, not only pictures. `net.info` advertises it as `threadFiles`:
 `{ v: 1, maxFiles: 10, maxBytes: 18874368, extensions: [...] }`, with
 `routed["orchestrator.send"] >= 11` and `routed["queue.enqueue"] >= 4`.
+From `routed["orchestrator.send"] >= 12` and `routed["queue.enqueue"] >= 5`
+the files may also be short videos (`mp4`, `m4v`, `mov`, `webm`, `ogv`), within
+the same limits; there is no streaming. An older computer refuses a video as
+`file_unsupported`.
 The message carries `files: [{ name, data }]` (`data` is base64), inline or
 staged as one value on `routed.send.open` like `images`. Each file is checked by
 its extension and its first bytes (a PDF must start like a PDF, a `.txt` must be
-text, never SVG), written to the thread's attachment folder
+text, never SVG, an `.mp4` must start with an MP4 box that fits in the file, a
+`.webm` must have a WebM header), written to the thread's attachment folder
 (`<temp>/mousse-attachments/<threadId>/<unique>-<name>`, kept a week, as a
 file pasted into the composer here), and named in the message's
 `[Attached files: …]` line, so the thread's agent reads it as a file. Nothing

@@ -3,8 +3,10 @@
  * device may read back (`thread.attachedFile`).
  *
  * Inputs the rules are held to (the rows below):
- * - type by name: on the list (document, text, code, data, archive), off it (program, script host, SVG), no extension
- * - bytes: what the name says, something else under that name (a program as .pdf, binary as .txt, SVG as .xml), empty
+ * - type by name: on the list (document, text, code, data, archive, video), off it (program, script host, SVG, other
+ *   video containers), no extension
+ * - bytes: what the name says, something else under that name (a program as .pdf, binary as .txt, SVG as .xml, a
+ *   program or text as a video, another Matroska file as .webm, a box larger than the file), empty
  * - shape: count 0 / 1 / over the limit, size at / over the limit together, extra keys, bad base64, no name
  * - names: a path in the name, a reserved Windows name, the same name twice
  * - reading: a kept file, in pages; another thread's folder; `..`; a relative path; a file gone; SVG; a hard link
@@ -42,6 +44,33 @@ const TAR = (() => {
 const PROGRAM = Buffer.concat([Buffer.from('MZ'), Buffer.alloc(200, 0)])
 const SVG = Buffer.from('<?xml version="1.0"?>\n<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>')
 const UTF16 = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from('hello, world', 'utf16le')])
+/** An ISO base media / QuickTime box: 32-bit size, type, then its body. */
+const box = (type: string, body: Buffer, size = 8 + body.length) => {
+  const header = Buffer.alloc(8)
+  header.writeUInt32BE(size, 0)
+  header.write(type, 4, 'latin1')
+  return Buffer.concat([header, body])
+}
+const ftyp = (brand: string) => box('ftyp', Buffer.from(`${brand}\0\0\0\0${brand}isom`, 'latin1'))
+const MDAT = box('mdat', Buffer.alloc(64, 7))
+const MP4 = Buffer.concat([ftyp('isom'), MDAT])
+const M4V = Buffer.concat([ftyp('M4V '), MDAT])
+const MOV = Buffer.concat([ftyp('qt  '), MDAT])
+/** A QuickTime file from before `ftyp`: a padding atom, then the media. */
+const OLD_MOV = Buffer.concat([box('wide', Buffer.alloc(0)), MDAT])
+/** An MP4 whose first box has a 64-bit size. */
+const MP4_LARGE = (() => {
+  const header = Buffer.alloc(16)
+  header.writeUInt32BE(1, 0)
+  header.write('ftyp', 4, 'latin1')
+  header.writeBigUInt64BE(32n, 8)
+  return Buffer.concat([header, Buffer.from('isom\0\0\0\0isommp41', 'latin1'), MDAT])
+})()
+/** An EBML header of document type `docType`, then a Segment. */
+const ebml = (docType: string) =>
+  Buffer.concat([Buffer.from('1a45dfa3', 'hex'), Buffer.from([0x80 | (3 + docType.length)]), Buffer.from([0x42, 0x82, 0x80 | docType.length]), Buffer.from(docType, 'latin1'), Buffer.from('18538067', 'hex'), Buffer.alloc(40, 5)])
+const WEBM = ebml('webm')
+const OGV = Buffer.concat([Buffer.from('OggS', 'latin1'), Buffer.from([0, 2]), Buffer.alloc(22, 0), Buffer.from('\x80theora', 'latin1'), Buffer.alloc(40, 4)])
 
 describe('which files a thread takes from another device', () => {
   const taken: Array<[string, Buffer]> = [
@@ -56,7 +85,14 @@ describe('which files a thread takes from another device', () => {
     ['sheet.xls', DOC],
     ['logs.tar', TAR],
     ['logs.tgz', GZIP],
-    ['windows.txt', UTF16]
+    ['windows.txt', UTF16],
+    ['screen.mp4', MP4],
+    ['long.mp4', MP4_LARGE],
+    ['clip.m4v', M4V],
+    ['Screen Recording.mov', MOV],
+    ['old.mov', OLD_MOV],
+    ['capture.webm', WEBM],
+    ['clip.ogv', OGV]
   ]
   for (const [name, bytes] of taken)
     it(`takes ${name}`, () => {
@@ -74,7 +110,17 @@ describe('which files a thread takes from another device', () => {
     ['bytes that are not UTF-8 named as text', 'notes.txt', Buffer.from([0xc3, 0x28, 0x41]), 'file_unsupported'],
     ['SVG named as XML', 'image.xml', SVG, 'file_unsupported'],
     ['a PDF named as a Word file', 'letter.docx', PDF, 'file_unsupported'],
-    ['an empty file', 'empty.txt', Buffer.alloc(0), 'file_unsupported']
+    ['an empty file', 'empty.txt', Buffer.alloc(0), 'file_unsupported'],
+    ['a program named as a video', 'clip.mp4', PROGRAM, 'file_unsupported'],
+    ['text named as a video', 'clip.mov', Buffer.from('not really a movie, just text\n'), 'file_unsupported'],
+    ['a ZIP named as a video', 'clip.m4v', DOCX, 'file_unsupported'],
+    ['an Ogg file named as WebM', 'clip.webm', OGV, 'file_unsupported'],
+    ['a Matroska file that is not WebM', 'clip.webm', ebml('matroska'), 'file_unsupported'],
+    ['an old QuickTime file named as MP4', 'clip.mp4', OLD_MOV, 'file_unsupported'],
+    ['a video whose first box is larger than the file', 'clip.mp4', box('ftyp', Buffer.from('isom'), 4096), 'file_unsupported'],
+    ['a first box shorter than its header', 'clip.mov', box('ftyp', Buffer.from('qt  '), 4), 'file_unsupported'],
+    ['a video container not on the list', 'clip.mkv', ebml('matroska'), 'file_unsupported'],
+    ['an AVI', 'clip.avi', Buffer.concat([Buffer.from('RIFF\0\0\0\0AVI LIST', 'latin1'), Buffer.alloc(40)]), 'file_unsupported']
   ]
   for (const [what, name, bytes, code] of refused)
     it(`refuses ${what}`, () => {
@@ -116,7 +162,7 @@ describe('which files a thread takes from another device', () => {
   it('advertises what it takes', () => {
     const info = threadFilesInfo()
     expect(info).toMatchObject({ v: 1, maxFiles: THREAD_FILES_MAX, maxBytes: THREAD_FILES_MAX_BYTES })
-    expect(info.extensions).toEqual(expect.arrayContaining(['pdf', 'txt', 'md', 'docx', 'xlsx', 'csv', 'json', 'zip']))
+    expect(info.extensions).toEqual(expect.arrayContaining(['pdf', 'txt', 'md', 'docx', 'xlsx', 'csv', 'json', 'zip', 'mp4', 'm4v', 'mov', 'webm', 'ogv']))
     for (const never of ['exe', 'bat', 'cmd', 'msi', 'svg', 'docm', 'lnk', 'dmg', 'app', 'jar']) expect(info.extensions).not.toContain(never)
   })
 })

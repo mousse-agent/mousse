@@ -824,8 +824,8 @@ export class NetService {
           // The version of each bot method a device may call here, so it sends only keys this computer knows (a choice
           // of reach for a bot it makes). Absent: an older computer.
           bots: remoteBotVersions(),
-          // The files a message to a thread here may carry (`files` on `orchestrator.send` version 11): how many, how
-          // large together, and of which types. Absent: an older computer, whose threads take images only.
+          // The files a message to a thread here may carry (`files` on `orchestrator.send` version 11, videos from version
+          // 12): how many, how large together, and of which types. Absent: an older computer, whose threads take images only.
           threadFiles: threadFilesInfo(),
           // `bridge.access.mine` is here, so a refusal of it is a refusal, not an older build.
           access: 1,
