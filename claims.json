@@ -57,6 +57,19 @@
       "expiresAt": "2026-12-05T14:47:35.806Z"
     },
     {
+      "task": "issue-2202-remote-git-tools",
+      "session": "Animatrix-1492a5",
+      "machine": "Animatrix",
+      "branch": "issue-2202-remote-git-tools",
+      "paths": [
+        "src/mms/run/mcp/appTools/projectGit.ts",
+        "src/mms/orchestrator/RemoteLaunchedThreads.ts",
+        "src/mms/run/mcp/appTools/host.ts"
+      ],
+      "claimedAt": "2026-12-05T13:10:57.837Z",
+      "expiresAt": "2026-12-05T15:10:57.837Z"
+    },
+    {
       "task": "issue-2202-window-thread-classification",
       "session": "Animatrix-95c897",
       "machine": "Animatrix",
