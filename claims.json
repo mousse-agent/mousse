@@ -2,18 +2,6 @@
   "version": 1,
   "claims": [
     {
-      "task": "npm-beside-any-node",
-      "session": "Animatrix-641288",
-      "machine": "Animatrix",
-      "branch": "npm-beside-any-node",
-      "paths": [
-        "src/mms/harness/agents/install.ts",
-        "src/mms/harness/env.ts"
-      ],
-      "claimedAt": "2026-12-05T18:33:47.562Z",
-      "expiresAt": "2026-12-05T20:33:47.562Z"
-    },
-    {
       "task": "remote-quick-action-refresh",
       "session": "Animatrix-43aa17",
       "machine": "Animatrix",
