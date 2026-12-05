@@ -852,6 +852,14 @@ export class RoutedClient {
               isBotFileAccessRefusalReason((lateError.details as { reason?: unknown } | undefined)?.reason)
             )
               throw translateNetError(lateError, computer, method, { reasons: true }) ?? lateError
+            // A bot create the computer refused for its model before it made anything, kept with the request there.
+            if (
+              method === 'bots.create' &&
+              lateError instanceof NetError &&
+              lateError.code === 'conflict' &&
+              (lateError.details as { reason?: unknown } | undefined)?.reason === 'model_unavailable'
+            )
+              throw translateNetError(lateError, computer, method, { reasons: true }) ?? lateError
             throw mayHaveHappened(computer, method)
           }
         }
