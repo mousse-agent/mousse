@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ComponentType } from 'react'
 import { Activity, Bell, ChevronDown, ChevronRight, ChevronUp, Clock, Repeat, Stop, Terminal, X } from '../lib/icons'
 import { ProviderIcon } from '../lib/providerIcons'
-import { motionOff, scaleMotionMs, useMotionScale } from '../lib/motion'
+import { scaleMotionMs, useMotionScale } from '../lib/motion'
 import { Turning } from '../lib/turning'
 import { formatElapsed } from '../chat/components/agent-elements/tools/subagent-card-logic'
 import { CopyIconButton } from '../chat/components/agent-elements/tools/copy-icon-button'
@@ -283,6 +283,7 @@ interface BackgroundWorkIslandProps {
 export function BackgroundWorkIsland({ headline, count, lines, firstKey, open, onToggle, onClose, onStopAll, now }: BackgroundWorkIslandProps) {
   const islandRef = useRef<HTMLDivElement>(null)
   const size = useRef<{ open: boolean; width: number; height: number } | null>(null)
+  const resize = useRef<Animation | null>(null)
   const [turn, setTurn] = useState(0)
   const [held, setHeld] = useState(false)
   const [allAgents, setAllAgents] = useState(false)
@@ -303,8 +304,7 @@ export function BackgroundWorkIsland({ headline, count, lines, firstKey, open, o
     return () => window.clearInterval(timer)
   }, [turning])
 
-  // Opening or closing swaps the bar for the list (no pointer-leave reaches the old one), so it is no longer held;
-  // closing folds the subagents and any command shown in full away again.
+  // Opening or closing releases the bar. Closing also folds the subagents and any command shown in full away again.
   useEffect(() => {
     setHeld(false)
     if (!open) {
@@ -313,19 +313,35 @@ export function BackgroundWorkIsland({ headline, count, lines, firstKey, open, o
     }
   }, [open])
 
-  // Opening and closing grow and shrink the capsule from its size before to its size now.
+  // On a quick reversal, start where the capsule is on screen. Cancel the old animation before measuring the new
+  // layout so the old animation's size cannot become the new target.
   useLayoutEffect(() => {
     const island = islandRef.current
     if (!island) return
-    const next = { open, width: island.offsetWidth, height: island.offsetHeight }
     const before = size.current
+    const changed = before && before.open !== open
+    const animation = resize.current
+    const resizing = animation && animation.playState !== 'finished' && animation.playState !== 'idle'
+    if (resizing && !changed && moving) return
+
+    const from = resizing ? { width: island.offsetWidth, height: island.offsetHeight } : before
+    animation?.cancel()
+    resize.current = null
+    const next = { open, width: island.offsetWidth, height: island.offsetHeight }
     size.current = next
-    if (!before || before.open === open || motionOff() || typeof island.animate !== 'function') return
-    island.animate(
-      [{ width: `${before.width}px`, height: `${before.height}px` }, { width: `${next.width}px`, height: `${next.height}px` }],
+    if (!from || !changed || !moving || typeof island.animate !== 'function') return
+
+    const nextAnimation = island.animate(
+      [{ width: `${from.width}px`, height: `${from.height}px` }, { width: `${next.width}px`, height: `${next.height}px` }],
       { duration: scaleMotionMs(480), easing: 'cubic-bezier(0.3, 1.25, 0.5, 1)' }
     )
-    island.firstElementChild?.animate(
+    resize.current = nextAnimation
+    nextAnimation.onfinish = () => {
+      if (resize.current !== nextAnimation) return
+      resize.current = null
+      size.current = { open, width: island.offsetWidth, height: island.offsetHeight }
+    }
+    if (open && !resizing) island.firstElementChild?.animate(
       [{ opacity: 0, filter: 'blur(4px)' }, { opacity: 1, filter: 'blur(0)' }],
       { duration: scaleMotionMs(300), delay: scaleMotionMs(90), easing: 'ease-out', fill: 'backwards' }
     )
@@ -386,7 +402,7 @@ export function BackgroundWorkIsland({ headline, count, lines, firstKey, open, o
       {/* Says a new question to a screen reader, politely; the closed island's turns stay out of it, or every turn would be read. */}
       <span className="sr-only" role="status">{announced}</span>
       <div ref={islandRef} className="bgi" role="group" aria-label="Background work" data-open={open || undefined}>
-        {open ? (
+        {open && (
           <div className="bgi-panel">
             <div className="bgi-head">
               <span className="bgi-count">{count}</span>
@@ -424,8 +440,8 @@ export function BackgroundWorkIsland({ headline, count, lines, firstKey, open, o
               ))}
             </ul>
           </div>
-        ) : (
-          <div className="bgi-closed">
+        )}
+        <div className="bgi-closed" inert={open}>
           <button
             type="button"
             className="bgi-bar"
@@ -464,8 +480,7 @@ export function BackgroundWorkIsland({ headline, count, lines, firstKey, open, o
               <ChevronUp size={14} aria-hidden="true" />
             </button>
           )}
-          </div>
-        )}
+        </div>
       </div>
     </div>
   )
