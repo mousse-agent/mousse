@@ -936,7 +936,8 @@ export class ViewerCaptures {
         capture.resizedFrom = undefined
         capture.shapeUnsure = false
       }
-      capture.latest = { data: shot.data, navigation: { url, page }, width: Math.round(width * scale * ratio), height: Math.round(height * scale * ratio), viewport: { width, height }, at: this.now(), sharp: true, ...this.spot(capture) }
+      // One that places nothing is not the page's settled picture: another still follows it.
+      capture.latest = { data: shot.data, navigation: { url, page }, width: Math.round(width * scale * ratio), height: Math.round(height * scale * ratio), viewport: { width, height }, at: this.now(), sharp: kept, ...this.spot(capture) }
       capture.lastStill = shot
       capture.shownCast = over
       capture.stillAt = capture.behind ? undefined : this.now()
@@ -980,8 +981,9 @@ export class ViewerCaptures {
       await Promise.all([this.readScroll(capture), this.readHits(capture)])
       if (capture.frameSeq !== before || this.captures.get(capture.info.cdpSessionId) !== capture) return
       const { spot: _stillSpot, ...rest } = capture.latest
-      if (capture.latestSize !== (this.options.page?.().seq ?? 0)) capture.latestSize = -1
-      capture.latest = { ...rest, data, navigation: { url, page }, at: this.now(), ...this.spot(capture) }
+      const kept = capture.latestSize === (this.options.page?.().seq ?? 0)
+      if (!kept) capture.latestSize = -1
+      capture.latest = { ...rest, data, navigation: { url, page }, at: this.now(), ...(kept ? {} : { sharp: false }), ...this.spot(capture) }
       capture.lastStill = { data, params: still.params }
       capture.shownCast = capture.lastCast
       capture.stillAt = capture.behind ? undefined : this.now()
