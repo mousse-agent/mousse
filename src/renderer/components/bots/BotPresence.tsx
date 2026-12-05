@@ -10,7 +10,7 @@ import { showBotSideThread } from '../../lib/sideThreadActions'
 import { useBotsStore } from '../../stores/botsStore'
 import { useAppStore } from '../../stores/appStore'
 import { botThreadCount, showBotThreads } from '../../lib/showBotThreads'
-import { unreachedThreadLine, useComputersStore, useSelfNode } from '../../lib/computers'
+import { launchedThreadBlock, useComputersStore, useSelfNode } from '../../lib/computers'
 import { ProviderIcon } from '../../lib/providerIcons'
 import { ThreadModelIcon } from '../ThreadRowDetails'
 import { launchedGroups, launchedLook, presenceOf, stickerOf, type BotStickerKind, type LaunchedTone } from './botChatShape'
@@ -84,7 +84,8 @@ const TONE_ICONS: Record<LaunchedTone, typeof Circle> = { working: CircleDotDash
  * match), its project and when it last changed. The whole row opens the thread. Rows
  * that no longer work are dimmed. A thread the bot keeps out of the sidebar says "Hidden", and has Show in sidebar beside it
  * (the computer that runs the thread shows it: `threads.setHidden` routes there). A thread a bot of another computer
- * started on a computer this one can't reach is listed dimmed, saying so in place of its project, and opens nothing.
+ * started on a computer this one can't reach is listed dimmed, saying so in place of its project, and opens nothing; one
+ * on a further computer opens nothing either until this computer has read its computers (`launchedThreadBlock`).
  * `tooltip: false` (the hover card): no "Open …" tooltip, which would cover the row above.
  */
 export const BotThreadLine = memo(function BotThreadLine({ botId, thread, now, onOpen, tooltip = true }: { botId: string; thread: BotLaunchedThread; now: number; onOpen(): void; tooltip?: boolean }) {
@@ -94,7 +95,8 @@ export const BotThreadLine = memo(function BotThreadLine({ botId, thread, now, o
   const [showing, setShowing] = useState(false)
   const refMenu = useThreadRefMenu(thread.threadId)
   const modelThread = useAppStore((s) => s.threads.find((row) => row.id === thread.threadId))
-  const away = useComputersStore((s) => unreachedThreadLine(thread.threadId, botId, s, thread.computer))
+  const blocked = useComputersStore((s) => launchedThreadBlock(thread, botId, s))
+  const away = blocked || undefined
   const fallback = <span className="threads-sidebar-model-icon" role="img" aria-label="Unknown provider">
     <ProviderIcon providerId="" size={12} />
   </span>
@@ -104,10 +106,10 @@ export const BotThreadLine = memo(function BotThreadLine({ botId, thread, now, o
     ...(ago ? [`updated ${ago}`] : [])
   ]
   return <li className="bot-thread-item">
-    <button type="button" className="bot-thread-line" data-tone={tone} data-hidden={thread.hidden || undefined} data-away={away ? true : undefined} aria-disabled={away ? true : undefined} data-nav
-      title={tooltip && !away ? `Open ${thread.title}` : undefined}
+    <button type="button" className="bot-thread-line" data-tone={tone} data-hidden={thread.hidden || undefined} data-away={away ? true : undefined} aria-disabled={blocked !== undefined || undefined} data-nav
+      title={tooltip && blocked === undefined ? `Open ${thread.title}` : undefined}
       onClick={(event) => {
-        if (away) return
+        if (blocked !== undefined) return
         onOpen()
         if (!showBotSideThread(botId, thread.threadId, event)) void openBotThread(botId, thread.threadId)
       }} {...refMenu.bind}>
@@ -118,7 +120,7 @@ export const BotThreadLine = memo(function BotThreadLine({ botId, thread, now, o
       </span>
       <span className="bot-thread-meta">{meta.map((part, index) => <Fragment key={index}>{index > 0 && ' · '}{part}</Fragment>)}</span>
     </button>
-    {thread.hidden && !away && <button type="button" className="bot-thread-show" data-nav aria-label={`Show ${thread.title} in sidebar`} title="Show in sidebar" disabled={showing}
+    {thread.hidden && blocked === undefined && <button type="button" className="bot-thread-show" data-nav aria-label={`Show ${thread.title} in sidebar`} title="Show in sidebar" disabled={showing}
       onClick={() => { setShowing(true); void setThreadHidden(thread.threadId, false).finally(() => setShowing(false)) }}>
       <Eye size={13} aria-hidden />
     </button>}

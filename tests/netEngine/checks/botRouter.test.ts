@@ -710,8 +710,9 @@ describe('a window’s calls about a bot of another computer', () => {
       const detail = get(botId)
       return { ...detail, summary: { ...detail.summary, threads } }
     })
-    const ids = (listed: Array<{ threadId: string }> | undefined) => listed?.map((thread) => thread.threadId)
-    const expected = [qualifyId(ownerOnViewer, 'here'), qualifyId(studioOnViewer, 's1'), 'mine', qualifyId(unpaired, 'far')]
+    // Its id, and `!` for a row marked unreached: shown in the window, never opened or read there.
+    const ids = (listed: Array<{ threadId: string; unreached?: true }> | undefined) => listed?.map((thread) => `${thread.threadId}${thread.unreached ? '!' : ''}`)
+    const expected = [qualifyId(ownerOnViewer, 'here'), qualifyId(studioOnViewer, 's1'), 'mine', `${qualifyId(unpaired, 'far')}!`]
     try {
       const { summary } = await viewer.dispatch('bots.get', { botId: q })
       expect(ids(summary.threads)).toEqual(expected)

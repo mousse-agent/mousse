@@ -371,6 +371,12 @@ export interface BotLaunchedThread {
    * (`qualifyBotResult`). Absent for a computer paired on the first networking, whose node id is the same everywhere.
    */
   computerKey?: string
+  /**
+   * Set by the router of a computer that reads the bot from another one: the thread is on a computer it can't name (its
+   * `computerKey` matches none of its own), so `threadId` keeps the bot's computer's id for it. It is shown, never
+   * opened, read or answered from here.
+   */
+  unreached?: true
 }
 
 /**

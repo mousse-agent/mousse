@@ -10,7 +10,7 @@ import {
 } from '../../chat/components/agent-elements/tools/permission-request'
 import { personalBotsEvents } from '../../services/personalBotsClient'
 import { useAppStore } from '../../stores/appStore'
-import { unreachedThreadLine, useComputersStore } from '../../lib/computers'
+import { launchedThreadBlock, useComputersStore } from '../../lib/computers'
 
 interface Worker {
   threadId: string
@@ -19,7 +19,8 @@ interface Worker {
 
 /**
  * Read through the same owner route as an open thread, including for a worker on another computer. A worker on a
- * computer this one can't reach (one a bot of another computer started there) has nothing to answer from here.
+ * computer this one can't reach (one a bot of another computer started there) has nothing to answer from here, and one
+ * on a further computer is not read until this computer has read its computers (`launchedThreadBlock`).
  */
 export function BotThreadApprovals({ botId, threads }: { botId: string; threads: readonly BotLaunchedThread[] }) {
   const inventory = useAppStore((state) => state.threads)
@@ -30,7 +31,7 @@ export function BotThreadApprovals({ botId, threads }: { botId: string; threads:
     const below = subagentDescendantsIn(inventory)
     const byId = new Map(inventory.map((thread) => [thread.id, thread]))
     for (const thread of threads) {
-      if (unreachedThreadLine(thread.threadId, botId, computers)) continue
+      if (launchedThreadBlock(thread, botId, computers) !== undefined) continue
       if (thread.status === 'needs_input' || activity[thread.threadId] === 'awaiting_input') workers.set(thread.threadId, thread)
       for (const id of below(thread.threadId)) {
         const child = byId.get(id)

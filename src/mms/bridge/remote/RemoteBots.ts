@@ -640,6 +640,22 @@ export function phoneBotSummary(bot: BotSummary): BotSummary {
   return { ...summary, threads: here, stateText }
 }
 
+/**
+ * An answer about a bot as a phone gets it: each bot in it (`summary`, `bot`) as a phone's lists carry it
+ * (`phoneBotSummary`). Anything else stays as it is.
+ */
+export function phoneBotResult(result: unknown): unknown {
+  if (!result || typeof result !== 'object' || Array.isArray(result)) return result
+  const record = result as Record<string, unknown>
+  const isBot = (value: unknown): value is BotSummary => !!value && typeof value === 'object' && Array.isArray((value as BotSummary).threads)
+  if (!isBot(record.summary) && !isBot(record.bot)) return result
+  return {
+    ...record,
+    ...(isBot(record.summary) ? { summary: phoneBotSummary(record.summary) } : {}),
+    ...(isBot(record.bot) ? { bot: phoneBotSummary(record.bot) } : {})
+  }
+}
+
 /** About a bot as another device sees it. */
 export function remoteBotDetail(detail: BotDetail): BotDetail {
   return { ...detail, summary: remoteBotSummary(detail.summary) }
@@ -931,7 +947,7 @@ export function remoteBotMethods(options: {
    * gate a computer named but not calling (a thread message's `from`) passes, as a bot turn held to it does: not blocked
    * here, still on the account, reaching the bot; without it only the bot level and the bot's Devices are checked.
    */
-  reach?: Pick<BotReachPort, 'canReach' | 'level'> & Partial<Pick<BotReachPort, 'hiddenFor' | 'turnLimit'>>
+  reach?: Pick<BotReachPort, 'canReach' | 'level'> & Partial<Pick<BotReachPort, 'hiddenFor' | 'turnLimit' | 'isPhone'>>
   /**
    * A bot a device just made: it is kept within reach of that device (its choice gains the device), so the device is not
    * locked out of what it made. A bot with a choice of its own saved (asked for at creation, or set since) is left as it
@@ -1056,6 +1072,13 @@ export function remoteBotMethods(options: {
    * One remote row. Every way in (admission, a new call's check, the run, a saved result's lookup) passes the gate with
    * this row's level; `firstCheck` (`first`) adds a check for a new call only, after the gate.
    */
+  const phone = (context: RpcContext): boolean => {
+    try {
+      return options.reach?.isPhone?.(context.caller.node) === true
+    } catch {
+      return false
+    }
+  }
   const method = (
     name: RemoteBotMethod,
     handle: (p: Record<string, unknown>, port: RemoteBotsPort, context: RpcContext) => Promise<unknown>,
@@ -1089,15 +1112,17 @@ export function remoteBotMethods(options: {
         reachable(p.botId, context)
         remember(context.execution, p.botId)
       }
+      // A phone gets a bot as its lists carry it, in every answer (`phoneBotResult`).
+      const shown = (result: unknown): unknown => (phone(context) ? phoneBotResult(result) : result)
       // A read refuses plainly whatever happens; a change refused after it started is reported as it is.
       if (!REMOTE_BOT_METHODS[name].mutating) {
         try {
-          return await handle(p, port, context)
+          return shown(await handle(p, port, context))
         } catch (error) {
           refusal(error)
         }
       }
-      return handle(p, port, context)
+      return shown(await handle(p, port, context))
     }
   })
   /** For a new call only (a retry of one that went through gets its saved result): `check` refuses plainly. */

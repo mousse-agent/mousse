@@ -29,7 +29,7 @@ import {
 import { MmsListsSource, type ListsServices } from '../../../../src/mms/bridge/remote/MmsListsSource'
 import { BotStaging, stagedFileLost } from '../../../../src/mms/bridge/remote/botStaging'
 import { devicePictureFiles, looksLikeSvg, openInside } from '../../../../src/mms/bridge/remote/botFiles'
-import { botStreamSource, type BotStreamsBotsPort } from '../../../../src/mms/bridge/remote/BotStreamSources'
+import { botsFeedSource, botStreamSource, type BotStreamsBotsPort, type BotStreamsServices } from '../../../../src/mms/bridge/remote/BotStreamSources'
 import { pictureInfos } from '../../../../src/mms/pictures/PictureInfos'
 import { isSvgName } from '../../../../src/shared/bots/personal/remoteFiles'
 import type { BotChatMessage, BotLaunchedThread, BotSummary } from '../../../../src/shared/bots/personal/chat'
@@ -363,6 +363,29 @@ describe('what a phone sees of a bot', () => {
     expect(phone.threads?.map((listed) => listed.threadId)).toEqual(['here'])
     expect(phone.stateText).toBe('Managing Here')
     expect(phoneBotSummary({ ...summary, threads: [thread('here', 'Here')] }).stateText).toBe('Managing 2 threads: Here, There')
+  })
+
+  it('a phone gets the bot as its lists carry it, in a direct answer and in its feed; a computer gets every thread', async () => {
+    const thread = (threadId: string, title: string): BotLaunchedThread => ({ threadId, title, status: 'running', startedAt: at, updatedAt: at })
+    const far = qualifyId(newId('node'), 'far')
+    const summary = { id: BOT, name: 'Penny', state: 'working', stateText: 'Managing 2 threads', threads: [thread('here', 'Here'), { ...thread(far, 'There'), computer: 'Studio', computerKey: 'ab'.repeat(32) }] } as BotSummary
+    const reach = { canReach: () => true, level: () => 'use' as const, hiddenFor: () => undefined, isPhone: (node: string) => node === 'phone' }
+    const phone = { caller: { node: 'phone', user: 'u' } } as unknown as RpcContext
+    const ids = (bot: { threads?: BotLaunchedThread[] }) => bot.threads?.map((listed) => listed.threadId)
+    const methods = remoteBotMethods({ bots: () => ({ get: () => ({ summary }), pause: () => ({ bot: summary }) }) as unknown as RemoteBotsPort, reach })
+    expect(ids(((await call(methods, 'bots.get', { botId: BOT }, phone)) as { summary: BotSummary }).summary)).toEqual(['here'])
+    expect(ids(((await call(methods, 'bots.get', { botId: BOT })) as { summary: BotSummary }).summary)).toEqual(['here', far])
+    const feed = (reader: string) => {
+      const services = {
+        personalBots: { service: { list: () => ({ bots: [summary] }) }, feedTelling: () => ({ readSeq: 0 }), liveActivity: () => undefined },
+        botReach: reach
+      } as unknown as BotStreamsServices
+      const snapshot = botsFeedSource(services, reader).snapshot()
+      return (typeof snapshot === 'string' ? JSON.parse(snapshot) : JSON.parse(JSON.stringify(snapshot))) as { bots: BotSummary[] }
+    }
+    expect(ids(feed('phone').bots[0]!)).toEqual(['here'])
+    expect(JSON.stringify(feed('phone'))).not.toContain('computerKey')
+    expect(ids(feed('nod_computer').bots[0]!)).toEqual(['here', far])
   })
 
   it('a page fits one reply: the newest messages, the older ones on the next page', async () => {

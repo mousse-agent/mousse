@@ -26,8 +26,8 @@ export interface BotIdsHere {
  * computer under qualified ids (`<node>:<id>`), so a window keys the bot by the same ref it called it by and opens its
  * threads on that computer. A thread the bot started on a further computer comes named by the bot's computer's own id
  * for that computer: with that computer's helper identity (`computerKey`, the new networking, whose node ids are each
- * computer's own) it is named by this computer's id for it, by its plain id when it is this computer, and stays as it
- * came when this computer does not pair with it; without one (the first networking, whose node ids are the same
+ * computer's own) it is named by this computer's id for it, by its plain id when it is this computer, and otherwise
+ * keeps the id it came with, marked `unreached` (nothing guessed: the window shows it and never calls it); without one (the first networking, whose node ids are the same
  * everywhere) it keeps its node, and one of this computer (`self`) is named by its plain id. The key itself stays
  * here. Every other id (a message, an ask, a reply) is the bot's own and stays as it is: it is only ever sent back to
  * the same bot.
@@ -52,18 +52,25 @@ function qualify(at: Context, value: unknown, key: string, depth: number): unkno
   for (const [name, inner] of Object.entries(value)) {
     if (TEXT_KEYS.has(name)) out[name] = inner
     else if (name === 'computerKey' && typeof inner === 'string') continue
-    else if (name === 'threadId' && typeof value.computerKey === 'string') out[name] = furtherThread(at, inner, value.computerKey)
+    else if (name === 'threadId' && typeof value.computerKey === 'string') {
+      const named = furtherThread(at, inner, value.computerKey)
+      out[name] = named ?? inner
+      if (named === undefined) out.unreached = true
+    }
     else if (name === 'id' && BOT_OBJECTS.has(key) && typeof inner === 'string' && inner && !isQualifiedId(inner)) out[name] = qualifyId(at.node, inner)
     else out[name] = qualify(at, inner, name, depth + 1)
   }
   return out
 }
 
-/** A thread on a further computer, named by the bot's computer's id for it, as this computer names it. */
+/**
+ * A thread on a further computer, named by the bot's computer's id for it, as this computer names it; undefined when
+ * this computer can't tell which of its computers that is.
+ */
 function furtherThread(at: Context, threadId: unknown, computerKey: string): unknown {
   const qualified = parseQualifiedId(threadId)
   if (!qualified) return qualify(at, threadId, 'threadId', 0)
   const here = at.computerOf?.(computerKey)
   if (here === 'self') return qualified.id
-  return here ? qualifyId(here, qualified.id) : threadId
+  return here ? qualifyId(here, qualified.id) : undefined
 }
