@@ -597,12 +597,11 @@ describe('a routed call runs as a person on another computer', () => {
   it('is refused the things only a window of this computer may do', async () => {
     const { call, f } = await owner()
     // Nothing for a local window is reachable: not routed, so not registered. A thread browser's pictures go on a view
-    // stream of their own, never a call, and its file chooser is this computer's dialog.
+    // stream of their own, never a call (the files a page asks for are a routed row: threadBrowserFiles.test.ts).
     for (const method of [
       'files.writeDirect',
       'files.root',
-      'browser.view.watch',
-      'browser.view.files'
+      'browser.view.watch'
     ])
       await expect(
         f

@@ -1,7 +1,7 @@
 /**
  * A window's calls about the browser of a thread on another computer (issue #2706): its watch opens a view stream of
  * its own there (never a call), its state, hold and input go as routed rows, and a computer with an older Mousse is
- * said to need an update before anything is opened.
+ * said to need an update before anything is opened. Files for a page there go as a row too, after the same check.
  */
 import { describe, expect, it, vi } from 'vitest'
 import { ThreadRouter } from '../../../../src/mms/bridge/routed/ThreadRouter'
@@ -67,6 +67,21 @@ describe('the browser of a thread on another computer', () => {
       [NODE, 'browser.view.get', { threadId: 't1', viewId: 'view-1' }],
       [NODE, 'browser.view.hold', { threadId: 't1', viewId: 'view-1', request: { op: 'take', platform: 'other' } }],
       [NODE, 'browser.view.send', { threadId: 't1', viewId: 'view-1', holdId: 'hold_1', inputs: [{ seq: 1, input: { kind: 'type', text: 'hi' } }] }]
+    ])
+  })
+
+  it('sends files for a page there as a row, and to a computer with an older Mousse says to update it, uploading nothing', async () => {
+    const files = { threadId: qualifyId(NODE, 't1'), viewId: 'view-1', holdId: 'hold_1', files: [{ name: 'note.txt', data: 'aGk=' }] }
+    const older = router({ 'browser.view.get': 1 })
+    await expect(older.routed.dispatch(window, 'browser.view.files', files)).rejects.toMatchObject({
+      code: 'computer_outdated',
+      message: 'Update Mousse on Studio to give its pages files.'
+    })
+    expect(older.call).not.toHaveBeenCalled()
+    const newer = router({ 'browser.view.get': 1, 'browser.view.files': 2 })
+    await newer.routed.dispatch(window, 'browser.view.files', files)
+    expect(newer.call.mock.calls.map(([node, method, params]) => [node, method, params])).toEqual([
+      [NODE, 'browser.view.files', { threadId: 't1', viewId: 'view-1', holdId: 'hold_1', files: [{ name: 'note.txt', data: 'aGk=' }] }]
     ])
   })
 })
