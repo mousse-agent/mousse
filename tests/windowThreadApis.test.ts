@@ -135,7 +135,9 @@ const ARGS: Readonly<Record<string, (thread: string) => unknown[]>> = {
   'browser.chooseViewFiles': (thread) => [{ threadId: thread, viewId: 'view-1', holdId: 'hold_1', multiple: false }],
   // A file in the thread's attachment folder there: main takes no other path for it.
   'threads.attachedFile': (thread) => [thread, ATTACHED],
-  'threads.attachedFileMedia': (thread) => [thread, ATTACHED],
+  // Only a video streams.
+  'threads.attachedFileMedia': (thread) => [thread, '/tmp/mousse-attachments/thread-1/1a2b3c4d-clip.mp4'],
+  'threads.handedFileMedia': (thread) => [thread, 'message-1', 'file-1', '/work/clip.mp4'],
   'threads.saveAttachedFile': (thread) => [thread, ATTACHED, 'notes.txt']
 }
 
