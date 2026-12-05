@@ -7,9 +7,10 @@
  * - bytes: what the name says, something else under that name (a program as .pdf, binary as .txt, SVG as .xml), empty
  * - shape: count 0 / 1 / over the limit, size at / over the limit together, extra keys, bad base64, no name
  * - names: a path in the name, a reserved Windows name, the same name twice
- * - reading: a kept file, in pages; another thread's folder; `..`; a relative path; a file gone; SVG; a hard link
+ * - reading: a kept file, in pages; another thread's folder; `..`; a relative path; a file gone; SVG; a hard link;
+ *   size at / over 25 MiB (a bot's file may be larger; a thread's stays at that)
  */
-import { linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
+import { linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, truncateSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -172,6 +173,17 @@ describe('which a device may read back', () => {
     expect(first).toMatchObject({ name: 'big.txt', mime: 'text/plain', size: big.length, offset: 0 })
     const second = await readThreadFilePage('t1', entry!.path, REMOTE_BOT_FILE_PAGE_BYTES, at)
     expect(Buffer.concat([Buffer.from(first.dataB64, 'base64'), Buffer.from(second.dataB64, 'base64')]).equals(big)).toBe(true)
+  })
+
+  it('reads a file of up to 25 MiB, not the larger files a bot of another computer takes', async () => {
+    const at = root()
+    mkdirSync(join(at, 't1'))
+    const path = join(at, 't1', 'clip.mov')
+    writeFileSync(path, '')
+    truncateSync(path, 25 * 1024 * 1024)
+    expect(await readThreadFilePage('t1', path, 0, at)).toMatchObject({ size: 25 * 1024 * 1024, offset: 0 })
+    truncateSync(path, 25 * 1024 * 1024 + 1)
+    await expect(readThreadFilePage('t1', path, 0, at)).rejects.toMatchObject({ code: 'file_too_large' })
   })
 
   it('reads nothing outside the thread’s own folder', async () => {

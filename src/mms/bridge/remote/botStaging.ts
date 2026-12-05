@@ -8,11 +8,11 @@ import {
   BOT_STAGE_PART_BYTES,
   BOT_STAGE_TOTAL_BYTES,
   BOT_STAGE_TTL_MS,
-  REMOTE_BOT_FILE_BYTES
+  REMOTE_BOT_LARGE_FILE_BYTES
 } from '../../../shared/bots/personal/remoteFiles'
 
 export interface BotStagingLimits {
-  /** One file. Default `REMOTE_BOT_FILE_BYTES`. */
+  /** One file. Default `REMOTE_BOT_LARGE_FILE_BYTES`. */
   file?: number
   /** Files one device holds at once. Default `BOT_STAGE_CALLER_FILES`. */
   callerFiles?: number
@@ -89,7 +89,7 @@ export function stagedFileLost(where: {
  * uses them. They are written in the staging area here, never in the bot's files folder; the message copies each into
  * that folder (`copyBotAttachments`) and the staged file goes.
  *
- * Limits are named defaults: one file `REMOTE_BOT_FILE_BYTES`; per device `BOT_STAGE_CALLER_FILES` files and
+ * Limits are named defaults: one file `REMOTE_BOT_LARGE_FILE_BYTES`; per device `BOT_STAGE_CALLER_FILES` files and
  * `BOT_STAGE_CALLER_BYTES`; in all `BOT_STAGE_TOTAL_BYTES`; an unused file goes after `BOT_STAGE_TTL_MS`. A file
  * counts its whole declared size from its first part. Kept in memory: a restart forgets them, and a device sends
  * again. Each run writes in a folder of its own; what earlier runs left is removed in the background after the start
@@ -116,7 +116,7 @@ export class BotStaging {
   private get limits(): Required<Omit<BotStagingLimits, 'sweepMs' | 'tidyDelayMs'>> {
     const given = this.options.limits ?? {}
     return {
-      file: given.file ?? REMOTE_BOT_FILE_BYTES,
+      file: given.file ?? REMOTE_BOT_LARGE_FILE_BYTES,
       callerFiles: given.callerFiles ?? BOT_STAGE_CALLER_FILES,
       callerBytes: given.callerBytes ?? BOT_STAGE_CALLER_BYTES,
       totalBytes: given.totalBytes ?? BOT_STAGE_TOTAL_BYTES,

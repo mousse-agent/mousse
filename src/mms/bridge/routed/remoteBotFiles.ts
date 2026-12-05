@@ -4,7 +4,7 @@ import { copyFile, mkdir, open, readdir, readFile, rename, rm, stat, utimes, wri
 import { basename, join, sep } from 'node:path'
 import type { NodeId } from '../../../shared/net'
 import { attachmentFileName } from '../../../shared/bots/personal/attachments'
-import { REMOTE_BOT_FILE_BYTES, isBotFileRef, isSvgName } from '../../../shared/bots/personal/remoteFiles'
+import { REMOTE_BOT_FILE_BYTES, REMOTE_BOT_LARGE_FILE_BYTES, isBotFileRef, isSvgName } from '../../../shared/bots/personal/remoteFiles'
 import { DomainRpcError } from '../../protocol/domainRegistry'
 import { isUnreachedCode } from '../../../shared/bridge/computerErrors'
 import { looksLikeSvg, remoteFileType, sniffImage } from '../remote/botFiles'
@@ -694,7 +694,7 @@ export class RemoteBotFiles {
 
   private async page(node: NodeId, botId: string, ref: string, offset: number, signal?: AbortSignal, ask?: RemoteFileAsk): Promise<RemoteFilePage> {
     const page = await this.options.read(node, botId, ref, offset, signal, ask)
-    if (!isPage(page) || page.offset !== offset || page.size < 0 || page.size > REMOTE_BOT_FILE_BYTES) throw unreadable()
+    if (!isPage(page) || page.offset !== offset || page.size < 0 || page.size > REMOTE_BOT_LARGE_FILE_BYTES) throw unreadable()
     return page
   }
 

@@ -22,6 +22,7 @@ import {
 } from '../../../shared/bridge/routed'
 import { qualifyRoutedResult } from '../../../shared/bridge/routedIds'
 import { isBotFileAccessRefusalReason } from '../../../shared/bots/personal/fileAccess'
+import { REMOTE_BOT_LARGE_FILE_BYTES } from '../../../shared/bots/personal/remoteFiles'
 import { engineLimits } from '../../netEngine/limits'
 import type { ComputerStatus } from '../../../shared/netEngine/computerStatus'
 import type { BridgeClient } from '../peers'
@@ -521,7 +522,9 @@ export class RoutedClient {
           )
         })
       },
-      asked
+      asked,
+      // As large as a file attached there; the router sends a file over 25 MiB only to a computer that takes it.
+      { item: REMOTE_BOT_LARGE_FILE_BYTES }
     )
     return reply.ok ? reply.result : undefined
   }

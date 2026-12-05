@@ -159,6 +159,8 @@ export interface BotFilePageAsk {
   width?: number
   /** Its first page says what the picture is (`info`). */
   describe?: boolean
+  /** The largest file read. Default `REMOTE_BOT_FILE_BYTES`, a thread's file; a bot's may be `REMOTE_BOT_LARGE_FILE_BYTES`. */
+  limit?: number
 }
 
 const gone = (): never => {
@@ -279,7 +281,7 @@ export const NO_PICTURE_FILES: PictureFiles = { file: async () => undefined, kno
 
 /**
  * A page of the file at `ref` inside `folder` (a bot's files folder), for another device, opened only through
- * `openBotFile`. Never SVG, by name or by content (`looksLikeSvg`); at most `REMOTE_BOT_FILE_BYTES`; read in pages of
+ * `openBotFile`. Never SVG, by name or by content (`looksLikeSvg`); at most `ask.limit`; read in pages of
  * `REMOTE_BOT_FILE_PAGE_BYTES` from `offset`. Its description and its drawing smaller are read from the same open file.
  */
 export async function readBotFilePage(folder: string, ref: string, offset = 0, ask: BotFilePageAsk = {}): Promise<BotFilePage> {
@@ -290,7 +292,7 @@ export async function readBotFilePage(folder: string, ref: string, offset = 0, a
   }
   const { handle, size, name } = opened
   try {
-    if (size > REMOTE_BOT_FILE_BYTES) throw new NetError('too_large', `${name} is too large to open here. Open it on the computer.`)
+    if (size > (ask.limit ?? REMOTE_BOT_FILE_BYTES)) throw new NetError('too_large', `${name} is too large to open here. Open it on the computer.`)
     if (offset > size) throw new NetError('bad_request')
     const head = Buffer.alloc(Math.min(SVG_SNIFF_BYTES, size))
     if (head.length) await handle.read(head, 0, head.length, 0)
