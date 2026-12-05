@@ -22,6 +22,8 @@ import { CommandRejection } from '../../run/db/RunStoreError'
 import { cleanRemoteSenderTitle } from '../../run/mcp/appTools/agentMessage'
 import type { AgentActor } from '../../run/types'
 import type { AgentReach, SqliteNodePolicy } from '../../net/store/nodePolicy'
+import { jobSharedWithComputers, privateThreadOf } from '../../automations/sharedAutomations'
+import { refuseAboveDeviceLimit } from '../../scheduled/deviceLimit'
 
 /**
  * The owner side of a routed call another computer marked as an agent's (`ROUTED_AGENT_KEY`, issue #1160).
@@ -386,15 +388,21 @@ export class RemoteAgentCalls {
         : method === 'scheduled.update'
           ? { ...(params.patch as Record<string, unknown>), jobId }
           : { jobId, ...(method === 'scheduled.pause' && params.reason !== undefined ? { reason: params.reason } : {}) }
-    return this.deps.services.orchestrator.scheduleForRemoteAgent(SCHEDULE_TOOLS[method]!, args, {
+    const { services } = this.deps
+    const isPrivate = privateThreadOf(services.threads)
+    return services.orchestrator.scheduleForRemoteAgent(SCHEDULE_TOOLS[method]!, args, {
       node: call.node,
       mark: call.mark,
       mode,
       actor: this.actor(call, mode, 1),
       checkThread: (threadId) => {
-        const thread = this.deps.services.threads.getThread(threadId)
+        const thread = services.threads.getThread(threadId)
         if (thread) this.assertReach(thread, call.node, reach)
-      }
+      },
+      // What another computer sees of the jobs here, as a person's routed list does.
+      shares: (job) => jobSharedWithComputers(job, isPrivate),
+      // A job it starts runs no wider than this computer lets that device run, as a person's Run now from it.
+      checkStart: (job) => refuseAboveDeviceLimit(services, policy.maxPermissionMode, job)
     })
   }
 

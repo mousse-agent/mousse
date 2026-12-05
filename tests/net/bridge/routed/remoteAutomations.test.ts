@@ -10,7 +10,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { dispatchMethod } from '../../../../src/mms/protocol/handlers'
 import { NetError } from '../../../../src/shared/net'
 import { writeTriggerPayload } from '../../../../src/mms/scheduled/webhookFiles'
-import { RemoteAutomations } from '../../../../src/mms/bridge/routed/remoteAutomations'
+import { qualifyAutomationIndex, RemoteAutomations } from '../../../../src/mms/bridge/routed/remoteAutomations'
 import type { NodeId } from '../../../../src/shared/net'
 import { cleanupAll, linked } from './routerFixture'
 
@@ -339,6 +339,24 @@ describe('which actions another computer needs an update for', () => {
     expect(part!.computer.needsUpdateFor).toBeUndefined()
     expect(seen[0]!.aborted).toBe(true)
   }, 10_000)
+})
+
+describe('a job another computer lists', () => {
+  it('names the thread that made it here by its plain id when an agent here made it, and qualifies any other', () => {
+    const OWNER = 'nod_2krtd6ys9dh640r0dyjtj9vrr4'
+    const SELF = 'nod_1a4cd1v08sdk6g5ds021e4qk34'
+    const { jobs } = qualifyAutomationIndex(OWNER, SELF, {
+      items: [],
+      jobs: [
+        { id: 'job-1', createdBy: { threadId: `${SELF}:thread-1`, node: SELF } },
+        { id: 'job-2', createdBy: { threadId: 'thread-2' } }
+      ]
+    } as never)
+    expect(jobs.map((job) => [job.id, job.createdBy?.threadId])).toEqual([
+      [`${OWNER}:job-1`, 'thread-1'],
+      [`${OWNER}:job-2`, `${OWNER}:thread-2`]
+    ])
+  })
 })
 
 describe('the merged list', () => {

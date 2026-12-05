@@ -1646,12 +1646,23 @@ export class OrchestratorService extends EventEmitter {
    * A schedule tool an agent on another computer runs on this profile's jobs (a marked `scheduled.*` call,
    * `remoteAgent.ts`): this computer's own schedule tools, with the rules an agent here has. Its jobs are filed under its
    * thread there (qualified) and record that computer (`createdBy.node`); each runs no wider than `mode`, the sender's
-   * mode narrowed to the limit this computer set for its device. A refusal is thrown with the tool's own words.
+   * mode narrowed to the limit this computer set for its device. It sees only the jobs this computer shares with that
+   * computer (`shares`), and a job it starts is checked first (`checkStart`). A new job needs the call's clientRequestId
+   * (the calling computer always sends one, its tool call's id when the agent gave none), so two creates never read as
+   * one. A refusal is thrown with the tool's own words.
    */
   async scheduleForRemoteAgent(
     tool: string,
     args: Record<string, unknown>,
-    from: { node: string; mark: RoutedAgentMark; mode: PermissionMode; actor: AgentActor; checkThread: (threadId: string, why: 'bind' | 'run') => void }
+    from: {
+      node: string
+      mark: RoutedAgentMark
+      mode: PermissionMode
+      actor: AgentActor
+      checkThread: (threadId: string, why: 'bind' | 'run') => void
+      shares: (job: ScheduledJob) => boolean
+      checkStart: (job: ScheduledJob) => void
+    }
   ): Promise<unknown> {
     const owner = qualifyId(from.node, from.mark.thread)
     const caller: JobCaller = {
@@ -1663,9 +1674,16 @@ export class OrchestratorService extends EventEmitter {
       private: false,
       limits: () => ({ permissionCeiling: from.mode }),
       checkThread: from.checkThread,
+      shares: from.shares,
+      checkStart: from.checkStart,
       record: () => undefined,
       actor: from.actor,
-      requestId: (given) => (typeof given.clientRequestId === 'string' && given.clientRequestId ? given.clientRequestId : `${from.mark.run}:${typeof given.jobId === 'string' ? given.jobId : ''}`)
+      requestId: (given) => {
+        if (typeof given.clientRequestId === 'string' && given.clientRequestId) return given.clientRequestId
+        // A removal is keyed by its job; a new job has nothing of its own to key on.
+        if (typeof given.jobId === 'string' && given.jobId) return `${from.mark.run}:${given.jobId}`
+        throw new Error('clientRequestId is required for a job made from another computer.')
+      }
     }
     this.scheduleToolHost ??= this.mcpToolHost()
     let outcome: Awaited<ReturnType<typeof runScheduleTool>>

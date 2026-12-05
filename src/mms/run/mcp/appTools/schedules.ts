@@ -5,7 +5,7 @@ import { AGENT_JOB_LIMIT_DEFAULTS, type AgentJobLimits } from '../../../../share
 import { isLocalOnlyThread } from '../../../../shared/threadLineage'
 import { isExpired } from '../../../scheduled/agentJobLimits'
 import { runNowRefusal } from '../../../scheduled/runNowRefusal'
-import { cronProblem, minCronGapMinutes } from '../../../scheduled/computeNextRun'
+import { computeNextRun, cronProblem, minCronGapMinutes } from '../../../scheduled/computeNextRun'
 import { asCreateScheduledJobInput, asScheduledJobPatch } from '../../../protocol/validators'
 import type { RunEngine } from '../../RunEngine'
 import type { AgentScheduleHost, AppToolHost } from './host'
@@ -177,6 +177,13 @@ export interface JobCaller {
   limits(): { permissionCeiling: PermissionMode; heldTo?: ScheduledJob['heldTo'] }
   /** Checks beyond this tool set's own on a thread a job is bound to, or that a started job runs in. */
   checkThread?(threadId: string, why: 'bind' | 'run'): void
+  /** For another computer's agent: whether this computer shares the job with that computer at all (`jobSharedWithComputers`). */
+  shares?(job: ScheduledJob): boolean
+  /**
+   * For another computer's agent: a check before a job starts running (Run now, a resume, an edit that gives it a next
+   * run), with the job as it will run: never wider than this computer lets that device run (`refuseAboveDeviceLimit`).
+   */
+  checkStart?(job: ScheduledJob): void
   /** Records a change in the caller's own thread here; nothing for another computer's agent, whose own tool result is its record. */
   record(action: string, job: Pick<ScheduledJob, 'id' | 'name'>, summaryText: string): void
   /** Who a record in the thread that made a job names. */
@@ -224,14 +231,17 @@ export function scheduleTools(host: AppToolHost, engine: RunEngine): MousseTool[
     if (!thread) return false
     return isLocalOnlyThread(thread, thread.lineage?.rootThreadId ? host.listThreads?.() ?? [] : undefined)
   }
-  /** A job of a private thread: bound to one, or made by one. */
-  const privateJob = (job: ScheduledJob): boolean => privateThread(job.threadId) || privateThread(job.createdBy?.threadId)
+  /** A job of a private thread: bound to one, waking on one's pull request, or made by one. */
+  const privateJob = (job: ScheduledJob): boolean =>
+    privateThread(job.threadId) || privateThread(job.trigger?.threadEvent?.threadId) || privateThread(job.createdBy?.threadId)
   /**
    * The jobs an agent sees: every job of the profile (a bot's schedules are never among them), except across the private
    * line: a shared thread's agent never sees a private thread's job. A personal bot sees only the ones it made.
    */
   const visible = (job: ScheduledJob, who: JobCaller): boolean => {
     if (who.bot) return job.createdBy?.threadId === who.owner
+    // Another computer's agent sees only what this computer shares with that computer (no draft, nothing of a private thread).
+    if (who.shares && !who.shares(job)) return false
     return !privateJob(job) || who.private
   }
   /** The jobs an agent changes: those it sees, and from a private thread only private threads' jobs. */
@@ -332,11 +342,17 @@ export function scheduleTools(host: AppToolHost, engine: RunEngine): MousseTool[
     }
     return undefined
   }
-  /** A job id here: plain, or qualified with this computer. */
-  const jobIdHere = (args: Record<string, unknown>): Record<string, unknown> => {
-    const ref = typeof args.jobId === 'string' ? parseQualifiedId(args.jobId) : null
-    return ref && ref.node === host.remoteThreads?.self?.() ? { ...args, jobId: ref.id } : args
+  /** The ids a call names here as this computer keeps them: one qualified with this computer, plain (a copied link carries it). */
+  const idsHere = (args: Record<string, unknown>, ...keys: string[]): Record<string, unknown> => {
+    const self = host.remoteThreads?.self?.()
+    const out = { ...args }
+    for (const key of keys) {
+      const ref = typeof out[key] === 'string' ? parseQualifiedId(out[key] as string) : null
+      if (ref && self && ref.node === self) out[key] = ref.id
+    }
+    return out
   }
+  const jobIdHere = (args: Record<string, unknown>): Record<string, unknown> => idsHere(args, 'jobId')
   /** The plain id of a job there, from its qualified id. */
   const jobThere = (args: Record<string, unknown>): string => parseQualifiedId(String(args.jobId))?.id ?? String(args.jobId)
 
@@ -513,7 +529,7 @@ export function scheduleTools(host: AppToolHost, engine: RunEngine): MousseTool[
           const key = toolRequestId(given, ctx)
           return onComputer(ctx, there, 'scheduled.create', { input: { ...without(given, 'computer'), clientRequestId: key } }, `schedule_create:${ctx.caller.threadId}:${key}`)
         }
-        const args = without(given, 'computer')
+        const args = idsHere(without(given, 'computer'), 'threadId', 'projectId')
         const who = callerOf(ctx)
         const bot = who.bot
         const owner = who.owner
@@ -602,7 +618,7 @@ export function scheduleTools(host: AppToolHost, engine: RunEngine): MousseTool[
         refuseForbidden(given)
         const there = computerNamed(given, 'jobId')
         if (there) return onComputer(ctx, there, 'scheduled.update', { id: jobThere(given), patch: without(given, 'jobId', 'computer') }, `schedule_update:${ctx.caller.threadId}:${toolRequestId(given, ctx)}`)
-        const args = jobIdHere(without(given, 'computer'))
+        const args = idsHere(without(given, 'computer'), 'jobId', 'threadId', 'projectId')
         const who = callerOf(ctx)
         const job = findChangeable(requiredId(args, 'jobId'), who)
         const expiresAt = expiryOf(args.expiresAt)
@@ -634,6 +650,11 @@ export function scheduleTools(host: AppToolHost, engine: RunEngine): MousseTool[
         const checked = touchesOptions ? schedules.validate(merged) : {}
         if (checked.threadId && checked.threadId !== threadAfter) checkTarget(checked.threadId, who)
         const executable = expiresAt !== undefined || Object.keys(patch).some((key) => key !== 'name')
+        const resumes = enabled === true && (!job.enabled || job.state === 'paused')
+        // What it sends to the thread it stays bound to changes, or it starts sending again: the caller's reach to that
+        // thread holds, as for schedule_run.
+        const boundAfter = checked.threadId ?? threadAfter
+        if (boundAfter && (executable || resumes)) who.checkThread?.(boundAfter, 'run')
         const held = executable ? who.limits() : undefined
         const changes: Partial<ScheduledJob> = {
           ...(patch.name !== undefined ? { name: patch.name } : {}),
@@ -652,6 +673,9 @@ export function scheduleTools(host: AppToolHost, engine: RunEngine): MousseTool[
           // it had and what this caller holds. A mode the caller chose is kept when it is no wider than that.
           ...(held ? permissionFieldsAfterAgentEdit(job, held.permissionCeiling, patch.permissionMode) : {})
         }
+        // Turned on, or given a next run it did not have: it starts running, so it is checked as it will run, before anything is saved.
+        const startsRunning = resumes || (patch.schedule !== undefined && job.enabled && job.state !== 'paused' && !job.nextRunAt && computeNextRun(patch.schedule) !== null)
+        if (startsRunning) who.checkStart?.({ ...job, ...changes, threadId: boundAfter })
         let updated = Object.keys(changes).length ? schedules.update(job.id, changes) : job
         if (!updated) throw new Error(`Job ${job.id} no longer exists.`)
         if (enabled === true && (!updated.enabled || updated.state === 'paused')) updated = resume(updated)
@@ -709,6 +733,10 @@ export function scheduleTools(host: AppToolHost, engine: RunEngine): MousseTool[
         if (job.threadId) who.checkThread?.(job.threadId, 'run')
         // A finished job (a one-time job that ran, a job that ran out of runs or time) is not brought back.
         if (job.state === 'completed' || isExpired(job)) return { text: `Job ${job.name} has ended. Update expiresAt if it expired, or create a new job.`, isError: true }
+        // Refused before a paused job is resumed, so a refusal leaves it paused.
+        const outstanding = runNowRefusal(job)
+        if (outstanding) return { text: outstanding, isError: true }
+        who.checkStart?.(job)
         if (!job.enabled || job.state === 'paused') job = resume(job)
         const refusal = runNowRefusal(job)
         if (refusal) return { text: refusal, isError: true }

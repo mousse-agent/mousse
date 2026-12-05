@@ -2,7 +2,7 @@ import { existsSync, readFileSync, rmSync } from 'node:fs'
 import { AUTOMATION_ROUTED_ACTIONS, type AutomationComputer, type AutomationIndex, type AutomationItem, type AutomationRoutedAction } from '../../../shared/automations'
 import { qualifyRoutedResult } from '../../../shared/bridge/routedIds'
 import type { NodeId } from '../../../shared/net'
-import { qualifyId } from '../../../shared/threadRef'
+import { parseQualifiedId, qualifyId } from '../../../shared/threadRef'
 import type { ScheduledJob } from '../../../shared/types'
 import { atomicWriteJsonSync } from '../../data/AtomicFs'
 import type { RemoteAutomationsPart, RemoteAutomationsPort, RemoteInboxPart } from '../../protocol/remoteAutomationsPort'
@@ -57,7 +57,15 @@ export function qualifyAutomationIndex(node: string, self: string | undefined, r
     const attention = held ? (({ answer: _answer, ...kept }) => kept)(held) : undefined
     return { ...rest, key: `${item.kind}:${id}`, id, link, ...(attention ? { attention } : {}) }
   })
-  const jobs = (named.jobs ?? []).map((job) => ({ ...job, id: qualifyId(node, job.id) }))
+  const jobs = (named.jobs ?? []).map((job) => {
+    // A job an agent here made there names its thread here, qualified with this computer: plain again, so it opens here.
+    const maker = job.createdBy?.threadId ? parseQualifiedId(job.createdBy.threadId) : null
+    return {
+      ...job,
+      id: qualifyId(node, job.id),
+      ...(job.createdBy && maker && self && maker.node === self ? { createdBy: { ...job.createdBy, threadId: maker.id } } : {})
+    }
+  })
   return { items, jobs }
 }
 
