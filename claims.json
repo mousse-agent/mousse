@@ -122,17 +122,6 @@
       "expiresAt": "2026-12-04T16:17:06.881Z"
     },
     {
-      "task": "issue-2706-local-tabs",
-      "session": "Animatrix-f254ed",
-      "machine": "Animatrix",
-      "branch": "issue-2706-local-tabs",
-      "paths": [
-        "src/renderer/components/OpenSurfaceMenu.tsx"
-      ],
-      "claimedAt": "2026-12-04T12:29:30.046Z",
-      "expiresAt": "2026-12-04T14:29:30.046Z"
-    },
-    {
       "task": "issue-2706-view-frame-transport",
       "session": "Animatrix-165860",
       "machine": "Animatrix",
