@@ -4148,7 +4148,14 @@ describe('a Claude sign-in check that gives no answer', () => {
     expect(status.state).toBe('error')
     expect(status.message).toMatch(/did not answer its sign-in check/)
     expect(status.message).toMatch(/keep going/)
+    // No timer checks again: the message names what does.
+    expect(status.message).toMatch(/A new message checks the sign-in again before it is sent; Check again checks now/)
     expect([idle.closed, busy.closed]).toEqual([false, false])
+    // A title or branch name is refused as before, saying the check gave no answer rather than that the user signed out.
+    const queries = f.cli.processes.length
+    await expect(f.service.oneShotTransport({ model: 'sonnet', task: 'title' }).send({ model: 'sonnet', system: 's', prompt: 'p' }, { activity: () => {}, text: () => {}, tool: () => {}, launching: () => {}, sending: () => {} }, new AbortController().signal))
+      .rejects.toMatchObject({ code: 'service_unavailable', message: expect.stringMatching(/did not answer its sign-in check.*not sent/) })
+    expect(f.cli.processes).toHaveLength(queries)
     busy.answer(busy.uuid(0), 'done')
     await expect(running).resolves.toBe('done')
 
@@ -4244,5 +4251,95 @@ describe('a Claude sign-in check that gives no answer', () => {
     expect(exited.message).not.toMatch(/secret-token/)
     await expect(failure(process.execPath, ['-e', `${printsSecret}setTimeout(() => {}, 10000)`])).resolves.toMatchObject({ failure: 'timeout', message: expect.stringMatching(/within 15 seconds/) })
     await expect(failure(join(tmpdir(), 'no-claude-here', 'claude'), [])).resolves.toMatchObject({ failure: 'spawn', message: expect.stringMatching(/\(ENOENT\)/) })
+  })
+})
+
+/** `claude auth status` as a real Node process that prints `stdout` and then exits with `exit`, or hangs until the runner ends it. */
+const printsThen = (stdout: object, exit: number | 'hang') => (env: NodeJS.ProcessEnv, signal?: AbortSignal) =>
+  runClaudeAuthCommand(process.execPath, ['-e', `process.stdout.write(${JSON.stringify(JSON.stringify(stdout))}); ${exit === 'hang' ? 'setTimeout(() => {}, 10000)' : `process.exitCode = ${exit}`}`], env, signal, 1_000)
+const SIGNED_IN = { loggedIn: true, authMethod: 'claude.ai' }
+
+describe('what a Claude sign-in check proves', () => {
+  it('a command that printed signed in and then hung past its timeout is no proof: no Claude Code starts and no prompt is sent', async () => {
+    // The real runner hands back what the command printed before it was ended.
+    const ended = await printsThen(SIGNED_IN, 'hang')(process.env).catch((error: unknown) => error as { stdout?: string; exit?: { killed?: boolean } })
+    expect(ended).toMatchObject({ stdout: JSON.stringify(SIGNED_IN), exit: { killed: true } })
+    const auth = authScript()
+    auth.otherwise = printsThen(SIGNED_IN, 'hang')
+    const f = fixture({}, undefined, undefined, { runAuth: auth.runAuth })
+    await expect(f.chat({ prompt: 'hello' })).rejects.toThrow(/did not answer its sign-in check.*nothing was sent/)
+    expect(f.cli.processes).toHaveLength(0)
+    await expect(f.service.status()).resolves.toMatchObject({ state: 'error' })
+  })
+
+  it.each<[string, object, number | 'hang', string]>([
+    ['printed signed in and exited 0 reads as connected', SIGNED_IN, 0, 'connected'],
+    ['printed signed out and exited 1 (how Claude Code reports a sign-out) reads as signed out', { loggedIn: false }, 1, 'signed_out'],
+    ['printed signed in and exited 1 reads as an error', SIGNED_IN, 1, 'error'],
+    ['printed signed in and was ended at its timeout reads as an error', SIGNED_IN, 'hang', 'error']
+  ])('a command that %s', async (_case, stdout, exit, state) => {
+    const auth = authScript()
+    auth.otherwise = printsThen(stdout, exit)
+    const f = fixture({}, undefined, undefined, { runAuth: auth.runAuth })
+    await expect(f.service.status({ force: true })).resolves.toMatchObject({ state })
+  })
+
+  /** A fixture whose launch settings (the executable) the test changes; both executables exist. */
+  function launchFixture(auth: ReturnType<typeof authScript>) {
+    const other = mkdtempSync(join(tmpdir(), 'claude-launch-test-'))
+    homes.push(other)
+    const first = join(other, 'claude')
+    writeFileSync(first, 'fixture')
+    chmodSync(first, 0o755)
+    let binaryPath = first
+    const f = fixture({}, undefined, undefined, { runAuth: auth.runAuth, launchConfig: () => ({ binaryPath }) })
+    return { ...f, changeLaunch: () => { binaryPath = join(f.home, 'claude') } }
+  }
+  const gated = () => {
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => { release = resolve })
+    return { release, answer: (async () => { await gate; return JSON.stringify(SIGNED_IN) }) as AuthAnswer }
+  }
+
+  it('a new message whose check started before the launch settings changed is refused before anything is sent', async () => {
+    const auth = authScript()
+    const f = launchFixture(auth)
+    await f.turn()
+    const sent = f.cli.last.inputs.length
+    const check = gated()
+    auth.next.push(check.answer)
+    const checks = auth.runAuth.mock.calls.length
+    const sending = f.chat({ prompt: 'next', history: '' })
+    await vi.waitFor(() => expect(auth.runAuth.mock.calls.length).toBe(checks + 1))
+    f.changeLaunch()
+    check.release()
+    await expect(sending).rejects.toThrow(/launch settings changed during its sign-in check/)
+    expect(f.cli.last.inputs).toHaveLength(sent)
+    expect(f.cli.processes).toHaveLength(1)
+  })
+
+  it.each([
+    ['taken as is when nothing changed', false, 1],
+    ['read again when the launch settings changed since', true, 2]
+  ])('the reading a turn\'s setup took is %s', async (_case, change, checks) => {
+    const auth = authScript()
+    const f = launchFixture(auth)
+    f.service.warm('thread')
+    await f.service.status()
+    expect(auth.runAuth).toHaveBeenCalledTimes(1)
+    if (change) f.changeLaunch()
+    await expect(f.chat({ prompt: 'hello' })).resolves.toMatch(/^reply to/)
+    expect(auth.runAuth).toHaveBeenCalledTimes(checks)
+  })
+
+  it('a check that gives no answer after the launch settings changed keeps nothing', async () => {
+    const auth = authScript()
+    const f = launchFixture(auth)
+    await f.turn({ threadId: 'a' })
+    f.changeLaunch()
+    auth.next.push('hang')
+    const status = await f.service.status({ force: true })
+    expect(status.message).not.toMatch(/keep going/)
+    expect(f.cli.last.closed).toBe(true)
   })
 })

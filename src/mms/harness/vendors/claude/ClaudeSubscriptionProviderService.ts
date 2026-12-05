@@ -1033,8 +1033,19 @@ export function authCheckFailure(error: unknown): Extract<AuthProbe, { kind: 'er
     return { kind: 'error', failure: 'exit', message: `Claude Code's sign-in check exited with code ${exit.code} without reporting a status.` }
   if (typeof exit?.signal === 'string' && /^SIG[A-Z0-9]+$/.test(exit.signal))
     return { kind: 'error', failure: 'exit', message: `Claude Code's sign-in check was ended by ${exit.signal} before reporting a status.` }
+  if (exit?.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER')
+    return { kind: 'error', failure: 'unreadable', message: 'Claude Code printed more than a sign-in status, so Mousse did not read it. Update the Claude Code CLI and recheck.' }
   const code = typeof exit?.code === 'string' && /^E[A-Z0-9_]+$/.test(exit.code) ? ` (${exit.code})` : ''
   return { kind: 'error', failure: 'spawn', message: `Mousse could not start Claude Code to check its sign-in${code}. Check the Claude Code CLI, then recheck.` }
+}
+/**
+ * Whether a failed `claude auth status` ran to an ordinary exit with a code, so its output may still say it is signed
+ * out. One that was ended (its timeout, a signal) or never ran is named by how it ended (`authCheckFailure`), whatever
+ * it printed first. A runner that keeps only the output (tests) counts as an ordinary exit.
+ */
+function ordinaryExit(error: unknown): boolean {
+  const exit = (error as { exit?: { killed?: unknown; signal?: unknown; code?: unknown } } | undefined)?.exit
+  return exit === undefined || (exit.killed !== true && !exit.signal && typeof exit.code === 'number')
 }
 const historyKey = (history: string) => createHash('sha256').update(history).digest('hex')
 /**
@@ -1124,10 +1135,10 @@ export class ClaudeSubscriptionProviderService {
    * The last live `claude auth status` reading: when it started and ended, and the account subject it was taken under
    * (`accountSubject`), when one is known.
    */
-  private cliProbe?: { at: number; startedAt: number; result: AuthProbe; subject?: string; held?: true }
+  private cliProbe?: { at: number; startedAt: number; result: AuthProbe; subject?: string; launch: string; held?: true }
   /**
    * The last check that read the account signed in and named it (an identity and a subject), with the sign-in epoch
-   * and launch it was read under. A later check that gives no answer keeps this account's live sessions only while
+   * and the launch read when it started (`authLaunchKey`). A later check that gives no answer keeps this account's live sessions only while
    * nothing that names the account moved since (`holdsVerified`); it never admits a turn.
    */
   private verified?: { identity: string; subject: string; epoch: number; launch: string; account?: ClaudeAccount }
@@ -1427,6 +1438,10 @@ export class ClaudeSubscriptionProviderService {
     requireCurrent()
     if (!this.signedInAsChecked()) {
       this.dropOneShotSpare()
+      // A last check that gave no answer is no sign-out: the request is refused all the same, saying why.
+      const last = this.cliProbe?.result
+      if (last && unanswered(last) && !this.signedOut())
+        throw harnessAppError({ code: 'service_unavailable', message: `${last.message} Mousse could not confirm the sign-in, so the request was not sent.`, instanceId: this.oneShotInstanceId() })
       throw harnessAppError({ code: 'signed_out', message: this.signInRequiredMessage(), instanceId: this.oneShotInstanceId() })
     }
     const { model, effort } = this.oneShotModel(spec)
@@ -1725,7 +1740,7 @@ export class ClaudeSubscriptionProviderService {
   private heldReading(): boolean {
     const verified = this.verified
     return this.cliProbe?.held === true && verified !== undefined && verified.epoch === this.signInEpoch &&
-      verified.identity === this.signInAccount && !this.signedOut()
+      verified.identity === this.signInAccount && !this.signedOut() && verified.launch === this.authLaunchKey()
   }
   /** The last check gave no sign-in but read no sign-out either: a turn may start and run a check of its own (`turnSignIn`). */
   private recheckable(): boolean {
@@ -1815,13 +1830,18 @@ export class ClaudeSubscriptionProviderService {
     }
     const subjectBefore = this.accountSubject(env)
     let output: string
+    /** The command failed yet printed something: only a sign-out is taken from it. */
+    let failed: { error: unknown } | undefined
     try {
       output = await this.runClaude(['auth', 'status'], env, signal)
     } catch (error) {
       signal?.throwIfAborted()
+      // A command that was ended or never ran says nothing, whatever it printed: Claude Code can print a status and hang.
+      if (!ordinaryExit(error)) return authCheckFailure(error)
       const stdout = (error as { stdout?: unknown } | undefined)?.stdout
       if (typeof stdout !== 'string' || !stdout.trim()) return authCheckFailure(error)
       output = stdout
+      failed = { error }
     }
     let status: { loggedIn?: unknown; authMethod?: unknown; apiProvider?: unknown; subscriptionType?: unknown }
     try {
@@ -1830,11 +1850,17 @@ export class ClaudeSubscriptionProviderService {
       return unreadable
     }
     if (typeof status?.loggedIn !== 'boolean') return unreadable
+    // `claude auth status` exits non-zero when signed out, and still prints its status.
     if (!status.loggedIn)
       return {
         kind: 'signed_out',
         message: `Claude Code isn't signed in. Run \`${this.signInCommand()}\` in a terminal, then check again.`
       }
+    // Signed in is taken only from a command that succeeded.
+    if (failed) {
+      const named = authCheckFailure(failed.error)
+      return named.failure === 'exit' ? named : { kind: 'error', failure: 'exit', message: 'Claude Code\'s sign-in check failed, so the status it printed was not taken.' }
+    }
     const text = (value: unknown) => (typeof value === 'string' && value.trim() ? value.trim() : undefined)
     const method = text(status.authMethod)
     const plan = text(status.subscriptionType)
@@ -1979,8 +2005,12 @@ export class ClaudeSubscriptionProviderService {
     const epochBefore = this.signInEpoch
     // The account the check runs under: a change while it runs makes the probe's own subject differ, or fails it.
     const subjectBefore = this.accountSubject(env)
+    // The launch it proves: one changed while it runs (an executable or arguments saved meanwhile) is not proven.
+    const launch = this.authLaunchKey()
     let result = await this.probe(env, signal)
     signal?.throwIfAborted()
+    if (result.kind === 'signed_in' && this.authLaunchKey() !== launch)
+      result = { kind: 'error', failure: 'changed', message: 'The Claude Code launch settings changed during its sign-in check. Try again.' }
     const identity = signInIdentity(result)
     if (owner && !this.stopped) {
       if (read < this.signInObserved) {
@@ -2000,10 +2030,10 @@ export class ClaudeSubscriptionProviderService {
         }
       } else {
         this.signInObserved = read
-        if (this.holdsVerified(result, env, subjectBefore, epochBefore)) {
+        if (this.holdsVerified(result, env, subjectBefore, epochBefore, launch)) {
           // No answer, and the account is the one last verified: its live sessions, epoch and account stay. The
           // reading is still a failure, so no turn or one-shot is admitted on it.
-          this.cliProbe = { at: Date.now(), startedAt, result, held: true }
+          this.cliProbe = { at: Date.now(), startedAt, result, launch, held: true }
           for (const live of this.live.values()) {
             if (live.meta.hardParts?.[ACCOUNT_PART] !== this.signInAccount) this.closeLiveSession(live.threadId, live)
           }
@@ -2017,9 +2047,9 @@ export class ClaudeSubscriptionProviderService {
         this.signInAccount = identity
         const probed = result.kind === 'signed_in' ? result.account?.subject : undefined
         const subject = probed === undefined || probed === subjectBefore ? subjectBefore : undefined
-        this.cliProbe = { at: Date.now(), startedAt, result, ...(subject ? { subject } : {}) }
+        this.cliProbe = { at: Date.now(), startedAt, result, launch, ...(subject ? { subject } : {}) }
         this.verified = result.kind === 'signed_in' && identity && subject
-          ? { identity, subject, epoch: this.signInEpoch, launch: this.authLaunchKey(), ...(result.account ? { account: result.account } : {}) }
+          ? { identity, subject, epoch: this.signInEpoch, launch, ...(result.account ? { account: result.account } : {}) }
           : undefined
         for (const live of this.live.values()) {
           if (!identity || live.meta.hardParts?.[ACCOUNT_PART] !== identity) this.closeLiveSession(live.threadId, live)
@@ -2031,15 +2061,18 @@ export class ClaudeSubscriptionProviderService {
   /**
    * Whether a check that gave no answer (`unanswered`) may keep the last verified account, proven without it: the
    * same account subject read before and after the check (`claudeAccountSubject`, which names the sign-in, its
-   * credentials, managed settings and route), the same launch, and no sign-out, reconnect, stop or account change in
-   * Mousse since that verification or during the check. An account Mousse cannot name, an instance whose sign-in Mousse
+   * credentials, managed settings and route), in the check's environment and in the instance's current one (a turn's
+   * environment was read when it began, and the instance may have newer settings since), the same launch when the check
+   * started and now, and no sign-out, reconnect, stop or account change in Mousse since that verification or during the
+   * check. An account Mousse cannot name, an instance whose sign-in Mousse
    * holds itself (`Dependencies.probe`), and a sign-in that changed during its check never qualify.
    */
-  private holdsVerified(result: AuthProbe, env: NodeJS.ProcessEnv, subjectBefore: string | undefined, epochBefore: number): boolean {
+  private holdsVerified(result: AuthProbe, env: NodeJS.ProcessEnv, subjectBefore: string | undefined, epochBefore: number, launch: string): boolean {
     const verified = this.verified
     if (!unanswered(result) || this.dependencies.probe || !verified || this.signedOut()) return false
     return epochBefore === this.signInEpoch && verified.epoch === this.signInEpoch && verified.identity === this.signInAccount &&
-      subjectBefore === verified.subject && this.accountSubject(env) === verified.subject && this.authLaunchKey() === verified.launch
+      launch === verified.launch && this.authLaunchKey() === verified.launch &&
+      subjectBefore === verified.subject && this.accountSubject(env) === verified.subject && this.accountSubject() === verified.subject
   }
   /** The program and arguments `claude auth status` runs as (`launchTarget`). */
   private authLaunchKey(): string {
@@ -2086,7 +2119,8 @@ export class ClaudeSubscriptionProviderService {
       if (
         reading?.result.kind === 'signed_in' && reading.subject !== undefined && reading.startedAt >= Math.min(since, warmed?.since ?? since) &&
         Date.now() - reading.at < TURN_SIGN_IN_FRESH_MS && !this.stopped && !this.signedOut() && this.signInRead === this.signInObserved &&
-        this.signInAccount === signInIdentity(reading.result) && this.accountSubject(env) === reading.subject
+        this.signInAccount === signInIdentity(reading.result) && this.accountSubject(env) === reading.subject &&
+        reading.launch === this.authLaunchKey()
       ) return { result: reading.result, identity: this.signInAccount, epoch: this.signInEpoch }
       retried = reading !== undefined && unanswered(reading.result) && reading.startedAt >= Math.min(since, warmed?.since ?? since)
     }
@@ -2162,9 +2196,10 @@ export class ClaudeSubscriptionProviderService {
     if (!probe) return { state: 'error', message: 'Mousse has not checked the Claude sign-in yet.' }
     const checkedAt = new Date(probe.at).toISOString()
     if (probe.result.kind === 'signed_in') return { state: 'connected', checkedAt }
+    // No timer checks again: a new message runs its own check, and Check again runs one now.
     if (probe.result.kind === 'error' && this.heldReading())
-      return { state: 'error', message: `${probe.result.message} Chats already running on the same account keep going; Mousse checks again shortly, and a new message waits for a check that succeeds.`, checkedAt }
-    if (unanswered(probe.result)) return { state: 'error', message: `${probe.result.message} Mousse checks again shortly.`, checkedAt }
+      return { state: 'error', message: `${probe.result.message} Chats already running on the same account keep going. A new message checks the sign-in again before it is sent; Check again checks now.`, checkedAt }
+    if (unanswered(probe.result)) return { state: 'error', message: `${probe.result.message} A new message checks the sign-in again before it is sent; Check again checks now.`, checkedAt }
     return { state: probe.result.kind, message: probe.result.message, checkedAt }
   }
   /**
