@@ -140,6 +140,21 @@
       "expiresAt": "2026-12-04T16:42:35.856Z"
     },
     {
+      "task": "remote-bot-parity-gaps",
+      "session": "Animatrix-4e5906",
+      "machine": "Animatrix",
+      "branch": "remote-bot-parity-gaps",
+      "paths": [
+        "src/renderer/components/bots",
+        "src/renderer/stores/botTerminalsStore.ts",
+        "src/mms/bridge/remote/RemoteBots.ts",
+        "src/renderer/lib/settingsNavigation.ts",
+        "src/renderer/components/providers/ProvidersSettings.tsx"
+      ],
+      "claimedAt": "2026-12-05T14:44:26.555Z",
+      "expiresAt": "2026-12-05T16:44:26.555Z"
+    },
+    {
       "task": "remote-composer-gaps",
       "session": "Animatrix-49a954",
       "machine": "Animatrix",
