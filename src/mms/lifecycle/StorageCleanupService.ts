@@ -391,14 +391,15 @@ export class StorageCleanupService {
     })
   }
 
-  /** One finished, kept or given-up delete as a line of the report; a give-up is told to the person (`deletes.returned`). */
+  /** One finished, kept or given-up delete as a line of the report; a person's delete given up is told to them (`deletes.returned`). */
   private deleteItem(outcome: PendingDeleteOutcome): StorageCleanupItem {
     const { label, projectId } = this.labelFor(outcome.taskId)
     const base = { rule: 'trash' as const, threadId: outcome.taskId, projectId, label, bytes: 0 }
     if (outcome.outcome === 'purged') return { ...base, outcome: 'removed', reason: 'Deleted thread' }
     if (outcome.outcome === 'kept') return { ...base, outcome: 'kept', reason: `Deleted thread waiting to be removed: ${outcome.reason ?? 'tried again at the next pass'}` }
     const reason = outcome.reason ?? 'It could not be deleted.'
-    try { this.deps.deletes?.returned?.(outcome.taskId, reason) } catch { /* The report still says it. */ }
+    // Only a delete a person asked for is told to them; the report lists every one.
+    if (outcome.human) { try { this.deps.deletes?.returned?.(outcome.taskId, reason) } catch { /* The report still says it. */ } }
     return { ...base, outcome: 'failed', reason: `Back in Archived: ${reason}` }
   }
 

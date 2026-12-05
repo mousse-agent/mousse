@@ -41,6 +41,11 @@ export function markPendingDeletes(threadIds: readonly string[]): { settle(delet
   }
 }
 
+/** The service gave `threadId` back to Archived (its delete could not finish): its row shows again at once. */
+export function forgetPendingDelete(threadId: string): void {
+  if (usePendingDeletes.getState().pending.has(threadId)) update((pending) => { pending.delete(threadId) })
+}
+
 /** Drops the marks of deleted threads the service no longer lists: nothing is left to hide. */
 export function forgetListedDeletes(listed: readonly Thread[]): void {
   const { pending } = usePendingDeletes.getState()

@@ -814,6 +814,103 @@ describe('old copies a move left behind', () => {
     } finally { await f.close() }
   })
 
+  it('a chat delete refused in a pass stays in the trash and is tried again; only the third refusal puts the family back', async () => {
+    const f = await lifecycleHarness()
+    try {
+      const events: Array<{ type: string; data?: unknown }> = []
+      f.rpc.onEvent((event) => events.push(event as { type: string; data?: unknown }))
+      await f.rpc.subscribe()
+      const parent = f.services.threads.createThread('Window delete, refused later')
+      const child = f.services.threads.createThread('Its subagent', undefined, undefined, { lineage: subagentOf(parent.id) })
+      for (const thread of [parent, child]) writeConversation(f.services, thread.id)
+      await f.rpc.request('threads.archive', { threadId: parent.id, archived: true })
+      // Admitted with no blocker; one turns up after the answer, as a drive that goes offline would.
+      let blocked = false
+      const preview = f.services.lifecycle.cleanup.preview.bind(f.services.lifecycle.cleanup)
+      vi.spyOn(f.services.lifecycle.cleanup, 'preview').mockImplementation(async (taskId, options) => {
+        const result = await preview(taskId, options)
+        return blocked && taskId === child.id ? { ...result, blockers: ['held by a test'] } : result
+      })
+      const reply = await f.rpc.request<{ lifecycle: { state: string } }>('threads.delete', { threadId: parent.id, discard: true })
+      expect(reply.lifecycle.state).toBe('trashed')
+      blocked = true
+      const plans = () => JSON.parse(readFileSync(join(f.services.threads.lifecycleStore.root, 'chat-delete-intents.json'), 'utf8')) as Record<string, { tries?: number }>
+      const states = () => [parent, child].map((thread) => f.services.threads.lifecycleStore.require(thread.id).state)
+      // The first try (right after the answer) and the second (a pass): the family stays in the trash with its plan.
+      await purgeDone(f.services)
+      expect(states()).toEqual(['trashed', 'trashed'])
+      expect(plans()[parent.id]).toMatchObject({ tries: 1 })
+      const second = (await f.rpc.request<{ report: StorageCleanupReport }>('storage.cleanup.run', {})).report.items.find((item) => item.threadId === parent.id)
+      expect(second).toMatchObject({ rule: 'trash', outcome: 'kept' })
+      expect(second!.reason).toContain(`2 of ${CUT_SHORT_TRIES}`)
+      expect(states()).toEqual(['trashed', 'trashed'])
+      expect(events.some((event) => event.type === 'threads.deleteReturned')).toBe(false)
+      // The third gives up: both back, the plan gone, and the person told once.
+      const third = (await f.rpc.request<{ report: StorageCleanupReport }>('storage.cleanup.run', {})).report.items.find((item) => item.threadId === parent.id)
+      expect(third).toMatchObject({ rule: 'trash', outcome: 'failed' })
+      expect(third!.reason).toContain('held by a test')
+      expect(states()).toEqual(['active', 'active'])
+      expect(f.services.threads.getThread(parent.id)?.archivedAt).toBeTruthy()
+      expect(plans()[parent.id]).toBeUndefined()
+      await vi.waitFor(() => expect(events.filter((event) => event.type === 'threads.deleteReturned')).toHaveLength(1))
+    } finally { await f.close() }
+  }, 60_000)
+
+  it('tells no one when a delete no person asked for goes back to Archived; the report still lists it', async () => {
+    const f = await lifecycleHarness()
+    try {
+      const events: Array<{ type: string }> = []
+      f.rpc.onEvent((event) => events.push(event as { type: string }))
+      await f.rpc.subscribe()
+      const thread = f.services.threads.createThread('A failed start')
+      vi.spyOn(f.services.lifecycle.cleanup, 'purge').mockRejectedValue(new Error('a file is in use'))
+      await f.services.deleteThreadForGood(thread.id, { human: false, discard: false, internal: true })
+      await purgeDone(f.services)
+      await f.rpc.request('storage.cleanup.run', {})
+      const third = (await f.rpc.request<{ report: StorageCleanupReport }>('storage.cleanup.run', {})).report.items.find((item) => item.threadId === thread.id)
+      expect(third).toMatchObject({ rule: 'trash', outcome: 'failed' })
+      expect(f.services.threads.lifecycleStore.require(thread.id).state).toBe('active')
+      // A `threads.updated` arrives (it is listed again); no notice about a delete the person never asked for.
+      await vi.waitFor(() => expect(events.some((event) => event.type === 'threads.updated')).toBe(true))
+      expect(events.some((event) => event.type === 'threads.deleteReturned')).toBe(false)
+    } finally { await f.close() }
+  }, 60_000)
+
+  it('a pass runs each chat delete as it is recorded then: one restored and asked again meanwhile is finished, not dropped', async () => {
+    const f = await lifecycleHarness()
+    try {
+      const first = f.services.threads.createThread('Purged first, held')
+      const second = f.services.threads.createThread('Restored and deleted again meanwhile')
+      for (const thread of [first, second]) {
+        writeConversation(f.services, thread.id)
+        await f.rpc.request('threads.archive', { threadId: thread.id, archived: true })
+      }
+      // Both admitted, neither purged yet (as after a quit right after Delete).
+      const later = vi.spyOn(f.services.storageCleanup, 'purgeDeleted').mockImplementation(() => undefined)
+      for (const thread of [first, second]) await f.rpc.request('threads.delete', { threadId: thread.id, discard: true })
+      // A pass reads both deletes, then is held at the first one's purge.
+      let release!: () => void
+      const held = new Promise<void>((resolve) => { release = resolve })
+      let holding = false
+      const purge = f.services.lifecycle.cleanup.purge.bind(f.services.lifecycle.cleanup)
+      vi.spyOn(f.services.lifecycle.cleanup, 'purge').mockImplementation(async (input) => {
+        if (input.taskId === first.id) { holding = true; await held }
+        return purge(input)
+      })
+      const pass = f.services.storageCleanup.run('manual')
+      await vi.waitFor(() => expect(holding).toBe(true))
+      // Meanwhile the second is restored and deleted again: a new delete with new operations.
+      await f.services.restoreThread(second.id)
+      await f.rpc.request('threads.delete', { threadId: second.id, discard: true })
+      later.mockRestore()
+      release()
+      await pass
+      for (const thread of [first, second]) expect(f.services.threads.lifecycleStore.require(thread.id).state, thread.name).toBe('purged')
+      const plans = JSON.parse(readFileSync(join(f.services.threads.lifecycleStore.root, 'chat-delete-intents.json'), 'utf8')) as Record<string, unknown>
+      expect(Object.keys(plans)).toEqual([])
+    } finally { await f.close() }
+  }, 60_000)
+
   it('gives up a delete that keeps being refused after three tries, puts the thread back in Archived and says why', async () => {
     const f = await lifecycleHarness()
     try {

@@ -50,6 +50,8 @@ export interface PendingDeleteOutcome {
   /** `purged`: deleted for good. `archived`: put back in Archived (with `reason` when it gave up). `kept`: still in the trash, tried again later. */
   outcome: 'purged' | 'archived' | 'kept'
   reason?: string
+  /** A person asked for this delete: only then is the person told when it goes back to Archived. */
+  human?: true
 }
 
 /**
@@ -61,6 +63,10 @@ export const CUT_SHORT_TRIES = 3
 
 interface ChatDeleteMember { id: string; operationId: string; expectedGeneration?: number; wasTrashed?: true }
 interface ChatDeleteIntent { members: ChatDeleteMember[]; at: string; /** As `DeleteIntent.tries`. */ tries?: number }
+
+/** Whether two records of a chat delete are the same delete (the same operations), whatever their tries. */
+const samePlan = (a: ChatDeleteIntent | undefined, b: ChatDeleteIntent): boolean =>
+  Boolean(a) && a!.at === b.at && a!.members.map(({ id, operationId }) => `${id}:${operationId}`).join() === b.members.map(({ id, operationId }) => `${id}:${operationId}`).join()
 
 const triesOf = (intent: { tries?: number; triedAtStart?: number }): number => intent.tries ?? intent.triedAtStart ?? 0
 const messageOf = (error: unknown): string => error instanceof Error ? error.message : String(error)
@@ -493,7 +499,7 @@ export class ThreadDeleter {
    * Fences every member of a chat delete and checks the family, then (`purge`, the default) removes their conversation
    * files. A refusal before removal puts the fenced members back in Archived.
    */
-  private async finishChatDelete(root: string, plan: ChatDeleteIntent, options: { purge: boolean } = { purge: true }): Promise<TaskLifecycleRecord> {
+  private async finishChatDelete(root: string, plan: ChatDeleteIntent, options: { purge: boolean; inPass?: boolean } = { purge: true }): Promise<TaskLifecycleRecord> {
     if (this.chatDeletesRunning.has(root)) throw new DomainRpcError('thread_delete_pending', 'This thread is already being deleted.')
     this.chatDeletesRunning.add(root)
     const intent: DeleteIntent = { human: true, discard: true, chatOnly: true, at: plan.at }
@@ -535,13 +541,14 @@ export class ThreadDeleter {
         if (member.wasTrashed) this.setIntent(member.id, undefined)
       }
       const result = this.deps.store.require(root)
-      this.storeChatIntent(root)
+      this.dropChatIntent(root, plan)
       return result
     } catch (error) {
       const code = error instanceof Error && 'code' in error ? error.code : undefined
       const ioBusy = code === 'EBUSY' || code === 'EPERM' || code === 'EACCES' || code === 'resource_purge_io_error'
       const records = plan.members.map(({ id }) => this.deps.store.get(id))
-      if ((!checkedFamily && !(allFenced && ioBusy) || code === 'thread_delete_blocked')
+      // In a pass the family stays in the trash with its plan: the pass counts the try (`chatRefusedInPass`).
+      if (!options.inPass && (!checkedFamily && !(allFenced && ioBusy) || code === 'thread_delete_blocked')
         && records.every((record) => !record || record.state === 'active' || record.state === 'trashed')) {
         // A refusal before removal returns the fenced conversations to Archived.
         const here = records.filter((record): record is TaskLifecycleRecord =>
@@ -549,7 +556,7 @@ export class ThreadDeleter {
           && plan.members.some((member) => !member.wasTrashed && member.id === record.taskId
             && currentLifecycleOperation(record)?.id === member.operationId))
         await this.putBack(here.map((record) => record.taskId))
-        if (here.every((record) => this.deps.store.get(record.taskId)?.state === 'active')) this.storeChatIntent(root)
+        if (here.every((record) => this.deps.store.get(record.taskId)?.state === 'active')) this.dropChatIntent(root, plan)
       }
       if (allFenced && ioBusy)
         throw new DomainRpcError('thread_delete_pending', 'Some conversation files are in use. Close any apps using them; Mousse tries again at its next storage cleanup.', { threadId: root })
@@ -630,13 +637,23 @@ export class ThreadDeleter {
     if (state !== 'trashed' && state !== 'purge-started') this.forgetIntent(taskId)
   }
 
-  /** Changes a pending chat delete's record in place (its tries); a record that is gone stays gone. */
-  private updateChatIntent(root: string, change: (intent: ChatDeleteIntent) => void): void {
+  /** Changes the record of the chat delete `plan` in place (its tries); a record that is gone, or another delete's, stays as it is. */
+  private updateChatIntent(root: string, plan: ChatDeleteIntent, change: (intent: ChatDeleteIntent) => void): void {
     this.deps.store.withGate('_chat-delete', () => {
       const intents = this.readChatIntents()
       const intent = intents[root]
-      if (!intent) return
+      if (!intent || !samePlan(intent, plan)) return
       change(intent)
+      atomicWriteJsonSync(this.chatIntentsPath, intents)
+    })
+  }
+
+  /** Removes the record of the chat delete `plan`; a newer delete of the same thread keeps its own. */
+  private dropChatIntent(root: string, plan: ChatDeleteIntent): void {
+    this.deps.store.withGate('_chat-delete', () => {
+      const intents = this.readChatIntents()
+      if (!samePlan(intents[root], plan)) return
+      delete intents[root]
       atomicWriteJsonSync(this.chatIntentsPath, intents)
     })
   }
@@ -666,20 +683,18 @@ export class ThreadDeleter {
   /** As {@link refusedInPass}, for a chat delete: its members fenced by this delete go back together. */
   private async chatRefusedInPass(root: string, plan: ChatDeleteIntent, error: unknown): Promise<PendingDeleteOutcome> {
     const reason = messageOf(error)
-    // A refusal before anything was removed already put the family back (`finishChatDelete`).
-    if (this.deps.store.get(root)?.state === 'active') return { taskId: root, outcome: 'archived', reason }
     const tried = triesOf(plan) + 1
     const records = plan.members.map(({ id }) => this.deps.store.get(id))
     const nothingRemoved = records.every((record) => !record || record.state === 'active' || record.state === 'trashed')
     if (tried < CUT_SHORT_TRIES || !nothingRemoved) {
-      this.updateChatIntent(root, (intent) => { intent.tries = tried })
+      this.updateChatIntent(root, plan, (intent) => { intent.tries = tried })
       return { taskId: root, outcome: 'kept', reason: tried < CUT_SHORT_TRIES ? `${reason} (tried ${tried} of ${CUT_SHORT_TRIES} times; then it goes back to Archived)` : reason }
     }
     const fencedHere = records.filter((record): record is TaskLifecycleRecord =>
       record?.state === 'trashed' && currentLifecycleOperation(record)?.chatOnly === true
       && plan.members.some((member) => !member.wasTrashed && member.id === record.taskId && currentLifecycleOperation(record)?.id === member.operationId))
     await this.putBack(fencedHere.map((record) => record.taskId))
-    if (fencedHere.every((record) => this.deps.store.get(record.taskId)?.state === 'active')) this.storeChatIntent(root)
+    if (fencedHere.every((record) => this.deps.store.get(record.taskId)?.state === 'active')) this.dropChatIntent(root, plan)
     if (this.deps.store.get(root)?.state !== 'active') return { taskId: root, outcome: 'kept', reason: `${reason} (and it could not be put back in Archived)` }
     try { this.deps.archive(root) } catch { /* It is listed again either way. */ }
     return { taskId: root, outcome: 'archived', reason: `${CUT_SHORT_TRIES} tries could not delete it: ${reason}` }
@@ -701,15 +716,18 @@ export class ThreadDeleter {
     const wanted = (id: string): boolean => !options.only || options.only.has(id)
     const pendingChats = this.readChatIntents()
     const chatMembers = new Set(Object.values(pendingChats).flatMap(({ members }) => members.map(({ id }) => id)))
-    for (const [taskId, plan] of Object.entries(pendingChats)) {
+    for (const taskId of Object.keys(pendingChats)) {
+      // Read again: one before it in this pass may have taken a while, and this delete may have ended or been asked anew.
+      const plan = this.readChatIntents()[taskId]
+      if (!plan) continue
       const ids = plan.members.map(({ id }) => id)
       if (!ids.some(wanted) || ids.some((id) => options.skip?.has(id)) || this.chatDeletesRunning.has(taskId) || this.busyWith(ids)) continue
       for (const id of ids) this.finishing.add(id)
       try {
-        await this.finishChatDelete(taskId, plan)
-        results.push({ taskId, outcome: 'purged' })
+        await this.finishChatDelete(taskId, plan, { purge: true, inPass: true })
+        results.push({ taskId, outcome: 'purged', human: true })
       } catch (error) {
-        results.push(await this.chatRefusedInPass(taskId, plan, error))
+        results.push({ ...await this.chatRefusedInPass(taskId, plan, error), human: true })
       } finally {
         for (const id of ids) this.finishing.delete(id)
       }
@@ -741,7 +759,7 @@ export class ThreadDeleter {
         }
         this.finishing.add(record.taskId)
         try {
-          results.push(await this.finishOne(record, intent))
+          results.push({ ...await this.finishOne(record, intent), ...(intent.human ? { human: true as const } : {}) })
         } finally {
           this.finishing.delete(record.taskId)
         }

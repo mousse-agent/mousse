@@ -219,6 +219,18 @@ describe('the Archived section', () => {
     expect(dialog()?.textContent).toContain('Delete “Old one”?')
   })
 
+  it('shows the row again when the service gives the deleted thread back to Archived', async () => {
+    await open()
+    await click(row('old1')!.querySelector<HTMLButtonElement>('[data-action="delete"]'))
+    await click(document.querySelector<HTMLElement>('[data-testid="archived-delete-confirm"]'))
+    // Answered, and still listed for a moment: the row stays hidden.
+    expect(deleted).toEqual(['old1'])
+    expect(row('old1')).toBeUndefined()
+    await act(async () => { deleteReturned!({ threadId: 'old1', name: 'Old one', reason: '3 tries could not delete it: a file is in use' }) })
+    expect(row('old1')).toBeTruthy()
+    expect(toastWith('back in Archived')?.textContent).toContain('a file is in use')
+  })
+
   it('brings the row back and says so when a delete never answers', async () => {
     const remove = (window as unknown as { mousse: { threads: { delete: ReturnType<typeof vi.fn> } } }).mousse.threads.delete
     remove.mockImplementationOnce(() => new Promise(() => {}))

@@ -43,7 +43,7 @@ import { useThreadFilterStore } from '../stores/threadFilterStore'
 import { useBotsStore } from '../stores/botsStore'
 import { answeredBotIdHere, filterNarrows, lastUsedBy, LOCAL_COMPUTER_ID, queryWords, startedBotIdHere, threadInFilter, type ThreadFilter } from '../lib/threadFilter'
 import { deleteThreads, type DeleteRequest } from '../lib/archivedThreads'
-import { forgetListedDeletes, markPendingDeletes, usePendingDeletes, withoutPendingDeletes } from '../lib/pendingDeletes'
+import { forgetListedDeletes, forgetPendingDelete, markPendingDeletes, usePendingDeletes, withoutPendingDeletes } from '../lib/pendingDeletes'
 import { threadsForList, useArchiveMotionRows, usePendingArchives, withPendingArchives } from '../lib/archiveMotion'
 import { Collapse, COLLAPSE_LONG_LIST, motionAllowed } from './ui/Collapse'
 import { scaleMotionMs, useMotionScale, VIEW_SWAP_IN_MS } from '../lib/motion'
@@ -850,6 +850,7 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
   const approvalThreads = useThreadsAwaitingApproval()
   // A delete storage cleanup could not finish puts its thread back in Archived; the person is told why.
   useEffect(() => window.mousse.threads.onDeleteReturned?.(({ threadId, name, reason }) => {
+    forgetPendingDelete(threadId)
     showToast({ key: `delete-returned:${threadId}`, tone: 'error', title: name ? `Couldn't delete "${name}"` : "Couldn't delete a thread", message: `It's back in Archived. ${reason}` })
   }), [])
 
