@@ -289,6 +289,20 @@ describe('Settings → Providers of another computer', () => {
     expect(text()).toContain('Work Claude')
   })
 
+  // A chat or bot of a computer this one doesn't manage asked for its page: this computer's page never stands in for it,
+  // as a change there would land here instead.
+  it('a computer asked for that is not listed shows that it is not available, never this computer\'s page, until this device is picked', async () => {
+    nodes = [device('nod_self00000000000000000000000', 'This PC', { self: true }), device(MAC, 'Mac mini', { caps: ['read', 'chat'] })]
+    openProvidersOf(MAC)
+    await mount()
+    expect(text()).toContain("Mac mini isn't available from here.")
+    expect(text()).not.toContain('Claude Code')
+    expect(remote).not.toHaveBeenCalled()
+    await click(button("This device's providers"))
+    expect(text()).toContain('Claude Code')
+    expect(text()).not.toContain("isn't available from here")
+  })
+
   it('cancels a sign-in still running on the other computer when another computer is chosen', async () => {
     await mount()
     await chooseComputer('Mac mini')
