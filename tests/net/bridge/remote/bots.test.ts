@@ -21,6 +21,7 @@ import {
   remoteBotMessage,
   remoteBotMethods,
   remoteBotSummary,
+  phoneBotSummary,
   validateRemoteBotParams,
   type RemoteBotMethod,
   type RemoteBotsPort
@@ -350,16 +351,18 @@ describe('what a phone sees of a bot', () => {
     expect(remoteBotSummary(summary).error).toEqual({ text: 'e', action: { kind: 'sign_in', label: 'Sign in' } })
   })
 
-  it("never carries a thread the bot started on a further computer, which that computer may not share with the device", () => {
-    const thread = (threadId: string, title: string): BotLaunchedThread => ({ threadId, title, status: 'running', startedAt: at, updatedAt: at })
-    const farNode = qualifyId(newId('node'), 'far')
-    const summary = { id: BOT, name: 'Penny', state: 'working', stateText: 'Managing 2 threads: Here, Secret', threads: [thread('here', 'Here'), thread(farNode, 'Secret')] } as BotSummary
+  it('carries every thread the bot started, one on a further computer by its qualified id with that computer, and its words as they are', () => {
+    const thread = (threadId: string, title: string, computer?: string): BotLaunchedThread => ({ threadId, title, status: 'running', startedAt: at, updatedAt: at, ...(computer ? { computer } : {}) })
+    const far = qualifyId(newId('node'), 'far')
+    const summary = { id: BOT, name: 'Penny', state: 'working', stateText: 'Managing 2 threads: Here, There', threads: [thread('here', 'Here'), thread(far, 'There', 'Studio')] } as BotSummary
     const seen = remoteBotSummary(summary)
-    expect(seen.threads?.map((listed) => listed.threadId)).toEqual(['here'])
-    expect(seen.stateText).toBe('Managing Here')
-    expect(JSON.stringify(seen)).not.toContain('Secret')
-    // Only threads here: the summary goes as it is.
-    expect(remoteBotSummary({ ...summary, threads: [thread('here', 'Here')], stateText: 'Managing Here' }).stateText).toBe('Managing Here')
+    expect(seen.threads).toEqual(summary.threads)
+    expect(seen.stateText).toBe('Managing 2 threads: Here, There')
+    // A phone can't name a further computer: its lists keep the threads here, and "Managing …" names only those.
+    const phone = phoneBotSummary(summary)
+    expect(phone.threads?.map((listed) => listed.threadId)).toEqual(['here'])
+    expect(phone.stateText).toBe('Managing Here')
+    expect(phoneBotSummary({ ...summary, threads: [thread('here', 'Here')] }).stateText).toBe('Managing 2 threads: Here, There')
   })
 
   it('a page fits one reply: the newest messages, the older ones on the next page', async () => {

@@ -919,6 +919,8 @@ html[data-theme] .bot-sysinstr-dialog textarea.bot-sysinstr-field:focus { backgr
 .bot-thread-line:is(:hover, :focus-visible) { --tint: 19%; }
 .bot-thread-line[data-tone='idle']:is(:hover, :focus-visible) { --tint: 10%; }
 .bot-thread-line:is([data-tone='idle'], [data-tone='done'], [data-tone='failed']):not(:hover, :focus-visible) { opacity: .66; }
+/* On a computer this one can't reach: dimmed, and nothing to open. */
+.bot-thread-line[data-away] { --tint: 0%; opacity: .66; cursor: default; }
 .bot-thread-top { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .bot-thread-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-primary); }
 .bot-thread-state { flex: none; display: inline-flex; align-items: center; gap: 4px; color: color-mix(in srgb, var(--tone) 72%, var(--text-primary)); }

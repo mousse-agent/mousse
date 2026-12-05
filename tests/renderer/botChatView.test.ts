@@ -2725,6 +2725,60 @@ describe('free while it works (docs/plans/bot-always-free.md)', () => {
       }
     })
 
+    // A bot of Desk started threads on Desk, on Laptop (one of this computer's other computers too) and on Studio (which
+    // this computer is not paired with). Desk's feed names the two further ones by their qualified ids.
+    it("a bot of another computer lists the threads it started on a third computer: one this computer reaches opens, any other says where it is and opens nothing", async () => {
+      const { useComputersStore, NO_COMPUTERS } = await import('../../src/renderer/lib/computers')
+      const SELF = 'nod_00000000000000000000000009'
+      const DESK = 'nod_00000000000000000000000001'
+      const LAPTOP = 'nod_00000000000000000000000002'
+      const STUDIO = 'nod_00000000000000000000000003'
+      const device = (node: string, name: string, self = false) => ({ node, name, kind: 'computer', self, revoked: false, caps: [], keyEpoch: 1, expiresAt: 0, state: 'open' }) as never
+      useComputersStore.setState({
+        loaded: true,
+        routed: true,
+        selfNode: SELF as never,
+        devices: [device(SELF, 'Here', true), device(DESK, 'Desk'), device(LAPTOP, 'Laptop')],
+        byNode: { [DESK]: { node: DESK, name: 'Desk', online: true } as never, [LAPTOP]: { node: LAPTOP, name: 'Laptop', online: true } as never }
+      })
+      const pendingQuestions = vi.fn(async () => [])
+      installPreload(fake, { orchestrator: { pendingQuestions } })
+      opened.ids.length = 0
+      try {
+        await open(summary(`${DESK}:keeper`, {
+          name: 'Keeper',
+          lives: { node: DESK, name: 'Desk' },
+          state: 'working',
+          stateText: 'Managing 3 threads',
+          threads: [
+            { ...thread(`${DESK}:d1`, 'On Desk', 'running', 3), project: 'Mousse' },
+            { ...thread(`${LAPTOP}:l1`, 'On Laptop', 'running', 2), project: 'Mousse on Laptop', computer: 'Laptop' },
+            { ...thread(`${STUDIO}:s1`, 'On Studio', 'needs_input', 1), project: 'Mousse on Studio', computer: 'Studio' }
+          ]
+        }))
+        // The Studio thread waits on the owner, but nothing there can be answered from here: no read of its requests.
+        expect(pendingQuestions).not.toHaveBeenCalledWith(`${STUDIO}:s1`)
+        await click(presence())
+        const line = (title: string) => [...host.querySelectorAll<HTMLButtonElement>('.bot-thread-line')].find((row) => row.querySelector('.bot-thread-title')?.textContent === title)!
+        expect(line('On Studio').querySelector('.bot-thread-meta')!.textContent).toBe('on Studio, not reachable from here · updated 1m ago')
+        expect(line('On Studio').getAttribute('aria-disabled')).toBe('true')
+        expect(line('On Laptop').querySelector('.bot-thread-meta')!.textContent).toBe('Mousse on Laptop · updated 2m ago')
+        await click(line('On Studio'))
+        expect(opened.ids).toEqual([])
+        expect(host.querySelector('.bot-work')).not.toBeNull()
+        await click(line('On Laptop'))
+        expect(opened.ids).toEqual([`${LAPTOP}:l1`])
+        // Once this computer reaches Studio too, its thread opens from the list as well.
+        await act(async () => useComputersStore.setState({ byNode: { ...useComputersStore.getState().byNode, [STUDIO]: { node: STUDIO, name: 'Studio', online: true } as never } }))
+        await click(presence())
+        await click(line('On Studio'))
+        expect(opened.ids).toEqual([`${LAPTOP}:l1`, `${STUDIO}:s1`])
+        expect(pendingQuestions).toHaveBeenCalledWith(`${STUDIO}:s1`)
+      } finally {
+        useComputersStore.setState(NO_COMPUTERS)
+      }
+    })
+
     it('a thread it starts while the bot list is being read shows in the open chat without leaving it', async () => {
       const ended = threads.filter((item) => item.status === 'done')
       await open({ ...inbox, threads: ended })

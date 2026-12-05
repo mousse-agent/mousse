@@ -613,25 +613,31 @@ export function remoteBotError(error: BotError): BotError {
   }
 }
 
-/** A bot as another device sees it. */
+/**
+ * A bot as another device sees it. Its threads are all those it started, a thread on a further computer too (by this
+ * computer's id for it, with that computer's name and helper identity, `computerKey`, which the device's router turns
+ * into its own id for it): the device opens it there when it reaches that computer, and otherwise lists it as not
+ * reachable from there. Each row says no more than a row of a thread here does.
+ */
 export function remoteBotSummary(bot: BotSummary): BotSummary {
   // Which devices reach the bot is set and shown on its own computer only, and only its own computer's app draws its face picture.
   const { error, reach: _reach, facePicture: _face, ...rest } = bot
-  return { ...rest, ...withoutOtherComputersThreads(bot), ...(error ? { error: remoteBotError(error) } : {}) }
+  return { ...rest, ...(error ? { error: remoteBotError(error) } : {}) }
 }
 
 /**
- * The bot's threads as another device sees them: only those on this computer. A thread the bot started on a further
- * computer (a qualified id) is that computer's to share, and it may block the device reading this bot; "Managing …",
- * which names threads, then names only the threads left.
+ * A bot as a phone's lists carry it (`MmsListsSource`): only its threads on this computer. A thread on a further
+ * computer is named by this computer's own id for that computer, which a phone can't turn into a computer it reaches;
+ * "Managing …", which names threads, then names only the threads left.
  */
-function withoutOtherComputersThreads(bot: BotSummary): Partial<Pick<BotSummary, 'threads' | 'stateText'>> {
-  const threads = bot.threads ?? []
+export function phoneBotSummary(bot: BotSummary): BotSummary {
+  const summary = remoteBotSummary(bot)
+  const threads = summary.threads ?? []
   const here = threads.filter((thread) => !isQualifiedId(thread.threadId))
-  if (here.length === threads.length) return {}
+  if (here.length === threads.length) return summary
   const managing = here.filter(launchedActive)
-  const stateText = bot.stateText.startsWith('Managing ') ? (managing.length ? managingLine(managing) : 'Working…') : bot.stateText
-  return { threads: here, stateText }
+  const stateText = summary.stateText.startsWith('Managing ') ? (managing.length ? managingLine(managing) : 'Working…') : summary.stateText
+  return { ...summary, threads: here, stateText }
 }
 
 /** About a bot as another device sees it. */

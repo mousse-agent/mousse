@@ -1,4 +1,4 @@
-import { isQualifiedId, qualifyId } from '../../../shared/threadRef'
+import { isQualifiedId, parseQualifiedId, qualifyId } from '../../../shared/threadRef'
 
 const isRecord = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value)
 
@@ -10,22 +10,60 @@ const BOT_OBJECTS = new Set(['bot', 'summary'])
 const TEXT_KEYS = new Set(['text', 'name', 'description', 'stateText', 'title', 'prompt', 'label'])
 const MAX_DEPTH = 8
 
+/** How this computer names the computers a bot's computer names. */
+export interface BotIdsHere {
+  /** This computer's node (`identity.self()`). */
+  self?: string
+  /**
+   * The computer a helper identity (`BotLaunchedThread.computerKey`) is, as this one names it: `self` for this one, the
+   * node of one of its pairings, else undefined.
+   */
+  computerOf?(key: string): string | 'self' | undefined
+}
+
 /**
  * A bot call's result, or a record of its chat, as this computer names what it holds: the bot and the threads of its
  * computer under qualified ids (`<node>:<id>`), so a window keys the bot by the same ref it called it by and opens its
- * threads on that computer. Every other id (a message, an ask, a reply) is the bot's own and stays as it is: it is
- * only ever sent back to the same bot.
+ * threads on that computer. A thread the bot started on a further computer comes named by the bot's computer's own id
+ * for that computer: with that computer's helper identity (`computerKey`, the new networking, whose node ids are each
+ * computer's own) it is named by this computer's id for it, by its plain id when it is this computer, and stays as it
+ * came when this computer does not pair with it; without one (the first networking, whose node ids are the same
+ * everywhere) it keeps its node, and one of this computer (`self`) is named by its plain id. The key itself stays
+ * here. Every other id (a message, an ask, a reply) is the bot's own and stays as it is: it is only ever sent back to
+ * the same bot.
  */
-export function qualifyBotResult(node: string, value: unknown, key = '', depth = 0): unknown {
+export function qualifyBotResult(node: string, value: unknown, here: BotIdsHere = {}): unknown {
+  return qualify({ node, ...here }, value, '', 0)
+}
+
+type Context = BotIdsHere & { node: string }
+
+function qualify(at: Context, value: unknown, key: string, depth: number): unknown {
   if (depth > MAX_DEPTH) return value
-  if (typeof value === 'string') return value && !isQualifiedId(value) && (key === 'botId' || THREAD_KEYS.has(key)) ? qualifyId(node, value) : value
-  if (Array.isArray(value)) return value.map((item) => qualifyBotResult(node, item, key, depth + 1))
+  if (typeof value === 'string') {
+    if (!value || !(key === 'botId' || THREAD_KEYS.has(key))) return value
+    const qualified = parseQualifiedId(value)
+    if (!qualified) return qualifyId(at.node, value)
+    return THREAD_KEYS.has(key) && at.self && qualified.node === at.self ? qualified.id : value
+  }
+  if (Array.isArray(value)) return value.map((item) => qualify(at, item, key, depth + 1))
   if (!isRecord(value)) return value
   const out: Record<string, unknown> = {}
   for (const [name, inner] of Object.entries(value)) {
     if (TEXT_KEYS.has(name)) out[name] = inner
-    else if (name === 'id' && BOT_OBJECTS.has(key) && typeof inner === 'string' && inner && !isQualifiedId(inner)) out[name] = qualifyId(node, inner)
-    else out[name] = qualifyBotResult(node, inner, name, depth + 1)
+    else if (name === 'computerKey' && typeof inner === 'string') continue
+    else if (name === 'threadId' && typeof value.computerKey === 'string') out[name] = furtherThread(at, inner, value.computerKey)
+    else if (name === 'id' && BOT_OBJECTS.has(key) && typeof inner === 'string' && inner && !isQualifiedId(inner)) out[name] = qualifyId(at.node, inner)
+    else out[name] = qualify(at, inner, name, depth + 1)
   }
   return out
+}
+
+/** A thread on a further computer, named by the bot's computer's id for it, as this computer names it. */
+function furtherThread(at: Context, threadId: unknown, computerKey: string): unknown {
+  const qualified = parseQualifiedId(threadId)
+  if (!qualified) return qualify(at, threadId, 'threadId', 0)
+  const here = at.computerOf?.(computerKey)
+  if (here === 'self') return qualified.id
+  return here ? qualifyId(here, qualified.id) : threadId
 }

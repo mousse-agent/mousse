@@ -401,6 +401,27 @@ export function threadIdOfHere(id: string, computers = useComputersStore.getStat
 }
 
 /**
+ * Where a thread a bot started runs, when this computer can't open it: "on AEONIX, not reachable from here". A bot of
+ * another computer lists the threads it started on a further computer too; this one opens such a thread only when it is
+ * one of its own other computers (not one it never uses). Undefined for a thread here, one on the bot's own computer
+ * (reached as the bot is), one this computer reaches, and before the computers are read. `named`: what the bot's
+ * computer calls it.
+ */
+export function unreachedThreadLine(
+  threadId: string,
+  botId: string,
+  computers: Pick<ComputersState, 'loaded' | 'selfNode' | 'byNode'>,
+  named?: string
+): string | undefined {
+  const there = parseQualifiedId(threadId)?.node
+  if (!there || !computers.loaded || there === computers.selfNode || there === parseQualifiedId(botId)?.node) return undefined
+  const computer = computers.byNode[there]
+  if (computer && computer.status?.kind !== 'not_used') return undefined
+  const name = computer?.name ?? named
+  return `on ${name || 'another computer'}, not reachable from here`
+}
+
+/**
  * The id a thread of this computer goes by in a link copied out of this window: qualified with this computer while the
  * user has another computer (any a thread row can name, `computersFrom`, one paired one way included: it may read this
  * one's threads), so the link still finds it when pasted there; its plain id otherwise, or before the devices are read.
