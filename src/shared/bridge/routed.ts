@@ -1479,10 +1479,6 @@ export const ROUTED_LOCAL_METHODS: readonly RoutedLocalRule[] = [
     reason: 'They describe or control the daemon a window is connected to, not a thread.'
   },
   {
-    methods: ['computers.threadFiles'],
-    reason: 'A window asks its own daemon what files a message to another computer\'s thread may carry; the router answers it from that computer\'s advertised versions.'
-  },
-  {
     methods: ['threads.focus'],
     reason:
       'A window asks its own daemon to keep a thread of another computer in view; the router answers it.'
