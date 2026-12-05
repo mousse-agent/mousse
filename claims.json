@@ -154,6 +154,18 @@
       "expiresAt": "2026-12-05T14:14:25.254Z"
     },
     {
+      "task": "issue-2746-thread-db-create-transaction",
+      "session": "Animatrix-5d9852",
+      "machine": "Animatrix",
+      "branch": "issue-2746-thread-db-create-transaction",
+      "paths": [
+        "src/mms/data/threadDb/threadDbEngine.ts",
+        "tests/threadDbWorker.test.ts"
+      ],
+      "claimedAt": "2026-12-05T12:18:41.722Z",
+      "expiresAt": "2026-12-05T14:18:41.722Z"
+    },
+    {
       "task": "keep-outside-attachments",
       "session": "Animatrix-e7d637",
       "machine": "Animatrix",
