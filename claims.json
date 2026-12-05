@@ -278,17 +278,6 @@
       ],
       "claimedAt": "2026-12-05T13:21:03.466Z",
       "expiresAt": "2026-12-05T15:21:03.466Z"
-    },
-    {
-      "task": "thread-file-page-mtime",
-      "session": "Animatrix-2536c1",
-      "machine": "Animatrix",
-      "branch": "thread-file-page-mtime",
-      "paths": [
-        "src/mms/bridge/routed/threadFiles.ts"
-      ],
-      "claimedAt": "2026-12-05T13:50:44.788Z",
-      "expiresAt": "2026-12-05T15:50:44.788Z"
     }
   ]
 }
