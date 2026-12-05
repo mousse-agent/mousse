@@ -49,6 +49,18 @@ function screenLine(line: string, columns: number): string {
         else cells.length = Math.min(cells.length, col)
         break
       }
+      // An erase of the screen, as far as this line goes: below the cursor (a spinner redrawn in place), or all of it.
+      case 'J': {
+        const mode = Number.isFinite(n) ? n : 0
+        if (mode === 0) {
+          cells.length = Math.min(cells.length, col)
+          rows.length = row + 1
+        } else if (mode === 1) {
+          for (let r = 0; r < row; r++) rows[r] = []
+          for (let i = 0; i <= col && i < cells.length; i++) cells[i] = ' '
+        } else for (let r = 0; r < rows.length; r++) rows[r] = []
+        break
+      }
       case 'G': col = Math.max(0, count - 1); break
       case 'C': col += count; break
       case 'D': col = Math.max(0, col - count); break

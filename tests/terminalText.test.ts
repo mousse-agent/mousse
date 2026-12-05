@@ -27,7 +27,8 @@ describe('what a line reads as', () => {
     ['a tab', 'a\tb\n', ['a       b', '']],
     ['a shorter text after a carriage return, with no erase, overwrites only its own width', 'abcdef\rxy\n', ['xycdef', '']],
     ['a backspace moves back without deleting', 'abc\b\bX\n', ['aXc', '']],
-    ['cursor back and overwrite', 'abcdef\u001b[3Dxy\n', ['abcxyf', '']]
+    ['cursor back and overwrite', 'abcdef\u001b[3Dxy\n', ['abcxyf', '']],
+    ['a spinner redrawn with an erase below the cursor (OpenCode)', '•  Upgrading\u001b[999D\u001b[J\u001b[35mo\u001b[39m  Upgrading\u001b[999D\u001b[Jx  Failed\n', ['x  Failed', '']]
   ]
   it.each(rows)('%s', (_name, raw, lines, columns) => {
     expect(terminalLines(raw, columns)).toEqual(lines)
