@@ -64,8 +64,11 @@ import {
   type QuestionCardHandle
 } from './ComposerQuestionModal'
 import { filesToImagePayloads, isImageMimeType } from '../utils/imageAttachments'
-import { composerFilePaths, discardComposerCopies, fileAttachments, prestageImages, MESSAGE_TOO_LONG, REMOTE_FILES_REFUSAL, REMOTE_PASTE_TOO_LONG } from '../lib/composerFilePaths'
-import { preparedSend } from '../lib/attachmentPreparation'
+import { composerFilePaths, discardComposerCopies, prestageImages, MESSAGE_TOO_LONG, REMOTE_ANSWER_FILES, REMOTE_PASTE_TOO_LONG } from '../lib/composerFilePaths'
+import { threadFilesHaveVideo } from '../../shared/bridge/threadFiles'
+import { remoteThreadFiles } from '../lib/remoteThreadFiles'
+import { admitAttachments, preparedSend, routedFileName, routedFilePayloads, routedFiles } from '../lib/attachmentPreparation'
+import { sameSentMessage, withSentFileNames } from '../lib/routedSendContent'
 import { useAttachmentPreparation } from '../hooks/useAttachmentPreparation'
 import { parseUserMessageContent } from '../utils/messageAttachments'
 import { MousseAgentChatShell } from '../chat/components/MousseAgentChatShell'
@@ -240,19 +243,22 @@ type ShownFirstPrompt = { id: string; at: string; taken: boolean }
 type SteerRetry = SendRetry<string> & { signature: string }
 
 /** A retry belongs to the original message even when the visible turn changes. */
-async function sendSignature(profileId: string, threadId: string | null, content: string, mode: ChatMode, images: ChatImageAttachment[] | undefined, steer?: boolean): Promise<string> {
-  const bytes = new TextEncoder().encode(JSON.stringify({ profileId, threadId, content, mode, images, steer }))
+async function sendSignature(profileId: string, threadId: string | null, content: string, mode: ChatMode, images: ChatImageAttachment[] | undefined, steer?: boolean, files?: ReadonlyArray<{ name: string; data: string }>): Promise<string> {
+  const bytes = new TextEncoder().encode(JSON.stringify({ profileId, threadId, content, mode, images, steer, ...(files?.length ? { files } : {}) }))
   const digest = await crypto.subtle.digest('SHA-256', bytes)
   return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('')
 }
 
-/** The transcript shows a prompt with these words that was not there before the send (`seenBefore`): its turn started. */
+/**
+ * The transcript shows a prompt with these words (as shown since the send: `sameSentMessage`) that was not there before
+ * the send (`seenBefore`): its turn started.
+ */
 function startedAsPrompt(messages: readonly ChatMessage[], seenBefore: ReadonlySet<string>, content: string): boolean {
   // New rows come last: read back to the first one that was already there.
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index]!
     if (seenBefore.has(message.id)) return false
-    if (message.role === 'user' && !message.id.startsWith('optimistic:') && message.content === content) return true
+    if (message.role === 'user' && !message.id.startsWith('optimistic:') && sameSentMessage(content, message.content)) return true
   }
   return false
 }
@@ -565,7 +571,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   // Attached images are made ready as they are attached: their chips say how each goes, and Send uses what was prepared.
   const preparation = useAttachmentPreparation(attachedFiles, Boolean(remoteNode))
   // Every inline image also goes as its file: a pasted one is written now, so the send does not wait for it. A thread
-  // on another computer takes no files.
+  // on another computer gets its images inline only.
   useEffect(() => { if (!remoteNode) prestageImages(attachedFiles, activeThreadId) }, [attachedFiles, activeThreadId, remoteNode])
   const setVoiceMessages = useCallback(
     (update: VoiceMessage[] | ((prev: VoiceMessage[]) => VoiceMessage[])) => {
@@ -1281,9 +1287,18 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
        * starts a turn (its send answers when that turn ends): its saved prompt shows, its queue row shows, or the send
        * answers.
        */
-      options?: { spoken?: true; onAdmitted?: () => void }
+      options?: {
+        spoken?: true
+        onAdmitted?: () => void
+        /**
+         * Files to a thread on another computer (`OrchestratorSendRequest.files`), each with the name it is sent by.
+         * Until the saved copy arrives the message shows with those names (`withSentFileNames`).
+         */
+        routed?: { files: Array<{ name: string; data: string }> }
+      }
     ) => {
-      if (!content && !(images && images.length)) return
+      const routed = options?.routed?.files.length ? options.routed : undefined
+      if (!content && !(images && images.length) && !routed) return
       // The person speaks to the agent: its browser, if this window holds it, goes back to it first. Nothing waits for that.
       if (targetThreadId) useThreadBrowserStore.getState().answered(targetThreadId)
 
@@ -1295,6 +1310,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
         content: content || (images?.length ? '[Image attachment]' : ''),
         mode,
         images,
+        ...(routed ? { files: routed.files } : {}),
         ...(conversationBranchId ? { conversationBranchId } : {}),
         ...(expect ? { expect } : {}),
         ...(options?.spoken ? { spoken: true as const } : {}),
@@ -1302,6 +1318,9 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
         // up, whatever this window shows by the time the send answers. Another computer's thread is asked below instead.
         ...(steer && targetThreadId && !isQualifiedId(targetThreadId) ? { steer: true, ...(steerRunId ? { steerRunId } : {}) } : {})
       }
+      // What the transcript and the queue show until the saved copy arrives, and what finds that copy: the text as sent
+      // (the image placeholder included) and the files after it, as that computer appends them.
+      const shown = routed ? withSentFileNames(request.content, routed.files.map((file) => file.name)) : request.content
       // Everything below up to the first await paints the message, in the same frame as the composer clears: it is
       // never off the screen. Its retry id is read after it shows (`requestId`).
       // Paint an ordinary send before IPC/disk/provider work. The App event handler swaps this
@@ -1330,12 +1349,12 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
       const shownRow = typeof steer === 'object' ? steer.row : null
       const paintsSteer = Boolean(steer) && queuesNow && targetThreadId === queue.threadId && replyOpenRef.current && (!request.steer || replyTakesSteer)
       if (shownRow && !paintsSteer) queue.endComposerSteer(shownRow, false)
-      const steerRow = paintsSteer ? shownRow ?? queue.beginComposerSteer(request.content, images) : null
+      const steerRow = paintsSteer ? shownRow ?? queue.beginComposerSteer(shown, images) : null
       if (optimisticMessageId) {
         pane.getState().addMessage({
           id: optimisticMessageId,
           role: 'user',
-          content: request.content,
+          content: shown,
           timestamp: optimisticMessageId === firstPrompt?.id ? firstPrompt.at : new Date().toISOString(),
           images
         })
@@ -1346,7 +1365,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
         setOptimisticQueueItems((current) => [...current, {
           id: optimisticQueueId,
           threadId: targetThreadId,
-          content: request.content,
+          content: shown,
           mode,
           images,
           enqueuedAt: new Date().toISOString(),
@@ -1362,7 +1381,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
       const stopWatchingStart = optimisticQueueId && targetThreadId
         ? pane.subscribe((state, previous) => {
           if (state.messages === previous.messages || state.activeThreadId !== targetThreadId) return
-          if (!startedAsPrompt(state.messages, seenBefore, request.content)) return
+          if (!startedAsPrompt(state.messages, seenBefore, shown)) return
           stopWatchingStart?.()
           setOptimisticQueueItems((current) => current.filter((item) => item.id !== optimisticQueueId))
         })
@@ -1375,7 +1394,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
         options?.onAdmitted?.()
       }
       const stopWatchingAdmission = admitted ? undefined : pane.subscribe((state, previous) => {
-        if (state.messages !== previous.messages && startedAsPrompt(state.messages, seenBefore, request.content)) admit()
+        if (state.messages !== previous.messages && startedAsPrompt(state.messages, seenBefore, shown)) admit()
       })
       // Optimistically mark the selected thread busy; queue accepts keep loading true.
       setLoading(true)
@@ -1401,7 +1420,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
       try {
         // Keep retry identities across navigation without retaining message/image bodies. The message is sent even if
         // its thread was left meanwhile: it is already shown there.
-        signature = steerTarget?.retry?.signature ?? await sendSignature(profileId, targetThreadId, content, mode, images, request.steer)
+        signature = steerTarget?.retry?.signature ?? await sendSignature(profileId, targetThreadId, content, mode, images, request.steer, routed?.files)
         const retry = steerTarget?.retry ?? sendIds.current.retry(signature)
         if (request.steer && retry) request.steerRunId = retry.context
         // The service's retry key: a send that may have arrived lends its id to the same message sent again.
@@ -1510,8 +1529,16 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
                 return accepted
               }
               if (optimisticQueueId) return (await window.mousse.queue.list(thread)).some((item) => item.clientRequestId === requestId)
+              // Files are named by that computer: whether this send arrived is asked by its request id, never told from
+              // another message with the same words.
+              if (routed) {
+                const { accepted } = await window.mousse.platformRequest.request<{ accepted: boolean }>(
+                  'orchestrator.sendAccepted', { threadId: thread, clientRequestId: requestId }
+                )
+                return accepted
+              }
               return pane.getState().messages.some((message) =>
-                message.role === 'user' && !message.id.startsWith('optimistic:') && !seenBefore.has(message.id) && message.content === request.content)
+                message.role === 'user' && !message.id.startsWith('optimistic:') && !seenBefore.has(message.id) && sameSentMessage(shown, message.content))
             },
             dropOptimistic: () => {
               if (optimisticQueueId) setOptimisticQueueItems((current) => current.filter((item) => item.id !== optimisticQueueId))
@@ -1753,12 +1780,11 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     const restoreReply = () => {
       if (replySent && activeThreadId && pane.getState().profileId === profileId) restoreUnsentReply(activeThreadId, replySent)
     }
-    // A file is sent as its path on this computer, which the agent of a thread on another computer can't read. A long
-    // paste is text, so there it goes in the message itself.
-    const inlinePastes = remoteNode ? attachedFiles.filter((attached) => attached.pastedText && !attached.path) : []
-    const sentFiles = inlinePastes.length ? attachedFiles.filter((attached) => !inlinePastes.includes(attached)) : attachedFiles
-    if (remoteNode && fileAttachments(sentFiles).length) {
-      setSendError(REMOTE_FILES_REFUSAL)
+    // A thread on another computer gets its files (and long pastes) with the message, within what one message carries
+    // there. Checked when they are attached; again here for files attached while the chat was for this computer.
+    const remoteRefusal = remoteNode ? admitAttachments([], attachedFiles, { remote: true }).refusal : undefined
+    if (remoteRefusal) {
+      setSendError(remoteRefusal)
       return
     }
     // A file or project of another computer than the one the chat runs on, added before the new chat was moved, goes
@@ -1863,17 +1889,43 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     const resolutionThread = activeThreadId
     const resolvedReferences = await resolveChatReferences(references)
     if (pane.getState().profileId !== resolutionProfile || pane.getState().activeThreadId !== resolutionThread) return
+    // Before anything is set up or uploaded: whether that computer's Mousse takes these files at all. A long paste to
+    // one that takes none goes in the message as text, as before; any other file is refused with what to do.
+    let inlinePastes: typeof attachedFiles = []
+    const routedNow = remoteNode ? routedFiles(attachedFiles) : []
+    if (remoteNode && routedNow.length) {
+      const takes = await remoteThreadFiles(remoteNode)
+      if (pane.getState().profileId !== resolutionProfile || pane.getState().activeThreadId !== resolutionThread) return
+      const outdated = `Update Mousse on ${computerName(remoteNode)} to send it files.`
+      if (takes && !takes.files) {
+        if (!routedNow.every((attached) => attached.pastedText)) {
+          setSendError(outdated)
+          return
+        }
+        inlinePastes = routedNow
+      } else if (takes && !takes.videos && threadFilesHaveVideo(routedNow.map((attached) => ({ name: routedFileName(attached) })))) {
+        setSendError(outdated)
+        return
+      }
+    }
     // The images as prepared when they were attached (nothing is fitted again here); one made smaller also goes as its
     // original file. Send is disabled until they are ready, so this is null only after a change in the same moment.
-    const fitted = preparedSend(sentFiles, preparation.snapshot)
+    const fitted = preparedSend(attachedFiles, preparation.snapshot)
     if (!fitted) return
+    // To a thread on another computer, files go with the message (`files`), and that computer names them in its text.
+    // Only a file given back from a message queued there is already there, and goes as its path.
+    const routedAttachments = remoteNode ? routedFiles(fitted.files).filter((attached) => !inlinePastes.includes(attached)) : []
+    const pathFiles = routedAttachments.length || inlinePastes.length
+      ? fitted.files.filter((attached) => !routedAttachments.includes(attached) && !inlinePastes.includes(attached))
+      : fitted.files
     // Files other than images go as paths: a pasted one is written to a temporary file first.
-    const filePaths = await composerFilePaths(fitted.files, activeThreadId)
-    copies = { files: fitted.files, threadId: activeThreadId, paths: filePaths, mayHaveGone: false, refused: false }
+    const filePaths = await composerFilePaths(pathFiles, activeThreadId)
+    copies = { files: pathFiles, threadId: activeThreadId, paths: filePaths, mayHaveGone: false, refused: false }
+    const routedPayloads = routedAttachments.length ? await routedFilePayloads(routedAttachments) : []
     const pastedTexts = await Promise.all(inlinePastes.map(async (attached) => ({ name: attachedFileName(attached), text: await attached.file.text() })))
     if (pane.getState().profileId !== resolutionProfile || pane.getState().activeThreadId !== resolutionThread) return
     let text = removeInlineSkillToken(
-      buildComposerMessageContent(draft, fitted.files, voiceMessages, browserElements, resolvedReferences, filePaths, pastedTexts),
+      buildComposerMessageContent(draft, pathFiles, voiceMessages, browserElements, resolvedReferences, filePaths, pastedTexts),
       enabledSkills
     )
     // The service refuses a longer message with a raw error; say what to do instead.
@@ -1935,12 +1987,12 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
       text = command.text
       if (command.adoptGoal) goalToAdopt = command.text
     } else if (retrySteer || (options?.steer && !skillMode && !trimmed.startsWith('/') && (
-      images.length > 0 || (activeThreadId && !isQualifiedId(activeThreadId) &&
+      images.length > 0 || routedPayloads.length > 0 || (activeThreadId && !isQualifiedId(activeThreadId) &&
         (turnState?.phase === 'queued' || (promptThreadsOnTheWay.has(activeThreadId) && !replyTakesSteer)))
     ))) {
       // While the run starts, send the Steer with the message. The same send also carries images.
       steerQueued = true
-    } else if (options?.steer && !skillMode && images.length === 0 && trimmed && !trimmed.startsWith('/')) {
+    } else if (options?.steer && !skillMode && images.length === 0 && !routedPayloads.length && trimmed && !trimmed.startsWith('/')) {
       // Steer (Ctrl/Cmd+Enter) during a run: the text goes into the running turn instead of the queue. The composer
       // clears at once, as a send does: what is typed while this steer is on its way is the next message, and a clear
       // when the steer answers would wipe it.
@@ -2009,13 +2061,18 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
       steerQueued = true
     }
 
-    if (!text && images.length === 0) return
+    if (!text && images.length === 0 && !routedPayloads.length) return
 
     // Questions open above the composer: the message, with its images and files, answers the question the card
     // shows, and the card moves on to the next unanswered one. Answering the last one submits all the answers, once,
     // each question with its own images. The card's "Skip questions and send" sends it as usual instead.
     const asked = questionsTakeMessage && !options?.skipQuestions && !retrySteer ? pendingQuestions : null
     const card = questionCardRef.current
+    // An answer to another computer's question carries text and images only: its files would be lost.
+    if (asked && card && routedPayloads.length) {
+      setSendError(REMOTE_ANSWER_FILES)
+      return
+    }
     if (asked && card && (text || images.length > 0)) {
       // It answers a question instead: it is not on its way into the reply.
       if (steerShown) queue.endComposerSteer(steerShown, false)
@@ -2233,11 +2290,12 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
       const shownId = firstPrompt.id
       setFirstSendIds((current) => withoutFirstSend(current, shownId))
     }
+    const routed = routedPayloads.length ? { files: routedPayloads } : undefined
     const sent = await sendMessage(text, skillMode ?? chatMode, images, targetThreadId, restoreUnsent, undefined, bound,
       steerShown ? { row: steerShown } : steerQueued, firstPrompt, {
         runId: hasAdmittedTurn ? turnRunId ?? undefined : undefined,
         retry: retrySteer
-      }, undefined, options)
+      }, undefined, { ...options, ...(routed ? { routed } : {}) })
     // Refused: nothing runs, so the goal set for it goes too. (An unconfirmed send may have arrived; it keeps the goal.)
     if (goalThread && sent === false) void window.mousse.platformRequest.request('threads.goal', { threadId: goalThread, action: 'clear' }).catch(() => undefined)
     if (sent === false) {

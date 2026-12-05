@@ -494,15 +494,36 @@ describe('what a computer refused, in words', () => {
           asked.length = 0
           const refusal = await t.refused(t.dispatch(method, params))
           expect(refusal, method).toMatchObject({ code: 'computer_outdated', details: { method, key: 'files' } })
-          expect(refusal.message).toMatch(/^Update Mousse on .* to do this\.$/)
+          expect(refusal.message).toMatch(/^Update Mousse on .* to send it files\.$/)
           expect(asked.filter((name) => name !== 'net.info'), method).toEqual([])
         }
         expect(send).not.toHaveBeenCalled()
+        // A window asks before it sends: files, not videos.
+        await expect(t.dispatch('computers.threadFiles', { node: t.node })).resolves.toEqual({ files: true, videos: false })
         // A document still goes to that computer.
         const notes = { name: 'notes.md', data: Buffer.from('# Notes\n').toString('base64') }
         await expect(t.dispatch('orchestrator.send', { threadId: id, content: 'notes', files: [notes], requestId: 'doc-1' })).resolves.toBeDefined()
         expect(send).toHaveBeenCalledTimes(1)
       })
+      // A computer from before files: a window's message with a document is refused naming the files, not "this".
+      const beforeFiles = clientWith((real) => ({
+        rpc: async (method: string, params: unknown, options: unknown) => {
+          const answer = await real.rpc(method, params, options)
+          if (method !== 'net.info') return answer
+          const info = answer as { routed: Record<string, number> }
+          return { ...info, routed: { ...info.routed, 'orchestrator.send': 10, 'queue.enqueue': 3 } }
+        }
+      }))
+      await withClient(beforeFiles, async () => {
+        await expect(t.dispatch('computers.threadFiles', { node: t.node })).resolves.toEqual({ files: false, videos: false })
+        const notes = { name: 'notes.md', data: Buffer.from('# Notes\n').toString('base64') }
+        const refusal = await t.refused(t.dispatch('orchestrator.send', { threadId: id, content: 'notes', files: [notes], requestId: 'doc-2' }))
+        expect(refusal).toMatchObject({ code: 'computer_outdated', details: { method: 'orchestrator.send', key: 'files' } })
+        expect(refusal.message).toMatch(/^Update Mousse on .* to send it files\.$/)
+        expect(send).toHaveBeenCalledTimes(1)
+      })
+      // A computer at this version takes both.
+      await expect(t.dispatch('computers.threadFiles', { node: t.node })).resolves.toEqual({ files: true, videos: true })
     } finally {
       send.mockRestore()
     }

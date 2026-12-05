@@ -34,6 +34,7 @@ import { DEFAULT_CHAT_MODE } from '../../shared/types'
 import { workspacePendingKey } from '../lib/newThread'
 import { EMPTY_NEW_THREAD_PICKS, readNewThreadPicks, withNewThreadPick, type NewThreadPick, type NewThreadPicks } from '../lib/newThreadPicks'
 import { applyDaemonTurnState, stoppedAtClick, type StopRequest } from '../lib/optimisticStop'
+import { sameSentMessage } from '../lib/routedSendContent'
 import { DEFAULT_THREADS_SIDEBAR_WIDTH } from '../lib/resizerKeys'
 import { savedMainAreaWidth } from '../lib/panelSplit'
 import type { ShortcutOverrides } from '../../shared/commands'
@@ -838,6 +839,7 @@ const COPY_CLOCK_SLACK_MS = 60_000
  * `current` without the copy painted at send (an `optimistic:` id) of each user message in `incoming` that `current`
  * does not hold yet: the saved message takes its place. One copy per saved message, and only one saved after the copy
  * was painted (give or take another computer's clock), so the same text sent earlier never takes a new copy's place.
+ * Files sent to another computer are named in the saved message by that computer (`sameSentMessage`).
  */
 export function withoutLandedCopies(current: ChatMessage[], incoming: readonly ChatMessage[]): ChatMessage[] {
   if (!current.some((message) => message.id.startsWith('optimistic:'))) return current
@@ -847,7 +849,7 @@ export function withoutLandedCopies(current: ChatMessage[], incoming: readonly C
     if (message.role !== 'user' || held.has(message.id) || message.id.startsWith('optimistic:')) continue
     const savedAt = Date.parse(message.timestamp)
     const copy = current.find((entry) =>
-      entry.id.startsWith('optimistic:') && !dropped.has(entry.id) && entry.role === 'user' && entry.content === message.content &&
+      entry.id.startsWith('optimistic:') && !dropped.has(entry.id) && entry.role === 'user' && sameSentMessage(entry.content, message.content) &&
       savedAt >= Date.parse(entry.timestamp) - COPY_CLOCK_SLACK_MS)
     if (copy) dropped.add(copy.id)
   }

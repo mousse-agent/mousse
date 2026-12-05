@@ -357,7 +357,7 @@ export const PLATFORM_REQUEST_METHODS: ReadonlySet<PlatformRequestMethod> = new 
   'skills.importPackage', 'skills.exportPackage',
   'mcp.create', 'mcp.update', 'mcp.read', 'mcp.enable', 'mcp.delete',
   'mcp.testConnection', 'mcp.beginAuth', 'mcp.cancelAuth', 'mcp.revokeAuth',
-  'orchestrator.sendAccepted', 'runs.resumeNow', 'runs.cancelPause', 'threads.goal', 'threads.setHidden', 'threads.chainHold',
+  'orchestrator.sendAccepted', 'computers.threadFiles', 'runs.resumeNow', 'runs.cancelPause', 'threads.goal', 'threads.setHidden', 'threads.chainHold',
   'threads.dismissArchiveKept',
   'ownerAddress.set', 'ownerAddress.shown'
 ])
@@ -508,6 +508,7 @@ function normalizeSendContent(request: OrchestratorSendInput): {
   requestId?: string
   mode?: unknown
   images?: unknown
+  files?: unknown[]
   conversationBranchId?: string
   expect?: unknown
   continuationOfRunId?: string
@@ -530,8 +531,14 @@ function normalizeSendContent(request: OrchestratorSendInput): {
     ...(request.steer === true ? { steer: true, ...(typeof request.steerRunId === 'string' ? { steerRunId: request.steerRunId } : {}) } : {}),
     ...(request.spoken === true ? { spoken: true } : {}),
     mode: request.mode,
-    images: request.images
+    images: request.images,
+    ...(Array.isArray(request.files) && request.files.length ? { files: request.files } : {})
   }
+}
+
+/** The files a send carries to a thread on another computer (`OrchestratorSendRequest.files`); a thread here takes none. */
+function routedSendFiles(threadId: string, files: unknown[] | undefined): { files?: unknown[] } {
+  return files && isQualifiedId(threadId) ? { files } : {}
 }
 
 /** The daemon's parameters for a pull request action: its folder, originating thread and the branch it is bound to. */
@@ -2344,6 +2351,7 @@ export function registerGuiIpc(
           clientRequestId,
           mode: body.mode,
           images: body.images,
+          ...routedSendFiles(targetThreadId, body.files),
           source: 'gui',
           ...(body.conversationBranchId ? { conversationBranchId: body.conversationBranchId } : {}),
           ...(body.continuationOfRunId ? { continuationOfRunId: body.continuationOfRunId, ...(body.acknowledgeUncertain ? { acknowledgeUncertain: true } : {}) } : {}),
@@ -2538,6 +2546,7 @@ export function registerGuiIpc(
         requestId: body.requestId ?? randomUUID(),
         mode: body.mode,
         images: body.images,
+        ...routedSendFiles(threadId, body.files),
         source: 'gui'
       })
       return res.item
