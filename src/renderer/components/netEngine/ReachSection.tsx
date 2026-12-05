@@ -14,6 +14,7 @@ import { SettingsAdvanced, SettingsGroup, SettingsRow, Switch } from '../setting
 import { useDaemonCall } from '../devices/useDaemonCall'
 import { CopyButton } from '../settings/IconButtons'
 import { CloudflareReachRow } from './CloudflareSetup'
+import { LanFirewallNotice } from './LanFirewallNotice'
 import { hasFeatures } from './ways'
 
 /** What Test says when the helper could not reach its own route (1b §1.5). */
@@ -190,6 +191,7 @@ function RouteRows({
           </span>
         }
       />
+      {reach.lan && window.mousse?.platform === 'win32' && <LanFirewallNotice />}
       <SettingsRow
         title="Tailscale"
         description={
