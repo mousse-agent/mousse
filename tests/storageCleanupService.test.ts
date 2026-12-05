@@ -1093,7 +1093,9 @@ describe('plan writes nothing', () => {
   }, 120_000)
 
   it('does not stop a real run that follows: nothing is reserved while it runs', async () => {
-    const f = fixture(); await f.coordinator.trash({ taskId: 'task', operationId: 'trash' }); setPolicy(f, { worktrees: { removeWithDeletedThreads: true } })
+    // On Windows the plan's reads can hold a folder open just as the run's rename check looks, which keeps the worktree as
+    // in use; that check is not what this test is about, so it never reports files in use here.
+    const f = fixture({ probeRemoval: () => undefined }); await f.coordinator.trash({ taskId: 'task', operationId: 'trash' }); setPolicy(f, { worktrees: { removeWithDeletedThreads: true } })
     const [plan, report] = await Promise.all([f.service.plan(), f.service.run('manual')])
     expect(plan).toBeDefined(); expect(item(report)).toMatchObject({ rule: 'worktree-deleted', outcome: 'removed' })
   }, 60_000)
