@@ -17,7 +17,7 @@
  */
 import { createHash } from 'node:crypto'
 import { chmodSync, createReadStream, createWriteStream, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { isAbsolute, join, relative } from 'node:path'
+import { isAbsolute, join, relative, resolve } from 'node:path'
 import { Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { createBrotliDecompress } from 'node:zlib'
@@ -949,8 +949,9 @@ export function resetAgentInstallState(): void {
 export function resolveNpm(env: Pick<InstanceEnv, 'env' | 'searchPath'>, platform: NodeJS.Platform = process.platform): CliLaunch | undefined {
   if (platform !== 'win32') return resolveCommand('npm', env, platform)
   for (const folder of searchFolders(env, platform)) {
-    const node = join(folder, 'node.exe')
-    const cli = join(folder, 'node_modules', 'npm', 'bin', 'npm-cli.js')
+    // Absolute, as `findOnPath` resolves them: npm runs in another working folder.
+    const node = resolve(folder, 'node.exe')
+    const cli = resolve(folder, 'node_modules', 'npm', 'bin', 'npm-cli.js')
     if (existsSync(node) && existsSync(cli)) return { path: cli, command: node, args: [cli] }
   }
   // Volta and similar managers ship an `npm.exe` launcher instead.

@@ -603,19 +603,19 @@ describe('npm agent installs', () => {
   })
 
   it('on Windows passes over a Node with no npm beside it for a later one that has it', () => {
-    // A loose node.exe in %APPDATA%\npm comes first; fnm's default Node, with npm, is found later.
+    // A loose node.exe in %APPDATA%\npm comes first; fnm's default Node, with npm, is found later
+    // (here on the login-shell PATH, so the fixture's folders are the ones searched on every host).
     const root = mkdtempSync(join(tmpdir(), 'mousse-npm-'))
     dirs.push(root)
-    const appData = join(root, 'AppData')
-    const loose = join(appData, 'npm')
-    const fnm = join(appData, 'fnm', 'aliases', 'default')
+    const loose = join(root, 'npm')
+    const fnm = join(root, 'fnm', 'aliases', 'default')
     mkdirSync(loose, { recursive: true })
     writeFileSync(join(loose, 'node.exe'), 'MZ', { mode: 0o755 })
     const cli = join(fnm, 'node_modules', 'npm', 'bin', 'npm-cli.js')
     mkdirSync(dirname(cli), { recursive: true })
     writeFileSync(join(fnm, 'node.exe'), 'MZ', { mode: 0o755 })
     writeFileSync(cli, '')
-    expect(resolveNpm({ env: { PATH: loose, APPDATA: appData, USERPROFILE: root }, searchPath: [] }, 'win32')).toEqual({ path: cli, command: join(fnm, 'node.exe'), args: [cli] })
+    expect(resolveNpm({ env: { PATH: loose, USERPROFILE: root }, searchPath: [fnm] }, 'win32')).toEqual({ path: cli, command: join(fnm, 'node.exe'), args: [cli] })
   })
 
   it('runs the package command named after the agent, else after the package, else its only one', () => {
