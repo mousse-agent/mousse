@@ -198,8 +198,8 @@ import { devGuiBridge } from '../devgui/DevGuiBridge'
 import { existsSync, lstatSync, mkdirSync, readFileSync, statSync } from 'node:fs'
 import { access, realpath as realpathNative } from 'node:fs/promises'
 import { FILE_ASSET_PIECE_BYTES, SAVE_TOO_LARGE_MESSAGE, saveExceedsRequest } from '../../shared/fileAssets'
-import { REPLY_IMAGE_MAX_BYTES, imageTypeOfBytes, replyImagePath, webImageAddress } from '../../shared/replyImages'
-import { replyWebImage } from '../webPictures/replyWebImage'
+import { REPLY_IMAGE_MAX_BYTES, imageTypeOfBytes, webImageAddress } from '../../shared/replyImages'
+import { replyFileImage, replyWebImage } from '../webPictures/replyWebImage'
 import { WebPictureError } from '../net-public/publicImageFetch'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
@@ -3375,8 +3375,8 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       return await readThreadFilePage(threadId, path, offset)
     }
     case 'thread.replyImage': {
-      // A picture file a reply shows by its path (`![…](C:\…\shot.png)`), in pieces. Only a source the named reply's own
-      // text shows qualifies, never a person's prompt, and the file must be a picture by its name and by its first bytes:
+      // A picture file a reply shows by its path (`![…](C:\…\shot.png)`, `<img src="C:\…\shot.png">`), in pieces. Only a
+      // source the named reply's own text shows qualifies, never a person's prompt, and the file must be a picture by its name and by its first bytes:
       // a window of another computer reads what the transcript already shows, and nothing else of this computer's disk.
       const p = isObject(params) ? params : {}
       rejectUnknownKeys(p, ['threadId', 'messageId', 'src', 'offset', 'length'])
@@ -3418,7 +3418,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         ? await ctx.mms.threads.readMessage(threadId, messageId)
         : ctx.mms.orchestrator.getMessages(threadId).find((message) => message.id === messageId)
       const path = reply?.role === 'assistant'
-        ? replyTexts(reply).map((text) => replyImagePath(text, src)).find((found) => found !== null) ?? null
+        ? replyTexts(reply).map((text) => replyFileImage(text, src)).find((found) => found !== null) ?? null
         : null
       if (!path) throw new DomainRpcError('image_not_found', 'That reply shows no such picture.', { threadId, messageId })
       return await fileCall(ctx, async () => {

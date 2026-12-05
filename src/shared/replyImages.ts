@@ -1,7 +1,7 @@
 /**
  * Pictures a reply shows by a file's path (`![alt](C:\shots\page.png)`, `![alt](file:///home/me/page.png)`). One rule
  * for the window that draws them and for the computer that runs the thread, which hands another computer a picture
- * only when the reply it names shows that exact source (`thread.replyImage`).
+ * only when the reply it names shows that exact source (`thread.replyImage`, `replyFileImage`).
  */
 
 /** The file types a reply's picture may have, by name. */
@@ -10,6 +10,12 @@ const IMAGE_EXTENSIONS = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp'])
 export const SHOWN_IMAGE_TYPES: ReadonlySet<string> = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp'])
 /** The largest picture file another computer hands over for a reply. */
 export const REPLY_IMAGE_MAX_BYTES = 25 * 1024 * 1024
+/**
+ * The `thread.replyImage` row version from which the computer that runs the thread also hands over a picture file its
+ * reply shows as HTML (`<img src="…">`) or as a reference-style picture (`![alt][ref]`). The keys are the same; an older
+ * computer answers such a picture as one the reply does not show (`image_not_found`), which the caller reads as "update".
+ */
+export const REPLY_IMAGE_MARKUP_SINCE = 2
 
 const CODE = /(`{3,}|~{3,})[\s\S]*?(?:\1|$)|`[^`\n]*`/g
 /** A Markdown image; its address may hold balanced parentheses, as CommonMark allows (`…/Tower_(1889).jpg`). */
@@ -67,17 +73,6 @@ export function localImagePath(src: string): string | null {
   if (!path || path.includes('\0') || /^[\\/]{2}/.test(path)) return null
   if (!DRIVE.test(path) && !path.startsWith('/')) return null
   return isImageFile(path) ? path : null
-}
-
-/**
- * The picture file `src` names when a reply's text shows that file as an image, outside code; null otherwise. `src`
- * may be spelled as the text writes it or as a Markdown renderer hands it on (`C:%5Cshots%5Cpage.png`): both name the
- * same file once decoded.
- */
-export function replyImagePath(text: string, src: string): string | null {
-  const path = localImagePath(src)
-  if (!path) return null
-  return markdownImages(text).some((image) => localImagePath(image.src) === path) ? path : null
 }
 
 /** The web address an image's `src` names: `https:` only, as one spelling (`URL.href`, without its `#` part); else null. */
