@@ -3,7 +3,7 @@ import '@xterm/xterm/css/xterm.css'
 import { computerFailureLine } from '../../../shared/bridge/computerErrors'
 import { Laptop, Monitor } from '../../lib/icons'
 import { UNKNOWN_COMPUTER_NAME, isOtherComputer, useComputers } from '../../lib/computers'
-import { attachBotTerminal, useBotTerminals, type BotTerminal } from '../../stores/botTerminalsStore'
+import { attachBotTerminal, botTerminalHome, useBotTerminals, type BotTerminal } from '../../stores/botTerminalsStore'
 import { Select, type SelectOption } from '../ui/Select'
 import { DelayedLoader } from '../ui/DelayedLoader'
 
@@ -61,6 +61,8 @@ export function BotTerminalView({ terminalId, onOpenElsewhere }: {
 
   if (!terminal) return null
   const name = terminal.node ? computers.find((entry) => entry.node === terminal.node)?.name ?? UNKNOWN_COMPUTER_NAME : 'This computer'
+  // A bot of another computer has its files folder there alone: its terminal stays on that computer, with no picker.
+  const pinned = botTerminalHome(terminal.botId) !== null
 
   const options: SelectOption[] = [
     { value: HERE, textValue: 'This computer', label: <span className="bot-terminal-computer"><Laptop size={14} aria-hidden />This computer</span> },
@@ -86,21 +88,21 @@ export function BotTerminalView({ terminalId, onOpenElsewhere }: {
   return <div className="bot-terminal" data-state={terminal.state}>
     <div className="bot-terminal-bar">
       {/* With no other computer there is nothing to pick: the bar names the folder alone. */}
-      {computers.length > 0 && <Select variant="menu" size="small" className="bot-terminal-select" ariaLabel="Computer"
+      {computers.length > 0 && !pinned && <Select variant="menu" size="small" className="bot-terminal-select" ariaLabel="Computer"
         value={terminal.node ?? HERE} options={options} onChange={pick}
         renderValue={() => <span className="bot-terminal-computer">{terminal.node ? <Monitor size={14} aria-hidden /> : <Laptop size={14} aria-hidden />}{name}</span>} />}
       {terminal.folder && <span className="bot-terminal-folder" title={terminal.folder}>{shortFolder(terminal.folder)}</span>}
     </div>
     <div className="terminal-panel">
       <div className="terminal-container" ref={hostRef}>
-        <BotTerminalNotice terminal={terminal} name={name} away={away} />
+        <BotTerminalNotice terminal={terminal} name={name} away={away} pinned={pinned} />
       </div>
     </div>
   </div>
 }
 
 /** What a terminal without a running shell shows over it: one line and one action. */
-function BotTerminalNotice({ terminal, name, away }: { terminal: BotTerminal; name: string; away: boolean }) {
+function BotTerminalNotice({ terminal, name, away, pinned }: { terminal: BotTerminal; name: string; away: boolean; pinned: boolean }) {
   const store = useBotTerminals.getState()
   const action = (label: string, run: () => void) => <button type="button" className="settings-btn bot-terminal-action" onClick={run}>{label}</button>
   let line: ReactNode
@@ -120,7 +122,8 @@ function BotTerminalNotice({ terminal, name, away }: { terminal: BotTerminal; na
         <DelayedLoader label={`Connecting to ${name}`} size="small" />
         <p>Connecting to {name}…</p>
       </>
-      button = action('Cancel', () => store.cancel(terminal.id))
+      // Cancel takes it back to the computer it was on; a terminal that stays on one computer has none (its tab closes it).
+      if (!pinned) button = action('Cancel', () => store.cancel(terminal.id))
       break
     case 'offline':
       line = <p>{name} is offline</p>

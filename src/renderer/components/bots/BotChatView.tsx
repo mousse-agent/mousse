@@ -95,11 +95,12 @@ const EMPTY: BotChatMessage[] = []
 const NO_FILES: AttachedFile[] = []
 const NO_OWNER_FILES: readonly { name: string; path: string }[] = []
 /**
- * A bot of another computer: its browser, watched from here, and Agent settings: to change with Full bot access there,
- * else to read (what it does, and why it can't be changed from here).
+ * A bot of another computer: its browser, watched from here, a terminal in its files folder there (that computer's
+ * terminal switch for this one decides, and the tab says so when it refuses), and Agent settings: to change with Full
+ * bot access there, else to read (what it does, and why it can't be changed from here).
  */
-const REMOTE_SIDE_VIEWS: readonly BotSideView[] = ['browser', 'settings']
-const REMOTE_WATCH_VIEWS: readonly BotSideView[] = ['browser', 'settings']
+const REMOTE_SIDE_VIEWS: readonly BotSideView[] = ['browser', 'terminal', 'settings']
+const REMOTE_WATCH_VIEWS: readonly BotSideView[] = ['browser', 'terminal', 'settings']
 const NO_VOICE: VoiceMessage[] = []
 const NO_REFERENCES: ChatReference[] = []
 
