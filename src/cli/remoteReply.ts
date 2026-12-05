@@ -11,7 +11,7 @@ interface RunWaitAnswer {
 export interface RemoteReply {
   /** The run's final reply, at most 4,000 characters of it. */
   text?: string
-  /** The reply's full length, when `text` is only its start. */
+  /** Set when `text` is only the reply's start: the length that computer kept of it (at most 8,000 characters). */
   fullChars?: number
   /** Why the run did not complete: its error, or how it ended. */
   error?: string

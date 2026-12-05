@@ -144,10 +144,13 @@ export async function runChat(args: ParsedArgs): Promise<void> {
     tid = created.thread.id
   }
 
+  // The run the message started, once the thread's computer has said which: Ctrl+C then stops only that run, never a
+  // newer one. Until then it stops the thread, as before.
+  let sentRun: string | undefined
   const onSigInt = (): void => {
-    void client.request('orchestrator.abort', { threadId: tid }).then((r) => {
+    void client.request('orchestrator.abort', { threadId: tid, ...(sentRun ? { runId: sentRun } : {}) }).then((r) => {
       if ((r as { ok?: boolean }).ok) {
-        process.stderr.write('\nStop requested (Ctrl+C). Waiting for turn to abort…\n')
+        process.stderr.write(sentRun ? '\nStop requested (Ctrl+C). Waiting for the turn to end…\n' : '\nStop requested for the thread (Ctrl+C). Waiting for the turn to abort…\n')
       }
     })
   }
@@ -166,8 +169,20 @@ export async function runChat(args: ParsedArgs): Promise<void> {
     })
     // A thread on another computer answers once the turn has started there: its reply is waited for there. Ctrl+C
     // still stops the turn (above), and the wait then ends with how it ended.
-    if (isQualifiedId(tid) && !response.queued && !response.error && !response.message && !response.workflowRun && response.runId)
-      remote = await waitForRemoteReply(client, tid, response.runId, { note: (text) => process.stderr.write(`${text}\n`) })
+    if (isQualifiedId(tid) && !response.queued && !response.error && !response.message && !response.workflowRun && response.runId) {
+      sentRun = response.runId
+      try {
+        remote = await waitForRemoteReply(client, tid, sentRun, { note: (text) => process.stderr.write(`${text}\n`) })
+      } catch (error) {
+        // The message was accepted there: say so, with what names it, so it is not sent a second time.
+        await closeMmsContext(ctx)
+        const reason = error instanceof Error ? error.message : String(error)
+        if (globals.mode === 'json') writeOutput(globals.mode, { accepted: true, requestId, runId: sentRun, threadId: tid, error: { code: 'reply_unavailable', message: reason } })
+        else process.stderr.write(`Sent: the message was accepted there (request ${requestId}, run ${sentRun}), but its reply could not be read: ${reason} Do not send it again; read the reply in Mousse, or run this command again with --request-id ${requestId}.\n`)
+        process.exitCode = 3
+        return
+      }
+    }
   } catch (error) {
     await closeMmsContext(ctx)
     if (!message.startsWith('/')) throw error
@@ -192,7 +207,7 @@ export async function runChat(args: ParsedArgs): Promise<void> {
   }
 
   if (remote?.outdated) process.stderr.write(`Sent. Update Mousse on ${remote.outdated.name} to see its reply here.\n`)
-  if (remote?.fullChars) process.stderr.write(`(The reply is ${remote.fullChars} characters long; the rest is in the thread in Mousse.)\n`)
+  if (remote?.fullChars) process.stderr.write('(The reply is longer than this; the rest is in the thread in Mousse.)\n')
   const reply = remote ? remote.text : response.message
   const error = response.error ?? (remote?.error ? { code: 'run_not_completed', message: remote.error } : undefined)
   writeOutput(

@@ -609,6 +609,11 @@ export class ThreadRouter implements ThreadRouterPort {
     return { routed: true, focused: true }
   }
 
+  inViewOf(connectionId: string, threadId: string): boolean {
+    const ref = parseQualifiedId(threadId)
+    return !!ref && this.attached.holds(connectionId, ref.node as NodeId, ref.id)
+  }
+
   connectionClosed(id: string): void {
     this.attached.dropLeases(id)
     for (const [operation, entry] of this.git) if (entry.connection === id) this.git.delete(operation)

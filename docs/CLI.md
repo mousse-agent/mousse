@@ -193,7 +193,7 @@ checks (Settings → Devices there): nothing is copied between computers.
 
 | Command | With a thread on another computer |
 |---------|-----------------------------------|
-| `mousse-cli --session <id> -p "…"` | Sends the message there and prints the reply when the turn ends there. A reply over 4,000 characters is cut, with a note. While the turn waits for an answer there, it says so once and keeps waiting; Ctrl+C stops the turn. |
+| `mousse-cli --session <id> -p "…"` | Sends the message there and prints the reply when the turn ends there. A reply over 4,000 characters is cut, with a note. While the turn waits for an answer there, it says so once and keeps waiting. Ctrl+C stops the turn the message started (before that computer has answered the send, the thread). If the reply cannot be read after the message was accepted, it says so with the request and run ids and exits 3: run it again with `--request-id <id>` to wait again without sending twice. |
 | `/stop`, `/steer <text>` (one-shot or interactive) | Stop or steer the turn there. |
 | Interactive `--session <id>` | Shows the thread's replies and requests as they come, like a window. |
 | `/threads` | Lists your other computers' threads after this computer's, by `<computer id>:<thread id>`. |

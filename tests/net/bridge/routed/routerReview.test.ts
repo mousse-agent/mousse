@@ -310,17 +310,22 @@ describe('version skew, leases and ids', () => {
     expect(back.messages[0].content).toContain(`Thread ID: ${owner}:theirs`)
   })
 
-  it('does not give a CLI the events of a thread on another computer', () => {
-    const accepts = (MmsProtocolServer.prototype as unknown as Loose).clientAcceptsEvent as (
-      this: Loose,
-      session: Loose,
-      event: Loose
-    ) => boolean
-    const server = { opts: { mms: { profileId: 'p' } } }
+  it('gives a CLI the events of a thread on another computer only while it holds that thread in view', () => {
+    const proto = MmsProtocolServer.prototype as unknown as Loose
+    const accepts = proto.clientAcceptsEvent as (this: Loose, session: Loose, event: Loose) => boolean
     const remote = { type: 'thread.message', threadId: t.qualified('abc'), profileId: 'p' }
-    expect(accepts.call(server, { clientType: 'gui', binding: { profileId: 'p' } }, remote)).toBe(true)
-    expect(accepts.call(server, { clientType: 'cli', binding: { profileId: 'p' } }, remote)).toBe(false)
-    expect(accepts.call(server, { clientType: 'cli', binding: { profileId: 'p' } }, { ...remote, threadId: 'abc' })).toBe(true)
+    // The session `cli-1` holds the thread in view (`threads.focus`); no other session holds anything.
+    const inViewOf = (connectionId: string, threadId: string) => connectionId === 'cli-1' && threadId === remote.threadId
+    const server = { opts: { mms: { profileId: 'p' } }, servicesByProfile: new Map([['p', { threadRouter: { inViewOf } }]]), inViewFor: proto.inViewFor }
+    const session = (id: string, clientType: string) => ({ id, clientType, binding: { profileId: 'p' } })
+    expect(accepts.call(server, session('w', 'gui'), remote)).toBe(true)
+    expect(accepts.call(server, session('cli-1', 'cli'), remote)).toBe(true)
+    expect(accepts.call(server, session('cli-2', 'cli'), remote)).toBe(false)
+    expect(accepts.call(server, session('cli-1', 'cli'), { ...remote, threadId: t.qualified('other') })).toBe(false)
+    // A bot event of the thread stays a window's; other clients get none.
+    expect(accepts.call(server, session('cli-1', 'cli'), { ...remote, type: 'bots.message' })).toBe(false)
+    expect(accepts.call(server, session('cli-1', 'test'), remote)).toBe(false)
+    expect(accepts.call(server, session('cli-2', 'cli'), { ...remote, threadId: 'abc' })).toBe(true)
   })
 })
 

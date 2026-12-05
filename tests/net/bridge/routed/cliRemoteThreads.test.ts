@@ -18,6 +18,7 @@ import { openMms } from '../../../../src/cli/mmsContext'
 import { runChat } from '../../../../src/cli/commands/chat'
 import { runApprovals } from '../../../../src/cli/commands/approvals'
 import { prepareWorkflowCommand } from '../../../../src/cli/commands/workflow'
+import { readRunResultText, REMOTE_SEND_RESULT_MAX_CHARS } from '../../../../src/mms/run/delegation/hold'
 import { cleanupAll, linked } from './routerFixture'
 
 vi.mock('../../../../src/cli/mmsContext', async (importOriginal) => ({
@@ -82,6 +83,30 @@ describe('a one-shot message to a thread on another computer', () => {
     expect(process.exitCode).toBeUndefined()
   }, 120_000)
 
+  // The owner's run engine is driven directly: these daemons' stood-in turns never reach the terminal write.
+  it('keeps the reply there of a send from here, so a wait from here reads it; a person\'s turn there keeps none', async () => {
+    const engine = t.owner.runEngine
+    const ended = async (threadId: string, options: { sentFrom?: string }, text: string): Promise<string> => {
+      const sent = await engine.dispatch({ kind: 'send', threadId, clientRequestId: `kept-${++seq}`, source: 'gui', ...options } as never)
+      if (sent.status !== 'accepted') throw new Error('not accepted')
+      engine.markStarting(sent.runId)
+      engine.markRunning(sent.runId)
+      engine.markTerminal(sent.runId, 'completed', undefined, { resultText: text })
+      return sent.runId
+    }
+    const thread = t.thread()
+    const fromHere = await ended(thread.id, { sentFrom: t.callerNode }, 'Deployed to staging.')
+    expect(readRunResultText(engine.store, thread.id, fromHere)).toBe('Deployed to staging.')
+    const waited = await t.dispatch('runs.wait', { threadId: t.qualified(thread.id), runId: fromHere, timeoutMs: 1_000 }, t.connection('cli-wait', 'cli'))
+    expect(waited).toMatchObject({ status: 'finished', resultText: 'Deployed to staging.' })
+    // A long reply is kept only in part, enough for a reader here to see it was cut.
+    const long = await ended(thread.id, { sentFrom: t.callerNode }, 'x'.repeat(20_000))
+    expect(readRunResultText(engine.store, thread.id, long)).toHaveLength(REMOTE_SEND_RESULT_MAX_CHARS)
+    // A message a person sends on that computer itself: its text stays in its transcript only.
+    const local = await ended(thread.id, {}, 'A local answer.')
+    expect(readRunResultText(engine.store, thread.id, local)).toBeUndefined()
+  }, 120_000)
+
   it('to a computer without runs.wait, is sent and says to update that computer to see the reply here', async () => {
     const thread = t.thread()
     const client = t.client()
@@ -104,6 +129,20 @@ describe('a one-shot message to a thread on another computer', () => {
     await runChat(parseArgs(['-p', '--session', t.qualified(thread.id), '/steer', 'Use the staging server.']))
     expect(steer).toHaveBeenCalledWith(thread.id, 'Use the staging server.', expect.anything())
     expect(io.out()).toBe('Steer accepted: Use the staging server.\n')
+  }, 120_000)
+})
+
+describe('the interactive chat\'s thread in view', () => {
+  it('is held by the command line\'s connection from its focus until it lets go, and by no other', async () => {
+    const thread = t.thread()
+    const id = t.qualified(thread.id)
+    const cli = t.connection('cli-view', 'cli')
+    expect(t.router.inViewOf(cli.id, id)).toBe(false)
+    await t.dispatch('threads.focus', { threadId: id, focused: true }, cli)
+    expect(t.router.inViewOf(cli.id, id)).toBe(true)
+    expect(t.router.inViewOf('cli-other', id)).toBe(false)
+    await t.dispatch('threads.focus', { threadId: id, focused: false }, cli)
+    expect(t.router.inViewOf(cli.id, id)).toBe(false)
   }, 120_000)
 })
 

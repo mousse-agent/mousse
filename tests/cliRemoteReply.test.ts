@@ -41,6 +41,7 @@ function fakeDaemon(waits: unknown[], sent: Record<string, unknown> = { message:
       return next
     }
     if (method === 'thread.snapshot') return {}
+    if (method === 'orchestrator.abort') return { ok: true }
     throw new Error(`unexpected ${method}`)
   })
   return { request, calls }
@@ -94,7 +95,7 @@ describe('a one-shot message to a thread on another computer that answers early'
     const io = captured()
     await run(daemon, '-p', '--session', REMOTE, 'Write a lot.')
     expect(io.out()).toBe(`${'x'.repeat(4_000)}\n`)
-    expect(io.err()).toContain('The reply is 9000 characters long')
+    expect(io.err()).toContain('The reply is longer than this')
   })
 
   it('exits non-zero with the error when the turn failed there', async () => {
@@ -112,6 +113,32 @@ describe('a one-shot message to a thread on another computer that answers early'
     await run(daemon, '-p', '--session', REMOTE, 'Hello.')
     expect(io.err()).toBe('Sent. Update Mousse on Laptop to see its reply here.\n')
     expect(process.exitCode).toBeUndefined()
+  })
+
+  it('Ctrl+C while it waits stops the run the message started, not the whole thread', async () => {
+    const daemon = fakeDaemon([])
+    daemon.request.mockImplementation(async (method: string, params?: any) => {
+      daemon.calls.push({ method, params })
+      if (method === 'orchestrator.send') return { message: '', actions: [], runId: 'run-1' }
+      if (method === 'orchestrator.abort') return { ok: true }
+      // The person presses Ctrl+C while the turn runs there; the turn then ends interrupted.
+      process.emit('SIGINT')
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      return { status: 'finished', run: { runId: 'run-1', status: 'interrupted' } }
+    })
+    captured()
+    await run(daemon, '-p', '--session', REMOTE, 'Build it.')
+    expect(daemon.calls.find((call) => call.method === 'orchestrator.abort')?.params).toEqual({ threadId: REMOTE, runId: 'run-1' })
+  })
+
+  it('says the message was accepted, with its ids, when the reply cannot be read, and exits 3', async () => {
+    const daemon = fakeDaemon([Object.assign(new Error('Laptop is offline.'), { code: 'computer_offline' })])
+    const io = captured()
+    await run(daemon, '-p', '--session', REMOTE, '--request-id', '0b0e7c1e-3c55-4a8f-9a0d-6f3f1d2c4b5a', 'Ship it.')
+    expect(io.err()).toContain('Sent: the message was accepted there (request 0b0e7c1e-3c55-4a8f-9a0d-6f3f1d2c4b5a, run run-1)')
+    expect(io.err()).toContain('Laptop is offline.')
+    expect(io.err()).toContain('--request-id 0b0e7c1e-3c55-4a8f-9a0d-6f3f1d2c4b5a')
+    expect(process.exitCode).toBe(3)
   })
 
   it('never waits for a thread of this computer, or for a message that was queued', async () => {
