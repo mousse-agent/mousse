@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import type { HandedFile } from '../../../shared/handedFiles'
+import type { FileAsset } from '../../../shared/types'
+import { attachmentFailureText, threadComputerName } from '../../chat/components/agent-elements/remote-attachments'
 import { ipcErrorLine } from '../../lib/errorText'
 import { isDocumentView, viewKindForPath } from '../../utils/fileEditor'
 import { DocumentViewer } from '../documents/DocumentViewer'
@@ -8,9 +10,10 @@ import { Modal } from '../ui/Modal'
 import { showToast } from '../ui/Toast'
 
 /**
- * A file a reply of another computer's thread hands the person, opened read-only here: read from that computer by the
- * reply and the file's id (`thread.handedFile`), never by its path. A picture shows as a picture, a PDF or Office file in
- * the document viewer, text as text; anything else only offers Save as….
+ * A file of another computer's thread opened read-only here: one a reply hands the person, read from that computer by
+ * the reply and the file's id (`thread.handedFile`), never by its path; or one kept in the thread's attachment folder
+ * there, copied here whole (`thread.attachedFile`). A picture shows as a picture, a PDF or Office file in the document
+ * viewer, text as text; anything else only offers Save as….
  */
 
 /** What the viewer reads of a long text file. */
@@ -22,7 +25,14 @@ type Read =
   | { state: 'failed'; message: string }
   | { state: 'ready'; data: Uint8Array; mimeType: string; changed: boolean; size: number; mtimeMs?: number }
 
-function Body({ file, read }: { file: HandedFile; read: Extract<Read, { state: 'ready' }> }) {
+/** What the viewer shows a file by: its name, its path on its computer (for its kind) and, for a handed file, its type. */
+type ShownFile = Pick<HandedFile, 'name' | 'path'> & { type?: HandedFile['type'] }
+/** A read of the whole file: its bytes, and whether it changed since it was handed. */
+type ReadFile = () => Promise<FileAsset & { changed?: boolean }>
+/** Saves a copy where the person picks, refused when the file is no longer the version shown. */
+type SaveFile = (shown?: { size: number; mtimeMs?: number }) => Promise<string | null>
+
+function Body({ file, read }: { file: ShownFile; read: Extract<Read, { state: 'ready' }> }) {
   // By the file's own path: its name may be a label the model gave, with no extension.
   const kind = viewKindForPath(file.path)
   const picture = useMemo(
@@ -46,26 +56,62 @@ function Body({ file, read }: { file: HandedFile; read: Extract<Read, { state: '
 }
 
 export function HandedFileViewer({ threadId, messageId, file, onClose }: { threadId: string; messageId: string; file: HandedFile; onClose(): void }) {
+  return (
+    <ThreadFileViewer
+      file={file}
+      read={() => window.mousse.threads.handedFile(threadId, messageId, file.id)}
+      save={(shown) => window.mousse.threads.saveHandedFile(threadId, messageId, file.id, file.name, shown)}
+      readKey={JSON.stringify([threadId, messageId, file.id])}
+      onClose={onClose}
+    />
+  )
+}
+
+/** A file in the attachment folder of another computer's thread, copied here whole and opened from the copy. */
+export function AttachedFileViewer({ threadId, path, name, onClose }: { threadId: string; path: string; name: string; onClose(): void }) {
+  return (
+    <ThreadFileViewer
+      file={{ name, path }}
+      read={() => window.mousse.threads.attachedFile(threadId, path)}
+      save={(shown) => window.mousse.threads.saveAttachedFile(threadId, path, name, shown)}
+      readKey={JSON.stringify([threadId, path])}
+      failureText={(error) => attachmentFailureText(error, name, threadComputerName(threadId))}
+      onClose={onClose}
+    />
+  )
+}
+
+function ThreadFileViewer({ file, read: readFile, save: saveFile, readKey, failureText, onClose }: {
+  file: ShownFile
+  read: ReadFile
+  save: SaveFile
+  /** Changes when the viewer shows another file: it is read again. */
+  readKey: string
+  failureText?: (error: unknown) => string
+  onClose(): void
+}) {
   const [read, setRead] = useState<Read>({ state: 'loading' })
   const [saving, setSaving] = useState(false)
   useEffect(() => {
     let live = true
     setRead({ state: 'loading' })
-    window.mousse.threads.handedFile(threadId, messageId, file.id).then(
+    readFile().then(
       (asset) => {
         if (!live) return
         const data = asset.data instanceof Uint8Array ? asset.data : Uint8Array.from(asset.data as ArrayLike<number>)
-        setRead({ state: 'ready', data, mimeType: asset.mimeType, changed: asset.changed, size: asset.size, ...(typeof asset.mtimeMs === 'number' ? { mtimeMs: asset.mtimeMs } : {}) })
+        setRead({ state: 'ready', data, mimeType: asset.mimeType, changed: asset.changed === true, size: asset.size, ...(typeof asset.mtimeMs === 'number' ? { mtimeMs: asset.mtimeMs } : {}) })
       },
-      (error: unknown) => { if (live) setRead({ state: 'failed', message: ipcErrorLine(error) || `Couldn’t open ${file.name}.` }) }
+      (error: unknown) => { if (live) setRead({ state: 'failed', message: failureText?.(error) || ipcErrorLine(error) || `Couldn’t open ${file.name}.` }) }
     )
     return () => { live = false }
-  }, [threadId, messageId, file.id, file.name])
+    // Read once per file shown, not on each render's new callbacks.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [readKey, file.name])
   const save = () => {
     setSaving(true)
     // The version shown goes with it: a file that changed since is not saved as if it were what the person saw.
     const shown = read.state === 'ready' ? { size: read.size, ...(read.mtimeMs !== undefined ? { mtimeMs: read.mtimeMs } : {}) } : undefined
-    window.mousse.threads.saveHandedFile(threadId, messageId, file.id, file.name, shown).then(
+    saveFile(shown).then(
       (path) => { if (path) showToast({ key: 'handed-file-saved', message: `Saved ${file.name}` }) },
       (error: unknown) => showToast({ key: 'handed-file-saved', tone: 'error', message: ipcErrorLine(error) || `Couldn’t save ${file.name}.` })
     ).finally(() => setSaving(false))

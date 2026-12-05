@@ -185,7 +185,7 @@ const shownName = (stored: string): string => stored.replace(/^[0-9a-f]{8}-/, ''
  * `<root>/<threadId>` (a file pasted into the thread here, or one a device sent with a message), reached by its real
  * path, never through a link, never SVG, at most `REMOTE_BOT_FILE_BYTES`, in pages of `REMOTE_BOT_FILE_PAGE_BYTES`.
  */
-export async function readThreadFilePage(threadId: string, path: string, offset = 0, root = threadAttachmentsRoot()): Promise<BotFilePage> {
+export async function readThreadFilePage(threadId: string, path: string, offset = 0, root = threadAttachmentsRoot()): Promise<BotFilePage & { mtimeMs?: number }> {
   const missing = () => refused('file_not_found', 'That file is no longer on the computer.')
   if (!THREAD_ATTACHMENTS_THREAD.test(threadId) || !isAbsolute(path)) throw missing()
   const folder = join(root, threadId)
@@ -198,7 +198,10 @@ export async function readThreadFilePage(threadId: string, path: string, offset 
   if (!same) throw missing()
   try {
     const page = await readBotFilePage(folder, basename(path), offset)
-    return { ...page, name: shownName(page.name) }
+    // Each page says when the file was written, so a reader can tell a changed file from the copy it keeps, and pages of
+    // two versions apart.
+    const mtimeMs = await lstat(join(folder, basename(path))).then((info) => info.mtimeMs, () => undefined)
+    return { ...page, name: shownName(page.name), ...(mtimeMs !== undefined ? { mtimeMs } : {}) }
   } catch (error) {
     if (!(error instanceof NetError)) throw error
     if (error.code === 'stream_unknown') throw missing()

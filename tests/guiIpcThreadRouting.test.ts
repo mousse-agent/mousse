@@ -10,12 +10,14 @@ type Handler = (event: unknown, ...args: unknown[]) => unknown
 const handlers = vi.hoisted(() => new Map<string, (event: unknown, ...args: unknown[]) => unknown>())
 /** Windows a broadcast reaches; empty unless a test opens one. */
 const windows = vi.hoisted(() => [] as Array<{ isDestroyed: () => boolean; webContents: { id: number; send: (channel: string, data: unknown) => void } }>)
+/** Where main keeps its own files (`app.getPath('userData')`): copies of other computers' attached files go there. */
+const userData = vi.hoisted(() => ({ path: '' }))
 
 vi.mock('electron', () => ({
   ipcMain: { handle: (channel: string, handler: Handler) => { handlers.set(channel, handler) }, removeHandler: () => undefined, removeAllListeners: () => undefined, on: () => undefined },
   BrowserWindow: { getAllWindows: () => windows },
   Notification: class {},
-  app: { getPath: () => '', getVersion: () => '0.0.0', on: () => undefined },
+  app: { getPath: (name: string) => (name === 'userData' ? userData.path : ''), getVersion: () => '0.0.0', on: () => undefined },
   shell: {},
   dialog: {},
   clipboard: {},
@@ -94,6 +96,7 @@ const sent = (method: string) => calls.filter((call) => call.method === method)
 
 beforeAll(() => {
   expect(isQualifiedId(REMOTE)).toBe(true)
+  userData.path = mkdtempSync(join(tmpdir(), 'gui-ipc-user-data-'))
   registerGuiIpc({ guiMms: inert(guiMms), presentation, settings: inert(), browserView: inert(), repoRoot: '' } as unknown as GuiIpcServices, new WindowRoles())
 })
 beforeEach(() => { calls.length = 0; windows.length = 0; presentation.setActiveThreadId(null) })
@@ -431,6 +434,27 @@ describe('a long thread of another computer', () => {
       ['thread.handedFile', expect.objectContaining({ threadId: REMOTE, offset: 4 })],
       ['thread.handedFileStates', { threadId: REMOTE, messageId: 'message-4' }]
     ])
+  })
+
+  it('copies a file of the thread’s attachment folder from that computer, and reads nothing else for it', async () => {
+    const path = '/tmp/mousse-attachments/thread-1/0123abcd-notes.txt'
+    const bytes = Buffer.from('notes kept there')
+    request.mockImplementation(async (method: string, params?: unknown) => {
+      calls.push({ method, params })
+      const { offset } = params as { offset: number }
+      return { name: 'notes.txt', mime: 'text/plain', size: bytes.length, offset, mtimeMs: 7, dataB64: bytes.subarray(offset, offset + 10).toString('base64') }
+    })
+    const file = (await invoke('threads:attachedFile', REMOTE, path)) as { data: Uint8Array; name: string }
+    expect({ bytes: Buffer.from(file.data), name: file.name }).toEqual({ bytes, name: 'notes.txt' })
+    expect(sent('thread.attachedFile').map((call) => call.params)).toEqual([
+      { threadId: REMOTE, path, offset: 0 },
+      { threadId: REMOTE, path, offset: 10 }
+    ])
+    calls.length = 0
+    // Outside the attachment folder, or a thread of this computer: refused before anything is asked.
+    await expect(invoke('threads:attachedFile', REMOTE, '/home/me/secret.txt')).rejects.toMatchObject({ code: 'not_attached_file' })
+    await expect(invoke('threads:attachedFile', 'thread-1', path)).rejects.toMatchObject({ code: 'not_attached_file' })
+    expect(sent('thread.attachedFile')).toEqual([])
   })
 
   it('hands the window the part that was left out of the first view', async () => {

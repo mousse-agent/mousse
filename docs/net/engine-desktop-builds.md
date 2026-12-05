@@ -131,6 +131,7 @@ cannot send one.
 
 `routed.thread.attachedFile` with `{ threadId, path, offset? }` reads a file
 in that folder back in 40 KiB pages (`name`, `mime`, `size`, `offset`,
-`dataB64`), for a device that can read the thread. Files the user picked from
-elsewhere on this computer are not served by it. Bot chats already take and
+`dataB64`, and `mtimeMs`, when the file was written), for a device that can
+read the thread. Files the user picked from elsewhere on this computer are not
+served by it. Bot chats already take and
 serve files on their own route (`bots.send.open`, `bots.chat.file`).

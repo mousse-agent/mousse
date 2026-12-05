@@ -53,7 +53,9 @@ import { SAVE_TOO_LARGE_MESSAGE, saveExceedsRequest } from '../../shared/fileAss
 import { readAssetInPieces, readAssetStamp, type AssetPiece } from './assetPieces'
 import { readHandedFileInPieces, saveHandedFileCopy, type HandedFilePieceReply } from './handedFiles'
 import type { HandedFileState } from '../../shared/handedFiles'
-import { attachMediaProtocol, MediaStreamRegistry } from './mediaStream'
+import { attachMediaProtocol, MediaStreamRegistry, type MediaStreamEntry } from './mediaStream'
+import { RemoteAttachments, readCopyPiece, videoTypeOf, type AttachedFilePage } from './remoteAttachments'
+import { isThreadAttachmentPath } from '../../shared/bridge/threadFiles'
 import { browsedRootParams, browseSupport } from './browsedRoot'
 import { daemonGitParams, daemonGitReadParams } from './daemonGitParams'
 import { headsFromOlderService } from './gitHeadsFallback'
@@ -129,7 +131,8 @@ import { pickExecutable } from './pickExecutable'
 import { stageBotAttachment, stageThreadAttachment } from './botAttachments'
 import { chooseBrowserViewFiles, type BrowserViewFilesDeps } from './browserViewFiles'
 import { botBrowserWindow, type BotBrowserWindowDeps } from './botBrowserWindow'
-import { stat } from 'node:fs/promises'
+import { readFile, stat } from 'node:fs/promises'
+import { join } from 'node:path'
 import { expandFolderPath, makeProjectFolder } from './projectFolders'
 import { openExternalSafely } from '../safeExternalUrl'
 import { dispatchMcpAuthBrowser } from '../mcpAuthBrowser'
@@ -3929,6 +3932,21 @@ export function registerGuiIpc(
     mediaStreams,
     (senderId) => guiMms.getWindowBindingForSender(senderId)?.profileId
   )
+  /** A streaming URL for `entry`, held for the window that asked until it closes, navigates away or lets it go. */
+  const registerMediaStream = (sender: Electron.WebContents, entry: Omit<MediaStreamEntry, 'senderId' | 'profileId'>, thumbnail: boolean): string => {
+    if (!mediaSenders.has(sender.id)) {
+      mediaSenders.add(sender.id)
+      sender.once('destroyed', () => {
+        mediaSenders.delete(sender.id)
+        mediaStreams.releaseForSender(sender.id)
+      })
+      sender.on('did-start-navigation', (_navEvent, _url, isInPlace, isMainFrame) => {
+        if (isMainFrame && !isInPlace) mediaStreams.releaseForSender(sender.id)
+      })
+    }
+    const profileId = guiMms.getWindowBindingForSender(sender.id)?.profileId
+    return mediaStreams.register({ ...entry, senderId: sender.id, profileId }, thumbnail).url
+  }
   registerHandler(
     'fs:openMediaUrl',
     // Streams video files in byte ranges over `mousse-media://` via the daemon's `files.readAsset`,
@@ -3943,21 +3961,7 @@ export function registerGuiIpc(
       if (!first.mimeType.startsWith('video/')) {
         throw new Error('This file type does not support media streaming')
       }
-      const sender = event.sender
-      if (!mediaSenders.has(sender.id)) {
-        mediaSenders.add(sender.id)
-        sender.once('destroyed', () => {
-          mediaSenders.delete(sender.id)
-          mediaStreams.releaseForSender(sender.id)
-        })
-        sender.on('did-start-navigation', (_navEvent, _url, isInPlace, isMainFrame) => {
-          if (isMainFrame && !isInPlace) mediaStreams.releaseForSender(sender.id)
-        })
-      }
-      const profileId = guiMms.getWindowBindingForSender(sender.id)?.profileId
-      const { url } = mediaStreams.register({
-        senderId: sender.id,
-        profileId,
+      const url = registerMediaStream(event.sender, {
         mimeType: first.mimeType,
         size: first.size,
         ...(typeof first.mtimeMs === 'number' ? { mtimeMs: first.mtimeMs } : {}),
@@ -3979,6 +3983,52 @@ export function registerGuiIpc(
       if (typeof url === 'string') mediaStreams.release(url, event.sender.id)
     }
   )
+
+  // A file in the attachment folder of another computer's thread, copied whole to this computer and opened from the
+  // copy (`remoteAttachments.ts`). Only a path in that folder: that computer reads nothing else for it.
+  const remoteAttachments = new RemoteAttachments({
+    folder: join(app.getPath('userData'), 'remote-attachments'),
+    read: (threadId, filePath, offset) => guiMms.request<AttachedFilePage>('thread.attachedFile', { threadId, path: filePath, offset })
+  })
+  const attachmentOf = (threadId: unknown, filePath: unknown): { threadId: string; path: string } => {
+    const ref = parseQualifiedId(threadId)
+    if (!ref || typeof filePath !== 'string' || !isThreadAttachmentPath(ref.id, filePath))
+      throw knownAppError({ code: 'not_attached_file', message: 'This file is not in the thread’s attachments.' }, { category: 'invalid', retryable: false })
+    return { threadId: threadId as string, path: filePath }
+  }
+  const readAttachmentCopy = async (threadId: unknown, filePath: unknown): Promise<FileAsset & { name: string }> => {
+    const at = attachmentOf(threadId, filePath)
+    const copy = await remoteAttachments.fetch(currentProfileKey(), at.threadId, at.path)
+    const data = await readFile(copy.path)
+    if (data.length !== copy.size) throw knownAppError({ code: 'file_changed', message: 'The copy changed while it was read. Try again.' }, { category: 'unavailable', retryable: true })
+    return {
+      data: new Uint8Array(data.buffer, data.byteOffset, data.length), mimeType: copy.mimeType, size: copy.size, name: copy.name,
+      ...(copy.mtimeMs !== undefined ? { mtimeMs: copy.mtimeMs } : {})
+    }
+  }
+  registerHandler(
+    'threads:attachedFileMedia',
+    // `cachedOnly`: a thumbnail, from a copy already here or none (null), so a long thread never copies every video.
+    async (event, threadId: string, filePath: string, cachedOnly = false): Promise<FileMediaSource | null> => {
+      const at = attachmentOf(threadId, filePath)
+      const copy = cachedOnly
+        ? await remoteAttachments.cached(currentProfileKey(), at.threadId, at.path)
+        : await remoteAttachments.fetch(currentProfileKey(), at.threadId, at.path)
+      if (!copy) return null
+      const mimeType = videoTypeOf(copy.name)
+      if (!mimeType) throw new Error('This file type does not support media streaming')
+      const url = registerMediaStream(event.sender, {
+        mimeType,
+        size: copy.size,
+        ...(copy.mtimeMs !== undefined ? { mtimeMs: copy.mtimeMs } : {}),
+        readPiece: (offset, length) => readCopyPiece(copy, mimeType, offset, length)
+      }, cachedOnly === true)
+      return { url, mimeType, size: copy.size, ...(copy.mtimeMs !== undefined ? { mtimeMs: copy.mtimeMs } : {}) }
+    }
+  )
+  registerHandler('threads:attachedFile', async (_e, threadId: string, filePath: string) => readAttachmentCopy(threadId, filePath))
+  registerHandler('threads:saveAttachedFile', async (event, threadId: string, filePath: string, name: unknown, shown?: unknown) =>
+    saveHandedFileCopy(() => readAttachmentCopy(threadId, filePath), name, BrowserWindow.fromWebContents(event.sender), app.getPath('downloads'), shown))
   registerHandler(
     'fs:writeFile',
     async (
