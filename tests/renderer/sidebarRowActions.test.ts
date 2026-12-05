@@ -628,15 +628,21 @@ describe('failures', () => {
     expect(toast()).toBeNull()
   })
 
-  it('shows a failed delete in its dialog, without Undo or Retry', async () => {
+  it('shows a failed delete in a toast without Undo, whose Retry asks again before deleting', async () => {
     threadsApi.delete.mockRejectedValueOnce(new Error('offline'))
     show([thread('a', 'Old work', { archivedAt: at }), thread('b', 'Other')], 'threads')
     click(host.querySelector('.threads-sidebar-section-archived .threads-sidebar-heading-toggle')!)
     click(host.querySelector('[aria-label="Delete Old work…"]')!)
     click(document.querySelector('[data-testid="archived-delete-confirm"]')!)
     await flush()
-    expect(document.querySelector('[data-testid="archived-delete-error"]')?.textContent).toBe('offline')
-    expect(document.querySelector('.ui-toast [data-action="undo"], .ui-toast [data-action="retry"]')).toBeNull()
+    expect(toast()?.textContent).toContain(`Couldn't delete "Old work": offline`)
+    expect(document.querySelector('.ui-toast [data-action="undo"]')).toBeNull()
+    expect(host.querySelector('[aria-label="Delete Old work…"]')).toBeTruthy()
+    click(toastButton('retry'))
+    await flush()
+    // A delete is for good: Retry opens the confirmation again, it deletes nothing by itself.
+    expect(threadsApi.delete).toHaveBeenCalledTimes(1)
+    expect(document.querySelector('[data-testid="archived-delete-confirm"]')).toBeTruthy()
   })
 })
 
