@@ -165,6 +165,8 @@ export const ROUTED_DROPPABLE_KEYS: Readonly<Record<string, readonly string[]>> 
   'providers.events': ['ack'],
   // An owner from before it answers with the whole history, which the window then summarizes itself.
   'actions.list': ['view'],
+  // An owner from before it offers a new chat's personal skills only, not its project's.
+  'composer.options': ['projectId'],
   'git.status': GIT_READ,
   'git.diff': GIT_READ,
   'git.log': GIT_READ,
@@ -983,7 +985,9 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
     since: { checkoutLink: 2 }
   }),
   'projects.match': read('computer', ['roots', 'remotes'], { via: 'backend', required: ['roots'] }),
-  'composer.options': read('computer', ['threadId'], { via: 'backend' }),
+  // Version 2: `projectId`, the project a new chat there is drafted in, whose skills it then offers too. An owner from
+  // before it is asked without it and offers its personal skills only (`ROUTED_DROPPABLE_KEYS`).
+  'composer.options': read('computer', ['threadId', 'projectId'], { via: 'backend', version: 2, since: { projectId: 2 } }),
   // `provider` filters the agent logs (`agent` on the Hub/phone API) so it does not collide with `ROUTED_AGENT_KEY`.
   'usage.history': read('computer', ['range', 'timeZone', 'provider'], { via: 'backend', required: ['range'] }),
   'projects.list': read('computer', []),
