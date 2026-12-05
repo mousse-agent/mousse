@@ -1,5 +1,6 @@
 import { MAX_STAGED_FILE_BYTES, stagedFileTooLargeText } from '../../shared/attachedFilesMarker'
 import { MESSAGE_MAX_IMAGES, REMOTE_MESSAGE_IMAGES_MAX_DATA_CHARS } from '../../shared/imageLimits'
+import { THREAD_FILES_MAX, THREAD_FILES_MAX_BYTES, threadFileTypeTaken } from '../../shared/bridge/threadFiles'
 import type { ImageAttachmentPayload } from '../utils/imageAttachments'
 import {
   fitImages,
@@ -16,7 +17,8 @@ import {
  * Attached images are made ready to send as soon as they are attached, not at Send: each is fitted to what one message
  * carries (`imageFit.ts`, in a worker) and the outcome kept by attachment, so its chip says right away whether it goes
  * as it is, smaller, or as a file, and Send only reads what was prepared. Problems that are known from the file alone
- * (too many images, a paste too large to stage, files on a thread of another computer) refuse the file at attach.
+ * (too many images, a paste too large to stage, a file a thread on another computer doesn't take) refuse the file at
+ * attach.
  */
 
 /** An attached file as the composer holds it. */
@@ -39,13 +41,13 @@ export type ImagePreparation =
   | { kind: 'inline'; fit: InlineFit }
   /** Goes as its file instead. */
   | { kind: 'file'; reason: AsFileReason }
-  /** Can't be sent: it can't go inline, and the thread (on another computer) takes no files. */
+  /** Can't be sent: it can't go inline, and the thread (on another computer) takes no image as a file. */
   | { kind: 'error'; reason: AsFileReason }
 
 export interface PreparationSnapshot {
   /** By attachment id, for each attached image. */
   readonly images: ReadonlyMap<string, ImagePreparation>
-  /** The thread runs on another computer: it takes no files. */
+  /** The thread runs on another computer: an image goes inline or not at all. */
   readonly remote: boolean
   /** A fit is running: what `images` holds may still change, so Send waits. */
   readonly fitting: boolean
@@ -152,7 +154,7 @@ export function sendBlockedReason(files: readonly PreparableFile[], snapshot: Pr
  * The message's files and inline images from what was prepared, without fitting anything again. Every inline image is
  * followed by its file, so the agent can still open it once a compaction drops the image: one sent as attached under
  * its own name, one made smaller as its original (named "(original)"). Not for a thread of another computer, which
- * takes no files. One that goes as a file is sent as its path. Null while any image is not ready to send.
+ * takes no image as a file. One that goes as a file is sent as its path. Null while any image is not ready to send.
  */
 export function preparedSend<T extends PreparableFile>(
   files: readonly T[],
@@ -231,14 +233,62 @@ export function chipStatus(state: ImagePreparation | undefined, remote: boolean)
     case 'file':
       return { tone: 'info', label: 'Sent as file', title: `${FILE_REASONS[state.reason]}, so the agent gets it as a file.`, ...noPreview }
     case 'error':
-      return { tone: 'error', label: "Can't be sent", title: `${FILE_REASONS[state.reason]}, and a thread on another computer takes no files.`, ...noPreview }
+      return { tone: 'error', label: "Can't be sent", title: `${FILE_REASONS[state.reason]}, and a thread on another computer takes no image as a file.`, ...noPreview }
   }
 }
 
 /**
+ * The name a file goes by to a thread on another computer: what the message calls it, or its file name when that name
+ * has no type the thread takes (a long paste is called "Pasted text, 12 lines" but is `pasted-text-<time>.txt`).
+ */
+export function routedFileName(attached: Pick<PreparableFile, 'file' | 'label'>): string {
+  const name = attached.label ?? attached.file.name
+  return threadFileTypeTaken(name) ? name : attached.file.name
+}
+
+/**
+ * The attached files that go to a thread on another computer as the message's `files`: every one but its inline images
+ * and the files already there (a `path`, given back from a message queued there).
+ */
+export function routedFiles<T extends PreparableFile>(files: readonly T[]): T[] {
+  return files.filter((attached) => !attached.path && (attached.pastedText || !isInlineCandidate(attached.file)))
+}
+
+/** A file's bytes as base64. */
+function base64Of(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => {
+      const url = typeof reader.result === 'string' ? reader.result : ''
+      resolve(url.slice(url.indexOf(',') + 1))
+    }
+    reader.onerror = () => reject(reader.error ?? new Error('unreadable'))
+    reader.readAsDataURL(file)
+  })
+}
+
+/** The message's `files` for a thread on another computer: each file's name there and its bytes as base64. */
+export async function routedFilePayloads(files: readonly PreparableFile[]): Promise<Array<{ name: string; data: string }>> {
+  return Promise.all(files.map(async (attached) => {
+    try {
+      return { name: routedFileName(attached), data: await base64Of(attached.file) }
+    } catch {
+      throw new Error(`${attached.label ?? attached.file.name} couldn't be read. Attach it again.`)
+    }
+  }))
+}
+
+function megabytesLimit(bytes: number): string {
+  return `${Math.round(bytes / 1024 / 1024)} MB`
+}
+
+/**
  * Of the files being attached, those the composer takes, and a line naming the first one it refused: past the
- * message's image count, a paste larger than can be staged (`MAX_STAGED_FILE_BYTES`), or a file for a thread on another
- * computer (which takes images and long pastes only). `pathOf` is the file's own path on this computer ('' for a paste).
+ * message's image count, a paste larger than can be staged (`MAX_STAGED_FILE_BYTES`), or, for a thread on another
+ * computer, a file it doesn't take: a type it refuses (`THREAD_FILE_TYPES`), an empty file, or one past the files a
+ * message carries there (`THREAD_FILES_MAX`, `THREAD_FILES_MAX_BYTES`), so nothing is uploaded to be refused. Whether
+ * that computer's Mousse takes files (or videos) at all is asked when the message is sent. `pathOf` is the file's own
+ * path on this computer ('' for a paste).
  */
 export function admitAttachments<T extends Omit<PreparableFile, 'id'>>(
   current: readonly PreparableFile[],
@@ -248,16 +298,35 @@ export function admitAttachments<T extends Omit<PreparableFile, 'id'>>(
   const accepted: T[] = []
   const refused: string[] = []
   let images = preparedImages(current).length
+  const sending = routedFiles(current)
+  let files = sending.length
+  let bytes = sending.reduce((total, attached) => total + attached.file.size, 0)
   const pathOf = options.pathOf ?? ((file: File) => window.mousse?.fileDrag?.pathOf?.(file) ?? '')
   for (const attached of incoming) {
     const name = attached.label ?? attached.file.name
     const image = !attached.path && !attached.pastedText && isInlineCandidate(attached.file)
-    if (attached.pastedText) {
+    // A file given back from a message queued there is already on that computer: it goes as its path.
+    if (options.remote && !image && !attached.path) {
+      const refusal = !threadFileTypeTaken(routedFileName(attached))
+        ? `${name} wasn't attached: a thread on another computer doesn't take this type of file.`
+        : attached.file.size === 0
+          ? `${name} wasn't attached: it's empty.`
+          : files >= THREAD_FILES_MAX
+            ? `${name} wasn't attached: a message to another computer takes at most ${THREAD_FILES_MAX} files.`
+            : bytes + attached.file.size > THREAD_FILES_MAX_BYTES
+              ? `${name} wasn't attached: a message to another computer takes at most ${megabytesLimit(THREAD_FILES_MAX_BYTES)} of files.`
+              : undefined
+      if (refusal) {
+        refused.push(refusal)
+        continue
+      }
+      files += 1
+      bytes += attached.file.size
       accepted.push(attached)
       continue
     }
-    if (options.remote && !image) {
-      refused.push(`${name} wasn't attached: threads on another computer take images only.`)
+    if (attached.pastedText) {
+      accepted.push(attached)
       continue
     }
     if (image && images >= MESSAGE_MAX_IMAGES) {

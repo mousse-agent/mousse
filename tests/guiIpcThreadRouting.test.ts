@@ -653,6 +653,20 @@ describe('a call to another computer that was not confirmed', () => {
     expect(sent('orchestrator.send')[2].params).not.toHaveProperty('await')
   })
 
+  it('sends the files a message carries to a thread of another computer, on a send and in the queue, and none to a thread here', async () => {
+    presentation.setActiveThreadId('local-thread')
+    const files = [{ name: 'report.pdf', data: 'JVBERi0xLjc=' }]
+    await invoke('orchestrator:sendToThread', REMOTE, { content: 'The report', requestId: 'req-f', files })
+    expect(sent('orchestrator.send')[0].params).toMatchObject({ threadId: REMOTE, content: 'The report', files })
+    await invoke('queue:enqueue', REMOTE, { content: 'Later', requestId: 'req-g', files })
+    expect(sent('queue.enqueue')[0].params).toMatchObject({ threadId: REMOTE, content: 'Later', files })
+    // A thread here names its files by their paths in the text; the service would refuse the key.
+    await invoke('orchestrator:sendToThread', 'local-thread', { content: 'Here', requestId: 'req-h', files })
+    expect(sent('orchestrator.send')[1].params).not.toHaveProperty('files')
+    await invoke('queue:enqueue', 'local-thread', { content: 'Here later', requestId: 'req-i', files })
+    expect(sent('queue.enqueue')[1].params).not.toHaveProperty('files')
+  })
+
   it('leaves a thread of another computer, or of this one, that is not in view alone', async () => {
     presentation.setActiveThreadId('local-thread')
     request.mockImplementationOnce(async (method: string, params?: unknown) => {

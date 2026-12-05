@@ -85,6 +85,31 @@ describe('renderer message synchronization', () => {
     expect(useAppStore.getState().messages.map((message) => message.id)).toEqual(['u-earlier', 'u-saved', 'optimistic:b'])
   })
 
+  it('shows a message with files sent to another computer once, when that computer saves it naming them by its paths', () => {
+    // Inputs: the saved copy (the files named by that computer, a name changed there), a message with the same words and
+    // other files, and a message sent here, whose copy already names its files by path.
+    const painted: ChatMessage = { id: 'optimistic:f', role: 'user', content: 'Read these\n\n[Attached files: report.pdf, a:b.txt]', timestamp: '2026-07-15T12:00:00.000Z' }
+    const saved: ChatMessage = {
+      id: 'u-files',
+      role: 'user',
+      content: 'Read these\n\n[Attached files: report.pdf (/tmp/mousse-attachments/t-1/1a2b3c4d-report.pdf), a_b.txt (/tmp/mousse-attachments/t-1/5e6f7a8b-a_b.txt)]',
+      timestamp: '2026-07-15T12:00:02.000Z'
+    }
+    const fewer: ChatMessage = { ...saved, id: 'u-fewer', content: 'Read these\n\n[Attached files: report.pdf (/tmp/mousse-attachments/t-1/1a2b3c4d-report.pdf)]' }
+    useAppStore.setState({ profileId: 'message-sync', activeThreadId: 'remote', openingThreadId: null, messages: [painted] })
+    useAppStore.getState().applyThreadView({ threadId: 'remote', messages: [fewer] })
+    expect(useAppStore.getState().messages.map((message) => message.id)).toEqual(['optimistic:f', 'u-fewer'])
+    useAppStore.getState().applyThreadView({ threadId: 'remote', messages: [fewer, saved] })
+    expect(useAppStore.getState().messages.map((message) => message.id)).toEqual(['u-fewer', 'u-files'])
+
+    // A copy that names its files by path (sent here) is replaced only by the same text.
+    const local: ChatMessage = { id: 'optimistic:l', role: 'user', content: 'Here\n\n[Attached files: a.md (/work/a.md)]', timestamp: '2026-07-15T12:01:00.000Z' }
+    const other: ChatMessage = { id: 'u-other', role: 'user', content: 'Here\n\n[Attached files: b.md (/work/b.md)]', timestamp: '2026-07-15T12:01:01.000Z' }
+    useAppStore.setState({ messages: [local] })
+    useAppStore.getState().applyThreadView({ threadId: 'remote', messages: [other] })
+    expect(useAppStore.getState().messages.map((message) => message.id)).toEqual(['optimistic:l', 'u-other'])
+  })
+
   it('does not shorten streaming text when a lagging snapshot arrives', () => {
     const live = { ...stopped, content: 'a much longer partial answer', incomplete: undefined, streaming: true }
     const stale = { ...live, content: 'a much' }

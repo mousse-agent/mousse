@@ -12,12 +12,13 @@ import {
 } from '../../src/renderer/lib/attachmentPreparation'
 import { MESSAGE_MAX_IMAGES } from '../../src/shared/imageLimits'
 import { MAX_STAGED_FILE_BYTES } from '../../src/shared/attachedFilesMarker'
+import { THREAD_FILES_MAX, THREAD_FILES_MAX_BYTES } from '../../src/shared/bridge/threadFiles'
 
 /**
  * Attached images are fitted to what one message carries as they are attached. Inputs: an image already within its
  * share (sent byte for byte), a type providers don't take (BMP), one too large for its share, one with see-through
  * pixels, one that can't be decoded (HEIC), one whose share shrinks when another image is attached, and the same
- * on a thread of another computer (which takes no files).
+ * on a thread of another computer (which takes no image as a file).
  */
 
 const LIMITS: ImageFitLimits = { perImage: 4000, total: 6000, maxImages: 16, maxEdge: 8000 }
@@ -174,9 +175,20 @@ describe('refusing attachments a message cannot take', () => {
   const rows: Array<[string, PreparableFile[], Array<Omit<PreparableFile, 'id'>>, boolean, string | undefined]> = [
     ['an image past the message count', Array.from({ length: MESSAGE_MAX_IMAGES }, (_, index) => ({ id: `${index}`, ...png(index) })), [png(99)], false, `shot-99.png wasn't attached`],
     ['a paste larger than can be staged', [], [{ file: Object.defineProperty(file('dump.bin', 1, 'application/octet-stream'), 'size', { value: MAX_STAGED_FILE_BYTES + 1 }) }], false, 'dump.bin is larger than 200 MB'],
-    ['a file for a thread on another computer', [], [{ file: file('clip.mp4', 10, 'video/mp4') }], true, `clip.mp4 wasn't attached`],
+    // A thread on another computer takes what its computer takes with a message (`THREAD_FILE_TYPES`), within one
+    // message's files there (`THREAD_FILES_MAX`, `THREAD_FILES_MAX_BYTES`); whether its Mousse takes files at all is
+    // asked at send.
     ['an image for a thread on another computer', [], [png(1)], true, undefined],
-    ['a long paste for a thread on another computer', [], [{ file: file('Pasted text.txt', 10, 'text/plain'), pastedText: true }], true, undefined]
+    ['a document for a thread on another computer', [], [{ file: file('report.pdf', 10, 'application/pdf') }], true, undefined],
+    ['a video for a thread on another computer', [], [{ file: file('clip.mp4', 10, 'video/mp4') }], true, undefined],
+    ['a long paste for a thread on another computer', [], [{ file: file('pasted-text-1.txt', 10, 'text/plain'), label: 'Pasted text, 3 lines', pastedText: true }], true, undefined],
+    ['a file given back from a message queued there', [], [{ file: file('notes.md', 0, ''), path: '/tmp/mousse-attachments/t-1/1a2b3c4d-notes.md' }], true, undefined],
+    ['a program for a thread on another computer', [], [{ file: file('setup.exe', 10, 'application/octet-stream') }], true, "setup.exe wasn't attached: a thread on another computer doesn't take this type of file."],
+    ['an SVG for a thread on another computer', [], [{ file: file('logo.svg', 10, 'image/svg+xml') }], true, "logo.svg wasn't attached: a thread on another computer doesn't take this type of file."],
+    ['an empty file for a thread on another computer', [], [{ file: file('empty.txt', 0, 'text/plain') }], true, "empty.txt wasn't attached: it's empty."],
+    ['a file past the files of one message there', Array.from({ length: THREAD_FILES_MAX }, (_, index) => ({ id: `${index}`, file: file(`n-${index}.md`, 10, 'text/markdown') })), [{ file: file('more.md', 10, 'text/markdown') }], true, 'takes at most 10 files'],
+    ['a file past the bytes of one message there', [{ id: 'a', file: file('a.zip', THREAD_FILES_MAX_BYTES - 5, 'application/zip') }], [{ file: file('b.md', 10, 'text/markdown') }], true, 'takes at most 18 MB of files'],
+    ['the same files for a thread here', [{ id: 'a', file: file('a.zip', THREAD_FILES_MAX_BYTES - 5, 'application/zip') }], [{ file: file('setup.exe', 10, 'application/octet-stream') }], false, undefined]
   ]
   it.each(rows)('%s', (_label, current, incoming, remote, refusal) => {
     const result = admitAttachments(current, incoming, { remote, pathOf: () => '' })

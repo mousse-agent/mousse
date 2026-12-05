@@ -40,7 +40,7 @@ import { ImageGalleryProvider } from '../chat/components/agent-elements/image-ga
 import { formatBrowserElementBlock } from '../utils/messageAttachments'
 import { collectFilesFromDataTransfer } from '../utils/imageAttachments'
 import { fileAttachments } from '../lib/composerFilePaths'
-import { ATTACHMENT_LINES_ROOM, isLongPaste, longPasteFile, pastedTextBlock, pastedTextName } from '../lib/longPaste'
+import { ATTACHMENT_LINES_ROOM, isLongPaste, longPasteFile, pastedTextName } from '../lib/longPaste'
 import { PastedTextPreview } from './PastedTextPreview'
 import { formatAttachedFilesMarker } from '../../shared/attachedFilesMarker'
 import type { ChatReference } from '../../shared/chatReferences'
@@ -264,7 +264,8 @@ export interface ChatComposerProps {
   sendBlocked?: string | null
   /**
    * Files attached here are checked as they come (`admitAttachments`): one the message can't take is not attached, and
-   * `onRefused` gets a line naming it. `remote`: the thread runs on another computer, which takes images only.
+   * `onRefused` gets a line naming it. `remote`: the thread runs on another computer, which takes the files it takes
+   * with a message and within one message's limits there.
    */
   attachRules?: { remote: boolean; onRefused: (line: string) => void }
   /**
@@ -2044,8 +2045,7 @@ export function buildComposerMessageContent(
   voiceMessages: VoiceMessage[],
   browserElements: BrowserElementAttachment[] = [],
   references: ChatReference[] = [],
-  filePaths: ReadonlyMap<string, string> = new Map(),
-  pastedTexts: ReadonlyArray<{ name: string; text: string }> = []
+  filePaths: ReadonlyMap<string, string> = new Map()
 ): string {
   const parts: string[] = []
   const typed = expandComposerAttachmentChips(
@@ -2053,7 +2053,6 @@ export function buildComposerMessageContent(
     (entry) => sentChipText(entry, attachedFiles, references)
   ).trim()
   if (typed) parts.push(typed)
-  for (const pasted of pastedTexts) parts.push(pastedTextBlock(pasted.name, pasted.text))
 
   const files = fileAttachments(attachedFiles).map((attached) => ({ name: attachedFileName(attached), path: filePaths.get(attached.id) ?? attached.path }))
   if (files.length) parts.push(formatAttachedFilesMarker(files))

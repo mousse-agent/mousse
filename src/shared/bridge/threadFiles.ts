@@ -101,6 +101,11 @@ export function threadFileExtension(name: string): string {
 
 const VIDEO_KINDS: ReadonlySet<ThreadFileKind> = new Set(['mp4', 'mov', 'webm', 'ogg'])
 
+/** Whether a thread takes a file of this name from another device, by its extension (its bytes are checked there). */
+export function threadFileTypeTaken(name: string): boolean {
+  return THREAD_FILE_TYPES[threadFileExtension(name)] !== undefined
+}
+
 /**
  * Whether a routed send's `files` holds a video by its names. An owner from before `ROUTED_VIDEO_FILES_SINCE` refuses
  * one, so the caller says to update it before anything is uploaded.

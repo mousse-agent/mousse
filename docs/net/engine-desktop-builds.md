@@ -132,7 +132,11 @@ text, never SVG, an `.mp4` must start with an MP4 box that fits in the file, a
 file pasted into the composer here), and named in the message's
 `[Attached files: …]` line, so the thread's agent reads it as a file. Nothing
 opens or runs it. A refused message keeps no file; a device that may only read
-cannot send one.
+cannot send one. The desktop composer sends a remote thread's files this way
+(picked, pasted or dropped, and a long paste as a `.txt`), checking the types and
+the per-message limits when a file is attached; a computer that lacks `files`,
+or videos, is named in "Update Mousse on <computer> to send it files." before
+anything is uploaded. An answer to a remote thread's question carries no files yet.
 
 `routed.thread.attachedFile` with `{ threadId, path, offset? }` reads a file
 in that folder back in 40 KiB pages (`name`, `mime`, `size`, `offset`,

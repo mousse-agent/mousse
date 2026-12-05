@@ -3,7 +3,7 @@ import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ATTACHMENT_LINES_ROOM, LONG_PASTE_BYTES } from '../../src/renderer/lib/longPaste'
-import { MESSAGE_TOO_LONG, REMOTE_PASTE_TOO_LONG } from '../../src/renderer/lib/composerFilePaths'
+import { MESSAGE_TOO_LONG } from '../../src/renderer/lib/composerFilePaths'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -143,7 +143,7 @@ async function click(node: Element | null | undefined): Promise<void> {
 }
 
 const insertButton = () => host.querySelector('.composer-attachments [aria-label="Insert as text"]')
-const lastSent = () => (orchestrator.sendToThread as ReturnType<typeof vi.fn>).mock.calls.at(-1)?.[1] as { content: string } | undefined
+const lastSent = () => (orchestrator.sendToThread as ReturnType<typeof vi.fn>).mock.calls.at(-1)?.[1] as { content: string; files?: Array<{ name: string; data: string }> } | undefined
 
 describe('a long text paste in the composer', () => {
   it('becomes a text file on the message, which the agent reads in full from its path', async () => {
@@ -205,34 +205,6 @@ describe('a long text paste in the composer', () => {
     expect(chipNames()).toContain('Pasted text, 100 lines')
   })
 
-  it('goes into the message as text on a thread whose agent runs on another computer', async () => {
-    const { useAppStore } = await import('../../src/renderer/stores/appStore')
-    const now = new Date().toISOString()
-    useAppStore.setState({ threads: [{ id: 'thread-a', name: 'A', createdAt: now, updatedAt: now, startedAt: now, order: 0, node: 'node-mac' }] as never })
-    await mount()
-    const log = longLog(300) + '\n```js\nconst a = 1\n```'
-    await paste([], log)
-    await type('read this')
-    await pressEnter()
-    expect(threads.attachmentPath).not.toHaveBeenCalled()
-    // The log holds a three-backtick fence, so the block uses four.
-    const fence = '`'.repeat(4)
-    expect(lastSent()?.content).toBe(`read this\n\nPasted text, 303 lines:\n${fence}\n${log}\n${fence}`)
-  })
-
-  it('is refused on a thread on another computer when the message would be too long to send', async () => {
-    const { useAppStore } = await import('../../src/renderer/stores/appStore')
-    const now = new Date().toISOString()
-    useAppStore.setState({ threads: [{ id: 'thread-a', name: 'A', createdAt: now, updatedAt: now, startedAt: now, order: 0, node: 'node-mac' }] as never })
-    await mount()
-    await paste([], 'x'.repeat(600 * 1024))
-    await type('read this')
-    await pressEnter()
-    expect(orchestrator.sendToThread).not.toHaveBeenCalled()
-    expect(host.textContent).toContain(REMOTE_PASTE_TOO_LONG)
-    expect(chipNames()).toContain('Pasted text, 1 line')
-  })
-
   it('becomes a file when the box already holds nearly all a message can carry, and the message still sends', async () => {
     await mount()
     await type('y'.repeat(512 * 1024 - ATTACHMENT_LINES_ROOM - 1000))
@@ -266,6 +238,58 @@ describe('a long text paste in the composer', () => {
     await act(async () => { useAppStore.setState({ activeThreadId: 'thread-a' }) })
     await settle()
     expect(chipNames()).toContain('Pasted text, 80 lines')
+  })
+})
+
+describe('files to a thread whose agent runs on another computer', () => {
+  /** The chat's thread runs on another computer. */
+  async function onAnotherComputer(): Promise<void> {
+    const { useAppStore } = await import('../../src/renderer/stores/appStore')
+    const now = new Date().toISOString()
+    useAppStore.setState({ threads: [{ id: 'thread-a', name: 'A', createdAt: now, updatedAt: now, startedAt: now, order: 0, node: 'node-mac' }] as never })
+    await mount()
+  }
+  const base64 = (text: string) => Buffer.from(text).toString('base64')
+  const notice = () => host.textContent ?? ''
+
+  it('sends a long paste as a text file with the message, named in the message shown until that computer saves it', async () => {
+    await onAnotherComputer()
+    const log = longLog(300)
+    await paste([], log)
+    await type('read this')
+    await pressEnter()
+    expect(threads.attachmentPath).not.toHaveBeenCalled()
+    const sent = lastSent()!
+    // The text goes without the file: that computer names it by its own path.
+    expect(sent.content).toBe('read this')
+    expect(sent.files).toHaveLength(1)
+    expect(sent.files![0]!.name).toMatch(/^pasted-text-\d+\.txt$/)
+    expect(sent.files![0]!.data).toBe(base64(log))
+    const { useAppStore } = await import('../../src/renderer/stores/appStore')
+    const shown = useAppStore.getState().messages.find((message) => message.id.startsWith('optimistic:'))
+    expect(shown?.content).toBe(`read this\n\n[Attached files: ${sent.files![0]!.name}]`)
+  })
+
+  it('sends an attached document with the message, and refuses a type that computer does not take', async () => {
+    await onAnotherComputer()
+    await paste([new File(['%PDF-1.7 report'], 'report.pdf', { type: 'application/pdf' })])
+    await paste([new File(['MZ'], 'setup.exe', { type: 'application/octet-stream' })])
+    expect(notice()).toContain("setup.exe wasn't attached: a thread on another computer doesn't take this type of file.")
+    expect(chipNames()).toEqual(['report.pdf'])
+    await type('the report')
+    await pressEnter()
+    expect(lastSent()).toMatchObject({ content: 'the report', files: [{ name: 'report.pdf', data: base64('%PDF-1.7 report') }] })
+  })
+
+  it('refuses files past what one message carries there when they are attached, so nothing is uploaded to be refused', async () => {
+    await onAnotherComputer()
+    const big = Object.defineProperty(new File(['x'], 'capture.mp4', { type: 'video/mp4' }), 'size', { value: 19 * 1024 * 1024 })
+    await paste([big])
+    expect(notice()).toContain("capture.mp4 wasn't attached: a message to another computer takes at most 18 MB of files.")
+    const notes = Array.from({ length: 11 }, (_, index) => new File(['# notes'], `notes-${index}.md`, { type: 'text/markdown' }))
+    await paste(notes)
+    expect(notice()).toContain("notes-10.md wasn't attached: a message to another computer takes at most 10 files.")
+    expect(chipNames()).toHaveLength(10)
   })
 })
 
