@@ -1455,6 +1455,11 @@ export const ROUTED_LOCAL_METHODS: readonly RoutedLocalRule[] = [
       'A window asks its own daemon to keep a thread of another computer in view; the router answers it.'
   },
   {
+    methods: ['computers.threadFiles'],
+    reason:
+      'A window asks its own computer what a message to a thread of another computer may carry as files; the router answers it from that computer\'s versions.'
+  },
+  {
     methods: ['pty.detach'],
     reason:
       'A window stops this computer reading a terminal it found on another computer; the router closes the stream and the terminal keeps running there.'
