@@ -24,6 +24,8 @@ export const MOUSSE_MEDIA_SCHEME_PRIVILEGES: CustomScheme = {
 export const MEDIA_STREAM_CHUNK_BYTES = 1024 * 1024
 
 const MAX_MEDIA_HANDLES = 64
+/** A response that sent nothing for this long is a player that stopped reading (paused, or gone without saying). */
+export const MEDIA_STALLED_MS = 10_000
 
 export type ParsedByteRange =
   | { kind: 'full' }
@@ -67,6 +69,10 @@ interface StoredMediaStream extends MediaStreamEntry {
   thumbnail: boolean
   /** Responses still sending this file's bytes. */
   reading: number
+  /** Pieces being read right now. */
+  pulling: number
+  /** When a response last started or moved on. */
+  progressAt: number
 }
 
 function tokenFromUrl(urlOrToken: string): string | null {
@@ -90,24 +96,30 @@ function tokenFromUrl(urlOrToken: string): string | null {
  * applet partitions cannot reach it.
  *
  * At the limit a new video pushes out the stream used longest ago, a thumbnail first; never one a player is reading
- * right now. Handles are kept in order of last use (registered or requested).
+ * right now (a piece in flight, or a response that moved on in the last `MEDIA_STALLED_MS`). Handles are kept in order
+ * of last use (registered or requested).
  */
 export class MediaStreamRegistry {
   private readonly handles = new Map<string, StoredMediaStream>()
 
-  constructor(private readonly chunkBytes = MEDIA_STREAM_CHUNK_BYTES) {}
+  constructor(private readonly chunkBytes = MEDIA_STREAM_CHUNK_BYTES, private readonly now: () => number = Date.now) {}
+
+  private busy(handle: StoredMediaStream, now: number): boolean {
+    return handle.pulling > 0 || (handle.reading > 0 && now - handle.progressAt < MEDIA_STALLED_MS)
+  }
 
   register(entry: MediaStreamEntry, thumbnail = false): { token: string; url: string } {
     const token = randomUUID()
     if (this.handles.size >= MAX_MEDIA_HANDLES) {
       // Automatic thumbnails cannot take a slot from a video the person opened.
       if (thumbnail) throw new Error('Too many video previews are open')
-      const idle = [...this.handles.values()].filter((handle) => handle.reading === 0)
+      const now = this.now()
+      const idle = [...this.handles.values()].filter((handle) => !this.busy(handle, now))
       const oldest = (idle.find((handle) => handle.thumbnail) ?? idle[0])?.token
       if (!oldest) throw new Error('Too many videos are playing')
       this.drop(oldest)
     }
-    this.handles.set(token, { ...entry, token, thumbnail, reading: 0 })
+    this.handles.set(token, { ...entry, token, thumbnail, reading: 0, pulling: 0, progressAt: this.now() })
     return { token, url: `${MOUSSE_MEDIA_SCHEME}://asset/${token}` }
   }
 
@@ -194,13 +206,15 @@ export class MediaStreamRegistry {
     const limit = end + 1
     let cancelled = false
     // Counted as read until the response ends, however it ends.
+    const now = this.now
     handle.reading++
+    handle.progressAt = now()
     let done = false
     const finish = () => {
       if (done) return
       done = true
       handle.reading--
-      finish()
+      request.signal?.removeEventListener('abort', onAbort)
     }
     const onAbort = () => {
       cancelled = true
@@ -217,7 +231,15 @@ export class MediaStreamRegistry {
         }
         try {
           const want = Math.min(chunkBytes, limit - cursor)
-          const piece = await handle.readPiece(cursor, want)
+          handle.pulling++
+          handle.progressAt = now()
+          let piece: AssetPiece
+          try {
+            piece = await handle.readPiece(cursor, want)
+          } finally {
+            handle.pulling--
+            handle.progressAt = now()
+          }
           if (cancelled) return
           if (piece.size !== handle.size || (handle.mtimeMs !== undefined && piece.mtimeMs !== handle.mtimeMs)) {
             finish()

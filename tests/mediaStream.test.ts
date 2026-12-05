@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
+  MEDIA_STALLED_MS,
   MediaStreamRegistry,
   MOUSSE_MEDIA_SCHEME,
   parseByteRange
@@ -209,8 +210,9 @@ describe('MediaStreamRegistry', () => {
     expect((await playing.read()).done).toBe(false)
   })
 
-  it('opens no new video when every open one is being read', async () => {
-    const registry = new MediaStreamRegistry(4)
+  it('opens no new video when every open one is being read, until one stops moving on', async () => {
+    let now = 0
+    const registry = new MediaStreamRegistry(4, () => now)
     const payload = makePayload(64)
     const players = []
     for (let index = 0; index < 64; index++) {
@@ -222,6 +224,11 @@ describe('MediaStreamRegistry', () => {
     expect(() => registerBuffer(registry, payload)).toThrow('Too many videos are playing')
     // One player let go: its stream can be pushed out again.
     await players[0].cancel()
+    const { url } = registerBuffer(registry, payload)
+    await (await registry.handleRequest(new Request(url))).body!.getReader().read()
+    expect(() => registerBuffer(registry, payload)).toThrow('Too many videos are playing')
+    // The rest sent nothing for a while (paused players keep their responses open): the oldest is pushed out.
+    now += MEDIA_STALLED_MS
     expect(() => registerBuffer(registry, payload)).not.toThrow()
   })
 

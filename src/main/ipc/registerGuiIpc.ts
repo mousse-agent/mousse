@@ -3957,10 +3957,11 @@ export function registerGuiIpc(
   const callerGone = () => knownAppError({ code: 'media_caller_gone', message: 'The window closed, left the page or switched profiles before the video opened.' }, { category: 'invalid', retryable: false })
   /**
    * The window asking for a stream, as it was when it asked: its profile binding and the page it showed. `gone()` once
-   * it closed, left that page or switched profiles: its stream is not registered (and pushes no other one out), and a
-   * registered one reads nothing more.
+   * it closed, left that page or was bound again: its stream is not registered, so it pushes no other one out.
+   * `away()` once it closed, left that page or shows another profile: a registered stream reads nothing more. A new
+   * binding of the same profile (a reopened connection, or switching away and back) keeps a stream playing.
    */
-  interface MediaCaller { sender: Electron.WebContents; binding: { profileId: string; same(): boolean }; gone(): boolean }
+  interface MediaCaller { sender: Electron.WebContents; binding: { profileId: string; same(): boolean }; gone(): boolean; away(): boolean }
   const mediaCallerOf = (sender: Electron.WebContents): MediaCaller => {
     if (sender.isDestroyed()) throw callerGone()
     const binding = bindingOf(sender)
@@ -3977,7 +3978,13 @@ export function registerGuiIpc(
       })
     }
     const page = mediaPages.get(sender.id)
-    return { sender, binding, gone: () => sender.isDestroyed() || mediaPages.get(sender.id) !== page || !binding.same() }
+    const left = () => sender.isDestroyed() || mediaPages.get(sender.id) !== page
+    return {
+      sender,
+      binding,
+      gone: () => left() || !binding.same(),
+      away: () => left() || guiMms.getWindowBindingForSender(sender.id)?.profileId !== binding.profileId
+    }
   }
   /** A streaming URL for `entry`, held for the window that asked until it closes, navigates away or lets it go. */
   const registerMediaStream = (caller: MediaCaller, entry: Omit<MediaStreamEntry, 'senderId' | 'profileId'>, thumbnail: boolean): string => {
@@ -4006,11 +4013,15 @@ export function registerGuiIpc(
         size: first.size,
         ...(typeof first.mtimeMs === 'number' ? { mtimeMs: first.mtimeMs } : {}),
         // The player's reads come from the protocol handler, outside this window's call: each one is made as the
-        // window, so it reaches the profile the window is bound to, not the default one.
-        readPiece: (offset, length) => caller.gone()
-          ? Promise.reject(callerGone())
-          : guiMms.runWithSender(caller.sender, () =>
+        // window, so it reaches the profile the window is bound to, not the default one. A piece that comes back after
+        // the window left that profile or page is not handed over.
+        readPiece: async (offset, length) => {
+          if (caller.away()) throw callerGone()
+          const piece = await guiMms.runWithSender(caller.sender, () =>
             guiMms.request<AssetPiece>('files.readAsset', { ...scope, ...browsed, path: filePath, offset, length }))
+          if (caller.away()) throw callerGone()
+          return piece
+        }
       }, thumbnail === true)
       return {
         url,

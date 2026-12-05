@@ -1167,14 +1167,25 @@ describe('a video streamed over mousse-media', () => {
   })
   afterEach(() => { for (const sender of opened.splice(0)) sender.destroy() })
 
-  it('plays the bytes of the profile the window is bound to, and stops reading once the window is bound again', async () => {
+  it('plays the bytes of the profile the window is bound to, while the window stays on that profile', async () => {
     const { url } = await open(windowOf(101))
-    expect(Buffer.from(await (await play(url)).arrayBuffer())).toEqual(work)
-    // Same profile, a new binding: the epoch alone tells it apart. Nothing more is read for it.
+    const bytesOf = async (response: Response) => Buffer.from(await response.arrayBuffer())
+    expect(await bytesOf(await play(url))).toEqual(work)
+    // A new binding of the same profile (a reopened connection, or switching away and back) keeps it playing.
     binding.mockReturnValue({ profileId: 'work', epoch: 2 } as never)
-    const before = reads()
-    await expect((await play(url)).arrayBuffer()).rejects.toThrow()
-    expect(reads()).toBe(before)
+    expect(await bytesOf(await play(url))).toEqual(work)
+    // A piece that comes back after the window switched to another profile is not handed over.
+    let answer: (() => void) | undefined
+    const answered = request.getMockImplementation()!
+    request.mockImplementationOnce(async (method: string, params?: unknown) => {
+      await new Promise<void>((resolve) => { answer = resolve })
+      return answered(method, params)
+    })
+    const body = bytesOf(await play(url))
+    await vi.waitFor(() => expect(answer).toBeDefined())
+    binding.mockReturnValue({ profileId: 'home', epoch: 3 } as never)
+    answer!()
+    await expect(body).rejects.toThrow()
   })
 
   it('pushes no playing video out for a window that closed while its own was opening', async () => {
