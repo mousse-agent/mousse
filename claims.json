@@ -2,6 +2,21 @@
   "version": 1,
   "claims": [
     {
+      "task": "automation-inbox-other-computers",
+      "session": "Animatrix-59732b",
+      "machine": "Animatrix",
+      "branch": "automation-inbox-other-computers",
+      "paths": [
+        "src/mms/automations",
+        "src/mms/bridge/routed/remoteAutomations.ts",
+        "src/shared/automationInbox.ts",
+        "src/renderer/components/automations/inbox",
+        "src/shared/bridge/routed.ts"
+      ],
+      "claimedAt": "2026-12-05T13:35:45.330Z",
+      "expiresAt": "2026-12-05T15:35:45.330Z"
+    },
+    {
       "task": "bot-feed-third-computer-threads",
       "session": "Animatrix-5e5916",
       "machine": "Animatrix",
