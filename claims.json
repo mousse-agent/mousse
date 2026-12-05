@@ -136,20 +136,6 @@
       "expiresAt": "2026-12-05T16:44:26.555Z"
     },
     {
-      "task": "remote-composer-gaps",
-      "session": "Animatrix-49a954",
-      "machine": "Animatrix",
-      "branch": "remote-composer-gaps",
-      "paths": [
-        "src/shared/bridge/routed.ts",
-        "src/main/ipc/registerGuiIpc.ts",
-        "src/renderer/components/OrchestratorChat.tsx",
-        "src/mms/bridge/routed/BotRouter.ts"
-      ],
-      "claimedAt": "2026-12-05T14:19:39.124Z",
-      "expiresAt": "2026-12-05T16:37:42.280Z"
-    },
-    {
       "task": "remote-draft-composer-options",
       "session": "Animatrix-28446d",
       "machine": "Animatrix",
