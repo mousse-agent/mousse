@@ -6,14 +6,15 @@ import { REMOTE_BOT_FILE_BYTES, REMOTE_BOT_FILE_PAGE_BYTES } from '../../shared/
 import type { AssetPiece } from './assetPieces'
 
 /**
- * Files kept in the attachment folder of another computer's thread (`<temp>/mousse-attachments/<threadId>/…` there),
- * copied whole to this computer to be played or opened here. Each is read once from the thread's computer, a page at
- * a time (`thread.attachedFile`, at most 25 MiB, never SVG), and kept under `folder`. A copy is reused only while the
+ * Files of another computer's thread, copied whole to this computer to be played or opened here: those kept in its
+ * attachment folder (`<temp>/mousse-attachments/<threadId>/…` there; `thread.attachedFile`, never SVG), and those a
+ * reply hands the person (`files_attach`; `thread.handedFile`, kept by `handedFileKey`). Each is read once from the
+ * thread's computer, a page at a time, at most 25 MiB, and kept under `folder`. A copy is reused only while the
  * file there has the same size and write time; a file that changed is read again, and a thread's computer too old to
  * say the write time has its file read again on every open. Thumbnails use a copy already kept and never read one.
  */
 
-/** One `thread.attachedFile` page, as the thread's computer answers it. */
+/** One page of a file, as the thread's computer answers it (`thread.attachedFile`, or a `thread.handedFile` piece). */
 export interface AttachedFilePage {
   name: string
   mime: string
@@ -22,6 +23,8 @@ export interface AttachedFilePage {
   dataB64: string
   /** When the file was written there; absent from an older computer. */
   mtimeMs?: number
+  /** A handed file only: it is no longer as it was handed. */
+  changed?: boolean
 }
 
 /** The copy of a file on this computer. */
@@ -33,6 +36,38 @@ export interface RemoteAttachmentCopy {
   mimeType: string
   /** When the file there was written, for the version this copy is of. */
   mtimeMs?: number
+  /** A handed file only: the version this copy is of is no longer the one handed. */
+  changed?: boolean
+}
+
+const HANDED_FILE_KEY = 'handed-file:'
+
+/**
+ * What the copy of a file a reply hands over is kept by, in place of an attachment's path. An attachment's path is
+ * absolute, so it never reads as one of these.
+ */
+export function handedFileKey(messageId: string, fileId: string): string {
+  return `${HANDED_FILE_KEY}${JSON.stringify([messageId, fileId])}`
+}
+
+/** The reply and file a `handedFileKey` names; undefined for an attachment's path. */
+export function parseHandedFileKey(key: string): { messageId: string; fileId: string } | undefined {
+  if (!key.startsWith(HANDED_FILE_KEY)) return undefined
+  try {
+    const [messageId, fileId] = JSON.parse(key.slice(HANDED_FILE_KEY.length)) as unknown[]
+    return typeof messageId === 'string' && typeof fileId === 'string' ? { messageId, fileId } : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/** A `thread.handedFile` piece as a page of the copy: it carries no name, so the file's id stands for one. */
+export function handedFilePage(piece: AssetPiece & { offset?: number; changed?: boolean }, fileId: string, offset: number): AttachedFilePage {
+  return {
+    name: fileId, mime: piece.mimeType, size: piece.size, offset: typeof piece.offset === 'number' ? piece.offset : offset, dataB64: piece.data,
+    ...(typeof piece.mtimeMs === 'number' ? { mtimeMs: piece.mtimeMs } : {}),
+    ...(typeof piece.changed === 'boolean' ? { changed: piece.changed } : {})
+  }
 }
 
 /** The bytes the copies may take, all together; past it, the least recently used go. */
@@ -48,12 +83,13 @@ interface Meta {
   size: number
   mimeType: string
   mtimeMs?: number
+  changed?: boolean
 }
 
 export interface RemoteAttachmentsOptions {
   /** Where the copies are kept, one folder per file. */
   folder: string
-  /** Reads one page of `path` in thread `threadId` (qualified) from its computer. */
+  /** Reads one page of `path` (an attachment's path or a `handedFileKey`) in thread `threadId` (qualified) from its computer. */
   read(threadId: string, path: string, offset: number): Promise<AttachedFilePage>
   maxBytes?: number
   pagesAtOnce?: number
@@ -75,7 +111,8 @@ function asPage(value: unknown, offset: number): AttachedFilePage & { bytes: Buf
   if (
     !page || typeof page.name !== 'string' || typeof page.mime !== 'string' || !Number.isSafeInteger(page.size) ||
     page.size! < 0 || page.offset !== offset || typeof page.dataB64 !== 'string' ||
-    (page.mtimeMs !== undefined && typeof page.mtimeMs !== 'number')
+    (page.mtimeMs !== undefined && typeof page.mtimeMs !== 'number') ||
+    (page.changed !== undefined && typeof page.changed !== 'boolean')
   ) throw unreadable()
   return { ...(page as AttachedFilePage), bytes: Buffer.from(page.dataB64, 'base64') }
 }
@@ -84,9 +121,16 @@ function asMeta(value: unknown): Meta | undefined {
   const meta = value as Partial<Meta> | null
   if (!meta || typeof meta.file !== 'string' || !/^data-[0-9a-f-]+$/.test(meta.file) || typeof meta.name !== 'string' ||
     !Number.isSafeInteger(meta.size) || typeof meta.mimeType !== 'string' ||
-    (meta.mtimeMs !== undefined && typeof meta.mtimeMs !== 'number')) return undefined
+    (meta.mtimeMs !== undefined && typeof meta.mtimeMs !== 'number') ||
+    (meta.changed !== undefined && typeof meta.changed !== 'boolean')) return undefined
   return meta as Meta
 }
+
+/** What a copy says of its version: when the file was written there and, for a handed file, whether it changed since. */
+const versionOf = (from: { mtimeMs?: number; changed?: boolean }): { mtimeMs?: number; changed?: boolean } => ({
+  ...(from.mtimeMs !== undefined ? { mtimeMs: from.mtimeMs } : {}),
+  ...(from.changed !== undefined ? { changed: from.changed } : {})
+})
 
 export class RemoteAttachments {
   private readonly loading = new Map<string, Promise<RemoteAttachmentCopy>>()
@@ -111,7 +155,7 @@ export class RemoteAttachments {
       if (!meta) return undefined
       const path = join(place, meta.file)
       if ((await stat(path)).size !== meta.size) return undefined
-      return { path, name: meta.name, size: meta.size, mimeType: meta.mimeType, ...(meta.mtimeMs !== undefined ? { mtimeMs: meta.mtimeMs } : {}) }
+      return { path, name: meta.name, size: meta.size, mimeType: meta.mimeType, ...versionOf(meta) }
     } catch {
       return undefined
     }
@@ -222,7 +266,7 @@ export class RemoteAttachments {
       const failure = results.find((result) => result.status === 'rejected')
       if (failure) throw failure.reason
       await handle.close()
-      const meta: Meta = { file, name: first.name, size, mimeType: first.mime, ...(first.mtimeMs !== undefined ? { mtimeMs: first.mtimeMs } : {}) }
+      const meta: Meta = { file, name: first.name, size, mimeType: first.mime, ...versionOf(first) }
       await this.exclusive(async () => {
         const metaTemp = join(place, `${META}.${randomUUID()}`)
         await writeFile(metaTemp, JSON.stringify(meta), { mode: 0o600 })
@@ -232,7 +276,7 @@ export class RemoteAttachments {
         if (kept && kept.path !== target && !this.pinned.has(kept.path)) await rm(kept.path, { force: true }).catch(() => undefined)
       })
       await this.prune(place).catch(() => undefined)
-      return { path: target, name: meta.name, size, mimeType: meta.mimeType, ...(meta.mtimeMs !== undefined ? { mtimeMs: meta.mtimeMs } : {}) }
+      return { path: target, name: meta.name, size, mimeType: meta.mimeType, ...versionOf(meta) }
     } finally {
       if (!done) {
         await handle.close().catch(() => undefined)

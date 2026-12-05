@@ -2,7 +2,7 @@ import { repositoryIdentitiesFor } from '../bridge/remote/repositoryIdentity'
 import { refreshProjectOrigin, withProjectOrigin } from '../sourceControl/projectOrigin'
 import { readProjectRemotes } from '../sourceControl/projectSource'
 import { readThreadFilePage } from '../bridge/routed/threadFiles'
-import { HANDED_FILE_REMOTE_BYTES, handedFileState, readHandedFilePiece } from '../handedFiles/read'
+import { handedFileState, readHandedFilePiece } from '../handedFiles/read'
 import { handedFilesOf } from '../../shared/handedFiles'
 import { REMOTE_BOT_FILE_BYTES } from '../../shared/bots/personal/remoteFiles'
 import { BOT_MARK_KINDS, type BotMark } from '../../shared/bots/personal/marks'
@@ -2109,8 +2109,8 @@ async function dispatchAdmitted(ctx: HandlerContext, method: string, params: unk
   if (method === 'threads.delete') {
     // One reading of the lifecycle records for the whole delete: its checks, trash and answer list them several times.
     const store = ctx.mms.threads?.lifecycleStore
-    const run = () => dispatchDelete(ctx, method, params)
-    return timedDelete('threads.delete', () => store?.withListReading ? store.withListReading(run) : run())
+    // Not named: the Git access check reads a local function by its bare name, so a `run` here would stand for every `run`.
+    return timedDelete('threads.delete', () => store?.withListReading ? store.withListReading(() => dispatchDelete(ctx, method, params)) : dispatchDelete(ctx, method, params))
   }
   return dispatchAdmittedNow(ctx, method, params)
 }
@@ -2284,6 +2284,8 @@ function readsFolder(method: string): boolean {
 async function waitForRequestFolders(ctx: HandlerContext, method: string, params: unknown, browsedRoot?: string): Promise<void> {
   if (!readsFolder(method)) return
   const folders = browsedRoot ? [browsedRoot] : requestFolders(ctx, params, !Object.hasOwn(GIT_READ_KEYS, method))
+  // A terminal of no thread that names no folder starts in the home folder (`pty.create`): wait for that one.
+  if (method === 'pty.create' && isObject(params) && params.threadId === '__unbound__' && params.cwd === undefined) folders.push(homedir())
   if (folders.length === 0) return
   const threadId = isObject(params) && typeof params.threadId === 'string' ? params.threadId : undefined
   const shutdown = ctx.mms.requestShutdownSignal
@@ -3442,7 +3444,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const threadId = asString(p.threadId, 'threadId', 256)
       const messageId = asString(p.messageId, 'messageId', 256)
       const fileId = asString(p.fileId, 'fileId', 256)
-      const offset = asOptionalBoundedInt(p.offset, 'offset', { min: 0, max: HANDED_FILE_REMOTE_BYTES }) ?? 0
+      const offset = asOptionalBoundedInt(p.offset, 'offset', { min: 0, max: Number.MAX_SAFE_INTEGER }) ?? 0
       const length = asOptionalBoundedInt(p.length, 'length', { min: 1, max: FILE_ASSET_PIECE_BYTES }) ?? FILE_ASSET_PIECE_BYTES
       const handed = async () => {
         const file = handedFilesOf((await replyOf(ctx, threadId, messageId))?.handedFiles).find((item) => item.id === fileId)
@@ -4270,7 +4272,8 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       // way. Its folder is held to the thread's, as a window's is.
       const routed = ctx.connection?.bridgeCaller
       if (routed && threadId === '__unbound__') throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
-      let cwd = asOptionalString(p.cwd, 4096) ?? process.cwd()
+      // A terminal of no thread that names no folder starts in the home folder, not wherever the service was started.
+      let cwd = asOptionalString(p.cwd, 4096) ?? (threadId === '__unbound__' ? homedir() : process.cwd())
       const command = asOptionalString(p.command, 4096)
       // The quick action that opened it, by name (`RunningRegistry` tells agents what runs in it).
       const label = routed ? undefined : asOptionalString(p.label, 60)?.trim() || undefined
@@ -4441,6 +4444,18 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       }
       const scrollbacks = ctx.mms.ptyManager.getScrollbacks(threadId)
       return { scrollbacks }
+    }
+    case 'pty.agentRead': {
+      // An agent's `terminal_read` from another computer: this computer's own read, its secrets hidden here.
+      const p = isObject(params) ? params : {}
+      rejectUnknownKeys(p, ['threadId', 'terminalId', 'lines', 'before'])
+      const threadId = asString(p.threadId, 'threadId', 256)
+      if (!ctx.mms.threads.getThread(threadId)) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
+      try {
+        return ctx.mms.orchestrator.agentTerminalRead(threadId, { terminalId: p.terminalId, lines: p.lines, before: p.before })
+      } catch (error) {
+        throw error instanceof DomainRpcError ? error : new DomainRpcError('invalid_params', error instanceof Error ? error.message : String(error))
+      }
     }
     case 'pty.outputSince': {
       const p = isObject(params) ? params : {}

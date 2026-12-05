@@ -2,10 +2,10 @@
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { EventEmitter } from 'node:events'
-import { homedir, tmpdir } from 'node:os'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 type Handler = (event: unknown, ...args: unknown[]) => unknown
@@ -14,6 +14,8 @@ const handlers = vi.hoisted(() => new Map<string, (event: unknown, ...args: unkn
 const windows = vi.hoisted(() => [] as Array<{ isDestroyed: () => boolean; webContents: { id: number; send: (channel: string, data: unknown) => void } }>)
 /** Where main keeps its own files (`app.getPath('userData')`): copies of other computers' attached files go there. */
 const userData = vi.hoisted(() => ({ path: '' }))
+/** Where the save dialog says to save; empty, it is closed without a choice. */
+const saveDialog = vi.hoisted(() => ({ filePath: '' }))
 /** What answers `mousse-media://` requests: a video player's reads arrive there, outside any window's call. */
 const mediaProtocol = vi.hoisted(() => ({ handle: undefined as undefined | ((request: Request) => Promise<Response>) }))
 
@@ -23,7 +25,7 @@ vi.mock('electron', () => ({
   Notification: class {},
   app: { getPath: (name: string) => (name === 'userData' ? userData.path : ''), getVersion: () => '0.0.0', on: () => undefined },
   shell: {},
-  dialog: {},
+  dialog: { showSaveDialog: async () => ({ canceled: !saveDialog.filePath, filePath: saveDialog.filePath }) },
   clipboard: {},
   nativeTheme: { on: () => undefined },
   screen: { on: () => undefined, getAllDisplays: () => [] },
@@ -49,6 +51,8 @@ import { dispatchMethod, type HandlerContext } from '../src/mms/protocol/handler
 import { ThreadRouter } from '../src/mms/bridge/routed/ThreadRouter'
 import { phase6Daemon, piAdapter, PI } from './run/phase6Fixture'
 import { ipcResult } from '../src/shared/ipcFailure'
+import { REMOTE_BOT_FILE_PAGE_BYTES } from '../src/shared/bots/personal/remoteFiles'
+import { HANDED_FILE_SAVE_PIECE_BYTES } from '../src/main/ipc/handedFiles'
 
 const NODE = 'nod_0123456789abcdefghjkmnpqrs'
 const REMOTE = qualifyId(NODE, 'thread-1')
@@ -214,13 +218,13 @@ describe('a terminal on another computer', () => {
     await expect(invoke('pty:create', { agentId: '__project-shell__:d', threadId: 42 })).rejects.toThrow('Invalid terminal thread')
   })
 
-  it('opens a shell of this computer that names no folder in the home folder, and one that names its checkout there', async () => {
+  it('sends a shell of this computer that names no folder with no folder (the service starts it at home), and one that names its checkout there', async () => {
     // "Local terminal" in a thread of another computer: no thread, here or there.
     presentation.setActiveThreadId(REMOTE)
     await invoke('pty:create', { agentId: '__project-shell__:e', threadId: null })
     await invoke('pty:create', { agentId: '__project-shell__:f', threadId: null, cwd: 'J:\work\app' })
     expect(sent('pty.create').map((call) => call.params)).toEqual([
-      { threadId: '__unbound__', agentId: '__project-shell__:e', cwd: homedir() },
+      { threadId: '__unbound__', agentId: '__project-shell__:e' },
       { threadId: '__unbound__', agentId: '__project-shell__:f', cwd: 'J:\work\app' }
     ])
   })
@@ -425,23 +429,60 @@ describe('a long thread of another computer', () => {
     ])
   })
 
-  it('reads a file a reply hands over from that computer by the reply and the file\'s id, joined whole, with whether it changed', async () => {
+  describe('a file a reply of the thread hands over, copied for a window', () => {
     const bytes = Buffer.from('report!!!')
-    const piece = async (method: string, params?: unknown) => {
-      calls.push({ method, params })
-      const { offset } = params as { offset: number }
-      const part = offset === 0 ? bytes.subarray(0, 4) : bytes.subarray(offset)
-      return { mimeType: 'application/octet-stream', size: bytes.length, mtimeMs: 1, data: part.toString('base64'), changed: true }
-    }
-    request.mockImplementationOnce(piece).mockImplementationOnce(piece)
-    const file = (await invoke('threads:handedFile', REMOTE, 'message-4', 'hf_1')) as { data: Uint8Array; changed: boolean }
-    expect({ bytes: Buffer.from(file.data), changed: file.changed }).toEqual({ bytes, changed: true })
-    await invoke('threads:handedFileStates', REMOTE, 'message-4')
-    expect(calls.map((call) => [call.method, call.params])).toEqual([
-      ['thread.handedFile', expect.objectContaining({ threadId: REMOTE, messageId: 'message-4', fileId: 'hf_1', offset: 0 })],
-      ['thread.handedFile', expect.objectContaining({ threadId: REMOTE, offset: 4 })],
-      ['thread.handedFileStates', { threadId: REMOTE, messageId: 'message-4' }]
-    ])
+    let binding: ReturnType<typeof vi.spyOn>
+    beforeEach(() => {
+      request.mockImplementation(async (method: string, params?: unknown) => {
+        calls.push({ method, params })
+        const { offset, length } = params as { offset: number; length: number }
+        return { mimeType: 'application/octet-stream', size: bytes.length, mtimeMs: 1, offset, data: bytes.subarray(offset, offset + length).toString('base64'), changed: true }
+      })
+      binding = vi.spyOn(guiMms, 'getWindowBindingForSender').mockReturnValue({ profileId: 'work', epoch: 1 } as never)
+    })
+    afterEach(() => binding.mockRestore())
+
+    it('is copied from that computer by the reply and the file’s id, read from the copy with whether it changed, and the copy reused', async () => {
+      const file = (await invoke('threads:handedFile', REMOTE, 'message-4', 'hf_1')) as { data: Uint8Array; changed: boolean }
+      expect({ bytes: Buffer.from(file.data), changed: file.changed }).toEqual({ bytes, changed: true })
+      expect(sent('thread.handedFile').map((call) => call.params)).toEqual([
+        { threadId: REMOTE, messageId: 'message-4', fileId: 'hf_1', offset: 0, length: REMOTE_BOT_FILE_PAGE_BYTES }
+      ])
+      calls.length = 0
+      // Opened again: only its first page is asked, to see it is still that version, and it still says it changed.
+      const again = (await invoke('threads:handedFile', REMOTE, 'message-4', 'hf_1')) as { data: Uint8Array; changed: boolean }
+      expect({ bytes: Buffer.from(again.data), changed: again.changed }).toEqual({ bytes, changed: true })
+      expect(sent('thread.handedFile')).toHaveLength(1)
+      await invoke('threads:handedFileStates', REMOTE, 'message-4')
+      expect(sent('thread.handedFileStates').map((call) => call.params)).toEqual([{ threadId: REMOTE, messageId: 'message-4' }])
+    })
+
+    it('plays a video from its copy, and copies nothing for a file that is not a video', async () => {
+      const media = (await invoke('threads:handedFileMedia', REMOTE, 'message-4', 'hf_clip', '/home/them/clip.mp4')) as { url: string; mimeType: string; size: number }
+      expect(media).toMatchObject({ mimeType: 'video/mp4', size: bytes.length, changed: true })
+      expect(typeof media.url).toBe('string')
+      expect(sent('thread.handedFile').map((call) => call.params)).toEqual([expect.objectContaining({ fileId: 'hf_clip', offset: 0 })])
+      calls.length = 0
+      await expect(invoke('threads:handedFileMedia', REMOTE, 'message-4', 'hf_notes', '/home/them/notes.md')).rejects.toThrow('does not support media streaming')
+      expect(sent('thread.handedFile')).toEqual([])
+    })
+
+    it('saves a file a piece at a time, from that computer, past what one piece holds', async () => {
+      const large = Buffer.alloc(HANDED_FILE_SAVE_PIECE_BYTES + 5, 7)
+      request.mockImplementation(async (method: string, params?: unknown) => {
+        calls.push({ method, params })
+        const { offset, length } = params as { offset: number; length: number }
+        return { mimeType: 'application/octet-stream', size: large.length, mtimeMs: 1, offset, data: large.subarray(offset, offset + length).toString('base64'), changed: false }
+      })
+      saveDialog.filePath = join(userData.path, 'saved-report.bin')
+      try {
+        expect(await invoke('threads:saveHandedFile', REMOTE, 'message-4', 'hf_large', 'report.bin', { size: large.length, mtimeMs: 1 })).toBe(saveDialog.filePath)
+      } finally {
+        saveDialog.filePath = ''
+      }
+      expect(readFileSync(join(userData.path, 'saved-report.bin')).equals(large)).toBe(true)
+      expect(sent('thread.handedFile').map((call) => (call.params as { offset: number }).offset)).toEqual([0, HANDED_FILE_SAVE_PIECE_BYTES])
+    })
   })
 
   describe('an attached file of the thread’s attachment folder, copied for a window', () => {

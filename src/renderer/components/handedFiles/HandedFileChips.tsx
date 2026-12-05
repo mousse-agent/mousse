@@ -11,8 +11,8 @@ import { HandedFileViewer } from './HandedFileViewer'
 
 /**
  * The files a turn's model handed the person (`files_attach`, docs/plans/handed-files.md), as chips under its reply. A
- * click opens the file in the thread's Files panel; for a thread of another computer it opens read-only here, read from
- * that computer by the reply and the file's id. A chip says when its file changed since it was handed, or is no longer
+ * click opens the file in the thread's Files panel; for a thread of another computer it opens read-only here, from a
+ * copy read from that computer by the reply and the file's id (`HandedFileViewer`). A chip says when its file changed since it was handed, or is no longer
  * there (and then does not open). A right-click offers Show in folder and Copy path. Nothing here reads a path out of
  * the reply's words.
  */
