@@ -466,11 +466,16 @@ export class AutomationRuns {
     return count
   }
 
-  /** Undo: the person's last Resolve is taken back; its items are open again. Returns the run, or undefined. */
-  undo(): string | undefined {
+  /**
+   * Undo: the person's last Resolve is taken back; its items are open again. Returns the run, or undefined. `only`
+   * (another computer's Undo) decides on that last Resolve's run, in the same transaction: a run it may not see is left
+   * resolved, and nothing older is undone in its place.
+   */
+  undo(options: { only?: (runId: string) => boolean } = {}): string | undefined {
     const runId = this.db.transaction(() => {
       const last = this.row(`SELECT resolve_batch, run_id FROM items WHERE resolved_by = 'person' AND resolve_batch IS NOT NULL ORDER BY resolve_batch DESC LIMIT 1`)
       if (!last) return undefined
+      if (options.only && !options.only(String(last.run_id))) return undefined
       this.run('UPDATE items SET resolved_at = NULL, resolved_by = NULL, resolve_batch = NULL WHERE resolve_batch = ?', Number(last.resolve_batch))
       return String(last.run_id)
     })

@@ -31,14 +31,17 @@ export interface AutomationsClient {
   setWho(draftId: string, who: AutomationWhoPick): Promise<void>
   /** The person's Who for the next drafts this manager writes (`automations.drafts.nextWho`). */
   nextWho(botId: string | undefined, who: AutomationWhoPick): Promise<void>
-  /** The inbox: runs, the Needs you queue, Tuning notes and this month's usage (`automations.inbox.list`). */
+  /**
+   * The inbox: runs, the Needs you queue, Tuning notes and this month's usage (`automations.inbox.list`), with the other
+   * computers' runs by qualified id. Resolve, calibrate and remove a note by such an id to act on that computer.
+   */
   inbox(): Promise<AutomationInbox>
   /** Unresolved Needs you items assigned to the person, by project (`automations.inbox.counts`). */
   counts(): Promise<InboxCounts>
   /** Resolve every open item of a run (`automations.inbox.resolve`). */
   resolve(runId: string): Promise<void>
-  /** Undo the last Resolve (`automations.inbox.undo`); the run it reopened. */
-  undo(): Promise<string | undefined>
+  /** Undo the last Resolve (`automations.inbox.undo`); the run it reopened. `node`: the computer that keeps that run. */
+  undo(node?: string): Promise<string | undefined>
   /** Too noisy / Should have told me (`automations.inbox.calibrate`); undefined when it was taken back. */
   calibrate(runId: string, kind: TuningNote['kind']): Promise<TuningNote | undefined>
   /** Remove a Tuning note (`automations.tuning.remove`). */
@@ -67,7 +70,7 @@ export function createAutomationsClient(transport: PlatformRequestApi): Automati
     inbox: () => transport.request<AutomationInbox>('automations.inbox.list', {}),
     counts: () => transport.request<InboxCounts>('automations.inbox.counts', {}),
     resolve: async (runId) => { await transport.request('automations.inbox.resolve', { runId }) },
-    undo: async () => (await transport.request<{ runId?: string }>('automations.inbox.undo', {})).runId,
+    undo: async (node) => (await transport.request<{ runId?: string }>('automations.inbox.undo', node ? { node } : {})).runId,
     calibrate: async (runId, kind) => (await transport.request<{ note?: TuningNote }>('automations.inbox.calibrate', { runId, kind })).note,
     removeTuning: async (noteId) => { await transport.request('automations.tuning.remove', { noteId }) }
   }

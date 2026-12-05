@@ -2385,8 +2385,8 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
 
                     </button>
 
-                    {/* Its automations' runs that need the person, on this computer's projects in the group. */}
-                    <ProjectRunsDot name={project.name} projectIds={group.members.filter((member) => !member.node).map((member) => member.id)} />
+                    {/* Its automations' runs that need the person, on every computer's projects in the group. */}
+                    <ProjectRunsDot name={project.name} projectIds={group.members.map((member) => member.id)} />
 
                     <button
                       type="button"

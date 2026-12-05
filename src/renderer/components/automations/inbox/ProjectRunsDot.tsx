@@ -1,17 +1,24 @@
 // The Chats sidebar's project dot: the project group's automation runs that need the person (unresolved Needs you
-// items assigned to them). It counts the group, not one computer; clicking it opens the Runs list filtered to it.
+// items assigned to them), on every computer that holds the group's projects. Clicking it opens the Runs list filtered to it.
 import { useEffect } from 'react'
 import { dotLabel, projectDotCount } from './inboxModel'
 import { openProjectRuns, refreshCounts, useInboxStore } from './inboxStore'
 import './inbox.css'
 
-/** The dots read their counts once per window, and again when the scheduler or the inbox changes. */
+/** How often the dots are read again while other computers count: nothing tells this one when theirs change. */
+export const REMOTE_COUNTS_MS = 60_000
+
+/**
+ * The dots read their counts once per window, and again when the scheduler or the inbox changes; and every minute
+ * while the counts include other computers' runs.
+ */
 let subscribed = false
 function subscribeCounts(): void {
   if (subscribed || typeof window === 'undefined' || !window.mousse?.scheduled?.onUpdated) return
   subscribed = true
   void refreshCounts()
   window.mousse.scheduled.onUpdated(() => { void refreshCounts() })
+  setInterval(() => { if (useInboxStore.getState().counts?.remote) void refreshCounts() }, REMOTE_COUNTS_MS)
 }
 
 export function ProjectRunsDot({ name, projectIds }: { name: string; projectIds: string[] }) {

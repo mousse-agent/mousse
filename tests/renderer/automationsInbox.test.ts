@@ -664,6 +664,26 @@ describe('the run strip', () => {
   })
 })
 
+describe('another computer’s runs', () => {
+  const LAPTOP = 'nod_0123456789abcdefghjkmnpqrs'
+  it('says which computer ran each, resolves and undoes there by its qualified id, and says to update Mousse on an older one', async () => {
+    const remote = run({ id: `${LAPTOP}:run_00000000-0000-0000-0000-0000000000aa`, jobId: `${LAPTOP}:nightly`, threadId: `${LAPTOP}:t-r`, level: 'needs_you', summary: 'Check the release', items: [item('needs_you')], computer: { node: LAPTOP, name: 'Laptop' } })
+    const mousse = await mount([remote, needs], AUTOMATIONS, {
+      undo: { runId: remote.id, jobName: 'Nightly' },
+      unavailable: [{ node: 'nod_vvvvvvvvvvvvvvvvvvvvvvvvvv', name: 'Old box', reason: 'update' }]
+    })
+    expect($(`[data-run-id="${remote.id}"] [data-testid="inbox-run-computer"]`)?.textContent).toBe('Laptop')
+    // This computer's run names no computer.
+    expect($(`[data-run-id="${needs.id}"] [data-testid="inbox-run-computer"]`)).toBeNull()
+    expect($('[data-testid="inbox-unavailable"]')?.textContent).toBe('Update Mousse on Old box to see its runs here.')
+    await click($(`[data-run-id="${remote.id}"]`))
+    await press('e')
+    expect(calls(mousse, 'automations.inbox.resolve')).toEqual([['automations.inbox.resolve', { runId: remote.id }]])
+    await press('u')
+    expect(calls(mousse, 'automations.inbox.undo')).toEqual([['automations.inbox.undo', { node: LAPTOP }]])
+  })
+})
+
 describe('the project dot', () => {
   it('counts the group\'s runs that need the person, and opens the inbox filtered to the group', async () => {
     await mount()

@@ -86,6 +86,22 @@ export interface InboxRun {
   pr?: { number: number; url: string }
   /** The run's Needs you items, open and resolved. */
   items: InboxItem[]
+  /** A run of another of the person's computers: that computer, which keeps the run and changes it. Absent: this one's. */
+  computer?: InboxRunComputer
+}
+
+/** The computer that ran a run of another computer. */
+export interface InboxRunComputer {
+  node: string
+  name: string
+}
+
+/**
+ * Another computer whose runs the inbox could not list now: it was not reached, or its Mousse is too old to send them
+ * (`update`). A computer whose runs are listed is not named here: each run carries its computer.
+ */
+export interface InboxUnavailable extends InboxRunComputer {
+  reason: 'unreachable' | 'update'
 }
 
 /** A dated note calibration left on an automation; the newest five reach each run's first message. */
@@ -125,15 +141,34 @@ export interface AutomationInbox {
     label: string
     byJob: Record<string, InboxMonthUsage>
   }
-  /** The last Resolve the person made, for Undo (`u`). */
+  /** The last Resolve the person made, for Undo (`u`). A run of another computer is undone there. */
   undo?: { runId: string; jobName: string }
+  /** Other computers whose runs are not in this list now (a window's list only). */
+  unavailable?: InboxUnavailable[]
   generatedAt: string
 }
 
-/** The project dot: unresolved Needs you items assigned to the person, by project id. */
+/**
+ * The project dot: unresolved Needs you items assigned to the person, by project id. A window's counts include the
+ * other computers' runs, by their qualified project ids (`<node>:<projectId>`), and say so with `remote`.
+ */
 export interface InboxCounts {
   byProject: Record<string, number>
   total: number
+  /** Some counts came from another computer, which tells this one nothing when they change: read them again now and then. */
+  remote?: true
+}
+
+/** The counts of a list of runs: runs with an open item of the person's, by project (as `AutomationRuns.counts`). */
+export function inboxCountsOf(runs: readonly Pick<InboxRun, 'items' | 'projectId'>[]): InboxCounts {
+  const byProject: Record<string, number> = {}
+  let total = 0
+  for (const run of runs) {
+    if (!openForPerson(run)) continue
+    total += 1
+    if (run.projectId) byProject[run.projectId] = (byProject[run.projectId] ?? 0) + 1
+  }
+  return { byProject, total }
 }
 
 /** A run is in Needs you while it has an open item assigned to the person. */

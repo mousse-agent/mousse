@@ -138,7 +138,7 @@ import { ModeRegistry } from './modes/ModeRegistry'
 import { createProfileSecretAdapter, deleteProfileSecret, listProfileKeyNames, writeProfileSecret } from './profiles/secrets'
 import { AutomationDrafts } from './automations/AutomationDrafts'
 import { AutomationRuns } from './automations/AutomationRuns'
-import type { AutomationInbox, InboxCounts } from '../shared/automationInbox'
+import { inboxCountsOf, type AutomationInbox, type InboxCounts } from '../shared/automationInbox'
 import { AUTOMATION_MANAGER_NAME, AUTOMATION_MANAGER_THREAD_KEY, automationManagerWorkspace } from './automations/automationManager'
 import { computerNameIfKnown } from './computerName'
 import { mousseVersion } from './appVersion'
@@ -201,8 +201,9 @@ import { releaseThreadSnapshots } from './actions/SnapshotRefReleaseService'
 import { PullRequestWatchService, type PullRequestWatchRead, type PullRequestWatchUpdate } from './git/PullRequestWatchService'
 import { ThreadEventTriggers } from './automations/threadEventTriggers'
 import { buildAutomationIndex, mergeRemoteAutomations } from './automations/AutomationIndex'
-import { jobSharedWithComputers, privateThreadOf } from './automations/sharedAutomations'
-import type { RemoteAutomationsPart, RemoteAutomationsPort } from './protocol/remoteAutomationsPort'
+import { jobSharedWithComputers, privateThreadOf, runSharedWithComputers } from './automations/sharedAutomations'
+import { mergeRemoteCounts, mergeRemoteInboxes } from './automations/remoteInbox'
+import type { RemoteAutomationsPart, RemoteAutomationsPort, RemoteInboxPart } from './protocol/remoteAutomationsPort'
 import { usedWallpapers, WallpaperStore } from './appearance/WallpaperStore'
 import { ThemeRestoreStore } from './appearance/ThemeRestoreStore'
 import type { AutomationIndex, ManagerTurn } from '../shared/automations'
@@ -2704,6 +2705,82 @@ export class MmsProfileServices {
     if (!runs) return { byProject: {}, total: 0 }
     this.syncBotRuns()
     return runs.counts()
+  }
+
+  /**
+   * The inbox another of the user's computers is given (`automations.inbox.list` over Bridge): only the runs, Tuning
+   * notes and usage of automations it may see (`runSharedWithComputers`). The runs stay here; it resolves them here.
+   */
+  automationInboxForComputer(): AutomationInbox {
+    const inbox = this.automationInbox()
+    const isPrivate = privateThreadOf(this.threads)
+    const jobs = new Map(this.scheduled.listJobs().filter((job) => jobSharedWithComputers(job, isPrivate)).map((job) => [job.id, job]))
+    const shared = new Set(jobs.keys())
+    const runs = inbox.runs.filter((run) => runSharedWithComputers(run, jobs.get(run.jobId), isPrivate))
+    const shown = new Set(runs.map((run) => run.id))
+    const byJob = Object.fromEntries(Object.entries(inbox.month.byJob).filter(([jobId]) => shared.has(jobId)))
+    const meta = inbox.meta.filter((entry) => shared.has(entry.jobId)).map((entry) => {
+      if (!entry.originThreadId || !isPrivate(entry.originThreadId)) return entry
+      const { originThreadId: _private, ...rest } = entry
+      return rest
+    })
+    const { undo, ...rest } = inbox
+    return {
+      ...rest,
+      runs,
+      tuning: inbox.tuning.filter((note) => shared.has(note.jobId)),
+      meta,
+      month: { ...inbox.month, byJob },
+      ...(undo && shown.has(undo.runId) ? { undo } : {})
+    }
+  }
+
+  /** The project dots another computer is given: of the runs `automationInboxForComputer` gives it. */
+  automationInboxCountsForComputer(): InboxCounts {
+    if (!this.automationRuns) return { byProject: {}, total: 0 }
+    return inboxCountsOf(this.automationInboxForComputer().runs)
+  }
+
+  /** Whether another computer may see and act on this run of the inbox (`runSharedWithComputers`). */
+  inboxRunShared(runId: string): boolean {
+    const run = this.automationRuns?.get(runId)
+    if (!run) return false
+    return runSharedWithComputers(run, this.scheduled.getJob(run.jobId), privateThreadOf(this.threads))
+  }
+
+  /** Whether another computer may remove this Tuning note: one of an automation it may see. */
+  inboxNoteShared(noteId: string): boolean {
+    const note = this.automationRuns?.tuning().find((entry) => entry.id === noteId)
+    const job = note ? this.scheduled.getJob(note.jobId) : undefined
+    return Boolean(job && jobSharedWithComputers(job, privateThreadOf(this.threads)))
+  }
+
+  /** The inbox a window of this computer is given: this computer's runs, then the other computers' (`mergeRemoteInboxes`). */
+  async automationInboxForWindow(signal?: AbortSignal): Promise<AutomationInbox> {
+    const local = this.automationInbox()
+    const remote = this.remoteAutomations
+    if (!remote) return local
+    let parts: RemoteInboxPart[] = []
+    try {
+      parts = await remote.readInbox(signal)
+    } catch {
+      // The other computers could not be read now: this computer's runs still show.
+    }
+    return mergeRemoteInboxes(local, parts)
+  }
+
+  /** The project dots of a window: this computer's, and the other computers' by their qualified project ids. */
+  async automationInboxCountsForWindow(signal?: AbortSignal): Promise<InboxCounts> {
+    const local = this.automationInboxCounts()
+    const remote = this.remoteAutomations
+    if (!remote) return local
+    let parts: InboxCounts[] = []
+    try {
+      parts = await remote.readCounts(signal)
+    } catch {
+      // Only this computer's dots show.
+    }
+    return mergeRemoteCounts(local, parts, (remote.computers()?.length ?? 0) > 0)
   }
 
   automationIndex(): AutomationIndex {

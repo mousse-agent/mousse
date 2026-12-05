@@ -1063,7 +1063,17 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   // Keep and Resend are answered by the owner: Keep removes the end there, and Resend replays a request whose stored
   // body never leaves it (the caller names the delivery only). Resend starts a run, so it is chat, like Run now.
   'automations.keep': write('computer', ['jobId'], { via: 'domain', required: ['jobId'] }),
-  'automations.request.resend': chat('computer', ['jobId', 'occurrenceId'], { via: 'domain', required: ['jobId', 'occurrenceId'] })
+  'automations.request.resend': chat('computer', ['jobId', 'occurrenceId'], { via: 'domain', required: ['jobId', 'occurrenceId'] }),
+  // The inbox stays with the computer that ran the runs: another computer reads its runs, Needs you and Tuning notes
+  // (only those of automations it may see, `automationInboxForComputer`) and resolves, calibrates and undoes there, by
+  // the run's or note's qualified id. Undo names no run: the window names the computer (`node`), and the owner takes
+  // back its last Resolve only when that run is one the caller may see.
+  'automations.inbox.list': read('computer', [], { via: 'domain' }),
+  'automations.inbox.counts': read('computer', [], { via: 'domain' }),
+  'automations.inbox.resolve': write('computer', ['runId'], { via: 'domain', required: ['runId'] }),
+  'automations.inbox.undo': write('computer', [], { via: 'domain' }),
+  'automations.inbox.calibrate': write('computer', ['runId', 'kind'], { via: 'domain', required: ['runId', 'kind'] }),
+  'automations.tuning.remove': write('computer', ['noteId'], { via: 'domain', required: ['noteId'] })
 } as Record<string, RoutedRow>)
 
 /**
@@ -1085,6 +1095,16 @@ export const ROUTED_JOB_ID_KEYS: Readonly<Record<string, 'id' | 'jobId'>> = {
  * a bare `id` is not, so the router reads these itself.
  */
 export const ROUTED_JOB_METHODS: readonly string[] = Object.keys(ROUTED_JOB_ID_KEYS).filter((method) => ROUTED_JOB_ID_KEYS[method] === 'id')
+
+/**
+ * The routed inbox rows that name a run or a Tuning note of the owner, and the key that holds its id. The owner answers
+ * each only for a run (or a note) of an automation it lets another computer see (`OwnerRoutes.assertInboxEntry`).
+ */
+export const ROUTED_INBOX_ID_KEYS: Readonly<Record<string, 'runId' | 'noteId'>> = {
+  'automations.inbox.resolve': 'runId',
+  'automations.inbox.calibrate': 'runId',
+  'automations.tuning.remove': 'noteId'
+}
 
 /** A refusal of the owner, with the code and details the owner's own window would show. */
 export interface RoutedRefusal {
@@ -1531,10 +1551,6 @@ export const ROUTED_LOCAL_METHODS: readonly RoutedLocalRule[] = [
   {
     methods: ['automations.drafts.turnOn', 'automations.drafts.discard', 'automations.drafts.create', 'automations.drafts.answered', 'automations.drafts.setWho', 'automations.drafts.nextWho', 'automations.manager.thread', 'automations.manager.turn'],
     reason: 'Drafts and the Automation manager’s thread belong to the computer whose manager wrote them; Turn on happens there.'
-  },
-  {
-    methods: ['automations.inbox.list', 'automations.inbox.counts', 'automations.inbox.resolve', 'automations.inbox.undo', 'automations.inbox.calibrate', 'automations.tuning.remove'],
-    reason: 'The inbox (runs, Needs you and Tuning notes) is kept by the computer that runs the automations, and read and changed there.'
   },
   {
     methods: ['providers.instances.vendorSettings', 'providers.instances.setVendorSetting', 'providers.instances.move'],
