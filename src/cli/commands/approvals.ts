@@ -34,7 +34,9 @@ export async function runApprovals(args: ParsedArgs): Promise<void> {
     if (subcommand === 'answer') {
       const [requestId, optionId] = positional
       if (!requestId || !optionId) exitWithError('approvals answer requires a request id and an option id.', globals.mode)
-      const result = await answerApproval(client, requestId, optionId, { feedback: flagString(flags, 'feedback') })
+      // With --thread, the answer goes to the computer that runs the thread (one of another computer is named `<computer id>:<thread id>`).
+      const threadId = flagString(flags, 'thread') ?? globals.sessionId
+      const result = await answerApproval(client, requestId, optionId, { feedback: flagString(flags, 'feedback'), ...(threadId ? { threadId } : {}) })
       if (!result.ok) {
         if (globals.mode === 'json') writeOutput(globals.mode, result)
         exitWithError(describeAnswerResult(result), globals.mode)

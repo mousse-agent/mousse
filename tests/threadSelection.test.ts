@@ -53,4 +53,12 @@ describe('formatThreadList', () => {
     expect(text).toContain(' *')
     expect(text).toContain('Usage: /threads')
   })
+
+  it('names another computer\'s thread by its whole qualified id, which selects it', () => {
+    const remote = { id: 'nod_0y6zn1atms1ah34pk7zyazghm8:dddddddd-1111-2222-3333-444444444444', name: 'On the laptop' }
+    const text = formatThreadList([...threads, remote], remote.id)
+    expect(text).toContain(`4. ${remote.id}  On the laptop *`)
+    expect(text).toContain(`Current: ${remote.id}`)
+    expect(resolveThreadSelection([...threads, remote], remote.id)).toEqual({ ok: true, thread: remote })
+  })
 })
