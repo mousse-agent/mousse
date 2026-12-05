@@ -232,6 +232,12 @@ describe('pictures paced by the viewer’s acks', () => {
     expect(pacer.window).toBeGreaterThan(1)
   })
 
+  it('never has more on their way than its bound, its probes included', () => {
+    const { pacer, send, ack } = paced({ maxInFlight: 1 })
+    ack(send(), 100)
+    expect(pacer.window).toBe(1)
+  })
+
   it('frees a picture never acked after the timeout and counts the link as slow; a late or unknown ack changes nothing', async () => {
     vi.useFakeTimers()
     const { pacer, learn, send } = paced({ ackTimeoutMs: 500 })

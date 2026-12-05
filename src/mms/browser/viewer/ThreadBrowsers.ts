@@ -141,10 +141,11 @@ export class ThreadBrowsers {
 
   /**
    * Every hold of `connectionId`'s ends, as if its lease ran out: another computer may no longer use the threads'
-   * browsers here (`RemoteThreadBrowsers.reconcile`).
+   * browsers here (`RemoteThreadBrowsers.reconcile`). With `threadIds`, only those threads' holds end.
    */
-  async endHoldsOf(connectionId: string): Promise<void> {
-    await Promise.all([...this.threads.values()].map((state) => state.viewer.endHoldOf(connectionId)))
+  async endHoldsOf(connectionId: string, threadIds?: Iterable<string>): Promise<void> {
+    const states = threadIds ? [...threadIds].flatMap((threadId) => this.threads.get(threadId) ?? []) : [...this.threads.values()]
+    await Promise.all(states.map((state) => state.viewer.endHoldOf(connectionId)))
   }
 
   /** Every view stops watching and every hold ends with the browser (the profile is stopping). */

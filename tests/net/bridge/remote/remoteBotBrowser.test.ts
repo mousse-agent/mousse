@@ -294,6 +294,55 @@ describe('a device the bot’s computer lets go of', () => {
     expect(renewed.browser).toMatchObject({ holder: 'this-view', hold: { id: 'hold_1' } })
   })
 
+  /**
+   * A viewer that waits `answerMs` for each answer, and a bot's computer whose first `held` watches answer only once let
+   * (each answer names the width its watch asked, so which watch it answers shows).
+   */
+  function slowAnswers(held: number, answerMs: number) {
+    const setup_ = setup()
+    const gates: Array<() => void> = []
+    let calls = 0
+    setup_.owner.port.watch = async (_botId, _watchId, input) => {
+      if (++calls <= held) await new Promise<void>((resolve) => gates.push(resolve))
+      return { ...VIEW, tab: { url: 'https://a.example/', title: `asked ${input.width}` } } as BotBrowserView
+    }
+    const viewer = new RemoteBotViews({
+      open: () => setup_.link.outbound.open('mousse.botview'),
+      status: () => undefined,
+      online: () => setup_.link.outbound.isOpen(),
+      computer: (node) => ({ node, name: 'Owner' }),
+      answerMs
+    })
+    const watch = (width: number) => viewer.watch(setup_.window, setup_.ownerNode, BOT, { watchId: 'w1', width, fps: 5 })
+    const title = (answer: { browser: BotBrowserView }) => (answer.browser as { tab?: { title?: string } }).tab?.title
+    return { ...setup_, gates, watch, title }
+  }
+
+  it('never answers a renewal with the late answer of a watch that timed out', async () => {
+    const { gates, watch, title } = slowAnswers(2, 400)
+    // Watch A gets no answer in time.
+    await expect(watch(480)).rejects.toThrow('Owner is offline')
+    // Its renewal B is sent; A's answer comes late, before B's.
+    const renewal = watch(640)
+    await vi.waitFor(() => expect(gates).toHaveLength(2))
+    gates[0]!()
+    await settle()
+    gates[1]!()
+    expect(title(await renewal)).toBe('asked 640')
+  })
+
+  it('a view that opens again answers every watch still waiting with the answer to the one it sends again', async () => {
+    const { gates, watch, title, streams } = slowAnswers(1, 2_000)
+    const first = watch(480)
+    const second = watch(640)
+    await vi.waitFor(() => expect(gates).toHaveLength(1))
+    // Neither is answered when its stream alone is reset: the view opens again and sends the last watch.
+    streams[0]!.reset('path_replaced')
+    const answers = await Promise.all([first, second])
+    expect(answers.map(title)).toEqual(['asked 640', 'asked 640'])
+    for (const gate of gates) gate()
+  })
+
   it('shows nothing of a picture whose stream was reset before its last part, even when the rest comes on the next one', async () => {
     const { link, owner, viewer, window, shown, ownerNode, streams } = setup()
     await viewer.watch(window, ownerNode, BOT, { watchId: 'w1', width: 480, fps: 5 })

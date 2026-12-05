@@ -181,7 +181,8 @@ export class RemoteThreadBrowsers {
       const browsers = this.browsers()
       view.threadId = threadId
       view.watchId = watch.watchId
-      const paced = watch.acks === 1
+      // A stream that once said it acks stays paced: a renewal without the flag never leaves the pacer waiting on acks.
+      const paced = watch.acks === 1 || view.sender.paced
       const fps = Math.min(paced ? REMOTE_VIEW_MAX_FPS : UNPACED_VIEW_MAX_FPS, watch.fps)
       if (paced) view.sender.pace(fps)
       const browser = await browsers.watch(threadId, watch.watchId, {
@@ -279,10 +280,23 @@ export class RemoteThreadBrowsers {
     for (const [node, held] of [...this.holders]) {
       try {
         this.options.mayUse(held.caller)
-        for (const threadId of held.threads) this.options.admit(held.caller, threadId)
       } catch {
         this.endHolds(node)
+        continue
       }
+      // A thread it no longer sees: that thread's hold ends; its holds of the others go on.
+      const lost = [...held.threads].filter((threadId) => {
+        try {
+          this.options.admit(held.caller, threadId)
+          return false
+        } catch {
+          return true
+        }
+      })
+      if (!lost.length) continue
+      for (const threadId of lost) held.threads.delete(threadId)
+      if (!held.threads.size) this.holders.delete(node)
+      void this.options.browsers()?.endHoldsOf(RemoteThreadBrowsers.connectionOf(node), lost).catch(() => undefined)
     }
   }
 

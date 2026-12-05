@@ -66,7 +66,12 @@ export interface RemoteViewKind<Input extends RemoteViewInput, Browser> {
   outdated(computer: ComputerRef): Error
 }
 
-const ASSEMBLY_LIMITS = { maxBytes: MMS_PROTOCOL_MAX_FRAME_EVENT_BYTES, maxParts: Math.ceil(MMS_PROTOCOL_MAX_FRAME_EVENT_BYTES / REMOTE_VIEW_PART_BYTES) }
+/**
+ * The largest picture taken in: once in base64 (a third larger) with its metadata (64 KiB left for it), its event to the
+ * window must fit `MMS_PROTOCOL_MAX_FRAME_EVENT_BYTES`. The worker's own cap keeps real pictures well under it.
+ */
+const MAX_PICTURE_BYTES = Math.floor((MMS_PROTOCOL_MAX_FRAME_EVENT_BYTES - 64 * 1024) * 3 / 4)
+const ASSEMBLY_LIMITS = { maxBytes: MAX_PICTURE_BYTES, maxParts: Math.ceil(MAX_PICTURE_BYTES / REMOTE_VIEW_PART_BYTES) }
 
 interface View<Browser> {
   key: string
@@ -130,6 +135,7 @@ export class RemoteViews<Input extends RemoteViewInput, Browser> {
     const key = RemoteViews.keyOf(window.id, node, target, input.watchId)
     let view = this.views.get(key)
     if (!view || view.ended) {
+      if (window.lifetime?.aborted) return Promise.reject(new NetError('cancelled'))
       const status = this.options.status(node)
       const refused = status && (statusRefusal(status, this.options.computer(node)) ?? (status.kind === 'connecting' ? computerConnecting(this.options.computer(node)) : undefined))
       if (refused) return Promise.reject(refused)
@@ -144,14 +150,17 @@ export class RemoteViews<Input extends RemoteViewInput, Browser> {
         return Promise.reject(this.refusalOf(code === 'incompatible_peer' ? 'not_supported' : undefined, node))
       }
       view = this.start(key, window, node, target, input.watchId, stream)
+      if (view.ended) return Promise.reject(new NetError('cancelled'))
     }
     const watch = this.kind.watch(target, input)
     const current = view
     return new Promise((resolve, reject) => {
+      // No answer in time: the stream is given up, and every watch waiting on it fails. Its answer may still come, and
+      // answers come in order: on this stream it would answer the next watch. The next renewal opens a new stream.
       const timer = setTimeout(() => {
-        const at = current.answers.findIndex((answer) => answer.timer === timer)
-        if (at >= 0) current.answers.splice(at, 1)
-        reject(computerOffline(this.options.computer(node)))
+        current.endReason ??= 'peer_offline'
+        current.channel.reset('cancelled')
+        this.end(current, 'peer_offline')
       }, this.options.answerMs ?? ANSWER_MS)
       current.answers.push({ resolve, reject, timer })
       current.lastWatch = watch
@@ -340,16 +349,26 @@ export class RemoteViews<Input extends RemoteViewInput, Browser> {
     const next = this.start(view.key, view.window, view.node, view.target, view.watchId, stream)
     next.resumes = view.resumes + 1
     next.lastWatch = view.lastWatch
-    // A watch waiting for its answer gets the one to the watch sent again; with none, the answer is only read.
-    next.answers = view.answers.splice(0)
-    if (!next.answers.length) {
-      const timer = setTimeout(() => {
-        const at = next.answers.findIndex((answer) => answer.timer === timer)
-        if (at >= 0) next.answers.splice(at, 1)
-      }, this.options.answerMs ?? ANSWER_MS)
-      timer.unref?.()
-      next.answers.push({ resolve: () => undefined, reject: () => undefined, timer })
-    }
+    // Only the last watch is sent again, so it has one answer: every watch still waiting (earlier renewals of the same
+    // view, which it replaces) gets that one. With none waiting, the answer is only read.
+    const waiting = view.answers.splice(0)
+    for (const answer of waiting) clearTimeout(answer.timer)
+    const timer = setTimeout(() => {
+      if (next.answers[0]?.timer !== timer) return
+      if (!waiting.length) {
+        next.answers.shift()
+        return
+      }
+      next.endReason ??= 'peer_offline'
+      next.channel.reset('cancelled')
+      this.end(next, 'peer_offline')
+    }, this.options.answerMs ?? ANSWER_MS)
+    timer.unref?.()
+    next.answers = [{
+      resolve: (answer) => { for (const each of waiting) each.resolve(answer) },
+      reject: (error) => { for (const each of waiting) each.reject(error) },
+      timer
+    }]
     try {
       next.channel.send({ ...view.lastWatch })
     } catch {

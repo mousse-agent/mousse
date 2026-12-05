@@ -108,6 +108,14 @@ describe('the agent\'s browser previewed over a thread\'s chat', () => {
     await act(async () => button('Show browser preview')!.click())
     await settle()
     expect(host.querySelector('.browser-preview')).not.toBeNull()
+    // Dismissed again; the browser closes, and the agent opens one again: its preview shows.
+    await act(async () => button('Dismiss browser preview')!.click())
+    const views = () => useThreadBrowserStore.getState().views
+    await act(async () => useThreadBrowserStore.setState({ views: { ...views(), thread_local: { ...views().thread_local!, open: false } } }))
+    await settle()
+    await act(async () => useThreadBrowserStore.setState({ views: { ...views(), thread_local: { ...views().thread_local!, open: true } } }))
+    await settle()
+    expect(host.querySelector('.browser-preview')).not.toBeNull()
   })
 
   it('shows nothing and watches nothing while the agent has no browser open', async () => {

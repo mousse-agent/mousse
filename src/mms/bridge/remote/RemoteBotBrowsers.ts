@@ -234,7 +234,8 @@ export class RemoteBotBrowsers {
       const botId = watch.botId
       view.botId = botId
       view.watchId = watch.watchId
-      const paced = watch.acks === 1
+      // A stream that once said it acks stays paced: a renewal without the flag never leaves the pacer waiting on acks.
+      const paced = watch.acks === 1 || view.sender.paced
       const fps = Math.min(paced ? REMOTE_VIEW_MAX_FPS : UNPACED_VIEW_MAX_FPS, watch.fps)
       if (paced) view.sender.pace(fps)
       const browser = await browsers.watch(botId, watch.watchId, {

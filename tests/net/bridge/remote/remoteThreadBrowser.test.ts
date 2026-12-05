@@ -18,6 +18,8 @@ import type { EngineCaller } from '../../../../src/mms/net/contracts'
 import { fakeLink } from '../../../netEngine/fakeLink'
 
 const THREAD = 'thread-1'
+/** Another thread the device sees, whatever becomes of `THREAD`. */
+const OTHER = 'thread-2'
 const VIEW: ThreadBrowserView = { open: true, control: 'bot', holder: 'bot' }
 
 /** The thread browsers on the thread's computer: each watch, hold and input, and what ended. */
@@ -63,7 +65,7 @@ function browsers(options: { paintsFirst?: boolean } = {}) {
       sent.push(`${threadId} ${holdId} ${inputs.map((input) => input.seq).join(',')} ${connectionId}`)
       return { acks: inputs.map((input) => ({ seq: input.seq, status: 'applied' as const })), lastSeq: inputs.at(-1)?.seq ?? 0 }
     },
-    endHoldsOf: async (connectionId) => void ended.push(connectionId)
+    endHoldsOf: async (connectionId, threadIds) => void ended.push(threadIds ? `${connectionId} ${[...threadIds].join(',')}` : connectionId)
   }
   return { port, watches, unwatched, holds, sent, ended, push }
 }
@@ -89,6 +91,7 @@ function setup(options: { serves?: boolean; paintsFirst?: boolean } = {}) {
     admit: (who, threadId) => {
       expect(who.node).toBe(viewerNode)
       if (!access.watch) throw new NetError('forbidden')
+      if (threadId === OTHER) return
       if (!access.shared || threadId !== THREAD) throw new NetError('stream_unknown')
     },
     mayUse: () => {
@@ -226,13 +229,17 @@ describe('a thread agent\'s browser watched from another computer', () => {
     expect(owner.watches).toEqual([expect.objectContaining({ width: UNPACED_VIEW_MAX_WIDTH, fps: UNPACED_VIEW_MAX_FPS })])
   })
 
-  it('ends a device’s hold once it no longer sees a thread it holds', async () => {
+  it('ends a device’s hold of a thread once it no longer sees it, and only that one', async () => {
     const { host, owner, caller, access } = setup()
     await host.hold(caller, THREAD, 'view-1', { op: 'take' })
+    await host.hold(caller, OTHER, 'view-2', { op: 'take' })
     host.reconcile()
     expect(owner.ended).toEqual([])
     access.shared = false
     host.reconcile()
-    expect(owner.ended).toEqual([`remote:${caller.node}`])
+    expect(owner.ended).toEqual([`remote:${caller.node} ${THREAD}`])
+    // Ended once: the thread is no longer counted as held.
+    host.reconcile()
+    expect(owner.ended).toHaveLength(1)
   })
 })

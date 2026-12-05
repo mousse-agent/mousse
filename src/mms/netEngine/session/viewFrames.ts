@@ -180,7 +180,7 @@ export class FramePacer {
 
   /** How many pictures may be on their way now. */
   get window(): number {
-    if (this.probing) return 2
+    if (this.probing) return Math.min(2, this.options.maxInFlight ?? VIEW_MAX_IN_FLIGHT)
     return Math.min(this.limit, this.target())
   }
 

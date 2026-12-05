@@ -143,6 +143,11 @@ export function ThreadBrowserPreview({ threadId, remote, area, composer }: {
   const view = useThreadBrowser(threadId)
   const paneOpen = useThreadBrowserStore((state) => state.pane === threadId)
   const [dismissed, setDismissed] = useState(() => dismissedPreviews.has(threadId))
+  // A dismissal lasts while that browser stays open: one the agent opens again shows its preview.
+  const open = view?.open
+  useEffect(() => {
+    if (open === false) setDismissed(false)
+  }, [open])
   const page = pageAddress(view?.tab?.url)
   const eligible = Boolean(view?.open && !view.windowed && !paneOpen)
   useThreadBrowserWatch(threadId, composer, eligible && !dismissed ? WATCHED_BROWSER_PREVIEW : undefined)
