@@ -1,7 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react'
 import { Bot, FolderOpen, Globe, MessageSquare, Plus, Settings, Terminal, X } from '../../lib/icons'
 import { BotTerminalView, botTerminalTabLabel, useBotTerminalComputers } from './BotTerminal'
-import { botTerminalsOf, useBotTerminals } from '../../stores/botTerminalsStore'
+import { botTerminalHome, botTerminalsOf, useBotTerminals } from '../../stores/botTerminalsStore'
 import { UNKNOWN_COMPUTER_NAME } from '../../lib/computers'
 import { browserTabLabel } from '../../lib/surfaces'
 import type { BotChatMessage, BotLaunchedThread, BotSummary } from '../../../shared/bots/personal/chat'
@@ -140,9 +140,10 @@ export function useBotSidePanel(botId: string): BotSidePanelState {
 
   const pick = useCallback((view: BotSideView) => {
     const state = current.current
-    // Each Terminal picked is a terminal of its own on this computer, as in a thread's panel.
+    // Each Terminal picked is a terminal of its own, as in a thread's panel: on this computer, or on the computer a bot of
+    // another computer lives on, in its files folder there.
     if (view === 'terminal') {
-      const terminal = useBotTerminals.getState().open(botId, null)
+      const terminal = useBotTerminals.getState().open(botId, botTerminalHome(botId))
       if (activeView(state) === null && state.tabs.some((tab) => tab.id === state.active))
         return apply({ ...state, open: true, tabs: state.tabs.map((tab) => (tab.id === state.active ? { ...tab, view, terminal } : tab)) })
       const id = nextId.current++
