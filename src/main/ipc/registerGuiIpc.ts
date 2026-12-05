@@ -62,7 +62,6 @@ import { headsFromOlderService } from './gitHeadsFallback'
 import { PROJECT_ICON_EXTENSIONS, type ProjectIconChoice, type ProjectIconImage } from '../../shared/projectIcon'
 import { getComputerName } from '../../mms/computerName'
 import { createHash, randomUUID } from 'node:crypto'
-import { homedir } from 'node:os'
 import type { WarmStartCache } from '../warmStartCache'
 import type { ProfilePublicDto } from '../../shared/profiles/types'
 import type { GuiMmsController, ReadOrder, ThreadSnapshotResult } from '../mms/GuiMmsController'
@@ -3474,8 +3473,8 @@ export function registerGuiIpc(
         throw new Error('Invalid terminal thread')
       const threadId = (named === undefined ? currentPresentation().getActiveThreadId() : named) ?? '__unbound__'
       // A terminal of no thread that names no folder (a shell on this computer in a thread of another computer, with no
-      // checkout of its repository here) starts in the home folder, not wherever the service was started.
-      const cwd = request.cwd ?? (named === null ? homedir() : undefined)
+      // checkout of its repository here) starts in the home folder: the service picks it (`pty.create`).
+      const cwd = request.cwd
       // On another computer the terminal takes the folder, command, shell arguments and variables a window names, as here
       // (that computer holds the folder to the thread's); only what is set is sent, so an older computer opens it as before.
       const remote = isQualifiedId(threadId)

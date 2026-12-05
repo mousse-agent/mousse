@@ -863,7 +863,7 @@ describe('a picture a bot of another computer names in its words by its full pat
     await open(maker(), [message(1, { text: `The mock:\n\n![System instructions](${FOLDER}\\mocks\\panel.png)`, pictures: { 'mocks/panel.png': { width: 1600, height: 1200, hash } } })])
     await settle()
     // Drawn as wide as its box (420 CSS pixels at a pixel ratio of 1) by that computer, from the bytes the message names.
-    expect(vi.mocked(fake.client.remoteFile).mock.calls).toEqual([[BOT, 'mocks/panel.png', hash, 420]])
+    expect(vi.mocked(fake.client.remoteFile).mock.calls).toEqual([[BOT, 'mocks/panel.png', hash, 420, undefined]])
     // Loading, in a box of the picture's own shape (420 by 315 for 1600 by 1200).
     const waiting = host.querySelector<HTMLElement>('.bot-reply-media [aria-busy="true"]')!
     expect(waiting.getAttribute('aria-label')).toBe('System instructions (loading)')
@@ -875,7 +875,7 @@ describe('a picture a bot of another computer names in its words by its full pat
     // Opened, the picture is read as its file is, only now.
     await click(button('Open picture: System instructions'))
     await settle()
-    expect(vi.mocked(fake.client.remoteFile).mock.calls).toEqual([[BOT, 'mocks/panel.png', hash, 420], [BOT, 'mocks/panel.png', hash, undefined]])
+    expect(vi.mocked(fake.client.remoteFile).mock.calls).toEqual([[BOT, 'mocks/panel.png', hash, 420, undefined], [BOT, 'mocks/panel.png', hash, undefined, undefined]])
     expect(document.querySelector('.image-preview-overlay img')?.getAttribute('width')).toBe('1600')
   })
 
@@ -928,7 +928,7 @@ describe('a picture a bot of another computer names in its words by its full pat
     await open(maker(), [message(1, { text: `An icon:\n\n![Icon](${FOLDER}\\mocks\\icon.png)`, pictures: { 'mocks/icon.png': { width: 16, height: 16, hash } } })])
     await settle()
     // Its box is 32 CSS pixels at the least; that computer draws 64 at the least.
-    expect(vi.mocked(fake.client.remoteFile).mock.calls).toEqual([[BOT, 'mocks/icon.png', hash, 64]])
+    expect(vi.mocked(fake.client.remoteFile).mock.calls).toEqual([[BOT, 'mocks/icon.png', hash, 64, undefined]])
   })
 
   it('keeps each picture’s box as it first drew when the same message is described later, and reads it no again', async () => {

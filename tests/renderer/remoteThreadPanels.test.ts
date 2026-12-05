@@ -283,7 +283,7 @@ describe('Opening and saving a file of a thread on another computer', () => {
     await flush()
     await act(async () => openFileInPanel({ path: '/etc/hosts', threadId: REMOTE }))
     await flush()
-    expect(document.body.textContent).toContain('This file is outside the thread’s folder on Mac mini.')
+    expect(document.body.textContent).toContain('hosts is outside the thread’s folder. Open it on Mac mini.')
     expect(state.restores).toBe(0)
     expect(listDir).not.toHaveBeenCalled()
     expect(readFileInWorkspace).not.toHaveBeenCalled()
@@ -301,8 +301,8 @@ describe('Opening and saving a file of a thread on another computer', () => {
   })
 
   it.each([
-    ['is outside the thread’s folder', async () => READY, '/etc/hosts', 'This file is outside the thread’s folder on Mac mini.'],
-    ['climbs out of the thread’s folder', async () => READY, '../secrets.txt', 'This file is outside the thread’s folder on Mac mini.'],
+    ['is outside the thread’s folder', async () => READY, '/etc/hosts', 'hosts is outside the thread’s folder. Open it on Mac mini.'],
+    ['climbs out of the thread’s folder', async () => READY, '../secrets.txt', 'secrets.txt is outside the thread’s folder. Open it on Mac mini.'],
     ['is on a computer that does not answer', async () => { throw new Error('Mac mini is offline.') }, 'src/app.ts', 'The thread’s folder on Mac mini is unavailable.']
   ])('says why a linked file that %s does not open, and reads nothing', async (_case, getStatus, linked, said) => {
     const { readFileInWorkspace, mousse } = fileBridge(getStatus)

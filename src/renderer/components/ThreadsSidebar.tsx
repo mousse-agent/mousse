@@ -849,7 +849,7 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
   }, [pendingRows, listedInStore, storeActivity])
   const approvalThreads = useThreadsAwaitingApproval()
   // A delete storage cleanup could not finish puts its thread back in Archived; the person is told why.
-  useEffect(() => window.mousse.threads.onDeleteReturned?.(({ threadId, name, reason }) => {
+  useEffect(() => window.mousse.threads?.onDeleteReturned?.(({ threadId, name, reason }) => {
     forgetPendingDelete(threadId)
     showToast({ key: `delete-returned:${threadId}`, tone: 'error', title: name ? `Couldn't delete "${name}"` : "Couldn't delete a thread", message: `It's back in Archived. ${reason}` })
   }), [])

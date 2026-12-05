@@ -2087,8 +2087,8 @@ async function dispatchAdmitted(ctx: HandlerContext, method: string, params: unk
   if (method === 'threads.delete') {
     // One reading of the lifecycle records for the whole delete: its checks, trash and answer list them several times.
     const store = ctx.mms.threads?.lifecycleStore
-    const run = () => dispatchDelete(ctx, method, params)
-    return timedDelete('threads.delete', () => store?.withListReading ? store.withListReading(run) : run())
+    // Not named: the Git access check reads a local function by its bare name, so a `run` here would stand for every `run`.
+    return timedDelete('threads.delete', () => store?.withListReading ? store.withListReading(() => dispatchDelete(ctx, method, params)) : dispatchDelete(ctx, method, params))
   }
   return dispatchAdmittedNow(ctx, method, params)
 }
@@ -4233,7 +4233,8 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       // way. Its folder is held to the thread's, as a window's is.
       const routed = ctx.connection?.bridgeCaller
       if (routed && threadId === '__unbound__') throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
-      let cwd = asOptionalString(p.cwd, 4096) ?? process.cwd()
+      // A terminal of no thread that names no folder starts in the home folder, not wherever the service was started.
+      let cwd = asOptionalString(p.cwd, 4096) ?? (threadId === '__unbound__' ? homedir() : process.cwd())
       const command = asOptionalString(p.command, 4096)
       // The quick action that opened it, by name (`RunningRegistry` tells agents what runs in it).
       const label = routed ? undefined : asOptionalString(p.label, 60)?.trim() || undefined
