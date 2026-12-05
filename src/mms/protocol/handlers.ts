@@ -209,6 +209,7 @@ import { listFilesPlaces } from '../files/drives'
 import { browsedRootRefusal, browsedSaveRefusal, normalizedBrowsedRoot } from '../files/browsedRoot'
 import type { DomainConnectionContext } from './domainRegistry'
 import { DomainRpcError } from './domainRegistry'
+import { refuseAboveDeviceLimit as refuseJobAboveDeviceLimit } from '../scheduled/deviceLimit'
 import { cachedUsage, CLAUDE_USAGE_ID, readClaudeAccount, readClaudeAccountsPreview, readProviderUsage, recordLimitReading, usageSlotList, usageSlots } from './usageReads'
 import { usageWatch } from './usageWatch'
 import { limitReadings } from '../usageHistory/limitReadings'
@@ -2196,18 +2197,9 @@ function checkJobOptions(ctx: HandlerContext, job: Parameters<typeof validateSch
   }
 }
 
-/**
- * Run now and Resume from another computer (also an update that turns it on): the job's runs may not be wider than
- * what this computer lets that device run (its limit may have been lowered since the job was made, or the job may be
- * one a person made here). A run asks for the job's mode, else its thread's. A person here is not limited by it.
- */
+/** Run now and Resume from another computer are held to its device limit (`scheduled/deviceLimit.ts`). */
 function refuseAboveDeviceLimit(ctx: HandlerContext, job: ScheduledJob | undefined): void {
-  const limit = deviceLimit(ctx)
-  if (!limit || !job) return
-  // A job a bot made for another device is held to that device now too (`ScheduledJobService.permissionRequestNow`).
-  const runs = ctx.mms.scheduled.permissionRequestNow(job) ?? ctx.mms.orchestrator.scheduledCreatorCeiling(job.threadId)
-  if (!isStricter(limit, runs)) return
-  throw new DomainRpcError('permission_mode_above_ceiling', `It runs in ${describePermissionMode(runs)}; this computer lets your device run ${describePermissionMode(limit)} at most. Lower its mode there, or raise the limit for this device on that computer, in Settings, Devices.`, { id: job.id, limit, reason: 'device_limit' })
+  refuseJobAboveDeviceLimit(ctx.mms, deviceLimit(ctx), job)
 }
 
 /** An automation of another computer () that reached this one's store (routing is off): never acted on here. */
@@ -2598,7 +2590,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         'threads.get',
         // These name the thread only so a router can find its computer; they worked for a thread being trashed before.
         'orchestrator.answerQuestions', 'orchestrator.dismissQuestions', 'runs.get', 'runs.resumeNow', 'runs.cancelPause',
-        'git.cancelOperation', 'pty.isAlive', 'pty.lookup', 'pty.write', 'pty.resize', 'pty.kill'].includes(method) &&
+        'git.cancelOperation', 'pty.isAlive', 'pty.lookup', 'pty.write', 'pty.resize', 'pty.kill', 'pty.detach'].includes(method) &&
       ctx.mms.threads?.lifecycleStore?.get(params.threadId)) {
     ctx.mms.threads.assertThreadAdmission(params.threadId)
   }
@@ -2658,7 +2650,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
     case 'bots.remote.file': {
       // A picture or file another computer's bot has in its chat, copied here for the window to show.
       const p = isObject(params) ? params : {}
-      rejectUnknownKeys(p, ['profileId', 'botId', 'path', 'hash', 'width'])
+      rejectUnknownKeys(p, ['profileId', 'botId', 'path', 'hash', 'width', 'messageId'])
       const botId = asString(p.botId, 'botId', 256)
       const path = asString(p.path, 'path', 1024)
       // The content hash the message gives: a copy here with those bytes is answered without asking the bot's computer.
@@ -2667,7 +2659,10 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       // The box the picture is shown in, in device pixels: its copy drawn that wide, when that computer draws one.
       const width = asOptionalBoundedInt(p.width, 'width', { min: BOT_FILE_MIN_WIDTH, max: BOT_FILE_MAX_WIDTH })
       if (!ctx.mms.botRouter) throw new DomainRpcError('computer_offline', 'Your other computers are not connected. Turn on networking in Settings, Devices.')
-      return ctx.mms.botRouter.file(ctx, botId, path, hash, width)
+      // The message that hands the file, to open it from there: a copy read for another message is read again, since the
+      // bot may have handed other bytes under the same name since.
+      const messageId = p.messageId === undefined ? undefined : asString(p.messageId, 'messageId', 256)
+      return ctx.mms.botRouter.file(ctx, botId, path, hash, width, messageId)
     }
     case 'bots.remote.webPicture': {
       // A picture from the web another computer's bot's message shows, kept here by the content hash the message gives.
@@ -4383,6 +4378,13 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       if (lookup.alive) {
         ctx.mms.threadRuntimes.unregisterPty(lookup.threadId, ptyId)
       }
+      return { ok: true }
+    }
+    case 'pty.detach': {
+      // Letting go of a terminal found on another computer is the router's (`ThreadRouter`); a terminal of this computer
+      // is read without a stream of its own, so there is nothing to let go of.
+      const p = isObject(params) ? params : {}
+      asString(p.ptyId, 'ptyId', 256)
       return { ok: true }
     }
     case 'pty.isAlive': {

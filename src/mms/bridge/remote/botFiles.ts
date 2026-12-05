@@ -149,6 +149,8 @@ export interface BotFilePage {
    * original whose hash is `of`; absent when they are the file itself.
    */
   thumb?: { width: number; height: number; of: string }
+  /** Asked (`version`): the opened file's device, inode, size and write time. */
+  version?: string
 }
 
 /** What a newer device asks of a picture's pages (`bots.chat.file` version 2). */
@@ -159,6 +161,10 @@ export interface BotFilePageAsk {
   width?: number
   /** Its first page says what the picture is (`info`). */
   describe?: boolean
+  /** The largest file read. Default `REMOTE_BOT_FILE_BYTES`, a thread's file; a bot's may be `REMOTE_BOT_LARGE_FILE_BYTES`. */
+  limit?: number
+  /** The page says which file it was read from and which version (`version`), as the opened file says. */
+  version?: boolean
 }
 
 const gone = (): never => {
@@ -181,7 +187,7 @@ export function strictlyInside(root: string, path: string): boolean {
  * name's real path unchanged), so nothing swapped in between the check and the open is read. A file with other names
  * (a hard link, which can be a file outside the folder) is refused. Undefined for a file that is not there (any more).
  */
-export async function openInside(root: string, path: string): Promise<{ handle: FileHandle; size: number } | undefined> {
+export async function openInside(root: string, path: string): Promise<{ handle: FileHandle; size: number; version: string } | undefined> {
   if (!strictlyInside(root, path)) return undefined
   let handle: FileHandle
   try {
@@ -199,7 +205,8 @@ export async function openInside(root: string, path: string): Promise<{ handle: 
       await handle.close()
       throw new NetError('conflict', 'This file has other names on the computer, so it doesn’t open on another device.', { details: { reason: 'linked' } })
     }
-    return { handle, size: Number(opened.size) }
+    // Which file was opened, and which version of it: device, inode, size and write time.
+    return { handle, size: Number(opened.size), version: `${opened.dev}:${opened.ino}:${opened.size}:${opened.mtimeNs}` }
   } catch (error) {
     await handle.close().catch(() => undefined)
     if (error instanceof NetError) throw error
@@ -218,7 +225,7 @@ const svgRefused = (): never => {
  * hard link all read as a file that is not there (undefined) or are refused. Never SVG by name (`svgRefused`). The
  * caller reads the open file only, and closes it.
  */
-export async function openBotFile(folder: string, ref: string): Promise<{ handle: FileHandle; size: number; name: string } | undefined> {
+export async function openBotFile(folder: string, ref: string): Promise<{ handle: FileHandle; size: number; version: string; name: string } | undefined> {
   if (!isBotFileRef(ref)) return undefined
   let root: string
   let real: string
@@ -279,7 +286,7 @@ export const NO_PICTURE_FILES: PictureFiles = { file: async () => undefined, kno
 
 /**
  * A page of the file at `ref` inside `folder` (a bot's files folder), for another device, opened only through
- * `openBotFile`. Never SVG, by name or by content (`looksLikeSvg`); at most `REMOTE_BOT_FILE_BYTES`; read in pages of
+ * `openBotFile`. Never SVG, by name or by content (`looksLikeSvg`); at most `ask.limit`; read in pages of
  * `REMOTE_BOT_FILE_PAGE_BYTES` from `offset`. Its description and its drawing smaller are read from the same open file.
  */
 export async function readBotFilePage(folder: string, ref: string, offset = 0, ask: BotFilePageAsk = {}): Promise<BotFilePage> {
@@ -289,8 +296,9 @@ export async function readBotFilePage(folder: string, ref: string, offset = 0, a
     return gone()
   }
   const { handle, size, name } = opened
+  const version = ask.version ? { version: opened.version } : {}
   try {
-    if (size > REMOTE_BOT_FILE_BYTES) throw new NetError('too_large', `${name} is too large to open here. Open it on the computer.`)
+    if (size > (ask.limit ?? REMOTE_BOT_FILE_BYTES)) throw new NetError('too_large', `${name} is too large to open here. Open it on the computer.`)
     if (offset > size) throw new NetError('bad_request')
     const head = Buffer.alloc(Math.min(SVG_SNIFF_BYTES, size))
     if (head.length) await handle.read(head, 0, head.length, 0)
@@ -312,7 +320,8 @@ export async function readBotFilePage(folder: string, ref: string, offset = 0, a
         dataB64: thumb.data.subarray(offset, offset + REMOTE_BOT_FILE_PAGE_BYTES).toString('base64'),
         image: true,
         ...(info ? { info } : {}),
-        thumb: { width: thumb.width, height: thumb.height, of: thumb.of }
+        thumb: { width: thumb.width, height: thumb.height, of: thumb.of },
+        ...version
       }
     }
     const part = Buffer.alloc(Math.min(REMOTE_BOT_FILE_PAGE_BYTES, size - offset))
@@ -324,7 +333,8 @@ export async function readBotFilePage(folder: string, ref: string, offset = 0, a
       offset,
       dataB64: part.subarray(0, bytesRead).toString('base64'),
       ...(image ? { image: true as const } : {}),
-      ...(info ? { info } : {})
+      ...(info ? { info } : {}),
+      ...version
     }
   } finally {
     await handle.close()

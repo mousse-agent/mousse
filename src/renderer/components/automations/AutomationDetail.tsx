@@ -244,6 +244,10 @@ export function AutomationDetail({
   const owner = item?.computer ?? { name: 'This computer', timeZone: viewerZone, local: true }
   // Another computer's automation: its own default agent and projects, edited there.
   const remoteNode = item?.computer.node
+  // Keep and Resend run on the computer that owns it; one whose Mousse cannot take them from here says so instead.
+  const needsUpdate = item?.computer.needsUpdateFor ?? []
+  const keepBlocked = needsUpdate.includes('keep') ? `Update Mousse on ${owner.name} to use Keep from here` : undefined
+  const resendBlocked = needsUpdate.includes('resend') ? `Update Mousse on ${owner.name} to resend from here` : undefined
   const manyComputers = computers.length > 1
   const now = new Date()
   // A thread-event automation's When is its pull request, not a clock.
@@ -665,7 +669,7 @@ export function AutomationDetail({
                 {job.expiresAt ? <span data-meta="expires">{` · ${job.state === 'completed' && Date.parse(job.expiresAt) <= Date.now() ? 'Ended' : 'Ends'} ${ownedWhenText(job.expiresAt, now, owner, viewerZone)}`}</span> : null}
               </span>
               <button type="button" className="scheduled-link-btn automation-form-link" title="Open the thread that added it" onClick={() => onOpenThread(job.createdBy!.threadId)}>Open thread</button>
-              {job.expiresAt ? <button type="button" className="settings-btn" data-testid="automation-keep" onClick={onKeep} title="Remove its end. Its access, how often it runs and what the agent may add stay as they are.">Keep</button> : null}
+              {job.expiresAt ? <button type="button" className="settings-btn" data-testid="automation-keep" onClick={onKeep} disabled={Boolean(keepBlocked)} title={keepBlocked ?? 'Remove its end. Its access, how often it runs and what the agent may add stay as they are.'}>Keep</button> : null}
             </FormRow>
           ) : null}
           </>}
@@ -695,7 +699,7 @@ export function AutomationDetail({
                 {missedText(run) ? <span className="automation-run-missed" data-testid="automation-run-missed" title={missedText(run)!.title}>{missedText(run)!.text}</span> : null}
                 {run.agentChanged ? <span className="automation-run-changed" data-testid="automation-run-changed" title="The saved agent was published again since the run before">agent changed since last run</span> : null}
                 {run.threadId ? <button type="button" className="scheduled-link-btn" onClick={() => onOpenThread(run.threadId!)}>Open thread</button> : null}
-                {run.request?.resendable ? <button type="button" className="scheduled-link-btn" data-testid="automation-run-resend" title="Run it again with this request's stored body" onClick={() => onResend(run.request!.occurrenceId)}>Resend</button> : null}
+                {run.request?.resendable ? <button type="button" className="scheduled-link-btn" data-testid="automation-run-resend" disabled={Boolean(resendBlocked)} title={resendBlocked ?? "Run it again with this request's stored body"} onClick={() => onResend(run.request!.occurrenceId)}>Resend</button> : null}
               </li>
             ))}
           </ul>
@@ -705,7 +709,7 @@ export function AutomationDetail({
         ) : null}
       </section>
 
-      {item?.request ? <DeliveryLog deliveries={item.request.deliveries} when={(iso) => ownedWhenText(iso, now, owner, viewerZone)} onResend={onResend} /> : null}
+      {item?.request ? <DeliveryLog deliveries={item.request.deliveries} when={(iso) => ownedWhenText(iso, now, owner, viewerZone)} onResend={onResend} {...(resendBlocked ? { resendBlocked } : {})} /> : null}
     </form>
   )
 }

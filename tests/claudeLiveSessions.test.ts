@@ -10,7 +10,10 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { UserQuestionService } from '../src/mms/orchestrator/UserQuestionService'
 import {
+  authCheckFailure,
+  CLAUDE_AUTH_STATUS_RETRY_MS,
   ClaudeSubscriptionProviderService,
+  runClaudeAuthCommand,
   type ClaudeLiveHost,
   type ClaudeSubscriptionChatInput
 } from '../src/mms/harness/vendors/claude/ClaudeSubscriptionProviderService'
@@ -4103,5 +4106,341 @@ describe('a steer Claude Code has not read when the turn ends', () => {
     expect(returnSteer).toHaveBeenCalledExactlyOnceWith('B', 'drain-1')
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('may run twice'), expect.anything())
     warn.mockRestore()
+  })
+})
+
+/**
+ * `claude auth status` as each check finds it: signed in, signed out, or a real Node process the real runner
+ * (`runClaudeAuthCommand`) ends at a shortened timeout. A function answers one check itself.
+ */
+type AuthAnswer = 'ok' | 'out' | 'hang' | ((env: NodeJS.ProcessEnv, signal?: AbortSignal) => Promise<string>)
+function authScript() {
+  const script = {
+    next: [] as AuthAnswer[],
+    otherwise: 'ok' as AuthAnswer,
+    runAuth: vi.fn(async (_binary: string, _args: string[], env: NodeJS.ProcessEnv, signal?: AbortSignal): Promise<string> => {
+      const answer = script.next.shift() ?? script.otherwise
+      if (typeof answer === 'function') return answer(env, signal)
+      if (answer === 'hang') return hangs(env, signal)
+      return JSON.stringify({ loggedIn: answer === 'ok', authMethod: 'claude.ai' })
+    })
+  }
+  return script
+}
+const hangs = (env: NodeJS.ProcessEnv, signal?: AbortSignal) =>
+  runClaudeAuthCommand(process.execPath, ['-e', 'setTimeout(() => {}, 10000)'], env, signal, 100)
+const writeAccount = (oauthAccount?: object) =>
+  writeFileSync(join(process.env.CLAUDE_CONFIG_DIR!, '.claude.json'), JSON.stringify(oauthAccount ? { oauthAccount } : {}))
+
+describe('a Claude sign-in check that gives no answer', () => {
+  it('keeps the same account\'s processes and its running turn, says what happened, and a new message waits for a check that answers', async () => {
+    const auth = authScript()
+    const f = fixture({}, undefined, undefined, { runAuth: auth.runAuth })
+    await f.turn({ threadId: 'idle' })
+    silent(f.cli)
+    const running = f.chat({ threadId: 'busy', prompt: 'long', history: '' })
+    await vi.waitFor(() => expect(f.cli.processes).toHaveLength(2))
+    const [idle, busy] = f.cli.processes
+    await vi.waitFor(() => expect(busy.inputs).toHaveLength(1))
+
+    auth.otherwise = 'hang'
+    const status = await f.service.status({ force: true })
+    expect(status.state).toBe('error')
+    expect(status.message).toMatch(/did not answer its sign-in check/)
+    expect(status.message).toMatch(/keep going/)
+    // No timer checks again: the message names what does.
+    expect(status.message).toMatch(/A new message checks the sign-in again before it is sent; Check again checks now/)
+    expect([idle.closed, busy.closed]).toEqual([false, false])
+    // A title or branch name is refused as before, saying the check gave no answer rather than that the user signed out.
+    const queries = f.cli.processes.length
+    await expect(f.service.oneShotTransport({ model: 'sonnet', task: 'title' }).send({ model: 'sonnet', system: 's', prompt: 'p' }, { activity: () => {}, text: () => {}, tool: () => {}, launching: () => {}, sending: () => {} }, new AbortController().signal))
+      .rejects.toMatchObject({ code: 'service_unavailable', message: expect.stringMatching(/did not answer its sign-in check.*not sent/) })
+    expect(f.cli.processes).toHaveLength(queries)
+    busy.answer(busy.uuid(0), 'done')
+    await expect(running).resolves.toBe('done')
+
+    // A new message runs its own check, tried once more, and is refused before anything reaches Claude Code.
+    const checks = auth.runAuth.mock.calls.length
+    const sent = idle.inputs.length
+    await expect(f.chat({ threadId: 'idle', prompt: 'next', history: '' })).rejects.toThrow(/did not answer its sign-in check.*nothing was sent/)
+    expect(auth.runAuth.mock.calls.length - checks).toBe(2)
+    expect(idle.inputs).toHaveLength(sent)
+    expect(idle.closed).toBe(false)
+
+    // The first check that answers lets the next message through, on the same process.
+    auth.otherwise = 'ok'
+    f.cli.reply = (message, self) => self.answer(String(message.uuid), 'back')
+    await expect(f.chat({ threadId: 'idle', prompt: 'again', history: '' })).resolves.toBe('back')
+    expect(f.cli.processes).toHaveLength(2)
+    await expect(f.service.status()).resolves.toMatchObject({ state: 'connected' })
+  })
+
+  it('a new message whose check times out once is sent once the retry answers', async () => {
+    const auth = authScript()
+    const f = fixture({}, undefined, undefined, { runAuth: auth.runAuth })
+    await f.turn()
+    const checks = auth.runAuth.mock.calls.length
+    auth.next.push('hang')
+    await expect(f.turn({ prompt: 'second' })).resolves.toMatch(/^reply to/)
+    expect(auth.runAuth.mock.calls.length - checks).toBe(2)
+    expect(f.cli.processes).toHaveLength(1)
+  })
+
+  // Only an unanswered check with the account proven the same keeps processes; every other case closes them as before.
+  it.each<[string, () => AuthAnswer]>([
+    ['the account changed before the check', () => { writeAccount({ accountUuid: 'other' }); return 'hang' }],
+    ['the account changed while the check ran', () => async (env, signal) => { writeAccount({ accountUuid: 'other' }); return hangs(env, signal) }],
+    ['the account can no longer be named', () => { writeAccount(); return 'hang' }],
+    ['the check read a sign-out', () => 'out']
+  ])('closes every process when %s', async (_case, answer) => {
+    const auth = authScript()
+    const f = fixture({}, undefined, undefined, { runAuth: auth.runAuth })
+    await f.turn({ threadId: 'a' })
+    await f.turn({ threadId: 'b' })
+    auth.next.push(answer())
+    const status = await f.service.status({ force: true })
+    expect(status.state).not.toBe('connected')
+    expect(status.message).not.toMatch(/keep going/)
+    expect(f.cli.processes.map((process) => process.closed)).toEqual([true, true])
+  })
+
+  it.each<[string, AuthAnswer, boolean]>([
+    ['an unanswered check never replaces the newer reading', 'hang', false],
+    ['a sign-out still closes everything', 'out', true]
+  ])('a check that started first and ended last: %s', async (_case, late, closes) => {
+    const auth = authScript()
+    const f = fixture({}, undefined, undefined, { runAuth: auth.runAuth })
+    await f.turn()
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => { release = resolve })
+    auth.next.push(async (env, signal) => {
+      await gate
+      return late === 'hang' ? hangs(env, signal) : JSON.stringify({ loggedIn: false })
+    }, 'ok')
+    const older = f.service.authState()
+    await expect(f.service.authState()).resolves.toBe('signed_in')
+    release()
+    await expect(older).resolves.toBe(late === 'hang' ? 'unknown' : 'signed_out')
+    expect(f.cli.last.closed).toBe(closes)
+    expect(f.service.configured()).toBe(!closes)
+  })
+
+  it('a failed check is tried again after half a minute, not after the five minutes a result stands', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    const auth = authScript()
+    const f = fixture({}, undefined, undefined, { runAuth: auth.runAuth })
+    await expect(f.service.status()).resolves.toMatchObject({ state: 'connected' })
+    auth.otherwise = 'hang'
+    await expect(f.service.status({ force: true })).resolves.toMatchObject({ state: 'error' })
+    const checks = auth.runAuth.mock.calls.length
+    vi.setSystemTime(Date.now() + CLAUDE_AUTH_STATUS_RETRY_MS - 1_000)
+    await expect(f.service.status()).resolves.toMatchObject({ state: 'error' })
+    expect(auth.runAuth.mock.calls.length).toBe(checks)
+    auth.otherwise = 'ok'
+    vi.setSystemTime(Date.now() + 2_000)
+    await expect(f.service.status()).resolves.toMatchObject({ state: 'connected' })
+    expect(auth.runAuth.mock.calls.length).toBe(checks + 1)
+  })
+
+  it('names how the command failed from its exit alone, never from what it printed', async () => {
+    const failure = (binary: string, args: string[]) =>
+      runClaudeAuthCommand(binary, args, process.env, undefined, 200).then(() => { throw new Error('expected a failure') }, authCheckFailure)
+    const printsSecret = 'process.stderr.write("secret-token"); '
+    const exited = await failure(process.execPath, ['-e', `${printsSecret}process.exit(3)`])
+    expect(exited).toMatchObject({ failure: 'exit', message: expect.stringMatching(/exited with code 3/) })
+    expect(exited.message).not.toMatch(/secret-token/)
+    await expect(failure(process.execPath, ['-e', `${printsSecret}setTimeout(() => {}, 10000)`])).resolves.toMatchObject({ failure: 'timeout', message: expect.stringMatching(/within 15 seconds/) })
+    await expect(failure(join(tmpdir(), 'no-claude-here', 'claude'), [])).resolves.toMatchObject({ failure: 'spawn', message: expect.stringMatching(/\(ENOENT\)/) })
+  })
+})
+
+/** `claude auth status` as a real Node process that prints `stdout` and then exits with `exit`, or hangs until the runner ends it. */
+const printsThen = (stdout: object, exit: number | 'hang') => (env: NodeJS.ProcessEnv, signal?: AbortSignal) =>
+  runClaudeAuthCommand(process.execPath, ['-e', `process.stdout.write(${JSON.stringify(JSON.stringify(stdout))}); ${exit === 'hang' ? 'setTimeout(() => {}, 10000)' : `process.exitCode = ${exit}`}`], env, signal, 1_000)
+const SIGNED_IN = { loggedIn: true, authMethod: 'claude.ai' }
+
+describe('what a Claude sign-in check proves', () => {
+  it('a command that printed signed in and then hung past its timeout is no proof: no Claude Code starts and no prompt is sent', async () => {
+    // The real runner hands back what the command printed before it was ended.
+    const ended = await printsThen(SIGNED_IN, 'hang')(process.env).catch((error: unknown) => error as { stdout?: string; exit?: { killed?: boolean } })
+    expect(ended).toMatchObject({ stdout: JSON.stringify(SIGNED_IN), exit: { killed: true } })
+    const auth = authScript()
+    auth.otherwise = printsThen(SIGNED_IN, 'hang')
+    const f = fixture({}, undefined, undefined, { runAuth: auth.runAuth })
+    await expect(f.chat({ prompt: 'hello' })).rejects.toThrow(/did not answer its sign-in check.*nothing was sent/)
+    expect(f.cli.processes).toHaveLength(0)
+    await expect(f.service.status()).resolves.toMatchObject({ state: 'error' })
+  })
+
+  it.each<[string, object, number | 'hang', string]>([
+    ['printed signed in and exited 0 reads as connected', SIGNED_IN, 0, 'connected'],
+    ['printed signed out and exited 1 (how Claude Code reports a sign-out) reads as signed out', { loggedIn: false }, 1, 'signed_out'],
+    ['printed signed in and exited 1 reads as an error', SIGNED_IN, 1, 'error'],
+    ['printed signed in and was ended at its timeout reads as an error', SIGNED_IN, 'hang', 'error']
+  ])('a command that %s', async (_case, stdout, exit, state) => {
+    const auth = authScript()
+    auth.otherwise = printsThen(stdout, exit)
+    const f = fixture({}, undefined, undefined, { runAuth: auth.runAuth })
+    await expect(f.service.status({ force: true })).resolves.toMatchObject({ state })
+  })
+
+  /** A fixture whose launch settings (the executable) the test changes; both executables exist. */
+  function launchFixture(auth: ReturnType<typeof authScript>) {
+    const other = mkdtempSync(join(tmpdir(), 'claude-launch-test-'))
+    homes.push(other)
+    const first = join(other, 'claude')
+    writeFileSync(first, 'fixture')
+    chmodSync(first, 0o755)
+    let binaryPath = first
+    let args: string[] = []
+    const f = fixture({}, undefined, undefined, { runAuth: auth.runAuth, launchConfig: () => ({ binaryPath, args }) })
+    return { ...f, changeLaunch: () => { binaryPath = join(f.home, 'claude') }, changeArgs: (next: string[]) => { args = next } }
+  }
+  const gated = () => {
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => { release = resolve })
+    return { release, answer: (async () => { await gate; return JSON.stringify(SIGNED_IN) }) as AuthAnswer }
+  }
+
+  it.each<[string, (f: ReturnType<typeof launchFixture>) => void]>([
+    ['executable', (f) => f.changeLaunch()],
+    // Stored arguments every turn adds: another settings file can bring another sign-in, which the turn's credential
+    // key cannot name (it is unknown with `--settings`).
+    ['stored arguments', (f) => f.changeArgs(['--settings', join(f.home, 'chosen-settings.json')])]
+  ])('a new message whose check started before its %s changed is refused before anything is sent', async (_case, change) => {
+    const auth = authScript()
+    const f = launchFixture(auth)
+    await f.turn()
+    const sent = f.cli.last.inputs.length
+    const check = gated()
+    auth.next.push(check.answer)
+    const checks = auth.runAuth.mock.calls.length
+    const sending = f.chat({ prompt: 'next', history: '' })
+    await vi.waitFor(() => expect(auth.runAuth.mock.calls.length).toBe(checks + 1))
+    change(f)
+    check.release()
+    await expect(sending).rejects.toThrow(/launch settings changed during its sign-in check/)
+    expect(f.cli.last.inputs).toHaveLength(sent)
+    expect(f.cli.processes).toHaveLength(1)
+  })
+
+  it.each([
+    ['taken as is when nothing changed', false, 1],
+    ['read again when the launch settings changed since', true, 2]
+  ])('the reading a turn\'s setup took is %s', async (_case, change, checks) => {
+    const auth = authScript()
+    const f = launchFixture(auth)
+    f.service.warm('thread')
+    await f.service.status()
+    expect(auth.runAuth).toHaveBeenCalledTimes(1)
+    if (change) f.changeLaunch()
+    await expect(f.chat({ prompt: 'hello' })).resolves.toMatch(/^reply to/)
+    expect(auth.runAuth).toHaveBeenCalledTimes(checks)
+  })
+
+  it('a check that gives no answer after the launch settings changed keeps nothing', async () => {
+    const auth = authScript()
+    const f = launchFixture(auth)
+    await f.turn({ threadId: 'a' })
+    f.changeLaunch()
+    auth.next.push('hang')
+    const status = await f.service.status({ force: true })
+    expect(status.message).not.toMatch(/keep going/)
+    expect(f.cli.last.closed).toBe(true)
+  })
+})
+
+describe('a message refused because its sign-in check gave no answer, as the adapter reports it', () => {
+  /**
+   * The thread as Mousse runs it: a turn that leaves a background task running commits the history after it (`H1`); the
+   * next message carries `incoming` and both its checks give no answer, so it is refused; the adapter keeps the refused
+   * message in the transcript and reports that boundary (`commitFailed`, `H2`).
+   */
+  async function refusedAfterBackgroundWork(incoming: string) {
+    const auth = authScript()
+    const f = fixture({}, undefined, undefined, { runAuth: auth.runAuth })
+    f.cli.reply = (message, self) => {
+      self.emit(roster({ id: 'bash-1' }))
+      self.answer(String(message.uuid), 'started')
+    }
+    await f.chat({ prompt: 'start the build', history: '' })
+    f.service.commitConversation('thread', 'H1')
+    const process = f.cli.last
+    const sent = process.inputs.length
+    auth.otherwise = 'hang'
+    await expect(f.chat({ prompt: 'and then?', history: incoming })).rejects.toThrow(/nothing was sent/)
+    expect(process.inputs).toHaveLength(sent)
+    f.service.commitFailed('thread', `${incoming} + refused`)
+    auth.otherwise = 'ok'
+    f.cli.reply = (message, self) => self.answer(String(message.uuid), 'continued')
+    return { f, process, sent }
+  }
+
+  it('the next message, which carries the refused one, continues the process that still runs the background task', async () => {
+    const { f, process, sent } = await refusedAfterBackgroundWork('H1')
+    await expect(f.chat({ prompt: 'and then?', history: 'H1 + refused' })).resolves.toBe('continued')
+    expect(f.cli.processes).toEqual([process])
+    expect(process.inputs).toHaveLength(sent + 1)
+    expect(process.closed).toBe(false)
+  })
+
+  it.each([
+    ['the next message carries another history (an undo or an edit after the refusal)', 'H1', 'H1 edited'],
+    ['the refused message itself carried a history the process does not hold', 'H0 undone', 'H0 undone + refused']
+  ])('nothing reuses the process when %s: the change stays refused while the task runs', async (_case, incoming, next) => {
+    const { f, process, sent } = await refusedAfterBackgroundWork(incoming)
+    await expect(f.chat({ prompt: 'and then?', history: next })).rejects.toMatchObject({ code: 'claude_background_work_blocks_change' })
+    expect(f.cli.processes).toEqual([process])
+    expect(process.inputs).toHaveLength(sent)
+    expect(process.closed).toBe(false)
+  })
+})
+
+describe('a message stopped while its sign-in check was retried after no answer, as the adapter reports it', () => {
+  /**
+   * A turn that leaves a background task running commits `H1`; the next message carries `incoming`, its own check gives
+   * no answer (the real runner ends it at its timeout), and the run is stopped while the retry runs. The adapter keeps
+   * the stopped message and reports that boundary (`commitInterrupted`).
+   */
+  async function stoppedDuringRetry(incoming: string) {
+    const auth = authScript()
+    const f = fixture({}, undefined, undefined, { runAuth: auth.runAuth })
+    f.cli.reply = (message, self) => {
+      self.emit(roster({ id: 'bash-1' }))
+      self.answer(String(message.uuid), 'started')
+    }
+    await f.chat({ prompt: 'start the build', history: '' })
+    f.service.commitConversation('thread', 'H1')
+    const process = f.cli.last
+    const sent = process.inputs.length
+    const stop = new AbortController()
+    let retried = false
+    auth.next.push('hang', (env, signal) => {
+      retried = true
+      stop.abort()
+      return hangs(env, signal)
+    })
+    await expect(f.chat({ prompt: 'and then?', history: incoming, signal: stop.signal })).rejects.toThrow()
+    expect(retried).toBe(true)
+    expect(process.inputs).toHaveLength(sent)
+    f.service.commitInterrupted('thread', `${incoming} + stopped`)
+    f.cli.reply = (message, self) => self.answer(String(message.uuid), 'continued')
+    return { f, process, sent }
+  }
+
+  it('the next message, once checks answer, continues the process that still runs the background task', async () => {
+    const { f, process, sent } = await stoppedDuringRetry('H1')
+    await expect(f.chat({ prompt: 'and then?', history: 'H1 + stopped' })).resolves.toBe('continued')
+    expect(f.cli.processes).toEqual([process])
+    expect(process.inputs).toHaveLength(sent + 1)
+    expect(process.closed).toBe(false)
+  })
+
+  it('a stopped message that carried a history the process does not hold leaves nothing to continue: the change stays refused', async () => {
+    const { f, process, sent } = await stoppedDuringRetry('H0 undone')
+    await expect(f.chat({ prompt: 'and then?', history: 'H0 undone + stopped' })).rejects.toMatchObject({ code: 'claude_background_work_blocks_change' })
+    expect(f.cli.processes).toEqual([process])
+    expect(process.inputs).toHaveLength(sent)
+    expect(process.closed).toBe(false)
   })
 })

@@ -451,6 +451,11 @@ export function dismissToast(id?: number): void {
   useToastStore.setState(({ toasts }) => ({ toasts: id === undefined ? [] : toasts.filter((toast) => toast.id !== id) }))
 }
 
+/** Whether a toast shown with `key` is on screen. */
+export function isToastShown(key: string): boolean {
+  return useToastStore.getState().toasts.some((toast) => toast.key === key)
+}
+
 /** Closes the toast shown with `key`, if there is one, such as when its thread is opened another way. */
 export function dismissToastByKey(key: string): void {
   const { toasts } = useToastStore.getState()

@@ -503,6 +503,25 @@ describe('the chat of a bot of another computer', () => {
     expect(transcript().querySelector('img[alt="chart.png"]')).not.toBeNull()
   })
 
+  it('sends a file over 25 MiB to a bot of another computer, and shows its computer’s call for an update when that one is older', async () => {
+    await open(remote())
+    const clip = new File(['x'], 'clip.mov')
+    Object.defineProperty(clip, 'size', { value: 30 * 1024 * 1024 })
+    // Refused by the router here, which knows that computer's limit: its words reach the composer as they are.
+    vi.mocked(fake.client.send).mockRejectedValueOnce({ code: 'bot_attachment_refused', message: 'clip.mov is larger than 25 MB. Update Mousse on Laptop to send it files up to 50 MB.', details: { reason: 'computer_outdated' } })
+    await act(async () => {
+      useBotsStore.getState().setAttachments('n_laptop:b_inbox', [{ id: 'f1', file: clip }])
+    })
+    await type(box()!, 'The clip')
+    await click(button('Send message'))
+    await settle()
+    // Not refused in the composer: it went to the router, with the file.
+    const [botId, text, , files] = vi.mocked(fake.client.send).mock.calls.at(-1)!
+    expect([botId, text, (files as unknown[]).length]).toEqual(['n_laptop:b_inbox', 'The clip', 1])
+    expect(host.textContent).toContain('Update Mousse on Laptop to send it files up to 50 MB.')
+    expect(useBotsStore.getState().attachments['n_laptop:b_inbox']?.map((file) => file.file.name)).toEqual(['clip.mov'])
+  })
+
   it('reads its chat again, alone, when its chat stream opens again', async () => {
     fake.chats.b_desk = [message(1)]
     await open(remote())

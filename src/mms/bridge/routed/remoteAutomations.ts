@@ -1,5 +1,5 @@
 import { existsSync, readFileSync, rmSync } from 'node:fs'
-import type { AutomationComputer, AutomationIndex, AutomationItem } from '../../../shared/automations'
+import { AUTOMATION_ROUTED_ACTIONS, type AutomationComputer, type AutomationIndex, type AutomationItem, type AutomationRoutedAction } from '../../../shared/automations'
 import { qualifyRoutedResult } from '../../../shared/bridge/routedIds'
 import type { NodeId } from '../../../shared/net'
 import { qualifyId } from '../../../shared/threadRef'
@@ -25,7 +25,8 @@ interface CachedPart {
 }
 
 export interface RemoteAutomationsOptions {
-  client: Pick<RoutedClient, 'call'>
+  /** `versionsOrRefusal`: the routed rows the computer's Mousse takes, read once per session (Keep and Resend need theirs). */
+  client: Pick<RoutedClient, 'call' | 'versionsOrRefusal'>
   /** The user's other computers (as the router lists them); undefined while the roster cannot be read. */
   computers(): ComputerRef[] | undefined
   /** Whether it is online, shown on the page only: whether it is asked is the routed client's to decide. */
@@ -96,12 +97,14 @@ export class RemoteAutomations implements RemoteAutomationsPort {
       // Every computer is asked: the routed client refuses one it cannot reach at once, and waits for one connecting.
       try {
         const deadline = AbortSignal.timeout(this.options.readDeadlineMs ?? READ_DEADLINE_MS)
-        const raw = await this.options.client.call(ref.node, 'automations.list', {}, { signal: signal ? AbortSignal.any([signal, deadline]) : deadline })
+        const asked = signal ? AbortSignal.any([signal, deadline]) : deadline
+        const raw = await this.options.client.call(ref.node, 'automations.list', {}, { signal: asked })
         if (isRecord(raw) && Array.isArray(raw.items)) {
           const index = raw as unknown as AutomationIndex
           const { items, jobs } = qualifyAutomationIndex(ref.node, this.options.self(), index)
           const timeZone = typeof index.computer?.timeZone === 'string' && index.computer.timeZone ? index.computer.timeZone : base.timeZone
-          const computer: AutomationComputer = { ...base, timeZone }
+          const needsUpdateFor = await this.missingActions(ref.node, asked)
+          const computer: AutomationComputer = { ...base, timeZone, ...(needsUpdateFor.length ? { needsUpdateFor } : {}) }
           const copy: CachedPart = { name: ref.name, timeZone, seenAt: new Date(this.now()).toISOString(), items, jobs }
           if (Buffer.byteLength(JSON.stringify(copy)) <= CACHE_MAX_BYTES) cache[ref.node] = copy
           else delete cache[ref.node]
@@ -115,6 +118,35 @@ export class RemoteAutomations implements RemoteAutomationsPort {
     }))
     if (dirty) this.writeCache(cache)
     return parts
+  }
+
+  /**
+   * Keep and Resend on its automations run on that computer: those its Mousse has no routed row for yet. The versions
+   * are usually known from the list just read. The lookup keeps to the list's deadline and the caller's cancel: one that
+   * fails, or is not answered by then, marks nothing (a call then says why), and nothing waits on it after that.
+   */
+  private async missingActions(node: NodeId, signal: AbortSignal): Promise<AutomationRoutedAction[]> {
+    if (signal.aborted) return []
+    let stop = (): void => undefined
+    const ended = new Promise<undefined>((resolve) => {
+      const onAbort = () => resolve(undefined)
+      signal.addEventListener('abort', onAbort, { once: true })
+      stop = () => signal.removeEventListener('abort', onAbort)
+    })
+    let versions: Record<string, number> | undefined
+    try {
+      const read = this.options.client.versionsOrRefusal(node, signal).then((found) => ({ found }))
+      // A lookup answered after the deadline is dropped, not reported as unhandled.
+      read.catch(() => undefined)
+      const answer = await Promise.race([read, ended])
+      if (!answer) return []
+      versions = answer.found
+    } catch {
+      return []
+    } finally {
+      stop()
+    }
+    return (Object.keys(AUTOMATION_ROUTED_ACTIONS) as AutomationRoutedAction[]).filter((action) => versions?.[AUTOMATION_ROUTED_ACTIONS[action]] === undefined)
   }
 
   private loadCache(): Record<string, CachedPart> {

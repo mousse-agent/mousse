@@ -10,6 +10,7 @@ import {
   type BOT_BROWSER_WINDOW_METHOD,
   type BotsBrowserMethod
 } from './browser'
+import { BOT_LARGE_FILE_VERSION, BOT_LARGE_SEND_VERSION } from './remoteFiles'
 
 /**
  * Who on this computer may call a local method, when not every client of the profile may: `window`, only the app's own
@@ -244,12 +245,15 @@ export const BOT_METHODS = {
   'bots.chat.attachment': { level: 'use', remote: reads(['botId', 'messageId', 'index'], ['offset']) },
   // A file of the bot's files folder, in pages (never SVG); this computer's app reads the file itself. Version 2: a
   // picture drawn as wide as the box that shows it (`width`), and its first page saying what it is (`describe`).
-  'bots.chat.file': { level: 'use', remote: reads(['botId', 'path'], ['offset', 'width', 'describe'], 2) },
+  // Version 3: a file up to 50 MiB (`BOT_LARGE_FILE_VERSION`); before, 25 MiB.
+  'bots.chat.file': { level: 'use', remote: reads(['botId', 'path'], ['offset', 'width', 'describe'], BOT_LARGE_FILE_VERSION) },
   // A file for a message to the bot, sent ahead in parts: the first names it (`name`, `size`), the rest its `stage`.
-  'bots.stage': { level: 'use', remote: chats(['botId', 'clientRequestId', 'offset', 'dataB64'], ['name', 'size', 'stage']) },
+  // Version 2: a file up to 50 MiB, SVG included (`BOT_LARGE_SEND_VERSION`); before, 25 MiB.
+  'bots.stage': { level: 'use', remote: chats(['botId', 'clientRequestId', 'offset', 'dataB64'], ['name', 'size', 'stage'], BOT_LARGE_SEND_VERSION) },
   // The files of a message to the bot, sent with it: a send's id and each file's size and digest, in order, answered with
   // where each stands there. Their bytes go on the bulk lane, and the message names them (`bots.chat.send`'s `sent`).
-  'bots.send.open': { level: 'use', remote: chats(['botId', 'send', 'items']) },
+  // Version 2: a file up to 50 MiB (`BOT_LARGE_SEND_VERSION`); before, 25 MiB.
+  'bots.send.open': { level: 'use', remote: chats(['botId', 'send', 'items'], undefined, BOT_LARGE_SEND_VERSION) },
   // An applet a message of the bot shows (`messageId`), named by its id and revision: its source and its saved state, in
   // pages, and its state saved back here, which owns it. This computer's app runs its bots' applets from their threads.
   'bots.applets.get': { level: 'use', remote: reads(['botId', 'messageId', 'appletId', 'revisionId'], ['offset']) },

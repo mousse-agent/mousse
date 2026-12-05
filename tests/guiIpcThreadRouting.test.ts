@@ -10,12 +10,14 @@ type Handler = (event: unknown, ...args: unknown[]) => unknown
 const handlers = vi.hoisted(() => new Map<string, (event: unknown, ...args: unknown[]) => unknown>())
 /** Windows a broadcast reaches; empty unless a test opens one. */
 const windows = vi.hoisted(() => [] as Array<{ isDestroyed: () => boolean; webContents: { id: number; send: (channel: string, data: unknown) => void } }>)
+/** Where main keeps its own files (`app.getPath('userData')`): copies of other computers' attached files go there. */
+const userData = vi.hoisted(() => ({ path: '' }))
 
 vi.mock('electron', () => ({
   ipcMain: { handle: (channel: string, handler: Handler) => { handlers.set(channel, handler) }, removeHandler: () => undefined, removeAllListeners: () => undefined, on: () => undefined },
-  BrowserWindow: { getAllWindows: () => windows },
+  BrowserWindow: { getAllWindows: () => windows, fromWebContents: () => null },
   Notification: class {},
-  app: { getPath: () => '', getVersion: () => '0.0.0', on: () => undefined },
+  app: { getPath: (name: string) => (name === 'userData' ? userData.path : ''), getVersion: () => '0.0.0', on: () => undefined },
   shell: {},
   dialog: {},
   clipboard: {},
@@ -94,6 +96,7 @@ const sent = (method: string) => calls.filter((call) => call.method === method)
 
 beforeAll(() => {
   expect(isQualifiedId(REMOTE)).toBe(true)
+  userData.path = mkdtempSync(join(tmpdir(), 'gui-ipc-user-data-'))
   registerGuiIpc({ guiMms: inert(guiMms), presentation, settings: inert(), browserView: inert(), repoRoot: '' } as unknown as GuiIpcServices, new WindowRoles())
 })
 beforeEach(() => { calls.length = 0; windows.length = 0; presentation.setActiveThreadId(null) })
@@ -118,6 +121,7 @@ describe('calls about a request name the thread for the router', () => {
     await invoke('git:cancelOperation', 'op-1', REMOTE)
     await invoke('pty:isAlive', 'pty-1', REMOTE)
     await invoke('pty:lookup', 'pty-2', REMOTE)
+    await invoke('pty:detach', 'pty-3', REMOTE)
     // The sidebar reads which threads of another computer wait on an approval there, one thread at a time.
     await invoke('orchestrator:pendingQuestions', REMOTE)
     expect(calls).toEqual([
@@ -127,6 +131,7 @@ describe('calls about a request name the thread for the router', () => {
       { method: 'git.cancelOperation', params: { operationId: 'op-1', threadId: REMOTE } },
       { method: 'pty.isAlive', params: { ptyId: 'pty-1', threadId: REMOTE } },
       { method: 'pty.lookup', params: { ptyId: 'pty-2', threadId: REMOTE } },
+      { method: 'pty.detach', params: { ptyId: 'pty-3', threadId: REMOTE } },
       { method: 'orchestrator.pendingQuestions', params: { threadId: REMOTE } }
     ])
   })
@@ -431,6 +436,59 @@ describe('a long thread of another computer', () => {
       ['thread.handedFile', expect.objectContaining({ threadId: REMOTE, offset: 4 })],
       ['thread.handedFileStates', { threadId: REMOTE, messageId: 'message-4' }]
     ])
+  })
+
+  describe('an attached file of the thread’s attachment folder, copied for a window', () => {
+    const path = '/tmp/mousse-attachments/thread-1/89abcdef-plan.txt'
+    const video = '/tmp/mousse-attachments/thread-1/0123abcd-clip.mp4'
+    const bytes = Buffer.from('the plan')
+    let binding: ReturnType<typeof vi.spyOn>
+    beforeEach(() => {
+      request.mockImplementation(async (method: string, params?: unknown) => {
+        calls.push({ method, params })
+        const { offset, path: asked } = params as { offset: number; path: string }
+        return { name: asked === video ? 'clip.mp4' : 'plan.txt', mime: 'text/plain', size: bytes.length, offset, mtimeMs: 7, dataB64: bytes.subarray(offset).toString('base64') }
+      })
+      binding = vi.spyOn(guiMms, 'getWindowBindingForSender').mockReturnValue({ profileId: 'work', epoch: 1 } as never)
+    })
+    afterEach(() => binding.mockRestore())
+
+    it('is read from that computer, and nothing else is asked for it', async () => {
+      const file = (await invoke('threads:attachedFile', REMOTE, path)) as { data: Uint8Array; name: string }
+      expect({ bytes: Buffer.from(file.data), name: file.name }).toEqual({ bytes, name: 'plan.txt' })
+      expect(sent('thread.attachedFile').map((call) => call.params)).toEqual([{ threadId: REMOTE, path, offset: 0 }])
+      calls.length = 0
+      // Outside the attachment folder, or a thread of this computer: refused before anything is asked.
+      await expect(invoke('threads:attachedFile', REMOTE, '/home/me/secret.txt')).rejects.toMatchObject({ code: 'not_attached_file' })
+      await expect(invoke('threads:attachedFile', 'thread-1', path)).rejects.toMatchObject({ code: 'not_attached_file' })
+      expect(sent('thread.attachedFile')).toEqual([])
+    })
+
+    it('is not handed over once the window switched profiles during the copy', async () => {
+      const bindings = [{ profileId: 'work', epoch: 1 }, { profileId: 'home', epoch: 2 }]
+      binding.mockImplementation((() => bindings.shift() ?? { profileId: 'home', epoch: 2 }) as never)
+      await expect(invoke('threads:attachedFile', REMOTE, path)).rejects.toMatchObject({ code: 'profile_changed' })
+    })
+
+    it('saves only the bytes the preview showed', async () => {
+      const shown = (await invoke('threads:attachedFile', REMOTE, path)) as { size: number; mtimeMs: number; hash: string }
+      await expect(invoke('threads:saveAttachedFile', REMOTE, path, 'plan.txt', { size: shown.size, mtimeMs: shown.mtimeMs, hash: '0'.repeat(64) }))
+        .rejects.toThrow('plan.txt changed since you opened it')
+    })
+
+    it('is not streamed to a window with no profile, which would skip the stream’s profile check', async () => {
+      binding.mockReturnValue(null as never)
+      await expect(invoke('threads:attachedFileMedia', REMOTE, video)).rejects.toMatchObject({ code: 'window_not_bound' })
+      expect(sent('thread.attachedFile')).toEqual([])
+    })
+
+    it('is not streamed once the window switched profiles during the copy', async () => {
+      // Same profile, a new binding: the epoch alone tells it apart.
+      const bindings = [{ profileId: 'work', epoch: 1 }, { profileId: 'work', epoch: 2 }]
+      binding.mockImplementation((() => bindings.shift() ?? { profileId: 'work', epoch: 2 }) as never)
+      expect(await invoke('threads:attachedFileMedia', REMOTE, video)).toBeNull()
+      expect(sent('thread.attachedFile')).toHaveLength(1)
+    })
   })
 
   it('hands the window the part that was left out of the first view', async () => {

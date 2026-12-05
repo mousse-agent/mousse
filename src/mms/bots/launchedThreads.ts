@@ -252,6 +252,8 @@ export function remoteLaunchedThreadsOf(input: {
   rows: readonly Thread[]
   activity: ThreadActivitySnapshot
   computerName?(node: string): string | undefined
+  /** What every computer knows `node` by (`BotLaunchedThread.computerKey`); undefined when it has no such key. */
+  computerKey?(node: string): string | undefined
   projectName?(projectId: string): string | undefined
   doneSince?: string
 }): BotLaunchedThread[] {
@@ -266,11 +268,14 @@ export function remoteLaunchedThreadsOf(input: {
     if (!going && input.doneSince !== undefined && (row.archivedAt || updatedAt < input.doneSince)) continue
     const project = row.projectId ? input.projectName?.(row.projectId) : undefined
     const computer = input.computerName?.(row.node)
+    const computerKey = input.computerKey?.(row.node)
     const where = project && computer ? `${project} on ${computer}` : project ?? (computer ? `on ${computer}` : undefined)
     out.push({
       threadId: row.id,
       title: row.name?.trim() || 'Untitled thread',
       ...(where ? { project: where } : {}),
+      ...(computer ? { computer } : {}),
+      ...(computerKey ? { computerKey } : {}),
       status,
       startedAt: row.startedAt || row.createdAt || updatedAt,
       updatedAt,
@@ -301,6 +306,8 @@ export function launchedHereAndThere(local: readonly BotLaunchedThread[], lists:
   doneSince?: string
   /** This computer's project names, for a row that names one of them. */
   projectName?(projectId: string): string | undefined
+  /** What every computer knows a computer by (`BotLaunchedThread.computerKey`). */
+  computerKey?(node: string): string | undefined
 } = {}): BotLaunchedThread[] {
   if (!lists || !creators.size) return [...local]
   try {
@@ -311,6 +318,7 @@ export function launchedHereAndThere(local: readonly BotLaunchedThread[], lists:
       activity: lists.activity(),
       computerName: (node) => lists.computerName?.(node),
       projectName: (id) => projects.get(id) ?? options.projectName?.(id),
+      ...(options.computerKey ? { computerKey: options.computerKey } : {}),
       ...(options.doneSince ? { doneSince: options.doneSince } : {})
     }))
   } catch {

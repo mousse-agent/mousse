@@ -25,7 +25,7 @@ import type { WindowResizeEdge } from '../shared/windowResize'
 import { UPDATE_IPC, type UpdateChannel, type UpdateState } from '../shared/updates'
 import { REMOTE_UPDATE_IPC, type RemoteUpdateToast } from '../shared/remoteUpdates'
 import { ipcResult } from '../shared/ipcFailure'
-import type { ComputerFailureKind } from '../shared/bridge/computerErrors'
+import type { ComputerFailureKind, LocalOnlyRefusal } from '../shared/bridge/computerErrors'
 import type { SubagentSummary, SubagentsUpdatedEvent } from '../shared/subagents'
 import type { ThreadBackgroundWork } from '../shared/backgroundWork'
 import type { ThreadArchiveRefusal } from '../shared/archiveBlockers'
@@ -566,6 +566,8 @@ const api = {
     > => invoke('pty:list', threadId),
     /** `threadId` names the terminal's thread; a thread on another computer needs it. */
     isAlive: (ptyId: string, threadId?: string): Promise<boolean> => invoke('pty:isAlive', ptyId, threadId),
+    /** Stops reading a terminal of another computer whose tab closed here; it keeps running there. */
+    detach: (ptyId: string, threadId?: string): Promise<void> => invoke('pty:detach', ptyId, threadId),
     lookup: (
       ptyId: string,
       threadId?: string
@@ -1207,6 +1209,21 @@ const api = {
     /** A file a reply hands the person (`files_attach`), read on the thread's computer by the reply and the file's id. */
     handedFile: (threadId: string, messageId: string, fileId: string): Promise<FileAsset & { changed: boolean }> =>
       invoke('threads:handedFile', threadId, messageId, fileId),
+    /**
+     * A video in the attachment folder of another computer's thread, copied whole to this computer and streamed from the
+     * copy. `cachedOnly` (a thumbnail): only a copy already here, else null, so nothing is copied.
+     */
+    attachedFileMedia: (threadId: string, path: string, cachedOnly?: boolean): Promise<FileMediaSource | null> =>
+      invoke('threads:attachedFileMedia', threadId, path, cachedOnly),
+    /** A file in the attachment folder of another computer's thread, copied whole to this computer and read from the copy. */
+    attachedFile: (threadId: string, path: string): Promise<FileAsset & { name: string; hash: string }> =>
+      invoke('threads:attachedFile', threadId, path),
+    /**
+     * Saves the copy of such a file where the person picks; the path saved to, or null when the dialog was closed.
+     * `shown`, the version a preview showed (with the hash of its bytes): refused when the file is no longer that version.
+     */
+    saveAttachedFile: (threadId: string, path: string, name: string, shown?: { size: number; mtimeMs?: number; hash?: string }): Promise<string | null> =>
+      invoke('threads:saveAttachedFile', threadId, path, name, shown),
     /** What each file a reply hands is now: as handed, changed since, or no longer there. */
     handedFileStates: (threadId: string, messageId: string): Promise<{ files: Array<{ id: string; state: HandedFileState }> }> =>
       invoke('threads:handedFileStates', threadId, messageId),
@@ -1733,6 +1750,15 @@ const api = {
       const handler = (_: Electron.IpcRendererEvent, toast: ThreadToastPayload) => cb(toast)
       ipcRenderer.on('notifications:threadToast', handler)
       return () => ipcRenderer.removeListener('notifications:threadToast', handler)
+    },
+    /**
+     * A call of this window named a thread of another computer and reached something that happens only on the computer
+     * it is called on: the message says which computer (`LocalOnlyRefusal`).
+     */
+    onLocalOnlyRefusal: (cb: (refusal: LocalOnlyRefusal) => void): (() => void) => {
+      const handler = (_: Electron.IpcRendererEvent, refusal: LocalOnlyRefusal) => cb(refusal)
+      ipcRenderer.on('app:localOnlyRefusal', handler)
+      return () => ipcRenderer.removeListener('app:localOnlyRefusal', handler)
     }
   },
   /** Registry commands and keys captured outside the renderer. */
