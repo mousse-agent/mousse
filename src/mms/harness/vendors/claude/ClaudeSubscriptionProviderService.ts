@@ -2074,10 +2074,14 @@ export class ClaudeSubscriptionProviderService {
       launch === verified.launch && this.authLaunchKey() === verified.launch &&
       subjectBefore === verified.subject && this.accountSubject(env) === verified.subject && this.accountSubject() === verified.subject
   }
-  /** The program and arguments `claude auth status` runs as (`launchTarget`). */
+  /**
+   * What the instance launches Claude Code with: the program and its launch arguments (`launchTarget`), and the stored
+   * arguments every turn adds (`storedCliArgs`), which can choose another settings file and so another sign-in. Hashed,
+   * so the arguments themselves are kept nowhere.
+   */
   private authLaunchKey(): string {
     const launch = this.launchTarget()
-    return launch ? JSON.stringify([launch.command, launch.args]) : ''
+    return launch ? historyKey(JSON.stringify([launch.command, launch.args, storedCliArgs(this.launchSettings())])) : ''
   }
   /**
    * A turn of `threadId` is being set up (`DriverRuntime.warm`, before its workspace and snapshots): its own sign-in
@@ -3971,6 +3975,16 @@ export class ClaudeSubscriptionProviderService {
         if (unconfirmed && stored && savedHistoryKey !== undefined && this.settings.sessions?.[input.threadId] === stored && stored.historyKey === undefined) {
           stored.historyKey = savedHistoryKey
           this.save()
+        }
+        if (unconfirmed && !input.continuation) {
+          // Mousse keeps the refused message in the transcript and the adapter reports the boundary it leaves
+          // (`commitFailed`): the kept process, which never saw it, continues from there, as after a refused change.
+          // Only when the history before it is what the process holds: an undo or an edit stays refused.
+          const kept = this.live.get(input.threadId)
+          const historyHeld =
+            (savedHistoryKey !== undefined && savedHistoryKey === historyNow && stored?.sessionId === kept?.sessionId) ||
+            (kept?.meta.expectedKey !== undefined && kept.meta.expectedKey === historyNow)
+          if (kept && !kept.dead && historyHeld) kept.meta.pushedFailed = true
         }
         const message = unconfirmed ? `${signIn.result.message} Mousse could not confirm the sign-in, so nothing was sent. Try again in a moment.` : signIn.result.message
         throw new AppError({ code: 'claude_subscription_sign_in_required', message, errorInfo: { category: 'unavailable', retryable: false } })

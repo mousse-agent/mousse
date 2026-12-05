@@ -4292,8 +4292,9 @@ describe('what a Claude sign-in check proves', () => {
     writeFileSync(first, 'fixture')
     chmodSync(first, 0o755)
     let binaryPath = first
-    const f = fixture({}, undefined, undefined, { runAuth: auth.runAuth, launchConfig: () => ({ binaryPath }) })
-    return { ...f, changeLaunch: () => { binaryPath = join(f.home, 'claude') } }
+    let args: string[] = []
+    const f = fixture({}, undefined, undefined, { runAuth: auth.runAuth, launchConfig: () => ({ binaryPath, args }) })
+    return { ...f, changeLaunch: () => { binaryPath = join(f.home, 'claude') }, changeArgs: (next: string[]) => { args = next } }
   }
   const gated = () => {
     let release!: () => void
@@ -4301,7 +4302,12 @@ describe('what a Claude sign-in check proves', () => {
     return { release, answer: (async () => { await gate; return JSON.stringify(SIGNED_IN) }) as AuthAnswer }
   }
 
-  it('a new message whose check started before the launch settings changed is refused before anything is sent', async () => {
+  it.each<[string, (f: ReturnType<typeof launchFixture>) => void]>([
+    ['executable', (f) => f.changeLaunch()],
+    // Stored arguments every turn adds: another settings file can bring another sign-in, which the turn's credential
+    // key cannot name (it is unknown with `--settings`).
+    ['stored arguments', (f) => f.changeArgs(['--settings', join(f.home, 'chosen-settings.json')])]
+  ])('a new message whose check started before its %s changed is refused before anything is sent', async (_case, change) => {
     const auth = authScript()
     const f = launchFixture(auth)
     await f.turn()
@@ -4311,7 +4317,7 @@ describe('what a Claude sign-in check proves', () => {
     const checks = auth.runAuth.mock.calls.length
     const sending = f.chat({ prompt: 'next', history: '' })
     await vi.waitFor(() => expect(auth.runAuth.mock.calls.length).toBe(checks + 1))
-    f.changeLaunch()
+    change(f)
     check.release()
     await expect(sending).rejects.toThrow(/launch settings changed during its sign-in check/)
     expect(f.cli.last.inputs).toHaveLength(sent)
@@ -4341,5 +4347,51 @@ describe('what a Claude sign-in check proves', () => {
     const status = await f.service.status({ force: true })
     expect(status.message).not.toMatch(/keep going/)
     expect(f.cli.last.closed).toBe(true)
+  })
+})
+
+describe('a message refused because its sign-in check gave no answer, as the adapter reports it', () => {
+  /**
+   * The thread as Mousse runs it: a turn that leaves a background task running commits the history after it (`H1`); the
+   * next message carries `incoming` and both its checks give no answer, so it is refused; the adapter keeps the refused
+   * message in the transcript and reports that boundary (`commitFailed`, `H2`).
+   */
+  async function refusedAfterBackgroundWork(incoming: string) {
+    const auth = authScript()
+    const f = fixture({}, undefined, undefined, { runAuth: auth.runAuth })
+    f.cli.reply = (message, self) => {
+      self.emit(roster({ id: 'bash-1' }))
+      self.answer(String(message.uuid), 'started')
+    }
+    await f.chat({ prompt: 'start the build', history: '' })
+    f.service.commitConversation('thread', 'H1')
+    const process = f.cli.last
+    const sent = process.inputs.length
+    auth.otherwise = 'hang'
+    await expect(f.chat({ prompt: 'and then?', history: incoming })).rejects.toThrow(/nothing was sent/)
+    expect(process.inputs).toHaveLength(sent)
+    f.service.commitFailed('thread', `${incoming} + refused`)
+    auth.otherwise = 'ok'
+    f.cli.reply = (message, self) => self.answer(String(message.uuid), 'continued')
+    return { f, process, sent }
+  }
+
+  it('the next message, which carries the refused one, continues the process that still runs the background task', async () => {
+    const { f, process, sent } = await refusedAfterBackgroundWork('H1')
+    await expect(f.chat({ prompt: 'and then?', history: 'H1 + refused' })).resolves.toBe('continued')
+    expect(f.cli.processes).toEqual([process])
+    expect(process.inputs).toHaveLength(sent + 1)
+    expect(process.closed).toBe(false)
+  })
+
+  it.each([
+    ['the next message carries another history (an undo or an edit after the refusal)', 'H1', 'H1 edited'],
+    ['the refused message itself carried a history the process does not hold', 'H0 undone', 'H0 undone + refused']
+  ])('nothing reuses the process when %s: the change stays refused while the task runs', async (_case, incoming, next) => {
+    const { f, process, sent } = await refusedAfterBackgroundWork(incoming)
+    await expect(f.chat({ prompt: 'and then?', history: next })).rejects.toMatchObject({ code: 'claude_background_work_blocks_change' })
+    expect(f.cli.processes).toEqual([process])
+    expect(process.inputs).toHaveLength(sent)
+    expect(process.closed).toBe(false)
   })
 })
