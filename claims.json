@@ -214,6 +214,22 @@
       "expiresAt": "2026-12-05T15:29:08.359Z"
     },
     {
+      "task": "remote-handed-files-open-like-local",
+      "session": "Animatrix-97d598",
+      "machine": "Animatrix",
+      "branch": "remote-handed-files-open-like-local",
+      "paths": [
+        "src/renderer/components/handedFiles",
+        "src/main/ipc/handedFiles.ts",
+        "src/main/ipc/remoteAttachments.ts",
+        "src/mms/handedFiles/read.ts",
+        "src/main/ipc/registerGuiIpc.ts",
+        "src/preload/index.ts"
+      ],
+      "claimedAt": "2026-12-05T13:33:43.215Z",
+      "expiresAt": "2026-12-05T15:33:43.215Z"
+    },
+    {
       "task": "remote-pr-link-owner-login",
       "session": "Animatrix-2b7ef1",
       "machine": "Animatrix",
