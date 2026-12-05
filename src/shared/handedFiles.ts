@@ -3,6 +3,15 @@
  * handed them, never words the window has to read a path out of. Browser-safe.
  */
 
+/** The largest handed file a window of another computer previews; a larger one it only saves (Save as…). */
+export const HANDED_FILE_PREVIEW_BYTES = 25 * 1024 * 1024
+/**
+ * The largest piece of a file over `HANDED_FILE_PREVIEW_BYTES` that `thread.handedFile` reads: such a file is only
+ * saved, a piece at a time. A window from before Save as… read in pieces asks for 8 MiB pieces to preview a file
+ * whole, so it is still refused one, as it always was.
+ */
+export const HANDED_FILE_LARGE_PIECE_BYTES = 1024 * 1024
+
 /** What a handed file is, from its first bytes and then its extension: the chip's icon. */
 export type HandedFileType = 'image' | 'pdf' | 'text' | 'document' | 'other'
 
