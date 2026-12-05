@@ -310,22 +310,6 @@
       ],
       "claimedAt": "2026-12-05T11:59:36.045Z",
       "expiresAt": "2026-12-05T13:59:36.045Z"
-    },
-    {
-      "task": "video-attachments-from-devices",
-      "session": "Animatrix-fa221b",
-      "machine": "Animatrix",
-      "branch": "video-attachments-from-devices",
-      "paths": [
-        "src/shared/bridge/threadFiles.ts",
-        "src/mms/bridge/routed/threadFiles.ts",
-        "src/shared/bridge/routed.ts",
-        "tests/net/bridge/routed/routedVersions.json",
-        "tests/net/bridge/routed/threadFiles.test.ts",
-        "docs/net"
-      ],
-      "claimedAt": "2026-12-05T12:44:42.043Z",
-      "expiresAt": "2026-12-05T15:04:35.379Z"
     }
   ]
 }
