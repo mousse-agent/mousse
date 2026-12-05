@@ -759,11 +759,12 @@ export class RemoteLaunchedThreads {
     const what = 'the fork'
     let result: unknown
     try {
-      if (this.deps.port()?.versions) {
-        const versions = await this.versions(target.node)
-        if ((versions?.['thread.fork'] ?? 0) < ROUTED_AGENT_FORK_SINCE)
-          throw new RemoteThreadRefusal('computer_outdated', `Update Mousse on ${target.computer}: it is too old to fork a thread for an agent on this computer, so nothing was made there.`, target.computer)
-      }
+      // An agent's fork goes only to a computer known to take it: one whose version cannot be read is not sent the mark.
+      const versions = this.deps.port()?.versions ? await this.versions(target.node) : undefined
+      if (!versions)
+        throw new RemoteThreadRefusal('computer_version_unknown', `This computer can't check ${target.computer}'s version of Mousse, so it did not ask it to fork the thread. Try again in a moment; if it keeps happening, update Mousse on ${target.computer}.`, target.computer)
+      if ((versions['thread.fork'] ?? 0) < ROUTED_AGENT_FORK_SINCE)
+        throw new RemoteThreadRefusal('computer_outdated', `Update Mousse on ${target.computer}: it is too old to fork a thread for an agent on this computer, so nothing was made there.`, target.computer)
       result = await this.call(target, 'thread.fork', {
         sourceThreadId: target.remoteThreadId,
         ...(input.atRunOrdinal !== undefined ? { atRunOrdinal: input.atRunOrdinal } : {}),

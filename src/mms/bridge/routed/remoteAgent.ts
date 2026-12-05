@@ -310,22 +310,14 @@ export class RemoteAgentCalls {
         atRunOrdinal: (at as number | 'latest_stable' | undefined) ?? 'latest_stable',
         ...(typeof params.title === 'string' ? { title: params.title } : {}),
         clientRequestId: this.requestKey(call, params, 'clientRequestId'),
-        ...(params.seedFrom !== undefined ? { seedFrom: params.seedFrom as 'checkpoint' | 'current_head' } : {})
+        ...(params.seedFrom !== undefined ? { seedFrom: params.seedFrom as 'checkpoint' | 'current_head' } : {}),
+        // The fork thread is written with its starter and its narrowed mode, before the fork is committed or shown, so no
+        // fork of this agent's (a restart's recovery included) is ever without them. A retry replays the same fork.
+        remoteAgent: { node: call.node, agent: { thread: call.mark.thread, title: cleanRemoteSenderTitle(call.mark.title) }, mode }
       })
     } catch (error) {
       if (error instanceof CommandRejection) throw new DomainRpcError(error.reason, error.message)
       throw error
-    }
-    const threadMode = narrowPermissionMode(mode, services.orchestrator.threadPermissionMode(sourceThreadId))
-    // Recorded with the fork, before it gets a message; a retry whose first answer was lost records it if it is missing.
-    const fork = services.threads.getThread(forked.threadId)
-    if (fork && !fork.startedFrom?.agent) {
-      services.threads.updateThreadMeta(
-        forked.threadId,
-        { startedFrom: { node: call.node, agent: { thread: call.mark.thread, title: cleanRemoteSenderTitle(call.mark.title), mode: threadMode } }, permissionMode: threadMode },
-        { touch: false }
-      )
-      services.events.broadcast('threads:updated', { threads: services.threads.listAllThreads() })
     }
     return { threadId: forked.threadId, transferId: forked.transferId, replayed: forked.replayed, permissionMode: services.orchestrator.threadPermissionMode(forked.threadId) }
   }
