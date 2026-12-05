@@ -2351,7 +2351,8 @@ export class BotStore {
 
   /**
    * A job handed to `threadId`. A thread that still works on an earlier job of the same bot takes the new message as
-   * part of it: that row is kept (and touched), and no second one opens. A follow-up the bot did not hand off (no
+   * part of it: that row is kept (and touched), and no second one opens, unless both rows are for different saved asks
+   * of the owner: each ask then has its own job on the thread. A follow-up the bot did not hand off (no
    * turn: `activationId` empty, opened when the thread worked again) becomes this hand-off: its turn, request and asker
    * are this one's. Returns the job's row.
    * `device`: the device the job is held to from now on (`bot_jobs.device_json`), whichever row it is: the caller
@@ -2359,10 +2360,16 @@ export class BotStore {
    */
   openJob(row: Pick<BotJob, 'id' | 'botId' | 'activationId' | 'threadId' | 'title' | 'request' | 'askedBy' | 'ownerAsk'> & { project?: string; device?: SavedDevice }): BotJob {
     return this.db.transaction(() => {
-      const open = this.openJobOn(row.botId, row.threadId)
+      const newest = this.openJobOn(row.botId, row.threadId)
+      // Another of the owner's asks sent to a thread whose job works for an ask still gets a job of its own there, beside
+      // that one: each ask keeps one job and its own report (`bot_jobs_open_by_owner_ask`).
+      const mine = row.ownerAsk && newest?.ownerAsk && newest.ownerAsk !== row.ownerAsk
+        ? this.get('SELECT * FROM bot_jobs WHERE bot_id = ? AND thread_id = ? AND owner_ask_id = ? AND ended_at IS NULL', row.botId, row.threadId, row.ownerAsk)
+        : undefined
+      const open = mine ? jobOf(mine) : row.ownerAsk && newest?.ownerAsk && newest.ownerAsk !== row.ownerAsk ? undefined : newest
       const now = this.now()
       const device = row.device ? JSON.stringify(deviceToSave(row.device)) : null
-      // A job keeps the owner's ask it was opened for: a thread works on one ask at a time (`bot_jobs_open_by_owner_ask`).
+      // A job keeps the owner's ask it was opened for.
       const ask = open?.ownerAsk ?? row.ownerAsk ?? null
       if (open && open.activationId === '' && row.activationId) {
         this.run('UPDATE bot_jobs SET updated_at = ?, title = ?, activation_id = ?, request = ?, asked_by = ?, device_json = ?, owner_ask_id = ? WHERE id = ?', now, row.title, row.activationId, row.request, row.askedBy, device, ask, open.id)

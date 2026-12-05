@@ -531,6 +531,27 @@ describe('a bot\'s threads in the service ("use your threads")', () => {
     await w.settled(owner.runId!)
   })
 
+  it('a saved ask\'s work that joins a running turn is held to the limit the ask was saved with', async () => {
+    let release!: () => void
+    const held = new Promise<string>((resolve) => { release = () => resolve('done late') })
+    const w = world({ defaultMode: 'full', script: (input) => (input.prompt.includes('Work on this.') ? held : 'done') })
+    const key = `${OWNER_ASK_REQUEST_PREFIX}ask-join:2`
+    w.d.orch.setBotThreads({
+      roleOf: (id) => id === w.chat.id ? 'activation' : undefined,
+      botOf: () => ({ botId: 'b1', name: 'alpha' }),
+      ownerTurn: () => ({}),
+      ownerAskLaunchAllowed: (bot, _activation, request) => bot === 'b1' && request === key,
+      ownerAskLaunchLimit: () => 'ask'
+    })
+    const s = service(w) as ReturnType<typeof service> & { steerRunAsAgent(threadId: string, runId: string, text: string, options: Record<string, unknown>): Promise<{ status: string }> }
+    const target = w.d.store.createThread('Busy', w.project.id)
+    const owner = await w.d.orch.send('Work on this.', false, { threadId: target.id, clientRequestId: 'owner-busy', awaitMode: 'ack' })
+    await waitFor(() => w.d.engine.getRun(owner.runId!)?.status === 'running', 'the owner\'s turn running')
+    expect(await s.steerRunAsAgent(target.id, owner.runId!, 'Also this.', { clientRequestId: key, actor: w.actor, asOwner: true, joinOnly: true })).toMatchObject({ status: 'ceiling_exceeded', callerMode: 'ask' })
+    release()
+    await w.settled(owner.runId!)
+  })
+
   it('its message into a thread it steers as the owner joins the turn marked so; any other joins as the bot\'s', async () => {
     let release!: () => void
     const held = new Promise<string>((resolve) => { release = () => resolve('done late') })
