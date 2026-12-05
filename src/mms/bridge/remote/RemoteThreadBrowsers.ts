@@ -47,7 +47,7 @@ export interface ThreadViewWatch {
 }
 
 /** What another computer's calls and views use of the threads' browsers. */
-export type RemoteThreadBrowsersPort = Pick<ThreadBrowsers, 'view' | 'watch' | 'unwatch' | 'hold' | 'send' | 'chooseFiles' | 'endHoldsOf'>
+export type RemoteThreadBrowsersPort = Pick<ThreadBrowsers, 'view' | 'watch' | 'unwatch' | 'hold' | 'send' | 'chooseFiles' | 'checkFiles' | 'endHoldsOf'>
 
 const isThreadId = (value: unknown): value is string => typeof value === 'string' && /^[a-zA-Z0-9:_-]{1,160}$/.test(value)
 
@@ -127,12 +127,18 @@ export class RemoteThreadBrowsers {
     return this.browsers().send(threadId, viewId, holdId, inputs, RemoteThreadBrowsers.connectionOf(caller.node))
   }
 
+  /** Throws unless the device may give the page `count` files under its hold now, before any is kept here. */
+  checkFiles(caller: RpcCaller, threadId: string, viewId: string, holdId: string, count: number): void {
+    this.browsers().checkFiles(threadId, viewId, holdId, count, RemoteThreadBrowsers.connectionOf(caller.node))
+  }
+
   /**
    * Files the device sent for the page's file picker, already kept here (`browser.view.files`): a one-time token for its
-   * hold's `files` input, bound to that hold and so to the device, as its input is.
+   * hold's `files` input, bound to that hold and so to the device, as its input is. `release` removes them if the token
+   * goes unused (another choice replaces it, or the hold ends).
    */
-  chooseFiles(caller: RpcCaller, threadId: string, viewId: string, holdId: string, paths: string[]): Promise<{ token: string; count: number }> {
-    return this.browsers().chooseFiles(threadId, viewId, holdId, paths, RemoteThreadBrowsers.connectionOf(caller.node))
+  chooseFiles(caller: RpcCaller, threadId: string, viewId: string, holdId: string, paths: string[], release?: () => unknown): Promise<{ token: string; count: number }> {
+    return this.browsers().chooseFiles(threadId, viewId, holdId, paths, RemoteThreadBrowsers.connectionOf(caller.node), release)
   }
 
   // ------------------------------------------------------------------ the live view (a `mousse.rpc` stream)

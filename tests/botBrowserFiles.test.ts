@@ -7,15 +7,21 @@
  * A thread of another computer gets the files' names and bytes instead of paths, within the limits and types a message's
  * files have there; an older computer there is named as needing an update.
  */
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
-import { chooseBrowserViewFiles, REMOTE_FILES_LIMIT_TEXT, type BrowserViewFilesDeps } from '../src/main/ipc/browserViewFiles'
+import { chooseBrowserViewFiles, readFileUpTo, REMOTE_FILES_LIMIT_TEXT, type BrowserViewFilesDeps } from '../src/main/ipc/browserViewFiles'
+import { requestTimeoutFor } from '../src/mms/protocol/client'
+import { MMS_PROTOCOL_DEFAULT_REQUEST_TIMEOUT_MS } from '../src/mms/protocol/types'
+import { THREAD_FILES_MAX_BYTES } from '../src/shared/bridge/threadFiles'
 import { BOT_BROWSER_FILES_LIMIT_TEXT, BOT_BROWSER_FILES_METHOD } from '../src/shared/bots/personal/browser'
 import { BROWSER_VIEW_FILES_METHOD } from '../src/shared/browser/threadView'
 import { qualifyId } from '../src/shared/threadRef'
 
 const REQUEST = { botId: 'bot-aaaaaaaaaaaa', viewId: 'view-1', holdId: 'hold_1', multiple: false, site: 'upload.example.com' }
 
-function deps(picked: { canceled?: boolean; filePaths?: string[] }, sizes: Record<string, number | 'folder'> = {}) {
+function deps(picked: { canceled?: boolean; filePaths?: string[] }, sizes: Record<string, number | 'folder'> = {}, read: Record<string, number> = {}) {
   const showOpenDialog = vi.fn(async () => ({ canceled: picked.canceled ?? false, filePaths: picked.filePaths ?? [] }))
   const request = vi.fn(async () => ({ token: 'files_0123456789ab', count: (picked.filePaths ?? []).length }))
   const stat = vi.fn(async (path: string) => {
@@ -23,8 +29,9 @@ function deps(picked: { canceled?: boolean; filePaths?: string[] }, sizes: Recor
     if (size === undefined) throw new Error('missing')
     return { isFile: () => size !== 'folder', size: size === 'folder' ? 0 : size }
   })
-  const readFile = vi.fn(async (path: string) => {
-    const size = sizes[path]
+  // What a file holds when it is read; by default what it held when it was looked at.
+  const readFile = vi.fn(async (path: string, _max: number) => {
+    const size = read[path] ?? sizes[path]
     if (typeof size !== 'number') throw new Error('missing')
     return Buffer.alloc(size, 'a')
   })
@@ -98,6 +105,18 @@ describe("a page of another computer's thread asks for files", () => {
       holdId: 'hold_1',
       files: [{ name: 'note.txt', data: Buffer.from('aaa').toString('base64') }, { name: 'clip.mp4', data: Buffer.from('aaaa').toString('base64') }]
     })
+    // Each read stops one byte past what is left of the limit.
+    expect(fake.readFile.mock.calls).toEqual([['/Users/me/note.txt', THREAD_FILES_MAX_BYTES], ['/Users/me/clip.mp4', THREAD_FILES_MAX_BYTES - 3]])
+  })
+
+  it('refuses a file that grew past the limit after it was looked at, and sends nothing', async () => {
+    const fake = deps({ filePaths: ['/f/log.txt'] }, { '/f/log.txt': 10 }, { '/f/log.txt': THREAD_FILES_MAX_BYTES + 1 })
+    expect(await chooseBrowserViewFiles(REMOTE, 'threadId', fake.all)).toEqual({ refused: REMOTE_FILES_LIMIT_TEXT })
+    expect(fake.request).not.toHaveBeenCalled()
+  })
+
+  it("waits for the upload as long as a message's, not the default minute", () => {
+    expect(requestTimeoutFor('browser.view.files')).toBeGreaterThan(MMS_PROTOCOL_DEFAULT_REQUEST_TIMEOUT_MS)
   })
 
   it('refuses, before reading anything, what that computer would not take', async () => {
@@ -122,5 +141,19 @@ describe("a page of another computer's thread asks for files", () => {
     const fake = deps({ filePaths: ['/Users/me/note.txt'] }, { '/Users/me/note.txt': 3 })
     fake.request.mockRejectedValueOnce({ code: 'computer_outdated', message: 'Update Mousse on Studio to give its pages files.' })
     expect(await chooseBrowserViewFiles(REMOTE, 'threadId', fake.all)).toEqual({ refused: 'Update Mousse on Studio to give its pages files.' })
+  })
+})
+
+describe('reading a chosen file up to a limit', () => {
+  it('reads at most one byte past the limit, the whole of a smaller file, and closes it either way', async () => {
+    const folder = mkdtempSync(join(tmpdir(), 'mousse-read-up-to-'))
+    const path = join(folder, 'ten.txt')
+    writeFileSync(path, '0123456789')
+    expect((await readFileUpTo(path, 4)).toString()).toBe('01234')
+    expect((await readFileUpTo(path, 10)).toString()).toBe('0123456789')
+    expect((await readFileUpTo(path, 100)).toString()).toBe('0123456789')
+    await expect(readFileUpTo(join(folder, 'missing.txt'), 4)).rejects.toThrow()
+    // Nothing still holds the file open (Windows refuses to remove an open one).
+    rmSync(folder, { recursive: true })
   })
 })

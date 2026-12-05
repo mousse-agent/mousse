@@ -16,9 +16,9 @@
  * with why, so a new one has to be classified on purpose.
  */
 import { AsyncLocalStorage } from 'node:async_hooks'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import ts from 'typescript'
@@ -80,6 +80,7 @@ import { FILE_WORKSPACE_BINDING_CAPABILITY } from '../src/mms/protocol/types'
 import type { HandlerContext } from '../src/mms/protocol/handlers'
 import { localOnlyRefusal, type LocalOnlyRefusal } from '../src/shared/bridge/computerErrors'
 import { qualifyId } from '../src/shared/threadRef'
+import { routedVersions } from '../src/shared/bridge/routed'
 import { ToastHost, dismissToast } from '../src/renderer/components/ui/Toast'
 import { LOCAL_ONLY_REPEAT_MS, resetLocalOnlyRefusalsForTests, runWithToast, showLocalOnlyRefusal } from '../src/renderer/lib/actionToast'
 
@@ -228,6 +229,11 @@ const inert = (base: object = {}): object => new Proxy(base, {
   get: (target, key) => (key in target ? (target as Record<PropertyKey, unknown>)[key] : () => undefined)
 })
 const forwarded = (): void => { const call = forwarding.getStore(); if (call) call.forwarded = true }
+/** The routed rows the thread's computer takes: every one this computer has, unless a test says otherwise. */
+let advertised: Record<string, number> = routedVersions()
+/** The calls that reached the thread's computer, and what it answers them with. */
+const peerCalls: Array<{ node: string; method: string; params: unknown }> = []
+const PEER_REPLIES: Readonly<Record<string, unknown>> = { 'browser.view.files': { token: 'files_0123', count: 1 } }
 const router = new ThreadRouter({
   // Terminal output the router reads goes to this computer's windows as events.
   services: { events: { emit() {} } } as never,
@@ -239,9 +245,14 @@ const router = new ThreadRouter({
   hub: inert({ attach: async () => { forwarded(); throw new Error('This test attaches no streams.') } }) as never,
   signal: new AbortController().signal,
   client: {
-    call: async () => { forwarded(); return {} },
+    call: async (node: string, method: string, params: unknown) => {
+      forwarded()
+      peerCalls.push({ node, method, params })
+      return PEER_REPLIES[method] ?? {}
+    },
     openStream: async () => { forwarded(); throw new Error('This test opens no streams.') },
-    versionsOrRefusal: async () => { forwarded(); return {} }
+    // Asking which rows that computer takes is not reaching it with the call: only a call counts as routed.
+    versionsOrRefusal: async () => advertised
   } as never
 })
 /**
@@ -397,6 +408,32 @@ describe('window APIs that name a thread', () => {
         if (!known.has(path)) problems.push(`${path} in ${name} is not a window API that takes a thread any more. Remove it from ${THIS_FILE}.`)
     expect(problems).toEqual([])
   }, 60_000)
+})
+
+describe('files for a page in the browser of a thread on another computer', () => {
+  const ask = () => (api.browser as { chooseViewFiles(request: unknown): Promise<unknown> }).chooseViewFiles({ threadId: REMOTE, viewId: 'view-1', holdId: 'hold_1', multiple: false })
+
+  it('go there as names and bytes, and its token reaches the window', async () => {
+    peerCalls.length = 0
+    // The dialog picks this file (the electron stub above).
+    expect(await ask()).toEqual({ token: 'files_0123', count: 1 })
+    expect(peerCalls).toEqual([{
+      node: NODE,
+      method: 'browser.view.files',
+      params: { threadId: 'thread-1', viewId: 'view-1', holdId: 'hold_1', files: [{ name: basename(__filename), data: readFileSync(__filename).toString('base64') }] }
+    }])
+  })
+
+  it('to a computer whose Mousse takes none, say to update it there, and nothing goes', async () => {
+    peerCalls.length = 0
+    advertised = { 'browser.view.get': 1 }
+    try {
+      expect(await ask()).toEqual({ refused: 'Update Mousse on Studio PC to give its pages files.' })
+      expect(peerCalls).toEqual([])
+    } finally {
+      advertised = routedVersions()
+    }
+  })
 })
 
 describe('a refusal that names the computer', () => {
