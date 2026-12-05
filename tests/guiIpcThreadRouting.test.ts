@@ -731,6 +731,16 @@ describe('a window leaving a deleted thread', () => {
     await expect(invoke('threads:get', 'unknown')).rejects.toThrow('not connected')
   })
 
+  it('reads a thread another computer no longer has as null, and one on a computer it cannot ask as an error', async () => {
+    request.mockImplementationOnce(async () => { throw new MmsProtocolError('thread_not_found', 'Thread not found', { threadId: REMOTE }) })
+    await expect(invoke('threads:get', REMOTE)).resolves.toBeNull()
+    expect(request).toHaveBeenLastCalledWith('threads.get', { threadId: REMOTE })
+    request.mockImplementationOnce(async () => { throw new MmsProtocolError('computer_offline', 'Studio is offline.') })
+    await expect(invoke('threads:get', REMOTE)).rejects.toThrow('offline')
+    request.mockImplementationOnce(async () => { throw new MmsProtocolError('computer_forbidden', "Studio hasn't connected this computer.", { reason: 'not_connected' }) })
+    await expect(invoke('threads:get', REMOTE)).rejects.toThrow('connected')
+  })
+
   it('gives every window that asks at once the same new chat', async () => {
     let made = 0
     request.mockImplementation(async (method: string) => {
