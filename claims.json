@@ -13,6 +13,21 @@
       "expiresAt": "2026-12-04T07:54:25.008Z"
     },
     {
+      "task": "cleanup-keep-rules",
+      "session": "Animatrix-14c4e0",
+      "machine": "Animatrix",
+      "branch": "cleanup-keep-rules",
+      "paths": [
+        "src/mms/lifecycle/StorageCleanupService.ts",
+        "src/mms/lifecycle/WorktreeRetirementService.ts",
+        "src/mms/lifecycle/verifiedDelete.ts",
+        "src/mms/worktree/ignoredContent.ts",
+        "tests/storageCleanupService.test.ts"
+      ],
+      "claimedAt": "2026-12-05T07:13:47.183Z",
+      "expiresAt": "2026-12-05T09:13:47.183Z"
+    },
+    {
       "task": "handed-files-thread-replies",
       "session": "Animatrix-671cde",
       "machine": "Animatrix",
