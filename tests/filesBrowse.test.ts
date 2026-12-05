@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
-  fileLocation, filesBrowseRoot, folderErrorText, joinFolder, parentFolder, pathInside, pathSegments, resolveTypedPath, samePath
+  fileLocation, filesBrowseRoot, folderErrorText, joinFolder, parentFolder, pathInside, pathPlatform, pathSegments, resolveTypedPath, samePath
 } from '../src/renderer/utils/filesBrowse'
 
 describe('the folder the Files panel shows for a thread', () => {
@@ -108,5 +108,23 @@ describe('why the path bar could not open a folder', () => {
     expect(text("ENOENT: no such file or directory, scandir 'C:\nope'").text).toBe('Folder not found')
     expect(text('EPERM: operation not permitted').text).toBe('Access denied')
     expect(text('something else').text).toBe('Couldn’t open this folder')
+  })
+})
+
+describe('whose rule for the case of file names a thread’s files follow', () => {
+  const rows: Array<[string, string | null, string, boolean, 'win32' | 'posix' | 'darwin' | 'linux']> = [
+    // [thread, its folder or a file it wrote, this computer, the thread is on another computer, the rule]
+    ['this computer, Windows', 'C:\\Work\\Proj', 'win32', false, 'win32'],
+    ['this computer, a Mac', '/Users/me/proj', 'darwin', false, 'darwin'],
+    ['this computer, a Mac, whatever the path says', 'C:\\Work\\Proj', 'darwin', false, 'darwin'],
+    ['a Windows computer, seen from a Mac', 'C:\\Work\\Proj', 'darwin', true, 'win32'],
+    ['a Windows computer, `/` spelled, seen from a Mac', 'C:/Work/Proj', 'darwin', true, 'win32'],
+    ['a Windows share, seen from a Mac', '\\\\server\\share\\proj', 'darwin', true, 'win32'],
+    ['a Mac, seen from Windows', '/Users/me/proj', 'win32', true, 'posix'],
+    ['a Linux computer, seen from Windows', '/home/me/proj', 'win32', true, 'posix'],
+    ['another computer whose folder is not known yet', null, 'win32', true, 'win32']
+  ]
+  it.each(rows)('%s', (_name, path, here, remote, rule) => {
+    expect(pathPlatform(path, here, remote)).toBe(rule)
   })
 })

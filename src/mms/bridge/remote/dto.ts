@@ -223,8 +223,9 @@ export function validateRemoteParams(
       attachments()
       break
     case 'composer.options':
-      keys([], ['threadId'])
+      keys([], ['threadId', 'projectId'])
       text('threadId', 256, true)
+      text('projectId', 256, true)
       break
     case 'queue.list':
       keys(['threadId'])

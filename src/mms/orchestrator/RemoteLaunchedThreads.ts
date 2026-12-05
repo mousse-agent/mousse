@@ -1,4 +1,4 @@
-import { ROUTED_AGENT_ARCHIVE_SINCE, ROUTED_AGENT_BOT_KEY, ROUTED_AGENT_CHAIN_KEY, ROUTED_AGENT_KEY, ROUTED_HELD_SEND_METHOD, ROUTED_AGENT_READ, ROUTED_RUN_WAIT_MAX_MS, type RoutedAgentBot, type RoutedAgentMark } from '../../shared/bridge/routed'
+import { ROUTED_AGENT_ARCHIVE_SINCE, ROUTED_AGENT_FORK_SINCE, ROUTED_AGENT_BOT_KEY, ROUTED_AGENT_CHAIN_KEY, ROUTED_AGENT_KEY, ROUTED_HELD_SEND_METHOD, ROUTED_AGENT_READ, ROUTED_RUN_WAIT_MAX_MS, type RoutedAgentBot, type RoutedAgentMark } from '../../shared/bridge/routed'
 import type { ComputerStatusKind } from '../../shared/netEngine/computerStatus'
 import { outgoingMessageText, qualifyRoutedResult, ROUTED_THREAD_ID_KEYS } from '../../shared/bridge/routedIds'
 import { ensureQualified, parseQualifiedId, qualifyId } from '../../shared/threadRef'
@@ -788,6 +788,52 @@ export class RemoteLaunchedThreads {
     }
     const done = isRecord(result) ? result : {}
     return { status: 'done', archived, changed: done.changed !== false }
+  }
+
+  /**
+   * `thread_fork` of a thread there: a marked `thread.fork` (`ROUTED_AGENT_FORK_SINCE`). That computer makes the fork, records
+   * it as started by the calling agent and holds it to its "agents may work here" setting and its limit for this computer.
+   * A computer from before the marked fork is refused here as outdated, before anything is sent: an agent's fork is never
+   * sent as a person's. One `idem` per request, so a retry never forks twice there; a call the link dropped is `uncertain`.
+   */
+  async fork(
+    target: Pick<RemoteTarget, 'node' | 'computer' | 'remoteThreadId' | 'threadId' | 'record'>,
+    input: { atRunOrdinal?: number | 'latest_stable'; title?: string; seedFrom?: 'checkpoint' | 'current_head'; clientRequestId: string },
+    options: { idem: string; mark: RoutedAgentMark }
+  ): Promise<{ status: 'done'; remoteThreadId: string; transferId?: string; permissionMode?: string; replayed: boolean } | RemoteUncertain> {
+    const what = 'the fork'
+    let result: unknown
+    try {
+      // An agent's fork goes only to a computer known to take it: one whose version cannot be read is not sent the mark.
+      const versions = this.deps.port()?.versions ? await this.versions(target.node) : undefined
+      if (!versions)
+        throw new RemoteThreadRefusal('computer_version_unknown', `This computer can't check ${target.computer}'s version of Mousse, so it did not ask it to fork the thread. Try again in a moment; if it keeps happening, update Mousse on ${target.computer}.`, target.computer)
+      if ((versions['thread.fork'] ?? 0) < ROUTED_AGENT_FORK_SINCE)
+        throw new RemoteThreadRefusal('computer_outdated', `Update Mousse on ${target.computer}: it is too old to fork a thread for an agent on this computer, so nothing was made there.`, target.computer)
+      result = await this.call(target, 'thread.fork', {
+        sourceThreadId: target.remoteThreadId,
+        ...(input.atRunOrdinal !== undefined ? { atRunOrdinal: input.atRunOrdinal } : {}),
+        ...(input.title !== undefined ? { title: input.title } : {}),
+        ...(input.seedFrom !== undefined ? { seedFrom: input.seedFrom } : {}),
+        clientRequestId: input.clientRequestId,
+        [ROUTED_AGENT_KEY]: options.mark
+      }, { idem: options.idem, what })
+    } catch (error) {
+      if (error instanceof RemoteThreadRefusal) throw error
+      const code = codeOf(error)
+      if (code === 'outcome_uncertain' || code === 'cancelled')
+        return { status: 'uncertain', computer: target.computer, message: `${target.computer} has not confirmed the fork of ${target.threadId}. Call thread_fork again with the same clientRequestId to learn what became of it; it never forks twice there.` }
+      throw remoteReachRefusal(error, target.computer, what, { known: Boolean(target.record) })
+    }
+    const done = isRecord(result) ? result : {}
+    if (typeof done.threadId !== 'string' || !done.threadId) throw new RemoteThreadRefusal('remote_error', `${target.computer} sent a fork this computer cannot read.`, target.computer)
+    return {
+      status: 'done',
+      remoteThreadId: done.threadId,
+      ...(typeof done.transferId === 'string' ? { transferId: done.transferId } : {}),
+      ...(typeof done.permissionMode === 'string' ? { permissionMode: done.permissionMode } : {}),
+      replayed: done.replayed === true
+    }
   }
 
   // ------------------------------------------------------------------ listing and searching

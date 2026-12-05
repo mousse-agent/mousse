@@ -91,7 +91,7 @@ function Placeholder({ result }: { result: ReviewFileResult }) {
  * Code reads as typed: no ligatures (`===`, `=>`, `>=`, `...` stay separate characters). In the unified view a
  * removed line's number is left out of the one-column gutter so the numbers read in order (its red marker stays).
  */
-const NO_LIGATURES = `
+export const NO_LIGATURES = `
 :host, [data-diff], [data-file], [data-code], [data-line], [data-column-number] {
   --diffs-font-features: "liga" 0, "calt" 0;
   font-variant-ligatures: none;

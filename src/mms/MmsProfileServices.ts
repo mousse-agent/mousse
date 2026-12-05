@@ -2683,11 +2683,15 @@ export class MmsProfileServices {
     }
   }
 
-  /** `automations.inbox.list`: every run (newest first) with its report, items and usage, the Tuning notes and this month's cost. */
-  automationInbox(): AutomationInbox {
+  /**
+   * `automations.inbox.list`: every run (newest first) with its report, items and usage, the Tuning notes and this month's
+   * cost. `sync: false` reads only: another computer's read (`automationInboxForComputer`) changes nothing here, and this
+   * computer's own reads and scheduler bring the bots' runs up to date.
+   */
+  automationInbox(options: { sync?: boolean } = {}): AutomationInbox {
     const runs = this.automationRuns
     if (!runs) throw new Error('The automations inbox is not available in this profile.')
-    this.syncBotRuns()
+    if (options.sync !== false) this.syncBotRuns()
     const inbox = runs.list()
     // A run's pull request is its thread's link, read now.
     const threads = new Map<string, Thread | undefined>()
@@ -2715,7 +2719,7 @@ export class MmsProfileServices {
    * notes and usage of automations it may see (`runSharedWithComputers`). The runs stay here; it resolves them here.
    */
   automationInboxForComputer(): AutomationInbox {
-    const inbox = this.automationInbox()
+    const inbox = this.automationInbox({ sync: false })
     const isPrivate = privateThreadOf(this.threads)
     const jobs = new Map(this.scheduled.listJobs().filter((job) => jobSharedWithComputers(job, isPrivate)).map((job) => [job.id, job]))
     const shared = new Set(jobs.keys())
@@ -2724,9 +2728,11 @@ export class MmsProfileServices {
     // Usage counts only the runs it may see; a note only when its run is one too (its text quotes that run's report).
     const byJob = store.monthUsage((run) => runSharedWithComputers(run, jobs.get(run.jobId), isPrivate))
     const tuning = inbox.tuning.filter((note) => noteSharedWithComputers(note, jobs.get(note.jobId), note.runId ? store.get(note.runId) : undefined, isPrivate))
+    // An automation made from a private chat keeps that chat here: neither the chat nor what "this" meant in it (`context`)
+    // goes to another computer. The rest of its entry does.
     const meta = inbox.meta.filter((entry) => shared.has(entry.jobId)).map((entry) => {
       if (!entry.originThreadId || !isPrivate(entry.originThreadId)) return entry
-      const { originThreadId: _private, ...rest } = entry
+      const { originThreadId: _private, context: _privateContext, ...rest } = entry
       return rest
     })
     const { undo, ...rest } = inbox

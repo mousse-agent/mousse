@@ -190,6 +190,13 @@ export interface ChatComposerProps {
   /** Why a pasted thread link may not go in this chat, else null; a refused paste is not inserted. */
   pastedThreadRefusal?: (threadId: string) => string | null
   enabledSkills: ComposerSkill[]
+  /** Why the skills cannot be listed now (another computer's, not read): the skills list says it instead of "No skills". */
+  skillsUnavailable?: string
+  /**
+   * Where the skills list's Settings link goes: this computer's Integrations by default. Null shows no link (a chat on
+   * another computer, whose skills no page here sets up).
+   */
+  onOpenSkillsSettings?: (() => void) | null
   /**
    * The model picker and context ring (see `ComposerFooter`). A thread's composer has them; a bot's
    * has none, as a bot picks its own model.
@@ -337,6 +344,8 @@ function isShown(input: HTMLElement | null): boolean {
   return !sideChat || sideChat.contains(document.activeElement)
 }
 
+const openIntegrations = () => openSettingsSection('integrations')
+
 function readCaret(node: HTMLTextAreaElement): number {
   return node.selectionStart === node.selectionEnd ? node.selectionStart : -1
 }
@@ -358,6 +367,8 @@ export function ChatComposer({
   pastedThreadRefusal,
   threadTagRefusal,
   enabledSkills,
+  skillsUnavailable,
+  onOpenSkillsSettings = openIntegrations,
   run,
   slashCommands = true,
   commandSuggestions,
@@ -1923,9 +1934,13 @@ export function ChatComposer({
             if (skill) applySkill(skill.id)
           }}
           emptyText={
-            enabledSkills.length === 0
-              ? <>No skills · <button type="button" className="composer-command-suggestion-empty-link" onClick={() => openSettingsSection('integrations')}>Settings</button></>
-              : 'No skills match that filter.'
+            skillsUnavailable
+              ? skillsUnavailable
+              : enabledSkills.length > 0
+                ? 'No skills match that filter.'
+                : onOpenSkillsSettings
+                  ? <>No skills · <button type="button" className="composer-command-suggestion-empty-link" onClick={onOpenSkillsSettings}>Settings</button></>
+                  : 'No skills'
           }
           registerRow={registerSuggestionRow}
         />

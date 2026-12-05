@@ -1213,6 +1213,13 @@ export interface OrchestratorResponse {
   heldByPause?: boolean
   /** With `queued`: the send's Steer (`OrchestratorSendRequest.steer`) was applied to the queued message by the service. */
   steerApplied?: boolean
+  /**
+   * With `queued`, from a computer whose Mousse takes no Steer with a send: the message went without it, and Send now on
+   * it was refused, for this reason. It waits in the queue.
+   */
+  steerRefused?: string
+  /** As `steerRefused`, but Send now got no answer: the message may have been sent now, or may still wait in the queue. */
+  steerUncertain?: true
   workflowRun?: import('./workflowChat').WorkflowChatRun
   /** Run Engine run created for this send (docs/run-engine/SPEC.md §6). */
   runId?: string

@@ -470,6 +470,39 @@ function automationsSummary(runs: BotRunItem[]): string {
  * closes it and the panel sets its width; on its own it has a Close.
  */
 export function BotAboutPanel({ bot, inPanel = false }: { bot: BotSummary; inPanel?: boolean }) {
+  // A bot of another computer this one can't set up (Use bot access there, or that computer away) is read, not changed.
+  const blocked = botSetupBlock(bot)
+  return blocked ? <BotAboutRead bot={bot} why={blocked} /> : <BotAboutFull bot={bot} inPanel={inPanel} />
+}
+
+/**
+ * About a bot of another computer that can't be set up from here: who it is, what it does now, and its instructions (what
+ * it was made to do), from what its computer lists, with why nothing can be changed. It reads nothing more from there.
+ */
+function BotAboutRead({ bot, why }: { bot: BotSummary; why: string }) {
+  const happy = useBotsStore((s) => s.happy[bot.id])
+  const now = useMinuteClock(true)
+  // Pick a model asked for its model rows: here there are none to show, only why.
+  useEffect(() => { if (useBotsStore.getState().aboutFocus) useBotsStore.setState({ aboutFocus: null }) }, [])
+  return <aside className="bot-about settings-scope is-in-panel" aria-label={`About ${bot.name}`}>
+    <div className="bot-about-scroll">
+      <header className="bot-about-head">
+        <BotFace look={bot.look} state={botFaceState(bot, happy)} away={Boolean(bot.lives?.offline)} size={76} view="full" />
+        <div className="bot-about-id">
+          <div className="bot-about-name"><h2>{bot.name}</h2></div>
+          <p className="bot-about-doing" title={doingText(bot, now)}>{doingText(bot, now)}</p>
+        </div>
+      </header>
+      {bot.description.trim() ? <section className="bot-about-read" aria-label="Instructions">
+        <h3 className="bot-about-fold-title">Instructions</h3>
+        <p className="bot-about-description">{bot.description.trim()}</p>
+      </section> : null}
+      <p className="bot-about-empty bot-about-why">{why}</p>
+    </div>
+  </aside>
+}
+
+function BotAboutFull({ bot, inPanel }: { bot: BotSummary; inPanel: boolean }) {
   const detail = useBotsStore((s) => s.details[bot.id])
   const happy = useBotsStore((s) => s.happy[bot.id])
   const profileId = useAppStore((s) => s.profileId)

@@ -379,6 +379,8 @@ export function validateRemoteBotParams(method: RemoteBotMethod, value: unknown)
       // (version 4); a message from the window that holds its chat grant carries its run token, with that mark only.
       if (p.offers !== undefined) ok(isOffersTaken(p.offers))
       if (p.run !== undefined) ok(p.offers === BOT_OFFERS_REPORTED && isRunToken(p.run))
+      // A voice chat's message (version 5).
+      if (p.spoken !== undefined) ok(p.spoken === true)
       break
     }
     // What became of an offer, from the computer it is for (its router, never a window).
@@ -1465,6 +1467,7 @@ export function remoteBotMethods(options: {
           ...(files.length ? { attachments: files } : {}),
           clientRequestId: p.clientRequestId as string,
           ...(typeof p.replyTo === 'string' ? { replyTo: p.replyTo } : {}),
+          ...(p.spoken === true ? { spoken: true as const } : {}),
           // The device it came from: a message still queued when the device loses the bot is not delivered. One whose
           // router said it takes offered messages: a turn it starts may offer it one (`bot_offer`), carrying back the
           // run token of a message from the window that holds that chat's grant.
