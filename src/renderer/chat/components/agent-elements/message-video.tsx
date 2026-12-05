@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type DragEventHandler, type SyntheticEvent } from "react";
+import { useEffect, useRef, useState, type DragEventHandler, type ReactNode, type SyntheticEvent } from "react";
 import { createPortal } from "react-dom";
 import { isQualifiedId } from "../../../../shared/threadRef";
 import { fileNameOf } from "../../../components/bots/imageSources";
@@ -176,17 +176,22 @@ export function MessageVideoModal({ video, threadId, onClose }: {
   );
 }
 
-export function VideoPlayerModal({ filename, url, failure, onClose, onOpenInFiles }: {
+export function VideoPlayerModal({ filename, url, failure, notice, footer, onClose, onOpenInFiles }: {
   filename: string;
   url: string | null | undefined;
   /** What to say when it can't be opened or played, in place of the plain notice. */
   failure?: string;
+  /** Actions under the player (Save as… of a file of another computer's thread). */
+  /** A line above the player (a handed file that changed since it was handed over). */
+  notice?: string;
+  footer?: ReactNode;
   onClose: () => void;
   onOpenInFiles?: () => void;
 }) {
   const [failed, setFailed] = useState(false);
   return createPortal(
-    <Modal open title={filename} className="chat-video-modal" onClose={onClose}>
+    <Modal open title={filename} className="chat-video-modal" onClose={onClose} footer={footer}>
+      {notice && <p className="handed-file-viewer-state">{notice}</p>}
       {failed || url === null ? (
         <div className="chat-video-status">
           <p role="status">{failure || "This video couldn’t be played."}</p>

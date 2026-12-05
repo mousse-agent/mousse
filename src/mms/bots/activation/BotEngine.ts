@@ -368,6 +368,17 @@ export class BotEngineError extends Error {
   }
 }
 
+/**
+ * `BotChatService.create` refused a model pick before anything of the bot existed (no id, name, device choice or
+ * registry yet): a certain refusal, which `bots.create` from another computer passes on as such, also to a repeat with
+ * the same request id. Its code and words are `model_unavailable`'s, as for any other refusal of a pick.
+ */
+export class BotCreateModelRefused extends BotEngineError {
+  constructor(message: string) {
+    super('model_unavailable', message)
+  }
+}
+
 /** A file access change refused before its setting and ask were committed. */
 export class BotFileAccessRefusal extends BotEngineError {
   declare readonly code: keyof typeof BOT_FILE_ACCESS_REFUSALS

@@ -32,7 +32,7 @@ import type { ChatImageAttachment } from '../../../shared/types'
 import { BOT_CHAT_ATTACHMENT_TOOL } from '../../../shared/bots/personal/catalogue'
 import { botPickProviderOptions, type LlmProviderOption } from '../../../shared/settings'
 import { copyBotAttachments, removeBotAttachments, type SavedBotAttachment } from './attachments'
-import { BotEngineError, memoryLaneOf, type BotEngine } from '../activation/BotEngine'
+import { BotCreateModelRefused, BotEngineError, memoryLaneOf, type BotEngine } from '../activation/BotEngine'
 import type { BotMemoryAdmin } from '../seams'
 import type { BotQuestionRow, BotStore } from '../store/BotStore'
 import type { BotDeviceAccessStore } from '../definitions/BotDeviceAccessStore'
@@ -639,23 +639,30 @@ export class BotChatService {
       await this.engine.finishCreation(key)
       return { bot: this.summaryOf(created.botId) }
     }
+    // Every pick is checked here, before anything of the bot exists: one not offered now is `BotCreateModelRefused`.
     let slots: BotModelSlots = { ...UNPICKED_SLOTS }
     const picked = input.model?.trim() || undefined
     if (input.slots) {
       if (!BOT_MODEL_SLOT_KEYS.every((row) => isPinned(input.slots![row]))) throw new BotEngineError('invalid_params', 'Pick a model for Talk and for Work.')
       const options = await this.pickableOptions().catch(() => [])
       slots = { ...UNPICKED_SLOTS }
-      for (const row of BOT_MODEL_SLOT_KEYS) slots[row] = this.offeredPick(options, input.slots[row]!)
+      for (const row of BOT_MODEL_SLOT_KEYS) {
+        const option = offeredOption(options, input.slots[row]!)
+        if (!option) throw new BotCreateModelRefused(MODEL_UNAVAILABLE_TEXT)
+        slots[row] = stampedPick(option, input.slots[row]!.effort)
+      }
     } else if (picked) {
       const option = optionByName(picked, await this.pickableOptions().catch(() => []))
-      if (!option) throw new BotEngineError('model_unavailable', MODEL_UNAVAILABLE_TEXT)
+      if (!option) throw new BotCreateModelRefused(MODEL_UNAVAILABLE_TEXT)
       slots = slotsAllOn(stampedPick(option))
     }
     // The Images row (#1088), when New bot picked one: offered now, or the create is refused like a row's pick.
     let image: BotModelPick | undefined
     if (input.image) {
-      if (!this.options.images || !isPinned(input.image)) throw new BotEngineError('model_unavailable', MODEL_UNAVAILABLE_TEXT)
-      image = stampedImagePick(await this.options.images.options().catch(() => []), input.image)
+      const pick = input.image
+      const offered = this.options.images && isPinned(pick) ? await this.options.images.options().catch(() => []) : []
+      if (!offered.some((entry) => entry.instanceId === pick.instanceId && entry.model === pick.model)) throw new BotCreateModelRefused(MODEL_UNAVAILABLE_TEXT)
+      image = stampedImagePick(offered, pick)
     }
     const botId = `bot-${randomUUID().replaceAll('-', '').slice(0, 12)}`
     const named = given ? { name: given, chosen: true } : await this.nameFor(botId, description, slots.talk)

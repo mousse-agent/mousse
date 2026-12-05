@@ -9,6 +9,12 @@ import { useComputersStore } from '../../src/renderer/lib/computers'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
+// The code editor a text file opens in, as far as jsdom can show it: the text it is given.
+vi.mock('@monaco-editor/react', async () => {
+  const { createElement: h } = await import('react')
+  return { default: (props: { value?: string }) => h('div', { 'data-editor': '' }, props.value) }
+})
+
 /**
  * A file a message attached in a thread of another computer, kept in that thread's attachment folder there: the
  * window copies it here and plays or opens the copy, instead of asking that computer's Files, which reads only the
@@ -124,7 +130,7 @@ describe('another attached file of another computer’s thread', () => {
     window.removeEventListener('mousse:open-file', opened)
     expect(opened).not.toHaveBeenCalled()
     expect(attachedFile).toHaveBeenCalledWith(REMOTE, NOTES)
-    expect(document.querySelector('[role="dialog"]')?.textContent).toContain('meeting notes')
+    await vi.waitFor(() => expect(document.querySelector('[role="dialog"] [data-editor]')?.textContent).toBe('meeting notes'))
   })
 
   it('says it is no longer on that computer when it is gone', async () => {
