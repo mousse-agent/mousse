@@ -52,7 +52,14 @@ export function validateStagedQuickAction(input: Record<string, unknown>): strin
 export type QuickActionPlace = { project: string } | void
 
 export class QuickActionTools {
-  constructor(private publishCreated: (action: CreatedQuickAction, threadId?: string) => QuickActionPlace) {}
+  /**
+   * `projectOf`: the name of the project a thread's new action would go to, or undefined when it would go to this
+   * computer's windows. Read before the call to say so in its ask, and to ask unless the run has Full access.
+   */
+  constructor(
+    private publishCreated: (action: CreatedQuickAction, threadId?: string) => QuickActionPlace,
+    readonly projectOf: (threadId: string) => string | undefined = () => undefined
+  ) {}
 
   getToolDefinitions(): Tool[] {
     return [
@@ -87,7 +94,7 @@ export class QuickActionTools {
   /**
    * Creates the quick action. Whether to ask first is decided before this runs, by the run's permission mode (or a
    * personal bot's grant). `signal`: the call was abandoned (its turn stopped, its request closed); nothing is created after it.
-   * `threadId`: the calling thread, whose project gets the action.
+   * `threadId`: the calling thread, whose project gets the action; absent, the action goes to this computer's windows.
    */
   async execute(
     name: string,
@@ -121,7 +128,8 @@ export class QuickActionTools {
         text:
           `Quick action created: "${created.label}" (${describeQuickActionKind(created.kind)}). ` +
           (place
-            ? `It is now available in the Actions list of the project "${place.project}", in the side card of its threads.`
+            ? `It is now in the Actions list of the project "${place.project}" on every computer that has this project, ` +
+              `in the side card of its threads, and runs on whichever of them it is pressed.`
             : `It is now available in the thread side card's Actions list.`),
         isError: false
       }

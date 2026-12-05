@@ -6,7 +6,10 @@ import { disabledInSettings, plainSchema, truncateForDisplay, type MousseTool } 
 
 /**
  * Agent-created quick actions: a button in the owner's Actions list. Adding one is an edit to Mousse's settings, so it asks
- * first unless the run's permission mode allows edits, as any other edit does.
+ * first unless the run's permission mode allows edits, as any other edit does. One that goes to the thread's project shows
+ * on every computer that has the project and runs there when pressed: it asks unless the run has Full access, and its ask
+ * names the project. A personal bot's call, which its owner's grant answers without asking, never goes to a project: it
+ * adds the button to this computer's windows, as the grant says.
  */
 export function quickActionTools(host: AppToolHost): MousseTool[] {
   const definitions = new QuickActionTools(() => undefined).getToolDefinitions()
@@ -18,13 +21,17 @@ export function quickActionTools(host: AppToolHost): MousseTool[] {
     access: 'changesSettings',
     class: 'mutation',
     permissionKey: PERMISSION_KEYS.mousseQuickAction,
-    approvalPrompt: (args) => {
+    approvalPrompt: (args, caller) => {
       const kind = args.kind === 'send-current' || args.kind === 'send-new-chat' || args.kind === 'bash' ? args.kind : undefined
       const payload = typeof args.payload === 'string' ? args.payload : ''
       const label = typeof args.label === 'string' ? args.label.trim() : ''
-      return `Allow the agent to add the quick action "${label}"${kind ? ` (${describeQuickActionKind(kind)})` : ''}? `
+      const project = host.quickActions?.projectOf(caller.threadId)
+      return `Allow the agent to add the quick action "${label}"${kind ? ` (${describeQuickActionKind(kind)})` : ''}`
+        + (project ? ` to the project "${project}"? It will show in the project's Actions list on every computer that has this project, and runs on whichever of them it is pressed. ` : '? ')
         + `Content: ${kind === 'bash' ? `$ ${payload}` : payload}`.slice(0, 600)
     },
+    // Shared with every computer that has the project: only Full access adds it without asking.
+    runsWithoutAsking: (_args, turn) => (!turn.bot && host.quickActions?.projectOf(turn.threadId) ? 'full' : 'edit'),
     // A personal bot's owner allowed "add quick actions" once: the registry holds every call of a bot's turn to that grant,
     // and nothing asks again.
     botGrantAnswers: true,
@@ -44,7 +51,7 @@ export function quickActionTools(host: AppToolHost): MousseTool[] {
         response: JSON.stringify(args, null, 2)
       }, 'start')
       ctx.markEffect?.()
-      const result = await quickActions.execute(tool.name, args, ctx.signal, ctx.caller.threadId)
+      const result = await quickActions.execute(tool.name, args, ctx.signal, ctx.turn.bot ? undefined : ctx.caller.threadId)
       ctx.timeline?.record({
         kind: 'build_tool_result',
         title: `Quick action ${tool.name}`,

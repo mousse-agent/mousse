@@ -238,6 +238,7 @@ import {
   type OrchestratorContextUsageInput,
   type OrchestratorResponse,
   type OrchestratorSendInput,
+  type Project,
   type PendingUserQuestions,
   type QueuedMessage,
   type QueuedMessageWait,
@@ -5453,8 +5454,7 @@ export class OrchestratorService extends EventEmitter {
    * With no project: this computer's windows, which add it to their own list.
    */
   private placeQuickAction(action: CreatedQuickAction, threadId?: string): QuickActionPlace {
-    const projectId = threadId ? this.threadStore?.getThread(threadId)?.projectId : undefined
-    const project = projectId ? this.projectManager?.getProject(projectId) : undefined
+    const project = threadId ? this.quickActionProject(threadId) : undefined
     if (!project || !this.projectManager) {
       this.emit('quick-action-created', action)
       return
@@ -5463,6 +5463,12 @@ export class OrchestratorService extends EventEmitter {
     this.projectManager.changeQuickAction(project.id, { op: 'save', action: { id, label, kind, payload, createdAt, updatedAt } })
     this.emit('project-quick-actions-changed', { projectId: project.id })
     return { project: project.name }
+  }
+
+  /** The project a thread's new quick action goes to (`placeQuickAction`): the thread's own, when this computer has it. */
+  private quickActionProject(threadId: string): Project | undefined {
+    const projectId = this.threadStore?.getThread(threadId)?.projectId
+    return projectId ? this.projectManager?.getProject(projectId) : undefined
   }
 
   /**
@@ -5502,7 +5508,10 @@ export class OrchestratorService extends EventEmitter {
       browserRuntime: () => this.browserRuntime,
       skills: () => this.skillsRegistry,
       skillSettings: () => this.settingsStore.get().integrations.skills,
-      quickActions: new QuickActionTools((action, threadId) => this.placeQuickAction(action, threadId)),
+      quickActions: new QuickActionTools(
+        (action, threadId) => this.placeQuickAction(action, threadId),
+        (threadId) => this.quickActionProject(threadId)?.name
+      ),
       running: (turn) => this.runningText(turn, 'list'),
       monitors: () => this.monitors ?? undefined,
       threadWakes: () => this.threadWakes ?? undefined,
