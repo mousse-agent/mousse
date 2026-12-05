@@ -372,13 +372,13 @@ describe('a bot uses what a thread\'s agent can', () => {
   })
 
   describe('quick actions and dropped thread task tools', () => {
-    it("adds a quick action without asking, to its owner's windows here even when its thread has a project", async () => {
-      // The grant covers a button for its owner on this computer, not one shared with every computer that has a project.
+    it("adds a quick action without asking, to its thread's project as any agent does", async () => {
+      // As for any agent: a thread in a project adds the button to that project's Actions.
       const created = vi.fn()
       const { call, asked } = await world({ host: { quickActions: new QuickActionTools(created, () => 'web-app') } })
       expect(await call('create_quick_action', { label: 'Run tests', kind: 'send-current', payload: 'Run the tests.' })).toMatchObject({ error: false, text: expect.stringMatching(/Quick action created/) })
       expect(asked).toEqual([])
-      expect(created).toHaveBeenCalledWith(expect.objectContaining({ label: 'Run tests' }), undefined)
+      expect(created).toHaveBeenCalledWith(expect.objectContaining({ label: 'Run tests' }), 'work')
     })
 
     it('refuses task_create, task_list, and task_update on personal bots', async () => {

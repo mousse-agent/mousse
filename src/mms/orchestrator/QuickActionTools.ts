@@ -54,7 +54,7 @@ export type QuickActionPlace = { project: string } | void
 export class QuickActionTools {
   /**
    * `projectOf`: the name of the project a thread's new action would go to, or undefined when it would go to this
-   * computer's windows. Read before the call to say so in its ask, and to ask unless the run has Full access.
+   * computer's windows. Read before the call, so its ask says where the action goes.
    */
   constructor(
     private publishCreated: (action: CreatedQuickAction, threadId?: string) => QuickActionPlace,

@@ -71,14 +71,13 @@ describe('create_quick_action follows the permission mode', () => {
     expect(made).toHaveLength(created ? 1 : 0)
     expect(outcome.isError === true).toBe(!created)
   })
-
-  // One that goes to the thread's project shows on every computer that has the project: only Full access adds it unasked,
-  // and the ask names the project and says where it shows.
+  // One that goes to the thread's project asks exactly as any other (the permission mode decides); its ask and its result
+  // name the project and say it shows on every computer that has the project.
   it.each([
-    { mode: 'accept_edits' as const, answer: 'allow' as const, asked: true, created: true },
-    { mode: 'accept_edits' as const, answer: 'reject' as const, asked: true, created: false },
+    { mode: 'accept_edits' as const, answer: undefined, asked: false, created: true },
+    { mode: 'full' as const, answer: undefined, asked: false, created: true },
     { mode: 'ask' as const, answer: 'allow' as const, asked: true, created: true },
-    { mode: 'full' as const, answer: undefined, asked: false, created: true }
+    { mode: 'ask' as const, answer: 'reject' as const, asked: true, created: false }
   ])("to the thread's project, $mode, answer $answer: asked $asked, created $created", async ({ mode, answer, asked, created }) => {
     const placed: Array<string | undefined> = []
     const prompts: string[] = []
