@@ -113,7 +113,7 @@
         "tests/renderer/newBotDialog.test.ts"
       ],
       "claimedAt": "2026-12-05T11:49:42.319Z",
-      "expiresAt": "2026-12-05T13:49:42.319Z"
+      "expiresAt": "2026-12-05T13:51:40.621Z"
     },
     {
       "task": "notify-parent-of-remote-quota-pause",
