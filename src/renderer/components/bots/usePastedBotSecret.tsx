@@ -27,14 +27,18 @@ export function usePastedBotSecret(bot: BotSummary, storedDraft: string) {
   const save=async()=>{
     if(!shape || privateBotDraft(bot.id).busy) return
     const value=draft.slice(shape.start,shape.end)
+    // An answer that comes after a profile switch belongs to the profile left: nothing of it is kept.
+    const profile=useBotsStore.getState().profileId
+    const current=()=>useBotsStore.getState().profileId===profile
     updatePrivateBotDraft(bot.id,{busy:true,error:undefined})
     try {
       const name=lives
         ? (await botsClient().shareSecrets(bot.id,{fields:[{name:shape.name,value:pastedSecretValue(value)}],expiry:keep==='saved'?'never':'1d',singleUse:false})).names[0]??shape.name
         : (await window.mousse.platformRequest.request<{name:string}>('secrets.keepPasted',{botId:bot.id,value,keep})).name
       // Even an unmounted bot's answer updates its retained draft and announces the granted name on return.
-      savedPrivateBotDraft(bot.id,value,name)
+      if(current()) savedPrivateBotDraft(bot.id,value,name,keep)
     } catch (failure) {
+      if(!current()) return
       const error=failure && typeof failure==='object' ? failure as {code?:unknown;message?:unknown} : undefined
       const message=typeof error?.message==='string'?error.message:''
       const safe=message && !message.includes(pastedSecretValue(value)) && !pastedSecretShape(message)
@@ -42,7 +46,7 @@ export function usePastedBotSecret(bot: BotSummary, storedDraft: string) {
         ? `${bot.name} can't keep secrets yet; remove it before sending.`
         : safe ? message : "Couldn't keep it. Nothing was saved."})
     }
-    finally { updatePrivateBotDraft(bot.id,{busy:false}) }
+    finally { if(current()) updatePrivateBotDraft(bot.id,{busy:false}) }
   }
   const beforeSend=()=>{
     const current=privateBotDraft(bot.id)

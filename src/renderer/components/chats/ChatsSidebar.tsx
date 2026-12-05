@@ -60,7 +60,7 @@ function BotRow({ bot, marks, active, happyUntil, stale = false, onOpen, onMenu 
   // One whose computer's list could not be read just now: faded, its state as last known.
   const line = away ? { tone: 'idle' as const, text: 'Offline', resting: true } : stale ? { tone: 'idle' as const, text: 'Last known', resting: true } : botRowLine(bot)
   const replyPreviews = useReplyPreviews()
-  const preview = line.resting && replyPreviews && !away ? bot.lastReply : undefined
+  const preview = line.resting && replyPreviews && !away && !stale ? bot.lastReply : undefined
   const time = bot.last ? formatMessageTime(bot.last.at) : undefined
   const unread = active ? 0 : bot.unread
   const markedUnread = !active && !unread && Boolean(marks.unread)

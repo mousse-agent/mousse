@@ -15,6 +15,7 @@ import { fakeBots, installPreload, message, summary, type FakeBots } from './fak
 import { MAX_REMOTE_BOT_CHAT_BYTES } from '../../src/shared/bots/personal/methods'
 import { MESSAGE_TOO_LONG } from '../../src/renderer/lib/composerFilePaths'
 import { pictureFailure, pictureFailureLine } from '../../src/renderer/lib/pictureLoad'
+import { setReplyPreviews } from '../../src/renderer/lib/replyPreviewSetting'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -33,6 +34,7 @@ const ChatWorkspace = () => createElement(Fragment, null, createElement(ChatPane
 const { useChatsStore } = await import('../../src/renderer/stores/chatsStore')
 const { setBotsClient, useBotsStore } = await import('../../src/renderer/stores/botsStore')
 const { clearBotLiveReplies } = await import('../../src/renderer/stores/botLiveReplies')
+const { privateBotDraft } = await import('../../src/renderer/components/bots/privateBotDrafts')
 
 let root: Root
 let host: HTMLElement
@@ -129,18 +131,36 @@ describe('one Bots list', () => {
     ['is a method this service does not know (older, or restarting)', refused('method_not_found'), 'Mousse here can’t list bots of other computers right now.'],
     ['comes from a service whose Bridge is not running', noBridge, 'Other computers aren’t connected right now.']
   ])('keeps the other computers\' bots it listed as last known, and says why, when their list %s', async (_, answer, why) => {
+    // With reply previews on, an idle row shows its latest reply; a row kept as last known says so instead.
+    setReplyPreviews(true)
+    try {
+      await show([local, remote({ lastReply: 'Sorted 12 emails.' })])
+      vi.mocked(fake.client.remoteList).mockImplementationOnce(answer)
+      await act(async () => useBotsStore.getState().refresh())
+      expect(rows().map((element) => element.getAttribute('aria-label'))).toEqual(['Message Inbox helper', 'Message Desk helper'])
+      expect(notice()?.textContent).toBe(`${why} Showing their bots as last known.`)
+      expect(row('Inbox helper').getAttribute('data-stale')).toBe('true')
+      expect(row('Inbox helper').querySelector('.bot-row-state')?.textContent).toBe('Last known')
+      expect(row('Desk helper').hasAttribute('data-stale')).toBe(false)
+      // Listed again: the notice goes, and the row shows its latest reply again.
+      await act(async () => useBotsStore.getState().refresh())
+      expect(notice()).toBeNull()
+      expect(row('Inbox helper').hasAttribute('data-stale')).toBe(false)
+      expect(row('Inbox helper').querySelector('.bot-row-state')?.textContent).toBe('Sorted 12 emails.')
+    } finally {
+      act(() => setReplyPreviews(false))
+    }
+  })
+
+  it('drops the notice with the other profile\'s bots on a profile switch', async () => {
     await show([local, remote()])
-    vi.mocked(fake.client.remoteList).mockImplementationOnce(answer)
+    vi.mocked(fake.client.remoteList).mockImplementationOnce(refused('internal'))
     await act(async () => useBotsStore.getState().refresh())
-    expect(rows().map((element) => element.getAttribute('aria-label'))).toEqual(['Message Inbox helper', 'Message Desk helper'])
-    expect(notice()?.textContent).toBe(`${why} Showing their bots as last known.`)
-    expect(row('Inbox helper').getAttribute('data-stale')).toBe('true')
-    expect(row('Inbox helper').querySelector('[data-tone]')?.textContent).toBe('Last known')
-    expect(row('Desk helper').hasAttribute('data-stale')).toBe(false)
-    // Listed again: the notice goes, and the row shows its state.
-    await act(async () => useBotsStore.getState().refresh())
-    expect(notice()).toBeNull()
-    expect(row('Inbox helper').hasAttribute('data-stale')).toBe(false)
+    expect(useBotsStore.getState().remoteListProblem).toBeDefined()
+    // The new profile's list is still on its way: nothing of the one left says it failed.
+    vi.mocked(fake.client.list).mockImplementationOnce(() => new Promise(() => {}))
+    await act(async () => useBotsStore.getState().activate('p2'))
+    expect(useBotsStore.getState().remoteListProblem).toBeUndefined()
   })
 
   it.each([
@@ -453,6 +473,21 @@ describe('the chat of a bot of another computer', () => {
     await settle()
     const sent = fake.calls.find(([name]) => name === 'send')!
     expect(sent[2]).toBe('Use the secret OPENAI_API_KEY please')
+  })
+
+  it('keeps nothing of a key whose keeping is answered after a profile switch', async () => {
+    const key = 'sk-E5SyntheticKeyForTestsOnly123456AAAAAAAAAAAAAAAA'
+    let answer: (share: unknown) => void = () => {}
+    vi.mocked(fake.client.shareSecrets).mockImplementationOnce(() => new Promise((resolve) => { answer = resolve as never }))
+    await open(remote())
+    await type(box()!, `Use ${key} please`)
+    await click(button('Keep as secret'))
+    await act(async () => useBotsStore.getState().activate('p2'))
+    await act(async () => answer({ shareId: 'share-1', threadId: 't', names: ['OPENAI_API_KEY'], createdAt: AT, botId: 'n_laptop:b_inbox', state: 'saved' }))
+    await settle()
+    expect(privateBotDraft('n_laptop:b_inbox')).toMatchObject({ saved: [], busy: false })
+    expect(privateBotDraft('n_laptop:b_inbox').notice).toBeUndefined()
+    expect(useBotsStore.getState().drafts['n_laptop:b_inbox']).toBeUndefined()
   })
 
   it('sends a pasted key as text only once asked to', async () => {
