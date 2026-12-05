@@ -229,6 +229,8 @@ describe('the routed method table', () => {
       .map(([method]) => method)
       .sort()
     expect(terminals).toEqual([
+      // An agent's terminal_read there (#2202): a read, behind the switch like every other.
+      'pty.agentRead',
       'pty.bot.create',
       'pty.bot.isAlive',
       'pty.bot.kill',
@@ -286,6 +288,7 @@ describe('the routed method table', () => {
   it('lets only the rows that carry large values stage them, and never a key the row lacks', () => {
     const staging = Object.entries(ROUTED_METHODS).filter(([, row]) => row.stageable)
     expect(staging.map(([method]) => method).sort()).toEqual([
+      'browser.view.files',
       'files.save',
       'files.write',
       'orchestrator.answerQuestions',

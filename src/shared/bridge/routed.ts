@@ -531,6 +531,9 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
     required: ['ptyId'],
     owned: { ptyId: 'pty' }
   }),
+  // An agent's `terminal_read` of a thread there: the owner lists the thread's terminals and cuts one's page as its own
+  // tool does, with its own secrets hidden, so only that page crosses. Behind the terminal switch, as every output read.
+  'pty.agentRead': read('thread', ['threadId', 'terminalId', 'lines', 'before'], { terminal: true }),
   'pty.bot.isAlive': read('bot', ['botId', 'ptyId'], { terminal: true, required: ['botId', 'ptyId'], owned: { ptyId: 'pty' } }),
   'pty.bot.outputSince': read('bot', ['botId', 'ptyId', 'afterSequence'], {
     terminal: true,
@@ -900,6 +903,15 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   // browser applies once (`WatchedBrowser.send`).
   'browser.view.hold': write('thread', ['threadId', 'viewId', 'request'], { via: 'domain', durable: false, live: true, required: ['viewId', 'request'] }),
   'browser.view.send': write('thread', ['threadId', 'viewId', 'holdId', 'inputs'], { via: 'domain', durable: false, live: true, required: ['viewId', 'holdId', 'inputs'] }),
+  // The files a person chose in the calling computer's own file dialog for the page's file picker, under the device's
+  // hold: sent as a message's `files` are (staged when large, the same limits and types), kept in the thread's attachment
+  // folder, and answered with a one-time token for that hold. It writes files, so it goes through the ledger. It starts
+  // at version 2 so that, like every staged row, an owner at version 1 is never sent `stagedValues`.
+  'browser.view.files': write('thread', ['threadId', 'viewId', 'holdId', ROUTED_FILES_KEY, ROUTED_STAGED_KEY], {
+    via: 'domain',
+    required: ['viewId', 'holdId', ROUTED_FILES_KEY],
+    ...staging([ROUTED_FILES_KEY])
+  }),
   // A bot's terminal (`shared/bots/personal/terminal.ts`): a shell in the bot's files folder here, which the owner
   // resolves and makes itself. The caller names the bot and nothing else about where or how it runs: no folder,
   // command, shell arguments or variables. The rest is a thread's terminal's, held to the bot's terminals instead of a
@@ -1486,6 +1498,11 @@ export const ROUTED_LOCAL_METHODS: readonly RoutedLocalRule[] = [
     methods: ['threads.focus'],
     reason:
       'A window asks its own daemon to keep a thread of another computer in view; the router answers it.'
+  },
+  {
+    methods: ['computers.threadFiles'],
+    reason:
+      'A window asks its own computer what a message to a thread of another computer may carry as files; the router answers it from that computer\'s versions.'
   },
   {
     methods: ['pty.detach'],
