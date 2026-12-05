@@ -63,9 +63,14 @@ function stillShownAndGone(threadId: string): boolean {
 
 /**
  * Leaves `threadId` when the window still shows it and the service says it is gone. `stays`: the service still has
- * it (a refused delete put it back), or the window moved on. `unknown`: the service could not say yet.
+ * it (a refused delete put it back), the window moved on, or `live` turned false while the service was asked (the
+ * watcher that asked was stopped, and its answer no longer decides anything). `unknown`: the service could not say yet.
  */
-export async function leaveDeletedThread(threadId: string, deps: LeaveDeletedThreadDeps = defaultDeps): Promise<'left' | 'stays' | 'unknown'> {
+export async function leaveDeletedThread(
+  threadId: string,
+  deps: LeaveDeletedThreadDeps = defaultDeps,
+  live: () => boolean = () => true
+): Promise<'left' | 'stays' | 'unknown'> {
   const profileId = useAppStore.getState().profileId
   let thread: Thread | null
   try {
@@ -73,6 +78,7 @@ export async function leaveDeletedThread(threadId: string, deps: LeaveDeletedThr
   } catch {
     return 'unknown'
   }
+  if (!live()) return 'stays'
   const current = useAppStore.getState()
   if (thread || current.profileId !== profileId || current.threads.some((entry) => entry.id === threadId)) return 'stays'
   current.forgetThreadPanel(threadId)
@@ -88,14 +94,15 @@ export const LEAVE_RETRY_DELAYS_MS: readonly number[] = [300, 600, 1_200, 2_400,
 
 /**
  * Watches the store's thread list: when the shown thread leaves it, the window leaves the thread, asking again while the
- * service cannot say yet. Returns the unsubscribe function.
+ * service cannot say yet. Returns the stop function: once called, nothing the watcher started moves the window, not
+ * even an answer that arrives later.
  */
 export function watchDeletedShownThread(deps: LeaveDeletedThreadDeps = defaultDeps, delays: readonly number[] = LEAVE_RETRY_DELAYS_MS): () => void {
   const leaving = new Set<string>()
   let stopped = false
   const leave = async (threadId: string): Promise<void> => {
     for (let attempt = 0; !stopped && stillShownAndGone(threadId); attempt++) {
-      if (await leaveDeletedThread(threadId, deps) !== 'unknown') return
+      if (await leaveDeletedThread(threadId, deps, () => !stopped) !== 'unknown') return
       if (attempt >= delays.length) return
       await new Promise((resolve) => setTimeout(resolve, delays[attempt]))
     }

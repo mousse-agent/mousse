@@ -156,6 +156,24 @@ describe('the window stays', () => {
     expect(useAppStore.getState().activeThreadId).toBe('fresh')
   })
 
+  it('once the watcher is stopped, even when the answer it was waiting for says the thread is gone', async () => {
+    windowShowing('a', [thread('a'), thread('b')])
+    useAppStore.getState().openSurfaceKind('pullRequest')
+    let answer: () => void = () => {}
+    api.get.mockImplementationOnce(() => new Promise((resolve) => { answer = () => resolve(null) }))
+    deleteInService('a')
+    await vi.waitFor(() => expect(api.get).toHaveBeenCalledWith('a'))
+    // The app cleans up (a reload, a profile switch) while the ask is out; the late "gone" decides nothing.
+    stop()
+    answer()
+    await settled()
+    await settled()
+    expect(useAppStore.getState().activeThreadId).toBe('a')
+    expect(useAppStore.getState().openedSurfaceKinds).toContain('pullRequest')
+    expect(api.select).not.toHaveBeenCalled()
+    expect(api.newChatAfterDelete).not.toHaveBeenCalled()
+  })
+
   it('where the person went meanwhile', async () => {
     windowShowing('a', [thread('a'), thread('b'), thread('c')])
     let answer: (value: unknown) => void = () => {}
@@ -195,6 +213,23 @@ describe('a thread of another computer', () => {
     await vi.waitFor(() => expect(api.get).toHaveBeenCalledTimes(5))
     await new Promise((resolve) => setTimeout(resolve, 40))
     expect(api.get).toHaveBeenCalledTimes(5)
+    expect(useAppStore.getState().activeThreadId).toBe(remote)
+    expect(api.select).not.toHaveBeenCalled()
+    expect(api.newChatAfterDelete).not.toHaveBeenCalled()
+  })
+
+  it('its delete there under way, then refused: the window stays on it', async () => {
+    windowShowing(remote, [thread(remote), thread('b')])
+    // That computer's answer while the delete is under way carries `deleting`, which main reads as an error.
+    deleting.add(remote)
+    deleteInService(remote)
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    expect(api.get).toHaveBeenCalledWith(remote)
+    // Refused: that computer has the thread again, and its next list brings the row back.
+    deleting.delete(remote)
+    service.set(remote, thread(remote))
+    useAppStore.getState().setThreads([...service.values()])
+    await new Promise((resolve) => setTimeout(resolve, 120))
     expect(useAppStore.getState().activeThreadId).toBe(remote)
     expect(api.select).not.toHaveBeenCalled()
     expect(api.newChatAfterDelete).not.toHaveBeenCalled()
