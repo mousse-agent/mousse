@@ -16,9 +16,9 @@
  * with why, so a new one has to be classified on purpose.
  */
 import { AsyncLocalStorage } from 'node:async_hooks'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import ts from 'typescript'
@@ -34,7 +34,8 @@ const electron = vi.hoisted(() => ({
   temp: ''
 }))
 
-const sender = { id: 1, isDestroyed: () => false, mainFrame: {} }
+// A window that stays open: what main listens for on it (closing, navigating) never happens.
+const sender = { id: 1, isDestroyed: () => false, mainFrame: {}, on() {}, once() {} }
 vi.mock('electron', () => ({
   ipcMain: { handle: (channel: string, handler: Handler) => { electron.handlers.set(channel, handler) }, removeHandler() {}, removeAllListeners() {}, on() {} },
   ipcRenderer: {
@@ -79,6 +80,7 @@ import { FILE_WORKSPACE_BINDING_CAPABILITY } from '../src/mms/protocol/types'
 import type { HandlerContext } from '../src/mms/protocol/handlers'
 import { localOnlyRefusal, type LocalOnlyRefusal } from '../src/shared/bridge/computerErrors'
 import { qualifyId } from '../src/shared/threadRef'
+import { routedVersions } from '../src/shared/bridge/routed'
 import { ToastHost, dismissToast } from '../src/renderer/components/ui/Toast'
 import { LOCAL_ONLY_REPEAT_MS, resetLocalOnlyRefusalsForTests, runWithToast, showLocalOnlyRefusal } from '../src/renderer/lib/actionToast'
 
@@ -120,17 +122,23 @@ const NOT_DRIVEN: Readonly<Record<string, string>> = {
 }
 
 /** Gaps this check found that are not fixed yet: each is a follow-up of #2202. Remove an entry once its API routes. */
-const KNOWN_GAPS: Readonly<Record<string, string>> = {
-  'browser.chooseViewFiles':
-    'A page in the watched browser of another computer’s thread asks for a file: the files go to browser.view.files, which stays on this computer, so the page never gets them.'
-}
+const KNOWN_GAPS: Readonly<Record<string, string>> = {}
+
+/** A file in the attachment folder of `thread-1` on the thread's computer. */
+const ATTACHED = '/tmp/mousse-attachments/thread-1/1a2b3c4d-notes.txt'
 
 /** Arguments for APIs the types alone do not give enough to reach the service with. */
 const ARGS: Readonly<Record<string, (thread: string) => unknown[]>> = {
   'threads.applySettings': (thread) => [thread, { permissionMode: 'default' }, 1],
   // An automation of another computer is named the way its threads are.
   'scheduled.update': (thread) => [qualifyId(NODE, 'job-1'), { threadId: thread }],
-  'browser.chooseViewFiles': (thread) => [{ threadId: thread, viewId: 'view-1', holdId: 'hold_1', multiple: false }]
+  'browser.chooseViewFiles': (thread) => [{ threadId: thread, viewId: 'view-1', holdId: 'hold_1', multiple: false }],
+  // A file in the thread's attachment folder there: main takes no other path for it.
+  'threads.attachedFile': (thread) => [thread, ATTACHED],
+  // Only a video streams.
+  'threads.attachedFileMedia': (thread) => [thread, '/tmp/mousse-attachments/thread-1/1a2b3c4d-clip.mp4'],
+  'threads.handedFileMedia': (thread) => [thread, 'message-1', 'file-1', '/work/clip.mp4'],
+  'threads.saveAttachedFile': (thread) => [thread, ATTACHED, 'notes.txt']
 }
 
 // ---------------------------------------------------------------------------------------------------------
@@ -223,6 +231,11 @@ const inert = (base: object = {}): object => new Proxy(base, {
   get: (target, key) => (key in target ? (target as Record<PropertyKey, unknown>)[key] : () => undefined)
 })
 const forwarded = (): void => { const call = forwarding.getStore(); if (call) call.forwarded = true }
+/** The routed rows the thread's computer takes: every one this computer has, unless a test says otherwise. */
+let advertised: Record<string, number> = routedVersions()
+/** The calls that reached the thread's computer, and what it answers them with. */
+const peerCalls: Array<{ node: string; method: string; params: unknown }> = []
+const PEER_REPLIES: Readonly<Record<string, unknown>> = { 'browser.view.files': { token: 'files_0123', count: 1 } }
 const router = new ThreadRouter({
   // Terminal output the router reads goes to this computer's windows as events.
   services: { events: { emit() {} } } as never,
@@ -234,9 +247,14 @@ const router = new ThreadRouter({
   hub: inert({ attach: async () => { forwarded(); throw new Error('This test attaches no streams.') } }) as never,
   signal: new AbortController().signal,
   client: {
-    call: async () => { forwarded(); return {} },
+    call: async (node: string, method: string, params: unknown) => {
+      forwarded()
+      peerCalls.push({ node, method, params })
+      return PEER_REPLIES[method] ?? {}
+    },
     openStream: async () => { forwarded(); throw new Error('This test opens no streams.') },
-    versionsOrRefusal: async () => { forwarded(); return {} }
+    // Asking which rows that computer takes is not reaching it with the call: only a call counts as routed.
+    versionsOrRefusal: async () => advertised
   } as never
 })
 /**
@@ -392,6 +410,32 @@ describe('window APIs that name a thread', () => {
         if (!known.has(path)) problems.push(`${path} in ${name} is not a window API that takes a thread any more. Remove it from ${THIS_FILE}.`)
     expect(problems).toEqual([])
   }, 60_000)
+})
+
+describe('files for a page in the browser of a thread on another computer', () => {
+  const ask = () => (api.browser as { chooseViewFiles(request: unknown): Promise<unknown> }).chooseViewFiles({ threadId: REMOTE, viewId: 'view-1', holdId: 'hold_1', multiple: false })
+
+  it('go there as names and bytes, and its token reaches the window', async () => {
+    peerCalls.length = 0
+    // The dialog picks this file (the electron stub above).
+    expect(await ask()).toEqual({ token: 'files_0123', count: 1 })
+    expect(peerCalls).toEqual([{
+      node: NODE,
+      method: 'browser.view.files',
+      params: { threadId: 'thread-1', viewId: 'view-1', holdId: 'hold_1', files: [{ name: basename(__filename), data: readFileSync(__filename).toString('base64') }] }
+    }])
+  })
+
+  it('to a computer whose Mousse takes none, say to update it there, and nothing goes', async () => {
+    peerCalls.length = 0
+    advertised = { 'browser.view.get': 1 }
+    try {
+      expect(await ask()).toEqual({ refused: 'Update Mousse on Studio PC to give its pages files.' })
+      expect(peerCalls).toEqual([])
+    } finally {
+      advertised = routedVersions()
+    }
+  })
 })
 
 describe('a refusal that names the computer', () => {
