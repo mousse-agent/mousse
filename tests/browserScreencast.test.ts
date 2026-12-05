@@ -157,6 +157,54 @@ describe('the pictures of a watched tab', () => {
     captures.dispose()
   })
 
+  it('a still taken while the page is being laid out at a new size places nothing, even when the size is already the new one', async () => {
+    let page = { width: 1280, height: 720, scale: 1, seq: 0 }
+    // Chromium's layout: it takes the new size only once the session has laid the page out.
+    let layout = { width: 1280, height: 720 }
+    const fake = fakeCdp({ layout: () => layout })
+    let release: (() => void) | undefined
+    let gated = false
+    const cdp: CdpTransport = {
+      ...fake.cdp,
+      async send<T>(method: string, params?: Record<string, unknown>, options?: { sessionId?: string; timeoutMs?: number }) {
+        if (method === 'Page.captureScreenshot' && !gated) {
+          gated = true
+          await new Promise<void>((resolve) => { release = resolve })
+        }
+        return fake.cdp.send<T>(method, params, options)
+      }
+    }
+    const captures = new ViewerCaptures(cdp, { behind: () => false, document: () => 'doc_a', page: () => page })
+    let seen: ViewerUpdate = await join(captures, TAB_A, 'w1', { maxWidth: 600 })
+    const first = ask(captures, TAB_A, 'w1', seen, { maxWidth: 600 })
+    fake.paint('cdp-a', 'WIDE')
+    seen = await after(first)
+    await vi.advanceTimersByTimeAsync(SETTLE_MS + 10)
+    expect(release).toBeDefined()
+    // The resize begins; the first still finishes, and more are taken, before the page is laid out again.
+    page = { width: 600, height: 1000, scale: 1, seq: 1 }
+    captures.pageResizing()
+    release!()
+    const pictures: NonNullable<ViewerUpdate['picture']>[] = []
+    const watch = async (ticks: number) => {
+      for (let tick = 0; tick < ticks; tick += 1) {
+        const answered = await after(ask(captures, TAB_A, 'w1', seen, { maxWidth: 600, waitMs: 100 }), 150)
+        if (answered.picture) pictures.push(answered.picture)
+        seen = answered
+      }
+    }
+    await watch(20)
+    // Nothing taken while the page had its old layout places a click.
+    expect(pictures.length).toBeGreaterThan(0)
+    for (const picture of pictures) expect(picture.spot?.sizeSeq, JSON.stringify(picture.viewport)).toBe(-1)
+    layout = { width: 600, height: 1000 }
+    captures.pageResized()
+    await watch(20)
+    expect(pictures.at(-1)).toMatchObject({ sharp: true, viewport: { width: 600, height: 1000 }, spot: { sizeSeq: 1 } })
+    for (const picture of pictures) if (picture.spot?.sizeSeq === 1) expect(picture.viewport).toEqual({ width: 600, height: 1000 })
+    captures.dispose()
+  })
+
   it('a picture Chromium paints in another shape than the page is never shown stretched: a still at the page’s shape is', async () => {
     /** The start of a JPEG of this size, as Chromium's pictures begin (its frame header names its size). */
     const jpeg = (width: number, height: number) => Buffer.from([0xff, 0xd8, 0xff, 0xc0, 0x00, 0x11, 0x08, height >> 8, height & 255, width >> 8, width & 255, 0x03, 0x01, 0x22, 0x00, 0x02, 0x11, 0x01, 0x03, 0x11, 0x01]).toString('base64')

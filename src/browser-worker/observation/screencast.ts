@@ -276,6 +276,8 @@ export class ViewerCaptures {
   private readonly leaseMs: number
   private sweep: ReturnType<typeof setInterval> | undefined
   private disposed = false
+  /** Resizes the session has begun and not yet finished: a still taken meanwhile may show the old layout. */
+  private resizing = 0
   /** Counts the reads of a picture's scroll and grid (`place`). */
   private placings = 0
   /** One counter for every capture's pictures and states, so numbers never go back when a capture starts again. */
@@ -418,6 +420,7 @@ export class ViewerCaptures {
 
   /** The session is laying its pages out at a new size: pictures painted meanwhile place nothing ('pageResized' follows). */
   pageResizing(): void {
+    this.resizing += 1
     for (const capture of this.captures.values()) {
       capture.resizedUnseen = true
       capture.shapeUnsure = true
@@ -429,6 +432,7 @@ export class ViewerCaptures {
    * still follows soon in case the page paints nothing by itself; pictures from before it place nothing.
    */
   pageResized(): void {
+    this.resizing = Math.max(0, this.resizing - 1)
     for (const capture of this.captures.values()) {
       this.forgetRecent(capture)
       capture.settleMs = this.settleMs
@@ -890,6 +894,8 @@ export class ViewerCaptures {
     const over = capture.lastCast
     const { url, page } = capture.info
     const sizedAt = this.options.page?.()
+    // Taken while a resize is under way, it may show either layout.
+    const resizingAt = this.resizing
     try {
       const metrics = await this.cdp.send<LayoutMetrics>('Page.getLayoutMetrics', {}, { sessionId, timeoutMs: 5_000 })
       const viewportChanged = this.applyViewport(capture, metrics)
@@ -928,8 +934,9 @@ export class ViewerCaptures {
         return
       }
       capture.scroll = { x: visual.pageX ?? 0, y: visual.pageY ?? 0 }
-      // Resized while it was taken: it may show either size, so it places nothing. Otherwise it is the page as it is.
-      const kept = !sizedAt || this.options.page?.().seq === sizedAt.seq
+      // Resized while it was taken, or taken while a resize was under way: it may show either size, so it places
+      // nothing. Otherwise it is the page as it is.
+      const kept = !sizedAt || (this.options.page?.().seq === sizedAt.seq && !resizingAt && !this.resizing)
       capture.latestSize = sizedAt ? (kept ? sizedAt.seq : -1) : 0
       if (kept) {
         capture.resizedUnseen = false
@@ -981,7 +988,7 @@ export class ViewerCaptures {
       await Promise.all([this.readScroll(capture), this.readHits(capture)])
       if (capture.frameSeq !== before || this.captures.get(capture.info.cdpSessionId) !== capture) return
       const { spot: _stillSpot, ...rest } = capture.latest
-      const kept = capture.latestSize === (this.options.page?.().seq ?? 0)
+      const kept = capture.latestSize === (this.options.page?.().seq ?? 0) && !this.resizing
       if (!kept) capture.latestSize = -1
       capture.latest = { ...rest, data, navigation: { url, page }, at: this.now(), ...(kept ? {} : { sharp: false }), ...this.spot(capture) }
       capture.lastStill = { data, params: still.params }
