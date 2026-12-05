@@ -25,7 +25,7 @@ import {
 import { ProvidersComputerContext, providersApi, useProvidersComputer } from '../../lib/providersComputer'
 import { useComputers } from '../../lib/computers'
 import { isLocalEntry, refreshLocalModels } from '../../lib/localModels'
-import { isComputer, worksOnThreads, type Device } from '../../lib/netDevices'
+import { providerComputers } from '../../lib/netDevices'
 import { takePendingAddProvider, takePendingProvider, takePendingProvidersComputer } from '../../lib/settingsNavigation'
 import { ComputerPicker } from '../settings/ComputerPicker'
 import { AddProviderDialog, type AddProviderHandlers } from './AddProviderDialog'
@@ -54,16 +54,6 @@ interface SignInSession {
   onEnd?: () => void
   /** Another computer started it without saying `remoteSignIn`: it runs an older Mousse. */
   olderComputer?: boolean
-}
-
-/**
- * The other computers whose providers this page can manage: computers of the user's list, not revoked, that work on
- * threads with this one (the `settings` grant the routed calls need).
- */
-export function providerComputers(devices: readonly Device[]): Array<{ node: string; name: string; online: boolean }> {
-  return devices
-    .filter((device) => !device.self && !device.revoked && isComputer(device) && worksOnThreads(device))
-    .map((device) => ({ node: device.node, name: device.name, online: device.state === 'open' }))
 }
 
 /** The catalog less the models hidden in Settings, as the pickers offer it. */

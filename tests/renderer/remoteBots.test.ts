@@ -258,12 +258,12 @@ describe('the chat of a bot of another computer', () => {
     expect(fake.calls).toContainEqual(['focus', 'n_laptop:b_inbox', true])
   })
 
-  it('with Use bot access there, shows only what works from here: no About, a side panel with its browser alone, its setup and model button greyed, its reaction shown, and files can be attached', async () => {
+  it('with Use bot access there, shows only what works from here: About to read, a side panel with its browser, its setup and model button greyed, its reaction shown, and files can be attached', async () => {
     await open(remote({ state: 'paused', stateText: 'Paused' }), [message(1, { text: 'Here is the chart.', reaction: '👍' })])
-    expect(button('About Inbox helper')).toBeUndefined()
-    // Its browser is watched from here at Use; Agent settings need Full there.
+    expect(button('About Inbox helper')).toBeDefined()
+    // Its browser is watched from here at Use; Agent settings are read only there.
     await click(button('Show side panel'))
-    expect([...host.querySelectorAll('aside.bot-side .surface-menu-row')].map((row) => row.textContent?.trim())).toEqual(['Browser'])
+    expect([...host.querySelectorAll('aside.bot-side .surface-menu-row')].map((row) => row.textContent?.trim())).toEqual(['Browser', 'Agent settings'])
     await click(button('Hide side panel'))
     // Its model button shows greyed, saying why.
     expect(host.querySelector('.bot-header-model')?.getAttribute('aria-disabled')).toBe('true')
@@ -274,7 +274,7 @@ describe('the chat of a bot of another computer', () => {
     const items = [...host.querySelectorAll<HTMLElement>('.bot-menu [role="menuitem"]')]
     expect(items.map((item) => item.textContent)).toEqual(['About this bot', 'Find in chat', 'Rename', 'Change look', 'Resume', 'Move to another computer…', 'Make private', 'Delete bot'])
     expect(items.filter((item) => item.getAttribute('aria-disabled') === 'true').map((item) => [item.textContent, item.title])).toEqual(
-      ['About this bot', 'Rename', 'Change look', 'Resume', 'Move to another computer…', 'Make private', 'Delete bot'].map((label) => [label, 'Needs Full bot access on Laptop']))
+      ['Rename', 'Change look', 'Resume', 'Move to another computer…', 'Make private', 'Delete bot'].map((label) => [label, 'Needs Full bot access on Laptop']))
     await click(items.find((item) => item.textContent === 'Rename'))
     expect(useBotsStore.getState().dialog).toBeNull()
     expect(button('Attach files')).toBeDefined()
@@ -313,17 +313,90 @@ describe('the chat of a bot of another computer', () => {
     expect(useBotsStore.getState().aboutOpen).toBe(true)
   })
 
-  it('while its computer is offline, its setup is greyed saying so, and an open About closes', async () => {
+  it('while its computer is offline, its setup is greyed saying so, and an open About turns read only', async () => {
     await open(remote({ lives: { ...LAPTOP, level: 'full' } }))
     await act(async () => useBotsStore.setState({ aboutOpen: true }))
-    expect(useBotsStore.getState().aboutOpen).toBe(true)
+    expect(host.querySelector('.bot-about-foot')).not.toBeNull()
     fake.bots = [local, away({ lives: { ...LAPTOP, level: 'full', offline: true } })]
     await act(async () => fake.emit.remote())
     await settle()
-    expect(useBotsStore.getState().aboutOpen).toBe(false)
+    expect(useBotsStore.getState().aboutOpen).toBe(true)
+    expect(host.querySelector('.bot-about-foot')).toBeNull()
+    expect(host.querySelector('aside.bot-about')?.textContent).toContain('Laptop is offline')
     await click(button('Bot menu'))
     const items = [...host.querySelectorAll<HTMLElement>('.bot-menu [role="menuitem"]')]
-    expect(items.filter((item) => item.getAttribute('aria-disabled') === 'true').map((item) => item.title)).toEqual(Array(7).fill('Laptop is offline'))
+    expect(items.filter((item) => item.getAttribute('aria-disabled') === 'true').map((item) => item.title)).toEqual(Array(6).fill('Laptop is offline'))
+  })
+
+  // At Use the owner can't change it from here, but reads what it is: About shows its instructions and why, and has
+  // nothing that writes.
+  it('at Use, its face opens About to read: its instructions and why it can\'t be changed from here, with nothing to change', async () => {
+    await open(remote({ description: 'Sorts the inbox every morning.\nFlags invoices.' }))
+    await click(button('About Inbox helper'))
+    await settle()
+    const about = host.querySelector<HTMLElement>('aside.bot-about')!
+    expect(about.querySelector('.bot-about-description')?.textContent).toBe('Sorts the inbox every morning.\nFlags invoices.')
+    expect(about.textContent).toContain('Needs Full bot access on Laptop')
+    expect(about.querySelectorAll('button, input, [role="switch"]')).toHaveLength(0)
+  })
+
+  // A failed turn's action acts on the bot's own computer: Sign in and Set up open that computer's Providers, which this
+  // one manages when it works on threads with it; Pick a model opens About at its model rows.
+  describe('the action of one of its errors', () => {
+    const errorRow = (kind: 'sign_in' | 'open_providers' | 'pick_model', label: string) =>
+      [message(1, { id: 'e1', kind: 'error', text: 'Sign in again.', error: { text: 'Sign in again.', action: { kind, label } }, activationId: 'a1' })]
+    const DEVICE = { node: LAPTOP.node, name: 'Laptop', kind: 'computer', self: false, revoked: false, keyEpoch: 1, expiresAt: 0, state: 'open' }
+    let providersOf: string[]
+    const listen = (event: Event) => { providersOf.push(String((event as CustomEvent).detail)) }
+    beforeEach(() => {
+      providersOf = []
+      window.addEventListener('mousse:settings-providers-computer', listen)
+    })
+    afterEach(async () => {
+      window.removeEventListener('mousse:settings-providers-computer', listen)
+      const { useComputersStore, NO_COMPUTERS } = await import('../../src/renderer/lib/computers')
+      useComputersStore.setState(NO_COMPUTERS)
+    })
+    const computers = async (caps: string[]) => {
+      const { useComputersStore } = await import('../../src/renderer/lib/computers')
+      useComputersStore.setState({ loaded: true, routed: true, devices: [{ ...DEVICE, caps } as never], byNode: { [LAPTOP.node]: { node: LAPTOP.node, name: 'Laptop', online: true } as never } })
+    }
+
+    it.each([['sign_in', 'Sign in'], ['open_providers', 'Set up']] as const)('%s opens the Providers of the bot\'s computer when this computer manages them', async (kind, label) => {
+      await computers(['settings'])
+      await open(remote(), errorRow(kind, label))
+      await click(button(label, transcript()))
+      expect(providersOf).toEqual([LAPTOP.node])
+    })
+
+    it('Sign in says where when this computer doesn\'t manage the providers of the bot\'s computer', async () => {
+      const { ToastHost, dismissToast } = await import('../../src/renderer/components/ui/Toast')
+      await computers([])
+      await open(remote(), errorRow('sign_in', 'Sign in'))
+      const toasts = document.createElement('div')
+      document.body.append(toasts)
+      const toastRoot = createRoot(toasts)
+      await act(async () => toastRoot.render(createElement(ToastHost)))
+      await click(button('Sign in', transcript()))
+      expect(providersOf).toEqual([])
+      expect(document.body.textContent).toContain('Sign in on Laptop, in Settings → Providers there')
+      act(() => { dismissToast(); toastRoot.unmount() })
+      toasts.remove()
+    })
+
+    it('Pick a model opens About, read only at Use', async () => {
+      await open(remote(), errorRow('pick_model', 'Pick a model'))
+      await click(button('Pick a model', transcript()))
+      await settle()
+      expect(useBotsStore.getState().aboutOpen).toBe(true)
+      expect(host.querySelector('aside.bot-about')?.textContent).toContain('Needs Full bot access on Laptop')
+    })
+
+    it('offers none while the bot\'s computer is offline', async () => {
+      await open(away(), errorRow('sign_in', 'Sign in'))
+      expect(button('Sign in', transcript())).toBeUndefined()
+      expect(transcript().textContent).toContain('Sign in again.')
+    })
   })
 
   it('when its computer goes offline, an open Rename and Memory close', async () => {

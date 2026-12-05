@@ -719,6 +719,11 @@ html[data-theme] .app .bot-chat-pane::after { content: ''; position: absolute; i
 .bot-about-fold-body { padding: var(--space-8) 0 0; }
 .bot-about-fold-body > .bot-about-empty { padding: 0 var(--space-8); }
 .bot-about-memory { margin-top: var(--bot-about-gap); }
+/* About read only (a bot of another computer without Full bot access there): its instructions as text, then why. */
+.bot-about-read { margin-top: var(--space-12); }
+.bot-about-read .bot-about-fold-title { display: block; margin: 0 0 var(--space-4); }
+.bot-about-description { margin: 0; font-size: var(--settings-fs-small); line-height: 1.5; color: var(--text-primary); white-space: pre-wrap; overflow-wrap: anywhere; }
+.bot-about-why { margin-top: var(--space-12); }
 
 /* Rows on a section's surface: Settings' anatomy, tightened for a side panel. */
 .bot-about-surface { --settings-surface-x: var(--space-12); --settings-row-y: 10px; }
