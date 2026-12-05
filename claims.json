@@ -2,19 +2,6 @@
   "version": 1,
   "claims": [
     {
-      "task": "issue-1503-windows-lan-firewall",
-      "session": "Animatrix-bea528",
-      "machine": "Animatrix",
-      "branch": "issue-1503-windows-lan-firewall",
-      "paths": [
-        "src/main/ipc",
-        "src/preload/index.ts",
-        "src/renderer/components/netEngine/ReachSection.tsx"
-      ],
-      "claimedAt": "2026-12-05T19:04:53.167Z",
-      "expiresAt": "2026-12-05T21:04:53.167Z"
-    },
-    {
       "task": "keep-device-links-responsive",
       "session": "Animatrix-1f9813",
       "machine": "Animatrix",
