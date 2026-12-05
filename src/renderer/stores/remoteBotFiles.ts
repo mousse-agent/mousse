@@ -130,15 +130,16 @@ export function onRemoteFileCopied(listener: (botId: string) => void): () => voi
 /**
  * The copy of one file of `botId` here, read once at a time. `again`: asked for even when a copy is known, since the
  * computer keeps its copies within limits and may have let this one go (it is read again then); the known copy shows
- * meanwhile. `messageId`: the message the file is opened from, for this computer to check the copy against; a read
- * under way without it is not joined.
+ * meanwhile. `messageId`: the message the file is opened from, for this computer to check the copy against; only a read
+ * under way for the same message is joined. The copy and the message it was read for (`readFor`) change together: a
+ * read for no message leaves the copy read for none.
  */
 function copyOf(botId: string, ref: string, read: RemoteFileRead, again = false, messageId?: string): Promise<string> {
   const key = keyOf(botId, ref)
   const known = copies.get(key)
   if (known && !again) return Promise.resolve(known)
   const pending = loading.get(key)
-  if (pending && messageId === undefined) return pending
+  if (pending && (messageId === undefined || loadingFor.get(key) === messageId)) return pending
   const owner = generation
   const ownerBot = forgotten.get(botId) ?? 0
   const asked = messageId === undefined ? read(botId, ref, hashes.get(key)) : read(botId, ref, hashes.get(key), undefined, messageId)
@@ -146,6 +147,8 @@ function copyOf(botId: string, ref: string, read: RemoteFileRead, again = false,
     if (owner !== generation || ownerBot !== (forgotten.get(botId) ?? 0)) return copy.path
     const was = copies.get(key)
     copies.set(key, copy.path)
+    if (messageId === undefined) readFor.delete(key)
+    else readFor.set(key, messageId)
     failed.delete(key)
     const preview = previews.get(key)
     if (preview) {
@@ -154,8 +157,14 @@ function copyOf(botId: string, ref: string, read: RemoteFileRead, again = false,
     }
     if (was !== copy.path || preview) for (const listener of listeners) listener(botId)
     return copy.path
-  }).finally(() => { if (loading.get(key) === work) loading.delete(key) })
+  }).finally(() => {
+    if (loading.get(key) !== work) return
+    loading.delete(key)
+    loadingFor.delete(key)
+  })
   loading.set(key, work)
+  if (messageId === undefined) loadingFor.delete(key)
+  else loadingFor.set(key, messageId)
   return work
 }
 
@@ -245,6 +254,7 @@ export function forgetRemoteBot(botId: string): void {
   const mine = (key: string) => key.startsWith(`${botId}\n`)
   for (const key of [...copies.keys()]) if (mine(key)) copies.delete(key)
   for (const key of [...loading.keys()]) if (mine(key)) loading.delete(key)
+  for (const key of [...loadingFor.keys()]) if (mine(key)) loadingFor.delete(key)
   for (const key of [...failed]) if (mine(key)) failed.delete(key)
   for (const key of [...hashes.keys()]) if (mine(key)) hashes.delete(key)
   for (const key of [...readFor.keys()]) if (mine(key)) readFor.delete(key)
@@ -267,6 +277,7 @@ export function resetRemoteBotFiles(): void {
   for (const url of previews.values()) URL.revokeObjectURL(url)
   copies.clear()
   loading.clear()
+  loadingFor.clear()
   failed.clear()
   previews.clear()
   hashes.clear()
@@ -276,6 +287,8 @@ export function resetRemoteBotFiles(): void {
 
 /** Which message each file's copy here was read for (`remoteFileToOpen`), by `botId` and place. */
 const readFor = new Map<string, string>()
+/** Which message each read under way is for (`copyOf`), by `botId` and place; absent for a read for none. */
+const loadingFor = new Map<string, string>()
 
 /**
  * The copy on this computer of a file in the files folder of `botId` there (any file, not only a picture), to open from
@@ -292,6 +305,5 @@ export async function remoteFileToOpen(botId: string, ref: string, read: RemoteF
   } catch {
     copy = await copyOf(botId, ref, read, true, messageId)
   }
-  if (messageId !== undefined) readFor.set(key, messageId)
   return copy
 }

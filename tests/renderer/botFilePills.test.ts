@@ -89,6 +89,29 @@ describe('a bot message\'s file pills', () => {
     expect(remote.read).toHaveBeenLastCalledWith('bot-1', 'sent/2026-12-04/report.csv', undefined, undefined, 'bm_2')
   })
 
+  it('remember the message a copy was read for with the copy itself, when two opens from two messages overlap', async () => {
+    const file = { name: 'report.csv', path: '', remote: 'sent/2026-12-04/report.csv' }
+    remote.read.mockImplementationOnce(async () => ({ path: 'C:\\copies\\one\\report.csv' }))
+    remote.read.mockImplementationOnce(async () => ({ path: 'C:\\copies\\two\\report.csv' }))
+    // Each open checks its copy is there; message 2's check answers first, message 1's last.
+    const checks: Array<() => void> = []
+    localOpen.mockImplementation(() => new Promise((resolve) => { checks.push(() => resolve('file')) }))
+    show([file], true, 'bm_1')
+    await act(async () => { pill('report.csv')!.click() })
+    show([file], true, 'bm_2')
+    await act(async () => { pill('report.csv')!.click() })
+    expect(checks).toHaveLength(2)
+    await act(async () => { checks[1]!() })
+    await act(async () => { checks[0]!() })
+    expect(remote.read).toHaveBeenCalledTimes(2)
+    // The copy kept is message 2's: opened from message 1 again, it is read again.
+    localOpen.mockResolvedValue('file')
+    show([file], true, 'bm_1')
+    await act(async () => { pill('report.csv')!.click() })
+    expect(remote.read).toHaveBeenCalledTimes(3)
+    expect(remote.read).toHaveBeenLastCalledWith('bot-1', 'sent/2026-12-04/report.csv', undefined, undefined, 'bm_1')
+  })
+
   it('read a file again once when its copy here is gone', async () => {
     const file = { name: 'report.csv', path: '', remote: 'sent/2026-12-04/report.csv' }
     show([file], true)
