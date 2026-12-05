@@ -929,6 +929,31 @@ describe('storage cleanup owns the purge', () => {
     } finally { await f.close() }
   })
 
+  it('reads the other threads’ lifecycle records once per delete, not once per check', async () => {
+    const f = await lifecycleHarness()
+    try {
+      const others = Array.from({ length: 12 }, (_, index) => f.services.threads.createThread(`Other ${index}`))
+      for (const other of others) f.services.threads.getThreadDir(other.id)
+      const thread = f.services.threads.createThread('Deleted among others')
+      await f.rpc.request('threads.archive', { threadId: thread.id, archived: true })
+      const ids = new Set(others.map((other) => other.id))
+      // The records a full listing reads from disk: `list()` reads each through `get`.
+      const store = f.services.threads.lifecycleStore
+      const list = store.list.bind(store), get = store.get.bind(store)
+      let listing = false, listedReads = 0
+      const lists = vi.spyOn(store, 'list').mockImplementation(() => { listing = true; try { return list() } finally { listing = false } })
+      const gets = vi.spyOn(store, 'get').mockImplementation((id) => { if (listing && ids.has(id)) listedReads++; return get(id) })
+      await f.rpc.request('threads.delete', { threadId: thread.id, discard: true })
+      const listings = lists.mock.calls.length
+      lists.mockRestore(); gets.mockRestore()
+      // The delete lists the records in its admission, its family, its trash and its checks, and reads them once.
+      expect(listings).toBeGreaterThan(1)
+      expect(listedReads).toBe(others.length)
+      await purgeDone(f.services)
+      expect(f.services.threads.lifecycleStore.require(thread.id).state).toBe('purged')
+    } finally { await f.close() }
+  })
+
   it('finishes at the next start a delete that answered but whose purge never ran', async () => {
     const f = await lifecycleHarness()
     let restarted: MousseMainService | undefined

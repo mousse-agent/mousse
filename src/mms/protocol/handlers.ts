@@ -2083,7 +2083,12 @@ export async function dispatchMethod(
 
 async function dispatchAdmitted(ctx: HandlerContext, method: string, params: unknown): Promise<unknown> {
   if (method === 'git.heads') checkGitReadParams(method, params)
-  if (method === 'threads.delete') return timedDelete('threads.delete', () => dispatchDelete(ctx, method, params))
+  if (method === 'threads.delete') {
+    // One reading of the lifecycle records for the whole delete: its checks, trash and answer list them several times.
+    const store = ctx.mms.threads?.lifecycleStore
+    const run = () => dispatchDelete(ctx, method, params)
+    return timedDelete('threads.delete', () => store?.withListReading ? store.withListReading(run) : run())
+  }
   return dispatchAdmittedNow(ctx, method, params)
 }
 

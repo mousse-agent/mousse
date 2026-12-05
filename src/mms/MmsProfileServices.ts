@@ -2061,7 +2061,7 @@ export class MmsProfileServices {
           // After the start's lifecycle pass, which finishes the deletes a crash cut short and reads the same records.
           await this.startupLifecycleDone
           this.threads.assertLifecycleMutationAvailable()
-          return timedDelete(only ? 'purge of a delete' : 'purge of the deletes left', () => this.threadDeletes.finishPending({ only }))
+          return timedDelete(only ? 'purge of a delete' : 'purge of the deletes left', () => this.threads.lifecycleStore.withListReading(() => this.threadDeletes.finishPending({ only })))
         },
         returned: (threadId, reason) => this.deleteGivenUp(threadId, reason)
       }
