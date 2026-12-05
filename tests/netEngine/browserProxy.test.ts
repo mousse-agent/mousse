@@ -158,11 +158,15 @@ describe('the browser proxy of another computer', () => {
     // A server that answers one request per connection, keeps it, and closes it on the next without an answer: the
     // moment a server ends an idle connection as a request arrives.
     let answered = 0
+    let closedUnder = 0
     const racy = createTcpServer((socket) => {
       let requests = 0
       socket.on('error', () => {})
       socket.on('data', () => {
-        if (++requests > 1) return void socket.destroy()
+        if (++requests > 1) {
+          closedUnder++
+          return void socket.destroy()
+        }
         answered++
         socket.write('HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: keep-alive\r\n\r\nok')
       })
@@ -173,6 +177,8 @@ describe('the browser proxy of another computer', () => {
     const second = await viaProxy(bed, `http://localhost:${local.port}/b`)
     expect([first.status, second.status]).toEqual([200, 200])
     expect(answered).toBe(2)
+    // The kept tunnel was reused and closed under the second request, which went again on a new one.
+    expect(closedUnder).toBe(1)
     expect(bed.opens).toHaveLength(2)
     expect(local.connections()).toBe(0)
   })

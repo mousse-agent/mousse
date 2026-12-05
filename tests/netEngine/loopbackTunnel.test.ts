@@ -17,22 +17,33 @@ import type { LoopbackClientTunnel } from '../../src/mms/netEngine/loopback'
 import { fakeLink } from './fakeLink'
 
 const servers: Server[] = []
+/** Every socket the test servers accepted: destroyed first, so a failed test never leaves `close` waiting on one. */
+const accepted = new Set<Socket>()
 afterEach(async () => {
+  for (const socket of accepted) socket.destroy()
+  accepted.clear()
   for (const server of servers.splice(0)) await new Promise((resolve) => server.close(resolve))
 })
 
 /** A TCP server on `127.0.0.1` that echoes in upper case and counts its connections. */
-async function upperServer(): Promise<{ port: number; connections: () => number }> {
+async function upperServer(): Promise<{ port: number; connections: () => number; open: () => number }> {
   let connections = 0
   const server = createServer((socket: Socket) => {
     connections++
+    accepted.add(socket)
+    socket.on('close', () => accepted.delete(socket))
     socket.on('error', () => {})
     socket.on('data', (bytes) => socket.write(bytes.toString().toUpperCase()))
   })
   servers.push(server)
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
   const address = server.address()
-  return { port: typeof address === 'object' && address ? address.port : 0, connections: () => connections }
+  return {
+    port: typeof address === 'object' && address ? address.port : 0,
+    connections: () => connections,
+    /** Its connections still open. */
+    open: () => [...accepted].filter((socket) => socket.localPort === (address as { port: number }).port).length
+  }
 }
 
 /** A port nothing listens on: a server that was bound and closed. */
@@ -234,10 +245,30 @@ describe('the owner\'s end of a loopback tunnel', () => {
   it('refuses an editor open that names a port, and connects nothing', async () => {
     const server = await upperServer()
     const id = randomBytes(16).toString('hex')
-    const { heard } = await rawOpen({ t: 'tunnel.open', tunnel: id, kind: 'ssh', port: server.port })
+    const { how, heard } = await rawOpen({ t: 'tunnel.open', tunnel: id, kind: 'ssh', port: server.port })
+    // Refused by the wire schema, before either service sees it.
+    expect(how).toBe('bad_message')
     // The schema lets an editor open through only without a port: this one never reaches either service.
     expect(heard.filter((header) => header.t === 'tunnel.opened')).toEqual([])
     expect(server.connections()).toBe(0)
+  })
+
+  it('opens nothing when the opener closes it while the owner reaches its far end', async () => {
+    const server = await upperServer()
+    const t = bed()
+    const id = randomBytes(16).toString('hex')
+    const channel = new Channel(t.outbound.open('mousse.tunnel'))
+    const heard: Array<Record<string, unknown>> = []
+    channel.onMessage(({ header }) => heard.push(header))
+    // The close is read while the owner still waits for its connection to the server.
+    channel.send({ t: 'tunnel.open', tunnel: id, kind: 'loopback', port: server.port })
+    channel.send({ t: 'tunnel.close', tunnel: id, reason: 'closed' })
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    // No tunnel holds a place, no answer went out, and the connection it made was let go.
+    expect(t.owner.loopback.list()).toEqual([])
+    expect(heard.filter((header) => header.t === 'tunnel.opened')).toEqual([])
+    expect(server.connections()).toBe(1)
+    expect(server.open()).toBe(0)
   })
 
   it('checks the address again past the wire schema', async () => {

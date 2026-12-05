@@ -26,7 +26,7 @@ export interface RemoteSessionsElectron {
   sessionFor(partition: string): Pick<Session, 'setProxy' | 'closeAllConnections'> & {
     webRequest: Pick<Session['webRequest'], 'onBeforeRequest'>
   }
-  contentsById(id: number): Pick<WebContents, 'loadURL' | 'isDestroyed'> | undefined
+  contentsById(id: number): Pick<WebContents, 'loadURL' | 'isDestroyed' | 'getURL'> | undefined
 }
 
 /** Chromium's error for a proxy that does not answer (`net::ERR_PROXY_CONNECTION_FAILED`). */
@@ -189,7 +189,13 @@ export class RemoteBrowserSessions {
     if (entry.guarded) return
     entry.guarded = true
     this.electron.sessionFor(entry.partition).webRequest.onBeforeRequest((details, callback) => {
-      if (entry.access || !namesThisComputer(details.url)) return callback({})
+      if (entry.access) return callback({})
+      if (!namesThisComputer(details.url)) {
+        // A newer page in that tab: the load held before it is not loaded again over it.
+        if (details.resourceType === 'mainFrame' && typeof details.webContentsId === 'number')
+          entry.held.delete(details.webContentsId)
+        return callback({})
+      }
       if (details.resourceType === 'mainFrame' && typeof details.webContentsId === 'number')
         entry.held.set(details.webContentsId, details.url)
       callback({ cancel: true })
@@ -205,6 +211,8 @@ export class RemoteBrowserSessions {
       } catch (error) {
         // Loopback stays blocked; the next tab that attaches, or a reload after a failure, asks again.
         this.log('remote-browser.proxy-unavailable', { partition: entry.partition, error: String(error) })
+        // A failed ask is no reason to wait: the next failed load (networking is back, say) asks again at once.
+        entry.lastRefresh = 0
         return
       }
       const session = this.electron.sessionFor(entry.partition)
@@ -233,7 +241,11 @@ export class RemoteBrowserSessions {
       }
       for (const [id, url] of entry.held) {
         const contents = this.electron.contentsById(id)
-        if (contents && !contents.isDestroyed()) void contents.loadURL(url).catch(() => {})
+        if (!contents || contents.isDestroyed()) continue
+        // Only a load the tab still shows (its held page, or nothing yet): a page the person went to since stays.
+        const shown = contents.getURL()
+        if (shown && shown !== url) continue
+        void contents.loadURL(url).catch(() => {})
       }
       entry.held.clear()
     })()

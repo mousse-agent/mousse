@@ -243,8 +243,8 @@ export class NetEngineService implements EngineDirectoryPort {
    * on first use, one per computer. For this computer's windows only (never routed, never in the renderer's methods).
    */
   async browserProxy(node: NodeId): Promise<BrowserProxyAccess> {
-    const started = this.require()
-    if (!started.peers.get(node)) throw new NetError('bad_request', 'Unknown computer.')
+    const run = this.require()
+    if (!run.peers.get(node)) throw new NetError('bad_request', 'Unknown computer.')
     let proxy = this.browserProxies.get(node)
     if (!proxy) {
       const starting = LoopbackBrowserProxy.start({
@@ -257,7 +257,10 @@ export class NetEngineService implements EngineDirectoryPort {
         if (this.browserProxies.get(node) === starting) this.browserProxies.delete(node)
       })
     }
-    return (await proxy).access()
+    const started = await proxy
+    // The engine stopped while it started: that proxy is closed, and its access would be of no use.
+    if (this.browserProxies.get(node) !== proxy) throw new NetError('disabled')
+    return started.access()
   }
 
   /**

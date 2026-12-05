@@ -14,6 +14,8 @@ type Guard = (details: { url: string; resourceType: string; webContentsId?: numb
 /** Electron's sessions, one per partition, and the pages loaded again. */
 function electron() {
   const loaded: string[] = []
+  /** What each tab shows now (its `getURL`). */
+  const shown = new Map<number, string>()
   const sessions = new Map<string, { setProxy: ReturnType<typeof vi.fn>; closeAllConnections: ReturnType<typeof vi.fn>; guard?: Guard; webRequest: object }>()
   const sessionFor = (partition: string) => {
     let session = sessions.get(partition)
@@ -34,7 +36,12 @@ function electron() {
     sessionFor,
     request: (partition: string, url: string) =>
       new Promise<object>((resolve) => sessionFor(partition).guard!({ url, resourceType: 'mainFrame', webContentsId: 7 }, resolve)),
-    port: { sessionFor: sessionFor as never, contentsById: () => ({ isDestroyed: () => false, loadURL: async (url: string) => void loaded.push(url) }) as never }
+    
+    shown,
+    port: {
+      sessionFor: sessionFor as never,
+      contentsById: (id: number) => ({ isDestroyed: () => false, getURL: () => shown.get(id) ?? '', loadURL: async (url: string) => void loaded.push(url) }) as never
+    }
   }
 }
 
@@ -111,6 +118,22 @@ describe('a remote tab whose first ask for its proxy failed', () => {
     expect(ask).toHaveBeenCalledTimes(2)
     expect(e.sessionFor(A).setProxy).toHaveBeenCalledWith(expect.objectContaining({ proxyRules: '127.0.0.1:4321' }))
     expect(e.loaded).toEqual(['http://localhost:5173/'])
+  })
+})
+
+describe('a page the guard held before the proxy was set', () => {
+  it('is not loaded over a page the person went to since', async () => {
+    const e = electron()
+    const remote = new RemoteBrowserSessions(e.port)
+    let release!: (access: BrowserProxyAccess) => void
+    remote.attach(A, () => new Promise((resolve) => (release = resolve)))
+    expect(await e.request(A, 'http://localhost:5173/')).toEqual({ cancel: true })
+    // Before the proxy is set, the tab goes to a site: it passes, and the held page is no longer the tab's.
+    expect(await e.request(A, 'https://example.com/')).toEqual({})
+    e.shown.set(7, 'https://example.com/')
+    release(proxy(5001, 'a-1'))
+    await settle()
+    expect(e.loaded).toEqual([])
   })
 })
 

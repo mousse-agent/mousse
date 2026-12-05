@@ -151,6 +151,10 @@ export class LoopbackTunnels implements SessionTunnelPort {
   private readonly tunnels = new Map<string, Entry>()
   /** Host opens in progress, by id and by device: they count against the limits before anything is awaited. */
   private readonly reserved = new Map<string, NodeId>()
+  /** Host opens in progress that their opener closed meanwhile: they open nothing. */
+  private readonly cancelled = new Set<string>()
+  /** Places to a device granted to opens from here that have not made their tunnel yet. */
+  private readonly granted = new Map<NodeId, number>()
   private readonly opens = new Map<NodeId, number[]>()
   private readonly rows = new Map<string, number>()
   /** Opens from here that wait for one of the device's tunnels to end. */
@@ -217,6 +221,8 @@ export class LoopbackTunnels implements SessionTunnelPort {
         case 'tunnel.close': {
           const entry = this.tunnels.get(message.tunnel)
           if (entry?.link === link) this.finish(entry, entry.role === 'host' ? 'closed' : message.reason, false)
+          // Closed while its far end is being reached: it opens nothing when the connection comes.
+          else if (!entry && this.reserved.get(message.tunnel) === link.peer.node) this.cancelled.add(message.tunnel)
           return
         }
       }
@@ -228,7 +234,8 @@ export class LoopbackTunnels implements SessionTunnelPort {
   // ---------------------------------------------------------------- the computer that carries the far end
 
   private allowOpen(node: NodeId): boolean {
-    const now = this.options.clock.now()
+    // Intervals on the monotonic clock: a wall clock set back never stretches a device's minute.
+    const now = this.options.clock.monotonic()
     const recent = (this.opens.get(node) ?? []).filter((at) => now - at < OPEN_WINDOW_MS)
     const allowed = recent.length < this.opensPerMinute
     if (allowed) recent.push(now)
@@ -269,7 +276,8 @@ export class LoopbackTunnels implements SessionTunnelPort {
       } catch {
         return refuse('no_server')
       }
-      if (link.state() !== 'open') return
+      // The opener closed it meanwhile (the stream is gone): the socket is let go below, and no slot is kept.
+      if (this.cancelled.has(id) || link.state() !== 'open') return
       const again = this.safeRefusal(link)
       if (again) return refuse(again)
       const entry: Entry = {
@@ -303,6 +311,7 @@ export class LoopbackTunnels implements SessionTunnelPort {
       if (!entry.done) entry.pipe.start()
     } finally {
       this.reserved.delete(id)
+      this.cancelled.delete(id)
       socket?.destroy()
     }
   }
@@ -312,7 +321,7 @@ export class LoopbackTunnels implements SessionTunnelPort {
     windowMs: number,
     row: { node: NodeId; method: string; outcome: string; kind: 'refused' | 'change' }
   ): void {
-    const now = this.options.clock.now()
+    const now = this.options.clock.monotonic()
     const last = this.rows.get(key)
     if (last !== undefined && now - last < windowMs) return
     if (this.rows.size >= 512) for (const [name, at] of this.rows) if (now - at >= OPEN_ROW_WINDOW_MS) this.rows.delete(name)
@@ -339,8 +348,18 @@ export class LoopbackTunnels implements SessionTunnelPort {
     if (signal?.aborted) throw new TunnelError('cancelled')
     const node = link.peer.node
     await this.slotFor(node, signal)
-    if (link.state() !== 'open') {
+    // The place is held from the grant until the tunnel's own entry counts it, or given to the next open.
+    const giveBack = (): void => {
+      this.release(node)
       this.nextWaiting(node)
+    }
+    // Aborted while it waited (after the wait let go of its abort listener), or the session went meanwhile.
+    if (signal?.aborted) {
+      giveBack()
+      throw new TunnelError('cancelled')
+    }
+    if (link.state() !== 'open') {
+      giveBack()
       throw new TunnelError('offline')
     }
     const id = randomBytes(16).toString('hex')
@@ -359,6 +378,7 @@ export class LoopbackTunnels implements SessionTunnelPort {
       timer.unref?.()
       entry.opening = { resolve, reject, timer }
       this.tunnels.set(id, entry)
+      this.release(node)
       if (signal) {
         const abort = (): void => this.finish(entry, 'cancelled', true)
         signal.addEventListener('abort', abort, { once: true })
@@ -384,9 +404,30 @@ export class LoopbackTunnels implements SessionTunnelPort {
     return count
   }
 
-  /** Waits until this computer has fewer than `clientPerNode` tunnels open to `node`, then holds the place by opening. */
+  /** Tunnels to `node`, open or being opened, and places granted to opens that have not made theirs yet. */
+  private used(node: NodeId): number {
+    return this.clientCount(node) + (this.granted.get(node) ?? 0)
+  }
+
+  private grant(node: NodeId): void {
+    this.granted.set(node, (this.granted.get(node) ?? 0) + 1)
+  }
+
+  private release(node: NodeId): void {
+    const left = (this.granted.get(node) ?? 1) - 1
+    if (left > 0) this.granted.set(node, left)
+    else this.granted.delete(node)
+  }
+
+  /**
+   * Waits until this computer has fewer than `clientPerNode` tunnels to `node`, counting the places already granted, and
+   * grants one: the caller holds it until its tunnel's entry counts, or gives it back.
+   */
   private slotFor(node: NodeId, signal?: AbortSignal): Promise<void> {
-    if (this.clientCount(node) < this.clientPerNode && !this.waiting.get(node)?.length) return Promise.resolve()
+    if (this.used(node) < this.clientPerNode && !this.waiting.get(node)?.length) {
+      this.grant(node)
+      return Promise.resolve()
+    }
     return new Promise<void>((resolve, reject) => {
       const queue = this.waiting.get(node) ?? []
       this.waiting.set(node, queue)
@@ -399,7 +440,10 @@ export class LoopbackTunnels implements SessionTunnelPort {
         if (error) reject(error)
         else resolve()
       }
-      const take = (): void => done()
+      const take = (): void => {
+        this.grant(node)
+        done()
+      }
       const onAbort = (): void => done(new TunnelError('cancelled'))
       const timer = setTimeout(() => done(new TunnelError('limit')), TUNNEL_OPEN_TIMEOUT_MS)
       timer.unref?.()
@@ -410,7 +454,7 @@ export class LoopbackTunnels implements SessionTunnelPort {
 
   /** A tunnel to `node` ended: the first open that waits for a place takes it. */
   private nextWaiting(node: NodeId): void {
-    if (this.clientCount(node) >= this.clientPerNode) return
+    if (this.used(node) >= this.clientPerNode) return
     this.waiting.get(node)?.[0]?.()
   }
 

@@ -8,6 +8,8 @@
 import { createServer, request, type Server } from 'node:http'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import type { NodeId } from '../../../src/shared/net'
+import { NET_LOCAL_CAPABILITY } from '../../../src/shared/net/local'
+import { dispatchMethod } from '../../../src/mms/protocol/handlers'
 import { Fabric, type Computer } from './harness'
 
 describe('a remote tab\'s localhost, between two computers', () => {
@@ -36,9 +38,15 @@ describe('a remote tab\'s localhost, between two computers', () => {
     port = (server.address() as { port: number }).port
   }, 120_000)
   afterAll(async () => {
-    server?.closeAllConnections()
-    await new Promise((resolve) => server?.close(resolve))
-    await fabric.close()
+    try {
+      // Setup may have failed before the server existed.
+      if (server) {
+        server.closeAllConnections()
+        await new Promise((resolve) => server.close(resolve))
+      }
+    } finally {
+      await fabric.close()
+    }
   }, 120_000)
 
   /** A page's request for `url`, as Chromium sends it to the proxy, with the credentials the window gives it. */
@@ -62,6 +70,21 @@ describe('a remote tab\'s localhost, between two computers', () => {
     expect(answer).toEqual({ status: 200, body: 'dev server' })
     expect(served).toEqual([`localhost:${port} /src/main.ts`])
     expect(owner.mms.net.runtime().audit.has(viewerOnOwner, 'browser.open')).toBe(true)
+  }, 60_000)
+
+  it('gives a proxy only to a Mousse window, never to the command line, which holds the local capability too', async () => {
+    const asked = (clientType: 'gui' | 'cli') =>
+      dispatchMethod(
+        {
+          mms: viewer.mms,
+          connection: { id: `as-${clientType}`, clientType, capabilities: new Set([NET_LOCAL_CAPABILITY]), binding: { profileId: viewer.mms.profileId, epoch: 1 } },
+          globalSequence: () => 0
+        },
+        'netEngine.browserProxy',
+        { node: ownerOn }
+      )
+    await expect(asked('cli')).rejects.toMatchObject({ code: 'forbidden' })
+    await expect(asked('gui')).resolves.toMatchObject({ port: expect.any(Number) })
   }, 60_000)
 
   it('gives a proxy only for a paired computer', async () => {
