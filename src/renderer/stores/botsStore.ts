@@ -443,7 +443,7 @@ const happyTimers = new Map<string, ReturnType<typeof setTimeout>>()
 
 const bySeq = (a: BotChatMessage, b: BotChatMessage) => a.seq - b.seq
 /** Reads the copy here of a file of a bot of another computer. */
-export const readRemoteFile: RemoteFileRead = (botId, ref, hash, width) => bots().remoteFile(botId, ref, hash, width)
+export const readRemoteFile: RemoteFileRead = (botId, ref, hash, width, messageId) => bots().remoteFile(botId, ref, hash, width, messageId)
 /**
  * The bytes of a picture from the web a message of `botId` shows, read a piece at a time from the computer that fetched
  * and kept it (`bots.chat.webPicture`): this one, or the bot's computer for a qualified id.

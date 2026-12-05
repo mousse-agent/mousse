@@ -107,6 +107,16 @@ const TEMP = '.tmp-'
 const WEB_SHOWN = 'web-shown.json'
 /** Messages' pictures from the web remembered per bot; past it, the oldest go. */
 export const WEB_SHOWN_KEPT = 2000
+/**
+ * Where a bot's folder here says which message each of its files' copies was last read or checked for (`fetch` with a
+ * message): by the copy's place, the message's id. A message that hands the file again under the same name may hand
+ * other bytes of the same size and first page; only that computer's content hash, or a read, says which.
+ */
+const READ_FOR = 'read-for.json'
+/** A copy this computer just sent (`seed`): the bytes of the message it goes with, whichever asks first. */
+const SEEDED = ''
+const isHash = (value: string): boolean => /^[0-9a-f]{64}$/.test(value)
+const isMessageId = (value: string): boolean => value.length <= 256
 
 /** A copy kept here: how large it is, and when it was last shown (for the least recently used to go first). */
 interface Kept {
@@ -130,6 +140,10 @@ interface Kept {
  */
 export class RemoteBotFiles {
   private readonly loading = new Map<string, Promise<RemoteBotFile>>()
+  /** The reads of each file's place, one after another (`fetch`): the last one asked, settled either way. */
+  private readonly turns = new Map<string, Promise<void>>()
+  /** Reads for a message under way or waiting their turn, by place and message, so two for one message are one. */
+  private readonly forMessages = new Map<string, Map<string, Promise<RemoteBotFile>>>()
   /** Files just sent, being copied in as their copies (`seed`); never fails. */
   private readonly seeding = new Map<string, Promise<void>>()
   private readonly reads: Lanes
@@ -142,12 +156,12 @@ export class RemoteBotFiles {
   private readonly hashes = new Map<string, { stamp: string; hash: string }>()
   private last = 0
   /**
-   * Which picture from the web each message of a bot was shown with by the bot's computer (`fetchWeb`): by the bot's
-   * folder here, `<messageId>\n<address>` to the content hash. Read from the bot's folder once, and kept there.
+   * What each bot's folder here remembers, by the file's path (`WEB_SHOWN`: which picture from the web each message was
+   * shown with; `READ_FOR`: which message each copy was read for). Read from the bot's folder once, and kept there.
    */
-  private readonly webShown = new Map<string, Promise<Map<string, string>>>()
-  /** Writes of each bot's `WEB_SHOWN` file, one after another. */
-  private readonly webShownWrites = new Map<string, Promise<void>>()
+  private readonly records = new Map<string, Promise<Map<string, string>>>()
+  /** Writes of each of those files, one after another. */
+  private readonly recordWrites = new Map<string, Promise<void>>()
   /** Copies being moved into their places (`exclusive`), by place. */
   private readonly settling = new Map<string, Promise<void>>()
   /** This run's copies being written start so (`TEMP`); a temp file named otherwise was left by an earlier run. */
@@ -176,8 +190,11 @@ export class RemoteBotFiles {
    * content hash the message that shows it gives (`PictureInfo.hash`); a copy here with those bytes is the file, and is
    * answered without asking the bot's computer. `width`: a picture to show in a box that wide: its copy drawn that wide
    * (`thumb-<width>-<hash of the original>.webp`), when the bot's computer draws one; the file itself otherwise.
+   * `messageId`: the message that hands the file, to open it from there. A copy read for another message is the file
+   * only when that computer's content hash says so; without one it is read again, since the bot may have handed other
+   * bytes of the same size and first page at the same place since.
    */
-  async fetch(node: NodeId, botId: string, ref: string, signal?: AbortSignal, hash?: string, width?: number): Promise<RemoteBotFile> {
+  async fetch(node: NodeId, botId: string, ref: string, signal?: AbortSignal, hash?: string, width?: number, messageId?: string): Promise<RemoteBotFile> {
     if (!isBotFileRef(ref)) throw new DomainRpcError('invalid_params', 'path is not a file of the bot.')
     if (width !== undefined) {
       const drawn = thumbnailWidth(width)
@@ -193,12 +210,39 @@ export class RemoteBotFiles {
     const place = this.placeOf(node, botId, ref)
     // A file just sent is being copied in: it is the copy.
     await this.seeding.get(place)
-    const known = this.loading.get(place)
-    if (known) return known
-    const work = this.load(node, botId, ref, place, signal, hash).finally(() => {
-      if (this.loading.get(place) === work) this.loading.delete(place)
+    // A read that names no message joins the one running, as it always did; one for a message joins one for the same
+    // message, and otherwise takes its turn after the reads of this place asked before it.
+    const active = this.loading.get(place)
+    if (messageId === undefined && active) return active
+    const forMessages = this.forMessages.get(place)
+    const same = messageId === undefined ? undefined : forMessages?.get(messageId)
+    if (same) return same
+    const stamp = this.stamp(node, botId)
+    const start = (): Promise<RemoteBotFile> => {
+      // Its bot or computer was dropped while it waited: nothing is read, so nothing comes back.
+      if (this.stamp(node, botId) !== stamp) return Promise.reject(dropped())
+      const run = this.load(node, botId, ref, place, signal, hash, messageId).finally(() => {
+        if (this.loading.get(place) === run) this.loading.delete(place)
+      })
+      this.loading.set(place, run)
+      return run
+    }
+    const queued = this.turns.get(place)
+    const work = queued ? queued.then(start) : start()
+    const turn = work.then(() => undefined, () => undefined)
+    this.turns.set(place, turn)
+    void turn.then(() => {
+      if (this.turns.get(place) === turn) this.turns.delete(place)
     })
-    this.loading.set(place, work)
+    if (messageId !== undefined) {
+      const asked = forMessages ?? new Map<string, Promise<RemoteBotFile>>()
+      asked.set(messageId, work)
+      this.forMessages.set(place, asked)
+      void turn.then(() => {
+        if (asked.get(messageId) === work) asked.delete(messageId)
+        if (!asked.size && this.forMessages.get(place) === asked) this.forMessages.delete(place)
+      })
+    }
     return work
   }
 
@@ -210,7 +254,7 @@ export class RemoteBotFiles {
     if (!isBotFileRef(ref) || isSvgName(name)) return Promise.resolve()
     const stamp = this.stamp(node, botId)
     const place = this.placeOf(node, botId, ref)
-    const before = [this.loading.get(place)?.catch(() => undefined), this.seeding.get(place)]
+    const before = [this.turns.get(place), this.seeding.get(place)]
     const work = (async () => {
       // One copy into a place at a time: a read of it, or a copy, begun before finishes first.
       await Promise.all(before)
@@ -219,7 +263,10 @@ export class RemoteBotFiles {
         await mkdir(place, { recursive: true, mode: 0o700 })
         const temp = join(place, `${this.temp}${randomUUID()}`)
         await copyFile(from, temp)
+        // Whatever message the bytes there were read for, these are others.
+        await this.attribute(node, botId, stamp, place, undefined, true)
         await this.settle(node, botId, stamp, place, temp, attachmentFileName(name))
+        await this.attribute(node, botId, stamp, place, SEEDED)
       } catch {
         // Read from the bot's computer when it is shown.
       }
@@ -294,7 +341,7 @@ export class RemoteBotFiles {
     const oldest = [...kept.entries()].sort((a, b) => a[1].used - b[1].used)
     for (const [place, entry] of oldest) {
       if (bytes <= maxBytes && kept.size <= maxFiles) break
-      if (place === keep || this.loading.has(place) || this.seeding.has(place) || this.settling.has(place)) continue
+      if (place === keep || this.loading.has(place) || this.turns.has(place) || this.seeding.has(place) || this.settling.has(place)) continue
       kept.delete(place)
       bytes -= entry.size
       await rm(place, { recursive: true, force: true }).catch(() => undefined)
@@ -331,7 +378,7 @@ export class RemoteBotFiles {
     return { path, name: basename(path), size }
   }
 
-  private async load(node: NodeId, botId: string, ref: string, place: string, given?: AbortSignal, expected?: string): Promise<RemoteBotFile> {
+  private async load(node: NodeId, botId: string, ref: string, place: string, given?: AbortSignal, expected?: string, messageId?: string): Promise<RemoteBotFile> {
     const stamp = this.stamp(node, botId)
     const run = { node, botId, stop: new AbortController() }
     this.running.add(run)
@@ -340,7 +387,10 @@ export class RemoteBotFiles {
       const kept = await this.copyAt(place)
       if (kept && !this.options.enabled()) return await this.shown(place, kept, (await stat(kept)).size)
       // The message names these bytes, and the copy here has them: nothing to ask.
-      if (kept && expected && (await this.hashOf(kept)) === expected) return await this.shown(place, kept, (await stat(kept)).size)
+      if (kept && expected && (await this.hashOf(kept)) === expected) {
+        await this.attribute(node, botId, stamp, place, messageId)
+        return await this.shown(place, kept, (await stat(kept)).size)
+      }
       // A newer computer says what the picture is on its first page, by its hash among the rest.
       const describe = (await this.options.pictures?.(node).catch(() => false)) === true
       const release = await this.reads.enter(node, signal)
@@ -361,10 +411,14 @@ export class RemoteBotFiles {
         // A picture is one by its bytes, whatever its name or the other computer says.
         if (remoteFileType(first.name).image && !sniffImage(head)) throw new DomainRpcError('conflict', 'This picture can’t be shown here.')
         const info = first.image ? asPictureInfo(first.info) : undefined
-        // The copy here is the file there now: the same bytes by the hash that computer gives, or, from an older one that
-        // gives none, the same size and first page.
-        const current = kept && (info?.hash ? (await this.hashOf(kept)) === info.hash : await this.same(kept, first.size, head))
-        if (kept && current) return { ...(await this.shown(place, kept, first.size)), ...(info ? { info } : {}) }
+        // The copy here is the file there now: the same bytes by the hash that computer gives, or, when it gives none (a
+        // file that is not a picture, or an older computer), the same size and first page of a copy read for this message.
+        // One read for another message is read again.
+        const current = kept && (info?.hash ? (await this.hashOf(kept)) === info.hash : (await this.handedAs(node, botId, place, messageId)) && (await this.same(kept, first.size, head)))
+        if (kept && current) {
+          await this.attribute(node, botId, stamp, place, messageId)
+          return { ...(await this.shown(place, kept, first.size)), ...(info ? { info } : {}) }
+        }
         if (this.stamp(node, botId) !== stamp) throw dropped()
         await mkdir(place, { recursive: true, mode: 0o700 })
         const temp = join(place, `${this.temp}${randomUUID()}`)
@@ -383,9 +437,18 @@ export class RemoteBotFiles {
           throw this.stamp(node, botId) !== stamp ? dropped() : error
         }
         await handle.close()
+        // Whatever message the bytes there were read for, these are others: that goes before they do, so a stop between
+        // the two never leaves a message's mark on bytes not read for it.
+        try {
+          await this.attribute(node, botId, stamp, place, undefined, true)
+        } catch (error) {
+          await rm(temp, { force: true })
+          throw error
+        }
         const copy = await this.settle(node, botId, stamp, place, temp, attachmentFileName(first.name))
         const written = await stat(copy.path).catch(() => undefined)
         if (written) this.remember(copy.path, `${written.size}:${written.mtimeMs}`, digest.digest('hex'))
+        await this.attribute(node, botId, stamp, place, messageId)
         return { ...copy, ...(info ? { info } : {}) }
       } finally {
         release()
@@ -556,42 +619,84 @@ export class RemoteBotFiles {
     return this.placeOf(node, botId, `web\n${hash}${width ? `\n@${width}` : ''}`)
   }
 
-  /** What `WEB_SHOWN` in the bot's folder here says, read once. */
-  private shownOf(node: string, botId: string): Promise<Map<string, string>> {
-    const folder = join(this.options.folder, node, botId) + sep
-    let known = this.webShown.get(folder)
+  /** What the file `name` in the bot's folder here says (`WEB_SHOWN`, `READ_FOR`), read once: the values `valid` takes. */
+  private recordOf(node: string, botId: string, name: string, valid: (value: string) => boolean): Promise<Map<string, string>> {
+    const path = join(this.options.folder, node, botId, name)
+    let known = this.records.get(path)
     if (!known) {
-      known = readFile(join(folder, WEB_SHOWN), 'utf8').then((text) => {
+      known = readFile(path, 'utf8').then((text) => {
         const read = JSON.parse(text) as unknown
-        const shown = new Map<string, string>()
+        const record = new Map<string, string>()
         if (read && typeof read === 'object') {
-          for (const [entry, value] of Object.entries(read as Record<string, unknown>)) if (typeof value === 'string' && /^[0-9a-f]{64}$/.test(value)) shown.set(entry, value)
+          for (const [entry, value] of Object.entries(read as Record<string, unknown>)) if (typeof value === 'string' && valid(value)) record.set(entry, value)
         }
-        return shown
+        return record
       }, () => new Map<string, string>())
-      this.webShown.set(folder, known)
+      this.records.set(path, known)
     }
     return known
   }
 
-  /** Remembers that message `messageId`'s picture at `address` was handed over as the bytes with `hash`. */
-  private async noteShown(node: string, botId: string, stamp: string, messageId: string, address: string, hash: string): Promise<void> {
-    const shown = await this.shownOf(node, botId)
+  /**
+   * Remembers `value` for `entry` in the file `name` of the bot's folder here (undefined: forgets it); past `most`
+   * entries, the oldest go. A write that fails leaves the file as it was, and it is read from the disk again next time;
+   * `strict`: that failure is the caller's too.
+   */
+  private async note(node: string, botId: string, stamp: string, name: string, valid: (value: string) => boolean, most: number, entry: string, value: string | undefined, strict = false): Promise<void> {
+    const record = await this.recordOf(node, botId, name, valid)
     if (this.stamp(node, botId) !== stamp) return
-    const entry = `${messageId}\n${address}`
-    if (shown.get(entry) === hash) return
-    shown.delete(entry)
-    shown.set(entry, hash)
-    while (shown.size > WEB_SHOWN_KEPT) shown.delete(shown.keys().next().value!)
+    if (value === undefined ? !record.has(entry) : record.get(entry) === value) return
+    record.delete(entry)
+    if (value !== undefined) record.set(entry, value)
+    while (record.size > most) record.delete(record.keys().next().value!)
     const folder = join(this.options.folder, node, botId)
-    const write = (this.webShownWrites.get(folder) ?? Promise.resolve()).then(async () => {
+    const path = join(folder, name)
+    const write = (this.recordWrites.get(path) ?? Promise.resolve()).then(async () => {
       if (this.stamp(node, botId) !== stamp) return
-      const temp = join(folder, `${WEB_SHOWN}.${randomUUID()}`)
-      await writeFile(temp, JSON.stringify(Object.fromEntries(shown)), { mode: 0o600 })
-      await rename(temp, join(folder, WEB_SHOWN)).catch(async () => { await rm(temp, { force: true }) })
-    }).catch(() => undefined)
-    this.webShownWrites.set(folder, write)
-    await write
+      const temp = join(folder, `${name}.${randomUUID()}`)
+      try {
+        await writeFile(temp, JSON.stringify(Object.fromEntries(record)), { mode: 0o600 })
+        await rename(temp, path)
+      } catch (error) {
+        await rm(temp, { force: true }).catch(() => undefined)
+        // What is kept here no longer says what the disk does: read it again.
+        if (this.records.get(path) && (await this.records.get(path)) === record) this.records.delete(path)
+        throw error
+      }
+    })
+    const settled = write.catch(() => undefined)
+    this.recordWrites.set(path, settled)
+    await (strict ? write : settled)
+  }
+
+  /** What `WEB_SHOWN` in the bot's folder here says, read once. */
+  private shownOf(node: string, botId: string): Promise<Map<string, string>> {
+    return this.recordOf(node, botId, WEB_SHOWN, isHash)
+  }
+
+  /** Remembers that message `messageId`'s picture at `address` was handed over as the bytes with `hash`. */
+  private noteShown(node: string, botId: string, stamp: string, messageId: string, address: string, hash: string): Promise<void> {
+    return this.note(node, botId, stamp, WEB_SHOWN, isHash, WEB_SHOWN_KEPT, `${messageId}\n${address}`, hash)
+  }
+
+  /**
+   * Whether the copy at `place` may be the file `messageId` hands, by its size and first page: when no message is named,
+   * when the copy was read or checked for that message, or when this computer just sent it (`SEEDED`).
+   */
+  private async handedAs(node: string, botId: string, place: string, messageId: string | undefined): Promise<boolean> {
+    if (messageId === undefined) return true
+    const was = (await this.recordOf(node, botId, READ_FOR, isMessageId)).get(basename(place))
+    return was === messageId || was === SEEDED
+  }
+
+  /**
+   * Remembers that the copy at `place` was read or checked for `messageId` (or `SEEDED`). `strict`, with no message:
+   * forgets which message it was read for, before other bytes take its place; a failure to write that stops them.
+   * Otherwise, with none named, nothing changes.
+   */
+  private async attribute(node: string, botId: string, stamp: string, place: string, messageId: string | undefined, strict = false): Promise<void> {
+    if (messageId === undefined && !strict) return
+    await this.note(node, botId, stamp, READ_FOR, isMessageId, this.options.maxFiles ?? REMOTE_BOT_FILES_COUNT, basename(place), messageId, strict)
   }
 
   private async loadWeb(node: NodeId, botId: string, messageId: string, src: string, address: string, hash: string | undefined, given: AbortSignal | undefined, width: number | undefined): Promise<RemoteBotFile> {
@@ -719,7 +824,9 @@ export class RemoteBotFiles {
   private stop(matches: (node: string, botId: string) => boolean, under: string): void {
     for (const run of this.running) if (matches(run.node, run.botId)) run.stop.abort(dropped())
     for (const place of this.loading.keys()) if (place.startsWith(under)) this.loading.delete(place)
-    for (const folder of this.webShown.keys()) if (folder.startsWith(under)) this.webShown.delete(folder)
+    for (const place of this.turns.keys()) if (place.startsWith(under)) this.turns.delete(place)
+    for (const place of this.forMessages.keys()) if (place.startsWith(under)) this.forMessages.delete(place)
+    for (const path of this.records.keys()) if (path.startsWith(under)) this.records.delete(path)
     void this.listed?.then((kept) => {
       for (const place of kept.keys()) if (place.startsWith(under)) kept.delete(place)
     })

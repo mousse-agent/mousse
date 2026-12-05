@@ -36,9 +36,10 @@ export interface BotRouterPort {
   transfer?(ctx: HandlerContext, botId: string, targetNode: string): Promise<BotTransferResult>
   /**
    * A file a bot of another computer's chat shows (`bots.remote.file`): its copy on this computer, read from the bot's
-   * files folder there when there is none or it changed. `path` is its place in that folder.
+   * files folder there when there is none or it changed. `path` is its place in that folder; `messageId`, the message
+   * that hands it (a copy read for another message is read again unless that computer's content hash matches it).
    */
-  file(ctx: HandlerContext, botId: string, path: string, hash?: string, width?: number): Promise<{ path: string; name: string; size: number; info?: PictureInfo }>
+  file(ctx: HandlerContext, botId: string, path: string, hash?: string, width?: number, messageId?: string): Promise<{ path: string; name: string; size: number; info?: PictureInfo }>
   /**
    * A picture from the web a message of a bot of another computer shows (`bots.remote.webPicture`): its copy on this
    * computer by the content hash the message gives, read from the bot's computer for that message when there is none.

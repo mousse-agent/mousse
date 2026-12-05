@@ -474,6 +474,26 @@ describe('a window’s calls about a bot of another computer', () => {
     expect(sent(before)).toEqual(['bots.chat.file', 'bots.chat.file', 'bots.chat.file'])
   }, 60_000)
 
+  it('opens the bytes a newer message hands under the same name, the same size and first page as the copy here', async () => {
+    const folder = owner.mms.personalBots!.service.filesFolderOf(keeper)
+    mkdirSync(join(folder, 'clips'), { recursive: true })
+    const path = join(folder, 'clips', 'take.mp4')
+    const first = Buffer.alloc(100 * 1024, 4)
+    writeFileSync(path, first)
+    owner.mms.personalBots!.chat.post({ botId: keeper, author: 'bot', kind: 'text', text: 'Take one.', attachments: [{ name: 'take.mp4', path }] })
+    const idOf = async (text: string): Promise<string> => (await viewer.dispatch('bots.chat.list', { botId: q })).messages.find((row: { text: string }) => row.text === text).id
+    const one = await viewer.dispatch('bots.remote.file', { botId: q, path: 'clips/take.mp4', messageId: await idOf('Take one.') })
+    expect(readFileSync(one.path).equals(first)).toBe(true)
+
+    // The bot hands the file again under its name: only its last byte differs.
+    const second = Buffer.from(first)
+    second[second.length - 1] = 5
+    writeFileSync(path, second)
+    owner.mms.personalBots!.chat.post({ botId: keeper, author: 'bot', kind: 'text', text: 'Take two.', attachments: [{ name: 'take.mp4', path }] })
+    const two = await viewer.dispatch('bots.remote.file', { botId: q, path: 'clips/take.mp4', messageId: await idOf('Take two.') })
+    expect(readFileSync(two.path).equals(second)).toBe(true)
+  }, 60_000)
+
   it('shows a picture the bot’s words name by its full path there, read from its files folder by its place; one elsewhere, one gone and one this device may no longer use say why', async () => {
     const folder = owner.mms.personalBots!.service.filesFolderOf(keeper)
     const made = png(60 * 1024, 3)
