@@ -125,7 +125,7 @@
         "tests/harness/claudeSignIn.test.ts"
       ],
       "claimedAt": "2026-12-05T12:02:35.052Z",
-      "expiresAt": "2026-12-05T14:02:35.052Z"
+      "expiresAt": "2026-12-05T14:22:17.881Z"
     },
     {
       "task": "issue-2746-headless-codex-auth-helper",
