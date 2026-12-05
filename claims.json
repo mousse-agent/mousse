@@ -128,6 +128,18 @@
       "expiresAt": "2026-12-04T16:42:35.856Z"
     },
     {
+      "task": "notify-parent-of-remote-quota-pause",
+      "session": "Animatrix-efbfb2",
+      "machine": "Animatrix",
+      "branch": "notify-parent-of-remote-quota-pause",
+      "paths": [
+        "src/mms/orchestrator/RemoteSubagents.ts",
+        "tests/run/remoteSubagents.test.ts"
+      ],
+      "claimedAt": "2026-12-05T06:51:15.483Z",
+      "expiresAt": "2026-12-05T08:51:15.483Z"
+    },
+    {
       "task": "remote-thread-handed-file-open",
       "session": "Animatrix-dbaf2b",
       "machine": "Animatrix",
