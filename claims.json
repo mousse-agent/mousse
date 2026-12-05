@@ -247,6 +247,20 @@
       ],
       "claimedAt": "2026-12-05T12:18:54.302Z",
       "expiresAt": "2026-12-05T14:18:54.302Z"
+    },
+    {
+      "task": "routed-composer-file-uploads",
+      "session": "Animatrix-2a4542",
+      "machine": "Animatrix",
+      "branch": "routed-composer-file-uploads",
+      "paths": [
+        "src/renderer/lib/attachmentPreparation.ts",
+        "src/renderer/components/OrchestratorChat.tsx",
+        "src/renderer/components/ChatComposer.tsx",
+        "src/main/ipc/registerGuiIpc.ts"
+      ],
+      "claimedAt": "2026-12-05T13:21:03.466Z",
+      "expiresAt": "2026-12-05T15:21:03.466Z"
     }
   ]
 }
