@@ -3,7 +3,7 @@ import type { InstanceSnapshot } from '../../shared/harness/status'
 import { pickerModelId, type ModelPick } from '../../shared/modelSelection'
 import { listingKey, type ModelOverride } from '../../shared/providerInstances'
 import type { LlmModelOption } from '../../shared/settings'
-import { unqualifyId } from '../../shared/threadRef'
+import { ensureQualified, unqualifyId } from '../../shared/threadRef'
 import type { Project } from '../../shared/types'
 import { onProviderListingsChanged, pickerProviders, projectScope, type PickerProvider } from './providerSnapshots'
 
@@ -66,10 +66,10 @@ export function useProjectModelOptions(projects: readonly Pick<Project, 'id' | '
     const refresh = () => {
       const current = ++request
       void Promise.allSettled(targets.map(async ({ id, node }) => {
-        const scope = projectScope(unqualifyId(id))
+        // Another computer's project keeps its qualified id: the routed call refuses a bare id next to `node`.
         const snapshots = node
-          ? await window.mousse.providers.remote<InstanceSnapshot[]>(node, 'providers.snapshots', { scope })
-          : await window.mousse.providers.snapshots(scope)
+          ? await window.mousse.providers.remote<InstanceSnapshot[]>(node, 'providers.snapshots', { scope: projectScope(ensureQualified(node, id)) })
+          : await window.mousse.providers.snapshots(projectScope(unqualifyId(id)))
         return { id, providers: pickerProviders(snapshots, []) }
       })).then((results) => {
         if (request !== current) return
