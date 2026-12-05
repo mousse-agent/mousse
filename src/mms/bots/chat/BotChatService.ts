@@ -822,8 +822,8 @@ export class BotChatService {
    * `bots.botMessage.send` from another computer: a message from one of the owner's bots there to bot `botId` here
    * (`BotEngine.receiveBotMessage`), held to that computer's limit (`from`). Answered once the message is kept.
    */
-  async botMessageAccept(input: { botId: string; sender: { node: string; botId: string; name: string; chain: number }; message: string; messageId: string; since?: string; from: BotOwnerTurn; webhookRooted?: true }): Promise<{ replayed?: true }> {
-    return this.engine.receiveBotMessage({ botId: input.botId, from: input.sender, message: input.message, messageId: input.messageId, ...(input.since ? { since: input.since } : {}), device: input.from, ...(input.webhookRooted ? { webhookRooted: true as const } : {}) })
+  async botMessageAccept(input: { botId: string; sender: { node: string; botId: string; name: string; chain: number }; message: string; messageId: string; since?: string; from: BotOwnerTurn; origin?: 'webhook' | 'bot' }): Promise<{ replayed?: true }> {
+    return this.engine.receiveBotMessage({ botId: input.botId, from: input.sender, message: input.message, messageId: input.messageId, ...(input.since ? { since: input.since } : {}), device: input.from, ...(input.origin ? { origin: input.origin } : {}) })
   }
 
   /**

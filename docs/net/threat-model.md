@@ -316,10 +316,11 @@ A message from one of the owner's bots, on this computer or a paired one, runs a
 
 - **Mousse identifies the sender, never the model.** On this computer the sender is a bot in its registry. From another computer it is the calling node as the authenticated session names it, which must be on the owner's account, not blocked and reach the bot (`deviceLimit`). Names play no part, and a computer that can't be checked gets no trust.
 - **An unforgeable label.** The receiving model is told by an `owner_bot_message` notice that only Mousse writes; tags inside a message are broken (`defuse`), so message text can't create or change it.
-- **Nothing cached.** The check runs at delivery and again on every read of the turn (`BotStore.ownerBotTrust`), so a computer unpaired between delivery and the turn's next action loses owner trust at once.
+- **Nothing cached.** The check runs at delivery, again when the runtime takes the turn's first prompt (a message whose sender no longer holds reads as plain information), and on every read of the turn (`BotStore.ownerBotTrust`), so a computer unpaired between delivery and the turn's next action loses owner trust at once. Resume's retry keeps the stored start (`botmsg`), so its trust is read the same way.
 - **Webhooks stay outside input.** A webhook request's chain is never marked, and its origin goes to the other computer (`webhookRooted`) so that turn is held as the chain is.
 - **No mixing.** A marked message is batched or steered only with marked ones, and the owner's next message never joins it.
-- **Older peers.** A message from or to a computer without this behaves as before; news to one is dropped.
+- **Older peers.** A computer from before `bots.botMessage.send` version 2 can't say whether a webhook's chain sent a message, so its messages are never marked as the owner's: they stay information, as before. A webhook chain's message never goes to such a computer, nor to one whose version can't be read (a failed lookup refuses the send), so it never arrives without its origin. News to a computer without `bots.botMessage.news` is dropped.
+- **News only for real sends.** The sending computer takes news only for a message it sent to that bot on that node and that was accepted or is still going; a refused or cut-off send takes none. Its records of sends go after 30 days, or with the bot's chat.
 
 Out of scope: computers, bots or projects shared with other people.
 

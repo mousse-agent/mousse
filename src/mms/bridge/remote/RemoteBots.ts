@@ -315,8 +315,8 @@ export function validateRemoteBotParams(method: RemoteBotMethod, value: unknown)
       // Its id names the message's row there, as a message between bots of one computer does.
       ok(UUID.test(p.clientRequestId as string))
       if (p.since !== undefined) ok(typeof p.since === 'string' && ISO_TIME.test(p.since))
-      // A webhook's chain sent it.
-      if (p.webhookRooted !== undefined) ok(p.webhookRooted === true)
+      // Whether a webhook's chain sent it: a sender at version 2 always says, an older one never does.
+      if (p.webhookRooted !== undefined) ok(typeof p.webhookRooted === 'boolean')
       break
     }
     case 'bots.botMessage.news': {
@@ -1470,7 +1470,7 @@ export function remoteBotMethods(options: {
           // The computer it came from: the turn it starts is held to that computer's limit here, and a message still
           // queued when that computer loses the bot is not delivered.
           from: { limit: limitOf(context), node: context.caller.node },
-          ...(p.webhookRooted === true ? { webhookRooted: true as const } : {})
+          ...(typeof p.webhookRooted === 'boolean' ? { origin: p.webhookRooted ? 'webhook' as const : 'bot' as const } : {})
         })
       } catch (error) {
         // Refused before anything was kept: said plainly, never an outcome to wonder about.

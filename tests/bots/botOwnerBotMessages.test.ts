@@ -149,3 +149,61 @@ describe('news goes back to the bot that sent the message', () => {
     expect(done.activation.trigger).toMatchObject({ relayNews: { chain: 4 } })
   })
 })
+
+describe('what a message from the owner\'s bot does as the owner\'s', () => {
+  it('passes an answer on to work that waits on the owner\'s question, as the owner\'s message does', async () => {
+    const owner = await chat(alpha, 'Find me a flat.', 'm1')
+    const { workId } = await f.bots.tools.work.start(alpha, owner.activation.id, { title: 'Flat hunt', brief: 'Find two flats.', key: 'w1' })
+    await finish(f, owner.payload, 'completed', { text: 'On it.' })
+    const work = await start(f, workId)
+    const asked = JSON.parse((await tool('question_ask', work.prepared, work.payload.threadId, { question: 'Which area?', choices: ['North', 'South'] })).text) as { questionId: string }
+    await finish(f, work.payload, 'completed', { text: 'I asked which area.' })
+
+    // The owner told Plusy; Plusy tells Alpha, whose turn passes it on.
+    const told = await chat(plusy, 'Tell Alpha I want the north.', 'm2')
+    await tool('bot_send', told.prepared, told.payload.threadId, { bot: 'Alpha', message: 'The owner wants the north.' })
+    const got = await turnOf(alpha, 'botmsg:')
+    expect(f.bots.relayAnswer(alpha, got.activation.id, asked.questionId, 'North')).toMatchObject({ ok: true })
+    expect(f.store.question(asked.questionId)?.status).toBe('answered')
+  })
+})
+
+describe('news of what the message started', () => {
+  const botnews = (botId: string) => f.store.listActivations(botId).filter((row) => row.idempotencyKey.startsWith('botnews:'))
+
+  it('work the message started asks the owner: the sender hears of it', async () => {
+    const told = await chat(plusy, 'Have Alpha find a flat.', 'm1')
+    await tool('bot_send', told.prepared, told.payload.threadId, { bot: 'Alpha', message: 'Please find the owner a flat.' })
+    await finish(f, told.payload, 'completed', { text: 'Asked Alpha.' })
+    const got = await turnOf(alpha, 'botmsg:')
+    const { workId } = await f.bots.tools.work.start(alpha, got.activation.id, { title: 'Flat hunt', brief: 'Find two flats.', key: 'w1' })
+    await finish(f, got.payload, 'completed', { text: '[SILENT]' })
+    await flush()
+    const before = botnews(plusy).length
+    const work = await start(f, workId)
+    await tool('question_ask', work.prepared, work.payload.threadId, { question: 'Which area, north or south?', choices: ['North', 'South'] })
+    await flush()
+    const news = botnews(plusy).slice(before)
+    expect(news).toHaveLength(1)
+    expect(news[0]!.trigger.kind === 'manual' && news[0]!.trigger.input).toContain('Which area, north or south?')
+  })
+
+  it('every bot whose message one turn took in hears its news, each once', async () => {
+    const beta = (await createBot(f, { name: 'Beta', description: 'Watch the builds.', reply: 'Hello.' })).botId
+    const fromPlusy = await chat(plusy, 'Tell Alpha.', 'm1')
+    const fromBeta = await chat(beta, 'Tell Alpha too.', 'm2')
+    // Alpha's notices are busy with Plusy's first message while two more come: Beta's, then Plusy's again.
+    await tool('bot_send', fromPlusy.prepared, fromPlusy.payload.threadId, { bot: 'Alpha', message: 'First: the lab is slow.' })
+    const first = await turnOf(alpha, 'botmsg:')
+    await tool('bot_send', fromBeta.prepared, fromBeta.payload.threadId, { bot: 'Alpha', message: 'The build is red.' })
+    await tool('bot_send', fromPlusy.prepared, fromPlusy.payload.threadId, { bot: 'Alpha', message: 'Second: the lab is down.' })
+    await finish(f, first.payload, 'completed', { text: '[SILENT]' })
+    const batch = await turnOf(alpha, 'botmsg:')
+    expect(f.store.dispatch(batch.activation.id, 1)?.prompt.merged).toHaveLength(1)
+    const plusyBefore = botnews(plusy).length
+    await finish(f, batch.payload, 'completed', { text: 'Both noted: the build and the lab.' })
+    await flush()
+    expect(botnews(beta)).toHaveLength(1)
+    expect(botnews(plusy).length - plusyBefore).toBe(1)
+  })
+})

@@ -1,4 +1,5 @@
 import type { NodeId } from '../../../shared/net'
+import { ROUTED_INLINE_MAX_BYTES } from './RoutedClient'
 import { qualifyId } from '../../../shared/threadRef'
 import type { OtherComputerBotsStatus } from '../../../shared/bots/personal/botMessages'
 import { DomainRpcError } from '../../protocol/domainRegistry'
@@ -16,7 +17,10 @@ import type { FeedState, RemoteBotRegistry } from './RemoteBotRegistry'
 export const BOT_MESSAGE_METHOD = 'bots.botMessage.send'
 /** The remote method news of a bot's message goes back as (`BOT_METHODS`). */
 export const BOT_NEWS_METHOD = 'bots.botMessage.news'
-/** The version of `bots.botMessage.send` that takes a webhook's origin (`webhookRooted`). */
+/**
+ * The version of `bots.botMessage.send` that takes a webhook's origin (`webhookRooted`). A sender at it always says
+ * the origin, true or false, so the bot's computer knows a message that says nothing came from an older one.
+ */
 export const BOT_MESSAGE_WEBHOOK_VERSION = 2
 /** The remote method a thread's message to a tagged bot of another computer is (`BOT_METHODS`). */
 export const THREAD_MESSAGE_METHOD = 'bots.threadMessage.send'
@@ -85,14 +89,15 @@ export function otherComputersBots(options: {
       const computer = bot.computerName
       if (!options.enabled()) throw offline({ name: bot.name, computer })
       // An older computer refuses keys it does not know: it gets the message without them, and treats it as before.
-      let takesWebhook = false
-      if (message.webhookRooted) {
-        try {
-          takesWebhook = ((await options.version?.(node as NodeId, BOT_MESSAGE_METHOD)) ?? 1) >= BOT_MESSAGE_WEBHOOK_VERSION
-        } catch {
-          takesWebhook = false
-        }
+      // Whether that computer takes the origin. Not knowing is no answer: nothing goes, so a webhook chain's message
+      // never goes without it. An older computer gets a message as before, but never one of a webhook chain.
+      let takesWebhook: boolean
+      try {
+        takesWebhook = ((await options.version?.(node as NodeId, BOT_MESSAGE_METHOD)) ?? 1) >= BOT_MESSAGE_WEBHOOK_VERSION
+      } catch {
+        throw new OtherComputerBotRefusal('not_delivered', `${computer} did not say which messages it takes, so nothing was sent to ${bot.name}. Tell your owner instead.`)
       }
+      if (message.webhookRooted && !takesWebhook) throw outdated({ name: bot.name, computer })
       try {
         const result = await options.callBot(node as NodeId, BOT_MESSAGE_METHOD, paramsOf(botId, message, takesWebhook), { write: true, idem: message.messageId, deadlineMs: SEND_DEADLINE_MS })
         return (result as { replayed?: unknown } | undefined)?.replayed === true ? { replayed: true } : {}
@@ -140,11 +145,42 @@ function paramsOf(botId: string, message: OtherComputerBotMessage, takesWebhook:
     message: message.message,
     clientRequestId: message.messageId,
     ...(message.since ? { since: message.since } : {}),
-    ...(takesWebhook && message.webhookRooted ? { webhookRooted: true } : {})
+    ...(takesWebhook ? { webhookRooted: message.webhookRooted === true } : {})
   }
 }
 
-function newsParamsOf(botId: string, news: OtherComputerBotNews): Record<string, unknown> {
+/**
+ * The most bytes of a news call's text and questions as JSON: a call's params travel in one mux message's JSON header
+ * (64 KiB, docs/net/protocol.md §3), and `RoutedClient.callBot` sends at most `ROUTED_INLINE_MAX_BYTES`, so news
+ * leaves room under that for the rest of the call.
+ */
+export const NEWS_TEXT_BUDGET_BYTES = ROUTED_INLINE_MAX_BYTES - 4 * 1024
+/** What news cut to fit ends with: the whole answer is in the other bot's chat. */
+export const NEWS_CUT_LINE = '\n\n[Cut short to fit: the whole answer is in its chat.]'
+
+const jsonBytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value), 'utf8')
+
+/** `text` cut at a character so that it, with the line saying so, takes at most `budget` bytes as JSON. */
+function fitted(text: string, budget: number): string {
+  if (jsonBytes(text) <= budget) return text
+  let low = 0
+  let high = text.length
+  while (low < high) {
+    const mid = Math.ceil((low + high) / 2)
+    if (jsonBytes(`${text.slice(0, mid)}${NEWS_CUT_LINE}`) <= budget) low = mid
+    else high = mid - 1
+  }
+  return `${text.slice(0, low)}${NEWS_CUT_LINE}`
+}
+
+/** News as it goes: its questions first, each at most a quarter of the budget, then its text in what is left. */
+export function fittedNews(news: OtherComputerBotNews['news']): OtherComputerBotNews['news'] {
+  const questions = (news.questions ?? []).map((question) => fitted(question, NEWS_TEXT_BUDGET_BYTES / 4 / Math.max(1, news.questions!.length)))
+  return { state: news.state, text: fitted(news.text, NEWS_TEXT_BUDGET_BYTES - jsonBytes(questions)), ...(questions.length ? { questions } : {}) }
+}
+
+function newsParamsOf(botId: string, given: OtherComputerBotNews): Record<string, unknown> {
+  const news = { ...given, news: fittedNews(given.news) }
   return {
     botId,
     from: { botId: news.from.botId, name: news.from.name },

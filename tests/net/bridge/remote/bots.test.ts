@@ -100,10 +100,11 @@ describe('bot method params', () => {
       expect(validateRemoteBotParams('bots.threadMessage.send', { botId: BOT, thread: { id: 'thr_1', title: 'Fix login' }, message: text, clientRequestId: '00000000-0000-4000-8000-000000000002' })).toBeTruthy()
     }
     bad('bots.botMessage.send', { botId: BOT, from: { botId: BOT, name: 'Alpha', chain: 1 }, message: 'x'.repeat(64_001), clientRequestId: '00000000-0000-4000-8000-000000000003' })
-    // A webhook chain's origin (version 2): only as true.
+    // Whether a webhook chain sent it (version 2): true or false, nothing else.
     const message = { botId: BOT, from: { botId: BOT, name: 'Alpha', chain: 1 }, message: 'Hi', clientRequestId: '00000000-0000-4000-8000-000000000004' }
     expect(validateRemoteBotParams('bots.botMessage.send', { ...message, webhookRooted: true })).toBeTruthy()
-    bad('bots.botMessage.send', { ...message, webhookRooted: false })
+    expect(validateRemoteBotParams('bots.botMessage.send', { ...message, webhookRooted: false })).toBeTruthy()
+    bad('bots.botMessage.send', { ...message, webhookRooted: 'yes' })
     bad('bots.botMessage.send', { ...message, owner: { kind: 'message' } })
     // Every other call keeps its smaller cap.
     bad('bots.chat.send', { botId: BOT, text: '界'.repeat(30_000), clientRequestId: 'r-2' })

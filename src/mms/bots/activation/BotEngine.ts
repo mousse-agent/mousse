@@ -4099,7 +4099,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       ...(workSource?.threadId ? [`Read the work thread ${workSource.threadId} for any findings that are missing.`] : []),
       'Lead with the answer in your own words. You own this reply, so speak as yourself and omit the work handoff and routine status.',
       'If your reply fully resolves the owner request, end it with [ASK_COMPLETE] on its own line. Leave that line out if work remains or you need anything further from the owner.'
-    ])}` : dispatch.prompt.text
+    ])}` : this.promptNow(row, dispatch)
     const prompt = input.startsWith('/') ? ` ${input}` : input
     // What the turn costs and carries, kept with the dispatch (`bot_turn_usage`): measurements only.
     const meter = startTurnMeter({
@@ -11316,45 +11316,67 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   }
 
   /**
-   * The turn that took a message from the owner's own bot, whose news turn `row` gives: that turn itself, work it
-   * started, or the turn the owner's tap on its question or that question's default started. Undefined otherwise.
+   * A dispatch's prompt as the runtime takes it now: in a chat turn's first one, a message from the owner's own bot
+   * (the turn's own, or one it took in) whose mark no longer holds (`ownerBotOf`, read now) reads as the plain message
+   * it was queued with, never with the owner's framing it was written with.
    */
-  private newsRootOf(row: BotActivationRow, depth = 0): BotActivationRow | undefined {
-    if (depth > NEWS_DEPTH) return undefined
-    if (row.lane === 'chat') {
-      if (this.ownerBotOf(row)) return row
-      const asked = /^question:(.+):default$/.exec(row.idempotencyKey)?.[1]
-      const question = asked ? this.store.question(asked) : row.provenance === 'owner_tap' ? this.tappedChoice(row.botId, row.id)?.question : undefined
-      const from = question?.botId === row.botId ? this.store.activation(question.activationId) : undefined
-      return from && from.id !== row.id ? this.newsRootOf(from, depth + 1) : undefined
+  private promptNow(row: BotActivationRow, dispatch: BotDispatchRow): string {
+    let text = dispatch.prompt.text
+    if (row.lane !== 'chat' || dispatch.n !== 1) return text
+    for (const id of [row.id, ...(dispatch.prompt.merged ?? [])]) {
+      const turn = this.store.activation(id)
+      const mark = turn?.trigger.kind === 'manual' ? turn.trigger.ownerBot : undefined
+      if (turn && mark && !this.ownerBotOf(turn) && text.includes(mark.input)) text = text.replace(mark.input, turn.trigger.input)
     }
-    if (row.trigger.kind !== 'work') return undefined
-    const parent = this.store.activation(row.trigger.from)
-    return parent?.botId === row.botId ? this.newsRootOf(parent, depth + 1) : undefined
+    return text
   }
 
   /**
-   * News for the owner's bot whose message turn `row` took (`newsRootOf`): it asked the owner, or answered. Sent to that
-   * bot, here or on its computer (`bots.botMessage.news`), under an id from the turn and `part`, so the same reply is
-   * news once. Never waits, never fails the reply: news that can't go (an older computer, one offline) is only logged.
+   * The turns that took messages from the owner's own bots that turn `row`'s news is for: the chat turn itself and the
+   * messages its first dispatch took in or that steered into it (`merged`), each while its mark holds; reached from work
+   * it started, or from the turn the owner's tap on its question or that question's default started. Empty otherwise.
+   */
+  private newsRootsOf(row: BotActivationRow, depth = 0): BotActivationRow[] {
+    if (depth > NEWS_DEPTH) return []
+    if (row.lane === 'chat') {
+      const merged = this.store.dispatch(row.id, 1)?.prompt.merged ?? []
+      const roots = [row, ...merged.map((id) => this.store.activation(id)).filter((turn): turn is BotActivationRow => turn !== undefined)].filter((turn) => this.ownerBotOf(turn))
+      if (roots.length) return roots
+      const asked = /^question:(.+):default$/.exec(row.idempotencyKey)?.[1]
+      const question = asked ? this.store.question(asked) : row.provenance === 'owner_tap' ? this.tappedChoice(row.botId, row.id)?.question : undefined
+      const from = question?.botId === row.botId ? this.store.activation(question.activationId) : undefined
+      return from && from.id !== row.id ? this.newsRootsOf(from, depth + 1) : []
+    }
+    if (row.trigger.kind !== 'work') return []
+    const parent = this.store.activation(row.trigger.from)
+    return parent?.botId === row.botId ? this.newsRootsOf(parent, depth + 1) : []
+  }
+
+  /**
+   * News for each of the owner's bots whose message turn `row` took (`newsRootsOf`): it asked the owner, or answered.
+   * Sent once to each such bot, here or on its computer (`bots.botMessage.news`), under an id from the turn, `part` and
+   * that bot, so the same reply is news once. Never waits, never fails the reply: news that can't go (an older computer,
+   * one offline) is only logged.
    */
   private relayNews(row: BotActivationRow, part: string, news: BotRelayNews): void {
-    const root = this.newsRootOf(row)
-    const mark = root ? this.ownerBotOf(root) : undefined
-    const sender = root?.trigger.kind === 'manual' ? root.trigger.fromBot : undefined
-    if (!root || !mark || !sender) return
     const from = { botId: row.botId, name: this.botName(row.botId) ?? 'Your bot' }
-    const newsId = uuidFrom(`relay-news:${row.id}:${part}`)
     const failed = (error: unknown) => console.warn('news of a bot message could not be sent', { activationId: row.id, error: error instanceof Error ? error.message : String(error) })
-    const elsewhere = parseQualifiedId(sender.botId)
-    if (!elsewhere) {
-      // The answer is the next step of the exchange the message was part of.
-      void this.deliverRelayNews(sender.botId, from, mark.turn, Math.max(1, sender.chain) + 1, newsId, news).catch(failed)
-      return
+    const told = new Set<string>()
+    for (const root of this.newsRootsOf(row)) {
+      const mark = this.ownerBotOf(root)
+      const sender = root.trigger.kind === 'manual' ? root.trigger.fromBot : undefined
+      if (!mark || !sender || told.has(sender.botId)) continue
+      told.add(sender.botId)
+      const newsId = uuidFrom(`relay-news:${row.id}:${part}:${sender.botId}`)
+      const elsewhere = parseQualifiedId(sender.botId)
+      if (!elsewhere) {
+        // The answer is the next step of the exchange the message was part of.
+        void this.deliverRelayNews(sender.botId, from, mark.turn, Math.max(1, sender.chain) + 1, newsId, news).catch(failed)
+        continue
+      }
+      const port = this.host.otherComputersBots?.()
+      if (port?.news) void port.news(elsewhere.node, elsewhere.id, { from, messageId: mark.messageId, newsId, news }).catch(failed)
     }
-    const port = this.host.otherComputersBots?.()
-    if (!port?.news) return
-    void port.news(elsewhere.node, elsewhere.id, { from, messageId: mark.messageId, newsId, news }).catch(failed)
   }
 
   /**
@@ -11378,18 +11400,23 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     return {}
   }
 
-  /** Kept for a message sent to a bot of another computer, so only news from that bot, there, is taken. */
-  private relaySent(botId: string, messageId: string, sent?: { node: string; to: string; turn?: string; chain: number }): { node: string; to: string; turn?: string; chain: number } | undefined {
+  /**
+   * Kept for a message sent to a bot of another computer, so only news from that bot, there, is taken, and only while
+   * the send is going or was accepted (`state`): one refused or cut off takes none. Records older than
+   * `RELAY_SENT_KEPT_MS` go as a new one is written (the bot's chat wipe takes the rest).
+   */
+  private relaySent(botId: string, messageId: string, sent?: RelaySent): RelaySent | undefined {
     const key = `relay-sent:${messageId}`
     if (sent) {
+      this.store.run("DELETE FROM bot_memory_state WHERE bot_id = ? AND key GLOB 'relay-sent:*' AND COALESCE(json_extract(value, '$.at'), '') < ?", botId, new Date(this.now() - RELAY_SENT_KEPT_MS).toISOString())
       this.store.run('INSERT OR REPLACE INTO bot_memory_state(bot_id, key, value) VALUES(?, ?, ?)', botId, key, JSON.stringify(sent))
       return sent
     }
     const value = this.store.get('SELECT value FROM bot_memory_state WHERE bot_id = ? AND key = ?', botId, key)?.value
     try {
-      const read = typeof value === 'string' ? JSON.parse(value) as Partial<{ node: string; to: string; turn: string; chain: number }> : undefined
+      const read = typeof value === 'string' ? JSON.parse(value) as Partial<RelaySent> : undefined
       return read && typeof read.node === 'string' && typeof read.to === 'string'
-        ? { node: read.node, to: read.to, ...(typeof read.turn === 'string' ? { turn: read.turn } : {}), chain: typeof read.chain === 'number' ? read.chain : 1 }
+        ? { node: read.node, to: read.to, ...(typeof read.turn === 'string' ? { turn: read.turn } : {}), chain: typeof read.chain === 'number' ? read.chain : 1, state: read.state === 'accepted' || read.state === 'failed' ? read.state : 'sending', at: typeof read.at === 'string' ? read.at : '' }
         : undefined
     } catch {
       return undefined
@@ -11403,7 +11430,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    */
   async receiveRelayNews(input: { botId: string; from: { node: string; botId: string; name: string }; messageId: string; newsId: string; news: BotRelayNews }): Promise<{ replayed?: true }> {
     const sent = this.relaySent(input.botId, input.messageId)
-    if (!sent || sent.node !== input.from.node || sent.to !== input.from.botId)
+    if (!sent || sent.state === 'failed' || sent.node !== input.from.node || sent.to !== input.from.botId)
       throw new BotEngineError('bot_not_found', 'This bot sent that bot no such message.')
     let computer: string | undefined
     try {
@@ -12250,8 +12277,10 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       if (limited.length) this.updateModelStateInTx(botId, (state) => ({ ...state, limits: {} }))
       if (retry && !this.store.activationByKey(retry.key)) {
         const id = newActivationId()
-        // The retry keeps what started the original, whatever its key reads as.
-        this.insertQueued(botId, id, retry.key, retry.row.trigger, 'chat', retry.admitted, retry.row.provenance)
+        // The retry keeps what started the original, whatever its key reads as. A message from the owner's own bot keeps
+        // its stored start (`botmsg`): its trust is read again on every read (`ownerBotTrusted`), never written down.
+        const stored = retry.row.trigger.kind === 'manual' && retry.row.trigger.ownerBot && retry.row.provenance === 'owner_message' ? 'botmsg' : retry.row.provenance
+        this.insertQueued(botId, id, retry.key, retry.row.trigger, 'chat', retry.admitted, stored)
         this.store.moveOwnerRows(botId, retry.row.id, id)
       }
     })
@@ -13052,6 +13081,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       // Their follow-ups are timed now that their bubbles are shown.
       this.armDue()
       this.changed({ botId: row.botId, activationId: row.id })
+      // Work a message from the owner's own bot started asks the owner: that bot hears of it.
+      this.relayNews(row, `q:${ids.join(',')}`, { state: 'asks', text: '', questions: asks.slice(0, MAX_RELAY_NEWS_QUESTIONS).map((ask) => ask.spec.question) })
       return { asked: true, text: waits ? QUESTION_WORK_ASKED_TEXT : questionWorkKeepsWorkingText(ids.join(', ')), questionIds: ids }
     }
     if (result === 'repeated') return { asked: false, text: QUESTION_DUPLICATE_TEXT }
@@ -13174,7 +13205,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const question = this.store.question(questionId)
     const work = question ? this.store.activation(question.activationId) : undefined
     if (!question || question.botId !== botId || question.lane !== 'run' || !work) return { ok: false, text: 'No work of yours waits on that question. See your situation for the questions your work waits on.' }
-    const from = this.ownerMessageOf(activationId)
+    const from = this.ownerMessageOf(activationId) ?? this.ownerBotMessageOf(activationId)
     if (!from) return { ok: false, text: BOT_RELAY_OWNER_ONLY_TEXT }
     // The owner forgot what they wrote in this turn: nothing of it is passed on, and the question stays open.
     if (this.ownerMessageForgotten(activationId)) return { ok: false, text: QUESTION_ANSWER_FORGOTTEN_TEXT }
@@ -14326,11 +14357,16 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   private async sendElsewhere(botId: string, target: NonNullable<OtherBot['elsewhere']>, message: OtherComputerBotMessage, turn?: string): Promise<{ replayed?: true }> {
     const port = this.host.otherComputersBots?.()
     if (!port) throw new BotEngineError('computer_offline', `${target.computer} can't be reached from here now. Nothing was sent: tell your owner instead.`)
-    // Kept before it goes, so news from that bot there is taken however soon it comes (`receiveRelayNews`).
-    this.relaySent(botId, message.messageId, { node: target.node, to: target.botId, ...(turn ? { turn } : {}), chain: message.from.chain })
+    // Kept before it goes, so news from that bot there is taken however soon it comes (`receiveRelayNews`); then marked
+    // with how the send went, so a send refused or cut off takes no news.
+    const sent: RelaySent = { node: target.node, to: target.botId, ...(turn ? { turn } : {}), chain: message.from.chain, state: 'sending', at: new Date(this.now()).toISOString() }
+    this.relaySent(botId, message.messageId, sent)
     try {
-      return await port.send(target.node, target.botId, message)
+      const done = await port.send(target.node, target.botId, message)
+      this.relaySent(botId, message.messageId, { ...sent, state: 'accepted' })
+      return done
     } catch (error) {
+      this.relaySent(botId, message.messageId, { ...sent, state: 'failed' })
       if (error instanceof OtherComputerBotRefusal) throw new BotEngineError(error.code, error.message)
       throw error
     }
@@ -14454,10 +14490,11 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * paused or unable to run, or the same words from the same bot since `since` (when the sender's owner last wrote to
    * it), a loop. The bot's computer answers before the turn starts. The sender is one of the owner's own bots while the
    * calling computer, as the link authenticated it, is on the owner's account and reaches the bot (`pairedNow`): checked
-   * now and again on every read of the turn (`ownerBotTrusted`). `webhookRooted`: a webhook request's chain sent it
-   * there: the turn is held as that chain is, and is not handled as the owner's.
+   * now and again on every read of the turn (`ownerBotTrusted`), and only when the sending computer said where the
+   * message came from (`origin`, sent from version 2 on): an older one can't say a webhook's chain sent it, so its
+   * messages stay information, as before. `origin: 'webhook'`: the turn is held as that chain is, and is not the owner's.
    */
-  async receiveBotMessage(input: { botId: string; from: { node: string; botId: string; name: string; chain: number }; message: string; messageId: string; since?: string; device: BotOwnerTurn; webhookRooted?: true }): Promise<{ replayed?: true }> {
+  async receiveBotMessage(input: { botId: string; from: { node: string; botId: string; name: string; chain: number }; message: string; messageId: string; since?: string; device: BotOwnerTurn; origin?: 'webhook' | 'bot' }): Promise<{ replayed?: true }> {
     const registry = this.store.registry(input.botId)
     if (!registry) throw new BotEngineError('bot_not_found', 'This bot is gone.')
     const senderId = qualifyId(input.from.node, input.from.botId)
@@ -14476,8 +14513,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       computer = undefined
     }
     const activationId = newActivationId()
-    const ownerBot = !input.webhookRooted && this.pairedNow(input.botId, input.from.node) ? {} : undefined
-    const refused = this.store.db.transaction(() => this.deliverBotMessageInTx(senderId, input.botId, sender, message, activationId, input.messageId, { device: input.device, ...(computer ? { computer } : {}), ...(input.webhookRooted ? { webhookRooted: true as const } : {}), ...(ownerBot ? { ownerBot } : {}) }))
+    const webhookRooted = input.origin === 'webhook'
+    const ownerBot = input.origin === 'bot' && this.pairedNow(input.botId, input.from.node) ? {} : undefined
+    const refused = this.store.db.transaction(() => this.deliverBotMessageInTx(senderId, input.botId, sender, message, activationId, input.messageId, { device: input.device, ...(computer ? { computer } : {}), ...(webhookRooted ? { webhookRooted: true as const } : {}), ...(ownerBot ? { ownerBot } : {}) }))
     if (refused) throw new BotEngineError(refused.code, `${name} can't take messages now. Nothing was sent: tell your owner instead.`)
     this.changed({ botId: input.botId })
     // The sending computer waits for the message to be kept, not for the turn it starts.
@@ -16108,8 +16146,14 @@ const SUBAGENT_STOPPED_BY_WORK_TEXT = 'You stopped it.'
 const SUBAGENT_STOP_ERRORS: ReadonlySet<string> = new Set(['bot_dispatch_ended', 'bot_subagent_stopped', 'shutdown', 'bot_dispatch_restarted'])
 const SUBAGENT_STOPPED_WITH_TURN_TEXT = 'It was stopped when your turn ended (or was stopped) before it finished.'
 
-/** How far `newsRootOf` follows work and questions back to the turn a bot's message started. */
+/** How far `newsRootsOf` follows work and questions back to the turn a bot's message started. */
 const NEWS_DEPTH = 16
+
+/** How long a message sent to a bot of another computer still takes its news (`relaySent`). */
+const RELAY_SENT_KEPT_MS = 30 * 24 * HOUR_MS
+
+/** A message sent to a bot of another computer, as `relaySent` keeps it. */
+interface RelaySent { node: string; to: string; turn?: string; chain: number; state: 'sending' | 'accepted' | 'failed'; at: string }
 
 /** A UUID fixed by `seed`: the same news of a bot's message is one message, however often it is sent. */
 function uuidFrom(seed: string): string {

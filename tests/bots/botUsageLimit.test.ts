@@ -199,6 +199,10 @@ describe('usage limits', () => {
     const retry = f.store.laneActivations(botId, 'chat', ['running'])[0]!
     expect(retry.id).not.toBe(turn.id)
     expect(retry.trigger).toMatchObject({ kind: 'manual', fromBot: { botId: alpha } })
+    // The retry keeps the stored start of another bot's message: the owner's trust is only read, so it still ends when
+    // the sender does.
+    expect(f.store.get('SELECT provenance FROM bot_activations WHERE id = ?', retry.id)).toEqual({ provenance: 'botmsg' })
+    expect(ownerChatTurn(retry)).toBe(true)
     // Another of the owner's bots' message acts on their threads as a wake does (docs/plans/bot-turn-capabilities.md, rule 3).
     expect(f.bots.ownerTurn(retry.id)).toEqual({})
     expect((await runDispatch(f, retry.id, 1, { text: 'Logged.' })).authority.threadsReadOnly).toBeUndefined()

@@ -23,7 +23,9 @@ import { NetError, newId, type NodeId } from '../../src/shared/net'
 import type { RpcContext, RpcMethod } from '../../src/mms/net/contracts'
 import { remoteBotMethods } from '../../src/mms/bridge/remote/RemoteBots'
 import { botTurnLimit } from '../../src/mms/bridge/remote/botReach'
-import { otherComputersBots } from '../../src/mms/bridge/routed/otherComputersBots'
+import { NEWS_CUT_LINE, otherComputersBots } from '../../src/mms/bridge/routed/otherComputersBots'
+import { ROUTED_INLINE_MAX_BYTES } from '../../src/mms/bridge/routed/RoutedClient'
+import { DomainRpcError } from '../../src/mms/protocol/domainRegistry'
 import type { FeedState } from '../../src/mms/bridge/routed/RemoteBotRegistry'
 import { computerConnecting, statusRefusal, translateNetError } from '../../src/mms/bridge/routed/computerErrors'
 import type { ComputerStatus } from '../../src/shared/netEngine/computerStatus'
@@ -65,6 +67,8 @@ interface Computer {
   unpaired: boolean
   /** The versions of its methods it reports to the other computer; absent: the method table's. */
   versions: Map<string, number>
+  /** Asking it for its versions fails (it did not answer in time). */
+  versionLookupFails?: boolean
 }
 
 let laptop: Computer
@@ -142,9 +146,16 @@ function join(from: Computer, to: Computer): OtherComputersBotsPort {
       }))
   return otherComputersBots({
     registry: { rows, reach: () => [{ node: to.node, name: to.name, feed: from.feed, bots: rows().length }] },
-    callBot: (_node, method, params) => callBot(from, to, method, params),
+    // As `RoutedClient.callBot` does, a call too large for one message is refused before it goes.
+    callBot: async (_node, method, params) => {
+      if (Buffer.byteLength(JSON.stringify(params), 'utf8') > ROUTED_INLINE_MAX_BYTES) throw new DomainRpcError('too_large', 'This is too large to send.')
+      return callBot(from, to, method, params)
+    },
     offers: async (_node, method) => !to.missing.has(method),
-    version: async (_node, method) => to.missing.has(method) ? undefined : to.versions.get(method) ?? BOT_METHODS[method as keyof typeof BOT_METHODS]?.remote?.version ?? 1,
+    version: async (_node, method) => {
+      if (to.versionLookupFails) throw new NetError('deadline_exceeded')
+      return to.missing.has(method) ? undefined : to.versions.get(method) ?? BOT_METHODS[method as keyof typeof BOT_METHODS]?.remote?.version ?? 1
+    },
     enabled: () => true
   })
 }
@@ -517,26 +528,85 @@ describe('a message from the owner\'s bot on another computer', () => {
     expect(ownerChatTurn(got.activation)).toBe(false)
   })
 
-  it('an older computer works as before: no key it does not know goes to it, and no news goes back to one without the method', async () => {
-    // The PC is older: it takes `bots.botMessage.send` version 1 only, so a webhook chain's message goes without its origin.
+  it('an older computer works as before: a message goes without the origin key and gets no owner trust there; a webhook chain\'s message never goes', async () => {
+    // The PC takes `bots.botMessage.send` version 1 only: what the laptop sends it carries no origin, as an older
+    // computer's message never does, so the PC can't tell a webhook's chain from a bot's and treats it as information.
     pc.versions.set('bots.botMessage.send', 1)
+    const turn = await chat(laptop, loki, 'Have Alpha list the lab IPs.', 'm1')
+    expect(await send(laptop, loki, turn.activation.id, 'Alpha', 'Please list the lab IPs.')).toEqual({ to: 'Alpha' })
+    const got = await messageTurn(pc, alpha)
+    expect(got.activation.trigger).not.toHaveProperty('ownerBot')
+    expect(ownerChatTurn(got.activation)).toBe(false)
+    expect(got.prepared.prompt).toContain('<mousse_notice kind="bot_message"')
+
+    // A webhook chain's message can't say so to it: it does not go.
     const { scheduleId } = laptop.f.bots.addSchedule(loki, { when: { kind: 'interval', minutes: 5 }, prompt: 'Handle the request.' }, 'owner')
     const occurrence = laptop.f.bots.runScheduledOccurrence({ botId: loki, scheduleId, prompt: 'Handle the request.', occurrenceAt: new Date(laptop.f.clock.now).toISOString(), occurrenceKey: 'webhook:delivery-1' })
     if (occurrence.kind !== 'started') throw new Error(occurrence.kind)
     await flush()
     await start(laptop.f, occurrence.activationId)
-    expect(await send(laptop, loki, occurrence.activationId, 'Alpha', 'Prune the lab.')).toEqual({ to: 'Alpha' })
-    expect(messageTurnRow(pc, alpha).trigger).not.toHaveProperty('webhookRooted')
+    await expect(send(laptop, loki, occurrence.activationId, 'Alpha', 'Prune the lab.')).rejects.toMatchObject({ code: 'computer_outdated' })
+    expect(messageRows(pc, alpha)).toHaveLength(1)
+  })
 
-    // The laptop is older the other way: it has no news method, so the answer there goes back only as a message.
+  it('a computer that can\'t say which messages it takes gets none: a failed lookup is no answer', async () => {
+    pc.versionLookupFails = true
+    const turn = await chat(laptop, loki, 'Have Alpha list the lab IPs.', 'm1')
+    await expect(send(laptop, loki, turn.activation.id, 'Alpha', 'Please list the lab IPs.')).rejects.toMatchObject({ code: 'not_delivered' })
+    expect(messageRows(pc, alpha)).toEqual([])
+  })
+
+  it('a long answer still comes back as news: cut to fit one call, saying so', async () => {
+    const turn = await chat(laptop, loki, 'Have Alpha list the lab IPs.', 'm1')
+    await send(laptop, loki, turn.activation.id, 'Alpha', 'Please list the lab IPs.')
+    const got = await turnOf(pc, alpha, 'botmsg:')
+    const long = '实验室地址'.repeat(4_000)
+    await finish(pc.f, got.payload, 'completed', { text: long })
+    const news = await turnOf(laptop, loki, 'botnews:')
+    expect(news.prepared.prompt).toContain(long.slice(0, 1_000))
+    expect(news.prepared.prompt).toContain(NEWS_CUT_LINE.trim())
+  })
+
+  it('news to a computer without the news method is dropped; the answer still shows there', async () => {
     laptop.missing.add('bots.botMessage.news')
     const turn = await chat(laptop, loki, 'Have Alpha list the lab IPs.', 'm1')
     await send(laptop, loki, turn.activation.id, 'Alpha', 'Please list the lab IPs.')
     const got = await turnOf(pc, alpha, 'botmsg:')
+    expect(ownerChatTurn(got.activation)).toBe(true)
     await finish(pc.f, got.payload, 'completed', { text: 'Lab A: 10.0.0.4.' })
     await flush()
     expect(laptop.f.store.listActivations(loki).filter((row) => row.idempotencyKey.startsWith('botnews:'))).toEqual([])
     expect(chatOf(pc.f, alpha).at(-1)).toMatchObject({ author: 'bot', text: 'Lab A: 10.0.0.4.' })
+  })
+
+  it('the framing is read when the turn takes its prompt: unpaired after the turn was set up, it starts as plain information', async () => {
+    const turn = await chat(laptop, loki, 'Have Alpha prune the lab IPs.', 'm1')
+    await send(laptop, loki, turn.activation.id, 'Alpha', 'Please prune the lab IPs.')
+    await flush()
+    const queued = messageTurnRow(pc, alpha)
+    // Its first step is written with the owner's framing while the laptop is paired.
+    expect(pc.f.store.dispatch(queued.id, 1)?.prompt.text).toContain('owner_bot_message')
+    pc.unpaired = true
+    const got = await start(pc.f, queued.id)
+    expect(got.prepared.prompt).toContain('<mousse_notice kind="bot_message"')
+    expect(got.prepared.prompt).not.toContain('owner_bot_message')
+  })
+
+  it('news is taken only for a send that went or still goes: never for one refused there; old records go', async () => {
+    // The PC refuses this computer's bots there (its bot level for the laptop is Off).
+    pc.level = 'off'
+    const turn = await chat(laptop, loki, 'Have Alpha list the lab IPs.', 'm1')
+    await expect(send(laptop, loki, turn.activation.id, 'Alpha', 'Please list the lab IPs.')).rejects.toMatchObject({ code: 'bots_off_there' })
+    const record = laptop.f.store.get("SELECT key, value FROM bot_memory_state WHERE bot_id = ? AND key GLOB 'relay-sent:*'", loki)!
+    expect(JSON.parse(String(record.value))).toMatchObject({ state: 'failed' })
+    const messageId = String(record.key).slice('relay-sent:'.length)
+    await expect(callBot(pc, laptop, 'bots.botMessage.news', { botId: loki, from: { botId: alpha, name: 'Alpha' }, messageId, clientRequestId: '00000000-0000-4000-8000-0000000000ab', state: 'done', text: 'All done.' })).rejects.toBeDefined()
+    expect(laptop.f.store.listActivations(loki).filter((row) => row.idempotencyKey.startsWith('botnews:'))).toEqual([])
+    // A month on, the next send takes the old record away.
+    pc.level = 'full'
+    laptop.f.clock.now += 31 * 24 * 60 * 60_000
+    await send(laptop, loki, turn.activation.id, 'Alpha', 'Please list them now.')
+    expect(laptop.f.store.get('SELECT 1 FROM bot_memory_state WHERE bot_id = ? AND key = ?', loki, String(record.key))).toBeUndefined()
   })
 
   it('news comes back to the bot that sent it: when the bot there asks the owner, and when it answers', async () => {
