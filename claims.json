@@ -159,10 +159,11 @@
       "branch": "issue-2746-thread-db-create-transaction",
       "paths": [
         "src/mms/data/threadDb/threadDbEngine.ts",
-        "tests/threadDbWorker.test.ts"
+        "tests/threadDbWorker.test.ts",
+        "tests/known-failures.json"
       ],
       "claimedAt": "2026-12-05T12:18:41.722Z",
-      "expiresAt": "2026-12-05T14:18:41.722Z"
+      "expiresAt": "2026-12-05T14:29:32.149Z"
     },
     {
       "task": "keep-outside-attachments",
