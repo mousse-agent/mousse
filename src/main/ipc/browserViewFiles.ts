@@ -1,7 +1,10 @@
+import { open } from 'node:fs/promises'
 import { basename } from 'node:path'
 import { BOT_BROWSER_FILES_METHOD, type BotBrowserFilesApi } from '../../shared/bots/personal/browser'
 import { BROWSER_VIEW_FILES_METHOD, type BrowserViewFilesApi } from '../../shared/browser/threadView'
 import { MAX_WATCHED_BROWSER_FILES, MAX_WATCHED_BROWSER_FILES_BYTES, WATCHED_BROWSER_FILES_LIMIT_TEXT } from '../../shared/browser/watched'
+import { THREAD_FILES_MAX, THREAD_FILES_MAX_BYTES, THREAD_FILE_TYPES, threadFileExtension } from '../../shared/bridge/threadFiles'
+import { isQualifiedId } from '../../shared/threadRef'
 
 /**
  * A page in a browser without a window asks for files while the person holds it (a bot's browser,
@@ -13,6 +16,12 @@ import { MAX_WATCHED_BROWSER_FILES, MAX_WATCHED_BROWSER_FILES_BYTES, WATCHED_BRO
  * gets the token alone and sends it as the hold's `files` input; it never names a path. At most
  * `MAX_WATCHED_BROWSER_FILES` files, `MAX_WATCHED_BROWSER_FILES_BYTES` in all; over that, a plain
  * refusal. Nothing chosen is logged.
+ *
+ * A thread of another computer (a qualified `threadId`) runs its browser there, where this computer's paths mean
+ * nothing: the files' names and bytes go instead, as a message's files go there (staged when large), with the same
+ * limits (`THREAD_FILES_MAX` files, `THREAD_FILES_MAX_BYTES` in all) and types (no programs, no SVG). That computer
+ * keeps them in the thread's attachment folder and answers the token for the hold, bound to it as there. A computer
+ * with an older Mousse takes none: the person reads that it needs an update, and the page gets nothing.
  */
 
 /** Which browser asks: a bot's (`botId`) or a thread's (`threadId`). */
@@ -30,6 +39,8 @@ export type BrowserViewFilesAnswer = { token: string; count: number } | { cancel
 export interface BrowserViewFilesDeps {
   showOpenDialog(options: { title: string; message: string; buttonLabel: string; properties: Array<'openFile' | 'multiSelections'> }): Promise<{ canceled: boolean; filePaths: string[] }>
   stat(path: string): Promise<{ isFile(): boolean; size: number }>
+  /** A chosen file's bytes, for a thread of another computer: at most `max` + 1 of them (`readFileUpTo`). */
+  readFile(path: string, max: number): Promise<Buffer>
   /** A request to the service on the asking window's own connection. */
   request(method: typeof BOT_BROWSER_FILES_METHOD, params: BotBrowserFilesApi['params']): Promise<BotBrowserFilesApi['result']>
   request(method: typeof BROWSER_VIEW_FILES_METHOD, params: BrowserViewFilesApi['params']): Promise<BrowserViewFilesApi['result']>
@@ -51,6 +62,34 @@ export function browserViewFilesRequest(value: unknown, owner: 'botId' | 'thread
   return { ...(owner === 'botId' ? { botId: id } : { threadId: id }), viewId: raw.viewId, holdId: raw.holdId, multiple: raw.multiple, ...(site ? { site } : {}) }
 }
 
+/** The limit on files for a page of another computer's thread: a message's there. */
+export const REMOTE_FILES_LIMIT_TEXT = `Choose at most ${THREAD_FILES_MAX} files, ${THREAD_FILES_MAX_BYTES / 1024 / 1024} MB in all, for a page on another computer.`
+
+/** One read of a chosen file, and the most bytes read from it before it is known to be over the limit. */
+const READ_CHUNK = 1024 * 1024
+
+/**
+ * The bytes of the file at `path`, up to `max` + 1 of them: one more than `max` says the file is larger, and nothing
+ * past that is read. The file is closed however the read ends.
+ */
+export async function readFileUpTo(path: string, max: number): Promise<Buffer> {
+  const handle = await open(path, 'r')
+  try {
+    const chunks: Buffer[] = []
+    let total = 0
+    while (total <= max) {
+      const chunk = Buffer.alloc(Math.min(READ_CHUNK, max + 1 - total))
+      const { bytesRead } = await handle.read(chunk, 0, chunk.length, null)
+      if (!bytesRead) break
+      chunks.push(chunk.subarray(0, bytesRead))
+      total += bytesRead
+    }
+    return Buffer.concat(chunks, total)
+  } finally {
+    await handle.close()
+  }
+}
+
 /** What the card and the dialog say: "example.com asks for a file". */
 export function filesAsk(request: { multiple: boolean; site?: string }): string {
   return `${request.site ?? 'The page'} asks for ${request.multiple ? 'files' : 'a file'}`
@@ -68,19 +107,36 @@ export async function chooseBrowserViewFiles(value: unknown, owner: 'botId' | 't
   })
   if (picked.canceled || !picked.filePaths.length) return { cancelled: true }
   const paths = picked.filePaths
-  if (paths.length > MAX_WATCHED_BROWSER_FILES || (!request.multiple && paths.length > 1)) return { refused: request.multiple ? WATCHED_BROWSER_FILES_LIMIT_TEXT : 'The page takes one file here.' }
+  // A thread of another computer: the limits a message's files have there.
+  const remote = 'threadId' in request && isQualifiedId(request.threadId)
+  const limit = remote ? { files: THREAD_FILES_MAX, bytes: THREAD_FILES_MAX_BYTES, text: REMOTE_FILES_LIMIT_TEXT } : { files: MAX_WATCHED_BROWSER_FILES, bytes: MAX_WATCHED_BROWSER_FILES_BYTES, text: WATCHED_BROWSER_FILES_LIMIT_TEXT }
+  if (paths.length > limit.files || (!request.multiple && paths.length > 1)) return { refused: request.multiple ? limit.text : 'The page takes one file here.' }
   let total = 0
   for (const path of paths) {
+    if (remote && !THREAD_FILE_TYPES[threadFileExtension(basename(path))]) return { refused: `${basename(path)} is not a type Mousse gives a page on another computer.` }
     const info = await deps.stat(path).catch(() => undefined)
     if (!info?.isFile()) return { refused: `${basename(path)} is not a file Mousse can give the page.` }
     total += info.size
   }
-  if (total > MAX_WATCHED_BROWSER_FILES_BYTES) return { refused: WATCHED_BROWSER_FILES_LIMIT_TEXT }
+  if (total > limit.bytes) return { refused: limit.text }
   try {
-    const hold = { viewId: request.viewId, holdId: request.holdId, paths }
-    const answer = 'botId' in request
-      ? await deps.request(BOT_BROWSER_FILES_METHOD, { botId: request.botId, ...hold })
-      : await deps.request(BROWSER_VIEW_FILES_METHOD, { threadId: request.threadId, ...hold })
+    const hold = { viewId: request.viewId, holdId: request.holdId }
+    let answer: { token: string; count: number }
+    if ('botId' in request) answer = await deps.request(BOT_BROWSER_FILES_METHOD, { botId: request.botId, ...hold, paths })
+    else if (!remote) answer = await deps.request(BROWSER_VIEW_FILES_METHOD, { threadId: request.threadId, ...hold, paths })
+    else {
+      const files: Array<{ name: string; data: string }> = []
+      let read = 0
+      for (const path of paths) {
+        // A file that grew since it was looked at still keeps to the limit: no more than one byte past it is read.
+        const bytes = await deps.readFile(path, limit.bytes - read).catch(() => undefined)
+        if (!bytes) return { refused: `${basename(path)} is not a file Mousse can give the page.` }
+        read += bytes.length
+        if (read > limit.bytes) return { refused: limit.text }
+        files.push({ name: basename(path), data: bytes.toString('base64') })
+      }
+      answer = await deps.request(BROWSER_VIEW_FILES_METHOD, { threadId: request.threadId, ...hold, files })
+    }
     return { token: answer.token, count: answer.count }
   } catch (error) {
     const message = (error as { message?: unknown } | null)?.message

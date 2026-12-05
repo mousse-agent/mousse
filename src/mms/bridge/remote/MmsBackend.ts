@@ -118,6 +118,12 @@ const MATCH_PROJECT_LIMIT = 256
 const MATCH_CONCURRENCY = 4
 /** At most this many candidates are named when no single project matches. */
 const MATCH_CANDIDATES_SHOWN = 10
+/**
+ * The longest `composer.options` waits for its skills. Its permission rules and models decide what a first message
+ * there runs on; a skill lookup that stalls must not hold them up, so past this the answer goes without skills, which
+ * a window shows as not read (not as none), and the next read asks again.
+ */
+export const COMPOSER_SKILLS_WAIT_MS = 3000
 
 
 /**
@@ -496,7 +502,7 @@ export class MmsRemoteBackend implements RemoteBackendPort {
       threadId = params.threadId as string
     switch (method) {
       case 'composer.options':
-        return this.composerOptions(params.threadId as string | undefined, caller)
+        return this.composerOptions(params.threadId as string | undefined, params.projectId as string | undefined, caller)
       case 'threads.setModel': {
         const model = params.model as { instanceId?: string; llmProvider?: string; model: string; effort?: string }
         try {
@@ -568,23 +574,36 @@ export class MmsRemoteBackend implements RemoteBackendPort {
         return undefined
     }
   }
-  /** The models, default model, modes, skills and slash commands a composer offers. */
-  private async composerOptions(threadId?: string, caller?: { node: NodeId }): Promise<unknown> {
+  /**
+   * The models, default model, modes, skills and slash commands a composer offers: for one of this computer's threads
+   * (`threadId`), or a new chat drafted in one of its projects (`projectId`), with that project's skills and its scope's
+   * models. `executeFor` has refused a thread or project outside this profile already.
+   */
+  private async composerOptions(threadId?: string, projectId?: string, caller?: { node: NodeId }): Promise<unknown> {
     const s = this.services
     await s.providerAuth.init()
     const settings = s.settings.get()
-    const projectPath = threadId
-      ? resolveThreadProjectPath(s.projects, s.threads, threadId)
-      : undefined
-    // Read together: skills are optional and must not hold back the models.
+    const project = threadId ? s.threads.getThread(threadId)?.projectId : projectId
+    const projectPath = project ? s.projects.getProject(project)?.path : undefined
+    // Read together: skills are optional and must not hold back the models or the permission rules.
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const skillsLate = new Promise<undefined>((resolve) => {
+      timer = setTimeout(resolve, COMPOSER_SKILLS_WAIT_MS, undefined)
+      timer.unref?.()
+    })
     const [skills, providers] = await Promise.all([
-      this.effectiveSkills(projectPath).then(
-        // Where each comes from (project or personal, Mousse's or another app's) for the picker's icon.
-        (found) => found.map((skill) => ({ id: skill.id, name: skill.name, description: skill.description, scope: skill.scope, source: skill.source, ...(skill.managed ? { managed: true } : {}) })),
-        // Skills are optional in the composer; models still load.
-        () => [] as Array<{ id: string; name: string; description: string }>
-      ),
-      s.harness?.llmProviders({ kind: 'device' })
+      Promise.race([
+        this.effectiveSkills(projectPath).then(
+          // Where each comes from (project or personal, Mousse's or another app's) for the picker's icon.
+          (found) => found.map((skill) => ({ id: skill.id, name: skill.name, description: skill.description, scope: skill.scope, source: skill.source, ...(skill.managed ? { managed: true } : {}) })),
+          // Skills are optional in the composer; models still load. Left out, so the window says they could not be read
+          // rather than that there are none.
+          () => undefined
+        ),
+        skillsLate
+      ]).finally(() => clearTimeout(timer)),
+      // In the scope `threads.setModel` and a first send check a pick in, so the picker offers what they take.
+      s.harness?.llmProviders(project ? { kind: 'project', projectId: project } : { kind: 'device' })
     ])
     const provider = settings.provider
     return {
@@ -605,7 +624,7 @@ export class MmsRemoteBackend implements RemoteBackendPort {
         defaultMode: normalizePermissionMode(settings.permissions?.defaultMode),
         ...(caller && this.deviceLimit ? { limit: this.deviceLimit(caller.node) } : {})
       },
-      skills,
+      ...(skills ? { skills } : {}),
       // Where its threads compact, which a window's context popover shows for them.
       context: normalizeContextSettings(settings.context),
       commands: COMPOSER_COMMANDS.filter((command) => !command.desktopOnly).map((command) => ({

@@ -20,6 +20,7 @@ import type {
   StreamId,
   Signed
 } from '../../../shared/net'
+import { ROUTED_METHODS } from '../../../shared/bridge/routed'
 import type {
   BridgeEntityRef,
   BridgeMethod,
@@ -153,6 +154,11 @@ export interface BridgeHubOptions {
      * a routed call gets. Without it the Net error is thrown as it is.
      */
     explain?(error: unknown, node: NodeId, method: string): unknown
+    /**
+     * The routed rows `node` serves, by version (`RoutedClient.versionsOrRefusal`): read before a call sends a key its
+     * row gained after version 1. Without it no such key is sent.
+     */
+    versions?(node: NodeId): Promise<Record<string, number> | undefined>
     bind(stream: StreamId, node: NodeId): void
     verifyStream(stream: StreamId): void
     /**
@@ -1078,12 +1084,33 @@ export class BridgeHub {
   ): Promise<unknown> {
     return this.call(target, 'projects.match', identity, options)
   }
-  composerOptions(
+  /**
+   * What the target's composer offers one of its threads (`threadId`), or a new chat drafted in one of its projects
+   * (`projectId`, with that project's skills). A computer from before `projectId` is asked without it, and offers that
+   * new chat its personal skills only.
+   */
+  async composerOptions(
     target: NodeId,
-    threadId?: string,
+    scope: { threadId?: string; projectId?: string } = {},
     options: BridgeHubRequestOptions = {}
   ): Promise<unknown> {
-    return this.call(target, 'composer.options', threadId ? { threadId } : {}, options)
+    const { threadId, projectId } = scope
+    const params = threadId
+      ? { threadId }
+      : projectId && (await this.ownerTakes(target, 'composer.options', 'projectId'))
+        ? { projectId }
+        : {}
+    return this.call(target, 'composer.options', params, options)
+  }
+  /**
+   * Whether `target` takes `key` of a routed row: an engine pairing whose version of the row has it. A v1 device, and a
+   * computer whose versions cannot be read, are sent the row's version 1 keys only.
+   */
+  private async ownerTakes(target: NodeId, method: BridgeMethod, key: string): Promise<boolean> {
+    const read = this.options.engine?.versions
+    if (!read || !this.isEngine(target)) return false
+    const versions = await read(target).catch(() => undefined)
+    return (versions?.[method] ?? 0) >= (ROUTED_METHODS[method]?.since?.[key] ?? 1)
   }
   setModel(
     ref: BridgeEntityRef,
