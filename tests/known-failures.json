@@ -126,5 +126,6 @@
   { "file": "tests/net/bridge/dispatch/service.test.ts", "test": "imports a missing exact base through verified incremental quarantine without copying dirty files", "issue": 2740, "how": "Not permitted (forbidden), on master too", "platform": "win32" },
   { "file": "tests/net/bridge/dispatch/service.test.ts", "test": "rejects artifact hash mismatch and unexpected bundle refs before effects", "issue": 2740, "how": "forbidden instead of bad_request, on master too", "platform": "win32" },
   { "file": "tests/net/bridge/dispatch/service.test.ts", "test": "rejects a bundle containing a forbidden .git tree path in quarantine", "issue": 2740, "how": "forbidden instead of bad_request, on master too", "platform": "win32" },
-  { "file": "tests/net/bridge/dispatch/service.test.ts", "test": "fetches the missing base and pushes the result with the bound remote credential helper", "issue": 2740, "how": "The request is malformed, on master too", "platform": "win32" }
+  { "file": "tests/net/bridge/dispatch/service.test.ts", "test": "fetches the missing base and pushes the result with the bound remote credential helper", "issue": 2740, "how": "The request is malformed, on master too", "platform": "win32" },
+  { "file": "tests/threadLifecycleIntegration.test.ts", "test": "leaves independently trashed invocation children trashed when their parent restores", "issue": 2758, "how": "times out at 20 s on Windows, on master too", "platform": "win32" }
 ]

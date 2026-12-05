@@ -866,8 +866,9 @@ const api = {
     goForward: (): Promise<BrowserState> => invoke('browser:goForward'),
     reload: (): Promise<BrowserState> => invoke('browser:reload'),
     getState: (): Promise<BrowserState> => invoke('browser:getState'),
-    clearCookies: (): Promise<void> => invoke('browser:clearCookies'),
-    clearCache: (): Promise<void> => invoke('browser:clearCache'),
+    /** Clears the session of the tab's computer (`node`, for a tab of a thread on another computer), else this computer's. */
+    clearCookies: (node?: string): Promise<void> => invoke('browser:clearCookies', node),
+    clearCache: (node?: string): Promise<void> => invoke('browser:clearCache', node),
     setVisible: (visible: boolean): Promise<void> =>
       invoke('browser:setVisible', visible),
     setBounds: (bounds: BrowserBounds): Promise<void> =>
@@ -1158,12 +1159,18 @@ const api = {
     },
     /**
      * A file attached in a thread's composer as a path on this computer: where it is, or, for a pasted one, a
-     * temporary copy under the thread's folder (`new` before the thread is made).
+     * temporary copy under the thread's folder (`new` before the thread is made). A picked or dropped file from
+     * outside the thread's folder is named by a copy kept with the thread (`keepAttachedFile`), which the thread's
+     * other devices can open; when no copy is kept it keeps its own path.
      */
     attachmentPath: async (file: File, threadId?: string | null): Promise<string> => {
-      if (!webUtils.getPathForFile(file) && file.size > MAX_STAGED_FILE_BYTES) throw new Error(stagedFileTooLargeText(file.name))
+      const own = webUtils.getPathForFile(file)
+      if (own) return threadId ? (invoke('attachments:keep', threadId, own) as Promise<string>).catch(() => own) : own
+      if (file.size > MAX_STAGED_FILE_BYTES) throw new Error(stagedFileTooLargeText(file.name))
       return attachmentPath(file, { kind: 'thread', threadId: threadId ?? null })
     },
+    /** Removes a copy `attachmentPath` kept, for a message that was certainly not sent. False for any other file. */
+    discardAttachmentCopy: (path: string): Promise<boolean> => invoke('attachments:discard', path) as Promise<boolean>,
     initialize: (): Promise<void> => invoke('threads:initialize'),
     list: (): Promise<Thread[]> => invoke('threads:list'),
     listAll: (): Promise<Thread[]> => invoke('threads:listAll'),
