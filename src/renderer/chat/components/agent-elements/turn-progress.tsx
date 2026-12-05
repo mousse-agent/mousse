@@ -168,7 +168,7 @@ export function callPhrase(part: Part & { type: string }, tense: "running" | "do
   const detail = callDetail(part);
   const mousseTool = mousseToolOf(part.type);
   if (mousseTool) {
-    const labels = mousseToolLabels(mousseTool);
+    const labels = mousseToolLabels(mousseTool, part.input);
     const subject = mousseToolSubject(mousseTool, part.input) ?? detail;
     return { label: tense === "running" ? labels.running : tense === "done" ? labels.done : labels.failed, detail: subject };
   }
@@ -217,7 +217,7 @@ function toolProgress(part: Part): TurnProgress {
   // Mousse's own tools say what they do, from the start: "Creating a thread in Mousse…".
   const mousseTool = mousseToolOf(part.type);
   if (mousseTool) {
-    const label = `${mousseToolLabels(mousseTool).running}…`;
+    const label = `${mousseToolLabels(mousseTool, part.input).running}…`;
     const subject = mousseToolSubject(mousseTool, part.input) ?? detail;
     return preparing ? { kind: "preparing-tool", label, title: subject, tool: part.type } : { kind: "running-tool", label, title: subject, detail: subject, tool: part.type };
   }
