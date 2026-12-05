@@ -5,6 +5,7 @@ import { computerFailureKind, type ComputerFailureKind } from '../../shared/brid
 import type { BotTerminalRef } from '../../shared/bots/personal/terminal'
 import { PROJECT_SHELL_AGENT_ID } from '../../shared/types'
 import { parseQualifiedId } from '../../shared/threadRef'
+import { useComputersStore } from '../lib/computers'
 import { errorText } from '../lib/errorText'
 import { followXtermAppearance, getXtermTheme, xtermFont } from '../lib/xtermTheme'
 
@@ -216,7 +217,58 @@ function typeOnce(id: string): void {
 function stopShell(terminal: BotTerminal): void {
   if (!terminal.ptyId) return
   byPty.delete(terminal.ptyId)
-  void window.mousse.pty.bot.kill(refOf(terminal), terminal.ptyId).catch(() => {})
+  askToStop(refOf(terminal), terminal.ptyId)
+}
+
+/**
+ * Shells on another computer asked to stop whose stop that computer hasn't confirmed (it was away, or its answer was
+ * lost), by shell id: each is asked again, after a wait that grows and as soon as that computer is back online, until it
+ * answers that the shell stopped or isn't there, or refuses this computer for good (it then ends this computer's
+ * terminals itself). A terminal tab closing is not the shell stopping.
+ */
+const unconfirmedStops = new Map<string, { ref: BotTerminalRef; tries: number; timer?: ReturnType<typeof setTimeout> }>()
+/** The waits before each next ask; the last one repeats. */
+export const STOP_RETRY_MS = [2_000, 5_000, 15_000, 30_000, 60_000] as const
+/** Failures that say nothing about the shell: that computer can be asked again. */
+const ASK_AGAIN = new Set(['connecting', 'offline', 'busy', 'no_answer', 'uncertain'])
+let unwatchComputers: (() => void) | undefined
+
+function askToStop(ref: BotTerminalRef, ptyId: string): void {
+  void window.mousse.pty.bot.kill(ref, ptyId).then(() => stopConfirmed(ptyId), (error: unknown) => {
+    const kind = computerFailureKind(error)
+    if (!ref.node || !kind || !ASK_AGAIN.has(kind)) return stopConfirmed(ptyId)
+    const tries = (unconfirmedStops.get(ptyId)?.tries ?? 0) + 1
+    const timer = setTimeout(() => askAgain(ptyId), STOP_RETRY_MS[Math.min(tries, STOP_RETRY_MS.length) - 1])
+    unconfirmedStops.set(ptyId, { ref, tries, timer })
+    watchComputers()
+  })
+}
+
+function askAgain(ptyId: string): void {
+  const held = unconfirmedStops.get(ptyId)
+  if (!held?.timer) return
+  clearTimeout(held.timer)
+  unconfirmedStops.set(ptyId, { ref: held.ref, tries: held.tries })
+  askToStop(held.ref, ptyId)
+}
+
+function stopConfirmed(ptyId: string): void {
+  const held = unconfirmedStops.get(ptyId)
+  if (held?.timer) clearTimeout(held.timer)
+  unconfirmedStops.delete(ptyId)
+  if (!unconfirmedStops.size) unwatchComputers?.()
+}
+
+/** While a stop waits, a computer coming back online is asked at once. */
+function watchComputers(): void {
+  if (unwatchComputers) return
+  const stop = useComputersStore.subscribe((state, before) => {
+    for (const [ptyId, held] of unconfirmedStops) {
+      const node = held.ref.node!
+      if (state.byNode[node]?.online && !before.byNode[node]?.online) askAgain(ptyId)
+    }
+  })
+  unwatchComputers = () => { stop(); unwatchComputers = undefined }
 }
 
 async function start(id: string): Promise<void> {
@@ -233,7 +285,7 @@ async function start(id: string): Promise<void> {
     const created = await window.mousse.pty.bot.create(refOf(terminal), `${PROJECT_SHELL_AGENT_ID}:bot-${terminal.botId}`)
     // Cancelled, restarted or closed meanwhile: the shell that started after all is not wanted.
     if (stale()) {
-      void window.mousse.pty.bot.kill(refOf(terminal), created.ptyId).catch(() => {})
+      askToStop(refOf(terminal), created.ptyId)
       return
     }
     byPty.set(created.ptyId, id)
