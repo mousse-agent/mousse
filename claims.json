@@ -2,6 +2,17 @@
   "version": 1,
   "claims": [
     {
+      "task": "bot-file-viewer-video",
+      "session": "Animatrix-6cecbd",
+      "machine": "Animatrix",
+      "branch": "bot-file-viewer-video",
+      "paths": [
+        "src/renderer/components/bots/BotFiles.tsx"
+      ],
+      "claimedAt": "2026-12-05T12:10:46.481Z",
+      "expiresAt": "2026-12-05T14:10:46.481Z"
+    },
+    {
       "task": "issue-2706-browser-addresses",
       "session": "Animatrix-885ba1",
       "machine": "Animatrix",
