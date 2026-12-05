@@ -434,3 +434,40 @@ button.subagent-notice-row:disabled {
 .wake-notice-group-items {
   padding-inline-start: 21px;
 }
+
+/* A row whose result could not be read from the subagent's computer: the row, then its retry at the end. */
+.subagent-card-slot[data-retry] {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.subagent-card-retry {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.subagent-card-retry:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.subagent-card-retry:hover:not(:disabled) {
+  background: var(--ui-hover);
+  color: var(--text-primary);
+}
+
+.subagent-card-retry:focus-visible {
+  outline: none;
+  background-image: var(--ui-focus-layer);
+}
