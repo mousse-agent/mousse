@@ -106,6 +106,36 @@ describe('the inbox of another computer', () => {
     expect((await t.refused(t.dispatch('automations.inbox.calibrate', { runId: t.qualified(run.id), kind: 'noisy' }))).code).toBe('run_not_found')
   }, 60_000)
 
+  it('keeps what an automation made from a private chat came from on the owner, and the rest of its entry is shown', async () => {
+    const secret = t.owner.threads.createThread('Private chat', undefined, undefined, { started: true, localOnly: true })
+    const open = t.owner.threads.createThread('Open chat', undefined, undefined, { started: true })
+    const fromSecret = t.owner.scheduled.createJob({ name: 'From a private chat', prompt: 'x', schedule: { kind: 'manual' } })
+    const fromOpen = t.owner.scheduled.createJob({ name: 'From an open chat', prompt: 'x', schedule: { kind: 'manual' } })
+    t.owner.automationRuns!.setMeta(fromSecret.id, { originThreadId: secret.id, context: 'the salary spreadsheet in that chat' })
+    t.owner.automationRuns!.setMeta(fromOpen.id, { originThreadId: open.id, context: 'the flaky login test' })
+    failedRun(fromSecret.id)
+    failedRun(fromOpen.id)
+    const inbox = await list()
+    const meta = (jobId: string) => inbox.meta.find((entry) => entry.jobId === t.qualified(jobId))
+    expect(meta(fromSecret.id)).toEqual({ jobId: t.qualified(fromSecret.id) })
+    expect(JSON.stringify(inbox)).not.toContain('salary spreadsheet')
+    expect(meta(fromOpen.id)).toMatchObject({ originThreadId: t.qualified(open.id), context: 'the flaky login test' })
+  }, 60_000)
+
+  it('reads the inbox and its dots for another computer without bringing the owner\'s bot runs up to date there', async () => {
+    const sync = vi.spyOn(t.owner, 'syncBotRuns')
+    try {
+      await list()
+      await counts()
+      expect(sync).not.toHaveBeenCalled()
+      // The owner's own read still does.
+      t.owner.automationInbox()
+      expect(sync).toHaveBeenCalledTimes(1)
+    } finally {
+      sync.mockRestore()
+    }
+  }, 60_000)
+
   it('shows a shared automation’s notes and usage only for runs it may see', async () => {
     const job = t.owner.scheduled.createJob({ name: 'Mixed', prompt: 'x', schedule: { kind: 'manual' } })
     // A run of a shared automation that ran in a private thread (a bot's run, say).
