@@ -12,7 +12,10 @@ import { useAppStore } from '../../stores/appStore'
 import { botFaceState, botsClient, useBotsStore } from '../../stores/botsStore'
 import { errorText } from '../../services/personalBotsClient'
 import { BotChatGrantButton, BotChatGrantNotice, useChatGrant } from './BotChatGrant'
-import { openProvider, openSettingsSection } from '../../lib/settingsNavigation'
+import { openProvider, openProvidersOf, openSettingsSection } from '../../lib/settingsNavigation'
+import { providerComputers } from '../../lib/netDevices'
+import { useComputersStore } from '../../lib/computers'
+import { showToast } from '../ui/Toast'
 import { CopyButton } from '../../chat/components/agent-elements/copy-button'
 import { ReadAloudButton } from '../../readAloud/ReadAloudButton'
 import { useMotionScale } from '../../lib/motion'
@@ -93,10 +96,11 @@ const NO_FILES: AttachedFile[] = []
 const NO_OWNER_FILES: readonly { name: string; path: string }[] = []
 /**
  * A bot of another computer: its browser, watched from here, a terminal in its files folder there (that computer's
- * terminal switch for this one decides, and the tab says so when it refuses), and Agent settings with Full bot access there.
+ * terminal switch for this one decides, and the tab says so when it refuses), and Agent settings: to change with Full
+ * bot access there, else to read (what it does, and why it can't be changed from here).
  */
 const REMOTE_SIDE_VIEWS: readonly BotSideView[] = ['browser', 'terminal', 'settings']
-const REMOTE_WATCH_VIEWS: readonly BotSideView[] = ['browser', 'terminal']
+const REMOTE_WATCH_VIEWS: readonly BotSideView[] = ['browser', 'terminal', 'settings']
 const NO_VOICE: VoiceMessage[] = []
 const NO_REFERENCES: ChatReference[] = []
 
@@ -128,6 +132,26 @@ const ignore = () => {}
  * turn's Retry (`botRetryOf`), on the line itself. A line that is not a usage pause has the app's Report button too
  * (Settings → General → Report button), with its words.
  */
+/**
+ * Settings → Providers of the computer a bot of another computer lives on, where it signs in and gets its models: that
+ * computer's page when this one manages its providers (it works on threads with this one), else where to do it there.
+ */
+export function openProvidersThere(home: { node: string; name: string }): void {
+  if (providerComputers(useComputersStore.getState().devices).some((computer) => computer.node === home.node)) openProvidersOf(home.node)
+  else showToast({ key: 'bot-providers-there', message: `Sign in on ${home.name}, in Settings → Providers there` })
+}
+
+/**
+ * Whether an error's action is offered here. A bot of another computer's acts there: none while that computer is away,
+ * and Resume or Try again (which resumes it, clearing what holds it, as here) only where this computer may set it up,
+ * as that computer refuses a resume from anything less than Full bot access.
+ */
+export function errorActionShown(bot: Pick<BotSummary, 'lives'>, action: BotError['action']): boolean {
+  if (!action || !bot.lives) return Boolean(action)
+  if (bot.lives.offline) return false
+  return (action.kind !== 'resume' && action.kind !== 'retry') || !botSetupBlock(bot)
+}
+
 export function BotErrorLine({ error, onAction, settled, onRetry }: { error: BotError; onAction(action: NonNullable<BotError['action']>): void; settled?: boolean; onRetry?: () => void }) {
   return <div className={settled ? 'bot-error is-settled' : 'bot-error'} role="status">
     <CircleAlert size={15} aria-hidden /><span>{error.text}</span>
@@ -517,7 +541,8 @@ const BotMessage = memo(function BotMessage({ bot, message: row, onAction, settl
       {lostChips.length > 0 && <p className="bot-picture-chips">{lostChips.map((image) => <BotPathChip key={image.key} path={image.path!} />)}</p>}
       {openAsk && <p className="bot-bubble-ask"><Shield size={14} aria-hidden /><span>{fileAskTitle ? <strong>{fileAskTitle}</strong> : <>Wants to <strong>{openAsk.title}</strong></>}</span></p>}
       {!!message.attachments?.length && <BotOtherFiles files={message.attachments} messageId={message.id} />}
-      {message.error && <BotErrorLine error={remote ? { ...message.error, action: undefined } : message.error} onAction={onAction} settled={settled} onRetry={away ? undefined : onRetry} />}
+      {/* A bot of another computer's action acts there (`act`); while that computer is away there is nothing to act on. */}
+      {message.error && <BotErrorLine error={errorActionShown(bot, message.error.action) ? message.error : { ...message.error, action: undefined }} onAction={onAction} settled={settled} onRetry={away ? undefined : onRetry} />}
       {stepsOpen && <BotSteps botId={bot.id} chips={steps} commands={commands} />}
       {(hasSteps || time && (!message.action || message.action.status === 'open')) && <div className="bot-bubble-foot">
         {hasSteps && <WorkedToggle ms={ms} open={stepsOpen} onToggle={() => setStepsOpen((open) => !open)} />}
@@ -1297,14 +1322,11 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
     store().focusRemote(bot.id, true)
     return () => store().focusRemote(bot.id, false)
   }, [bot.id, remote, store])
-  // Its computer went offline, or lowered this one to Use: About closes rather than show what can't be changed. Memory
-  // is read at Use (its Edit and Forget grey), so it closes only when its computer is offline and can't be read.
+  // Its computer went offline, or lowered this one to Use: About stays, read only (`BotAboutPanel`). Memory is read at
+  // Use (its Edit and Forget grey), so it closes only when its computer is offline and can't be read.
   useEffect(() => {
-    if (canSetup) return
-    const state = store()
-    if (state.aboutOpen) useBotsStore.setState({ aboutOpen: false })
-    if (unreachable && state.memoryOpen?.botId === bot.id) useBotsStore.setState({ memoryOpen: null })
-  }, [canSetup, unreachable, store, bot.id])
+    if (unreachable && store().memoryOpen?.botId === bot.id) useBotsStore.setState({ memoryOpen: null })
+  }, [unreachable, store, bot.id])
   // This window shows the bot's chat: its replies only sound while it is on screen.
   useEffect(() => {
     void window.mousse.app.setViewedBot?.(bot.id)?.catch(() => undefined)
@@ -1421,14 +1443,20 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
     onLanded: () => { anchor.current.landing = false }
   })
 
+  const homeNode = bot.lives?.node
+  const homeName = bot.lives?.name
+  const home = useMemo(() => (homeNode && homeName ? { node: homeNode, name: homeName } : undefined), [homeNode, homeName])
   const act = useCallback((action: NonNullable<BotError['action']>) => {
+    // A bot of another computer runs on that computer's providers: Sign in and Set up open its Providers there.
+    if (home && (action.kind === 'sign_in' || action.kind === 'open_providers')) openProvidersThere(home)
     // Sign in opens the card of the owner's provider entry the bot would run on; Set up opens the list.
-    if (action.kind === 'sign_in' && action.instanceId) openProvider(action.instanceId)
+    else if (action.kind === 'sign_in' && action.instanceId) openProvider(action.instanceId)
     else if (action.kind === 'sign_in' || action.kind === 'open_providers') openSettingsSection('providers')
-    // A picked model that can't run (#673): About opens at its model rows.
+    // A picked model that can't run (#673): About opens at its model rows (a bot of another computer's, which says why
+    // they can't be changed from here at Use).
     else if (action.kind === 'pick_model') useBotsStore.setState({ aboutOpen: true, aboutFocus: 'runs-on' })
     else void store().resume(bot.id)
-  }, [bot.id, store])
+  }, [bot.id, home, store])
   const retry = useCallback(() => { if (retryOn) void store().retry(bot.id, retryOn) }, [bot.id, retryOn, store])
   // Reply on a message: its quote goes above the composer, which takes the focus.
   const reply = useCallback((message: BotChatMessage) => {
@@ -1537,16 +1565,11 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
       {/* The theme's wallpaper, the same layer a thread's chat draws (wallpaper.css). */}
       <ChatWallpaper />
       <header data-mousse="chat-header" className="chat-conversation-header">
-        {/* A bot of another computer has About here only with Full bot access there, while that computer is reached. */}
-        {!canSetup
-          ? <span className="bot-header-about">
-            <BotFace look={bot.look} state={faceState} away={unreachable} size={32} view="head" />
-            {!unreachable && <BotActivitySticker bot={bot} typing={typing} offline={offline} />}
-          </span>
-          : <button type="button" className="bot-header-about" aria-label={`About ${bot.name}`} onClick={toggleAbout}>
-            <BotFace look={bot.look} state={faceState} size={32} view="head" />
-            <BotActivitySticker bot={bot} typing={typing} offline={offline} />
-          </button>}
+        {/* About opens from the face: a bot of another computer's is read only without Full bot access there. */}
+        <button type="button" className="bot-header-about" aria-label={`About ${bot.name}`} onClick={toggleAbout}>
+          <BotFace look={bot.look} state={faceState} away={unreachable} size={32} view="head" />
+          {!unreachable && <BotActivitySticker bot={bot} typing={typing} offline={offline} />}
+        </button>
         <div className="bot-header-who">
           {remote
             ? <span className="bot-header-name"><h1>{bot.name}</h1>{bot.lives && <ComputerBadgeView name={bot.lives.name} state={unreachable ? 'offline' : 'online'} of="bot" className="bot-header-computer" />}</span>
