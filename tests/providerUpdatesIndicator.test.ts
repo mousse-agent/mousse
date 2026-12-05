@@ -140,6 +140,11 @@ describe('an agent update in its row', () => {
     // WinGet's output kept from its end starts mid-word and leads with progress: the failure shows instead.
     expect(shortUpdateError('winget upgrade --id OpenAI.Codex failed (exit 2316632146): …ages\n  BurntSushi.ripgrep.MSVC\nDownloading https://github.com/openai/codex/releases/x.zip\nSuccessfully verified installer hash\nAn unexpected error occurred while executing the command:\nInstaller failed with exit code: 0x8a150003'))
       .toBe('Installer failed with exit code: 0x8a150003')
+    // OpenCode's upgrade marks each line and repeats "Upgrade failed" before the reason.
+    expect(shortUpdateError('opencode upgrade failed (exit 1): T  Upgrade\n•  Using method: curl\nx  Upgrade failed\nx  The OpenCode installer failed\n|  /bin/bash: install: No such file'))
+      .toBe('The OpenCode installer failed')
+    expect(shortUpdateError('opencode upgrade failed (exit 1): T  Upgrade\n•  Using method: curl\nx  Upgrade failed\n|  /bin/bash: install: No such file'))
+      .toBe('Upgrade failed')
     expect(html).toContain('aria-label="Try again"')
 
     const update = vi.fn(async () => ({ operationId: 'op-2', instanceId: 'claude', kind: 'update' }))
