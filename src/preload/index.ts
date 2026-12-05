@@ -1241,9 +1241,9 @@ const api = {
       invoke('threads:handedFileStates', threadId, messageId),
     /**
      * Saves a copy of a handed file where the person picks, read a piece at a time, whatever its size; the path saved to,
-     * or null when the dialog was closed. `shown`, the version a preview showed: refused when the file is no longer that version.
+     * or null when the dialog was closed. `shown`, the version a preview showed (with the hash of its bytes when it read them): refused when the file is no longer that version.
      */
-    saveHandedFile: (threadId: string, messageId: string, fileId: string, name: string, shown?: { size: number; mtimeMs?: number }): Promise<string | null> =>
+    saveHandedFile: (threadId: string, messageId: string, fileId: string, name: string, shown?: { size: number; mtimeMs?: number; hash?: string }): Promise<string | null> =>
       invoke('threads:saveHandedFile', threadId, messageId, fileId, name, shown),
     /** Deletes an archived thread and its subagent threads for good; a thread that is not archived is refused. */
     delete: (threadId: string): Promise<void> => storageInvoke('threads:delete', threadId),

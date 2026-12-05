@@ -199,9 +199,9 @@ describe('a handed file of another computer\'s thread', () => {
     expect(dialog().textContent).not.toContain('No preview for this file here')
   })
 
-  it('plays a video in the chat\'s player from its copy here, offers Save as, and lets the stream go on close', async () => {
+  it('plays a video in the chat\'s player from its copy here, says it changed since, offers Save as, and lets the stream go on close', async () => {
     const clip = { ...file('clip.mp4', '/home/them/out/clip.mp4'), type: 'other' as const }
-    const handedFileMedia = vi.fn(async () => ({ url: 'mousse-media://clip', mimeType: 'video/mp4', size: 4096, mtimeMs: 9 }))
+    const handedFileMedia = vi.fn(async () => ({ url: 'mousse-media://clip', mimeType: 'video/mp4', size: 4096, mtimeMs: 9, changed: true }))
     const releaseMediaUrl = vi.fn(async () => undefined)
     const saveHandedFile = vi.fn(async () => null)
     const handedFile = vi.fn()
@@ -211,6 +211,7 @@ describe('a handed file of another computer\'s thread', () => {
     expect(handedFileMedia).toHaveBeenCalledWith(REMOTE, 'r', 'hf_clip.mp4', '/home/them/out/clip.mp4')
     expect(handedFile).not.toHaveBeenCalled()
     expect(dialog().querySelector('video[aria-label="clip.mp4"]')?.getAttribute('src')).toBe('mousse-media://clip')
+    expect(dialog().textContent).toContain('Changed since it was handed over.')
     await act(async () => { saveButton()!.click() })
     expect(saveHandedFile).toHaveBeenCalledWith(REMOTE, 'r', 'hf_clip.mp4', 'clip.mp4', { size: 4096, mtimeMs: 9 })
     await act(async () => { dialog().querySelector<HTMLButtonElement>('button[aria-label="Close"]')!.click() })

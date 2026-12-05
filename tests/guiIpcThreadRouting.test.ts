@@ -459,7 +459,7 @@ describe('a long thread of another computer', () => {
 
     it('plays a video from its copy, and copies nothing for a file that is not a video', async () => {
       const media = (await invoke('threads:handedFileMedia', REMOTE, 'message-4', 'hf_clip', '/home/them/clip.mp4')) as { url: string; mimeType: string; size: number }
-      expect(media).toMatchObject({ mimeType: 'video/mp4', size: bytes.length })
+      expect(media).toMatchObject({ mimeType: 'video/mp4', size: bytes.length, changed: true })
       expect(typeof media.url).toBe('string')
       expect(sent('thread.handedFile').map((call) => call.params)).toEqual([expect.objectContaining({ fileId: 'hf_clip', offset: 0 })])
       calls.length = 0

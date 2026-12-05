@@ -4,7 +4,7 @@
  * id, never by a path the caller sends. Inputs: the file as handed, in pieces; an id the reply does not hold; an id of
  * another reply; a person's message that carries the field; a reply that is not there; a path sent instead of an id;
  * the file changed since; the file deleted; a folder on its path swapped for a link to another folder; the file itself
- * swapped for a link; a file larger than a preview, read past 25 MiB for Save as; a record from before its real path was kept; a file
+ * swapped for a link; a file larger than a preview, refused to a whole-file preview and read past 25 MiB in Save as pieces; a record from before its real path was kept; a file
  * in a credentials folder, there and deleted.
  */
 import { mkdir, mkdtemp, rename, rm, symlink, truncate, writeFile } from 'node:fs/promises'
@@ -12,7 +12,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { checkHandedFiles } from '../../../../src/mms/handedFiles/attach'
-import { REMOTE_BOT_FILE_BYTES } from '../../../../src/shared/bots/personal/remoteFiles'
+import { HANDED_FILE_LARGE_PIECE_BYTES, HANDED_FILE_PREVIEW_BYTES } from '../../../../src/shared/handedFiles'
 import { forgetResolvedSensitiveFolders } from '../../../../src/mms/files/sensitiveFolders'
 import type { HandedFile } from '../../../../src/shared/handedFiles'
 import { cleanup } from '../hub/fixture'
@@ -39,7 +39,7 @@ async function owner() {
   await writeFile(file('elsewhere', 'report.md'), SECRET)
   await writeFile(file('secret.txt'), SECRET)
   await writeFile(file('big.bin'), '')
-  await truncate(file('big.bin'), REMOTE_BOT_FILE_BYTES + 1)
+  await truncate(file('big.bin'), HANDED_FILE_PREVIEW_BYTES + 1)
   let ids = 0
   const hand = async (path: string): Promise<HandedFile> =>
     (await checkHandedFiles({ files: [{ path }] }, { held: [], newId: () => `hf_${++ids}` })).files[0]!
@@ -129,9 +129,17 @@ describe('a file a reply hands over, read from another computer', () => {
 
   it('is read a piece at a time past the 25 MiB a preview takes, so Save as… can write it whole', async () => {
     const { read, big } = await owner()
-    const last = await read({ fileId: big.id, offset: REMOTE_BOT_FILE_BYTES, length: 16 })
-    expect(last).toMatchObject({ ok: true, result: { size: REMOTE_BOT_FILE_BYTES + 1, offset: REMOTE_BOT_FILE_BYTES, changed: false } })
+    const last = await read({ fileId: big.id, offset: HANDED_FILE_PREVIEW_BYTES, length: 16 })
+    expect(last).toMatchObject({ ok: true, result: { size: HANDED_FILE_PREVIEW_BYTES + 1, offset: HANDED_FILE_PREVIEW_BYTES, changed: false } })
     expect(bytesOf(last)).toEqual(Buffer.alloc(1))
+    expect(await read({ fileId: big.id, offset: 0, length: HANDED_FILE_LARGE_PIECE_BYTES })).toMatchObject({ ok: true })
+  }, 120_000)
+
+  it('is refused to a whole-file preview, as a window from before Save as read in pieces asks for one', async () => {
+    const { read, big } = await owner()
+    // That window asks with no length, or 8 MiB pieces.
+    expect(await read({ fileId: big.id })).toMatchObject({ ok: false, error: { code: 'file_too_large' } })
+    expect(await read({ fileId: big.id, offset: 0, length: HANDED_FILE_LARGE_PIECE_BYTES + 1 })).toMatchObject({ ok: false, error: { code: 'file_too_large' } })
   }, 120_000)
 })
 

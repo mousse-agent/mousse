@@ -3,7 +3,8 @@
  * the person saw, or nothing is saved and they are told it changed. Inputs: the same version, another size, another
  * write time, and no version shown (a file whose preview never loaded).
  */
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -47,7 +48,8 @@ describe('saving a copy of a handed file', () => {
 /**
  * Save as… of a handed file read from its computer a piece at a time (`saveHandedFileInPages`), for a file of any size.
  * Inputs: a file of several pieces; one of exactly a piece; an empty one; one that is another version than was shown;
- * one rewritten between two pieces; the dialog closed.
+ * one rewritten between two pieces; the dialog closed; the same size and write time with other bytes than a preview
+ * showed; a copy an earlier save left when the app closed.
  */
 describe('saving a handed file a piece at a time', () => {
   const PIECE = HANDED_FILE_SAVE_PIECE_BYTES
@@ -99,5 +101,31 @@ describe('saving a handed file a piece at a time', () => {
     expect(await saveHandedFileInPages(request, 'big.bin', null, folder)).toBeNull()
     expect(asked).toEqual([0])
     expect(leftovers()).toEqual([])
+  })
+
+  it('saves only the bytes a preview showed: the same size and write time with other bytes is refused, and leaves nothing', async () => {
+    const bytes = Buffer.alloc(PIECE + 9, 3)
+    const { request } = remote(bytes)
+    const hash = createHash('sha256').update(bytes).digest('hex')
+    expect(await saveHandedFileInPages(request, 'big.bin', null, folder, { size: bytes.length, mtimeMs: 2000, hash })).toBe(picked.path)
+    picked.path = join(folder, 'other-bytes.bin')
+    await expect(saveHandedFileInPages(request, 'big.bin', null, folder, { size: bytes.length, mtimeMs: 2000, hash: '0'.repeat(64) }))
+      .rejects.toThrow('big.bin changed since you opened it')
+    expect(existsSync(picked.path)).toBe(false)
+    expect(leftovers()).toEqual([])
+  })
+
+  it('removes a copy an earlier save of the same name left when the app closed, not one still being written', async () => {
+    picked.path = join(folder, 'report.bin')
+    const stale = join(folder, '.report.bin.mousse-save-00000000-0000-4000-8000-000000000000.part')
+    const fresh = join(folder, '.report.bin.mousse-save-11111111-1111-4111-8111-111111111111.part')
+    const otherName = join(folder, '.notes.bin.mousse-save-22222222-2222-4222-8222-222222222222.part')
+    for (const at of [stale, fresh, otherName]) writeFileSync(at, 'left')
+    const hourAgo = new Date(Date.now() - 60 * 60 * 1000)
+    utimesSync(stale, hourAgo, hourAgo)
+    utimesSync(otherName, hourAgo, hourAgo)
+    expect(await saveHandedFileInPages(remote(Buffer.from('new')).request, 'report.bin', null, folder)).toBe(picked.path)
+    expect([existsSync(stale), existsSync(fresh), existsSync(otherName)]).toEqual([false, true, true])
+    for (const at of [fresh, otherName]) rmSync(at)
   })
 })

@@ -23,6 +23,7 @@ const MAX_TEXT_BYTES = 512 * 1024
 const PICTURE_TYPES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp'])
 
 const ThreadFileText = lazy(() => import('./ThreadFileText'))
+const CHANGED_NOTICE = 'Changed since it was handed over.'
 
 type Read =
   | { state: 'loading' }
@@ -110,7 +111,7 @@ export function HandedFileViewer({ threadId, messageId, file, onClose }: { threa
   )
 }
 
-type Media = { url: string | null; size?: number; mtimeMs?: number; failure?: string; saveable?: boolean }
+type Media = { url: string | null; size?: number; mtimeMs?: number; changed?: boolean; failure?: string; saveable?: boolean }
 
 function HandedVideoViewer({ threadId, messageId, file, save, saveFailure, onClose }: {
   threadId: string
@@ -134,7 +135,7 @@ function HandedVideoViewer({ threadId, messageId, file, save, saveFailure, onClo
           return
         }
         url = opened?.url
-        setMedia(opened ? { url: opened.url, size: opened.size, ...(opened.mtimeMs !== undefined ? { mtimeMs: opened.mtimeMs } : {}) } : { url: null })
+        setMedia(opened ? { url: opened.url, size: opened.size, changed: opened.changed === true, ...(opened.mtimeMs !== undefined ? { mtimeMs: opened.mtimeMs } : {}) } : { url: null })
       },
       (error: unknown) => { if (live) setMedia({ url: null, failure: handedFailureText(error, file.name, computer), saveable: codeOf(error) === 'file_too_large' }) }
     )
@@ -149,6 +150,7 @@ function HandedVideoViewer({ threadId, messageId, file, save, saveFailure, onClo
       filename={file.name}
       url={media === undefined ? undefined : media.url}
       failure={media?.failure ?? attachmentPlaybackText(file.name, computer)}
+      {...(media?.url && media.changed ? { notice: CHANGED_NOTICE } : {})}
       footer={media?.failure && !media.saveable ? undefined : <SaveAs name={file.name} save={save} shown={shown} failureText={saveFailure} />}
       onClose={onClose}
     />
@@ -210,7 +212,7 @@ function ThreadFileViewer({ file, read: readFile, save, readKey, failureText, sa
       onClose={onClose}
       footer={read.state === 'failed' && !read.saveable ? undefined : <SaveAs name={file.name} save={save} shown={shown} {...(saveFailure ? { failureText: saveFailure } : {})} />}
     >
-      {read.state === 'ready' && read.changed && <p className="handed-file-viewer-state">Changed since it was handed over.</p>}
+      {read.state === 'ready' && read.changed && <p className="handed-file-viewer-state">{CHANGED_NOTICE}</p>}
       {read.state === 'loading' ? <DelayedLoader label="Opening" />
         : read.state === 'failed' ? <p className="handed-file-viewer-state" role="alert">{read.message}</p>
         : <Body file={file} read={read} />}

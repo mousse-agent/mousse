@@ -43,12 +43,17 @@ const hand = async (name: string, text: string) => {
 }
 
 describe('a piece of a handed file', () => {
-  it('goes out with what the file is now when it was written to while being read, and says it changed', async () => {
+  it('is refused when the file is written to while it is read, so no piece carries one version’s bytes under another’s size', async () => {
     const file = await hand('growing.txt', 'first words')
     grows.path = realpathSync(file.path)
+    try {
+      await expect(readHandedFilePiece(file, 0, 1024)).rejects.toMatchObject({ code: 'file_changed' })
+    } finally {
+      grows.path = ''
+    }
+    // Read again once it is still: what it is now, said to have changed since it was handed.
     const piece = await readHandedFilePiece(file, 0, 1024)
-    grows.path = ''
-    expect(Buffer.from(piece.data, 'base64').toString()).toBe('first words')
+    expect(Buffer.from(piece.data, 'base64').toString()).toBe('first words and more written meanwhile')
     expect(piece).toMatchObject({ size: 'first words and more written meanwhile'.length, changed: true })
   })
 
