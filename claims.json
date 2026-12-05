@@ -2,46 +2,6 @@
   "version": 1,
   "claims": [
     {
-      "task": "antigravity-background-task-names",
-      "session": "Animatrix-b349c1",
-      "machine": "Animatrix",
-      "branch": "antigravity-background-task-names",
-      "paths": [
-        "src/mms/harness/acp/session.ts"
-      ],
-      "claimedAt": "2026-12-04T05:54:25.008Z",
-      "expiresAt": "2026-12-04T07:54:25.008Z"
-    },
-    {
-      "task": "cleanup-keep-rules",
-      "session": "Animatrix-14c4e0",
-      "machine": "Animatrix",
-      "branch": "cleanup-keep-rules",
-      "paths": [
-        "src/mms/lifecycle/StorageCleanupService.ts",
-        "src/mms/lifecycle/WorktreeRetirementService.ts",
-        "src/mms/lifecycle/verifiedDelete.ts",
-        "src/mms/worktree/ignoredContent.ts",
-        "tests/storageCleanupService.test.ts"
-      ],
-      "claimedAt": "2026-12-05T07:13:47.183Z",
-      "expiresAt": "2026-12-05T09:13:47.183Z"
-    },
-    {
-      "task": "handed-files-thread-replies",
-      "session": "Animatrix-671cde",
-      "machine": "Animatrix",
-      "branch": "handed-files-thread-replies",
-      "paths": [
-        "src/shared/handedFiles.ts",
-        "src/mms/handedFiles",
-        "src/mms/run/mcp/appTools/handedFiles.ts",
-        "src/renderer/components/handedFiles"
-      ],
-      "claimedAt": "2026-12-04T05:55:49.861Z",
-      "expiresAt": "2026-12-04T07:55:49.861Z"
-    },
-    {
       "task": "issue-2706-browser-addresses",
       "session": "Animatrix-885ba1",
       "machine": "Animatrix",
@@ -153,20 +113,6 @@
       ],
       "claimedAt": "2026-12-05T06:51:15.483Z",
       "expiresAt": "2026-12-05T08:51:15.483Z"
-    },
-    {
-      "task": "remote-thread-handed-file-open",
-      "session": "Animatrix-dbaf2b",
-      "machine": "Animatrix",
-      "branch": "remote-thread-handed-file-open",
-      "paths": [
-        "src/mms/handedFiles",
-        "src/shared/handedFiles.ts",
-        "src/renderer/components/handedFiles",
-        "src/shared/bridge/routed.ts"
-      ],
-      "claimedAt": "2026-12-04T08:16:08.201Z",
-      "expiresAt": "2026-12-04T10:16:08.201Z"
     }
   ]
 }
