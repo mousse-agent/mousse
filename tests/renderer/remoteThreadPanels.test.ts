@@ -340,6 +340,27 @@ describe('Terminals already running on the thread’s computer', () => {
     expect(kill).not.toHaveBeenCalled()
   })
 
+  it('ignores a "gone" answer about a terminal its tab no longer shows', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    let answerOld: (alive: boolean) => void = () => undefined
+    // The first check (about the found terminal) waits; later checks (the replacement) say it runs.
+    const isAlive = vi.fn<() => Promise<boolean>>()
+      .mockImplementationOnce(() => new Promise<boolean>((resolve) => { answerOld = resolve }))
+      .mockResolvedValue(true)
+    ownerBridge([[{ ptyId: 'pty-found', agentId: OWNER_SHELL.agentId }], []], isAlive)
+    showTerminals()
+    await act(async () => root.render(createElement(ProjectTerminalPanel)))
+    await flush()
+    const [tab] = tabsOf('pty-found')
+    expect(isAlive).toHaveBeenCalled()
+    // While that check runs, the terminal ended and its tab got a new one.
+    act(() => useAppStore.getState().updateProjectTerminalTab(tab!.id, { ptyId: 'pty-new', attached: false }))
+    await act(async () => answerOld(false))
+    await flush()
+    expect(useAppStore.getState().projectTerminalTabs.find((entry) => entry.id === tab!.id))
+      .toEqual(expect.objectContaining({ ptyId: 'pty-new', exited: false }))
+  })
+
   it('does not start one again from here when it has ended there', async () => {
     // Another terminal than the one closed above: a closed one is not listed again in this window.
     const { create } = ownerBridge([[{ ptyId: 'pty-ended', agentId: OWNER_SHELL.agentId }], []], async () => false)

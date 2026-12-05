@@ -355,6 +355,8 @@ export function ProjectTerminalPanel() {
           isAlive = false
           unanswered = true
         }
+        // The tab changed while the check ran (its terminal exited and was replaced): this reply is about a gone terminal.
+        if (useAppStore.getState().projectTerminalTabs.find((entry) => entry.id === tabId)?.ptyId !== tab.ptyId) return
       }
       // A terminal on another computer that did not answer (offline, a timeout), whether this window opened it or found
       // it there, keeps its tab and terminal: its stream is read again when the computer is back (`AttachedTerminals`),
