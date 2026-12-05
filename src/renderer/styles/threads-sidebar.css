@@ -14,7 +14,7 @@
   --threads-sidebar-row-height: 32px;
   /* The lower line and its gap also set the title-aligned gutter and actions. */
   --threads-sidebar-sub-line: 14px;
-  --threads-sidebar-line-gap: 4px;
+  --threads-sidebar-line-gap: 0px;
   --threads-sidebar-title-offset: calc((var(--threads-sidebar-sub-line) + var(--threads-sidebar-line-gap)) / 2);
   /* Extra space between the last pinned thread and the first regular thread. */
   --threads-sidebar-pinned-gap: 8px;
@@ -348,7 +348,7 @@
 }
 
 .threads-sidebar-thread-name {
-  font-size: 12px;
+  font-size: 13px;
 }
 
 /* A title taken from the first message while the title model works: softly swept by the shared Soft Tide
@@ -398,8 +398,8 @@
 /* A tree row has two lines: the title across the row's full width, and the thread's branch under it, compact. One
    with nothing of its own for the second line has one (below). */
 .threads-sidebar-thread:not(.threads-sidebar-card) {
-  /* Leave 2px more breathing room above and below the two lines. */
-  height: calc(var(--threads-sidebar-row-height) + var(--threads-sidebar-sub-line) + var(--threads-sidebar-line-gap) + 3px);
+  /* Leave 4px more breathing room above and below the two lines. */
+  height: calc(var(--threads-sidebar-row-height) + var(--threads-sidebar-sub-line) + var(--threads-sidebar-line-gap) + 7px);
 }
 
 .threads-sidebar-thread-container {
@@ -600,7 +600,7 @@
   align-items: start;
   height: auto;
   min-height: 0;
-  padding: 8px 8px 9px;
+  padding: 6px 8px 7px;
   gap: 8px;
   border-radius: 10px;
 }
@@ -679,6 +679,10 @@ html[data-theme='high-contrast'] .threads-sidebar-thread.threads-sidebar-card.pr
   color: var(--text-secondary);
   font-size: 10.5px;
   line-height: 1.3;
+}
+
+.threads-sidebar-card-sub {
+  font-size: 11.5px;
 }
 
 /* The first line is a little taller than the text, so the project's icon fits. */
@@ -824,7 +828,7 @@ html[data-theme='high-contrast'] .threads-sidebar-thread.threads-sidebar-card.pr
 }
 
 .threads-sidebar-card .threads-sidebar-card-title {
-  font-size: 12px;
+  font-size: 13px;
 }
 
 /* Pinned: a glyph after the project name, so a pinned card is as tall as any other. */
@@ -1724,12 +1728,11 @@ html .threads-context-menu-item[aria-disabled='true']:hover:not(:focus-visible) 
   gap: 6px;
   min-width: 0;
   color: var(--text-secondary);
-  font-size: 10.5px;
+  font-size: 11.5px;
   line-height: 14px;
 }
 
-/* The branch (or what stands in for it) takes the lower line's spare width; the pull requests and the model's logo
-   end it. */
+/* The computer and bots take the lower line's spare width; the pull requests and the model's logo end it. */
 .threads-sidebar-branch {
   display: flex;
   flex: 1;
@@ -1738,19 +1741,6 @@ html .threads-context-menu-item[aria-disabled='true']:hover:not(:focus-visible) 
   min-width: 0;
   overflow: hidden;
   opacity: 0.85;
-}
-
-.threads-sidebar-branch-name {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-/* The branch icon marks a thread on a worktree of its own. */
-.threads-sidebar-branch-icon {
-  flex-shrink: 0;
-  color: var(--accent);
 }
 
 .threads-sidebar-model-icon {
@@ -1900,4 +1890,142 @@ html .threads-context-menu-item[aria-disabled='true']:hover:not(:focus-visible) 
   font-weight: 600;
   letter-spacing: -0.02em;
   font-variant-numeric: tabular-nums;
+}
+
+/* The pop-up of a thread's pull request count (ThreadPullRequestPopover): a compact list, newest first. */
+.threads-sidebar-pr-count[data-open] {
+  color: var(--text-primary);
+}
+
+.threads-sidebar-pr-popover {
+  display: flex;
+  flex-direction: column;
+  width: 320px;
+  max-width: calc(100vw - 24px);
+  padding: 4px;
+  border: 1px solid var(--ui-line-strong);
+  border-radius: var(--ui-menu-radius, 10px);
+  background: var(--ui-raised, var(--floating-surface));
+  box-shadow: var(--ui-specular), var(--ui-menu-drop);
+  color: var(--text-primary);
+  font-size: 13px;
+  cursor: default;
+}
+
+.threads-sidebar-pr-popover-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px 4px;
+}
+
+.threads-sidebar-pr-popover-title {
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.threads-sidebar-pr-popover-counts {
+  color: var(--text-secondary);
+  font-size: 11.5px;
+}
+
+.threads-sidebar-pr-popover-list {
+  display: flex;
+  flex-direction: column;
+  max-height: 320px;
+  overflow-y: auto;
+}
+
+.threads-sidebar-pr-popover-repo {
+  padding: 8px 8px 2px;
+  color: var(--text-secondary);
+  font-size: 11px;
+}
+
+.threads-sidebar-pr-popover-line {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  width: 100%;
+  min-height: 0;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.threads-sidebar-pr-popover-line:hover,
+.threads-sidebar-pr-popover-line:focus-visible {
+  background: var(--ui-hover, var(--surface-soft));
+}
+
+.threads-sidebar-pr-popover-icon {
+  flex: none;
+  margin-top: 1px;
+  color: var(--ui-faint, var(--text-secondary));
+}
+
+.threads-sidebar-pr-popover-icon[data-state='open'] {
+  color: var(--success);
+}
+
+.threads-sidebar-pr-popover-icon[data-state='merged'] {
+  color: var(--accent);
+}
+
+.threads-sidebar-pr-popover-icon[data-state='closed'] {
+  color: var(--danger);
+}
+
+.threads-sidebar-pr-popover-body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.threads-sidebar-pr-popover-name {
+  overflow: hidden;
+  font-size: 12.5px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.threads-sidebar-pr-popover-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 8px;
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.threads-sidebar-pr-popover-meta [data-tone='passing'] {
+  color: var(--success);
+}
+
+.threads-sidebar-pr-popover-meta [data-tone='failing'] {
+  color: var(--danger);
+}
+
+.threads-sidebar-pr-popover-meta [data-tone='pending'] {
+  color: var(--warning);
+}
+
+.threads-sidebar-pr-popover-open {
+  flex: none;
+  margin-top: 2px;
+  color: var(--text-secondary);
+  opacity: 0;
+}
+
+.threads-sidebar-pr-popover-line:hover .threads-sidebar-pr-popover-open,
+.threads-sidebar-pr-popover-line:focus-visible .threads-sidebar-pr-popover-open {
+  opacity: 1;
 }

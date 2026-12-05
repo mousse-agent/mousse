@@ -407,7 +407,7 @@ export function ThreadCardBody({
           </span>
         )}
         {preview && !isRenaming && !isGeneratingTitle && <ThreadReplyPreview text={preview} className="threads-sidebar-card-preview" />}
-        <ThreadBranchLine thread={thread} threadId={threadId} pullRequests={pullRequests} model={false} hideEmpty showBranchIcon shows={lineShows} className="threads-sidebar-card-sub" />
+        <ThreadBranchLine thread={thread} threadId={threadId} pullRequests={pullRequests} model={false} hideEmpty shows={lineShows} className="threads-sidebar-card-sub" />
       </span>
     </>
   )
@@ -681,7 +681,7 @@ const SidebarThreadRow = memo(function SidebarThreadRow({
       ) : (
         <>
       {/* The status (or draft) in the gap before the title. Two lines: the title across the row, then the computer,
-          the branch, the pull requests, the time and the model; a thread with none of the first three has one line,
+          the bots, the pull requests, the time and the model; a thread with none of the first three has one line,
           with its time and model after the title (ThreadBranchLine's data-single). The gap shows that it is read
           aloud, else its status, else its unsent draft. */}
       <span className="threads-sidebar-thread-gutter">{speaking ? <ThreadSpeechMark /> : (

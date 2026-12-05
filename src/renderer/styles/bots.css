@@ -165,6 +165,9 @@ html:not([data-acrylic='true']):not([data-wallpaper]) .bot-conversation .chat-in
 /* A reply keeps a gutter on its right, so it reads as the bot's side; its applets take the whole reply width instead. */
 .chat-participant-message.bot-message { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
 .chat-participant-message.bot-message > :not(.bot-message-applets) { max-width: 86%; }
+/* A reply with a table may take the whole width, so the table shows more columns before it scrolls sideways. The bubble
+   still fits its contents: a small table keeps a small bubble. */
+.chat-participant-message.bot-message:has(.bot-bubble .an-md-table-wrap) > .bot-message-line { max-width: 100%; }
 .bot-message-line { position: relative; display: flex; align-items: flex-end; width: fit-content; min-width: 0; max-width: 100%; }
 /* Hidden, the tools take no width: past a wide bubble in a narrow window they would widen the transcript and give it a
    sideways scrollbar (they are moved inside it only while shown). They fold after their fade and open at once. Their

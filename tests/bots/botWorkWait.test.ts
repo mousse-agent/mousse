@@ -313,7 +313,11 @@ it('has no daily or waiting-row count shared with chat wakes: past the old 30 a 
   for (let i = 0; i < 30; i++) f.store.insertReminder({ id: `limit-${i}`, botId, dueAt: new Date(f.clock.now + 3600_000).toISOString(), text: 'chat wake', work: null, replyTo: null, createdAt: f.store.now(), wake: true })
   for (let i = 0; i < 50; i++) f.store.insertReminder({ id: `reminder-${i}`, botId, dueAt: new Date(f.clock.now + 3600_000).toISOString(), text: 'reminder', work: null, replyTo: null, createdAt: f.store.now() })
   await expect(wait(workId)).resolves.toMatchObject({ wakeId: expect.any(String) })
-  await expect(f.bots.tools.wakes!.add(botId, chat.id, { brief: 'Later', dueAt: new Date(f.clock.now + 3600_000).toISOString() })).resolves.toMatchObject({ wakeId: expect.any(String) })
+  // A wake is set by a turn while it runs; the chat turn that started the work has ended, so a new one sets it.
+  await f.bots.service.chatSend({ botId, text: 'Remind me later', clientRequestId: 'later' })
+  const later = f.store.laneActivations(botId, 'chat', ['running'])[0]!
+  expect(later.id).not.toBe(chat.id)
+  await expect(f.bots.tools.wakes!.add(botId, later.id, { brief: 'Later', dueAt: new Date(f.clock.now + 3600_000).toISOString() })).resolves.toMatchObject({ wakeId: expect.any(String) })
 })
 it('resumes work through repeated waits with the same brief', async () => {
   const { workId, turn } = await work()

@@ -87,17 +87,20 @@ describe('a thread link in a bot\'s message', () => {
     act(() => root.render(createElement('div', null, createElement(BotChatView, { bot }), createElement(ToastHost))))
   }
 
-  it('opens the agent thread named above a report or relayed question', async () => {
+  it('opens the agent thread named above its message or relayed question; the report of the bot’s own work names none', async () => {
     const source = { ...thread('t-fix', 'Fix the login page'), modelOverride: { llmProvider: 'codex', instanceId: 'codex', model: 'gpt-5', name: 'GPT-5' } } as Thread
     useAppStore.setState({ threads: [source] })
     fake.bots = [bot]
     fake.chats.b1 = [
-      message(1, { id: 'report', text: 'The tests passed.', fromThread: { threadId: source.id, title: 'Old title' } }),
-      message(2, { id: 'question', text: 'Which branch?', question: { questionId: 'q1', choices: [], other: true, status: 'open', thread: { threadId: source.id, title: source.name } } }),
-      message(3, { id: 'reply', text: 'Thanks.' })
+      message(1, { id: 'work-report', kind: 'run_report', text: 'No new paid users.', fromThread: { threadId: source.id, title: 'Old title' } }),
+      message(2, { id: `bm_wake_threadmsg_${source.id}_act_1`, text: 'The tests passed.', fromThread: { threadId: source.id, title: 'Old title' } }),
+      message(3, { id: 'question', text: 'Which branch?', question: { questionId: 'q1', choices: [], other: true, status: 'open', thread: { threadId: source.id, title: source.name } } }),
+      message(4, { id: 'reply', text: 'Thanks.' })
     ]
     await act(async () => { await useBotsStore.getState().loadChat('b1') })
     act(() => root.render(createElement(BotChatView, { bot })))
+    // The report shows in full as the bot's reply, with no thread above it; only the question names its thread.
+    expect(host.textContent).toContain('No new paid users.')
     expect(links().map((link) => link.textContent)).toEqual([source.name])
     await click(host.querySelector('.bot-exchange-line button[aria-expanded="false"]')!)
     expect(links().map((link) => link.textContent)).toEqual([source.name, source.name])

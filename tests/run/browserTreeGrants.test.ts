@@ -225,6 +225,52 @@ describe('which runs a browser grant covers', () => {
   })
 })
 
+describe('a person on another computer gets the browser they can watch', () => {
+  /** A person's send at the window (`gui`), from another computer when `from` names it (the routed send's `sentFrom`). */
+  async function personRun(f: DelegationFixture, threadId: string, from?: string) {
+    const sent = await f.engine.dispatch({ kind: 'send', threadId, clientRequestId: `send:${threadId}:${randomUUID()}`, source: 'gui', ...(from ? { sentFrom: from } : {}) } as never)
+    if (sent.status !== 'accepted') throw new Error(`send rejected: ${JSON.stringify(sent)}`)
+    return started(f, sent.runId)
+  }
+
+  it('a send from another computer drives the managed browser, and so do its subagents, after a restart too', async () => {
+    fx = delegationFixture()
+    const services = profileServices(fx)
+    const root = await personRun(fx, 'root', 'nod_studio')
+    const binding = mainBrowserBinding(services, { threadId: 'root', turnId: 't-root', runId: root.runId, source: 'gui', fromAnotherComputer: true, mode: 'agent' })
+    // Not the owner's in-app tab, which nobody on the other computer can see.
+    expect(binding?.execution).toMatchObject({ source: 'cli', browserGrant: { rootThreadId: 'root', lease: true } })
+    const child = await fx.delegate(root.runId, 'call-1')
+    started(fx, child.childRunId)
+    expect(mainBrowserBinding(services, { threadId: child.childThreadId, turnId: 't-child', runId: child.childRunId, source: 'delegation', mode: 'agent' })?.execution.source).toBe('cli')
+    // After a restart the stored run says where it was sent from.
+    const after = profileServices(fx)
+    expect(mainBrowserBinding(after, { threadId: child.childThreadId, turnId: 't-child-2', runId: child.childRunId, source: 'delegation', mode: 'agent' })?.execution)
+      .toMatchObject({ source: 'cli', browserGrant: { rootThreadId: 'root' } })
+  })
+
+  it('the browser follows the person who wrote last: the window after another computer gets the in-app tab, and back', async () => {
+    fx = delegationFixture()
+    const services = profileServices(fx)
+    const bind = (runId: string, fromAnotherComputer: boolean) => mainBrowserBinding(services, { threadId: 'root', turnId: `turn:${runId}`, runId, source: 'gui', fromAnotherComputer, mode: 'agent' })?.execution.source
+    const remote = await personRun(fx, 'root', 'nod_studio')
+    expect(bind(remote.runId, true)).toBe('cli')
+    fx.finish(remote.runId)
+    const local = await personRun(fx, 'root')
+    const grant = mainBrowserBinding(services, { threadId: 'root', turnId: `turn:${local.runId}`, runId: local.runId, source: 'gui', mode: 'agent' })!.execution
+    expect(grant.source).toBe('gui')
+    // Its subagent still works, so the window's tree lives on when a send from another computer joins it: that takes the
+    // tree back to the managed browser, for the subagent's next turn too.
+    const child = await fx.delegate(local.runId, 'call-1')
+    started(fx, child.childRunId)
+    fx.finish(local.runId)
+    const again = await personRun(fx, 'root', 'nod_studio')
+    const joined = mainBrowserBinding(services, { threadId: 'root', turnId: `turn:${again.runId}`, runId: again.runId, source: 'gui', fromAnotherComputer: true, mode: 'agent' })!.execution
+    expect(joined).toMatchObject({ source: 'cli', browserGrant: { grantId: grant.browserGrant!.grantId } })
+    expect(mainBrowserBinding(services, { threadId: child.childThreadId, turnId: 't-child', runId: child.childRunId, source: 'delegation', mode: 'agent' })?.execution.source).toBe('cli')
+  })
+})
+
 describe('in-app tabs under a grant', () => {
   async function browserService() {
     const root = makeBrowserCommandTempRoot()

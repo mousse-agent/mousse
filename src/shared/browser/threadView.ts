@@ -37,6 +37,12 @@ export const BROWSER_VIEW_FRAME_EVENT = 'browser.view.frame'
 /** The capability under which the `browser.view.*` methods and their pushed pictures are offered. */
 export const BROWSER_VIEW_CAPABILITY = 'browser.view.v1'
 
+/**
+ * The method a thread view's stream is opened under when the thread runs on another computer: it names the stream's
+ * class (bulk, behind the thread's chat, calls and terminals), never a call.
+ */
+export const THREAD_VIEW_STREAM_METHOD = 'routed.browser.view.stream'
+
 /** The longest reason of an agent's ask that a view is told. */
 export const MAX_BROWSER_VIEW_ASK_CHARS = 280
 

@@ -69,6 +69,12 @@ export interface EngineHostPort {
   callMethod?(id: RpcId, caller: EngineCaller): string | undefined
   /** A `mousse.botview` stream from a caller this connection serves: one live view of a bot's browser. */
   botview?(connection: EngineConnection, stream: EngineStream): void
+  /**
+   * A `mousse.rpc` stream whose first message is a `browser.watch`: one live view of a thread agent's browser, on the
+   * thread's own lane (`RemoteThreadBrowsers`). Answers the listener for the stream's messages, its first included;
+   * the caller is checked for each watch there. Without it the watch is `bad_request`, as from an older app.
+   */
+  threadview?(caller: EngineCaller, channel: Channel): (message: EngineMessage) => void
   /** The caller said its name in `hello` (`<computer> (<profile>)`, or empty) and its app's session features. */
   calledBy?(caller: EngineCaller, name: string, features: string[], deviceKind?: 'phone'): void
   isPhone?(caller: EngineCaller): boolean
@@ -160,6 +166,8 @@ export class EngineHost {
     const botLane = stream.label === 'mousse.botrpc' || stream.label === 'mousse.botsub'
     let count = 0
     let sub: HostSubscription | undefined
+    /** A thread browser view's stream reads its own messages once its first one named it. */
+    let view: ((message: EngineMessage) => void) | undefined
     const refuse = (error: unknown, phone = false): void => {
       // Once this side has answered (an upload refused at its first message, whose chunks were already on the
       // way), what follows is read and dropped: a reset now could discard the answer before it leaves.
@@ -172,6 +180,7 @@ export class EngineHost {
       }
     }
     channel.onMessage((message) => {
+      if (view) return view(message)
       const first = count++ === 0
       let phone = false
       try {
@@ -179,6 +188,10 @@ export class EngineHost {
         // Read for every message: a pairing removed or a grant replaced serves nothing more.
         const caller = this.port.caller(this.connection)
         phone = botLane && this.port.isPhone?.(caller) === true
+        if (first && stream.label === 'mousse.rpc' && message.header.t === 'browser.watch' && this.port.threadview) {
+          view = this.port.threadview(caller, channel)
+          return view(message)
+        }
         if (stream.label === 'mousse.sub' || stream.label === 'mousse.botsub') {
           if (first) {
             if (message.header.t !== 'subscribe') throw new NetError('bad_request')

@@ -225,7 +225,7 @@ export function botMemoryTools(source: BotMemoryToolHost | (() => BotMemoryToolH
         // The store's fields (`current` of a stale entry, `core` over the cap) stay beside the refusal.
         const { reason, ...rest } = result as { error: string; reason?: string }
         if (rest.error === 'stale') return refused('conflict', 'That entry changed since you read it: current has it as it is now.', { data: rest })
-        if (rest.error === 'over_cap') return refused('conflict', reason ?? 'That part of memory is full: gauge says how full, core lists what is in it. Absorb or replace entries to make room.', { data: rest })
+        if (rest.error === 'over_cap') return refused('conflict', reason ?? 'That part of memory is full: gauge says how full, core lists what is in it. Combine or replace entries to make room.', { data: rest })
         return refused('invalid_arguments', reason ?? rest.error, { data: rest })
       }
       report(ctx, activation, 'memory_save', { ...result, text })

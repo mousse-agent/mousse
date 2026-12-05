@@ -4763,6 +4763,12 @@ div.files-asset-preview { display: grid; place-items: center; overflow: auto; pa
 .files-text-preview { flex: 1; min-height: 0; overflow: auto; padding: 28px clamp(24px, 6vw, 72px); color: var(--text-primary); background: var(--terminal-bg); }
 .files-text-preview > :first-child { margin-top: 0; }
 .files-text-preview > :last-child { margin-bottom: 0; }
+/* A Markdown preview with reading choices: side margins, a text size that scales each block (code, tables and
+   images too) while the margins stay put, and long code lines that wrap. */
+.markdown-reading > .files-text-preview { padding-inline: var(--markdown-reading-margin, clamp(24px, 6vw, 72px)); }
+.markdown-reading > .files-text-preview > * { zoom: var(--markdown-reading-zoom, 1); }
+.markdown-reading.wrap pre,
+.markdown-reading.wrap pre code { white-space: pre-wrap; overflow-wrap: anywhere; }
 
 .files-editor-empty,
 .file-tree-empty {

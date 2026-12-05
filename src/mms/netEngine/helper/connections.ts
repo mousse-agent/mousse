@@ -15,14 +15,18 @@ import {
 } from '../session/transport'
 import type { AppChannel, HandleSink, StreamClass } from './appChannel'
 import { ENGINE_FEATURES, type EngineFeature } from '../../../shared/netEngine/local'
+import { THREAD_VIEW_STREAM_METHOD } from '../../../shared/browser/threadView'
 
 /**
- * The class a stream travels in (§3.2): bulk for blobs, staged writes, the large reads and a bot's browser pictures
- * (which the helper counts as bulk whatever it is told), else interactive.
+ * The class a stream travels in (§3.2): bulk for blobs, staged writes, the large reads, a bot's browser pictures
+ * (which the helper counts as bulk whatever it is told), a thread agent's (`THREAD_VIEW_STREAM_METHOD`) and a browser
+ * tab's loopback tunnels (`mousse.tunnel` opened for `loopback`, so a page that loads never holds up a terminal or the
+ * chat), else interactive.
  */
 export function classOf(label: EngineLabel, method?: string): StreamClass {
   if (label === 'mousse.blob' || label === 'mousse.put' || label === 'mousse.botview') return 'bulk'
-  if (label === 'mousse.rpc' && method && LARGE.has(method)) return 'bulk'
+  if (label === 'mousse.tunnel' && method === 'loopback') return 'bulk'
+  if (label === 'mousse.rpc' && method && (LARGE.has(method) || method === THREAD_VIEW_STREAM_METHOD)) return 'bulk'
   return 'interactive'
 }
 const LARGE = new Set(ROUTED_LARGE_READS.map(routedNetMethod))

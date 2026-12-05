@@ -15,7 +15,7 @@ import type { BrowserFileChooser, BrowserPageDialog, BrowserPictureHits, Browser
  *   a watcher takes one, so while every watcher is busy (or held back by its cap) Chromium keeps the
  *   few it sent and paints no more for the screencast.
  * - **The screencast runs at one quality** and is started again only for a new page or a new width.
- * - **A still page ends up sharp**: about 300 ms after the last new picture, one screenshot at full
+ * - **A still page ends up sharp**: about 150 ms after the last new picture, one screenshot at full
  *   quality is taken, without touching the screencast. When that picture keeps being replaced soon
  *   after (a page that changes every second), the wait doubles, up to about 5 s, so such a page
  *   costs its changes and no extra pictures.
@@ -32,12 +32,12 @@ import type { BrowserFileChooser, BrowserPageDialog, BrowserPictureHits, Browser
  */
 
 export const SCREENCAST_MAX_HEIGHT = 2160
-/** The screencast's JPEG quality. */
-const CAST_QUALITY = 60
+/** The screencast's JPEG quality: text stays readable in motion, at about a sixth more bytes than 60. */
+const CAST_QUALITY = 70
 /** The quality of the picture taken once the page is still, or of a tab behind. */
 const STILL_QUALITY = 90
 /** How long after the last new picture the still picture is taken, at first. */
-export const SETTLE_MS = 300
+export const SETTLE_MS = 150
 /** The longest that wait grows to for a page whose still picture keeps being replaced at once. */
 export const MAX_SETTLE_MS = 4_800
 /** A still picture replaced sooner than this was not worth taking: the next wait is twice as long. */
@@ -654,12 +654,18 @@ export class ViewerCaptures {
       ack()
       return
     }
-    // A picture in another shape than the page is laid out in (painted the moment the screen took a new pixel ratio,
-    // before the page was laid out at its size again): not shown, it would be stretched. The size is read again, in
-    // case it changed. The shape, not the size: a pinch zoom shrinks the visible part, not its shape.
-    if (capture.shapeUnsure && !shapeFits(jpegPixels(event.data), capture.viewport)) {
+    // A picture in another shape than the page is laid out in: not shown, it would be stretched. The size is read
+    // again, in case it changed. Just after a resize that is a picture painted the moment the screen took a new pixel
+    // ratio, before the page was laid out at its size again. Once the page's shape is known, Chromium can still paint
+    // in another one (a screen whose real pixel ratio is not the page's): a still, taken at the page's own shape,
+    // shows it instead. The shape, not the size: a pinch zoom shrinks the visible part, not its shape.
+    if (!shapeFits(jpegPixels(event.data), capture.viewport)) {
       ack()
       this.resized(sessionId)
+      if (!capture.shapeUnsure) {
+        if (capture.settling) capture.stillAgain = true
+        else this.settleWith(capture, () => this.takeStill(capture))
+      }
       return
     }
     // The same picture again (a paint that changed nothing visible): nothing to send.

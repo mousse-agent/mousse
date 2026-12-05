@@ -263,6 +263,10 @@
   color: var(--text-primary);
 }
 
+.composer-icon-btn.composer-permission-chip:disabled {
+  opacity: 1;
+}
+
 .composer-permission-chip:focus-visible {
   outline: none;
   background-image: var(--ui-focus-layer);

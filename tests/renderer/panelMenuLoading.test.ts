@@ -254,18 +254,21 @@ describe('the "+" panel menu in a thread of another computer', () => {
   }
   afterEach(() => useComputersStore.setState(initialComputers, true))
 
-  it('offers a terminal on that computer, named, and one on this computer; its browser tab is this computer’s', () => {
+  it('offers a browser tab and a terminal on that computer, named, and one of each on this computer', () => {
     openMenu(REMOTE)
     expect(rows().map((item) => text(item.querySelector('.surface-menu-row-label'))))
-      .toEqual(['Local browser', 'New terminal', 'Local terminal', 'Files', 'Changes', 'Pull request', 'Side chats'])
+      .toEqual(['New browser tab', 'Local browser', 'New terminal', 'Local terminal', 'Files', 'Changes', 'Pull request', 'Side chats'])
+    expect(text(row('New browser tab').querySelector('.surface-menu-state'))).toBe('Mac mini')
     expect(text(row('New terminal').querySelector('.surface-menu-state'))).toBe('Mac mini')
+    expect(row('Local browser').querySelector('.surface-menu-state')).toBeNull()
     expect(row('Local terminal').querySelector('.surface-menu-state')).toBeNull()
   })
 
   it.each([
     ['Local terminal', 'projectTerminalTabs', { ownerThreadId: REMOTE, local: true }],
     ['New terminal', 'projectTerminalTabs', { ownerThreadId: REMOTE }],
-    ['Local browser', 'browserTabs', { ownerThreadId: REMOTE, local: true }]
+    ['Local browser', 'browserTabs', { ownerThreadId: REMOTE, local: true }],
+    ['New browser tab', 'browserTabs', { ownerThreadId: REMOTE }]
   ] as const)('"%s" adds a tab of the thread that runs where it says', (label, list, expected) => {
     openMenu(REMOTE)
     act(() => row(label).click())

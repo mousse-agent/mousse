@@ -5,8 +5,11 @@ import { expect, it, vi } from 'vitest'
 import { newId } from '../../src/shared/net'
 import { qualifyId } from '../../src/shared/threadRef'
 import { useComputersStore } from '../../src/renderer/lib/computers'
+import { useComputerModelsStore } from '../../src/renderer/lib/computerModels'
+import { groupProjects } from '../../src/renderer/lib/projectGroups'
 import { model, snapshot } from '../providerSnapshotFixture'
 import { ProjectsSettings } from '../../src/renderer/components/settings/ProjectsSettings'
+import { dismissToast, ToastHost } from '../../src/renderer/components/ui/Toast'
 import { openProjectSettings, takePendingSettingsSection } from '../../src/renderer/lib/settingsNavigation'
 import { useAppStore } from '../../src/renderer/stores/appStore'
 import type { Project } from '../../src/shared/types'
@@ -129,5 +132,121 @@ it('keeps both scope pickers together and saves a shared model using each checko
     useComputersStore.setState(oldComputers)
     Reflect.deleteProperty(window, 'mousse')
     vi.unstubAllGlobals()
+  }
+})
+
+/** Settings → Projects opened on `projectId` with a toast host, for the Checkouts tests; `close` puts everything back. */
+async function showProjects(projects: Project[], projectId: string, mousse: Record<string, unknown>) {
+  const previous = useAppStore.getState()
+  const previousModels = useComputerModelsStore.getState()
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+  Object.assign(window, { mousse })
+  useAppStore.setState({ projects, profileReady: false })
+  openProjectSettings(projectId)
+  const host = document.createElement('div')
+  document.body.append(host)
+  const root = createRoot(host)
+  const close = () => {
+    act(() => dismissToast())
+    act(() => root.unmount())
+    host.remove()
+    // The dialogs float outside the host.
+    document.querySelectorAll('[role="dialog"]').forEach((dialog) => dialog.remove())
+    takePendingSettingsSection()
+    useAppStore.setState(previous)
+    useComputerModelsStore.setState(previousModels, true)
+    Reflect.deleteProperty(window, 'mousse')
+    vi.unstubAllGlobals()
+  }
+  try {
+    await act(async () => { root.render(createElement('div', null, createElement(ProjectsSettings), createElement(ToastHost))) })
+  } catch (error) {
+    close()
+    throw error
+  }
+  return { host, close }
+}
+
+const settle = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)) })
+const click = (target: Element | null | undefined) => act(async () => { (target as HTMLElement).click() })
+const buttonNamed = (within: ParentNode, text: string) =>
+  [...within.querySelectorAll<HTMLButtonElement>('button')].find((button) => button.textContent?.trim() === text)
+const lastDialog = () => [...document.querySelectorAll<HTMLElement>('[role="dialog"]')].at(-1)!
+
+it('adds a checkout to the project without changing its first folder', async () => {
+  const first: Project = { id: '652b2863-7759-4529-ab46-8dba0579d866', name: 'Mousse', order: 0, path: '/p/Mousse', createdAt: '', repositories: [] }
+  const second: Project = { ...first, id: 'a654fff4-0c08-4e30-afaf-98db0ac2964f', order: 1, path: '/p/mousse-next', checkoutOf: first.id }
+  const request = vi.fn(async (method: string, params: { path?: string }) => {
+    if (method === 'projects.open') return { project: second }
+    if (method === 'folders.browse') return params.path === second.path
+      ? { path: second.path, parent: '/p', folders: [] }
+      : { path: '/p', parent: '/', folders: [{ name: 'mousse-next', path: second.path }] }
+    return {}
+  })
+  const { host, close } = await showProjects([first], first.id, { platformRequest: { request } })
+  try {
+    await click(buttonNamed(host, 'Add checkout'))
+    await settle()
+    await click(buttonNamed(lastDialog(), 'mousse-next'))
+    await settle()
+    await click(lastDialog().querySelector('button[type="submit"]'))
+    await settle()
+    expect(request).toHaveBeenCalledWith('projects.open', { path: second.path, checkoutLink: { id: first.id, name: first.name, repositories: [] } })
+    expect(useAppStore.getState().projects.map((project) => project.path)).toEqual(['/p/Mousse', '/p/mousse-next'])
+    // A checkout of the same project, so the sidebar still lists one Mousse.
+    expect(groupProjects(useAppStore.getState().projects).groups.map((group) => group.members.map((member) => member.id))).toEqual([[first.id, second.id]])
+    expect(host.querySelector('[aria-label="Change folder for /p/Mousse"]')).toBeTruthy()
+    expect(host.querySelector('[aria-label="Change folder for /p/mousse-next"]')).toBeTruthy()
+  } finally {
+    close()
+  }
+})
+
+it("asks for a checkout's new folder from its current one, and shows a refusal as a toast", async () => {
+  const project: Project = { id: 'p1', name: 'Mousse', order: 0, path: '/p/Mousse', createdAt: '', repositories: [] }
+  const changeFolder = vi.fn(async (): Promise<unknown> => {
+    throw new Error("Error invoking remote method 'projects:changeFolder': Error: That folder is already the project Docs.")
+  })
+  const { host, close } = await showProjects([project], project.id, { platformRequest: { request: vi.fn(async () => ({})) }, projects: { changeFolder } })
+  try {
+    await click(host.querySelector('[aria-label="Change folder for /p/Mousse"]'))
+    await settle()
+    expect(changeFolder).toHaveBeenCalledWith('p1', '/p/Mousse')
+    expect(document.querySelector('.ui-toast')?.textContent).toContain('Could not change the folder · That folder is already the project Docs.')
+  } finally {
+    close()
+  }
+})
+
+it("of another computer's checkout browses that computer's folders and moves it there, saying a refusal in the dialog", async () => {
+  const node = newId('node')
+  const there: Project = { id: qualifyId(node, 'p2'), node, name: 'Mousse', order: 0, path: '/p/Mousse', createdAt: '', repositories: [] }
+  // That computer's folders: /srv holds app.
+  const request = vi.fn(async (method: string, params: { path?: string }) => {
+    if (method !== 'folders.browse') return {}
+    return params.path === '/srv/app'
+      ? { path: '/srv/app', parent: '/srv', folders: [] }
+      : { path: '/srv', parent: '/', folders: [{ name: 'app', path: '/srv/app' }] }
+  })
+  const changeFolder = vi.fn(async () => undefined)
+  const setFolder = vi.fn(async (): Promise<unknown> => {
+    throw new Error("Error invoking remote method 'projects:setFolder': Error: That folder is already the project Docs.")
+  })
+  const { host, close } = await showProjects([there], there.id, { platformRequest: { request }, projects: { changeFolder, setFolder } })
+  try {
+    await click(host.querySelector('[aria-label="Change folder for /p/Mousse"]'))
+    await settle()
+    expect(changeFolder).not.toHaveBeenCalled()
+    expect(request).toHaveBeenCalledWith('folders.browse', { node })
+    const dialog = lastDialog()
+    await click(buttonNamed(dialog, 'app'))
+    await settle()
+    await click(dialog.querySelector('button[type="submit"]'))
+    await settle()
+    expect(setFolder).toHaveBeenCalledWith(there.id, '/srv/app')
+    expect(dialog.querySelector('[role="alert"]')?.textContent).toBe('That folder is already the project Docs.')
+    await settle()
+  } finally {
+    close()
   }
 })

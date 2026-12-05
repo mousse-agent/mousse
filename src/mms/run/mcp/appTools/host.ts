@@ -620,9 +620,11 @@ export interface AppToolHost extends DelegationToolsHost {
   steerStrategyOf?(threadId: string): SteerStrategy | null
   /**
    * Steers run `runId` of another thread with `text` as `actor`'s message: a note that joins it (`thread_send` intent
-   * note, once `thread_steer`), and a personal bot's `thread_send` to a working thread.
+   * note, once `thread_steer`), and a personal bot's `thread_send` to a working thread. `asOwner`: a personal bot's steer
+   * to a thread it started or that works for its owner's saved ask, which reaches the turn as the owner's Steer does.
+   * `joinOnly`: refused (`run_input_closed`) when the run's answer is already complete, rather than run as the next turn.
    */
-  steerRun?(threadId: string, runId: string, text: string, options: { clientRequestId: string; actor: AgentActor }): Promise<AgentRunCommandResult>
+  steerRun?(threadId: string, runId: string, text: string, options: { clientRequestId: string; actor: AgentActor; asOwner?: true; joinOnly?: true }): Promise<AgentRunCommandResult>
   /**
    * A personal bot's note to a thread it started: throws unless its turn may message threads and the thread runs no wider
    * than the device the owner wrote from may run (`device_limit`).

@@ -28,8 +28,8 @@ export function surfaceMenuLabel(choice: SurfaceChoice): string {
  * already open say "Open" and focus their tab, except Browser and Terminal which add tabs.
  * No shortcut hints show, since shortcuts only work while the empty picker is on screen.
  *
- * In a thread of another computer (`threadComputer` names it) a terminal runs there and says so; "Local terminal"
- * beside it opens one on this computer. A browser tab of such a thread browses on this computer, so its row says local.
+ * In a thread of another computer (`threadComputer` names it) a terminal runs there and a browser tab reaches its
+ * localhost, and each row says so; "Local terminal" and "Local browser" beside them stay on this computer.
  */
 export function SurfaceChoiceList({
   menu = false,
@@ -54,14 +54,13 @@ export function SurfaceChoiceList({
               ? <SurfaceMenuItem
                 choice={choice}
                 open={choice.id !== 'terminal' && choice.id !== 'browser' && !!openViews?.has(choice.id)}
-                local={remote && choice.id === 'browser'}
-                where={remote && choice.id === 'terminal' ? threadComputer : undefined}
+                where={remote && (choice.id === 'terminal' || choice.id === 'browser') ? threadComputer : undefined}
                 onFocusOpen={onFocusOpen}
                 onPick={onPick}
               />
               : <SurfacePickerRow choice={choice} />}
           </li>
-          {remote && choice.id === 'terminal' && (
+          {remote && (choice.id === 'terminal' || choice.id === 'browser') && (
             <li role="none">
               <SurfaceMenuItem choice={choice} open={false} local onPick={onPick} />
             </li>

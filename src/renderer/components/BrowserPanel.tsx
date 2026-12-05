@@ -38,6 +38,7 @@ import {
 import { BrowserLoadErrorPage } from './browser/BrowserLoadErrorPage'
 import { isPrivateBrowserTab } from '../lib/localTabs'
 import { isPageLoadRejection, isShownLoadFailure, type BrowserLoadFailure } from './browser/browserLoadError'
+import { browserTabPartition } from '../../shared/browser/remoteTabs'
 
 const BLANK_URL = 'about:blank'
 
@@ -403,7 +404,7 @@ function BrowserWebview({ tab, profileId, active, agentBound, agentBusy, agentCu
         data-browser-tab-id={tab.id}
         className={`browser-webview${blank || failed ? ' browser-webview-hidden' : ''}`}
         src={initialUrl.current}
-        partition={`persist:mousse-profile-${profileId.toLowerCase()}`}
+        partition={browserTabPartition(profileId, tab)}
         allowpopups={ALLOW_POPUPS_ATTRIBUTE}
         data-agent-controlled={agentBound ? '' : undefined}
         webpreferences="contextIsolation=yes,nodeIntegration=no,sandbox=yes"
@@ -647,8 +648,9 @@ function ProfileBrowserPanel({ profileId, active }: { profileId: string; active:
     if (webview) {
       webviews.current.set(id, webview)
       const tab = useAppStore.getState().browserTabs.find((entry) => entry.id === id)
-      // This computer's tab in a thread of another computer browses as any tab does but is offered to no agent: it is
-      // never registered, since a tab registered with no thread would be free for any agent here to take.
+      // A tab of a thread of another computer is no agent's here: one whose localhost is that computer's browses in its
+      // session, and this computer's own tab there ("Local browser") browses as any tab does. Neither is registered,
+      // since a tab registered with no thread would be free for any agent here to take.
       if (!registrations.current.has(id) && !(tab && isPrivateBrowserTab(tab))) {
         // A thread's own tab is offered only to that thread's agent, so it never drives a tab hidden from its thread.
         const threadId = tab?.ownerThreadId
@@ -914,7 +916,8 @@ function ProfileBrowserPanel({ profileId, active }: { profileId: string; active:
       <KeepMounted active={hasVisibleTabs} preserveLayout className="browser-content">
         {tabs.filter((tab) => loaded.has(tab.id)).map((tab) => (
           <BrowserWebview
-            key={`${profileId}:${tab.id}`}
+            // A page's session is fixed once it loads: a tab that moves to another computer's session loads anew there.
+            key={`${browserTabPartition(profileId, tab)}:${tab.id}`}
             tab={tab}
             profileId={profileId}
             active={tab.id === activeTab?.id}

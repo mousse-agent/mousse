@@ -191,6 +191,7 @@ function normalizeOrigin(raw: unknown): QueuedMessage['origin'] {
     // A sender on another computer: its computer, its ids there and its title, kept as they were written.
     const from = agent.from as Partial<NonNullable<AgentOrigin['from']>> | undefined
     const bot = originBot(agent.bot)
+    const asOwner = bot && agent.asOwner === true ? { asOwner: true as const } : {}
     if (from && typeof from === 'object') {
       const fields = [from.node, from.thread, from.run] as unknown[]
       if (!fields.every((value) => typeof value === 'string' && value) || typeof from.title !== 'string') return undefined
@@ -205,7 +206,8 @@ function normalizeOrigin(raw: unknown): QueuedMessage['origin'] {
       ...(typeof agent.chain === 'string' && agent.chain ? { chain: agent.chain } : {}),
       ...words,
       ...(typeof agent.title === 'string' && agent.title ? { title: agent.title } : {}),
-      ...(bot ? { bot } : {})
+      ...(bot ? { bot } : {}),
+      ...asOwner
     }
   }
   const origin = raw as Partial<Extract<NonNullable<QueuedMessage['origin']>, { kind: 'schedule' }>>

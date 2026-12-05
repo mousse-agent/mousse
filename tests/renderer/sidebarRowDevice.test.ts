@@ -87,15 +87,15 @@ it('names the computer in the branch’s place on the rows of a project on sever
   expect(lowerText('Remote thread')).not.toContain('feature/rows')
 })
 
-it('names the branch on the rows of a project on one computer', () => {
+it('names neither the branch nor this computer on the rows of a project on one computer', () => {
   mount('projects')
-  expect(lowerText('Notes thread')).toContain('feature/rows')
+  expect(lowerText('Notes thread')).not.toContain('feature/rows')
   expect(lowerText('Notes thread')).not.toContain('Laptop')
 })
 
-it('names both on a Threads view card, the computer on a line of its own', () => {
+it('names the computer on a Threads view card, never the branch', () => {
   mount('threads')
-  expect(lowerText('Local thread', 'card')).toBe('Laptop | feature/rows')
-  expect(lowerText('Remote thread', 'card')).toBe('Studio | feature/rows')
-  expect(lowerText('Notes thread', 'card')).toBe('Laptop | feature/rows')
+  expect(lowerText('Local thread', 'card')).toBe('Laptop')
+  expect(lowerText('Remote thread', 'card')).toBe('Studio')
+  expect(lowerText('Notes thread', 'card')).toBe('Laptop')
 })

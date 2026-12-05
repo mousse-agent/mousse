@@ -1,0 +1,359 @@
+import { NetError } from '../../../shared/net'
+import type { ThreadBrowserFrameEvent, ThreadBrowserView } from '../../../shared/browser/threadView'
+export { THREAD_VIEW_STREAM_METHOD } from '../../../shared/browser/threadView'
+import type { WatchedBrowserAck, WatchedBrowserHold, WatchedBrowserHoldRequest, WatchedBrowserPageSize, WatchedBrowserSent } from '../../../shared/browser/watched'
+import type { RpcCaller } from '../../net/contracts'
+import type { ThreadBrowsers } from '../../browser/viewer/ThreadBrowsers'
+import { isCount, isWatchId, pageSize } from '../../browser/viewer/watchedParams'
+import { toWireError, type Channel } from '../../netEngine/session/transport'
+import { engineLimits } from '../../netEngine/limits'
+import type { EngineMessage } from '../../netEngine/session/frame'
+import { ViewSender } from '../../netEngine/session/viewFrames'
+import { REMOTE_VIEW_MAX_FPS, REMOTE_VIEW_MAX_WIDTH, REMOTE_VIEW_PART_BYTES, UNPACED_VIEW_MAX_FPS, UNPACED_VIEW_MAX_WIDTH, type BotViewCount, type ViewAck } from './RemoteBotBrowsers'
+
+/**
+ * A thread agent's browser as the user's other computers see it (issue #2706): the same live view a bot's browser has
+ * across computers, for a thread that runs here. Its pictures go on one stream per view a window shows, and its state,
+ * holds and input through the routed rows (`browser.view.get`, `browser.view.hold`, `browser.view.send`).
+ *
+ * - **No new lane.** A view's stream is a `mousse.rpc` stream of the thread's connection whose first message is a
+ *   watch (`browser.watch`), opened as bulk (`THREAD_VIEW_STREAM_METHOD`), so its pictures go behind chat, calls and
+ *   terminals. An older computer answers it `bad_request`; a viewer reads the routed rows' versions first and says to
+ *   update instead.
+ * - **No new permission.** Watching is held to what a `browser.view.get` call would be (the routed family's checks:
+ *   Works on threads, not blocked, the owner's switch, a thread this computer shares), and taking it and its input to
+ *   what `browser.view.hold` and `browser.view.send` would be ("Work on threads"). Read on every watch, renewed every
+ *   few seconds, and on every change of a device's access (`reconcile`): a device that loses them loses its view and its
+ *   hold at once.
+ * - **The automatic hold, unchanged.** The browser is the person's while they use it, and goes back to the agent after
+ *   `WATCHED_BROWSER_IDLE_GIVE_BACK_MS` without input (their window gives it back), when they reply, or when its hold's
+ *   lease runs out. Nothing opens another browser.
+ * - Pictures as a bot's: numbered, in parts, paced by the viewer's acks (`ViewSender`), at most `REMOTE_VIEW_MAX_WIDTH`
+ *   wide and `REMOTE_VIEW_MAX_FPS` a second. The page is laid out at the viewer's size, as a window here lays it out.
+ */
+
+/** A watch of a thread's browser, sent first on a view's stream and again to renew it (or change its size). */
+export interface ThreadViewWatch {
+  t: 'browser.watch'
+  threadId: string
+  watchId: string
+  width: number
+  fps: number
+  viewId?: string
+  page?: WatchedBrowserPageSize
+  /** This viewer acks each picture (`ViewAck`) once the answer says this computer reads them. */
+  acks?: 1
+}
+
+/** What another computer's calls and views use of the threads' browsers. */
+export type RemoteThreadBrowsersPort = Pick<ThreadBrowsers, 'view' | 'watch' | 'unwatch' | 'hold' | 'send' | 'endHoldsOf'>
+
+const isThreadId = (value: unknown): value is string => typeof value === 'string' && /^[a-zA-Z0-9:_-]{1,160}$/.test(value)
+
+interface View {
+  node: string
+  caller: RpcCaller
+  channel: Channel
+  connectionId: string
+  threadId?: string
+  watchId?: string
+  ended: boolean
+  peerEnded: boolean
+  linger?: ReturnType<typeof setTimeout>
+  /** Ends the browser's watch with the stream. */
+  lifetime: AbortController
+  sender: ViewSender
+  startedAt: number
+  frames: number
+  bytes: number
+}
+
+export interface RemoteThreadBrowsersOptions {
+  /** The profile's thread browsers; undefined while it shuts down. */
+  browsers(): RemoteThreadBrowsersPort | undefined
+  /**
+   * Throws unless `caller` may watch `threadId` here now, as a `browser.view.get` call of its would be checked; a thread
+   * that is not here, or not shared, is refused as gone (`stream_unknown`).
+   */
+  admit(caller: RpcCaller, threadId: string): void
+  /** Throws unless `caller` may still use the browser here (`browser.view.hold`): a hold it may not have ends. */
+  mayUse(caller: RpcCaller): void
+  now?(): number
+  lingerMs?: number
+  counted?(count: BotViewCount): void
+  /** The pacing of views whose viewer acks (tests). */
+  pacer?: ConstructorParameters<typeof ViewSender>[2]
+}
+
+export class RemoteThreadBrowsers {
+  private readonly views = new Set<View>()
+  /** The devices that took a thread's browser, by node: the caller they took it as, and the threads. */
+  private readonly holders = new Map<string, { caller: RpcCaller; threads: Set<string> }>()
+  private serial = 0
+
+  constructor(private readonly options: RemoteThreadBrowsersOptions) {}
+
+  /** The connection id another device's holds are bound to here: one per device. */
+  static connectionOf(node: string): string {
+    return `remote:${node}`
+  }
+
+  private browsers(): RemoteThreadBrowsersPort {
+    const browsers = this.options.browsers()
+    if (!browsers) throw new NetError('conflict', 'The browser is unavailable on this computer.')
+    return browsers
+  }
+
+  // ------------------------------------------------------------------ the routed rows (after `OwnerRoutes`' gate)
+
+  async view(caller: RpcCaller, threadId: string, viewId?: string): Promise<{ browser: ThreadBrowserView }> {
+    const browser = await this.browsers().view(threadId, { connectionId: RemoteThreadBrowsers.connectionOf(caller.node), ...(viewId ? { viewId } : {}) })
+    return { browser: withoutFrame(browser) }
+  }
+
+  async hold(caller: RpcCaller, threadId: string, viewId: string, request: WatchedBrowserHoldRequest): Promise<{ browser: ThreadBrowserView; hold?: WatchedBrowserHold }> {
+    if (request.op === 'take') {
+      const held = this.holders.get(caller.node) ?? { caller, threads: new Set<string>() }
+      held.caller = caller
+      held.threads.add(threadId)
+      this.holders.set(caller.node, held)
+    }
+    const answer = await this.browsers().hold(threadId, viewId, request, RemoteThreadBrowsers.connectionOf(caller.node))
+    return { ...answer, browser: withoutFrame(answer.browser) }
+  }
+
+  send(caller: RpcCaller, threadId: string, viewId: string, holdId: string, inputs: WatchedBrowserSent[]): Promise<{ acks: WatchedBrowserAck[]; lastSeq: number }> {
+    return this.browsers().send(threadId, viewId, holdId, inputs, RemoteThreadBrowsers.connectionOf(caller.node))
+  }
+
+  // ------------------------------------------------------------------ the live view (a `mousse.rpc` stream)
+
+  /**
+   * A view's stream another computer opened (its first message a `browser.watch`): the engine checked its pairing; this
+   * checks the thread's. Answers the listener for the stream's messages, the first included.
+   */
+  accept(caller: RpcCaller, channel: Channel): (message: EngineMessage) => void {
+    const view: View = {
+      node: caller.node,
+      caller,
+      channel,
+      connectionId: `${RemoteThreadBrowsers.connectionOf(caller.node)}:v${++this.serial}`,
+      ended: false,
+      peerEnded: false,
+      lifetime: new AbortController(),
+      sender: new ViewSender(channel, REMOTE_VIEW_PART_BYTES, this.options.pacer),
+      startedAt: this.now(),
+      frames: 0,
+      bytes: 0
+    }
+    this.views.add(view)
+    channel.onEnd(() => {
+      view.peerEnded = true
+      clearTimeout(view.linger)
+      this.end(view)
+    })
+    let queue = Promise.resolve()
+    return (message) => {
+      // An ack is read at once: the next picture may wait for it.
+      if (message.header.t === 'ack') return view.sender.ack((message.header as Partial<ViewAck>).n)
+      // One watch at a time, in order: each is answered before the next is read.
+      queue = queue.then(() => this.watch(view, message)).catch(() => undefined)
+    }
+  }
+
+  private async watch(view: View, message: EngineMessage): Promise<void> {
+    if (view.ended) return
+    const watch = message.header as Partial<ThreadViewWatch>
+    try {
+      if (
+        watch.t !== 'browser.watch' ||
+        !isThreadId(watch.threadId) ||
+        !isWatchId(watch.watchId) ||
+        !isCount(watch.width, 1, 10_000) ||
+        !isCount(watch.fps, 1, 60) ||
+        (watch.viewId !== undefined && !isWatchId(watch.viewId)) ||
+        (view.threadId !== undefined && (view.threadId !== watch.threadId || view.watchId !== watch.watchId))
+      )
+        throw new NetError('bad_request')
+      const page = checkedPage(watch.page)
+      const threadId = watch.threadId
+      this.options.admit(view.caller, threadId)
+      const browsers = this.browsers()
+      view.threadId = threadId
+      view.watchId = watch.watchId
+      // A stream that once said it acks stays paced: a renewal without the flag never leaves the pacer waiting on acks.
+      const paced = watch.acks === 1 || view.sender.paced
+      const fps = Math.min(paced ? REMOTE_VIEW_MAX_FPS : UNPACED_VIEW_MAX_FPS, watch.fps)
+      if (paced) view.sender.pace(fps)
+      const browser = await browsers.watch(threadId, watch.watchId, {
+        width: Math.min(paced ? REMOTE_VIEW_MAX_WIDTH : UNPACED_VIEW_MAX_WIDTH, watch.width),
+        fps,
+        connectionId: view.connectionId,
+        ...(watch.viewId ? { viewId: watch.viewId } : {}),
+        ...(page ? { page } : {}),
+        lifetime: view.lifetime.signal,
+        emit: (event) => this.emit(view, event)
+      })
+      if (view.ended) return
+      view.channel.send({ t: 'view', browser: withoutFrame(await this.withHold(view.node, threadId, watch.viewId, browser)), ...(view.sender.paced ? { acks: true as const } : {}) })
+    } catch (error) {
+      if (view.ended) return
+      try {
+        view.channel.send({ t: 'error', error: toWireError(error) })
+      } catch {
+        // Gone already.
+      }
+      this.reset(view, error instanceof NetError ? error.code : 'refused')
+    }
+  }
+
+  /** A view's state with the hold the device has there: its hold is bound to the device, never to one view's stream. */
+  private async withHold(node: string, threadId: string, viewId: string | undefined, browser: ThreadBrowserView): Promise<ThreadBrowserView> {
+    if (!viewId || browser.holder !== 'this-view' || browser.hold || !this.holders.get(node)?.threads.has(threadId)) return browser
+    try {
+      const held = await this.browsers().view(threadId, { connectionId: RemoteThreadBrowsers.connectionOf(node), viewId })
+      return held.hold ? { ...browser, hold: held.hold } : browser
+    } catch {
+      return browser
+    }
+  }
+
+  /** One update, its picture in parts; resolves once the next may go, so the browser holds the next until then. */
+  private async emit(view: View, event: ThreadBrowserFrameEvent): Promise<void> {
+    if (view.ended || !view.channel.isOpen()) throw new NetError('peer_offline')
+    const { threadId: _threadId, frame, ...rest } = event
+    if (!frame) {
+      view.channel.send({ t: 'update', event: rest })
+      await view.channel.drained()
+      return
+    }
+    const { data, ...meta } = frame
+    const bytes = Buffer.from(data, 'base64')
+    view.frames += 1
+    view.bytes += bytes.length
+    await view.sender.picture(bytes, (pieces, n) => ({ t: 'update', event: { ...rest, frame: meta }, pieces, n }), { t: 'part' })
+  }
+
+  private reset(view: View, reason: string): void {
+    if (view.ended) return
+    view.channel.reset(reason)
+    this.end(view)
+  }
+
+  private end(view: View): void {
+    if (view.ended) return
+    view.ended = true
+    this.views.delete(view)
+    view.lifetime.abort()
+    view.sender.close()
+    // This computer's half ends too, so neither helper keeps the stream's place; if the other side never ends its
+    // own, the stream is reset after a while.
+    try {
+      view.channel.end()
+      if (!view.peerEnded) {
+        view.linger = setTimeout(() => {
+          if (!view.peerEnded) view.channel.reset('cancelled')
+        }, this.options.lingerMs ?? engineLimits().tunnelCloseLingerMs)
+        view.linger.unref?.()
+      }
+    } catch {
+      view.channel.reset('cancelled')
+    }
+    if (view.threadId && view.watchId) this.options.browsers()?.unwatch(view.threadId, view.watchId, view.connectionId)
+    this.options.counted?.({ frames: view.frames, bytes: view.bytes, ms: this.now() - view.startedAt })
+  }
+
+  /**
+   * A device's access changed, or "Work on threads" went off here: each view it may no longer watch ends at once
+   * (`forbidden`, or `stream_unknown` for a thread no longer shared), and each hold it may no longer have (it may not
+   * use the browser, or no longer sees a thread it holds) ends as if its lease ran out.
+   */
+  reconcile(): void {
+    for (const view of [...this.views]) {
+      if (view.threadId === undefined) continue
+      try {
+        this.options.admit(view.caller, view.threadId)
+      } catch (error) {
+        this.finish(view, error instanceof NetError && error.code === 'stream_unknown' ? 'stream_unknown' : 'forbidden')
+      }
+    }
+    for (const [node, held] of [...this.holders]) {
+      try {
+        this.options.mayUse(held.caller)
+      } catch {
+        this.endHolds(node)
+        continue
+      }
+      // A thread it no longer sees: that thread's hold ends; its holds of the others go on.
+      const lost = [...held.threads].filter((threadId) => {
+        try {
+          this.options.admit(held.caller, threadId)
+          return false
+        } catch {
+          return true
+        }
+      })
+      if (!lost.length) continue
+      for (const threadId of lost) held.threads.delete(threadId)
+      if (!held.threads.size) this.holders.delete(node)
+      void this.options.browsers()?.endHoldsOf(RemoteThreadBrowsers.connectionOf(node), lost).catch(() => undefined)
+    }
+  }
+
+  /** A device no longer reaches this computer (blocked, removed): its views and its holds end at once. */
+  releaseNode(node: string): void {
+    for (const view of [...this.views]) if (view.node === node) this.finish(view, 'forbidden')
+    this.endHolds(node)
+  }
+
+  private endHolds(node: string): void {
+    if (!this.holders.delete(node)) return
+    void this.options.browsers()?.endHoldsOf(RemoteThreadBrowsers.connectionOf(node)).catch(() => undefined)
+  }
+
+  /**
+   * Ends a view this computer no longer shows the device, in order on its stream: its window learns the hold it had
+   * ended, then why the view ends; then the stream's FIN.
+   */
+  private finish(view: View, reason: string): void {
+    if (view.ended) return
+    try {
+      if (view.watchId && view.threadId && this.holders.get(view.node)?.threads.has(view.threadId))
+        view.channel.send({ t: 'update', event: { watchId: view.watchId, holdEnded: 'expired', control: 'bot', holder: 'bot' } })
+      view.channel.send({ t: 'end', reason })
+    } catch {
+      this.reset(view, reason)
+      return
+    }
+    this.end(view)
+  }
+
+  /** The views open now (tests). */
+  get viewCount(): number {
+    return this.views.size
+  }
+
+  close(): void {
+    for (const view of [...this.views]) this.reset(view, 'closed')
+  }
+
+  private now(): number {
+    return this.options.now?.() ?? Date.now()
+  }
+}
+
+/** The page size a watch asks for, within the bounds; a malformed one is a bad watch. */
+function checkedPage(value: unknown): WatchedBrowserPageSize | undefined {
+  try {
+    return pageSize(value)
+  } catch {
+    throw new NetError('bad_request')
+  }
+}
+
+/** A view's state alone: a picture goes on the view's stream, never in a call's reply. */
+function withoutFrame(browser: ThreadBrowserView): ThreadBrowserView {
+  if (!browser.frame) return browser
+  const { frame: _frame, ...rest } = browser
+  return rest
+}

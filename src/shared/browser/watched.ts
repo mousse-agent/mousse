@@ -221,6 +221,8 @@ export interface WatchedBrowserUpdate {
  * person holds the browser.
  */
 export const WATCHED_BROWSER_PANE = { maxWidth: 3840, fps: 15, heldFps: 30 } as const
+/** The small preview over a chat: 480 px wide (twice its width on screen), at most 5 pictures a second. */
+export const WATCHED_BROWSER_PREVIEW = { width: 480, fps: 5 } as const
 
 /**
  * The page's size, in CSS pixels, and its pixel ratio (`scale`): the default, and the bounds of the

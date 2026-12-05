@@ -23,7 +23,7 @@ const NO_MICROPHONE: Plugin = { name: 'no-microphone', setup(builder) {
 } }
 
 type Measured = { width: number; scrollWidth: number; clientWidth: number; open?: boolean; over?: number }
-type AppletWidth = { reply: number; applet: number; bubble: number }
+type AppletWidth = { reply: number; applet: number; bubble: number; tableReply: number; table: number }
 type Hits = { total: number; overLater: number; misses: string[] }
 type Evidence = {
   hidden: Measured; hover: Record<string, Measured>; afterHover: Measured
@@ -90,12 +90,14 @@ it('keeps a narrow bot chat free of sideways scroll (tools hidden, shown by poin
       expect(hits.misses, `${where}: ${all}`).toEqual([])
     }
 
-    // An applet takes the whole reply width, narrow or roomy; a bubble that fills its width keeps the gutter on its right.
+    // An applet takes the whole reply width, narrow or roomy; a text bubble that fills its width keeps the gutter on its right.
     for (const [where, widths] of [['narrow', evidence.appletNarrow], ['roomy', evidence.appletRoomy]] as const) {
       expect(widths.applet, `applet, ${where}: ${all}`).toBeGreaterThanOrEqual(widths.reply - 1)
       expect(widths.bubble, `bubble, ${where}: ${all}`).toBeLessThanOrEqual(widths.reply * 0.86 + 1)
     }
     expect(evidence.appletRoomy.applet, all).toBeGreaterThan(evidence.appletNarrow.applet)
+    // A reply with a wide table takes the whole width, so the table shows more columns before it scrolls sideways.
+    expect(evidence.appletNarrow.table, `table, narrow: ${all}`).toBeGreaterThanOrEqual(evidence.appletNarrow.tableReply - 1)
   } finally {
     if (child?.pid && child.exitCode === null && child.signalCode === null) {
       child.kill('SIGTERM')
