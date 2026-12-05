@@ -22,6 +22,18 @@ function isWindowsStyle(path: string): boolean {
   return DRIVE.test(path) || UNC.test(path) || path.startsWith('\\\\') || (path.includes('\\') && !path.startsWith('/'))
 }
 
+/**
+ * The platform whose rule for the case of file names applies to a thread's files (`sameReviewFile` and friends fold
+ * case only for `win32`). A thread of this computer follows this computer (`here`). A thread of another computer
+ * follows the style of `path`, its folder or a file it wrote, since that computer's own system is not known here: a
+ * drive letter or a share is Windows, whose names compare without case; a `/` path compares them exactly, as a thread
+ * of this computer does on a Mac. With no path to go by, this computer's rule stays.
+ */
+export function pathPlatform(path: string | null | undefined, here: string, remote: boolean): string {
+  if (!remote || !path) return here
+  return isWindowsStyle(path) ? 'win32' : 'posix'
+}
+
 /** The segments of an absolute folder path, the root first; `.` and `..` are resolved. Empty for a relative path. */
 export function pathSegments(path: string): PathSegment[] {
   const trimmed = path.trim()

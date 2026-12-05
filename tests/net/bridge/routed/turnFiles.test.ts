@@ -2,7 +2,8 @@
  * A file a thread's agent wrote, opened from another computer (`review.turnFile`): the changed-files summary under a
  * turn opens it as a diff against its own repository, as a file, or says it is gone. The computer that runs the thread
  * answers only for a path the thread's own Edit and Write calls name, and never for one on a network share, in its
- * Mousse data folder or in a folder of the user's keys, also when a link leads there.
+ * Mousse data folder or in a folder of the user's keys, also when a link leads there. Asked, it says only where the
+ * file stands (`read: 'kind'`), or sends a plain file's content (`read: 'file'`), under the same refusals.
  */
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -13,6 +14,7 @@ import { isInsidePath } from '../../../../src/mms/files/pathGuard'
 import { dispatchMethod } from '../../../../src/mms/protocol/handlers'
 import { ThreadWorkspaceManager } from '../../../../src/mms/workspace/ThreadWorkspaceManager'
 import type { ChatMessage } from '../../../../src/shared/types'
+import { REVIEW_MAX_FILE_BYTES } from '../../../../src/shared/review'
 import { cleanup } from '../hub/fixture'
 import { repo, routedOwner } from './routedFixture'
 
@@ -46,6 +48,16 @@ async function owner() {
   const loose = folder('turn-files-loose-')
   writeFileSync(join(loose, 'free.txt'), 'free\n')
   writeFileSync(join(loose, 'unwritten.txt'), 'not the agent’s\n')
+  writeFileSync(join(loose, 'image.bin'), Buffer.from([0x89, 0x50, 0x00, 0x01]))
+  writeFileSync(join(loose, 'huge.txt'), 'x'.repeat(REVIEW_MAX_FILE_BYTES + 1))
+  writeFileSync(join(loose, 'empty.txt'), '')
+  // A link at the file itself, to a file in another repository (Windows makes one only with Developer Mode on).
+  let fileLink = true
+  try {
+    symlinkSync(join(other, 'a.txt'), join(loose, 'pointer.txt'), 'file')
+  } catch {
+    fileLink = false
+  }
   mkdirSync(join(loose, 'sub'))
   const keys = folder('turn-files-keys-')
   writeFileSync(join(keys, 'key.txt'), 'secret\n')
@@ -60,10 +72,11 @@ async function owner() {
   const thread = routed.f.mms.threads.createThread('Outside files', project.id)
   const written = [
     join(other, 'a.txt'), join(loose, 'free.txt'), join(loose, 'gone.txt'), join(loose, 'sub', 'x.txt'),
-    join(keys, 'key.txt'), join(loose, 'link', 'key.txt'), data, share
+    join(keys, 'key.txt'), join(loose, 'link', 'key.txt'), data, share,
+    ...['image.bin', 'huge.txt', 'empty.txt', 'pointer.txt'].map((name) => join(loose, name))
   ]
   routed.f.mms.orchestrator.replaceConversationState(thread.id, written.map(write), { version: 2, fidelity: 'native', activeStartIndex: 0, messages: [] })
-  return { ...routed, threadId: thread.id, other, loose, keys, data, share }
+  return { ...routed, threadId: thread.id, other, loose, keys, data, share, fileLink }
 }
 
 describe('a file a thread wrote, opened from another computer', () => {
@@ -89,6 +102,39 @@ describe('a file a thread wrote, opened from another computer', () => {
     // A network share is a Windows path; elsewhere it is an ordinary folder's name.
     if (process.platform === 'win32') refused.push(['it is on a network share', share, 'forbidden'])
     for (const [why, path, code] of refused) expect(await ask(path), why).toMatchObject({ ok: false, error: { code } })
+  }, 120_000)
+
+  it('says only where a file stands, or sends a plain file’s content, as asked, with every refusal kept', async () => {
+    const { call, threadId, other, loose, keys, data, fileLink } = await owner()
+    const ask = (path: string, read: string) => call('review.turnFile', { threadId, path, read })
+
+    // `kind`: where the file stands, and no diff.
+    const kind = await ask(join(other, 'a.txt'), 'kind') as { ok: true; result: Record<string, unknown> }
+    expect(kind).toMatchObject({ ok: true, result: { kind: 'diff', path: join(other, 'a.txt') } })
+    expect(kind.result.version).toBeUndefined()
+    expect(await ask(join(loose, 'free.txt'), 'kind')).toMatchObject({ ok: true, result: { kind: 'plain' } })
+    expect(await ask(join(loose, 'gone.txt'), 'kind')).toMatchObject({ ok: true, result: { kind: 'missing' } })
+
+    // `file`: a diff as before, and a plain file with what it holds now, bounded as the review reads a file.
+    expect(await ask(join(other, 'a.txt'), 'file')).toMatchObject({ ok: true, result: { kind: 'diff', version: { modified: { content: 'two\n' } } } })
+    const rows: Array<[string, string, unknown]> = [
+      // [why, file, what comes back]
+      ['a text file', 'free.txt', { content: 'free\n', size: 5 }],
+      ['a binary file', 'image.bin', { binary: true }],
+      ['a file over the review’s size limit', 'huge.txt', { tooLarge: true, reason: 'bytes' }],
+      ['an empty file', 'empty.txt', { content: '' }]
+    ]
+    // A link at the file itself is sent as its link text, never followed.
+    if (fileLink) rows.push(['a link at the file', 'pointer.txt', { content: join(other, 'a.txt'), symlink: true }])
+    for (const [why, name, file] of rows) expect(await ask(join(loose, name), 'file'), why).toMatchObject({ ok: true, result: { kind: 'plain', file } })
+    // A plain file asked without `read` carries no content, as before.
+    expect((await call('review.turnFile', { threadId, path: join(loose, 'free.txt') }) as { result: Record<string, unknown> }).result.file).toBeUndefined()
+
+    for (const read of ['kind', 'file']) {
+      for (const path of [join(loose, 'unwritten.txt'), join(keys, 'key.txt'), join(loose, 'link', 'key.txt'), data])
+        expect(await ask(path, read), `${read}: ${path}`).toMatchObject({ ok: false, error: { code: 'forbidden' } })
+    }
+    expect(await ask(join(loose, 'free.txt'), 'everything')).toMatchObject({ ok: false, error: { code: 'invalid_params' } })
   }, 120_000)
 
   it('comes back for a file in the thread’s own worktree inside Mousse’s data folder, and only there', async () => {

@@ -5,6 +5,8 @@ import { useActiveProjectPath } from "../../../hooks/useActiveProjectPath";
 import { useTurnChangedFiles } from "../../../lib/turnChangedFilesSetting";
 import { Collapse } from "../../../components/ui/Collapse";
 import { useAppStore } from "../../../stores/appStore";
+import { pathPlatform } from "../../../utils/filesBrowse";
+import { isQualifiedId } from "../../../../shared/threadRef";
 import { openThread } from "../../../lib/openThread";
 import { openTurnInChanges } from "../../../components/changes/openChanges";
 import { FileExtIcon } from "./icons/file-ext-icon";
@@ -108,13 +110,19 @@ function toolLabel(part: { type: string; toolName?: unknown }): "edit" | "write"
   return null;
 }
 
-function relativePath(filePath: string, root: string | null): string {
+/** How file names of the thread's computer compare: without case on Windows, exactly elsewhere. */
+type Fold = (path: string) => string;
+
+const exact: Fold = (path) => path;
+const lower: Fold = (path) => path.toLowerCase();
+
+function relativePath(filePath: string, root: string | null, fold: Fold): string {
   const norm = filePath.replace(/\\/g, "/");
   if (!root) return norm;
   const rootNorm = root.replace(/\\/g, "/").replace(/\/$/, "");
-  if (norm.toLowerCase() === rootNorm.toLowerCase()) return norm.split("/").pop() || norm;
+  if (fold(norm) === fold(rootNorm)) return norm.split("/").pop() || norm;
   const prefix = `${rootNorm}/`;
-  if (norm.toLowerCase().startsWith(prefix.toLowerCase())) return norm.slice(prefix.length);
+  if (fold(norm).startsWith(fold(prefix))) return norm.slice(prefix.length);
   return norm;
 }
 
@@ -172,7 +180,7 @@ function partChanges(
 }
 
 /** The files the turn's Edit and Write calls changed, and whether it made any tool call at all. */
-function collectEdits(messages: UIMessage[], root: string | null): { files: FileEdit[]; toolCalls: boolean } {
+function collectEdits(messages: UIMessage[], root: string | null, fold: Fold): { files: FileEdit[]; toolCalls: boolean } {
   const byPath = new Map<string, FileEdit>();
   let toolCalls = false;
   for (const message of messages) {
@@ -186,7 +194,7 @@ function collectEdits(messages: UIMessage[], root: string | null): { files: File
       const input = asRecord(part.input) ?? {};
       const output = asRecord(part.output) ?? asRecord(part.result);
       for (const { filePath, added, removed } of partChanges(kind, input, output)) {
-        const path = relativePath(filePath, root);
+        const path = relativePath(filePath, root, fold);
         const current = byPath.get(path) ?? { path, source: filePath, added: 0, removed: 0 };
         current.added += added;
         current.removed += removed;
@@ -213,11 +221,16 @@ function fullPath(path: string, root: string | null): string {
   return ABSOLUTE.test(norm) || !root ? norm : joinPath(root, norm);
 }
 
+/** The first absolute path the turn's Edit and Write calls name: how the thread's computer spells paths, when its folder is not known. */
+function firstAbsolutePath(messages: UIMessage[]): string | null {
+  return collectEdits(messages, null, exact).files.find((file) => ABSOLUTE.test(slashes(file.source)))?.source ?? null;
+}
+
 /** The path inside `root`, or null for a file outside it. */
-function inside(full: string, root: string | null): string | null {
+function inside(full: string, root: string | null, fold: Fold): string | null {
   if (!root) return null;
   const prefix = `${slashes(root).replace(/\/$/, "")}/`;
-  return full.toLowerCase().startsWith(prefix.toLowerCase()) ? full.slice(prefix.length) : null;
+  return fold(full).startsWith(fold(prefix)) ? full.slice(prefix.length) : null;
 }
 
 interface ListedFile extends FileEdit {
@@ -231,20 +244,19 @@ interface ListedFile extends FileEdit {
  * the thread's folder, a shell command's or a script's too), each once. The recorded counts win; a file only the calls
  * name (outside the thread's folder, or one Git ignores) keeps the calls' counts.
  */
-function mergeFiles(edits: FileEdit[], turn: RecordedTurn | null | undefined, root: string | null, caseInsensitive: boolean): ListedFile[] {
-  const fold = (path: string) => (caseInsensitive ? path.toLowerCase() : path);
+function mergeFiles(edits: FileEdit[], turn: RecordedTurn | null | undefined, root: string | null, fold: Fold): ListedFile[] {
   const recorded = new Map<string, ListedFile>();
   for (const entry of turn?.files ?? []) {
     const full = joinPath(turn!.root, entry.path);
     const key = fold(full);
     recorded.set(key, {
       key,
-      path: relativePath(full, root ?? turn!.root),
+      path: relativePath(full, root ?? turn!.root, fold),
       source: full,
       added: entry.additions,
       removed: entry.deletions,
       ...(entry.status === "deleted" ? { deleted: true } : {}),
-      presence: { key, inFolder: inside(full, root), written: null },
+      presence: { key, inFolder: inside(full, root, fold), written: null },
     });
   }
   const files: ListedFile[] = [];
@@ -257,7 +269,7 @@ function mergeFiles(edits: FileEdit[], turn: RecordedTurn | null | undefined, ro
     const fromRecord = recorded.get(key);
     files.push(fromRecord
       ? { ...fromRecord, presence: { ...fromRecord.presence, written: edit.source } }
-      : { ...edit, key, presence: { key, inFolder: inside(full, root), written: edit.source } });
+      : { ...edit, key, presence: { key, inFolder: inside(full, root, fold), written: edit.source } });
   }
   for (const [key, file] of recorded) if (!seen.has(key)) files.push(file);
   return files;
@@ -291,13 +303,17 @@ export function TurnEditSummary({ messages, turnId, threadId: shownThreadId }: {
   const mode = useTurnChangedFiles();
   const threadId = useAppStore((s) => shownThreadId ?? s.activeThreadId);
   const root = useActiveProjectPath(threadId);
-  const caseInsensitive = useAppStore((s) => s.appInfo?.platform === "win32");
-  const edits = useMemo(() => (mode === "off" ? null : collectEdits(messages, root)), [mode, messages, root]);
+  const here = useAppStore((s) => s.appInfo?.platform ?? "");
+  // File names compare as the thread's computer compares them: a thread on another computer goes by its paths' style.
+  const sample = useMemo(() => root ?? (mode === "off" ? null : firstAbsolutePath(messages)), [root, mode, messages]);
+  const caseInsensitive = pathPlatform(sample, here, Boolean(threadId && isQualifiedId(threadId))) === "win32";
+  const fold = caseInsensitive ? lower : exact;
+  const edits = useMemo(() => (mode === "off" ? null : collectEdits(messages, root, fold)), [mode, messages, root, fold]);
   // A turn that ran no tool changed no file. A folder that is not on disk is not read: reading would bring it back.
   const { recorded, ref } = useRecordedTurn(threadId, turnId, Boolean(edits?.toolCalls) && root !== null);
   const files = useMemo(
-    () => (edits ? mergeFiles(edits.files, recorded, root, caseInsensitive) : []),
-    [edits, recorded, root, caseInsensitive],
+    () => (edits ? mergeFiles(edits.files, recorded, root, fold) : []),
+    [edits, recorded, root, fold],
   );
   // Null until the user toggles it: the setting decides, then the list stays as the user left it.
   const [userOpen, setUserOpen] = useState<boolean | null>(null);

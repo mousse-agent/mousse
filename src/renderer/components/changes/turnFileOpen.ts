@@ -1,18 +1,18 @@
 import { outdatedComputerName } from '../../../shared/bridge/computerErrors'
 import type { ReviewScope } from '../../../shared/review'
 import { parseQualifiedId } from '../../../shared/threadRef'
-import type { TurnFileResult } from '../../../shared/turnFiles'
+import type { TurnFileRead, TurnFileResult } from '../../../shared/turnFiles'
 import { useComputersStore } from '../../lib/computers'
 import { openSettingsSection } from '../../lib/settingsNavigation'
 import { openSurface } from '../../lib/surfaces'
 import { useAppStore } from '../../stores/appStore'
 import { useChangesStore } from '../../stores/changesStore'
 import { openFileInPanel } from '../../utils/chatLinks'
-import { pathInside } from '../../utils/filesBrowse'
+import { pathInside, pathPlatform } from '../../utils/filesBrowse'
 import { showToast } from '../ui/Toast'
 import { readWorkspaceAvailability } from '../review/reviewData'
 import { listedFile } from './changesModel'
-import { handOverTurnFileDiff } from './turnFileHandoff'
+import { handOverTurnFile } from './turnFileHandoff'
 import { readScopeList } from './scopeList'
 
 /** Where a click on a file in a turn's changed-files summary takes it. */
@@ -21,8 +21,11 @@ export type TurnFileOpen =
   | { kind: 'diff'; path: string }
   | { kind: 'file'; path: string }
   | { kind: 'missing'; path: string }
-  /** A file of a thread on another computer, outside the thread's folder: the Files tab reads only inside it there. */
-  | { kind: 'elsewhere'; path: string }
+  /**
+   * A file of a thread on another computer, outside the thread's folder, with no change for Git to show: the Files tab
+   * reads only inside the folder there, so its content is read through `review.turnFile` and shown here, read-only.
+   */
+  | { kind: 'content'; path: string }
   /** The thread's computer runs a Mousse from before files could be looked up from here. */
   | { kind: 'outdated'; computer: string }
 
@@ -34,7 +37,7 @@ export type TurnFileLookup = TurnFileResult | { outdated: string } | null
  * 1. the Changes tab, when its list (the turn's, or Uncommitted for a thread without its own worktree) has the file;
  * 2. a read-only diff against the last commit of the file's own repository, when Git has a change to show there;
  * 3. the file in the Files tab, when it is there but in no repository, ignored, or unchanged; for a thread on another
- *    computer only when it is inside the thread's folder (`inFolder`), else one line saying which computer has it;
+ *    computer only when it is inside the thread's folder (`inFolder`), else its content, read-only, in the Documents tab;
  * 4. one line saying it is gone, when nothing is at its path.
  * `located` is null when the file could not be looked up (an older Mousse service, a computer that is offline, a path
  * the thread's calls do not name): the Changes tab opens, as it always did. A thread's computer that is too old to look
@@ -46,14 +49,14 @@ export function turnFileOpen(input: { listed: boolean; located: TurnFileLookup; 
   if ('outdated' in located) return { kind: 'outdated', computer: located.outdated }
   if (located.kind === 'missing') return { kind: 'missing', path: located.path }
   if (located.kind === 'diff') return { kind: 'diff', path: located.path }
-  if (input.remote && !input.inFolder) return { kind: 'elsewhere', path: located.path }
+  if (input.remote && !input.inFolder) return { kind: 'content', path: located.path }
   return { kind: 'file', path: located.path }
 }
 
 /** The file looked up where the thread runs; a computer too old for it is named instead of failing quietly. */
-async function lookUp(threadId: string, file: string): Promise<TurnFileLookup> {
+async function lookUp(threadId: string, file: string, read?: Exclude<TurnFileRead, 'kind'>): Promise<TurnFileLookup> {
   try {
-    return await window.mousse.review.turnFile({ threadId, path: file })
+    return await window.mousse.review.turnFile({ threadId, path: file, ...(read ? { read } : {}) })
   } catch (error) {
     const computer = outdatedComputerName(error)
     return computer ? { outdated: computer } : null
@@ -87,10 +90,11 @@ function openInChanges(threadId: string, turnId: string | undefined, own: boolea
 export async function openTurnFile(threadId: string, turnId: string | undefined, file: string): Promise<void> {
   const own = (await readWorkspaceAvailability(threadId)) === 'own'
   const scope: ReviewScope = !own ? { kind: 'worktree' } : turnId ? { kind: 'turn', turnId } : { kind: 'thread' }
-  const platform = useAppStore.getState().appInfo?.platform ?? ''
   const [list, located] = await Promise.all([readScopeList({ threadId }, scope).catch(() => null), lookUp(threadId, file)])
-  const listed = list !== null && !list.result.unavailable && listedFile(list.result, file, platform) !== null
   const computer = computerOf(threadId)
+  // File names compare as the thread's computer compares them, which for another computer its paths tell.
+  const platform = pathPlatform(list?.result.root || file, useAppStore.getState().appInfo?.platform ?? '', computer !== undefined)
+  const listed = list !== null && !list.result.unavailable && listedFile(list.result, file, platform) !== null
   const inFolder = list !== null && located !== null && 'path' in located && pathInside(located.path, list.result.root) !== null
   const target = turnFileOpen({ listed, located, remote: computer !== undefined, inFolder })
   // The person may have moved to another thread while the lists were read; the file opens in its own thread only.
@@ -100,8 +104,11 @@ export async function openTurnFile(threadId: string, turnId: string | undefined,
       openInChanges(threadId, turnId, own, file)
       return
     case 'diff':
-      if (located && 'kind' in located && located.kind === 'diff') handOverTurnFileDiff(threadId, target.path, located.version)
+      if (located && 'kind' in located && located.kind === 'diff') handOverTurnFile(threadId, target.path, located)
       useAppStore.getState().openTurnFileDiff(threadId, target.path, fileName(target.path))
+      return
+    case 'content':
+      await openContent(threadId, target.path)
       return
     case 'file':
       openFileInPanel({ path: target.path, threadId })
@@ -109,18 +116,31 @@ export async function openTurnFile(threadId: string, turnId: string | undefined,
     case 'missing':
       showToast({ key: 'turn-file-missing', message: `${fileName(target.path)} no longer exists`, detail: target.path })
       return
-    case 'elsewhere':
-      showToast({
-        key: 'turn-file-elsewhere',
-        message: `${fileName(target.path)} is outside the thread’s folder. Open it on ${computer}.`,
-        detail: target.path
-      })
-      return
     case 'outdated':
-      showToast({
-        key: 'turn-file-outdated',
-        message: `Update Mousse on ${target.computer} to open this file`,
-        action: { label: `Update ${target.computer}…`, run: () => openSettingsSection('connections') }
-      })
+      outdated(target.computer)
   }
+}
+
+function outdated(computer: string): void {
+  showToast({
+    key: 'turn-file-outdated',
+    message: `Update Mousse on ${computer} to open this file`,
+    action: { label: `Update ${computer}…`, run: () => openSettingsSection('connections') }
+  })
+}
+
+/**
+ * A file of another computer outside its thread's folder: its content is read there (`read: 'file'`) and shown in the
+ * Documents tab. A computer too old to send it is named; a read that failed opens the tab, which says so and retries.
+ */
+async function openContent(threadId: string, path: string): Promise<void> {
+  const found = await lookUp(threadId, path, 'file')
+  if (useAppStore.getState().activeThreadId !== threadId) return
+  if (found && 'outdated' in found) return outdated(found.outdated)
+  if (found?.kind === 'missing') {
+    showToast({ key: 'turn-file-missing', message: `${fileName(path)} no longer exists`, detail: path })
+    return
+  }
+  if (found) handOverTurnFile(threadId, path, found)
+  useAppStore.getState().openTurnFileDiff(threadId, path, fileName(path))
 }

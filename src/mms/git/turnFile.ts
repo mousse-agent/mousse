@@ -1,15 +1,15 @@
 import { realpathSync } from 'node:fs'
 import { lstat, realpath } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, posix, relative, sep, win32 } from 'node:path'
-import type { ReviewFileResult } from '../../shared/review'
-import type { TurnFileResult } from '../../shared/turnFiles'
+import type { ReviewRange } from '../../shared/review'
+import type { TurnFileKind, TurnFileRead, TurnFileResult } from '../../shared/turnFiles'
 import { isNetworkOrDevicePath } from '../bridge/remote/remoteFolders'
 import { waitForFolderAccess } from '../files/folderAccess'
 import { isInsidePath } from '../files/pathGuard'
 import { realPathOrAncestor } from '../files/realPath'
 import { sensitiveFolderContaining, type FolderRuleEnvironment } from '../files/sensitiveFolders'
 import { checkRepoPrograms, guardedGit } from './repoPrograms'
-import { readFileVersions } from './reviewDiff'
+import { readCurrentFile, readFileVersions } from './reviewDiff'
 
 /**
  * The absolute path of `path` as an agent wrote it: as given when absolute, else inside the thread's `folder`. Null
@@ -87,31 +87,48 @@ export async function routedTurnFileRefusal(
 
 /**
  * Where a file a thread's agent wrote stands, read without changing anything (`review.turnFile`). `path` is absolute;
- * the caller has already checked that the thread's Edit or Write calls name it.
+ * the caller has already checked that the thread's Edit or Write calls name it. `read` says how much comes back
+ * (`TurnFileRead`): `kind` leaves out a diff's two sides, `file` adds a plain file's content.
  *
  * The file's own repository is found from its folder, so a file outside the thread's folder is compared with the
  * last commit of whatever repository holds it. Its Git commands run with the repository's programs turned off, as
  * every Git command Mousse runs does (`repoPrograms`). Anything Git cannot answer leaves the file `plain`.
  */
-export async function locateTurnFile(path: string): Promise<TurnFileResult> {
+export async function locateTurnFile(path: string, read?: TurnFileRead): Promise<TurnFileResult | TurnFileKind> {
   // A drive that stopped answering fails the call at once instead of hanging the daemon on the stat.
   await waitForFolderAccess([dirname(path)])
+  const plain = async (): Promise<TurnFileResult | TurnFileKind> =>
+    read === 'file' ? { kind: 'plain', path, file: await readCurrentFile(dirname(path), basename(path)) } : { kind: 'plain', path }
   try {
     const entry = await lstat(path)
-    if (!entry.isFile() && !entry.isSymbolicLink()) return { kind: 'plain', path }
+    if (!entry.isFile() && !entry.isSymbolicLink()) return await plain()
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT' || (error as NodeJS.ErrnoException).code === 'ENOTDIR') return { kind: 'missing', path }
     throw error
   }
+  let change: Change | null
   try {
-    const version = await changedVersion(path)
-    return version ? { kind: 'diff', path, version } : { kind: 'plain', path }
+    change = await changeOf(path)
   } catch {
-    return { kind: 'plain', path }
+    change = null
+  }
+  if (!change) return await plain()
+  if (read === 'kind') return { kind: 'diff', path }
+  try {
+    return { kind: 'diff', path, version: await readFileVersions(change.root, change.range, change.gitPath) }
+  } catch {
+    return await plain()
   }
 }
 
-async function changedVersion(path: string): Promise<ReviewFileResult | null> {
+interface Change {
+  root: string
+  gitPath: string
+  range: ReviewRange
+}
+
+/** The file's repository, its path there and the range to compare, when Git has a change to show for it. */
+async function changeOf(path: string): Promise<Change | null> {
   const folder = dirname(path)
   await checkRepoPrograms(folder)
   const top = (await guardedGit(folder).raw(['rev-parse', '--show-toplevel'])).trim()
@@ -127,5 +144,5 @@ async function changedVersion(path: string): Promise<ReviewFileResult | null> {
   const status = await git.raw(['status', '--porcelain=v1', '-z', '--ignored=matching', '--untracked-files=all', '--ignore-submodules=all', '--', `:(literal)${gitPath}`])
   if (!status || status.startsWith('!!')) return null
   const head = (await git.raw(['rev-parse', '--verify', '--quiet', 'HEAD']).catch(() => '')).trim()
-  return await readFileVersions(root, { from: head ? { kind: 'commit', sha: head } : null, to: { kind: 'worktree' } }, gitPath)
+  return { root, gitPath, range: { from: head ? { kind: 'commit', sha: head } : null, to: { kind: 'worktree' } } }
 }

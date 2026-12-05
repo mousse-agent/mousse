@@ -385,6 +385,14 @@ async function readWorktreeFile(cwd: string, path: string): Promise<ReviewFileSi
   }
 }
 
+/**
+ * A file as it is now, bounded as the review reads it: null when nothing (or no file) is at `name` in `folder`, a link
+ * as its link text (never followed), and binary or too large said instead of read.
+ */
+export function readCurrentFile(folder: string, name: string): Promise<ReviewFileSide> {
+  return readWorktreeFile(folder, name)
+}
+
 async function readSide(cwd: string, side: ReviewSide | null, path: string): Promise<ReviewFileSide> {
   if (side === null) return null
   if (side.kind === 'worktree') return readWorktreeFile(cwd, path)

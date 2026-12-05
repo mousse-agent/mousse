@@ -175,7 +175,7 @@ import type { PlatformRequestApi, PlatformRequestErrorShape, PlatformRequestMeth
 import type { ChatReference } from '../shared/chatReferences'
 import type { InAppBrowserApi, InAppBrowserCursor, InAppBrowserState, InAppBrowserTabCommand } from '../shared/browser/inApp'
 import type { ReviewFileParams, ReviewFileResult, ReviewFilesParams, ReviewFilesResult } from '../shared/review'
-import type { TurnFileParams, TurnFileResult } from '../shared/turnFiles'
+import type { TurnFileParams, TurnFileRead, TurnFileReply } from '../shared/turnFiles'
 import type {
   GitHubApi,
   GitHubAvailability,
@@ -1082,8 +1082,9 @@ const api = {
   review: {
     files: (params: ReviewFilesParams): Promise<ReviewFilesResult> => invoke('review:files', params),
     file: (params: ReviewFileParams): Promise<ReviewFileResult> => invoke('review:file', params),
-    /** A file the thread's agent wrote, anywhere on this computer: a diff against its own repository, or the file itself. */
-    turnFile: (params: TurnFileParams): Promise<TurnFileResult> => invoke('review:turnFile', params)
+    /** A file the thread's agent wrote, anywhere on its computer: a diff against its own repository, or the file itself. */
+    turnFile: <R extends TurnFileRead | undefined = undefined>(params: TurnFileParams<R>): Promise<TurnFileReply<R>> =>
+      invoke('review:turnFile', params)
   },
   publish: {
     start: (params: Record<string, unknown>): Promise<unknown> => invoke('publish:start', params)

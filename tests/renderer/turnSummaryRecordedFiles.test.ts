@@ -10,7 +10,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import type { UIMessage } from 'ai'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TurnEditSummary } from '../../src/renderer/chat/components/agent-elements/turn-edit-summary'
-import { RECORDED_READ_DWELL_MS, readGoneFiles, resetRecordedTurnsForTests } from '../../src/renderer/chat/components/agent-elements/turn-recorded-files'
+import { RECORDED_READ_DWELL_MS, resetRecordedTurnsForTests } from '../../src/renderer/chat/components/agent-elements/turn-recorded-files'
 import { MessageList } from '../../src/renderer/chat/components/agent-elements/message-list'
 import { mousseToUIMessages } from '../../src/renderer/chat/adapters/mousseToUI'
 import { setTurnChangedFiles } from '../../src/renderer/lib/turnChangedFilesSetting'
@@ -216,17 +216,77 @@ describe('in the chat', () => {
   })
 })
 
-describe('which listed files are gone, for a thread on another computer', () => {
-  it('reads a file outside the thread’s folder only for a thread of this computer: there it would carry its whole diff', async () => {
-    const asked: string[] = []
-    const mousse = (window as unknown as { mousse: { review: { turnFile: unknown } } }).mousse
-    mousse.review.turnFile = async ({ threadId, path }: { threadId: string; path: string }): Promise<TurnFileResult> => {
-      asked.push(threadId)
-      return { kind: 'missing', path }
+describe('the summary of a thread on another computer', () => {
+  const REMOTE = 'nod_0123456789abcdefghjkmnpqrs:t1'
+  const turnId = 'run:t1:1'
+  /** What each `review.turnFile` call asked for: only where the file stands (`kind`), never its diff. */
+  let asked: Array<{ path: string; read?: string }>
+  let ownerFolder: string
+  beforeEach(() => {
+    asked = []
+    const mousse = (window as unknown as { mousse: Record<string, Record<string, unknown>> }).mousse
+    // The folder as the thread's computer spells it.
+    mousse.workspace!.getStatus = async () => ({ metadata: { lifecycle: 'ready' }, execution: { lifecycle: 'ready', projectPath: ownerFolder, generation: 1 } })
+    mousse.review!.files = async ({ scope }: { scope: ReviewScope }): Promise<ReviewFilesResult> =>
+      ({ root: ownerFolder, scope, range: { from: null, to: { kind: 'worktree' } }, truncated: false, mergeCommits: 0, files: recorded[turnId] ?? [] })
+    mousse.review!.turnFile = async ({ path, read }: { path: string; read?: string }) => {
+      asked.push({ path, ...(read ? { read } : {}) })
+      return goneOutside.has(path) ? { kind: 'missing', path } : { kind: 'plain', path }
     }
-    const query = { key: outside, inFolder: null, written: outside }
-    expect([...await readGoneFiles('t1', [query], false)]).toEqual([outside])
-    expect([...await readGoneFiles('nod_0123456789abcdefghjkmnpqrs:t1', [query], false)]).toEqual([])
-    expect(asked).toEqual(['t1'])
+    useAppStore.setState({ activeThreadId: REMOTE })
+  })
+  afterEach(() => useAppStore.setState({ appInfo: null }))
+  const draw = (paths: string[]) =>
+    act(() => root.render(createElement(TurnEditSummary, {
+      messages: [{ id: 'a1', role: 'assistant', parts: paths.map(editPart) }] as unknown as UIMessage[], turnId, threadId: REMOTE
+    })))
+  /** Once the thread's folder and the turn's recorded changes are in, the person opens the list. */
+  const open = async () => {
+    await settle()
+    await settle()
+    act(() => host.querySelector<HTMLButtonElement>('.turn-edits-toggle')!.click())
+    await settle(20)
+  }
+  const labels = () => rows().map((button) => button.getAttribute('aria-label'))
+  const gone = () => rows().filter((button) => button.hasAttribute('data-gone')).map((button) => button.getAttribute('aria-label'))
+
+  it('on Windows, seen from a Mac: names that differ only in case are one file, and found in their folder', async () => {
+    useAppStore.setState({ appInfo: { platform: 'darwin' } as never })
+    ownerFolder = 'C:\\Work\\Proj'
+    recorded[turnId] = [entry('src/App.ts', 3, 1)]
+    onDisk = { src: ['App.ts'], docs: ['README.md'] }
+    goneOutside = new Set(['D:\\Notes\\todo.txt'])
+    // The agent spelled the folder and the file in another case than Git and the disk do.
+    draw(['C:\\work\\proj\\src\\app.ts', 'C:\\work\\proj\\docs\\readme.md', 'D:\\Notes\\todo.txt'])
+    await open()
+    expect(labels()).toEqual(['Review src/App.ts', 'Review docs/readme.md', 'Review D:/Notes/todo.txt'])
+    expect(gone()).toEqual(['Review D:/Notes/todo.txt'])
+    expect(asked).toEqual([{ path: 'D:\\Notes\\todo.txt', read: 'kind' }])
+  })
+
+  it('on a Mac, seen from Windows: names that differ only in case are two files, each looked for as spelled', async () => {
+    useAppStore.setState({ appInfo: { platform: 'win32' } as never })
+    ownerFolder = '/Users/me/proj'
+    recorded[turnId] = [entry('src/a.ts', 1, 0)]
+    onDisk = { src: ['a.ts'] }
+    goneOutside = new Set(['/Users/me/Notes.txt'])
+    draw(['/Users/me/proj/src/a.ts', '/Users/me/proj/src/A.ts', '/Users/me/notes.txt', '/Users/me/Notes.txt'])
+    await open()
+    expect(labels()).toEqual(['Review src/a.ts', 'Review src/A.ts', 'Review /Users/me/notes.txt', 'Review /Users/me/Notes.txt'])
+    expect(gone()).toEqual(['Review src/A.ts', 'Review /Users/me/Notes.txt'])
+    expect(asked.every((call) => call.read === 'kind')).toBe(true)
+  })
+
+  it('calls no file gone that a computer too old to say only where it stands could not look up', async () => {
+    useAppStore.setState({ appInfo: { platform: 'darwin' } as never })
+    ownerFolder = '/Users/me/proj'
+    const mousse = (window as unknown as { mousse: { review: { turnFile: unknown } } }).mousse
+    mousse.review.turnFile = async () => {
+      throw { name: 'AppError', code: 'computer_outdated', message: 'Update Mousse on Laptop to do this.', details: { node: 'nod_laptop', name: 'Laptop', method: 'review.turnFile', key: 'read' } }
+    }
+    draw(['/Users/me/gone.txt'])
+    await open()
+    expect(labels()).toEqual(['Review /Users/me/gone.txt'])
+    expect(gone()).toEqual([])
   })
 })
