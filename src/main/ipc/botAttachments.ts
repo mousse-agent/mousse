@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { readFile, realpath, stat, writeFile } from 'node:fs/promises'
+import { readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import { basename, isAbsolute, join, relative, sep } from 'node:path'
 import { keepThreadFiles } from '../../mms/bridge/routed/threadFiles'
 import { attachmentFileName, attachmentTooLargeText } from '../../shared/bots/personal/attachments'
@@ -91,6 +91,12 @@ export interface KeepAttachedFileDeps {
   now?: number
 }
 
+/**
+ * The copies `keepAttachedFile` made in this run of the app. Only these can be discarded (`discardKeptFile`): never a
+ * pasted file, a file another device sent, or a file outside the attachment folder.
+ */
+const keptCopies = new Set<string>()
+
 /** True when the real path `path` is the real folder `folder` or inside it. */
 function insideFolder(folder: string, path: string): boolean {
   const rel = relative(folder, path)
@@ -120,8 +126,22 @@ export async function keepAttachedFile(deps: KeepAttachedFileDeps, threadId: unk
     const bytes = await readFile(real)
     if (bytes.byteLength > REMOTE_BOT_FILE_BYTES) return path
     const kept = await keepThreadFiles(threadId, [{ name: attachmentFileName(basename(path)), bytes }], { root, now: deps.now ?? Date.now() })
-    return kept.entries[0]?.path ?? path
+    const copy = kept.entries[0]?.path
+    if (!copy) return path
+    keptCopies.add(copy)
+    return copy
   } catch {
     return path
   }
+}
+
+/**
+ * Removes a copy `keepAttachedFile` made, for a message that was certainly not sent. True when it was one of those
+ * copies; anything else is left alone and answers false.
+ */
+export async function discardKeptFile(path: unknown): Promise<boolean> {
+  if (typeof path !== 'string' || !keptCopies.has(path)) return false
+  keptCopies.delete(path)
+  await rm(path, { force: true }).catch(() => undefined)
+  return true
 }

@@ -126,7 +126,7 @@ import { appearanceSurfaceBase } from '../../shared/themeSurfaces'
 import { showCopyMenu, writePngToClipboard } from '../contextMenu'
 import { setPageKeyboard } from '../zoomShortcuts'
 import { pickExecutable } from './pickExecutable'
-import { keepAttachedFile, stageBotAttachment, stageThreadAttachment } from './botAttachments'
+import { discardKeptFile, keepAttachedFile, stageBotAttachment, stageThreadAttachment } from './botAttachments'
 import { chooseBrowserViewFiles, type BrowserViewFilesDeps } from './browserViewFiles'
 import { botBrowserWindow, type BotBrowserWindowDeps } from './botBrowserWindow'
 import { stat } from 'node:fs/promises'
@@ -4684,6 +4684,8 @@ export function registerGuiIpc(
       return thread.projectId ? (await guiMms.request<{ root?: string }>('files.root', { threadId: id })).root : undefined
     }
   }, threadId, path))
+  // That copy, for a message that was certainly not sent (refused, or stopped before it went): removed again.
+  registerHandler('attachments:discard', async (_event, path: unknown) => discardKeptFile(path))
   // A page in a browser without a window (a bot's, or a thread's) asks for files: this computer's own dialog
   // picks them, and the window's renderer gets a one-time token for them, never the paths.
   const browserFilesDeps = (event: Electron.IpcMainInvokeEvent): BrowserViewFilesDeps => {

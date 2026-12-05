@@ -1168,6 +1168,8 @@ const api = {
       if (file.size > MAX_STAGED_FILE_BYTES) throw new Error(stagedFileTooLargeText(file.name))
       return attachmentPath(file, { kind: 'thread', threadId: threadId ?? null })
     },
+    /** Removes a copy `attachmentPath` kept, for a message that was certainly not sent. False for any other file. */
+    discardAttachmentCopy: (path: string): Promise<boolean> => invoke('attachments:discard', path) as Promise<boolean>,
     initialize: (): Promise<void> => invoke('threads:initialize'),
     list: (): Promise<Thread[]> => invoke('threads:list'),
     listAll: (): Promise<Thread[]> => invoke('threads:listAll'),

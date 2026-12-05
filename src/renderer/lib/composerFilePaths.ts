@@ -56,6 +56,24 @@ export async function composerFilePaths(files: readonly ComposerFile[], threadId
 }
 
 /**
+ * Drops the copies `composerFilePaths` kept (a picked or dropped file from outside the thread's folder is named by a
+ * copy kept with the thread) for a message that was certainly not sent: each copy is removed, and a send again makes a
+ * new one. A file's own path and a pasted file's temporary file are left alone. Call it only when the send is known
+ * not to have gone; a send that may have arrived keeps its copies.
+ */
+export function discardComposerCopies(files: readonly ComposerFile[], threadId: string | null | undefined, paths: ReadonlyMap<string, string>): void {
+  const discard = window.mousse?.threads?.discardAttachmentCopy as ((path: string) => Promise<boolean>) | undefined
+  for (const attached of fileAttachments(files)) {
+    if (attached.path) continue
+    const path = paths.get(attached.id)
+    const own = window.mousse?.fileDrag?.pathOf?.(attached.file)
+    if (!path || !own || path === own) continue
+    staged.get(attached.file)?.delete(threadId ?? '')
+    if (typeof discard === 'function') void discard(path).catch(() => undefined)
+  }
+}
+
+/**
  * Each file's path for a thread, asked once: a dropped or picked file answers its own path (no copy), a pasted one is
  * written to a temporary file. Kept by file while it is held, so staging at attach (`prestageImages`) is not done
  * again at send; a failed one is asked again.

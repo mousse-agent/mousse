@@ -41,7 +41,7 @@ vi.mock('electron', () => ({
   webContents: {}
 }))
 
-import { keepAttachedFile, type KeepAttachedFileDeps } from '../src/main/ipc/botAttachments'
+import { discardKeptFile, keepAttachedFile, type KeepAttachedFileDeps } from '../src/main/ipc/botAttachments'
 import { registerGuiIpc, type GuiIpcServices } from '../src/main/ipc/registerGuiIpc'
 import { WindowRoles } from '../src/main/windows/windowRoles'
 import { PresentationState } from '../src/main/mms/PresentationState'
@@ -139,6 +139,19 @@ describe('keepAttachedFile', () => {
     }
   })
 
+  it('discards only a copy it made, for a message that was not sent', async () => {
+    const source = write(join(outside, 'a.mp4'))
+    const copy = await keepAttachedFile(deps(), 't-1', source)
+    const pasted = write(join(kept(), '1a2b3c4d-pasted.txt'))
+    for (const other of [source, pasted, join(kept(), 'missing.txt'), 7]) expect(await discardKeptFile(other)).toBe(false)
+    expect(readFileSync(source, 'utf8')).toBe('clip')
+    expect(readFileSync(pasted, 'utf8')).toBe('clip')
+    expect(await discardKeptFile(copy)).toBe(true)
+    expect(keptFiles()).toEqual(['1a2b3c4d-pasted.txt'])
+    // Once is all: the path names nothing it keeps any more.
+    expect(await discardKeptFile(copy)).toBe(false)
+  })
+
   it('refuses what is not an absolute path', async () => {
     for (const path of [undefined, '', 'relative/a.mp4', 7]) {
       await expect(keepAttachedFile(deps(), 't-1', path)).rejects.toThrow('An attached file needs its path.')
@@ -208,6 +221,17 @@ describe("a send's two hops", () => {
     // Main failing to answer leaves the file's own path.
     electron.invoke.mockRejectedValueOnce(new Error('No handler'))
     expect(await api.threads.attachmentPath(file, 'chat')).toBe(recording)
+  })
+
+  it("the composer's discard reaches main and removes the copy, and nothing else", async () => {
+    const recording = write(join(outside, 'x.mp4'))
+    const file = new File(['clip'], 'x.mp4')
+    electron.pathOf.mockImplementation((given) => (given === file ? recording : ''))
+    const copy = await api.threads.attachmentPath(file, 'chat')
+    expect(await api.threads.discardAttachmentCopy(recording)).toBe(false)
+    expect(await api.threads.discardAttachmentCopy(copy)).toBe(true)
+    expect(keptFiles('chat')).toEqual([])
+    expect(readFileSync(recording, 'utf8')).toBe('clip')
   })
 
   it('a pasted file is still written to the attachment folder as before', async () => {
