@@ -264,6 +264,14 @@ export class ThreadRouter implements ThreadRouterPort {
     // A window's watch of the thread's browser there: its pictures come on a stream of the view's own, never in a call.
     if (method === 'browser.view.watch' || method === 'browser.view.unwatch')
       return { result: await this.browserView(ctx, node, split.params, method) }
+    // A window let go of a terminal it found there (its tab closed): this computer stops reading it. The terminal is not
+    // that window's to stop, so the owner is told only that the stream is closed; the terminal keeps running there.
+    if (method === 'pty.detach') {
+      const ptyId = split.params.ptyId
+      if (typeof ptyId !== 'string' || !ptyId || ptyId.length > 256) throw new DomainRpcError('invalid_params', 'ptyId is required.')
+      this.terminals.detach(node, ptyId)
+      return { result: { ok: true } }
+    }
     if (!row) throw notAvailableRemotely(computer, method)
     const context: QualifyContext = { node, self: this.selfNode() }
     const owner = this.ownerParams(method, row, split.params, context)
@@ -300,6 +308,8 @@ export class ThreadRouter implements ThreadRouterPort {
 
     const progress = GIT_PROGRESS.has(method) ? this.followGit(ctx, owner) : undefined
     if (progress) await this.attached.channel(node).catch(() => undefined)
+    // A terminal's tab may close while this call is out: its reply then does not start reading the terminal again.
+    const fence = method.startsWith('pty.') && typeof owner.ptyId === 'string' ? this.terminals.fence(node, owner.ptyId) : undefined
     let raw: unknown
     try {
       raw = await this.client.call(node, method, owner, {
@@ -317,7 +327,7 @@ export class ThreadRouter implements ThreadRouterPort {
       progress?.release()
     }
     progress?.end()
-    if (method.startsWith('pty.')) this.readTerminals(node, method, row, owner, raw)
+    if (method.startsWith('pty.')) this.readTerminals(node, method, row, owner, raw, fence)
     // A person's send from here moves the thread to the front of its group, as it does on its own computer.
     if (SENDS.has(method) && typeof params.threadId === 'string') this.lists?.noteSent(params.threadId)
     let result = qualifyRoutedResult(method, raw, context)
@@ -331,9 +341,18 @@ export class ThreadRouter implements ThreadRouterPort {
   /**
    * What a terminal call of this computer's window means for reading the terminal's output: a terminal that was
    * opened, or found alive, starts to be read; one that was stopped is let go of. The output follows on its own
-   * stream, so these never wait for it.
+   * stream, so these never wait for it. A list starts no stream: the window reads only the terminals it shows, and
+   * asks about each (`pty.isAlive`), which starts its stream; one it leaves out (an agent's, a tab closed here) is
+   * never read.
    */
-  private readTerminals(node: NodeId, method: string, row: RoutedRow, owner: Record<string, unknown>, raw: unknown): void {
+  private readTerminals(
+    node: NodeId,
+    method: string,
+    row: RoutedRow,
+    owner: Record<string, unknown>,
+    raw: unknown,
+    fence: number | undefined
+  ): void {
     // The terminal's owner there: its thread, or a bot's owner key (`pty.bot.*`).
     const threadId = terminalOwnerOf(row, owner)
     if (!isRecord(raw)) return
@@ -348,12 +367,7 @@ export class ThreadRouter implements ThreadRouterPort {
       case 'pty.bot.isAlive':
       case 'pty.lookup':
         if (raw.alive === true && typeof owner.ptyId === 'string')
-          this.terminals.ensure(node, threadId, owner.ptyId, typeof raw.agentId === 'string' ? raw.agentId : undefined, typeof raw.lastSeq === 'number' ? raw.lastSeq : undefined)
-        break
-      case 'pty.list':
-        for (const entry of Array.isArray(raw.ptys) ? raw.ptys : [])
-          if (isRecord(entry) && typeof entry.ptyId === 'string')
-            this.terminals.ensure(node, threadId, entry.ptyId, typeof entry.agentId === 'string' ? entry.agentId : undefined, typeof entry.lastSeq === 'number' ? entry.lastSeq : undefined)
+          this.terminals.ensure(node, threadId, owner.ptyId, typeof raw.agentId === 'string' ? raw.agentId : undefined, typeof raw.lastSeq === 'number' ? raw.lastSeq : undefined, false, fence)
         break
       case 'pty.kill':
       case 'pty.bot.kill':

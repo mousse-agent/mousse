@@ -408,6 +408,25 @@ describe('the chat of a bot of another computer', () => {
     expect(useBotsStore.getState().attachments['n_laptop:b_inbox']?.map((file) => file.file.name)).toEqual(['drawing.svg'])
   })
 
+  it('sends a file over 25 MiB to a bot of another computer, and shows its computer’s call for an update when that one is older', async () => {
+    await open(remote())
+    const clip = new File(['x'], 'clip.mov')
+    Object.defineProperty(clip, 'size', { value: 30 * 1024 * 1024 })
+    // Refused by the router here, which knows that computer's limit: its words reach the composer as they are.
+    vi.mocked(fake.client.send).mockRejectedValueOnce({ code: 'bot_attachment_refused', message: 'clip.mov is larger than 25 MB. Update Mousse on Laptop to send it files up to 50 MB.', details: { reason: 'computer_outdated' } })
+    await act(async () => {
+      useBotsStore.getState().setAttachments('n_laptop:b_inbox', [{ id: 'f1', file: clip }])
+    })
+    await type(box()!, 'The clip')
+    await click(button('Send message'))
+    await settle()
+    // Not refused in the composer: it went to the router, with the file.
+    const [botId, text, , files] = vi.mocked(fake.client.send).mock.calls.at(-1)!
+    expect([botId, text, (files as unknown[]).length]).toEqual(['n_laptop:b_inbox', 'The clip', 1])
+    expect(host.textContent).toContain('Update Mousse on Laptop to send it files up to 50 MB.')
+    expect(useBotsStore.getState().attachments['n_laptop:b_inbox']?.map((file) => file.file.name)).toEqual(['clip.mov'])
+  })
+
   it('reads its chat again, alone, when its chat stream opens again', async () => {
     fake.chats.b_desk = [message(1)]
     await open(remote())
@@ -686,6 +705,40 @@ describe('what it keeps on its own computer, done from here', () => {
     expect(transcript().textContent).toContain('notes.md')
     expect(openFile).not.toHaveBeenCalled()
     expect(showInFolder).not.toHaveBeenCalled()
+  })
+
+  it.each([['Use', undefined], ['Full', 'full' as const]])('at %s bot access there, opens a file it handed over in the side panel from its copy here, and offers no Files to browse', async (_level, level) => {
+    const readFile = vi.fn(async () => '# Notes\n\nThe invoices are sorted.')
+    const openFile = vi.fn(async () => 'file')
+    installPreload(fake, { fs: { readFile, readAsset: vi.fn(async () => { throw new Error('not here') }) }, localFiles: { open: openFile, showInFolder: vi.fn(async () => undefined) } })
+    await open(remote({ lives: { ...LAPTOP, ...(level ? { level } : {}) } }), [message(1, { text: 'The notes.', attachments: [{ name: 'notes.md', path: 'sent/notes.md' }] })])
+    await click(button('Open notes.md'))
+    await settle()
+    const pane = host.querySelector<HTMLElement>('aside.bot-side [aria-label="File notes.md"]')
+    expect(pane?.textContent).toContain('The invoices are sorted.')
+    expect(readFile).toHaveBeenCalledWith('notes.md', undefined, null, '/home/me/.mousse/bots/remote-files')
+    // Closed, its tab goes (the panel with it, as its only tab): nothing of the bot's files folder there is listed here.
+    await click(button('Close file', pane!))
+    expect(host.querySelector('aside.bot-side [aria-label="File notes.md"]')).toBeNull()
+    await click(button('Show side panel'))
+    expect([...host.querySelectorAll('aside.bot-side .surface-menu-row')].map((row) => row.textContent?.trim())).not.toContain('Files')
+  })
+
+  it('reads a file it handed over again when a newer message hands it at the same place, its copy here replaced', async () => {
+    const readFile = vi.fn(async () => 'First draft.')
+    installPreload(fake, { fs: { readFile, readAsset: vi.fn(async () => { throw new Error('not here') }) }, localFiles: { open: vi.fn(async () => 'file'), showInFolder: vi.fn(async () => undefined) } })
+    await open(remote(), [message(1, { text: 'The notes.', attachments: [{ name: 'notes.md', path: 'sent/notes.md' }] })])
+    await click(button('Open notes.md'))
+    await settle()
+    const pane = () => host.querySelector<HTMLElement>('aside.bot-side [aria-label="File notes.md"]')
+    expect(pane()?.textContent).toContain('First draft.')
+    // The newer copy takes the same place here, so the open pane's path does not change.
+    readFile.mockImplementation(async () => 'Second draft.')
+    await act(async () => fake.emit.message('n_laptop:b_inbox', message(2, { text: 'Updated.', attachments: [{ name: 'notes.md', path: 'sent/notes.md' }] })))
+    await settle()
+    await click([...host.querySelectorAll<HTMLButtonElement>('button[aria-label="Open notes.md"]')].at(-1))
+    await settle()
+    expect(pane()?.textContent).toContain('Second draft.')
   })
 
   it('takes no file or chip from this window dropped on its composer', async () => {

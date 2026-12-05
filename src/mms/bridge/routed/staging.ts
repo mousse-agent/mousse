@@ -366,9 +366,10 @@ export class RoutedStaging {
    * taken, and each value is held as a value sent a part at a time; the same send opened again is answered with how much
    * of each value is in, so a send cut short by a lost link or a restart on either side goes on from there. A value that
    * failed (damaged, or its file gone) starts again. A send already accepted is answered so, with nothing held. The same
-   * id with other content is refused. A refusal is a result.
+   * id with other content is refused. A refusal is a result. `item`: the largest value it takes, when larger than a
+   * thread call's (a bot's file).
    */
-  openSend(request: { send: string; method: string; items: readonly SendItem[] }, caller: NodeId): RoutedReply {
+  openSend(request: { send: string; method: string; items: readonly SendItem[]; item?: number }, caller: NodeId): RoutedReply {
     this.sweep()
     const now = this.options.clock.now()
     const { send, method, items } = request
@@ -392,7 +393,7 @@ export class RoutedStaging {
     const missing = items.filter((_, index) => !held[index])
     // Each value is held to the limit of one; together they are held to what this computer and all may hold.
     const refused = missing.length
-      ? this.admit(missing.reduce((sum, item) => sum + item.size, 0), caller, Math.max(...missing.map((item) => item.size)))
+      ? this.admit(missing.reduce((sum, item) => sum + item.size, 0), caller, Math.max(...missing.map((item) => item.size)), request.item)
       : undefined
     if (refused) return refused
     if (!row) {
@@ -425,7 +426,7 @@ export class RoutedStaging {
    * What `openSend` would refuse (the same id with other content, or values over a limit), with nothing held or changed,
    * for a caller that must give every refusal before it takes the call (`bots.send.open`). Undefined: it would be taken.
    */
-  openRefusal(request: { send: string; method: string; items: readonly SendItem[] }, caller: NodeId): RoutedReply | undefined {
+  openRefusal(request: { send: string; method: string; items: readonly SendItem[]; item?: number }, caller: NodeId): RoutedReply | undefined {
     this.sweep()
     const { send, method, items } = request
     const row = this.getSend(caller, send)
@@ -439,7 +440,7 @@ export class RoutedStaging {
       const entry = this.getParted(sendItemId(caller, send, index, item))
       return !entry || entry.caller !== caller || this.look(entry).state.kind === 'failed'
     })
-    return missing.length ? this.admit(missing.reduce((sum, item) => sum + item.size, 0), caller, Math.max(...missing.map((item) => item.size))) : undefined
+    return missing.length ? this.admit(missing.reduce((sum, item) => sum + item.size, 0), caller, Math.max(...missing.map((item) => item.size)), request.item) : undefined
   }
 
   /** The method a value's send was opened for; undefined for a value of no send. */
@@ -1055,9 +1056,9 @@ export class RoutedStaging {
     return one('routed_stage', whole, '') + one('routed_stage_part', parted, "state<>'failed' AND")
   }
 
-  /** Refuses new values of `size` in all, the largest `largest`, that would go over a limit. */
-  private admit(size: number, caller: NodeId, largest = size): RoutedReply | undefined {
-    if (largest > this.item) return refusal('stage_too_large', 'That value is larger than the 25 MiB a computer may stage.')
+  /** Refuses new values of `size` in all, the largest `largest`, that would go over a limit (one value's: `item`). */
+  private admit(size: number, caller: NodeId, largest = size, item = this.item): RoutedReply | undefined {
+    if (largest > item) return refusal('stage_too_large', `That value is larger than the ${item / 1024 / 1024} MiB a computer may stage.`)
     if (this.used(caller) + size > this.perCaller)
       return refusal(
         'stage_full',
