@@ -20,6 +20,7 @@ import {
 import type { NodeDelegation, NodeId, Roster } from '../../../shared/net'
 import { isId } from '../../../shared/net'
 import { routedFilesSupport, type RoutedFilesSupport } from '../../../shared/bridge/threadFiles'
+import { REPLY_IMAGE_MARKUP_SINCE } from '../../../shared/replyImages'
 import { computerFailureKind } from '../../../shared/bridge/computerErrors'
 import { parseQualifiedId, qualifyId } from '../../../shared/threadRef'
 import type { MmsProfileServices } from '../../MmsProfileServices'
@@ -34,6 +35,7 @@ import type { MergedLists } from './mergedLists'
 import {
   computerNeedsUpdate,
   computerOffline,
+  computerOutdated,
   mixedComputers,
   notAvailableRemotely,
   onlyThisComputer,
@@ -334,6 +336,12 @@ export class ThreadRouter implements ThreadRouterPort {
       // A terminal that is not there any more has nothing left to read.
       if ((method === 'pty.kill' || method === 'pty.bot.kill') && error instanceof DomainRpcError && error.code === 'pty_not_found')
         this.terminals.forget(node, owner.ptyId as string)
+      // A picture the window draws from the reply, which the computer says the reply does not show: one from before it
+      // read HTML and reference-style pictures. It is to be updated, not a file that is gone.
+      if (method === 'thread.replyImage' && error instanceof DomainRpcError && error.code === 'image_not_found') {
+        const version = (await this.client.versionsOrRefusal(node, ctx.connection?.lifetime).catch(() => undefined))?.[method]
+        if (version !== undefined && version < REPLY_IMAGE_MARKUP_SINCE) throw computerOutdated(this.computer(node), method)
+      }
       throw error
     } finally {
       progress?.release()

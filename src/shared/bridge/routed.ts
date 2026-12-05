@@ -13,6 +13,7 @@
 import type { NodeCapability } from '../net/capabilities'
 import type { BotLook } from '../bots/personal/look'
 import { ROUTED_FILES_KEY, ROUTED_FILES_SINCE, ROUTED_VIDEO_FILES_SINCE } from './threadFiles'
+import { REPLY_IMAGE_MARKUP_SINCE } from '../replyImages'
 
 /** What a row acts on. */
 export type RoutedTarget =
@@ -377,10 +378,12 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   'thread.messageImage': read('thread', ['threadId', 'messageId', 'queueItemId', 'index'], {
     required: ['index']
   }),
-  // A picture file a reply shows by its path (`![…](C:\…\shot.png)`), in pieces: only one the named reply's own text
-  // shows, of a picture type, and only bytes that read as that picture (`handlers.ts`, `thread.replyImage`).
+  // A picture file a reply shows by its path (`![…](C:\…\shot.png)`, and from `REPLY_IMAGE_MARKUP_SINCE` an HTML or
+  // reference-style picture too), in pieces: only one the named reply's own text shows, of a picture type, and only
+  // bytes that read as that picture (`handlers.ts`, `thread.replyImage`).
   'thread.replyImage': read('thread', ['threadId', 'messageId', 'src', 'offset', 'length'], {
-    required: ['messageId', 'src']
+    required: ['messageId', 'src'],
+    version: REPLY_IMAGE_MARKUP_SINCE
   }),
   // A file in the thread's attachment folder (pasted here, or sent with a message from another device), in pages:
   // only a file directly in that folder, never through a link, never SVG (`bridge/routed/threadFiles.ts`).
@@ -442,8 +445,9 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   }),
   // A file the thread's agent wrote, wherever it is on the owner (the changed-files summary under a turn opens it), so
   // `path` may be absolute: only a path the thread's own Edit and Write calls name, never one on a network share, in a
-  // folder of sign-ins and keys, or in Mousse's data folders outside the thread's own folder (`handlers.ts`).
-  'review.turnFile': read('thread', ['threadId', 'path'], { required: ['path'], absolutePath: true }),
+  // folder of sign-ins and keys, or in Mousse's data folders outside the thread's own folder (`handlers.ts`). `read`
+  // asks for less (`kind`: no diff) or a plain file's content (`file`) (`TurnFileRead`).
+  'review.turnFile': read('thread', ['threadId', 'path', 'read'], { required: ['path'], absolutePath: true, version: 2, since: { read: 2 } }),
   'git.status': read('folder', [...FOLDER, ...GIT_READ], gitReadV2),
   // How far the branch and its upstream are apart on the remote now, read on the computer that has the folder.
   'git.checkUpstream': read('folder', [...FOLDER]),

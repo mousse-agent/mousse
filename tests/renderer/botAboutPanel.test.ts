@@ -720,10 +720,11 @@ describe("the bot's system instructions in About", () => {
     expect(dialogButton('Reset to default')!.disabled).toBe(true)
   })
 
-  it("is greyed with why for a bot whose computer can't be reached, and asks that computer nothing", async () => {
+  // A bot of another computer that can't be set up from here gets About to read (`BotAboutRead`): nothing to open.
+  it("is not offered for a bot whose computer can't be reached, whose About says why and asks that computer nothing", async () => {
     await mount({ ...bot, lives: { node: 'n_studio', name: 'Studio Mac', offline: true as const } })
-    expect(line()!.disabled).toBe(true)
-    expect(line()!.getAttribute('aria-label')).toBe('System instructions: Studio Mac is offline')
+    expect(line()).toBeFalsy()
+    expect(host.querySelector('aside.bot-about')?.textContent).toContain('Studio Mac is offline')
     expect(fake.calls.some(([name]) => name === 'systemInstructions')).toBe(false)
   })
 })
@@ -917,14 +918,12 @@ describe('the command sandbox in About', () => {
     expect(dialog()!.querySelector('[role="alert"]')).toBeNull()
   })
 
-  it("is greyed with why for a bot this window can't set up", async () => {
+  it("is not offered for a bot this window can't set up, whose About says why", async () => {
     const there = { ...bot, id: 'n_studio:b1', lives: { node: 'n_studio', name: 'Studio Mac', level: 'use' as const } }
     fake.sandboxes[there.id] = unavailable({})
     fake.details[there.id] = { ...fake.details.b1!, summary: there }
     await show(there)
-    await open()
-    expect(sandboxSwitch().disabled).toBe(true)
-    expect(sandboxSwitch().parentElement!.getAttribute('title')).toBe('Needs Full bot access on Studio Mac')
-    expect(inDialog('Turn off this limit')!.disabled).toBe(true)
+    expect(host.querySelector('[data-testid="bot-sandbox"]')).toBeNull()
+    expect(host.querySelector('aside.bot-about')?.textContent).toContain('Needs Full bot access on Studio Mac')
   })
 })
