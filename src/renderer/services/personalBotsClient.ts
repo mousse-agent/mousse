@@ -23,7 +23,7 @@ export interface PersonalBotsClient {
    * The bots of the owner's other computers, as this computer lists them (`bots.remote.list`): qualified ids, each with
    * the computer it lives on (`lives`). Read from what this computer keeps; never waits on another one.
    */
-  remoteList(): Promise<{ bots: BotSummary[]; computers?: BotElsewhereComputer[]; allComputers?: BotComputerChoice[] }>
+  remoteList(): Promise<BotsElsewhereApi['bots.remote.list']['result']>
   /** Moves a personal bot from its current computer to `targetNode` (`'this_computer'` or another computer's node id). */
   transfer(botId: string, targetNode: string): Promise<BotTransferResult>
   /** This window shows (or no longer shows) the chat of a bot of another computer: its chat streams here while it does. */

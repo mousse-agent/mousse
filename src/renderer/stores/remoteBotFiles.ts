@@ -8,6 +8,7 @@ import { isQualifiedId } from '../../shared/threadRef'
 import { fileLocation } from '../utils/filesBrowse'
 import { adoptFilePreview } from '../components/bots/fileImageCache'
 import { isImageFile } from '../components/bots/imageSources'
+import { pictureFailure, type PictureFailure } from '../lib/pictureLoad'
 
 /**
  * The files of a bot of another computer, as its chat in this window shows them. Its messages name each file by its
@@ -182,6 +183,43 @@ export async function remoteBotPicture(botId: string, ref: string, read: RemoteF
   return readCopy(path).catch(async () => readCopy(await copyOf(botId, ref, read, true)))
 }
 
+/**
+ * Why each picture in `failed` could not be read, for its box to say so (`remoteCopyFailure`). An entry counts only while
+ * its key is in `failed`: a copy read since, or a bot or profile forgotten, clears that set, and the reason goes with it.
+ */
+const failures = new Map<string, PictureFailure>()
+const failureListeners = new Set<() => void>()
+let failureVersion = 0
+function failuresChanged(): void {
+  failureVersion += 1
+  for (const listener of failureListeners) listener()
+}
+
+/** Calls `listener` when a picture's read fails, or a failed one is tried again. Returns the stop. */
+export function subscribeRemoteCopyFailures(listener: () => void): () => void {
+  failureListeners.add(listener)
+  return () => { failureListeners.delete(listener) }
+}
+
+/** A number that moves with each such change (`useSyncExternalStore`). */
+export const remoteCopyFailuresVersion = (): number => failureVersion
+
+/** Why the copy here of the picture at `ref` of `botId` could not be read; undefined while it is read or once it is. */
+export function remoteCopyFailure(botId: string, ref: string): PictureFailure | undefined {
+  const key = keyOf(botId, ref)
+  return failed.has(key) ? failures.get(key) ?? 'unreadable' : undefined
+}
+
+/** Reads one picture's copy, keeping why it failed when it does. */
+function copyPicture(botId: string, ref: string, read: RemoteFileRead): void {
+  const key = keyOf(botId, ref)
+  void copyOf(botId, ref, read).catch((error: unknown) => {
+    failed.add(key)
+    failures.set(key, pictureFailure(error))
+    failuresChanged()
+  })
+}
+
 /** Reads the pictures of `messages` (placed) that have no copy here yet. */
 export function copyRemotePictures(botId: string, messages: readonly BotChatMessage[], read: RemoteFileRead): void {
   if (!isRemoteBot(botId)) return
@@ -191,16 +229,31 @@ export function copyRemotePictures(botId: string, messages: readonly BotChatMess
     for (const file of files) {
       const ref = file.remote
       if (!ref || file.path || !isImageFile(file.name || ref)) continue
-      const key = keyOf(botId, ref)
-      if (failed.has(key)) continue
-      void copyOf(botId, ref, read).catch(() => { failed.add(key) })
+      if (failed.has(keyOf(botId, ref))) continue
+      copyPicture(botId, ref, read)
     }
   }
 }
 
+/** Retry on a picture whose copy could not be read: it is read again now, and its box waits meanwhile. */
+export function retryRemoteCopy(botId: string, ref: string, read: RemoteFileRead): void {
+  const key = keyOf(botId, ref)
+  failed.delete(key)
+  failures.delete(key)
+  failuresChanged()
+  copyPicture(botId, ref, read)
+}
+
 /** The pictures of `botId` that could not be read are tried again on their next look (its chat opened again). */
 export function forgetFailedRemoteFiles(botId: string): void {
-  for (const key of failed) if (key.startsWith(`${botId}\n`)) failed.delete(key)
+  let changed = false
+  for (const key of failed) {
+    if (!key.startsWith(`${botId}\n`)) continue
+    failed.delete(key)
+    failures.delete(key)
+    changed = true
+  }
+  if (changed) failuresChanged()
 }
 
 /**
@@ -250,6 +303,7 @@ export function forgetRemoteBot(botId: string): void {
     URL.revokeObjectURL(url)
     previews.delete(key)
   }
+  for (const key of [...failures.keys()]) if (mine(key)) failures.delete(key)
 }
 
 /** How many copies, reads, failures and pictures this window keeps for `botId` (tests). */
@@ -268,6 +322,7 @@ export function resetRemoteBotFiles(): void {
   previews.clear()
   hashes.clear()
   readFor.clear()
+  failures.clear()
 }
 
 
