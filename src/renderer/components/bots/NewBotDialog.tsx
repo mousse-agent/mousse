@@ -72,8 +72,8 @@ export function NewBotDialog({ initialDescription = '', onCreated, onClose }: { 
   useEffect(() => {
     const stop = onNewBotConfirmed(from, (bot) => { void finish(bot) })
     stopConfirmed.current = stop
+    // Once per mount: `finish` reads only refs.
     return stop
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- once per mount; `finish` reads only refs
   }, [from])
   const close = () => { stopConfirmed.current?.(); useBotsStore.getState().closeNewBot(); onClose?.() }
   // Opened from Automations: the automation's words become the draft's sentence, shown on its step, before the first
