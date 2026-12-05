@@ -1650,10 +1650,19 @@ export class OrchestratorService extends EventEmitter {
   /**
    * `terminal_read` of a thread here for an agent on another computer (`pty.agentRead`): the same list and page the tool
    * returns here, with this profile's secrets hidden before it leaves. `isError`: no such terminal (the read lists them).
-   * A wrong argument throws what the agent should fix.
+   * A wrong argument throws what the agent should fix. The secrets are also read strictly (`SecretVault.strictMasker`):
+   * a secret file that can't be read or parsed refuses the read (`secrets_unreadable`), where the store masker would
+   * read it as empty and send the output with nothing hidden.
    */
   agentTerminalRead(threadId: string, args: { terminalId?: unknown; lines?: unknown; before?: unknown }): { read: Record<string, unknown>; isError?: true } {
-    const outcome = readTerminals(this.terminalReadHost(), threadId, args)
+    let strict: SecretMasker | undefined
+    try {
+      strict = this.strictSecretMasker?.([threadId])
+    } catch {
+      throw new DomainRpcError('secrets_unreadable', 'This computer can\'t check its saved secrets right now, so it won\'t send its terminal output.')
+    }
+    const host = this.terminalReadHost()
+    const outcome = readTerminals(strict ? { ...host, mask: (text, id) => strict(host.mask(text, id)) } : host, threadId, args)
     let read: unknown
     try {
       read = JSON.parse(outcome.text)

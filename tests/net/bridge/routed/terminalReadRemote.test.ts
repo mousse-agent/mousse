@@ -13,6 +13,8 @@
  * - what that computer allows: its terminal switch off for this device; that computer offline; a computer too old for
  *   the read.
  */
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { qualifyId } from '../../../../src/shared/threadRef'
 import { PROJECT_SHELL_AGENT_ID } from '../../../../src/shared/types'
@@ -99,6 +101,26 @@ describe('terminal_read on a thread of another computer (#2202)', () => {
     expect(back.isError, back.text).toBeUndefined()
     expect(back.body.output.text).toContain('line 27')
     expect(back.body.output.text).not.toContain('npm ERR!')
+  }, 120_000)
+
+  it('sends nothing while that computer can\'t read its own secret store, and reads again once it can', async () => {
+    const { read } = await caller()
+    const { id } = personThreadWithTerminal([`exported ${TOKEN}`, 'deploy output'])
+    const store = join((t.owner as unknown as { secretVault: { options: { profileRoot: string } } }).secretVault.options.profileRoot, 'secrets', 'refs.json')
+    mkdirSync(dirname(store), { recursive: true })
+    writeFileSync(store, '{ not json')
+    try {
+      const out = await read({ threadId: id })
+      expect(out).toMatchObject({ isError: true, body: { code: 'secrets_unreadable', computer: nameOf() } })
+      expect(out.text).toContain(`${nameOf()} can't check its saved secrets right now`)
+      expect(out.text).not.toContain('deploy output')
+      expect(out.text).not.toContain(TOKEN)
+    } finally {
+      rmSync(store, { force: true })
+    }
+    const again = await read({ threadId: id })
+    expect(again.isError, again.text).toBeUndefined()
+    expect(again.body.output.text).toContain('deploy output')
   }, 120_000)
 
   it('a terminal id the thread there does not have is refused with the ones it has', async () => {
