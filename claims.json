@@ -103,6 +103,19 @@
       "expiresAt": "2026-12-04T16:42:35.856Z"
     },
     {
+      "task": "issue-2746-keep-bot-create-target",
+      "session": "Animatrix-5fa185",
+      "machine": "Animatrix",
+      "branch": "issue-2746-keep-bot-create-target",
+      "paths": [
+        "src/renderer/components/bots/NewBotDialog.tsx",
+        "src/renderer/stores/botsStore.ts",
+        "tests/renderer/newBotDialog.test.ts"
+      ],
+      "claimedAt": "2026-12-05T11:49:42.319Z",
+      "expiresAt": "2026-12-05T13:49:42.319Z"
+    },
+    {
       "task": "notify-parent-of-remote-quota-pause",
       "session": "Animatrix-efbfb2",
       "machine": "Animatrix",
