@@ -118,7 +118,7 @@ export const AnsweredQuestionsTool = memo(function AnsweredQuestionsTool({
                 <button
                   type="button"
                   className="underline underline-offset-2 hover:text-foreground"
-                  onClick={() => openBotMessage(relay.botId, relay.messageId)}
+                  onClick={() => void openBotMessage(relay.botId, relay.messageId)}
                 >
                   Open in chat
                 </button>
