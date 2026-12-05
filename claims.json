@@ -225,20 +225,6 @@
       "expiresAt": "2026-12-05T14:29:32.149Z"
     },
     {
-      "task": "keep-outside-attachments",
-      "session": "Animatrix-e7d637",
-      "machine": "Animatrix",
-      "branch": "keep-outside-attachments",
-      "paths": [
-        "src/main/ipc/botAttachments.ts",
-        "src/preload/index.ts",
-        "src/main/ipc/registerGuiIpc.ts",
-        "tests/botAttachments"
-      ],
-      "claimedAt": "2026-12-05T12:02:03.339Z",
-      "expiresAt": "2026-12-05T14:02:03.339Z"
-    },
-    {
       "task": "remote-bot-file-cache-stale-content",
       "session": "Animatrix-499bd6",
       "machine": "Animatrix",
