@@ -4395,3 +4395,52 @@ describe('a message refused because its sign-in check gave no answer, as the ada
     expect(process.closed).toBe(false)
   })
 })
+
+describe('a message stopped while its sign-in check was retried after no answer, as the adapter reports it', () => {
+  /**
+   * A turn that leaves a background task running commits `H1`; the next message carries `incoming`, its own check gives
+   * no answer (the real runner ends it at its timeout), and the run is stopped while the retry runs. The adapter keeps
+   * the stopped message and reports that boundary (`commitInterrupted`).
+   */
+  async function stoppedDuringRetry(incoming: string) {
+    const auth = authScript()
+    const f = fixture({}, undefined, undefined, { runAuth: auth.runAuth })
+    f.cli.reply = (message, self) => {
+      self.emit(roster({ id: 'bash-1' }))
+      self.answer(String(message.uuid), 'started')
+    }
+    await f.chat({ prompt: 'start the build', history: '' })
+    f.service.commitConversation('thread', 'H1')
+    const process = f.cli.last
+    const sent = process.inputs.length
+    const stop = new AbortController()
+    let retried = false
+    auth.next.push('hang', (env, signal) => {
+      retried = true
+      stop.abort()
+      return hangs(env, signal)
+    })
+    await expect(f.chat({ prompt: 'and then?', history: incoming, signal: stop.signal })).rejects.toThrow()
+    expect(retried).toBe(true)
+    expect(process.inputs).toHaveLength(sent)
+    f.service.commitInterrupted('thread', `${incoming} + stopped`)
+    f.cli.reply = (message, self) => self.answer(String(message.uuid), 'continued')
+    return { f, process, sent }
+  }
+
+  it('the next message, once checks answer, continues the process that still runs the background task', async () => {
+    const { f, process, sent } = await stoppedDuringRetry('H1')
+    await expect(f.chat({ prompt: 'and then?', history: 'H1 + stopped' })).resolves.toBe('continued')
+    expect(f.cli.processes).toEqual([process])
+    expect(process.inputs).toHaveLength(sent + 1)
+    expect(process.closed).toBe(false)
+  })
+
+  it('a stopped message that carried a history the process does not hold leaves nothing to continue: the change stays refused', async () => {
+    const { f, process, sent } = await stoppedDuringRetry('H0 undone')
+    await expect(f.chat({ prompt: 'and then?', history: 'H0 undone + stopped' })).rejects.toMatchObject({ code: 'claude_background_work_blocks_change' })
+    expect(f.cli.processes).toEqual([process])
+    expect(process.inputs).toHaveLength(sent)
+    expect(process.closed).toBe(false)
+  })
+})

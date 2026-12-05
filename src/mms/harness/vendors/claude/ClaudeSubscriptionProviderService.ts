@@ -2109,7 +2109,8 @@ export class ClaudeSubscriptionProviderService {
    * names the account changed since: no other reading since, and the same account subject read now
    * (`claudeAccountSubject`). Any other turn, a bot's included, reads again.
    */
-  private async turnSignIn(threadId: string, since: number, env: NodeJS.ProcessEnv, signal: AbortSignal, owner: boolean, own: boolean) {
+  /** `seen.unanswered`: a check this turn depends on gave no answer, set before its retry starts (a Stop can end that). */
+  private async turnSignIn(threadId: string, since: number, env: NodeJS.ProcessEnv, signal: AbortSignal, owner: boolean, own: boolean, seen: { unanswered: boolean } = { unanswered: false }) {
     const warmed = this.warmReadings.get(threadId)
     this.warmReadings.delete(threadId)
     /** A check that gave no answer is tried once more for the turn: one already taken since it began counts as its first. */
@@ -2127,9 +2128,12 @@ export class ClaudeSubscriptionProviderService {
         reading.launch === this.authLaunchKey()
       ) return { result: reading.result, identity: this.signInAccount, epoch: this.signInEpoch }
       retried = reading !== undefined && unanswered(reading.result) && reading.startedAt >= Math.min(since, warmed?.since ?? since)
+      if (retried) seen.unanswered = true
     }
     const signIn = await this.readSignIn(env, signal, owner)
-    return retried || !unanswered(signIn.result) ? signIn : this.readSignIn(env, signal, owner)
+    if (retried || !unanswered(signIn.result)) return signIn
+    seen.unanswered = true
+    return this.readSignIn(env, signal, owner)
   }
   private probedSubject(env: NodeJS.ProcessEnv, result: Extract<AuthProbe, { kind: 'signed_in' }>): string | undefined {
     return this.dependencies.probe ? this.accountSubject(env) : result.account?.subject
@@ -3967,25 +3971,38 @@ export class ClaudeSubscriptionProviderService {
     let lockedSettingsFolder: string | undefined
     try {
       const owner = !locked || locked.ownerEntry === true
-      const signIn = await this.turnSignIn(input.threadId, since, env, controller.signal, owner, !locked)
-      if (signIn.result.kind !== 'signed_in') {
-        // A check that gave no answer says what happened, not that the user is signed out. Nothing reached Claude Code,
-        // so the saved session holds what it held: its fingerprint goes back and the next turn may continue it.
-        const unconfirmed = unanswered(signIn.result)
-        if (unconfirmed && stored && savedHistoryKey !== undefined && this.settings.sessions?.[input.threadId] === stored && stored.historyKey === undefined) {
+      /**
+       * A turn whose sign-in check gave no answer ends before anything reaches Claude Code, refused or stopped during the
+       * retry. The saved session holds what it held: its fingerprint goes back and the next turn may continue it. Mousse
+       * keeps the message in the transcript and the adapter reports the boundary it leaves (`commitFailed`,
+       * `commitInterrupted`): the kept process, which never saw it, continues from there, as after a refused change,
+       * only when the history before it is what the process holds. An undo or an edit stays refused.
+       */
+      const keepUnsentBoundary = () => {
+        if (stored && savedHistoryKey !== undefined && this.settings.sessions?.[input.threadId] === stored && stored.historyKey === undefined) {
           stored.historyKey = savedHistoryKey
           this.save()
         }
-        if (unconfirmed && !input.continuation) {
-          // Mousse keeps the refused message in the transcript and the adapter reports the boundary it leaves
-          // (`commitFailed`): the kept process, which never saw it, continues from there, as after a refused change.
-          // Only when the history before it is what the process holds: an undo or an edit stays refused.
-          const kept = this.live.get(input.threadId)
-          const historyHeld =
-            (savedHistoryKey !== undefined && savedHistoryKey === historyNow && stored?.sessionId === kept?.sessionId) ||
-            (kept?.meta.expectedKey !== undefined && kept.meta.expectedKey === historyNow)
-          if (kept && !kept.dead && historyHeld) kept.meta.pushedFailed = true
-        }
+        if (input.continuation) return
+        const kept = this.live.get(input.threadId)
+        const historyHeld =
+          (savedHistoryKey !== undefined && savedHistoryKey === historyNow && stored?.sessionId === kept?.sessionId) ||
+          (kept?.meta.expectedKey !== undefined && kept.meta.expectedKey === historyNow)
+        if (kept && !kept.dead && historyHeld) kept.meta.pushedFailed = true
+      }
+      const seen = { unanswered: false }
+      let signIn: Awaited<ReturnType<ClaudeSubscriptionProviderService['turnSignIn']>>
+      try {
+        signIn = await this.turnSignIn(input.threadId, since, env, controller.signal, owner, !locked, seen)
+      } catch (error) {
+        // Stopped during the retry of a check that gave no answer: nothing was sent either.
+        if (seen.unanswered && controller.signal.aborted) keepUnsentBoundary()
+        throw error
+      }
+      if (signIn.result.kind !== 'signed_in') {
+        // A check that gave no answer says what happened, not that the user is signed out.
+        const unconfirmed = unanswered(signIn.result)
+        if (unconfirmed) keepUnsentBoundary()
         const message = unconfirmed ? `${signIn.result.message} Mousse could not confirm the sign-in, so nothing was sent. Try again in a moment.` : signIn.result.message
         throw new AppError({ code: 'claude_subscription_sign_in_required', message, errorInfo: { category: 'unavailable', retryable: false } })
       }
