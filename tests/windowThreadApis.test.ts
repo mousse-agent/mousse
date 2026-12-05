@@ -34,7 +34,8 @@ const electron = vi.hoisted(() => ({
   temp: ''
 }))
 
-const sender = { id: 1, isDestroyed: () => false, mainFrame: {} }
+// A window that stays open: what main listens for on it (closing, navigating) never happens.
+const sender = { id: 1, isDestroyed: () => false, mainFrame: {}, on() {}, once() {} }
 vi.mock('electron', () => ({
   ipcMain: { handle: (channel: string, handler: Handler) => { electron.handlers.set(channel, handler) }, removeHandler() {}, removeAllListeners() {}, on() {} },
   ipcRenderer: {
