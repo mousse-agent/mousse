@@ -6951,6 +6951,8 @@ html[data-theme='high-contrast'] .composer-input::placeholder {
 /* A file a reply of another computer's thread hands over, opened read-only from its chip. */
 .handed-file-viewer-state { margin: 0 0 12px; color: var(--text-secondary); font-size: 12.5px; }
 .handed-file-viewer-image { display: block; max-width: 100%; max-height: 70vh; margin: 0 auto; object-fit: contain; }
+/* Its text as the Files panel shows it (code, or rendered Markdown), in a box the editor fills. */
+.handed-file-viewer-text { display: flex; flex-direction: column; height: min(70vh, 640px); min-height: 0; }
 
 /* The private card an agent's secret request puts above the composer (#595); it shares the question card's surface. */
 .secret-request-meta {

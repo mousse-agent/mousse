@@ -1116,11 +1116,14 @@ export class ScheduledJobStore {
    * Keep clears the end of an automation an agent added. One that ended because its time ran out starts again on
    * its schedule; a finished one-time job stays finished. A job a person made has no end and is refused.
    */
-  keepJob(id: string): ScheduledJob | null {
+  keepJob(id: string, options: { beforeRestart?: (job: ScheduledJob) => void } = {}): ScheduledJob | null {
     return withFileLock(join(this.homeDir, 'scheduled', '.jobs.lock'), () => {
       const job = this.getJob(id)
       if (!job) return null
       if (!job.createdBy) throw new Error('Only an automation an agent added has an end to remove.')
+      // An enabled job whose end has passed runs again once it has none: `beforeRestart` may refuse that, decided on the
+      // job as stored now, under the same lock as the change. Moving an end that has not come is only a date.
+      if (job.enabled && isExpired(job) && !(job.state === 'completed' && job.schedule.kind === 'once')) options.beforeRestart?.(job)
       return this.updateJob(id, { expiresAt: undefined })
     })
   }

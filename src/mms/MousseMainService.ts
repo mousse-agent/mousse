@@ -59,6 +59,7 @@ import { registerSpeechHostMethods } from './speech/registerSpeechHostMethods'
 import { registerSpeechRemoteMethods } from './speech/registerSpeechRemoteMethods'
 import { registerNetEngineBrowserProxy, registerNetEngineMethods, registerNetEngineSshServe } from './netEngine/registerMethods'
 import { SshRemote } from './netEngine/ssh/remote'
+import { refuseAboveDeviceLimit } from './scheduled/deviceLimit'
 
 export type { MmsOptions } from './MmsOptions'
 
@@ -377,8 +378,11 @@ export class MousseMainService extends MmsProfileServices {
       const services = await profile(profileId)
       return {
         index: (viewer, signal) => viewer === 'window' ? services.automationIndexForWindow(signal) : viewer === 'computer' ? services.automationIndexForComputer() : services.automationIndex(),
-        keep: (jobId) => services.scheduled.keepJob(jobId),
-        resend: (jobId, occurrenceId) => services.scheduled.resendWebhook(jobId, occurrenceId),
+        keep: (jobId, limit) => services.scheduled.keepJob(jobId, { beforeRestart: (job) => refuseAboveDeviceLimit(services, limit, job) }),
+        resend: (jobId, occurrenceId, limit) => {
+          refuseAboveDeviceLimit(services, limit, services.scheduled.getJob(jobId))
+          return services.scheduled.resendWebhook(jobId, occurrenceId)
+        },
         keys: services.automationKeys,
         drafts: {
           turnOn: (draftId) => services.automationDrafts.turnOn(draftId),
@@ -391,10 +395,10 @@ export class MousseMainService extends MmsProfileServices {
         managerThread: (projectId) => services.automationManagerThread(projectId),
         managerTurn: (runId) => services.automationManagerTurn(runId),
         inbox: {
-          list: () => services.automationInbox(),
-          counts: () => services.automationInboxCounts(),
+          list: (viewer, signal) => viewer === 'window' ? services.automationInboxForWindow(signal) : viewer === 'computer' ? services.automationInboxForComputer() : services.automationInbox(),
+          counts: (viewer, signal) => viewer === 'window' ? services.automationInboxCountsForWindow(signal) : viewer === 'computer' ? services.automationInboxCountsForComputer() : services.automationInboxCounts(),
           resolve: (runId) => services.automationRuns?.resolve(runId) ?? 0,
-          undo: () => services.automationRuns?.undo(),
+          undo: (runId, forComputer) => services.automationRuns?.undo({ ...(runId ? { runId } : {}), ...(forComputer ? { only: (run: string) => services.inboxRunShared(run) } : {}) }),
           calibrate: (runId, kind) => {
             if (!services.automationRuns) throw new Error('The automations inbox is not available in this profile.')
             return services.automationRuns.calibrate(runId, kind)

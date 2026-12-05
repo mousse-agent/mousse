@@ -244,6 +244,26 @@ describe('a bot uses what a thread\'s agent can', () => {
       }
     })
 
+    it('reads the Git status and a diff of a thread on another computer there, by its qualified id (#2202)', async () => {
+      const node = 'nod_7xwp4dj8cje2ccefp29rcjnxs4'
+      const target = { ok: true as const, node, remoteThreadId: 't1', computer: 'Mac mini', threadId: `${node}:t1` }
+      const remoteThreads = {
+        reach: vi.fn(() => target),
+        gitStatus: vi.fn(async () => ({ isRepo: true, branch: 'main', ahead: 0, behind: 0, changes: [{ path: 'notes.txt', status: 'modified', staged: false }] })),
+        gitDiff: vi.fn(async () => '-one\n+two\n')
+      } as unknown as RemoteThreadsHost
+      const gitFolderOf = vi.fn(() => undefined)
+      const { call } = await world({ host: { projectGit: true, gitFolderOf, remoteThreads } })
+      const status = await call('git_status', { threadId: `${node}:t1` })
+      expect(status.error, status.text).toBe(false)
+      expect(status.text).toContain('notes.txt')
+      expect(status.text).toContain('Mac mini')
+      expect(await call('git_diff', { threadId: `${node}:t1`, path: 'notes.txt' })).toMatchObject({ error: false, text: expect.stringContaining('+two') })
+      expect(remoteThreads.reach).toHaveBeenCalledWith('work', `${node}:t1`)
+      expect(remoteThreads.gitDiff).toHaveBeenCalledWith(target, 'notes.txt', false)
+      expect(gitFolderOf).not.toHaveBeenCalled()
+    })
+
     it('reaches a computer that lets agents work there, and what it reads there is framed as data', async () => {
       const remoteThreads = {
         computerFor: vi.fn(() => ({ ok: true as const, node: 'n2', computer: 'Mac mini', status: 'online' as const })),

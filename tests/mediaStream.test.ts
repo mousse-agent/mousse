@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
+  MEDIA_STALLED_MS,
   MediaStreamRegistry,
   MOUSSE_MEDIA_SCHEME,
   parseByteRange
@@ -159,6 +160,26 @@ describe('MediaStreamRegistry', () => {
     expect(registry.size).toBe(1)
   })
 
+  it('tells each stream once when it is let go: released, its window gone, or pushed out by newer ones', () => {
+    const registry = new MediaStreamRegistry(16)
+    const entry = (senderId: number, onRelease: () => void) => ({
+      senderId, profileId: 'profile-a', mimeType: 'video/mp4', size: 1, onRelease,
+      readPiece: async () => ({ mimeType: 'video/mp4', size: 1, data: '' })
+    })
+    const released = vi.fn()
+    const gone = vi.fn()
+    const pushed = vi.fn()
+    const { url } = registry.register(entry(1, released))
+    registry.register(entry(2, gone))
+    registry.release(url)
+    registry.release(url)
+    registry.releaseForSender(2)
+    const { url: oldest } = registry.register(entry(3, pushed))
+    for (let index = 0; index < 64; index++) registry.register(entry(3, () => undefined))
+    expect([released.mock.calls.length, gone.mock.calls.length, pushed.mock.calls.length]).toEqual([1, 1, 1])
+    expect(registry.release(oldest)).toBe(false)
+  })
+
   it('keeps playing videos available when thumbnail reads reach capacity', async () => {
     const registry = new MediaStreamRegistry(8)
     const payload = makePayload(8)
@@ -172,6 +193,43 @@ describe('MediaStreamRegistry', () => {
     expect((await registry.handleRequest(new Request(opened, { method: 'HEAD' }))).status).toBe(200)
     expect((await registry.handleRequest(new Request(playing, { method: 'HEAD' }))).status).toBe(200)
     expect((await registry.handleRequest(new Request(thumbnail, { method: 'HEAD' }))).status).toBe(404)
+  })
+
+  it('at the limit pushes out the video used longest ago, never one a player is reading', async () => {
+    const registry = new MediaStreamRegistry(4)
+    const payload = makePayload(64)
+    const status = async (url: string) => (await registry.handleRequest(new Request(url, { method: 'HEAD' }))).status
+    const urls = Array.from({ length: 64 }, () => registerBuffer(registry, payload).url)
+    // A player reads the first; every other one is asked for after it, the second one last.
+    const playing = (await registry.handleRequest(new Request(urls[0]))).body!.getReader()
+    await playing.read()
+    for (const url of [...urls.slice(2), urls[1]]) await status(url)
+
+    registerBuffer(registry, payload)
+    expect(await Promise.all([urls[0], urls[1], urls[2], urls[3]].map(status))).toEqual([200, 200, 404, 200])
+    expect((await playing.read()).done).toBe(false)
+  })
+
+  it('opens no new video when every open one is being read, until one stops moving on', async () => {
+    let now = 0
+    const registry = new MediaStreamRegistry(4, () => now)
+    const payload = makePayload(64)
+    const players = []
+    for (let index = 0; index < 64; index++) {
+      const { url } = registerBuffer(registry, payload)
+      const player = (await registry.handleRequest(new Request(url))).body!.getReader()
+      await player.read()
+      players.push(player)
+    }
+    expect(() => registerBuffer(registry, payload)).toThrow('Too many videos are playing')
+    // One player let go: its stream can be pushed out again.
+    await players[0].cancel()
+    const { url } = registerBuffer(registry, payload)
+    await (await registry.handleRequest(new Request(url))).body!.getReader().read()
+    expect(() => registerBuffer(registry, payload)).toThrow('Too many videos are playing')
+    // The rest sent nothing for a while (paused players keep their responses open): the oldest is pushed out.
+    now += MEDIA_STALLED_MS
+    expect(() => registerBuffer(registry, payload)).not.toThrow()
   })
 
   it('returns 200 with empty body for a 0-byte video file', async () => {

@@ -11,8 +11,8 @@ import { threadAttachmentsRoot } from '../../../../src/mms/bridge/routed/threadF
 import type { RoutedStaging } from '../../../../src/mms/bridge/routed/staging'
 import { DomainRpcError } from '../../../../src/mms/protocol/domainRegistry'
 import { attachedFilesIn } from '../../../../src/shared/attachedFilesMarker'
-import { routedNetMethod, routedVersions } from '../../../../src/shared/bridge/routed'
-import { THREAD_FILES_MAX_BYTES } from '../../../../src/shared/bridge/threadFiles'
+import { ROUTED_SEND_STEER_SINCE, routedNetMethod, routedVersions } from '../../../../src/shared/bridge/routed'
+import { ROUTED_VIDEO_FILES_SINCE, THREAD_FILES_MAX_BYTES } from '../../../../src/shared/bridge/threadFiles'
 import { newId, type NodeId } from '../../../../src/shared/net'
 import { cleanup } from '../hub/fixture'
 import { routedOwner } from './routedFixture'
@@ -79,6 +79,17 @@ describe('a paired device sends documents to a thread', () => {
     const page = await call('thread.attachedFile', { threadId: t.id, path: named[0]!.path })
     expect(page).toMatchObject({ ok: true, result: { name: 'contract.pdf', mime: 'application/pdf', size: PDF.length, offset: 0 } })
     expect(Buffer.from((page as { result: { dataB64: string } }).result.dataB64, 'base64').equals(PDF)).toBe(true)
+  }, 60_000)
+
+  it('a short screen recording lands in the thread’s folder and the message names it', async () => {
+    const { call, t, send, folder } = await owner()
+    const recording = Buffer.concat([Buffer.from('000000186674797071742020000000007174202069736f6d', 'hex'), Buffer.from('00000048', 'hex'), Buffer.from('mdat'), Buffer.alloc(64, 9)])
+    const reply = await call('orchestrator.send', { threadId: t.id, content: 'This is the bug', files: [{ name: 'Screen Recording.mov', data: b64(recording) }], clientRequestId: 'c-video' })
+    expect(reply).toMatchObject({ ok: true })
+    const named = attachedFilesIn(send.mock.calls[0]![0] as unknown as string)
+    expect(named.map((entry) => entry.name)).toEqual(['Screen Recording.mov'])
+    expect(kept(folder)).toHaveLength(1)
+    expect(readFileSync(named[0]!.path!).equals(recording)).toBe(true)
   }, 60_000)
 
   it('a message waiting in the queue takes files too', async () => {
@@ -177,6 +188,8 @@ describe('a paired device sends documents to a thread', () => {
   }, 120_000)
 
   it('is advertised: the send and queue rows that take files, the read, and what a message may carry', async () => {
-    expect(routedVersions()).toMatchObject({ 'orchestrator.send': 11, 'queue.enqueue': 4, 'thread.attachedFile': 1 })
+    // Version 12 and 5 take videos in `files`, so a sender offers one only to an owner at these versions or later.
+    expect(ROUTED_VIDEO_FILES_SINCE).toEqual({ 'orchestrator.send': 12, 'queue.enqueue': 5 })
+    expect(routedVersions()).toMatchObject({ 'orchestrator.send': ROUTED_SEND_STEER_SINCE, 'queue.enqueue': 5, 'thread.attachedFile': 1 })
   })
 })

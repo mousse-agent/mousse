@@ -10,6 +10,9 @@ import { describeQuestionAnswers } from './questionAnswers'
 import type { OpenQuestionCloseReason } from '../run/OpenQuestions'
 import { latestReplyPreview } from '../../shared/threadPreview'
 import type { SecretToolHost } from '../run/mcp/appTools/secrets'
+import { readTerminals } from '../run/mcp/appTools/terminals'
+import { runScheduleTool, type JobCaller } from '../run/mcp/appTools/schedules'
+import type { TerminalReadHost } from '../run/mcp/appTools/host'
 import { maskedCopy, maskInPlace, type SecretMasker } from '../secrets/secretMasking'
 import { admittedSelection, modelChangeNote, previousTurnModel, turnMarker, turnMarkerText } from './contextHandoff'
 import { GOAL_SOURCE, ThreadGoals, type GoalTurn } from './threadGoals'
@@ -174,12 +177,15 @@ import { taskCheckpoint } from '../run/delegation/checkpoint'
 import { remoteSubagentPreamble, subagentPreamble, withoutSubagentPreamble } from '../run/delegation/guidance'
 import { parseQualifiedId, qualifyId } from '../../shared/threadRef'
 import { RemoteThreadLaunches, type RemoteLaunchOutcome } from './RemoteThreadLaunches'
-import { COMPUTERS_UNREADABLE, RemoteLaunchedThreads, RemoteThreadRefusal } from './RemoteLaunchedThreads'
+import { COMPUTERS_UNREADABLE, RemoteLaunchedThreads, RemoteThreadRefusal, type RemoteTarget, type RemoteUncertain } from './RemoteLaunchedThreads'
 import { notUsedMessage } from '../../shared/bridge/computerErrors'
 import { RemoteHeldSends } from './remoteHeldSends'
 import { ROUTED_AGENT_BOT_SINCE, ROUTED_AGENT_THREAD_MODEL_SINCE, type RoutedAgentBot, type RoutedAgentMark } from '../../shared/bridge/routed'
 import { lookFields, normalizeBotLook, type BotLook } from '../../shared/bots/personal/look'
 import { REMOTE_THREAD_COMMAND, remoteThreadFingerprint, remoteThreadRefusal } from './remoteThreadRequest'
+
+/** The run-store receipt kind of an agent's `thread_fork` on another computer: its key, kept before the call is sent. */
+const REMOTE_FORK_COMMAND = 'remote_thread_fork'
 import type { RemoteLaunchRecord } from '../run/delegation/remoteLaunches'
 import { RemoteSubagents } from './RemoteSubagents'
 import { RunTimeLimits } from './RunTimeLimits'
@@ -966,7 +972,7 @@ const SUBAGENT_ANSWER_RECEIPT = 'answer_subagent:'
 
 /** The tools with which the owner's bot acts on their threads ("use your threads"), as `botSenderOf` holds them. */
 type BotThreadActTool =
-  | 'thread_create' | 'thread_send' | 'thread_stop' | 'thread_archive' | 'thread_update'
+  | 'thread_create' | 'thread_send' | 'thread_stop' | 'thread_archive' | 'thread_update' | 'thread_fork'
   | 'queue_enqueue' | 'queue_update' | 'approval_respond'
 
 /** The queue tool a queue command came from: every change but an enqueue is one `op` of `queue_update`. */
@@ -1635,6 +1641,98 @@ export class OrchestratorService extends EventEmitter {
    */
   maskThreadMessages(threadId: string, messages: readonly ChatMessage[]): void {
     this.maskThreadSecrets(threadId, messages)
+  }
+
+  /**
+   * A schedule tool an agent on another computer runs on this profile's jobs (a marked `scheduled.*` call,
+   * `remoteAgent.ts`): this computer's own schedule tools, with the rules an agent here has. Its jobs are filed under its
+   * thread there (qualified) and record that computer (`createdBy.node`); each runs no wider than `mode`, the sender's
+   * mode narrowed to the limit this computer set for its device. It sees only the jobs this computer shares with that
+   * computer (`shares`), and a job it starts is checked first (`checkStart`). A new job needs the call's clientRequestId
+   * (the calling computer always sends one, its tool call's id when the agent gave none), so two creates never read as
+   * one. A refusal is thrown with the tool's own words.
+   */
+  async scheduleForRemoteAgent(
+    tool: string,
+    args: Record<string, unknown>,
+    from: {
+      node: string
+      mark: RoutedAgentMark
+      mode: PermissionMode
+      actor: AgentActor
+      checkThread: (threadId: string, why: 'bind' | 'run') => void
+      shares: (job: ScheduledJob) => boolean
+      checkStart: (job: ScheduledJob) => void
+    }
+  ): Promise<unknown> {
+    const owner = qualifyId(from.node, from.mark.thread)
+    const caller: JobCaller = {
+      owner,
+      threadId: owner,
+      runId: from.mark.run,
+      bot: false,
+      node: from.node,
+      private: false,
+      limits: () => ({ permissionCeiling: from.mode }),
+      checkThread: from.checkThread,
+      shares: from.shares,
+      checkStart: from.checkStart,
+      record: () => undefined,
+      actor: from.actor,
+      requestId: (given) => {
+        if (typeof given.clientRequestId === 'string' && given.clientRequestId) return given.clientRequestId
+        // A removal is keyed by its job; a new job has nothing of its own to key on.
+        if (typeof given.jobId === 'string' && given.jobId) return `${from.mark.run}:${given.jobId}`
+        throw new Error('clientRequestId is required for a job made from another computer.')
+      }
+    }
+    this.scheduleToolHost ??= this.mcpToolHost()
+    let outcome: Awaited<ReturnType<typeof runScheduleTool>>
+    try {
+      outcome = await runScheduleTool(this.scheduleToolHost, this.requireRunEngine(), tool, args, caller)
+    } catch (error) {
+      if (error instanceof DomainRpcError) throw error
+      throw new DomainRpcError('job_refused', error instanceof Error ? error.message : String(error))
+    }
+    if (outcome.isError) throw new DomainRpcError('job_refused', outcome.text)
+    return JSON.parse(outcome.text) as unknown
+  }
+  private scheduleToolHost?: AppToolHost
+
+  /** The threads' terminals as `terminal_read` reads them: from memory, with the store's secrets hidden. */
+  private terminalReadHost(): TerminalReadHost {
+    return {
+      list: (threadId) => this.ptyManager.terminalsOf(threadId),
+      output: (ptyId) => this.ptyManager.terminalOutput(ptyId),
+      mask: (text, threadId) => this.storeMasker?.(threadId)?.(text) ?? text
+    }
+  }
+
+  /**
+   * `terminal_read` of a thread here for an agent on another computer (`pty.agentRead`): the same list and page the tool
+   * returns here, with this profile's secrets hidden before it leaves. `isError`: no such terminal (the read lists them).
+   * A wrong argument throws what the agent should fix. The secrets are also read strictly (`SecretVault.strictMasker`):
+   * a secret file that can't be read or parsed refuses the read (`secrets_unreadable`), where the store masker would
+   * read it as empty and send the output with nothing hidden.
+   */
+  agentTerminalRead(threadId: string, args: { terminalId?: unknown; lines?: unknown; before?: unknown }): { read: Record<string, unknown>; isError?: true } {
+    let strict: SecretMasker | undefined
+    try {
+      strict = this.strictSecretMasker?.([threadId])
+    } catch {
+      throw new DomainRpcError('secrets_unreadable', 'This computer can\'t check its saved secrets right now, so it won\'t send its terminal output.')
+    }
+    const host = this.terminalReadHost()
+    const outcome = readTerminals(strict ? { ...host, mask: (text, id) => strict(host.mask(text, id)) } : host, threadId, args)
+    let read: unknown
+    try {
+      read = JSON.parse(outcome.text)
+    } catch {
+      read = undefined
+    }
+    // Masking keeps the JSON whole; should a value ever break it, the masked text still answers, as one field.
+    const value = read && typeof read === 'object' && !Array.isArray(read) ? read as Record<string, unknown> : { threadId, text: outcome.text }
+    return { read: value, ...(outcome.isError ? { isError: true as const } : {}) }
   }
 
   /** Masks every secret the thread may use in the messages, in place (their objects stay the same). */
@@ -5493,11 +5591,7 @@ export class OrchestratorService extends EventEmitter {
       bugReports: () => this.bugReports,
       threadName: (threadId) => this.threadStore?.getThread(threadId)?.name ?? undefined,
       // The thread's terminals, read from memory: no lease, nothing written to them (`terminal_read`).
-      terminals: () => ({
-        list: (threadId) => this.ptyManager.terminalsOf(threadId),
-        output: (ptyId) => this.ptyManager.terminalOutput(ptyId),
-        mask: (text, threadId) => this.storeMasker?.(threadId)?.(text) ?? text
-      }),
+      terminals: () => this.terminalReadHost(),
       tasks: (threadId) => (threadId ? this.getTasksForThread(threadId) : null),
       goals: {
         working: (threadId) => this.goals.goalTurnWanted(threadId),
@@ -7112,6 +7206,8 @@ export class OrchestratorService extends EventEmitter {
       events: (target, page) => service.events(target, page),
       messages: (target, page) => service.messages(target, page),
       summary: (target) => service.summary(target),
+      gitStatus: (target) => service.gitStatus(target),
+      gitDiff: (target, path, staged) => service.gitDiff(target, path, staged),
       wait: (target, request) => service.follow(target, { ...request, known: Boolean(target.record) }),
       send: async (target, input, options) => {
         const mark = this.remoteAgentMark(options.actor, true, 'thread_send', options.clientRequestId)
@@ -7131,8 +7227,72 @@ export class OrchestratorService extends EventEmitter {
       },
       steer: (target, runId, text, options) => service.steer(target, runId, text, { clientRequestId: options.clientRequestId, mark: this.remoteAgentMark(options.actor, true, 'thread_send') }),
       interrupt: (target, runId, options) => service.interrupt(target, runId, { clientRequestId: options.clientRequestId, mark: this.remoteAgentMark(options.actor, false, 'thread_stop') }),
-      archive: (target, archived, options) => service.archive(target, archived, { idem: options.idem, mark: this.remoteAgentMark(options.actor, false, 'thread_archive') })
+      schedules: (target, method, params, options) => service.schedule(target, method, params, { mark: this.remoteAgentMark(options.actor, false, 'thread_update'), ...(options.idem ? { idem: options.idem } : {}) }),
+      archive: (target, archived, options) => service.archive(target, archived, { idem: options.idem, mark: this.remoteAgentMark(options.actor, false, 'thread_archive') }),
+      terminals: (target, args) => service.terminals(target, args),
+      fork: (target, input, options) => this.forkRemoteThreadAsAgent(service, target, input, options)
     }
+  }
+
+  /**
+   * `thread_fork` of a thread on another computer: that computer forks it for this agent (`RemoteLaunchedThreads.fork`),
+   * and the fork is recorded here as a thread the caller launched there, as a `thread_create` thread there is, so the
+   * caller reads, waits on and messages it as its own and a Stop of the caller reaches it.
+   *
+   * One key per request, reserved before anything is sent: a receipt keeps the computer, the source thread there, the
+   * fork's arguments and the exact marked request (its run, title, hops and mode). A retry, from a later run too, sends
+   * that same request, so that computer answers it as the first (its routed ledger and its fork receipt); the same key
+   * for another computer, thread or arguments is refused. Before the fork is confirmed there is nothing a Stop could
+   * stop: a fork has no run until it gets a message, and this agent learns where to send one only from the answer.
+   */
+  private async forkRemoteThreadAsAgent(
+    service: RemoteLaunchedThreads,
+    target: RemoteTarget,
+    input: { atRunOrdinal?: number | 'latest_stable'; title?: string; seedFrom?: 'checkpoint' | 'current_head' },
+    options: { clientRequestId: string; actor: AgentActor }
+  ): Promise<{ status: 'done'; threadId: string; computer: string; transferId?: string; permissionMode?: string; replayed: boolean } | RemoteUncertain> {
+    const engine = this.requireRunEngine()
+    const key = options.clientRequestId
+    const fingerprint = JSON.stringify([target.node, target.remoteThreadId, input.atRunOrdinal ?? 'latest_stable', input.title ?? null, input.seedFrom ?? null])
+    const receipt = engine.store.getReceipt(key)
+    let mark: RoutedAgentMark
+    if (receipt) {
+      const kept = receipt.result as { fingerprint?: unknown; mark?: RoutedAgentMark } | null
+      if (receipt.commandKind !== REMOTE_FORK_COMMAND || receipt.threadId !== options.actor.threadId || kept?.fingerprint !== fingerprint || !kept.mark)
+        throw new McpToolError('mousse_conflict', `clientRequestId ${key} was already used for a different thread_fork call; use a new one for a different fork.`, { conflict: 'client_request_id_conflict' })
+      const stored = engine.remoteLaunches.get(key)
+      if (stored?.remoteThreadId) return { status: 'done', threadId: qualifyId(stored.node, stored.remoteThreadId), computer: stored.computerName, ...(stored.remoteMode ? { permissionMode: stored.remoteMode } : {}), replayed: true }
+      mark = kept.mark
+    } else {
+      const made = this.remoteAgentMark(options.actor, false, 'thread_fork', key)
+      mark = { thread: made.thread, run: made.run, title: made.title, hops: made.hops, mode: made.mode }
+      engine.store.putReceipt({ clientRequestId: key, threadId: options.actor.threadId, commandKind: REMOTE_FORK_COMMAND, status: 'accepted', result: { fingerprint, computer: target.node, mark }, createdAt: new Date().toISOString() })
+    }
+    const forked = await service.fork(target, { ...input, clientRequestId: key }, { idem: key, mark })
+    if (forked.status !== 'done') return forked
+    const remoteMode = isPermissionMode(forked.permissionMode) ? forked.permissionMode : null
+    engine.store.db.transaction(() => {
+      if (engine.remoteLaunches.get(key)) return
+      engine.remoteLaunches.create({
+        creationKey: key,
+        launcherThreadId: options.actor.threadId,
+        launcherRunId: options.actor.runId,
+        node: target.node,
+        computerName: target.computer,
+        title: input.title?.trim() || 'Fork',
+        // The fork's project there is its source's; this computer does not name it.
+        remoteProjectId: null,
+        worktree: false,
+        hidden: null,
+        instanceId: null,
+        model: null,
+        permissionMode: mark.mode as PermissionMode,
+        firstMessage: null,
+        mark
+      })
+      engine.remoteLaunches.update(key, { remoteThreadId: forked.remoteThreadId, state: 'launched', ...(remoteMode ? { remoteMode } : {}) })
+    })
+    return { status: 'done', threadId: qualifyId(target.node, forked.remoteThreadId), computer: target.computer, ...(forked.transferId ? { transferId: forked.transferId } : {}), ...(remoteMode ? { permissionMode: remoteMode } : {}), replayed: forked.replayed }
   }
 
   /**
@@ -9632,8 +9792,13 @@ export class OrchestratorService extends EventEmitter {
       timestamp: inherited.at(-1)?.timestamp ?? new Date().toISOString()
     }
     const starter = creation.startedBy && !sideChat ? { ...creation.startedBy, bot: this.forkStarterBot(creation.startedBy.threadId) } : undefined
+    // An agent on another computer made it: no wider than that agent may run here, narrowed from the mode the fork carries
+    // (the source's, under its lineage's ceiling), and that agent is its starter. Both are written with the thread.
+    const remote = creation.remoteAgent && !sideChat ? creation.remoteAgent : undefined
+    const remoteMode = remote ? narrowPermissionMode(remote.mode, this.requestedPermissionMode(creation.sourceThreadId)) : undefined
     const fork = this.threadStore.createThread(title, sourceThread.projectId, undefined, {
-      id: creation.threadId, modelOverride: override, permissionMode,
+      id: creation.threadId, modelOverride: override, permissionMode: remoteMode ?? permissionMode,
+      ...(remote ? { startedFrom: { node: remote.node, agent: { thread: remote.agent.thread, title: remote.agent.title, mode: remoteMode! } } } : {}),
       forkMessages: [...inherited.map(({ modelSelection: _model, ...message }) => message), marker],
       ...(sideFolder || sourceThread.worktreeEnabled === undefined ? {} : { worktreeEnabled: sourceThread.worktreeEnabled }),
       ...(sideChat ? {

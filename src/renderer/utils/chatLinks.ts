@@ -139,7 +139,7 @@ export function routeLink(href: string, context?: { threadId?: string; projectId
     return true
   }
   if (route.kind === 'bot') {
-    if (route.messageId) openBotMessage(route.botId, route.messageId)
+    if (route.messageId) void openBotMessage(route.botId, route.messageId)
     else void useChatsStore.getState().openBot(route.botId)
     return true
   }
@@ -169,7 +169,8 @@ export function routeLink(href: string, context?: { threadId?: string; projectId
     }
     const pullRequest = parseGitHubPullRequestUrl(route.url)
     if (pullRequest && typeof window !== 'undefined' && typeof window.mousse?.pullRequests?.view === 'function') {
-      openViewedPullRequest(pullRequest)
+      // A link in a thread of another computer is read there first, with that computer's GitHub login.
+      openViewedPullRequest(node && linkThreadId ? { ...pullRequest, threadId: linkThreadId } : pullRequest)
       return true
     }
     const tabId = store.addBrowserTab(store.activeThreadId)

@@ -5,6 +5,9 @@ import { cn } from "./utils/cn";
 import { FileAttachment } from "./input/file-attachment";
 import { ImageLightbox } from "./image-lightbox";
 import { MessageVideoModal, MessageVideoTile, promptVideos, type MessageVideoSource } from "./message-video";
+import { isRemoteAttachment } from "./remote-attachments";
+import { AttachedFileViewer } from "../../../components/handedFiles/HandedFileViewer";
+import { fileNameOf } from "../../../components/bots/imageSources";
 import { TranscriptThread } from "./thread-images";
 import { useImageGallery } from "./image-gallery";
 import { userMessageImages, userMessageImageTiles } from "./image-sources";
@@ -345,6 +348,7 @@ export const UserMessage = memo(function UserMessage({
 }: UserMessageProps) {
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
   const [videoPath, setVideoPath] = useState<string | null>(null);
+  const [attachedPath, setAttachedPath] = useState<string | null>(null);
   const transcriptThreadId = useContext(TranscriptThread);
   const threadId = useAppStore((state) => transcriptThreadId ?? state.activeThreadId);
   const gallery = useImageGallery();
@@ -392,6 +396,8 @@ export const UserMessage = memo(function UserMessage({
   const openImage = (i: number) => (gallery ? gallery.open(lightboxImages[i]!) : setLightboxIndex(i));
   const openFile = (path: string) => {
     if (videos.has(path)) setVideoPath(path);
+    // A file in the attachment folder of another computer's thread is outside its Files there: copied here and opened.
+    else if (isRemoteAttachment(threadId, path)) setAttachedPath(path);
     else openFileInPanel({ path, threadId: threadId ?? undefined });
   };
   const chipResolver = sentChipResolver(images, files, references, openImage, openFile);
@@ -482,6 +488,15 @@ export const UserMessage = memo(function UserMessage({
           video={selectedVideo}
           threadId={threadId}
           onClose={() => setVideoPath(null)}
+        />
+      )}
+      {attachedPath && threadId && (
+        <AttachedFileViewer
+          key={JSON.stringify([threadId, attachedPath])}
+          threadId={threadId}
+          path={attachedPath}
+          name={files.find(({ path }) => path === attachedPath)?.filename ?? fileNameOf(attachedPath)}
+          onClose={() => setAttachedPath(null)}
         />
       )}
       {references.length > 0 && (

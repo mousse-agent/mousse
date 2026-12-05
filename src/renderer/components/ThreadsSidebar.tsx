@@ -849,7 +849,7 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
   }, [pendingRows, listedInStore, storeActivity])
   const approvalThreads = useThreadsAwaitingApproval()
   // A delete storage cleanup could not finish puts its thread back in Archived; the person is told why.
-  useEffect(() => window.mousse.threads.onDeleteReturned?.(({ threadId, name, reason }) => {
+  useEffect(() => window.mousse.threads?.onDeleteReturned?.(({ threadId, name, reason }) => {
     forgetPendingDelete(threadId)
     showToast({ key: `delete-returned:${threadId}`, tone: 'error', title: name ? `Couldn't delete "${name}"` : "Couldn't delete a thread", message: `It's back in Archived. ${reason}` })
   }), [])
@@ -1984,7 +1984,7 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
     </section>
   )
 
-  /** "Group by status": the threads at work, under the list, in a section that starts closed. */
+  /** "Group by status": the threads at work, pinned under the list above Archived, in a section that starts closed. */
   const renderWorking = () => workingRows.length > 0 && (
     <section className={`threads-sidebar-working${workingOpen ? ' expanded' : ''}`} aria-label={`Working · ${workingRows.length}`}>
       <div className="threads-sidebar-heading">
@@ -1999,11 +1999,13 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
           <ChevronRight size={12} strokeWidth={2} className="threads-sidebar-working-chevron" aria-hidden="true" />
         </button>
       </div>
-      <Collapse open={workingOpen} id={`${tabsId}-working`} itemCount={workingRows.length} animate={sidebarAnimations && workingRows.length <= COLLAPSE_LONG_LIST}>
-        <div className="threads-sidebar-tree threads-sidebar-thread-feed">
-          {workingRows.map((thread) => renderThreadRow(thread, { root: true, layout: 'card' }))}
-        </div>
-      </Collapse>
+      <div className="threads-sidebar-working-scroll">
+        <Collapse open={workingOpen} id={`${tabsId}-working`} itemCount={workingRows.length} animate={sidebarAnimations && workingRows.length <= COLLAPSE_LONG_LIST}>
+          <div className="threads-sidebar-tree threads-sidebar-thread-feed">
+            {workingRows.map((thread) => renderThreadRow(thread, { root: true, layout: 'card' }))}
+          </div>
+        </Collapse>
+      </div>
     </section>
   )
 
@@ -2385,8 +2387,8 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
 
                     </button>
 
-                    {/* Its automations' runs that need the person, on this computer's projects in the group. */}
-                    <ProjectRunsDot name={project.name} projectIds={group.members.filter((member) => !member.node).map((member) => member.id)} />
+                    {/* Its automations' runs that need the person, on every computer's projects in the group. */}
+                    <ProjectRunsDot name={project.name} projectIds={group.members.map((member) => member.id)} />
 
                     <button
                       type="button"
@@ -2488,7 +2490,6 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
             )}
           </div>
         )}
-        {contentView === 'threads' && renderWorking()}
       </div>
 
       <div className="threads-sidebar-section threads-sidebar-section-chats" role="tabpanel" id={`${tabsId}-chats-panel`} aria-labelledby={`${tabsId}-chats-tab`} hidden={contentView !== 'chats'}>
@@ -2496,6 +2497,9 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
       </div>
 
       </div>
+
+      {/* Outside the scroll, so it stays in view however far the list is scrolled. */}
+      {contentView === 'threads' && renderWorking()}
 
       {/* The same footer under Projects and Threads: one "Archived" disclosure; the whole heading opens and closes it. */}
       <div ref={footerRef} className="threads-sidebar-footer" hidden={footerHidden}>

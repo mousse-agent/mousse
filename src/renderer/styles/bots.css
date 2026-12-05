@@ -20,6 +20,8 @@
 /* A bot of another computer: the computer's icon beside its name; faded while that computer is offline. */
 .bot-row-computer { flex: none; align-self: center; color: var(--text-secondary); }
 .bot-row[data-away] > * { opacity: 0.55; }
+/* Its computer's list could not be read just now: shown as last known. */
+.bot-row[data-stale] > * { opacity: 0.7; }
 /* Marks kept on this computer: pinned, muted, and hidden (shown by Filter → Show hidden, faded). */
 .bot-row-mark { flex: none; align-self: center; display: inline-flex; color: var(--text-secondary); }
 .bot-row[data-hidden] > * { opacity: 0.55; }
@@ -498,6 +500,9 @@ button.bot-image:focus-visible > img { opacity: 0.82; }
 .bot-picture.is-failed { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; padding: 8px; font-size: var(--bot-meta, 12.5px); color: var(--text-secondary); text-align: center; cursor: default; }
 .bot-picture.is-failed > span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .bot-picture-why { opacity: .75; }
+/* Retry in the box of a picture of another computer that could not be read. */
+.bot-picture-retry { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 7px; background: transparent; color: var(--text-secondary); cursor: pointer; }
+.bot-picture-retry:hover { background: var(--ui-hover); color: var(--text-primary); }
 .bot-carousel { max-width: 100%; border-radius: 12px; outline: none; }
 .bot-carousel-strip { position: relative; }
 .bot-carousel-strip.fades-after .bot-carousel-track { -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 40px), transparent); mask-image: linear-gradient(to right, #000 calc(100% - 40px), transparent); }
@@ -595,6 +600,16 @@ button.bot-image:focus-visible > img { opacity: 0.82; }
 .bot-new-step .bot-look-picker { margin-bottom: 0; }
 .chat-dialog .bot-new-step .bot-new-text { flex: 1; min-height: 76px; }
 .chat-dialog .bot-new-error { margin: auto 0 0; padding-top: 10px; }
+/* An unconfirmed create's summary: what was sent, read only, one row each, value on the right, cut to one line. */
+.bot-new-sent-summary { margin: 0; font-size: 12.5px; }
+.bot-new-sent-summary .bot-new-row { min-height: 30px; }
+.bot-new-sent-summary dt { color: var(--text-secondary); flex: none; }
+.bot-new-sent-summary dd { margin: 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-primary); }
+/* New bot's notes (an unconfirmed create, why Create bot waits, an error) sit together under the step, above its buttons. */
+.bot-new-notes { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; padding-top: 10px; }
+.bot-new-notes:empty { display: none; }
+.chat-dialog .bot-new-notes .bot-new-error { margin: 0; padding-top: 0; }
+.bot-new-notes .bot-ghost-button { margin-left: 8px; padding: 2px 9px; }
 /* Runs on: the computer, then the model rows (About's), stacked; with Advanced open they still fit the step's height. */
 .bot-new-runs-on-step { display: flex; flex-direction: column; gap: 4px; }
 .bot-new-runs-on { display: flex; flex-direction: column; gap: 4px; font-size: 12.5px; color: var(--text-secondary); }
@@ -704,6 +719,11 @@ html[data-theme] .app .bot-chat-pane::after { content: ''; position: absolute; i
 .bot-about-fold-body { padding: var(--space-8) 0 0; }
 .bot-about-fold-body > .bot-about-empty { padding: 0 var(--space-8); }
 .bot-about-memory { margin-top: var(--bot-about-gap); }
+/* About read only (a bot of another computer without Full bot access there): its instructions as text, then why. */
+.bot-about-read { margin-top: var(--space-12); }
+.bot-about-read .bot-about-fold-title { display: block; margin: 0 0 var(--space-4); }
+.bot-about-description { margin: 0; font-size: var(--settings-fs-small); line-height: 1.5; color: var(--text-primary); white-space: pre-wrap; overflow-wrap: anywhere; }
+.bot-about-why { margin-top: var(--space-12); }
 
 /* Rows on a section's surface: Settings' anatomy, tightened for a side panel. */
 .bot-about-surface { --settings-surface-x: var(--space-12); --settings-row-y: 10px; }
@@ -919,6 +939,9 @@ html[data-theme] .bot-sysinstr-dialog textarea.bot-sysinstr-field:focus { backgr
 .bot-thread-line:is(:hover, :focus-visible) { --tint: 19%; }
 .bot-thread-line[data-tone='idle']:is(:hover, :focus-visible) { --tint: 10%; }
 .bot-thread-line:is([data-tone='idle'], [data-tone='done'], [data-tone='failed']):not(:hover, :focus-visible) { opacity: .66; }
+/* On a computer this one can't reach: dimmed, and nothing to open; one not known yet opens nothing either. */
+.bot-thread-line[data-away] { --tint: 0%; opacity: .66; }
+.bot-thread-line[aria-disabled='true'] { cursor: default; }
 .bot-thread-top { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .bot-thread-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-primary); }
 .bot-thread-state { flex: none; display: inline-flex; align-items: center; gap: 4px; color: color-mix(in srgb, var(--tone) 72%, var(--text-primary)); }
@@ -1015,6 +1038,10 @@ html[data-theme='high-contrast'] .bot-conversation .chat-input-area.bot-input-ar
 .bot-file-image { display: block; max-width: 100%; border-radius: 10px; }
 .bot-file-state { margin: 0 0 10px; font-size: var(--bot-meta, 12.5px); color: var(--text-secondary); }
 .bot-file-state-pad { padding: 14px 18px; }
+/* A video fits the pane whole, never scrolled: its player's controls stay in view. */
+.bot-file-body.is-video { display: flex; flex-direction: column; overflow: hidden; }
+.bot-file-video { display: block; width: 100%; min-height: 0; max-height: 100%; object-fit: contain; border-radius: 10px; }
+.bot-file-video-failed { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
 .bot-file-text { font-size: 13.5px; }
 
 /* The composer's emoji: a small grid above the button. */

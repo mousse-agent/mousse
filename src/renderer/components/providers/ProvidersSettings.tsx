@@ -23,9 +23,10 @@ import {
   watchPendingSignIn
 } from '../../lib/providerSnapshots'
 import { ProvidersComputerContext, providersApi, useProvidersComputer } from '../../lib/providersComputer'
-import { useComputers } from '../../lib/computers'
+import { UNKNOWN_COMPUTER_NAME, useComputers } from '../../lib/computers'
+import { showToast } from '../ui/Toast'
 import { isLocalEntry, refreshLocalModels } from '../../lib/localModels'
-import { isComputer, worksOnThreads, type Device } from '../../lib/netDevices'
+import { providerComputers } from '../../lib/netDevices'
 import { takePendingAddProvider, takePendingProvider, takePendingProvidersComputer } from '../../lib/settingsNavigation'
 import { ComputerPicker } from '../settings/ComputerPicker'
 import { AddProviderDialog, type AddProviderHandlers } from './AddProviderDialog'
@@ -54,16 +55,6 @@ interface SignInSession {
   onEnd?: () => void
   /** Another computer started it without saying `remoteSignIn`: it runs an older Mousse. */
   olderComputer?: boolean
-}
-
-/**
- * The other computers whose providers this page can manage: computers of the user's list, not revoked, that work on
- * threads with this one (the `settings` grant the routed calls need).
- */
-export function providerComputers(devices: readonly Device[]): Array<{ node: string; name: string; online: boolean }> {
-  return devices
-    .filter((device) => !device.self && !device.revoked && isComputer(device) && worksOnThreads(device))
-    .map((device) => ({ node: device.node, name: device.name, online: device.state === 'open' }))
 }
 
 /** The catalog less the models hidden in Settings, as the pickers offer it. */
@@ -98,19 +89,31 @@ function apiRemoveHint(name: string, method: AddOptionMethod | undefined, retire
  * threads with this one. The page below acts on the chosen computer only.
  */
 export function ProvidersSettings(props: ProvidersSettingsProps) {
-  const { devices } = useComputers()
+  const { devices, byNode, loaded } = useComputers()
   const computers = providerComputers(devices)
   // The page opens on this computer each time, unless a chat that runs on another one asked for that one's; the choice
   // lasts while it is open.
   const [chosen, setChosen] = useState(() => takePendingProvidersComputer() ?? '')
-  // A computer that left the list (removed, revoked, no longer working on threads) falls back to this one.
+  // Whether `chosen` was asked for from elsewhere (a chat or bot of that computer) and not shown yet: such a computer
+  // missing from the list is never stood in for by this computer's page, which would change this computer instead.
+  const [asked, setAsked] = useState(() => chosen !== '')
+  // A computer picked here, or shown once, that left the list (removed, revoked, no longer working on threads) falls
+  // back to this one.
   const computer = chosen ? computers.find((entry) => entry.node === chosen) : undefined
   const node = computer?.node
+  const waiting = asked && !computer && !loaded
+  const missing = asked && !computer && loaded
+  const missingName = byNode[chosen]?.name ?? devices.find((device) => device.node === chosen)?.name ?? UNKNOWN_COMPUTER_NAME
+  useEffect(() => { if (asked && computer) setAsked(false) }, [asked, computer])
+  useEffect(() => {
+    if (missing) showToast({ key: 'providers-computer-missing', message: `Sign in on ${missingName}, in Settings → Providers there` })
+  }, [missing, missingName])
+  const pick = (value: string) => { setChosen(value); setAsked(false) }
   // Every other link into this page is about this computer's providers (a bot's Sign in, Usage's Reconnect, first-run
   // setup's Add key, Agents' provider links): it shows this computer again, whose page then takes what was asked for.
   useEffect(() => {
     const toThisComputer = (event: Event) => {
-      if (event.type !== 'mousse:settings-section' || (event as CustomEvent<unknown>).detail === 'providers') setChosen('')
+      if (event.type !== 'mousse:settings-section' || (event as CustomEvent<unknown>).detail === 'providers') { setChosen(''); setAsked(false) }
     }
     const types = ['mousse:settings-provider', 'mousse:settings-add-provider', 'mousse:settings-section']
     for (const type of types) window.addEventListener(type, toThisComputer)
@@ -119,7 +122,7 @@ export function ProvidersSettings(props: ProvidersSettingsProps) {
     const toComputer = (event: Event) => {
       takePendingProvidersComputer()
       const node = (event as CustomEvent<unknown>).detail
-      if (typeof node === 'string' && node) setChosen(node)
+      if (typeof node === 'string' && node) { setChosen(node); setAsked(true) }
     }
     window.addEventListener('mousse:settings-providers-computer', toComputer)
     return () => {
@@ -130,13 +133,23 @@ export function ProvidersSettings(props: ProvidersSettingsProps) {
   const menu = (
     <ComputerPicker
       value={node ?? ''}
-      onChange={setChosen}
+      onChange={pick}
       computers={computers.map((entry) => ({
         node: entry.node,
         name: entry.name,
         ...(entry.online ? {} : { note: 'offline', disabled: true })
       }))}
     />
+  )
+  // An asked-for computer this one doesn't list (yet): its name and the picker, never this computer's page.
+  if (waiting || missing) return (
+    <div className="prov-page">
+      <div className="prov-toolbar">
+        {missing && <button type="button" className="settings-btn" onClick={() => pick('')}>This device&apos;s providers</button>}
+        <span className="prov-toolbar-actions">{menu}</span>
+      </div>
+      {missing && <p className="prov-notice" role="status">{missingName} isn&apos;t available from here.</p>}
+    </div>
   )
   return (
     <ProvidersComputerContext.Provider value={node ? { node, name: computer!.name } : {}}>

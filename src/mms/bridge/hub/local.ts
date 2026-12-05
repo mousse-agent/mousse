@@ -78,7 +78,7 @@ export function validateBridgeHubLocal<M extends BridgeHubLocalMethod>(
     ],
     'bridge.hub.openProject': [['target', 'path'], ['options']],
     'bridge.hub.matchProject': [['target', 'roots'], ['remotes', 'options']],
-    'bridge.hub.composerOptions': [['target'], ['threadId', 'options']],
+    'bridge.hub.composerOptions': [['target'], ['threadId', 'projectId', 'options']],
     'bridge.hub.setModel': [['ref', 'model'], ['options']],
     'bridge.hub.stageAttachment': [
       ['target', 'upload', 'index', 'total', 'name', 'mimeType', 'data'],
@@ -129,7 +129,10 @@ export function validateBridgeHubLocal<M extends BridgeHubLocalMethod>(
   if (method === 'bridge.hub.composerOptions')
     validateHubParams(
       'composer.options',
-      row.threadId === undefined ? {} : { threadId: row.threadId }
+      {
+        ...(row.threadId === undefined ? {} : { threadId: row.threadId }),
+        ...(row.projectId === undefined ? {} : { projectId: row.projectId })
+      }
     )
   if (method === 'bridge.hub.setModel')
     validateHubParams('threads.setModel', { threadId: ref(row.ref).entityId, model: row.model })
@@ -185,7 +188,7 @@ export async function executeBridgeHubLocal(
     case 'bridge.hub.matchProject':
       return hub.matchProject(row.target, { roots: row.roots, remotes: row.remotes ?? [] }, row.options)
     case 'bridge.hub.composerOptions':
-      return hub.composerOptions(row.target, row.threadId, row.options)
+      return hub.composerOptions(row.target, { threadId: row.threadId, projectId: row.projectId }, row.options)
     case 'bridge.hub.setModel':
       return hub.setModel(row.ref, row.model, row.options)
     case 'bridge.hub.stageAttachment': {

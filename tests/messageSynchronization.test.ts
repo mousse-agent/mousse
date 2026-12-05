@@ -85,6 +85,28 @@ describe('renderer message synchronization', () => {
     expect(useAppStore.getState().messages.map((message) => message.id)).toEqual(['u-earlier', 'u-saved', 'optimistic:b'])
   })
 
+  it('shows a message with files sent to another computer once, when that computer saves it naming them by its paths', () => {
+    // Inputs: the saved copy (the same names, each with its path there), one with fewer files, one with other files of the
+    // same count, and a message sent here, whose copy already names its files by path.
+    const painted: ChatMessage = { id: 'optimistic:f', role: 'user', content: 'Read these\n\n[Attached files: report.pdf, a_b.txt]', timestamp: '2026-07-15T12:00:00.000Z' }
+    const kept = (id: string, list: string): ChatMessage => ({ id, role: 'user', content: `Read these\n\n[Attached files: ${list}]`, timestamp: '2026-07-15T12:00:02.000Z' })
+    const fewer = kept('u-fewer', 'report.pdf (/tmp/mousse-attachments/t-1/1a2b3c4d-report.pdf)')
+    const other = kept('u-other', 'old.pdf (/tmp/mousse-attachments/t-1/0a0b0c0d-old.pdf), a_b.txt (/tmp/mousse-attachments/t-1/0e0f0a0b-a_b.txt)')
+    const saved = kept('u-files', 'report.pdf (/tmp/mousse-attachments/t-1/1a2b3c4d-report.pdf), a_b.txt (/tmp/mousse-attachments/t-1/5e6f7a8b-a_b.txt)')
+    useAppStore.setState({ profileId: 'message-sync', activeThreadId: 'remote', openingThreadId: null, messages: [painted] })
+    useAppStore.getState().applyThreadView({ threadId: 'remote', messages: [fewer, other] })
+    expect(useAppStore.getState().messages.map((message) => message.id)).toEqual(['optimistic:f', 'u-fewer', 'u-other'])
+    useAppStore.getState().applyThreadView({ threadId: 'remote', messages: [fewer, other, saved] })
+    expect(useAppStore.getState().messages.map((message) => message.id)).toEqual(['u-fewer', 'u-other', 'u-files'])
+
+    // A copy that names its files by path (sent here) is replaced only by the same text.
+    const local: ChatMessage = { id: 'optimistic:l', role: 'user', content: 'Here\n\n[Attached files: a.md (/work/a.md)]', timestamp: '2026-07-15T12:01:00.000Z' }
+    const another: ChatMessage = { id: 'u-another', role: 'user', content: 'Here\n\n[Attached files: b.md (/work/b.md)]', timestamp: '2026-07-15T12:01:01.000Z' }
+    useAppStore.setState({ messages: [local] })
+    useAppStore.getState().applyThreadView({ threadId: 'remote', messages: [another] })
+    expect(useAppStore.getState().messages.map((message) => message.id)).toEqual(['optimistic:l', 'u-another'])
+  })
+
   it('does not shorten streaming text when a lagging snapshot arrives', () => {
     const live = { ...stopped, content: 'a much longer partial answer', incomplete: undefined, streaming: true }
     const stale = { ...live, content: 'a much' }

@@ -38,7 +38,7 @@ import {
 import { BrowserLoadErrorPage } from './browser/BrowserLoadErrorPage'
 import { isPrivateBrowserTab } from '../lib/localTabs'
 import { isPageLoadRejection, isShownLoadFailure, type BrowserLoadFailure } from './browser/browserLoadError'
-import { browserTabPartition } from '../../shared/browser/remoteTabs'
+import { browserTabPartition, tabLoopbackNode } from '../../shared/browser/remoteTabs'
 
 const BLANK_URL = 'about:blank'
 
@@ -484,7 +484,9 @@ function ProfileBrowserPanel({ profileId, active }: { profileId: string; active:
   const [cursorByTab, setCursorByTab] = useState<Record<string, BrowserAgentCursor>>({})
   const [browserBusy, setBrowserBusy] = useState(false)
   const [notice, setNotice] = useState<BrowserNoticeState | null>(null)
-  const [confirmClearCookies, setConfirmClearCookies] = useState(false)
+  // The tab's computer (`node`, undefined for this computer's session) as the confirmation opened: an agent may open
+  // another tab while it is asked, and confirming still clears the session the person saw.
+  const [confirmClearCookies, setConfirmClearCookies] = useState<{ node?: string } | null>(null)
   const setBrowserError = useCallback((error: unknown) => setNotice({ kind: 'error', text: browserErrorMessage(error) }), [])
   const activeControl = activeTab ? controlByTab[activeTab.id] : undefined
   const activity = browserTabActivity(activeControl)
@@ -804,11 +806,13 @@ function ProfileBrowserPanel({ profileId, active }: { profileId: string; active:
     reportBrowserActivity({ localTabId: activeTab.id, kind: 'pin', pin: 'address' })
   }
 
-  const clearBrowserData = async (what: 'cookies' | 'cache') => {
+  // A tab of a thread on another computer has its own session: clear that one (`node`), not this computer's.
+  const activeTabNode = () => (activeTab ? tabLoopbackNode(activeTab) : undefined)
+  const clearBrowserData = async (what: 'cookies' | 'cache', node: string | undefined) => {
     setNotice(null)
     try {
-      if (what === 'cookies') await window.mousse.browser.clearCookies()
-      else await window.mousse.browser.clearCache()
+      if (what === 'cookies') await window.mousse.browser.clearCookies(node)
+      else await window.mousse.browser.clearCache(node)
       setNotice({ kind: 'done', text: what === 'cookies' ? 'Cookies cleared' : 'Cache cleared' })
     } catch (error) {
       setNotice({ kind: 'error', text: `Couldn’t clear ${what}`, detail: browserErrorMessage(error) })
@@ -884,10 +888,10 @@ function ProfileBrowserPanel({ profileId, active }: { profileId: string; active:
                       <span className="browser-menu-label"><BrowserTab size={14} />Keep tab in every thread</span>{activeTab.ownerThreadId === null && <Check size={14} />}
                     </button>}
                     <div className="browser-menu-separator" />
-                    <button type="button" role="menuitem" onClick={() => { setMenuOpen(false); setConfirmClearCookies(true) }}>
+                    <button type="button" role="menuitem" onClick={() => { setMenuOpen(false); setConfirmClearCookies({ node: activeTabNode() }) }}>
                       <span className="browser-menu-label"><Cookie size={14} />Clear cookies…</span>
                     </button>
-                    <button type="button" role="menuitem" onClick={() => { setMenuOpen(false); void clearBrowserData('cache') }}>
+                    <button type="button" role="menuitem" onClick={() => { setMenuOpen(false); void clearBrowserData('cache', activeTabNode()) }}>
                       <span className="browser-menu-label"><Clean size={14} />Clear cache</span>
                     </button>
                   </div>
@@ -938,8 +942,8 @@ function ProfileBrowserPanel({ profileId, active }: { profileId: string; active:
         <FloatingPortal>
           <ClearCookiesDialog
             open
-            onCancel={() => setConfirmClearCookies(false)}
-            onConfirm={() => { setConfirmClearCookies(false); void clearBrowserData('cookies') }}
+            onCancel={() => setConfirmClearCookies(null)}
+            onConfirm={() => { setConfirmClearCookies(null); void clearBrowserData('cookies', confirmClearCookies.node) }}
           />
         </FloatingPortal>
       )}

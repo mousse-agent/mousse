@@ -119,18 +119,32 @@ A paired phone or computer with chat access can send documents with a thread
 message, not only pictures. `net.info` advertises it as `threadFiles`:
 `{ v: 1, maxFiles: 10, maxBytes: 18874368, extensions: [...] }`, with
 `routed["orchestrator.send"] >= 11` and `routed["queue.enqueue"] >= 4`.
+From `routed["orchestrator.send"] >= 12` and `routed["queue.enqueue"] >= 5`
+the files may also be short videos (`mp4`, `m4v`, `mov`, `webm`, `ogv`), within
+the same limits; there is no streaming. An older computer refuses a video as
+`file_unsupported`.
 The message carries `files: [{ name, data }]` (`data` is base64), inline or
 staged as one value on `routed.send.open` like `images`. Each file is checked by
 its extension and its first bytes (a PDF must start like a PDF, a `.txt` must be
-text, never SVG), written to the thread's attachment folder
+text, never SVG, an `.mp4` must start with an MP4 box that fits in the file, a
+`.webm` must have a WebM header), written to the thread's attachment folder
 (`<temp>/mousse-attachments/<threadId>/<unique>-<name>`, kept a week, as a
 file pasted into the composer here), and named in the message's
 `[Attached files: …]` line, so the thread's agent reads it as a file. Nothing
 opens or runs it. A refused message keeps no file; a device that may only read
-cannot send one.
+cannot send one. The desktop composer sends a remote thread's files this way
+(picked, pasted or dropped, and a long paste as a `.txt`), checking the types and
+the per-message limits when a file is attached. Before a send it asks this
+computer's service what the other computer takes (`computers.threadFiles`
+`{ node }` → `{ files, videos }`, from the versions it advertises): to one that
+lacks `files` a long paste goes in the message as text, and any other file, like a
+video to one without videos, is refused with "Update Mousse on <computer> to send
+it files." before any setting is applied or byte uploaded. An answer to a remote
+thread's question carries no files yet.
 
 `routed.thread.attachedFile` with `{ threadId, path, offset? }` reads a file
 in that folder back in 40 KiB pages (`name`, `mime`, `size`, `offset`,
-`dataB64`), for a device that can read the thread. Files the user picked from
-elsewhere on this computer are not served by it. Bot chats already take and
+`dataB64`, and `mtimeMs`, when the file was written), for a device that can
+read the thread. Files the user picked from elsewhere on this computer are not
+served by it. Bot chats already take and
 serve files on their own route (`bots.send.open`, `bots.chat.file`).

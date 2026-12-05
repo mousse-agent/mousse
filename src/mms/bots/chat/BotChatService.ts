@@ -18,6 +18,7 @@ import { isSpecialAsk } from '../../../shared/bots/personal/escalation'
 import { plainCards, type BotCard } from '../../../shared/bots/personal/cards'
 import { BOT_THREADS_PERMISSION, botGrantTool, withFullTrust } from '../../../shared/bots/personal/manifest'
 import type { BotOwnerTurn } from '../../../shared/bots/personal/definition'
+import type { BotRelayNews } from '../../../shared/bots/personal/botMessages'
 import type { PermissionMode } from '../../../shared/permissionMode'
 import type { BotMemoryEntry, BotMemoryForgetResult, BotMemoryListing } from '../../../shared/bots/personal/memory'
 import { MAX_BOT_CHAT_ATTACHMENT_BYTES, MAX_BOT_CHAT_PAGE, type BotAskAnswer, type BotChatAttachment, type BotComputerChoice, type BotImageUsage, type BotModelOption, type BotRunsOnChoices, type BotShownRows, type BotSystemInstructions, type BotWebPicturePiece } from '../../../shared/bots/personal/methods'
@@ -32,7 +33,7 @@ import type { ChatImageAttachment } from '../../../shared/types'
 import { BOT_CHAT_ATTACHMENT_TOOL } from '../../../shared/bots/personal/catalogue'
 import { botPickProviderOptions, type LlmProviderOption } from '../../../shared/settings'
 import { copyBotAttachments, removeBotAttachments, type SavedBotAttachment } from './attachments'
-import { BotEngineError, memoryLaneOf, type BotEngine } from '../activation/BotEngine'
+import { BotCreateModelRefused, BotEngineError, memoryLaneOf, type BotEngine } from '../activation/BotEngine'
 import type { BotMemoryAdmin } from '../seams'
 import type { BotQuestionRow, BotStore } from '../store/BotStore'
 import type { BotDeviceAccessStore } from '../definitions/BotDeviceAccessStore'
@@ -639,23 +640,30 @@ export class BotChatService {
       await this.engine.finishCreation(key)
       return { bot: this.summaryOf(created.botId) }
     }
+    // Every pick is checked here, before anything of the bot exists: one not offered now is `BotCreateModelRefused`.
     let slots: BotModelSlots = { ...UNPICKED_SLOTS }
     const picked = input.model?.trim() || undefined
     if (input.slots) {
       if (!BOT_MODEL_SLOT_KEYS.every((row) => isPinned(input.slots![row]))) throw new BotEngineError('invalid_params', 'Pick a model for Talk and for Work.')
       const options = await this.pickableOptions().catch(() => [])
       slots = { ...UNPICKED_SLOTS }
-      for (const row of BOT_MODEL_SLOT_KEYS) slots[row] = this.offeredPick(options, input.slots[row]!)
+      for (const row of BOT_MODEL_SLOT_KEYS) {
+        const option = offeredOption(options, input.slots[row]!)
+        if (!option) throw new BotCreateModelRefused(MODEL_UNAVAILABLE_TEXT)
+        slots[row] = stampedPick(option, input.slots[row]!.effort)
+      }
     } else if (picked) {
       const option = optionByName(picked, await this.pickableOptions().catch(() => []))
-      if (!option) throw new BotEngineError('model_unavailable', MODEL_UNAVAILABLE_TEXT)
+      if (!option) throw new BotCreateModelRefused(MODEL_UNAVAILABLE_TEXT)
       slots = slotsAllOn(stampedPick(option))
     }
     // The Images row (#1088), when New bot picked one: offered now, or the create is refused like a row's pick.
     let image: BotModelPick | undefined
     if (input.image) {
-      if (!this.options.images || !isPinned(input.image)) throw new BotEngineError('model_unavailable', MODEL_UNAVAILABLE_TEXT)
-      image = stampedImagePick(await this.options.images.options().catch(() => []), input.image)
+      const pick = input.image
+      const offered = this.options.images && isPinned(pick) ? await this.options.images.options().catch(() => []) : []
+      if (!offered.some((entry) => entry.instanceId === pick.instanceId && entry.model === pick.model)) throw new BotCreateModelRefused(MODEL_UNAVAILABLE_TEXT)
+      image = stampedImagePick(offered, pick)
     }
     const botId = `bot-${randomUUID().replaceAll('-', '').slice(0, 12)}`
     const named = given ? { name: given, chosen: true } : await this.nameFor(botId, description, slots.talk)
@@ -821,8 +829,16 @@ export class BotChatService {
    * `bots.botMessage.send` from another computer: a message from one of the owner's bots there to bot `botId` here
    * (`BotEngine.receiveBotMessage`), held to that computer's limit (`from`). Answered once the message is kept.
    */
-  async botMessageAccept(input: { botId: string; sender: { node: string; botId: string; name: string; chain: number }; message: string; messageId: string; since?: string; from: BotOwnerTurn }): Promise<{ replayed?: true }> {
-    return this.engine.receiveBotMessage({ botId: input.botId, from: input.sender, message: input.message, messageId: input.messageId, ...(input.since ? { since: input.since } : {}), device: input.from })
+  async botMessageAccept(input: { botId: string; sender: { node: string; botId: string; name: string; chain: number }; message: string; messageId: string; since?: string; from: BotOwnerTurn; origin?: 'webhook' | 'bot' }): Promise<{ replayed?: true }> {
+    return this.engine.receiveBotMessage({ botId: input.botId, from: input.sender, message: input.message, messageId: input.messageId, ...(input.since ? { since: input.since } : {}), device: input.from, ...(input.origin ? { origin: input.origin } : {}) })
+  }
+
+  /**
+   * `bots.botMessage.news` from another computer: the bot there that bot `botId` here messaged asked the owner or
+   * answered (`BotEngine.receiveRelayNews`). Answered once its turn is queued.
+   */
+  async botNewsAccept(input: { botId: string; from: { node: string; botId: string; name: string }; messageId: string; newsId: string; news: BotRelayNews }): Promise<{ replayed?: true }> {
+    return this.engine.receiveRelayNews(input)
   }
 
   /**

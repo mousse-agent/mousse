@@ -335,9 +335,10 @@ export interface ScheduledJob {
   heldTo?: ScheduledJobHeldTo
   /**
    * The thread and run of the agent that created the job; absent for jobs people create. `requestId` is the
-   * creating call's key, so a retried call finds the job it already made.
+   * creating call's key, so a retried call finds the job it already made. `node`: an agent on another of the user's
+   * computers made it (that computer's node); `threadId` is then its thread there, qualified with that node.
    */
-  createdBy?: { threadId: string; runId?: string; requestId?: string }
+  createdBy?: { threadId: string; runId?: string; requestId?: string; node?: string }
   /** An agent access cap older versions stored on agent-made jobs (SPEC §15.1). Ignored and no longer written. */
   accessCap?: import('./settings').AgentAccessLevel
   /** When the job ends: set on jobs agents create (7 days); only a person extends it. Absent: no end. */
@@ -555,6 +556,12 @@ export interface OrchestratorSendRequest {
   acknowledgeUncertain?: boolean
   mode?: ChatMode
   images?: ChatImageAttachment[]
+  /**
+   * Files sent with a message to a thread on another computer, their bytes as base64 (`bridge/threadFiles.ts`): that
+   * computer keeps them with the thread and names them in the message by its own paths. A thread here gets its files as
+   * paths in `content` instead, so this is dropped for one.
+   */
+  files?: Array<{ name: string; data: string }>
   /** Caller-owned logical send identity, retained after an uncertain response. */
   requestId?: string
   /** MMS-only receipt reference. Public ingress never accepts this field. */
@@ -1206,6 +1213,13 @@ export interface OrchestratorResponse {
   heldByPause?: boolean
   /** With `queued`: the send's Steer (`OrchestratorSendRequest.steer`) was applied to the queued message by the service. */
   steerApplied?: boolean
+  /**
+   * With `queued`, from a computer whose Mousse takes no Steer with a send: the message went without it, and Send now on
+   * it was refused, for this reason. It waits in the queue.
+   */
+  steerRefused?: string
+  /** As `steerRefused`, but Send now got no answer: the message may have been sent now, or may still wait in the queue. */
+  steerUncertain?: true
   workflowRun?: import('./workflowChat').WorkflowChatRun
   /** Run Engine run created for this send (docs/run-engine/SPEC.md §6). */
   runId?: string
@@ -2368,6 +2382,8 @@ export interface FileMediaSource {
   size: number
   /** When the file was last written, as read; absent from an older daemon. */
   mtimeMs?: number
+  /** A file a reply of another computer's thread hands over: it is no longer as it was handed. */
+  changed?: boolean
   canonicalPath?: string
 }
 
@@ -2412,6 +2428,11 @@ export interface GitStatusSnapshot {
   missing?: boolean
   /** How long a Discard here keeps a copy of what it removes: its owner's Undo window. Set by the daemon. */
   discardKeptForMs?: number
+  /**
+   * Where the folder sits in its repository, with forward slashes ('' at its top): change paths are relative to the
+   * repository's top, so a change in this folder starts with it. Absent from an older computer's answer.
+   */
+  folder?: string
 }
 
 /**

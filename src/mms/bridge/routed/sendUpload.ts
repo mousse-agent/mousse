@@ -95,18 +95,28 @@ export function valueOfBytes(bytes: Uint8Array): SendValue {
   return { size: bytes.length, blob: `blb_${createHash('sha256').update(bytes).digest('hex')}` as BlobId, read: async () => bytes }
 }
 
+/** Which file a handle has open, and which version of it: any write, rename over it or replacement changes one of these. */
+async function versionOf(handle: FileHandle): Promise<string> {
+  const found = await handle.stat({ bigint: true })
+  return [found.dev, found.ino, found.size, found.mtimeNs, found.ctimeNs].join(':')
+}
+
 /**
  * The file at `path` as a value of a send, read only a bounded range at a time: its digest is worked out now
- * (`SEND_READ_BYTES` a read), and each range is read again when it goes. A file that is gone, or no longer of the size
- * it was, is refused with `changed()` then; one whose bytes changed is found by the other computer's digest check.
+ * (`SEND_READ_BYTES` a read), and each range is read again when it goes. Each range comes only from the same file, at
+ * the same version as when the digest was worked out (its device, inode, size, write and change times, checked before
+ * and after the range is read), so no byte of another file or of another version of it ever goes: a file that is gone,
+ * replaced or written since is refused with `changed()` instead.
  */
 export async function valueOfFile(path: string, changed: () => Error): Promise<SendValue> {
   const handle = await open(path, 'r').catch(() => {
     throw changed()
   })
   let size: number
+  let version: string
   const hash = createHash('sha256')
   try {
+    version = await versionOf(handle)
     size = (await handle.stat()).size
     const chunk = Buffer.allocUnsafe(Math.min(SEND_READ_BYTES, Math.max(size, 1)))
     for (let at = 0; at < size; ) {
@@ -115,6 +125,8 @@ export async function valueOfFile(path: string, changed: () => Error): Promise<S
       hash.update(chunk.subarray(0, bytesRead))
       at += bytesRead
     }
+    // Written while its digest was worked out: the digest may be of no version of it.
+    if ((await versionOf(handle)) !== version) throw changed()
   } finally {
     await handle.close()
   }
@@ -123,13 +135,15 @@ export async function valueOfFile(path: string, changed: () => Error): Promise<S
     let file: FileHandle | undefined
     try {
       file = await open(path, 'r')
-      if ((await file.stat()).size !== size) throw changed()
+      if ((await versionOf(file)) !== version) throw changed()
       const bytes = Buffer.allocUnsafe(end - start)
       for (let at = 0; at < bytes.length; ) {
         const { bytesRead } = await file.read(bytes, at, bytes.length - at, start + at)
         if (!bytesRead) throw changed()
         at += bytesRead
       }
+      // Written while this range was read: these bytes may be of no version the digest names.
+      if ((await versionOf(file)) !== version) throw changed()
       return bytes
     } catch (error) {
       throw error instanceof RangeError ? error : changed()

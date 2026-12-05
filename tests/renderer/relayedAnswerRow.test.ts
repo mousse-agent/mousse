@@ -13,7 +13,7 @@ import { ownerRelayLine, parseBotMessageLink, botMessageLink } from '../../src/s
 import { mousseToUIMessages } from '../../src/renderer/chat/adapters/mousseToUI'
 import { MessageList } from '../../src/renderer/chat/components/agent-elements/message-list'
 import { BotQuestionReplies } from '../../src/renderer/components/bots/BotQuestionReplies'
-import { takeBotMessage } from '../../src/renderer/lib/botMessageLink'
+import { openBotMessage, takeBotMessage } from '../../src/renderer/lib/botMessageLink'
 import { useChatsStore } from '../../src/renderer/stores/chatsStore'
 import { classifyLink, routeLink } from '../../src/renderer/utils/chatLinks'
 
@@ -61,8 +61,8 @@ const opened = () => {
 }
 
 describe('a relayed owner answer in the thread', () => {
-  it('shows the question and the exact words, says the user gave them in their bot chat, and opens that message', () => {
-    const openBot = vi.fn(async () => undefined)
+  it('shows the question and the exact words, says the user gave them in their bot chat, and opens that message', async () => {
+    const openBot = vi.fn(async (botId: string) => { useChatsStore.setState({ activeBotId: botId }) })
     useChatsStore.setState({ openBot })
     render(transcript(relayRow()))
     // Not a message from the user, and not Mousse's line.
@@ -72,7 +72,7 @@ describe('a relayed owner answer in the thread', () => {
     expect(row.textContent).toContain(`“${WORDS}”`)
     expect(row.textContent).toContain('Answered by you in your chat with alpha')
     const link = [...row.querySelectorAll('button')].find((button) => button.textContent === 'Open in chat')!
-    act(() => link.click())
+    await act(async () => link.click())
     expect(openBot).toHaveBeenCalledWith('b1')
     expect(takeBotMessage('b1')).toBe('bm_1')
   })
@@ -90,16 +90,33 @@ describe('a relayed owner answer in the thread', () => {
     expect(row.textContent).toContain('Answered by you in your chat with alpha')
   })
 
-  it('links to the exact message of the bot chat, also where the asking agent cites the link in its reply', () => {
+  it('links to the exact message of the bot chat, also where the asking agent cites the link in its reply', async () => {
     expect(parseBotMessageLink(botMessageLink('b1', 'bm_1'))).toEqual({ botId: 'b1', messageId: 'bm_1' })
     expect(parseBotMessageLink('mousse://bot/b1')).toBeNull()
     expect(classifyLink(botMessageLink('b1', 'bm_1'))).toEqual({ kind: 'bot', botId: 'b1', messageId: 'bm_1' })
     expect(classifyLink('mousse://bot/b1')).toEqual({ kind: 'bot', botId: 'b1' })
-    const openBot = vi.fn(async () => undefined)
+    const openBot = vi.fn(async (botId: string) => { useChatsStore.setState({ activeBotId: botId }) })
     useChatsStore.setState({ openBot })
     expect(routeLink(botMessageLink('b1', 'bm_2'))).toBe(true)
+    await act(async () => {})
     expect(openBot).toHaveBeenCalledWith('b1')
     expect(takeBotMessage('b1')).toBe('bm_2')
+  })
+
+  // The message waits only for the open that asked for it, once that chat is shown.
+  it('leaves no message waiting when the person keeps the chat they are on, or a later open overtakes it', async () => {
+    useChatsStore.setState({ activeBotId: 'b9', openBot: vi.fn(async () => undefined) })
+    await act(async () => { await openBotMessage('b1', 'bm_3') })
+    expect(takeBotMessage('b1')).toBeUndefined()
+    let accept!: () => void
+    useChatsStore.setState({ openBot: vi.fn((botId: string) => new Promise<void>((done) => { accept = () => { useChatsStore.setState({ activeBotId: botId }); done() } })) })
+    const first = openBotMessage('b1', 'bm_4')
+    const earlier = accept
+    const second = openBotMessage('b2', 'bm_5')
+    await act(async () => { earlier(); await first })
+    expect(takeBotMessage('b1')).toBeUndefined()
+    await act(async () => { accept(); await second })
+    expect(takeBotMessage('b2')).toBe('bm_5')
   })
 })
 

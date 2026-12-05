@@ -11,7 +11,7 @@ import { USAGE_AGENT_LABELS, type UsageAgentId, type UsageHistoryRequest, type U
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
-const { SubscriptionUsagePage } = await import('../../src/renderer/components/SubscriptionUsagePage')
+const { SubscriptionUsagePage, USAGE_REFRESH_MS } = await import('../../src/renderer/components/SubscriptionUsagePage')
 const { useAppStore } = await import('../../src/renderer/stores/appStore')
 const { useComputersStore, NO_COMPUTERS } = await import('../../src/renderer/lib/computers')
 
@@ -55,7 +55,7 @@ const kept = (used: number) => [{ id: 'claude-subscription', label: 'Claude subs
   { id: 'five_hour', label: '5-hour', points: [[Date.now() - 3_600_000, used]], resets: [] },
   { id: 'seven_day', label: 'Weekly', points: [[Date.now() - 3_600_000, used / 2]], resets: [] }
 ] }]
-const limitTrends = vi.fn(async (_range: string) => ({ trends: kept(30) }))
+const limitTrends = vi.fn(async (_range: string, _node?: string) => ({ trends: kept(30) }))
 const platformRequest = vi.fn(async (method: string, params: { target?: string } & UsageHistoryRequest): Promise<unknown> => {
   if (method !== 'bridge.hub.usageHistory') throw Object.assign(new Error('no'), { code: 'method_not_found' })
   if (params.target === 'nod_laptop') return history(params, { 'claude-code': 1_000_000, grok: 200_000 })
@@ -296,9 +296,68 @@ describe('history across computers', () => {
     expect(total()).toBe('1.2M')
     expect(q('[data-testid="usage-history-projects"]')!.textContent).toContain('Project names stay on each device')
     expect(q('[data-testid="usage-history-sessions"]')).toBeNull()
+    limitTrends.mockClear()
+    limitTrends.mockImplementation(async (range: string, node?: string) => (node === 'nod_laptop' ? { trends: kept(80) } : { trends: kept(30) }))
     await click(tab('Limits'))
     expect(q('[data-testid="usage-computer"]')?.textContent).toContain('Laptop')
-    expect(q('[data-testid="usage-limit-trends-empty"]')?.textContent).toContain('only available on the computer that recorded them')
-    expect(limitTrends).not.toHaveBeenCalled()
+    // That computer's own trends, read from it; not this computer's.
+    expect(limitTrends).toHaveBeenCalledWith('30d', 'nod_laptop')
+    expect(limitTrends).not.toHaveBeenCalledWith('30d')
+    expect(q('[data-testid="usage-limit-trends-empty"]')).toBeNull()
+    expect(q('[data-testid="usage-limit-trends"]')?.textContent).not.toContain('only')
+  })
+
+  it("one computer picked on Limits: leaves out a provider-wide trend whose accounts that computer charts, by its own sign-ins", async () => {
+    computers(['nod_laptop', 'Laptop'])
+    limitTrends.mockImplementation(async (_range: string, node?: string) => (node === 'nod_laptop'
+      ? { trends: [kept(50)[0]!, { ...kept(30)[0]!, id: 'claude-subscription#work', label: 'Claude subscription · work' }], accounts: ['claude-subscription'] }
+      : { trends: kept(30) }) as never)
+    await render()
+    await click(tab('Limits'))
+    await pick('usage-computer', 'Laptop')
+    // One series left, the account's: drawn on its own, not averaged with the provider-wide one.
+    const chart = q('[data-testid="usage-limit-trends"]')!.textContent!
+    expect(chart).not.toContain('Average left across')
+    expect(chart).toContain('Even pace')
+  })
+
+  it("one computer picked on Limits: reads that computer's trends again every five minutes while Limits shows", async () => {
+    computers(['nod_laptop', 'Laptop'])
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    try {
+      await render()
+      await click(tab('Limits'))
+      await pick('usage-computer', 'Laptop')
+      const reads = () => limitTrends.mock.calls.filter(([, node]) => node === 'nod_laptop').length
+      const before = reads()
+      expect(before).toBeGreaterThan(0)
+      await act(async () => { vi.advanceTimersByTime(USAGE_REFRESH_MS) })
+      await settle()
+      expect(reads()).toBe(before + 1)
+      await click(tab('History'))
+      await act(async () => { vi.advanceTimersByTime(USAGE_REFRESH_MS) })
+      await settle()
+      expect(reads()).toBe(before + 1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+  it("one computer picked on Limits: says to update Mousse there when its Mousse has no limit trends to send, or why it can't read them", async () => {
+    computers(['nod_old', 'Old desktop'], ['nod_shy', 'Shy box'], ['nod_odd', 'Odd box'])
+    limitTrends.mockImplementation(async (_range: string, node?: string) => {
+      if (node === 'nod_old') throw { code: 'computer_outdated', message: 'Update Mousse on Old desktop to do this.' }
+      if (node === 'nod_shy') throw { code: 'computer_forbidden', message: 'Shy box refused this device.' }
+      if (node === 'nod_odd') return { trends: [{ id: 'x', label: 'X', windows: [{ id: 'monthly', label: 'M', points: [], resets: [] }] }] } as never
+      return { trends: kept(30) }
+    })
+    await render()
+    await click(tab('Limits'))
+    const empty = () => q('[data-testid="usage-limit-trends-empty"]')?.textContent
+    await pick('usage-computer', 'Old desktop')
+    expect(empty()).toBe('Update Mousse on Old desktop to see its limit trends here.')
+    await pick('usage-computer', 'Shy box')
+    expect(empty()).toBe('Couldn’t read limit trends. Shy box: older version or no permission.')
+    await pick('usage-computer', 'Odd box')
+    expect(empty()).toBe('Couldn’t read limit trends. Odd box: sent an unreadable reply.')
   })
 })

@@ -19,6 +19,8 @@ import { MathInline } from '../../markdown/math/MathView'
 import { readMathClass } from '../../markdown/math/math-markup'
 import { parseQualifiedId, qualifyId, unqualifyId } from '../../../shared/threadRef'
 import { useAppStore } from '../../stores/appStore'
+import { botIdHere, useSelfNode } from '../../lib/computers'
+import { openBotMessage } from '../../lib/botMessageLink'
 
 /**
  * Files a bot names in its chat: each path is a chip with the file's name (its full path on hover). A click opens it
@@ -130,6 +132,25 @@ export function useChatThreadId(threadId: string | undefined, botId: string | un
 }
 
 /**
+ * The bot an id in a chat's message names (a link to a bot or one of its messages, the sender of a bot's message), as
+ * this window names it. A bot of another computer writes the bots of its computer by their own ids there, which are
+ * `<bot's node>:<id>` here; an id that names its computer keeps it, and this computer's is named by its plain id. The
+ * owner's own message (`byOwner`) keeps its plain ids: the owner wrote them here, for this computer's bots.
+ */
+export function chatBotId(botId: string, chatBot: string | undefined, remote: boolean, byOwner: boolean, self: string | undefined): string {
+  const named = parseQualifiedId(botId)
+  if (named) return botIdHere(named.node, named.id, self)
+  const node = remote && !byOwner && chatBot ? parseQualifiedId(chatBot)?.node : undefined
+  return node ? botIdHere(node, botId, self) : botId
+}
+
+/** `chatBotId` with this computer's node, read only for a chat of another computer's bot or a qualified id. */
+export function useChatBotId(botId: string | undefined, chatBot: string | undefined, remote: boolean, byOwner: boolean): string | undefined {
+  const self = useSelfNode(botId !== undefined && (remote || parseQualifiedId(botId) !== undefined))
+  return botId === undefined ? undefined : chatBotId(botId, chatBot, remote, byOwner, self)
+}
+
+/**
  * A link in a bot's message: a file of this computer is its chip, a thread its chip too, a link the app refuses is
  * plain text. `byOwner`: the owner wrote it, not the bot.
  */
@@ -139,6 +160,7 @@ export function BotLink({ href: written, children, byOwner = false, ...props }: 
   const href = written && restoreMousseHref(written)
   const route = !path && href ? classifyLink(href) : undefined
   const threadId = useChatThreadId(route?.kind === 'thread' ? route.threadId : undefined, host?.botId, host?.remote === true, byOwner)
+  const botId = useChatBotId(route?.kind === 'bot' ? route.botId : undefined, host?.botId, host?.remote === true, byOwner)
   if (path) return <BotPathChip path={path} />
   if (!href || !route || route.kind === 'reject') return <span>{children}</span>
   // A bot of another computer links no file here.
@@ -151,8 +173,10 @@ export function BotLink({ href: written, children, byOwner = false, ...props }: 
   // A thread link is the same chip a thread's reply shows: the thread's title and live status.
   if (route.kind === 'thread') return <ThreadChip {...(host?.botId ? { botId: host.botId } : {})} threadId={threadId ?? route.threadId} label={threadLinkLabel(href, children)} />
   // One of the owner's bots tagged in it: that bot's face and name, which open its chat.
-  if (route.kind === 'bot' && !route.messageId) return <BotTag botId={route.botId}>{children}</BotTag>
-  return <a {...props} href={href} className="an-md-link" onClick={(event) => { event.preventDefault(); routeLink(href) }}>
+  if (route.kind === 'bot' && !route.messageId) return <BotTag botId={botId ?? route.botId}>{children}</BotTag>
+  // One message of a bot's chat: that bot as this window names it.
+  const follow = route.kind === 'bot' && route.messageId ? () => void openBotMessage(botId ?? route.botId, route.messageId!) : () => routeLink(href)
+  return <a {...props} href={href} className="an-md-link" onClick={(event) => { event.preventDefault(); follow() }}>
     <LinkLabel href={href}>{children}</LinkLabel>
   </a>
 }
@@ -269,6 +293,41 @@ function DocumentPreview({ path, kind }: { path: string; kind: DocumentViewKind 
   return <DocumentViewer key={path} kind={kind} path={path} data={read.data} compact />
 }
 
+type VideoOpen = { state: 'loading' } | { state: 'failed' } | { state: 'ready'; url: string }
+
+/**
+ * A video, played from the file in byte ranges (the Files panel's stream), with the player's own play, seek, volume
+ * and full screen. Its stream is released when the pane closes or opens another file. One that can't be played says
+ * so and offers its folder, to open it in another app.
+ */
+function VideoPreview({ path }: { path: string }) {
+  const host = useContext(BotFilesContext)
+  const [open, setOpen] = useState<VideoOpen>({ state: 'loading' })
+  useEffect(() => {
+    const fs = window.mousse.fs
+    const release = (url: string) => { void fs.releaseMediaUrl(url).catch(() => undefined) }
+    let live = true
+    let url: string | undefined
+    setOpen({ state: 'loading' })
+    const at = fileLocation(path)
+    fs.openMediaUrl(at.path, undefined, null, at.root).then((media) => {
+      if (!live) return release(media.url)
+      url = media.url
+      setOpen({ state: 'ready', url: media.url })
+    }, () => { if (live) setOpen({ state: 'failed' }) })
+    return () => {
+      live = false
+      if (url) release(url)
+    }
+  }, [path])
+  if (open.state === 'loading') return <p className="bot-file-state">Opening…</p>
+  if (open.state === 'failed') return <div className="bot-file-video-failed">
+    <p className="bot-file-state" role="status">This video can't be played here.</p>
+    <button type="button" className="settings-btn" onClick={() => fileActions.showInFolder(path, host?.failed)}>Show in folder</button>
+  </div>
+  return <video className="bot-file-video" aria-label={pathName(path)} src={open.url} controls playsInline preload="metadata" onError={() => setOpen({ state: 'failed' })} />
+}
+
 function TextPreview({ path }: { path: string }) {
   const read = useFileText(path, true)
   if (read.state === 'loading') return <p className="bot-file-state">Opening…</p>
@@ -286,15 +345,17 @@ export function BotFilePane({ botId, path, onClose }: { botId: string; path: str
   const host = useContext(BotFilesContext)
   const kind = viewKindForPath(path)
   const isDocument = isDocumentView(kind)
+  const isVideo = kind === 'video'
   return <aside className="bot-file-pane" aria-label={`File ${label}`}>
     <header className="bot-file-head">
       <span className="bot-file-name" title={path}>{label}</span>
       <button type="button" className="bot-file-button" title="Show in folder" aria-label="Show in folder" onClick={() => fileActions.showInFolder(path, host?.failed)}><FolderOpen size={15} aria-hidden /></button>
       <button type="button" className="bot-file-button" title="Close" aria-label="Close file" onClick={onClose}><X size={15} aria-hidden /></button>
     </header>
-    <div className={`bot-file-body${isDocument ? ' is-document' : ''}`}>
+    <div className={`bot-file-body${isDocument ? ' is-document' : isVideo ? ' is-video' : ''}`}>
       {IMAGE_FILE.test(path) ? <ImagePreview path={path} />
         : isDocument ? <DocumentPreview key={path} path={path} kind={kind} />
+        : isVideo ? <VideoPreview key={path} path={path} />
         : <TextPreview key={path} path={path} />}
     </div>
   </aside>

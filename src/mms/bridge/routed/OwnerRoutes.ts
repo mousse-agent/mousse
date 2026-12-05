@@ -11,8 +11,10 @@ import {
   ROUTED_SECRET_KEYS,
   ROUTED_AGENT_CHAIN_KEY,
   ROUTED_AGENT_KEY,
+  ROUTED_SEND_PERSON_KEYS,
   routedKeyForbidden,
-  ROUTED_JOB_METHODS,
+  ROUTED_INBOX_ID_KEYS,
+  ROUTED_JOB_ID_KEYS,
   ROUTED_LARGE_READS,
   ROUTED_LARGE_READS_PER_CALLER,
   ROUTED_LEDGER_RESULT_MAX_BYTES,
@@ -171,7 +173,7 @@ export interface OwnerRoutesOptions {
   terminalAwayMs?: number
   terminalSweepMs?: number
   /** The threads' browsers as other computers watch and use them (`browser.view.*`); without it those rows are refused. */
-  threadBrowsers?: Pick<RemoteThreadBrowsers, 'view' | 'hold' | 'send'>
+  threadBrowsers?: Pick<RemoteThreadBrowsers, 'view' | 'hold' | 'send' | 'checkFiles' | 'chooseFiles'>
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -319,6 +321,11 @@ export function validateRoutedParams(
   // So does the sender's chain, which only lets an agent's message be held there instead of refused.
   if (value[ROUTED_AGENT_CHAIN_KEY] !== undefined && value[ROUTED_AGENT_KEY] === undefined)
     throw new NetError('bad_request', `${ROUTED_AGENT_CHAIN_KEY} comes only with ${ROUTED_AGENT_KEY}.`)
+  // A person's Steer and a voice chat's message come from a window: an agent's message never carries them.
+  if (method === 'orchestrator.send' && value[ROUTED_AGENT_KEY] !== undefined) {
+    const personal = ROUTED_SEND_PERSON_KEYS.find((key) => value[key] !== undefined)
+    if (personal) throw new NetError('bad_request', `${personal} never comes with ${ROUTED_AGENT_KEY}.`)
+  }
   const threadKey = row.threadIds?.[0] ?? 'threadId'
   switch (row.target) {
     case 'thread':
@@ -1160,7 +1167,7 @@ export class OwnerRoutes {
     this.options.rpc.authorizedMethod(routedNetMethod('browser.view.hold'), caller)
   }
 
-  /** `browser.view.get`, `hold` and `send`, after the row's checks: the params' shapes, then the thread's browser. */
+  /** `browser.view.get`, `hold`, `send` and `files`, after the row's checks: the params' shapes, then the thread's browser. */
   private async threadBrowser(method: string, params: Record<string, unknown>, caller: RpcContext['caller']): Promise<unknown> {
     const browsers = this.options.threadBrowsers
     if (!browsers) throw new DomainRpcError('not_supported', "This computer can't show its threads' browsers.")
@@ -1177,6 +1184,23 @@ export class OwnerRoutes {
           if (!isWatchId(params.viewId)) throw new DomainRpcError('invalid_params', 'A view id is required')
           if (!isHoldId(params.holdId)) throw new DomainRpcError('invalid_params', 'A hold id is required')
           return await browsers.send(caller, threadId, params.viewId, params.holdId, checkedInputs(params.inputs))
+        case 'browser.view.files': {
+          if (!isWatchId(params.viewId)) throw new DomainRpcError('invalid_params', 'A view id is required')
+          if (!isHoldId(params.holdId)) throw new DomainRpcError('invalid_params', 'A hold id is required')
+          // Checked as a message's files are (count, size, types, bytes), and against the browser: the hold is this
+          // device's, as for its input, and the page asks for that many files now. Only then are they kept in the thread's
+          // attachment folder under their own names, which the page sees, and the browser checks again as it answers the
+          // token. A refusal takes the files back off the disk, and so does a token that goes unused.
+          const checked = checkThreadFiles(params[ROUTED_FILES_KEY])
+          browsers.checkFiles(caller, threadId, params.viewId, params.holdId, checked.length)
+          const kept = await keepThreadFiles(threadId, checked, { keepNames: true })
+          try {
+            return await browsers.chooseFiles(caller, threadId, params.viewId, params.holdId, kept.entries.map((entry) => entry.path), kept.discard)
+          } catch (error) {
+            await kept.discard()
+            throw error
+          }
+        }
         default:
           throw new DomainRpcError('invalid_params', `${method} is not a browser call.`)
       }
@@ -1210,8 +1234,13 @@ export class OwnerRoutes {
       const record = services.threads.lifecycleStore?.get(id)
       return Boolean(record) && !threadFolderIsLocalOnly(record!.location, true)
     }
-    if (typeof threadId === 'string' && !known(threadId))
-      throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
+    if (typeof threadId === 'string' && !known(threadId)) {
+      // As this computer's own read says it: a thread whose delete is under way (not yet purged) may still be put back,
+      // so a window showing it waits instead of leaving it. A private one stays unknown.
+      const record = method === 'threads.get' ? services.threads.lifecycleStore?.get(threadId) : undefined
+      const deleting = Boolean(record) && record!.state !== 'active' && record!.state !== 'purged' && !threadFolderIsLocalOnly(record!.location, true)
+      throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId, ...(deleting ? { deleting: true } : {}) })
+    }
     // Every other thread the call names must be one another computer may see as well.
     for (const key of row.threadIds?.slice(1) ?? []) {
       const other = params[key]
@@ -1249,7 +1278,23 @@ export class OwnerRoutes {
       if (!(await this.belongs(kind, id, owner))) throw notFoundFor(kind, id, owner)
       if (row.target === 'bot' && kind === 'pty' && !this.openedBy(node, id)) throw notFoundFor(kind, id, owner)
     }
-    if (method.startsWith('scheduled.')) this.assertAutomation(method, params)
+    if (method.startsWith('scheduled.') || Object.hasOwn(ROUTED_JOB_ID_KEYS, method)) this.assertAutomation(method, params)
+    if (Object.hasOwn(ROUTED_INBOX_ID_KEYS, method)) this.assertInboxEntry(method, params)
+  }
+
+  /**
+   * Resolve, calibrate or remove a Tuning note from another computer: only for a run (or a note) of an automation that
+   * computer may see, the same rule as the inbox it is given (`automationInboxForComputer`). Anything else is gone.
+   */
+  private assertInboxEntry(method: string, params: Record<string, unknown>): void {
+    const { services } = this.options
+    const key = ROUTED_INBOX_ID_KEYS[method]
+    const id = key ? params[key] : undefined
+    if (key === 'noteId') {
+      if (typeof id !== 'string' || !services.inboxNoteShared(id)) throw new DomainRpcError('note_not_found', 'This note is gone.', { noteId: id })
+      return
+    }
+    if (typeof id !== 'string' || !services.inboxRunShared(id)) throw new DomainRpcError('run_not_found', 'This run is gone.', { runId: id })
   }
 
   /**
@@ -1260,8 +1305,9 @@ export class OwnerRoutes {
   private assertAutomation(method: string, params: Record<string, unknown>): void {
     const { services } = this.options
     const isPrivate = privateThreadOf(services.threads)
-    if (ROUTED_JOB_METHODS.includes(method)) {
-      const id = params.id
+    const key = Object.hasOwn(ROUTED_JOB_ID_KEYS, method) ? ROUTED_JOB_ID_KEYS[method] : undefined
+    if (key) {
+      const id = params[key]
       const job = typeof id === 'string' ? services.scheduled.getJob(id) : null
       if (!job || !jobSharedWithComputers(job, isPrivate))
         throw new DomainRpcError('job_not_found', 'This automation is gone.', { id })

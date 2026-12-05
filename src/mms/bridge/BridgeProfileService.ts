@@ -712,6 +712,7 @@ export class BridgeProfileService {
         // a routed call's is.
         reach: (node, signal) => this.router.client.reach(node, signal),
         explain: (error, node, method) => this.router.client.explain(error, node, method),
+        versions: (node) => this.router.client.versionsOrRefusal(node),
         bind: (stream, node) => this.peers.bind(stream, node),
         verifyStream: (stream) => this.peers.verifyStream(stream),
         resolveResult: (value, client, target, rpc, method, signal) =>
@@ -930,6 +931,7 @@ export class BridgeProfileService {
       online: (node) => this.router.isOnline(node),
       name: (node) => this.router.computer(node).name,
       self: () => rt.identity.self()?.node,
+      computerOf: (key) => services.netEngine?.nodeOfEndpoint(key),
       enabled: () => this.bridgeOn(),
       emit: (type, data) => services.events.emit({ channel: 'protocol:event', data: { type, data } }),
       onConnectionClosed: (listener) => services.domains?.onConnectionClosed(listener) ?? (() => undefined)
@@ -940,6 +942,7 @@ export class BridgeProfileService {
       registry: this.remoteBots,
       callBot: (node, method, params, options) => this.router.client.callBot(node, method, params, options),
       offers: async (node, method) => (await this.router.client.botVersions(node))?.[method] !== undefined,
+      version: async (node, method) => (await this.router.client.botVersions(node))?.[method],
       enabled: () => this.bridgeOn()
     })
     services.otherComputersBots = otherBots

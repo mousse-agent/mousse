@@ -133,9 +133,10 @@ const earlyRemote = new Map<string, { node: string; at: number; events: Array<{ 
  * Keeps Settings → Providers of another computer current while it is on screen: asks that computer with
  * `providers.events` what happened to the operations this window started there and whether its entries changed.
  * An operation this window did not start is never applied, so nothing of an earlier page comes back. Ends with the
- * returned function, or when the window binds another profile.
+ * returned function, or when the window binds another profile. `onFirstRead` is called once the first read is answered
+ * (or failed): an operation started from then on is followed from its first event.
  */
-export function followRemoteProviders(node: string): () => void {
+export function followRemoteProviders(node: string, onFirstRead?: () => void): () => void {
   const binding = currentProfileBinding()
   let stopped = false
   let cursor: number | undefined
@@ -184,6 +185,10 @@ export function followRemoteProviders(node: string): () => void {
     } catch {
       // That computer does not answer now: the next round asks again.
     }
+    // The first read is where following starts: an operation started after it is followed from its first event.
+    const first = onFirstRead
+    onFirstRead = undefined
+    first?.()
     schedule(running() ? REMOTE_EVENTS_ACTIVE_MS : REMOTE_EVENTS_IDLE_MS)
   }
   // An operation that just started here: its early events apply, and the next round comes soon.
@@ -603,20 +608,21 @@ export interface ProviderSnapshotsView {
 
 /**
  * The snapshots of `scope`, or with `node` that computer's own list, loaded on first use and kept current by pushed
- * changes (another computer's by its notices).
+ * changes (another computer's by its notices). With `load` false nothing is read: a list already read is returned.
  */
-export function useProviderSnapshots(scope: ProviderScope, node?: string): ProviderSnapshotsView {
+export function useProviderSnapshots(scope: ProviderScope, node?: string, load = true): ProviderSnapshotsView {
   const profileId = useAppStore((state) => state.profileId)
   const key = keyOf(scope, node)
   const state = useProviderSnapshotsStore((store) => (store.profileId === profileId ? store.scopes[key] : undefined))
   const projectId = scope.kind === 'project' ? scope.projectId : undefined
   const reload = useCallback(() => loadProviderSnapshots(node ? DEVICE_SCOPE : projectScope(projectId), node), [projectId, node])
   useEffect(() => {
+    if (!load) return
     ensureProfile(profileId)
     ensureListening()
     const current = useProviderSnapshotsStore.getState().scopes[key]
     if (!current?.snapshots && !current?.loading) void reload()
-  }, [profileId, key, reload])
+  }, [profileId, key, reload, load])
   return { snapshots: state?.snapshots, error: state?.error, loading: state?.loading ?? true, reload }
 }
 

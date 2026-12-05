@@ -171,3 +171,29 @@ export function waitsForComputer(error: unknown): boolean {
   const code = codeAndNode(error).code
   return code !== undefined && COMPUTER_WAIT_CODES.has(code)
 }
+
+/**
+ * A window's call that names a thread of another computer and reached a method that stays on the computer it is called
+ * on (`not_available_remotely`, thrown by the router for a method without a routed row). It says which computer the
+ * action happens on, and goes to the window as a message (`GuiMmsController` emits it, the window shows it), so the
+ * refusal never stays in the console of a caller that does not show its errors.
+ */
+export interface LocalOnlyRefusal {
+  /** The computer that runs the thread. */
+  node: string
+  /** Its name, as the message says it. */
+  name: string
+  /** The method that was refused. */
+  method: string
+  message: string
+}
+
+/** The local-only refusal `error` is, or undefined for any other failure (one without the computer it names, too). */
+export function localOnlyRefusal(error: unknown): LocalOnlyRefusal | undefined {
+  if (!error || typeof error !== 'object') return undefined
+  const { code, message, details } = error as { code?: unknown; message?: unknown; details?: unknown }
+  if (code !== 'not_available_remotely' || typeof message !== 'string' || !message || !details || typeof details !== 'object') return undefined
+  const { node, name, method } = details as { node?: unknown; name?: unknown; method?: unknown }
+  if (typeof node !== 'string' || !node || typeof name !== 'string' || !name || typeof method !== 'string' || !method) return undefined
+  return { node, name, method, message }
+}

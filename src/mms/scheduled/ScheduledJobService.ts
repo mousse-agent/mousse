@@ -575,9 +575,9 @@ export class ScheduledJobService extends EventEmitter {
     return job
   }
 
-  /** Keep: an agent-added automation loses only its end (`ScheduledJobStore.keepJob`). */
-  keepJob(id: string): ScheduledJob | null {
-    this.store.keepJob(id)
+  /** Keep: an agent-added automation loses only its end (`ScheduledJobStore.keepJob`, which `options` passes to). */
+  keepJob(id: string, options?: Parameters<ScheduledJobStore['keepJob']>[1]): ScheduledJob | null {
+    this.store.keepJob(id, options)
     const job = this.store.getJob(id) ?? null
     this.emitUpdated()
     return job
@@ -913,7 +913,8 @@ export class ScheduledJobService extends EventEmitter {
         if (!thread) return 'Its thread was deleted'
         if (thread.archivedAt) return 'Its thread was archived'
       }
-      if (job.createdBy && !store.getThread(job.createdBy.threadId)) return 'The thread that created it was deleted'
+      // An agent on another computer made it from a thread there, which this computer does not keep.
+      if (job.createdBy && !job.createdBy.node && !store.getThread(job.createdBy.threadId)) return 'The thread that created it was deleted'
     } catch {
       return undefined
     }
