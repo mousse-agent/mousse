@@ -207,18 +207,6 @@
       "expiresAt": "2026-12-05T14:29:32.149Z"
     },
     {
-      "task": "media-stream-profile-binding",
-      "session": "Animatrix-17134d",
-      "machine": "Animatrix",
-      "branch": "media-stream-profile-binding",
-      "paths": [
-        "src/main/ipc/mediaStream.ts",
-        "src/main/ipc/registerGuiIpc.ts"
-      ],
-      "claimedAt": "2026-12-05T13:29:08.359Z",
-      "expiresAt": "2026-12-05T15:29:08.359Z"
-    },
-    {
       "task": "remote-handed-files-open-like-local",
       "session": "Animatrix-97d598",
       "machine": "Animatrix",
