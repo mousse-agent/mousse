@@ -772,7 +772,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
       if (left <= 0) { expire(); return }
       const node = sent.input.node
       const listed = node
-        ? remoteList().then((list) => Boolean(list?.computers.some((computer) => computer.node === node && !computer.offline)))
+        ? remoteList().then((list) => 'computers' in list && list.computers.some((computer) => computer.node === node && !computer.offline))
         : bots().list().then(() => true, () => false)
       let deadline: ReturnType<typeof setTimeout> | undefined
       const answers = await Promise.race([listed, new Promise<boolean>((resolve) => { deadline = setTimeout(() => resolve(false), left) })])
