@@ -180,7 +180,9 @@ export class WebTools {
     }
     const format = args.format === 'text' || args.format === 'html' ? args.format : 'markdown'
     const timeout = Math.min(120, Math.max(1, Number(args.timeout) || 30)) * 1000
-    const accept = format === 'html' ? 'text/html,application/xhtml+xml,text/plain;q=0.8' : format === 'text' ? 'text/plain,text/markdown;q=0.9,text/html;q=0.8' : 'text/markdown,text/plain;q=0.9,text/html;q=0.8'
+    // `*/*` last and lowest, so a site that serves only JSON (or another type) answers instead of refusing with 406.
+    const preferred = format === 'html' ? 'text/html,application/xhtml+xml,text/plain;q=0.8' : format === 'text' ? 'text/plain,text/markdown;q=0.9,text/html;q=0.8' : 'text/markdown,text/plain;q=0.9,text/html;q=0.8'
+    const accept = `${preferred},*/*;q=0.1`
     const signal = withAbort(AbortSignal.timeout(timeout), abort)
     let response: Response | undefined
     for (let redirects = 0; redirects <= 5; redirects += 1) {
