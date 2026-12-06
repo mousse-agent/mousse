@@ -117,12 +117,12 @@ const BUILTIN_IDS = new Set(builtinProviders().map((provider) => provider.id))
 /**
  * A Mousse tool's input schema as Pi's model reads it: without `clientRequestId`. Pi's extension sends Pi's own call id
  * in its place on every call (`extension/index.ts`), so a value the model chose would never be read; leaving it out
- * spares the model about 1.3K tokens of schema across the tools that declare it. A schema that refuses unknown fields
- * keeps it, so Pi's own check never refuses a value the model sends anyway.
+ * spares the model about 1.2K tokens of schema across the tools that declare it. The extension drops a value the model
+ * sends anyway before Pi checks the arguments, so even a schema that refuses unknown fields never refuses it.
  */
 export function piModelSchema(schema: Record<string, unknown>): Record<string, unknown> {
   const properties = schema.properties as Record<string, unknown> | undefined
-  if (!properties || !Object.hasOwn(properties, 'clientRequestId') || schema.additionalProperties === false) return schema
+  if (!properties || !Object.hasOwn(properties, 'clientRequestId')) return schema
   const { clientRequestId: _unread, ...rest } = properties
   const required = schema.required
   return { ...schema, properties: rest, ...(Array.isArray(required) ? { required: required.filter((name) => name !== 'clientRequestId') } : {}) }
