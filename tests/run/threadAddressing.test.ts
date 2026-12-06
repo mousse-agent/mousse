@@ -82,6 +82,19 @@ describe('thread addresses', () => {
     expect(notes(writer)).toEqual([])
   })
 
+  it('a note names its subagent with subagent, by title or childThreadId; one that names none is refused and sends nothing', async () => {
+    const { send, result, notes, reader, writer, nested } = await family()
+    expect(await result(send('parent', { subagent: 'reader', content: 'use v2', intent: 'note' }))).toMatchObject({ threadId: reader })
+    expect(await result(send('parent', { subagent: writer, content: 'use v2', intent: 'note' }))).toMatchObject({ threadId: writer })
+    expect(notes(reader)).toHaveLength(1)
+    expect(notes(writer)).toHaveLength(1)
+    // Reader's own subagent is not the parent's: named from the parent, it is refused, and nothing reaches anyone.
+    expect(await denied(send('parent', { subagent: nested, content: 'use v2', intent: 'note' }))).toMatchObject({ code: 'invalid_arguments', message: expect.stringContaining('names none of your subagents') })
+    expect(await denied(send('parent', { subagent: 'Nobody', content: 'use v2', intent: 'note' }))).toMatchObject({ code: 'invalid_arguments' })
+    expect(notes(nested)).toEqual([])
+    expect(notes(reader)).toHaveLength(1)
+  })
+
   it('an address names the thread its id does: work to a sibling by address reaches it', async () => {
     const { send, result, reader, writer } = await family()
     expect(await result(send(reader, { thread: 'sibling:Writer', content: 'do it' }))).toMatchObject({ threadId: writer })

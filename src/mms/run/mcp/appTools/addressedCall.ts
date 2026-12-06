@@ -95,6 +95,23 @@ function keyConflict(earlier: ResolvedAddress): ToolOutcome {
 }
 
 /**
+ * A thread agent's note to one of its subagents named by `subagent` (title, childThreadId or delegationId), as
+ * `threadId`. Work in that form is `continue_subagent` (a variant of `thread_send`); a note has no variant, so without
+ * this the handler would find no thread. A bot's subagents are its own work's, reached through its own tools.
+ */
+function subagentNote(call: AddressedCall): { args: Record<string, unknown> } | { refused: ToolOutcome } | undefined {
+  const { tool, args, addresses, callerThreadId } = call
+  if (tool !== 'thread_send' || call.bots !== 'own' || args.intent !== 'note' || args.threadId !== undefined || args.subagent === undefined) return undefined
+  if (!addresses?.subagentOf) return undefined
+  const { subagent, ...rest } = args
+  const ref = typeof subagent === 'string' ? subagent.trim() : ''
+  const threadId = ref ? addresses.subagentOf(callerThreadId, ref) : undefined
+  if (!threadId)
+    return { refused: refused('invalid_arguments', `subagent "${ref}" names none of your subagents. Name one by its title, childThreadId or delegationId (thread_list with scope "family" lists them), or give threadId.`) }
+  return { args: { ...rest, threadId } }
+}
+
+/**
  * The call's arguments with its `thread` resolved. A tool that changes something records what each call names under the
  * call's retry key, by address or by id: a retry with the same words never resolves a name again, and one in other
  * words must name the same set of threads, else it is `client_request_id_conflict`, so a key never widens from one
@@ -117,12 +134,15 @@ export function addressedArgs(call: AddressedCall): AddressedArgs {
   const key = addresses && toolCallId ? addressReceiptKey(callerThreadId, tool, toolCallId) : undefined
   const earlier = key ? addresses!.recorded(key) : undefined
   if (args.thread === undefined) {
-    if (!key) return { args }
+    const note = subagentNote(call)
+    if (note && 'refused' in note) return note
+    const out = note ? note.args : args
+    if (!key) return { args: out }
     const named = olderForm(args, (ref) => addresses!.subagentOf?.(callerThreadId, ref))
-    if (!named) return { args }
-    if (earlier) return sameTargets(earlier, named) ? { args } : { refused: keyConflict(earlier) }
+    if (!named) return { args: out }
+    if (earlier) return sameTargets(earlier, named) ? { args: out } : { refused: keyConflict(earlier) }
     if (record) addresses!.record(key, callerThreadId, named)
-    return { args }
+    return { args: out }
   }
   const { thread, ...rest } = args
   if (typeof thread !== 'string' || !thread.trim()) return { refused: refused('invalid_arguments', 'thread must be a thread id or an address (self, parent, child:<title>, sibling:<title>, bot:<name>, or a title in your family).') }
