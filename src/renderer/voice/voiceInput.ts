@@ -1,8 +1,11 @@
-import { PROVIDER_STT_MAX_BYTES, type DictationSelection } from '../../shared/dictation'
+import { PROVIDER_STT_MAX_BYTES } from '../../shared/dictation'
+import { PHONE_SPEECH_MAX_RECORDING_BYTES } from '../../shared/speechRelay'
 import { startLiveTranscription } from '../dictation/liveTranscription'
 import { warmLocalEngine } from '../dictation/localEngine'
 import { capturePcm } from '../dictation/pcmCapture'
 import { transcribeRecording } from '../dictation/transcribe'
+import { transcribeOnRemoteComputer } from '../speech/remoteSpeechClient'
+import type { DictationRoute } from '../speech/speechRoute'
 import { encodeWav } from '../speechRelay/audioEncoding'
 import { startTurnDetector } from './turnDetector'
 import { VAD_FRAME_SAMPLES, VAD_SAMPLE_RATE } from './vad'
@@ -11,12 +14,14 @@ const FRAME_MS = 1000 * VAD_FRAME_SAMPLES / VAD_SAMPLE_RATE
 const PRE_ROLL_FRAMES = Math.ceil(300 / FRAME_MS)
 const INTERRUPT_FRAMES = Math.ceil(250 / FRAME_MS)
 const MAX_WAITING_FRAMES = Math.ceil(10_000 / FRAME_MS)
-const MAX_PROVIDER_FRAMES = Math.floor((PROVIDER_STT_MAX_BYTES - 44) / (2 * VAD_FRAME_SAMPLES))
+/** A provider model and another computer both take one recording per turn, up to the same size. */
+const MAX_RECORDING_FRAMES = Math.floor((Math.min(PROVIDER_STT_MAX_BYTES, PHONE_SPEECH_MAX_RECORDING_BYTES) - 44) / (2 * VAD_FRAME_SAMPLES))
 
 type SpeechEvent = 'started' | 'sustained' | 'ended'
 
 interface VoiceInputOptions {
-  selection: DictationSelection
+  /** A local model transcribes while the user speaks; a provider or another computer gets each turn's recording. */
+  selection: DictationRoute
   stream: MediaStream
   endOfTurnMs: number
   signal: AbortSignal
@@ -42,7 +47,7 @@ export async function startVoiceInput(options: VoiceInputOptions): Promise<Voice
   const recording: Float32Array[] = []
   let localSamples = 0
   let appendLocal: ((samples: Float32Array) => void) | undefined
-  let providerOverflow = false
+  let recordingOverflow = false
   let enabled = false
   let hearing = false
   let consecutive = 0
@@ -53,10 +58,10 @@ export async function startVoiceInput(options: VoiceInputOptions): Promise<Voice
     if (appendLocal) {
       localSamples += samples.length
       appendLocal(samples)
-    } else if (recording.length < MAX_PROVIDER_FRAMES) {
+    } else if (recording.length < MAX_RECORDING_FRAMES) {
       recording.push(samples)
     } else {
-      providerOverflow = true
+      recordingOverflow = true
     }
   }
 
@@ -143,7 +148,7 @@ export async function startVoiceInput(options: VoiceInputOptions): Promise<Voice
     reset()
     live?.discard()
     recording.length = 0
-    providerOverflow = false
+    recordingOverflow = false
   }
 
   return {
@@ -166,16 +171,23 @@ export async function startVoiceInput(options: VoiceInputOptions): Promise<Voice
       }
       if (live) return live.flush(localSamples)
       const frames = recording.splice(0)
-      const overflow = providerOverflow
-      providerOverflow = false
-      if (overflow) throw new Error('This recording is too long for a provider model. Use Send now for shorter turns or choose a local model.')
+      const overflow = recordingOverflow
+      recordingOverflow = false
+      if (overflow) {
+        throw new Error(selection.source === 'remote'
+          ? 'This recording is too long to transcribe on another computer. Use Send now for shorter turns.'
+          : 'This recording is too long for a provider model. Use Send now for shorter turns or choose a local model.')
+      }
       const samples = new Float32Array(frames.reduce((size, frame) => size + frame.length, 0))
       let offset = 0
       for (const frame of frames) {
         samples.set(frame, offset)
         offset += frame.length
       }
-      return transcribeRecording(new Blob([encodeWav(samples, VAD_SAMPLE_RATE)], { type: 'audio/wav' }), selection, undefined, signal)
+      const wav = new Blob([encodeWav(samples, VAD_SAMPLE_RATE)], { type: 'audio/wav' })
+      return selection.source === 'remote'
+        ? transcribeOnRemoteComputer(selection.node, wav, { signal })
+        : transcribeRecording(wav, selection, undefined, signal)
     },
     close: () => {
       detector.close()

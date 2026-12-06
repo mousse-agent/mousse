@@ -6,6 +6,7 @@ import { useReadAloudStore } from '../readAloud/readAloudStore'
 import type { AudioLevels } from '../speech/audioLevels'
 import { claimVoiceChatMicrophone, type VoiceChatMicrophone } from '../speech/microphoneClaim'
 import { currentSpeechPreferences, voiceFor } from '../speech/speechPreferences'
+import { speechRoute } from '../speech/speechRoute'
 import { useAppStore } from '../stores/appStore'
 import { ipcErrorMessage, normalizeVoiceError } from '../utils/voiceErrors'
 import { ProcessingCues, type CuePlayback } from './processingCues'
@@ -104,17 +105,15 @@ export class VoiceSession {
     dictation.syncProfile(profileId)
     readAloud.syncProfile(profileId)
     const preferences = currentSpeechPreferences()
-    const remoteStt = 'dictationNode' in preferences && preferences.dictationNode
-    const remoteTts = 'readAloudNode' in preferences && preferences.readAloudNode
-    const selection = useDictationStore.getState().selection
-    if (remoteStt || remoteTts) this.error = 'Voice chat needs speech models on this computer. Choose them under Settings, Speech.'
-    if (remoteStt || !selection) {
+    // A computer chosen to run speech needs no model here: only open a picker when neither is chosen.
+    const selection = speechRoute(preferences.dictationNode, useDictationStore.getState().selection)
+    if (!selection) {
       dictation.openPicker()
       this.end()
       return false
     }
-    const voice = useReadAloudStore.getState().selection
-    if (remoteTts || !voice) {
+    const voice = speechRoute(preferences.readAloudNode, useReadAloudStore.getState().selection)
+    if (!voice) {
       readAloud.openPicker()
       this.end()
       return false

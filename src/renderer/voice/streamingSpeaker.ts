@@ -5,6 +5,7 @@ import { unified } from 'unified'
 import { speakWithLocalStream } from '../readAloud/localEngine'
 import { speakWithProviderStream } from '../readAloud/providerEngine'
 import { useReadAloudStore, type StreamingReadOptions } from '../readAloud/readAloudStore'
+import { speakPiecesOnRemoteComputer } from '../speech/remoteSpeechClient'
 import { markdownToSpeechText, splitSentences, type SpeechPiece } from '../readAloud/speechText'
 
 export interface StreamingSpeaker {
@@ -102,11 +103,12 @@ export function startStreamingSpeaker(key: string, threadId: string | null, life
   const stream = new ReadableStream<SpeechPiece>({
     start(controller) { output = controller }
   })
-  const session = useReadAloudStore.getState().startStreaming(key, threadId, (selection, options) => {
+  const session = useReadAloudStore.getState().startStreaming(key, threadId, (route, options) => {
     const pieces = piecesFrom(stream, options.signal)
-    return selection.source === 'local'
-      ? speakWithLocalStream(selection.modelId, pieces, options)
-      : speakWithProviderStream(selection.providerId, selection.modelId, pieces, options)
+    if (route.source === 'remote') return speakPiecesOnRemoteComputer(route.node, pieces, options)
+    return route.source === 'local'
+      ? speakWithLocalStream(route.modelId, pieces, options)
+      : speakWithProviderStream(route.providerId, route.modelId, pieces, options)
   }, lifecycle)
   if (!session) return null
 

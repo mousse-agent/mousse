@@ -29,6 +29,7 @@ const mocks = vi.hoisted(() => ({
   openMicrophone: vi.fn(),
   startLiveTranscription: vi.fn(),
   transcribeRecording: vi.fn(),
+  transcribeOnRemoteComputer: vi.fn(),
   warmLocalEngine: vi.fn(),
   setVocabulary: vi.fn(),
   /** The dictation runtime (engine, model, microphone) was imported. It loads once per file. */
@@ -37,6 +38,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock('../../src/renderer/dictation/microphone', () => ({ openMicrophone: mocks.openMicrophone }))
 vi.mock('../../src/renderer/dictation/liveTranscription', () => ({ startLiveTranscription: mocks.startLiveTranscription }))
 vi.mock('../../src/renderer/dictation/transcribe', () => ({ transcribeRecording: mocks.transcribeRecording }))
+vi.mock('../../src/renderer/speech/remoteSpeechClient', () => ({ transcribeOnRemoteComputer: mocks.transcribeOnRemoteComputer }))
 vi.mock('../../src/renderer/dictation/localEngine', async (importOriginal) => {
   const original = await importOriginal<typeof import('../../src/renderer/dictation/localEngine')>()
   return {
@@ -539,6 +541,35 @@ describe('finishing dictation', () => {
     await bridge.action('dictate')
     await vi.waitFor(() => expect(bridge.pill.deliverText).toHaveBeenCalledWith('From the provider.'))
     expect(mocks.transcribeRecording).toHaveBeenCalledWith(expect.any(Blob), PROVIDER)
+    released()
+  })
+
+  it('records for the computer chosen to run dictation, with no model on this one, and types its text', async () => {
+    choose(null)
+    localStorage.setItem(profilePreferenceKey(PROFILE, 'speech'), JSON.stringify({ dictationNode: 'studio' }))
+    class FakeRecorder {
+      state = 'inactive'
+      mimeType = 'audio/webm'
+      ondataavailable: ((event: { data: Blob }) => void) | null = null
+      onstop: ((event: Event) => void) | null = null
+      onerror: ((event: Event) => void) | null = null
+      start() { this.state = 'recording' }
+      stop() {
+        this.state = 'inactive'
+        this.ondataavailable?.({ data: new Blob(['sound']) })
+        this.onstop?.(new Event('stop'))
+      }
+    }
+    vi.stubGlobal('MediaRecorder', FakeRecorder)
+    mocks.transcribeOnRemoteComputer.mockResolvedValue('From the studio.')
+    await mount()
+    await dictate()
+    expect(toastText()).not.toContain('needs a dictation model')
+    expect(mocks.startLiveTranscription).not.toHaveBeenCalled()
+    await bridge.action('dictate')
+    await vi.waitFor(() => expect(bridge.pill.deliverText).toHaveBeenCalledWith('From the studio.'))
+    expect(mocks.transcribeOnRemoteComputer).toHaveBeenCalledWith('studio', expect.any(Blob))
+    expect(mocks.transcribeRecording).not.toHaveBeenCalled()
     released()
   })
 })

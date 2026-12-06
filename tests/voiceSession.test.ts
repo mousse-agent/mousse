@@ -16,6 +16,8 @@ const mocks = vi.hoisted(() => ({
   capturePcm: vi.fn(),
   transcribeLocalSamples: vi.fn(),
   transcribeRecording: vi.fn(),
+  transcribeOnRemoteComputer: vi.fn(),
+  preferences: {} as Record<string, unknown>,
   startStreamingSpeaker: vi.fn(),
   selection: null as DictationSelection | null,
   ttsSelection: true as unknown,
@@ -31,13 +33,14 @@ vi.mock('../src/renderer/dictation/microphone', () => ({ openMicrophone: mocks.o
 vi.mock('../src/renderer/dictation/pcmCapture', () => ({ capturePcm: mocks.capturePcm }))
 vi.mock('../src/renderer/dictation/localEngine', () => ({ transcribeLocalSamples: mocks.transcribeLocalSamples, warmLocalEngine() {} }))
 vi.mock('../src/renderer/dictation/transcribe', () => ({ transcribeRecording: mocks.transcribeRecording }))
+vi.mock('../src/renderer/speech/remoteSpeechClient', () => ({ transcribeOnRemoteComputer: mocks.transcribeOnRemoteComputer }))
 vi.mock('../src/renderer/voice/streamingSpeaker', () => ({ startStreamingSpeaker: mocks.startStreamingSpeaker }))
 vi.mock('../src/renderer/readAloud/readAloudStore', () => ({
   useReadAloudStore: { getState: () => ({ selection: mocks.ttsSelection, activeKey: mocks.readAloudActiveKey, syncProfile() {}, openPicker: mocks.ttsPicker }) }
 }))
 vi.mock('../src/renderer/readAloud/localEngine', () => ({ holdLocalEngine: mocks.holdLocalEngine }))
 vi.mock('../src/renderer/speech/speechPreferences', () => ({
-  currentSpeechPreferences: () => ({ reduceNoise: true }),
+  currentSpeechPreferences: () => ({ reduceNoise: true, ...mocks.preferences }),
   voiceFor: () => 'warm-voice'
 }))
 
@@ -111,6 +114,7 @@ beforeEach(() => {
   mic = { stream: { getAudioTracks: () => [track] } as unknown as MediaStream, stop: vi.fn(), levels: { value: 0 } }
   mocks.selection = { source: 'local', modelId: 'parakeet-tdt-110m', label: 'Parakeet' }
   mocks.ttsSelection = true
+  mocks.preferences = {}
   mocks.readAloudActiveKey = null
   claimMicrophone.mockResolvedValue({ token: 7 })
   vi.stubGlobal('window', { mousse: { speech: { claimMicrophone, releaseMicrophone, voiceConversation } } })
@@ -393,6 +397,33 @@ it('does not load a local voice when replies use a provider voice', async () => 
   mocks.ttsSelection = { source: 'provider', providerId: 'openai', modelId: 'tts-1', label: 'OpenAI' }
   await start()
   expect(mocks.holdLocalEngine).not.toHaveBeenCalled()
+})
+
+it('runs on the computer chosen for speech with no models on this one, sending it each turn', async () => {
+  mocks.selection = null
+  mocks.ttsSelection = null
+  mocks.preferences = { dictationNode: 'studio', readAloudNode: 'studio' }
+  mocks.transcribeOnRemoteComputer.mockResolvedValue('Remote words')
+  const session = await start()
+  expect(mocks.sttPicker).not.toHaveBeenCalled()
+  expect(mocks.ttsPicker).not.toHaveBeenCalled()
+  expect(mocks.holdLocalEngine).not.toHaveBeenCalled()
+  frames(5, 0.9)
+  session.sendNow()
+  await vi.waitFor(() => expect(chat.target.send).toHaveBeenCalledWith('Remote words', { spoken: true }))
+  const [node, recording] = mocks.transcribeOnRemoteComputer.mock.calls[0] as [string, Blob]
+  expect(node).toBe('studio')
+  expect(recording.type).toBe('audio/wav')
+  expect(mocks.transcribeRecording).not.toHaveBeenCalled()
+  expect(session.snapshot.error).toBeUndefined()
+})
+
+it('opens the dictation picker only when neither a model nor a computer is chosen', async () => {
+  mocks.selection = null
+  session = new VoiceSession({ target: chat.target, settings: {}, onChange: vi.fn() })
+  await expect(session.start()).resolves.toBe(false)
+  expect(mocks.sttPicker).toHaveBeenCalledOnce()
+  expect(mocks.openMicrophone).not.toHaveBeenCalled()
 })
 
 describe('processing cues', () => {

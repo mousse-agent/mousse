@@ -97,7 +97,8 @@ import { ipcFailure, type IpcFailure } from '../../shared/ipcFailure'
 import { clearedPartition } from '../../shared/browser/remoteTabs'
 import { ThreadActivityTracker } from '../data/ThreadActivityTracker'
 import { LOCAL_TTS_MODELS, type KokoroTtsModel, type ProviderSpeechRequest, type ProviderSpeechResult } from '../../shared/readAloud'
-import { SPEECH_HOST_METHODS, SPEECH_REMOTE_METHODS, SPEECH_REMOTE_PROGRESS_EVENT } from '../../shared/speechRelay'
+import { SPEECH_HOST_METHODS, SPEECH_REMOTE_METHODS } from '../../shared/speechRelay'
+import { windowConnectionEventChannel } from './windowConnectionEvents'
 import {
   LOCAL_STT_MODELS,
   PROVIDER_STT_MAX_BYTES,
@@ -1550,9 +1551,10 @@ export function registerGuiIpc(
   guiMms.on('window-connection-event', ({ senderId, event }: { senderId: number; event: import('../../mms/protocol/types').ProtocolConnectionEvent }) => {
     const win = BrowserWindow.getAllWindows().find(candidate => candidate.webContents.id === senderId)
     const binding = guiMms.getWindowBindingForSender(senderId)
-    if (!win || win.isDestroyed() || windows.roleOf(win) === 'pill' || !binding ||
+    if (!win || win.isDestroyed() || !binding ||
       event.profileId !== binding.profileId || event.profileEpoch !== binding.epoch) return
-    if (event.type === 'mcp.auth-url') {
+    const isPill = windows.roleOf(win) === 'pill'
+    if (event.type === 'mcp.auth-url' && !isPill) {
       void guiMms.runWithSender(win.webContents, () => dispatchMcpAuthBrowser(
         event,
         () => win.isDestroyed() ? null : guiMms.getWindowBindingForSender(senderId),
@@ -1561,14 +1563,9 @@ export function registerGuiIpc(
       )).catch(error => console.warn('MCP browser authorization failed', error instanceof Error ? error.message : 'Unknown error'))
       return
     }
-    // Live output of a Git action: the daemon sent it on this window's own connection, so only this window gets it.
-    if (event.type === 'git.operation') win.webContents.send('git:operation', (event.data as { event?: unknown } | null)?.event)
-    // A picture of a bot's browser this window watches, on its own connection too.
-    if (event.type === 'bots.browser.frame') win.webContents.send('bots:browserFrame', event.data)
-    // A picture of a thread's browser without a window this window watches.
-    if (event.type === 'browser.view.frame') win.webContents.send('browser:viewFrame', event.data)
-    // Live progress of a remote speech call (download state, streamed audio clips, partial transcripts).
-    if (event.type === SPEECH_REMOTE_PROGRESS_EVENT) win.webContents.send('speech:remoteProgress', event.data)
+    // The daemon sent it on this window's own connection, so only this window gets it.
+    const forward = windowConnectionEventChannel(event, isPill)
+    if (forward) win.webContents.send(forward.channel, forward.payload)
   })
   // A window's call reached a method that stays on the computer it is called on, with a thread of another computer:
   // the window that made it shows which computer the action happens on (`GuiMmsController.request`), unless it has
