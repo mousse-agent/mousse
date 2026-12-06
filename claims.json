@@ -12,6 +12,19 @@
       ],
       "claimedAt": "2026-12-06T10:17:25.034Z",
       "expiresAt": "2026-12-06T12:17:25.034Z"
+    },
+    {
+      "task": "voice-processing-cues",
+      "session": "Aeonix-7baa55",
+      "machine": "Aeonix",
+      "branch": "voice-processing-cues",
+      "paths": [
+        "src/renderer/voice",
+        "src/shared/pill.ts",
+        "src/renderer/components/settings/PillSettings.tsx"
+      ],
+      "claimedAt": "2026-12-06T19:40:38.229Z",
+      "expiresAt": "2026-12-06T21:40:38.229Z"
     }
   ]
 }
