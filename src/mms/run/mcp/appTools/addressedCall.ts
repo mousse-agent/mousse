@@ -19,6 +19,8 @@ export interface ThreadAddresses {
   family?(callerThreadId: string): { members: FamilyMember[]; complete: boolean }
   /** The thread of the caller's subagent named by title, childThreadId or delegationId, as `task_status` reads it. */
   subagentOf?(callerThreadId: string, ref: string): string | undefined
+  /** Whether a thread here is the stand-in of a subagent that runs on another computer. */
+  runsElsewhere?(threadId: string): boolean
 }
 
 type ThreadTarget = Extract<AddressTarget, { kind: 'thread' }>
@@ -95,6 +97,28 @@ function keyConflict(earlier: ResolvedAddress): ToolOutcome {
 }
 
 /**
+ * A thread agent's note to one of its subagents named by `subagent` (title, childThreadId or delegationId), as
+ * `threadId`. Work in that form is `continue_subagent` (a variant of `thread_send`); a note has no variant, so without
+ * this the handler would find no thread. A retry under a key whose first call named the same words reaches the thread
+ * that call recorded, even after a rename. A subagent on another computer is refused: a note to its stand-in here would
+ * not reach its run there. A bot's subagents are its own work's, reached through its own tools.
+ */
+function subagentNote(call: AddressedCall, earlier: ResolvedAddress | undefined): { args: Record<string, unknown> } | { refused: ToolOutcome } | undefined {
+  const { tool, args, addresses, callerThreadId } = call
+  if (tool !== 'thread_send' || call.bots !== 'own' || args.intent !== 'note' || args.threadId !== undefined || args.subagent === undefined) return undefined
+  if (!addresses?.subagentOf) return undefined
+  const { subagent, ...rest } = args
+  const ref = typeof subagent === 'string' ? subagent.trim() : ''
+  const recorded = earlier?.form === 'subagent' && earlier.address === ref && earlier.targets.length === 1 && earlier.targets[0].kind === 'thread' ? earlier.targets[0].threadId : undefined
+  const threadId = recorded ?? (ref ? addresses.subagentOf(callerThreadId, ref) : undefined)
+  if (!threadId)
+    return { refused: refused('invalid_arguments', `subagent "${ref}" names none of your subagents. Name one by its title, childThreadId or delegationId (thread_list with scope "family" lists them), or give threadId.`) }
+  if (addresses.runsElsewhere?.(threadId))
+    return { refused: refused('unavailable', `Your subagent "${ref}" runs on another computer, where a note does not reach it. Send it the follow-up as work instead: subagent and content, without intent "note".`) }
+  return { args: { ...rest, threadId } }
+}
+
+/**
  * The call's arguments with its `thread` resolved. A tool that changes something records what each call names under the
  * call's retry key, by address or by id: a retry with the same words never resolves a name again, and one in other
  * words must name the same set of threads, else it is `client_request_id_conflict`, so a key never widens from one
@@ -117,12 +141,15 @@ export function addressedArgs(call: AddressedCall): AddressedArgs {
   const key = addresses && toolCallId ? addressReceiptKey(callerThreadId, tool, toolCallId) : undefined
   const earlier = key ? addresses!.recorded(key) : undefined
   if (args.thread === undefined) {
-    if (!key) return { args }
+    const note = subagentNote(call, earlier)
+    if (note && 'refused' in note) return note
+    const out = note ? note.args : args
+    if (!key) return { args: out }
     const named = olderForm(args, (ref) => addresses!.subagentOf?.(callerThreadId, ref))
-    if (!named) return { args }
-    if (earlier) return sameTargets(earlier, named) ? { args } : { refused: keyConflict(earlier) }
+    if (!named) return { args: out }
+    if (earlier) return sameTargets(earlier, named) ? { args: out } : { refused: keyConflict(earlier) }
     if (record) addresses!.record(key, callerThreadId, named)
-    return { args }
+    return { args: out }
   }
   const { thread, ...rest } = args
   if (typeof thread !== 'string' || !thread.trim()) return { refused: refused('invalid_arguments', 'thread must be a thread id or an address (self, parent, child:<title>, sibling:<title>, bot:<name>, or a title in your family).') }

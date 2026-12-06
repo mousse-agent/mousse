@@ -2655,7 +2655,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
         properties: {
           threadId: { type: 'string', description: 'The thread to send to. Leave it out to queue the message on your own thread: it runs as a new turn after the current one.' },
           expectedRevision: { type: 'string', description: 'The queue revision you read (queue_list): the message is added to that thread\'s queue, after what waits there, and is refused if the queue changed since.' },
-          subagent: { type: 'string', description: 'Instead of threadId: work for one of your subagents, by its title (or childThreadId, or delegationId). It continues on the same thread with the context it has; one that is busy runs it after its current task (status queued), and one waiting for an answer returns needs_answer with its question.' },
+          subagent: { type: 'string', description: 'Instead of threadId: one of your subagents, by its title (or childThreadId, or delegationId), for work or a note. Work continues on the same thread with the context it has; one that is busy runs it after its current task (status queued), and one waiting for an answer returns needs_answer with its question.' },
           content: { type: 'string' },
           intent: { type: 'string', enum: ['work', 'note'], description: 'work (default): a new assignment, which starts a turn or queues behind the running one. note: information for the thread, delivered into its running turn.' },
           attention: { type: 'string', enum: ['needed', 'none'], description: 'Notes only. needed (default): an idle thread gets a turn for it. none: it waits for the thread\'s next turn.' },
