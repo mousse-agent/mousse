@@ -211,6 +211,19 @@ function toolContent(result: { content?: Array<Record<string, unknown>> }): (Tex
   return content.length ? content : [{ type: 'text', text: '(empty tool result)' }]
 }
 
+/** Whether a tool's schema declares `clientRequestId` itself (one of the user's own MCP tools may). */
+function declaresRetryKey(parameters: unknown): boolean {
+  const properties = (parameters as { properties?: unknown } | undefined)?.properties
+  return Boolean(properties) && typeof properties === 'object' && Object.hasOwn(properties as object, 'clientRequestId')
+}
+
+/** A call's arguments without `clientRequestId`, which the extension sets to Pi's call id anyway. */
+function withoutRetryKey(args: unknown): never {
+  if (!args || typeof args !== 'object' || Array.isArray(args) || !Object.hasOwn(args, 'clientRequestId')) return args as never
+  const { clientRequestId: _replaced, ...rest } = args as Record<string, unknown>
+  return rest as never
+}
+
 export default async function mousseExtension(pi: ExtensionAPI): Promise<void> {
   const bridge = takeBridge()
   const call = <T>(name: string, body: unknown, signal?: AbortSignal): Promise<T> => postJson<T>(`${bridge.url}/pi/${name}`, bridge.token, body, signal)
@@ -375,6 +388,9 @@ export default async function mousseExtension(pi: ExtensionAPI): Promise<void> {
       label: tool.name,
       description: tool.description,
       parameters: tool.parameters as never,
+      // `clientRequestId` is Pi's call id on every call (below), so the model is not asked for one (`piModelSchema`); a
+      // value it sends anyway is dropped before Pi checks the arguments, never refused. A tool that declares it keeps it.
+      ...(declaresRetryKey(tool.parameters) ? {} : { prepareArguments: withoutRetryKey }),
       // A batch with a delegation runs one tool at a time, in order (the writer barrier's first layer).
       ...(tool.class === 'delegation' ? { executionMode: 'sequential' as const } : {}),
       execute: async (toolCallId, params, signal) => {

@@ -165,6 +165,7 @@ function threadAddresses(host: AppToolHost, engine: RunEngine, bots: (() => BotA
       const found = resolveSubagent({ delegations: engine.delegations, titleOf }, callerThreadId, ref)
       return found.ok ? found.childThreadId : undefined
     },
+    runsElsewhere: (threadId) => Boolean(host.threadMeta?.(threadId)?.runsOn),
     family: (callerThreadId) => {
       const { members, complete } = familyOf(sources, callerThreadId)
       return { members: [{ threadId: callerThreadId, title: titleOf(callerThreadId) ?? '', relation: 'self' }, ...members], complete }
