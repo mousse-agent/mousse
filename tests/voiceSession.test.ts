@@ -19,6 +19,7 @@ const mocks = vi.hoisted(() => ({
   startStreamingSpeaker: vi.fn(),
   selection: null as DictationSelection | null,
   ttsSelection: true as unknown,
+  readAloudActiveKey: null as string | null,
   holdLocalEngine: vi.fn(),
   sttPicker: vi.fn(),
   ttsPicker: vi.fn()
@@ -32,7 +33,7 @@ vi.mock('../src/renderer/dictation/localEngine', () => ({ transcribeLocalSamples
 vi.mock('../src/renderer/dictation/transcribe', () => ({ transcribeRecording: mocks.transcribeRecording }))
 vi.mock('../src/renderer/voice/streamingSpeaker', () => ({ startStreamingSpeaker: mocks.startStreamingSpeaker }))
 vi.mock('../src/renderer/readAloud/readAloudStore', () => ({
-  useReadAloudStore: { getState: () => ({ selection: mocks.ttsSelection, syncProfile() {}, openPicker: mocks.ttsPicker }) }
+  useReadAloudStore: { getState: () => ({ selection: mocks.ttsSelection, activeKey: mocks.readAloudActiveKey, syncProfile() {}, openPicker: mocks.ttsPicker }) }
 }))
 vi.mock('../src/renderer/readAloud/localEngine', () => ({ holdLocalEngine: mocks.holdLocalEngine }))
 vi.mock('../src/renderer/speech/speechPreferences', () => ({
@@ -110,6 +111,7 @@ beforeEach(() => {
   mic = { stream: { getAudioTracks: () => [track] } as unknown as MediaStream, stop: vi.fn(), levels: { value: 0 } }
   mocks.selection = { source: 'local', modelId: 'parakeet-tdt-110m', label: 'Parakeet' }
   mocks.ttsSelection = true
+  mocks.readAloudActiveKey = null
   claimMicrophone.mockResolvedValue({ token: 7 })
   vi.stubGlobal('window', { mousse: { speech: { claimMicrophone, releaseMicrophone, voiceConversation } } })
   vi.stubGlobal('Worker', VadWorker)
@@ -531,6 +533,13 @@ describe('processing cues', () => {
 
     chat.reply('The real answer.')
     expect(replies()[0]!.append).toHaveBeenCalledWith('The real answer.')
+  })
+
+  it('leaves a message the user is having read aloud playing', async () => {
+    await startWaiting()
+    mocks.readAloudActiveKey = 'message-1'
+    await vi.advanceTimersByTimeAsync(120_000)
+    expect(cues()).toEqual([])
   })
 
   it('waits for speech that starts before a cue to finish', async () => {

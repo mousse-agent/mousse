@@ -264,6 +264,8 @@ export class VoiceSession {
 
   /** Speaks one cue in the read-aloud session replies use, so a reply that starts cuts it off. Never in a transcript. */
   private speakCue(phrase: string): CuePlayback | null {
+    // Read aloud plays one thing at a time: a message the user chose to hear wins over a cue.
+    if (useReadAloudStore.getState().activeKey) return null
     const conversation = this.target.conversation()
     const release = (): void => {
       if (this.cueSpeaker !== speaker) return
