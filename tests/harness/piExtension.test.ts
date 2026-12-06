@@ -155,8 +155,8 @@ describe('Mousse’s Pi extension', () => {
       { name: 'computer_use', description: 'c', parameters: strict, class: 'mutation' },
       { name: 'GitHub__create_issue', description: 'g', parameters: declared, class: 'mutation' }
     ] })
-    await handlers.get('before_agent_start')!({ systemPrompt: '' })
-    const use = tools.find((tool) => tool.name === 'computer_use')! as { prepareArguments: (args: unknown) => unknown }
+    await handlers.get('before_agent_start')!({ systemPrompt: '', systemPromptOptions: { selectedTools: [], appendSystemPrompt: '' } })
+    const use =tools.find((tool) => tool.name === 'computer_use')! as { prepareArguments: (args: unknown) => unknown }
     // Any value, a string or not, is gone; what remains passes Pi's own check of a schema that refuses unknown fields.
     const prepared = use.prepareArguments({ tool: 'click', clientRequestId: { not: 'a string' } })
     expect(prepared).toEqual({ tool: 'click' })
