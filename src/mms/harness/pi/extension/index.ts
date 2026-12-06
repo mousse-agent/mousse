@@ -425,11 +425,23 @@ export default async function mousseExtension(pi: ExtensionAPI): Promise<void> {
       const provider = guardProvider(instanceProvider(catalog, builtins), observer, gate)
       await registerNow(failRegistration === 'revision' ? broken(provider) : provider)
     }
+    const active = [...turn.activeBuiltins, ...turn.tools.map((tool) => tool.name)]
     for (const tool of turn.tools) registerTool(tool)
-    pi.setActiveTools([...turn.activeBuiltins, ...turn.tools.map((tool) => tool.name)])
+    pi.setActiveTools(active)
     // An agent definition's turn runs on its own system prompt, never on Pi's.
     if (turn.systemPrompt !== undefined) return { systemPrompt: turn.systemPrompt }
-    return turn.sessionInstructions ? { systemPrompt: `${event.systemPrompt}\n\n${turn.sessionInstructions}` } : undefined
+    if (!turn.sessionInstructions) return undefined
+    // Pi's prompt with Mousse's text as its addendum, rendered with the tools just activated (the event's options still
+    // hold the four built-ins a new process starts with, so turn 1 would differ from turn 2) and with `<cwd>` last, so
+    // threads in other folders share all of it but that line. Sent as the prompt itself, which Pi always puts first,
+    // whatever the session already holds; Pi's own options are left as they were.
+    const options = event.systemPromptOptions
+    const { selectedTools, appendSystemPrompt } = options
+    options.selectedTools = active
+    options.appendSystemPrompt = [appendSystemPrompt, turn.sessionInstructions].filter(Boolean).join('\n\n')
+    const systemPrompt = event.systemPrompt
+    Object.assign(options, { selectedTools, appendSystemPrompt })
+    return { systemPrompt }
   })
 
   // Default deny: only what the gate allows for this attempt runs.

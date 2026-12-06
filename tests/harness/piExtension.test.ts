@@ -133,10 +133,15 @@ describe('Mousse’s Pi extension', () => {
     expect(ready[0].aws).toEqual({ maxAttempts: process.env.AWS_MAX_ATTEMPTS ?? null, retryMode: process.env.AWS_RETRY_MODE ?? null })
   })
 
-  it('registers the turn’s tools (delegation sequential) and activates exactly the turn’s set', async () => {
+  it('registers the turn’s tools (delegation sequential), activates exactly the turn’s set, and renders Pi’s prompt with them and its text', async () => {
     const { handlers, tools, active } = await loaded(async () => ({ allow: true }))
-    const result = await handlers.get('before_agent_start')!({ systemPrompt: 'base' }) as { systemPrompt: string }
-    expect(result.systemPrompt).toBe('base\n\nUse Mousse tools.')
+    // As Pi's event does: the prompt rendered from the options when read; a new process's options hold Pi's default tools.
+    const systemPromptOptions = { selectedTools: ['read', 'bash', 'edit', 'write'], appendSystemPrompt: 'An addendum already set.' }
+    const event = { systemPromptOptions, get systemPrompt() { return `tools: ${systemPromptOptions.selectedTools.join(', ')}\n${systemPromptOptions.appendSystemPrompt}\n<cwd>` } }
+    const result = await handlers.get('before_agent_start')!(event) as { systemPrompt: string }
+    expect(result.systemPrompt).toBe('tools: read, grep, delegate_task, question_ask\nAn addendum already set.\n\nUse Mousse tools.\n<cwd>')
+    // Pi's own options are left as they were.
+    expect(systemPromptOptions).toEqual({ selectedTools: ['read', 'bash', 'edit', 'write'], appendSystemPrompt: 'An addendum already set.' })
     // Off Windows the contained `bash` tool is registered at load, before any turn's tools.
     const shell = process.platform === 'win32' ? [] : [['bash', undefined]]
     expect(tools.map((tool) => [tool.name, tool.executionMode])).toEqual([...shell, ['delegate_task', 'sequential'], ['question_ask', undefined]])
@@ -150,8 +155,8 @@ describe('Mousse’s Pi extension', () => {
       { name: 'computer_use', description: 'c', parameters: strict, class: 'mutation' },
       { name: 'GitHub__create_issue', description: 'g', parameters: declared, class: 'mutation' }
     ] })
-    await handlers.get('before_agent_start')!({ systemPrompt: '' })
-    const use = tools.find((tool) => tool.name === 'computer_use')! as { prepareArguments: (args: unknown) => unknown }
+    await handlers.get('before_agent_start')!({ systemPrompt: '', systemPromptOptions: { selectedTools: [], appendSystemPrompt: '' } })
+    const use =tools.find((tool) => tool.name === 'computer_use')! as { prepareArguments: (args: unknown) => unknown }
     // Any value, a string or not, is gone; what remains passes Pi's own check of a schema that refuses unknown fields.
     const prepared = use.prepareArguments({ tool: 'click', clientRequestId: { not: 'a string' } })
     expect(prepared).toEqual({ tool: 'click' })
@@ -168,7 +173,7 @@ describe('Mousse’s Pi extension', () => {
     const gate = handlers.get('tool_call')!
     // Before any turn: default deny without asking.
     expect(await gate({ toolCallId: 'c0', toolName: 'read', input: {} })).toEqual({ block: true, reason: GATE_REFUSALS.denied })
-    await handlers.get('before_agent_start')!({ systemPrompt: '' })
+    await handlers.get('before_agent_start')!({ systemPrompt: '', systemPromptOptions: { selectedTools: [], appendSystemPrompt: '' } })
     expect(await gate({ toolCallId: 'c1', toolName: 'read', input: { path: 'a' } })).toBeUndefined()
     expect(await gate({ toolCallId: 'c2', toolName: 'bash', input: { command: 'ls' } })).toEqual({ block: true, reason: GATE_REFUSALS.denied })
     expect(seen.map((request) => [request.attemptToken, request.toolName])).toEqual([['attempt-1', 'read'], ['attempt-1', 'bash']])

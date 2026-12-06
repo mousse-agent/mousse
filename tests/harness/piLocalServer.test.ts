@@ -1,4 +1,7 @@
+import { mkdirSync } from 'node:fs'
+import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import type { AdapterHost, TurnInput } from '../../src/mms/harness/adapter'
 import type { LocalModelFacts } from '../../src/shared/localServers'
 import { LOCAL_PLACEHOLDER_KEY } from '../../src/mms/providers/local/LocalConnections'
 import { harness, script, setup as setupEngine, type SetupOptions } from './piRpcEngineFixture'
@@ -116,4 +119,48 @@ describe('a local model server in the real Pi child', () => {
     // The refused attempt names no native turn: a later switch never plans a handoff from it.
     expect(refs).toEqual([])
   }, 90_000)
+
+  it('a thread’s fixed prompt is the same on its first and second turn, and a thread in another folder differs only in the last line', async () => {
+    const mousseTools = () => [{ name: 'question_ask', description: 'Ask the person.', inputSchema: { type: 'object', properties: { question: { type: 'string' } } }, class: 'read' as const }]
+    const { engine, recorder, project, scratch } = await setup({ models, apiKey: LOCAL_PLACEHOLDER_KEY, pin: (url) => ({ origin: url, keyless: true }), localModel: () => facts(), mousseTools })
+    recorder.respond(script([{ text: 'one' }, { text: 'two' }, { text: 'three' }]))
+    const bridge: AdapterHost['bridge'] = { mcp: { url: 'http://127.0.0.1:9/mcp', token: 'unused' }, turnToken: 'tt', sessionInstructions: 'Mousse session text.', turnPreamble: '', userMcp: 'proxy' }
+    const first = harness(project, { model: 'phi3:medium' }, { bridge })
+    await engine.startTurn(first.input, first.sink, first.ctl, first.host)
+    const second = harness(project, { model: 'phi3:medium', runId: 'r2', attemptId: 'a2', nativeHistory: 'user: Say hello\nassistant: one' }, { bridge })
+    await engine.startTurn(second.input, second.sink, second.ctl, second.host)
+    const folder = join(scratch, 'other-folder')
+    mkdirSync(folder)
+    const elsewhere = harness(folder, { model: 'phi3:medium', threadId: 't2', runId: 'r3', attemptId: 'a3' }, { bridge })
+    await engine.startTurn(elsewhere.input, elsewhere.sink, elsewhere.ctl, elsewhere.host)
+    const sent = chats(recorder.requests).map((request) => JSON.parse(request.body) as { messages: Array<{ role: string; content: string }>; tools: unknown[] })
+    expect(sent).toHaveLength(3)
+    const [one, two, other] = sent.map((body) => ({ system: body.messages[0]!, tools: JSON.stringify(body.tools) }))
+    expect(one.system.role).toBe('system')
+    // Turn 1 of a new process already lists the turn's built-ins, as turn 2 does: the cached start is reused whole.
+    expect(two).toEqual(one)
+    const cwd = (dir: string) => `<cwd>\n${dir.replace(/\\/g, '/')}\n</cwd>`
+    expect(one.system.content.endsWith(`Mousse session text.\n</addendum>\n\n${cwd(project)}`)).toBe(true)
+    expect(other.tools).toBe(one.tools)
+    expect(other.system.content).toBe(one.system.content.replace(cwd(project), cwd(folder)))
+  }, 120_000)
+
+  it('a thread handed over with its history gets the prompt first, on a model that takes system messages mid-conversation too', async () => {
+    const later = (url: string) => models(url).map((model) => ({ ...model, compat: { ...model.compat, supportsMidConvoSystemMessages: true } }))
+    const { engine, recorder, project } = await setup({ models: later, apiKey: LOCAL_PLACEHOLDER_KEY, pin: (url) => ({ origin: url, keyless: true }), localModel: () => facts() })
+    recorder.respond(script([{ text: 'seeded' }]))
+    const bridge: AdapterHost['bridge'] = { mcp: { url: 'http://127.0.0.1:9/mcp', token: 'unused' }, turnToken: 'tt', sessionInstructions: 'Mousse session text.', turnPreamble: '', userMcp: 'proxy' }
+    const history = [
+      { role: 'user', content: 'Earlier question', timestamp: 1 },
+      { role: 'assistant', content: [{ type: 'text', text: 'Earlier answer' }], api: 'openai-completions', provider: 'mock', model: 'phi3:medium', usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } }, stopReason: 'stop', timestamp: 2 },
+      { role: 'user', content: 'Say hello', timestamp: 3 }
+    ] as TurnInput['messages']
+    const turn = harness(project, { model: 'phi3:medium', threadId: 'handed-over', messages: history, nativeHistory: 'user: Earlier question\nassistant: Earlier answer' }, { bridge })
+    await engine.startTurn(turn.input, turn.sink, turn.ctl, turn.host)
+    const [request] = chats(recorder.requests)
+    const messages = (JSON.parse(request!.body) as { messages: Array<{ role: string; content: unknown }> }).messages
+    // The seeded session holds no system message: the prompt still leads, never after the history.
+    expect(messages.map((message) => message.role)).toEqual(['system', 'user', 'assistant', 'user'])
+    expect(messages[0]!.content).toContain('Mousse session text.')
+  }, 120_000)
 })
