@@ -86,7 +86,7 @@ export class VoiceSession {
       : !this.input ? 'starting'
       : this.muted ? 'muted'
       : this.heard ? 'hearing'
-      : this.audible ? 'speaking'
+      : this.playing ? 'speaking'
       : this.preparing || this.awaitingReply || this.draining.size ? 'thinking'
       : 'listening'
     return { state, partial: this.partial, levels: this.muted ? null : this.microphone?.levels ?? null, error: this.error }

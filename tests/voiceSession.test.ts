@@ -453,9 +453,9 @@ describe('processing cues', () => {
     const [cue] = cues()
     expect(CUE_PHRASES.thinking).toContain(phraseOf(cue!))
     expect(cue!.finish).toHaveBeenCalledOnce()
-    // A cue is a wait, not the reply.
+    // A playing cue shows as speaking, so the composer and the pill offer Stop the voice.
     cue!.options.onPlaying?.()
-    expect(session.snapshot.state).toBe('thinking')
+    expect(session.snapshot.state).toBe('speaking')
 
     chat.reply('The real answer.')
     expect(cue!.abort).toHaveBeenCalledOnce()
@@ -489,13 +489,14 @@ describe('processing cues', () => {
     expect(track.enabled).toBe(true)
   })
 
-  it('stops on a tap and says nothing more until the next spoken turn', async () => {
+  it('stops on Stop the voice and says nothing more until the next spoken turn', async () => {
     const session = await startWaiting()
     await vi.advanceTimersByTimeAsync(CUE_TIMING.initialDelayMs)
     cues()[0]!.options.onPlaying?.()
-    session.sendNow()
+    session.interrupt()
     expect(cues()[0]!.abort).toHaveBeenCalledOnce()
     expect(track.enabled).toBe(true)
+    expect(session.snapshot.state).toBe('thinking')
     await vi.advanceTimersByTimeAsync(120_000)
     expect(cues()).toHaveLength(1)
 
