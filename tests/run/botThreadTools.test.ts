@@ -923,9 +923,8 @@ describe('a bot\'s thread tools ("use your threads")', () => {
     const create = (key: string) => text('use_tool', { tool: 'thread_create', arguments: { projectId: 'p1', title: 'Fix login', firstMessage: 'Look.', clientRequestId: key } })
     for (const key of ['k1', 'k1', 'k2']) expect((await create(key)).error, key).toBe(false)
     const keys = vi.mocked(host.createThread!).mock.calls.map((made) => made[1].clientRequestId)
-    // The two calls under k1 are one request to the service; the one under k2 is another.
-    expect(new Set(keys).size).toBe(2)
-    expect(keys[0]).toBe(keys[1])
+    // The two calls under k1 are one request to the service, keyed as Mousse's MCP server keys a direct call (`mcp:<key>`).
+    expect(keys).toEqual(['thread_create:home:act-1:mcp:k1', 'thread_create:home:act-1:mcp:k1', 'thread_create:home:act-1:mcp:k2'])
   })
 
   it('on Claude Code, use_tool is not listed and does nothing; tool_catalogue says how to load a group', async () => {
