@@ -502,8 +502,10 @@ export async function speakOnRemoteComputer(
         })
       }
 
+      // A stop ends playback now: the cancel goes to the other computer, whose answer may come late or never.
+      if (options.signal.aborted) return
       await rpcPromise
-      if (streamError && !options.signal.aborted) throw streamError
+      if (streamError) throw streamError
     }
   } finally {
     void context.close().catch(() => undefined)
@@ -537,6 +539,8 @@ export async function speakPiecesOnRemoteComputer(
     }
   })()
 
+  const stop = (): void => waiting.wake?.()
+  options.signal.addEventListener('abort', stop, { once: true })
   let playing = false
   const onPlaying = (): void => {
     if (playing) return
@@ -553,6 +557,8 @@ export async function speakPiecesOnRemoteComputer(
     const text = buffered.splice(0).join(' ').trim()
     if (text) await speakOnRemoteComputer(node, text, { ...options, onPlaying })
   }
+  options.signal.removeEventListener('abort', stop)
+  if (options.signal.aborted) return
   await pump
-  if (failure && !options.signal.aborted) throw failure
+  if (failure) throw failure
 }

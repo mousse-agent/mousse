@@ -266,3 +266,22 @@ it('reads a reply on the computer chosen for read aloud, with no model on this o
   await speaker.done
   expect(synthesize).not.toHaveBeenCalled()
 })
+
+it('ends a reply read on another computer at once when stopped, even if that computer never answers', async () => {
+  store().setSelection(null)
+  useSpeechPreferences.setState({
+    profileId: useAppStore.getState().profileId,
+    preferences: { ...DEFAULT_SPEECH_PREFERENCES, readAloudNode: 'studio' }
+  })
+  // The speak call and its cancel both stay unanswered.
+  const request = vi.fn(() => new Promise(() => {}))
+  vi.stubGlobal('window', { mousse: { platformRequest: { request }, speech: { onRemoteProgress: () => () => {} } } })
+
+  const speaker = startStreamingSpeaker('reply', 'thread')!
+  speaker.append('First sentence. ')
+  await vi.waitFor(() => expect(request).toHaveBeenCalledWith('speech.remote.call', expect.objectContaining({ node: 'studio' })))
+  speaker.abort()
+  await speaker.done
+  expect(request).toHaveBeenCalledWith('speech.remote.cancel', expect.anything())
+  expect(store().status).toBe('idle')
+})
