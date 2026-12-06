@@ -315,6 +315,14 @@ interface CallSite {
   request: McpCallRequest
 }
 
+/** A call as `call` runs it once admitted: the tool's name, its registered tool (none for a user MCP tool), its arguments and where it stands. */
+interface RunningCall {
+  name: string
+  tool: MousseTool | undefined
+  args: Record<string, unknown>
+  site: CallSite
+}
+
 /** The app tools a bot's chat calls within its quick-call budgets: they only read, and may take a while. */
 const BOT_CHAT_QUICK_TOOLS: ReadonlySet<string> = new Set(['web_search', 'web_fetch', 'secret_fetch'])
 
@@ -653,41 +661,50 @@ export class ToolRegistry {
     const tool = registered && toolNeeds(registered).callable ? registered : undefined
     // Any other name can only be one of the turn's proxied user MCP tools, looked up once the turn is known.
     if (!tool && (registered || !this.options.userMcp)) throw new McpToolError('mousse_unknown_tool', `No Mousse tool named ${name}.`)
-    const { threadId, active, turn, args, caller, boundToken } = await this.admit(callArgs, request)
+    const admitted = await this.admit(callArgs, request)
+    const { threadId, active, turn, caller, boundToken } = admitted
     // A bot's old tool is no other turn's, under its new name's arguments or not.
     if (!turn.bot && isBotVariant(calledAs)) return notBotsTool(calledAs)
     const { credential } = request
-    const site: CallSite = { calledAs, threadId, active, turn, credential, boundToken, request }
-    const outcome = await this.dispatch(name, tool, args, caller, site)
+    const called: RunningCall = { name, tool, args: admitted.args, site: { calledAs, threadId, active, turn, credential, boundToken, request } }
+    // A catalogue turn's `use_tool` is the tool it names from here on, so everything below sees that tool.
+    const running = name === BOT_USE_TOOL && turn.bot?.catalogue === 'use_tool' ? this.botUseTool(called) : called
+    if ('refused' in running) return running.refused
+    const { args, site } = running
+    const outcome = await this.dispatch(running.name, running.tool, args, caller, site)
     // `thread_list scope: family` lists the family, with paging; called by its old name `list_subagents`, it returns
     // that tool's rows as it always did. A bot's own work list (`scope: bot_work`, `work_list`) is never paged here.
-    const family = name === 'thread_list' && args.scope === 'family' && calledAs !== 'list_subagents' && !outcome.isError ? this.options.addresses?.family?.(caller.threadId) : undefined
+    const family = running.name === 'thread_list' && args.scope === 'family' && site.calledAs !== 'list_subagents' && !outcome.isError ? this.options.addresses?.family?.(caller.threadId) : undefined
     // `thread_read view: delegations` reads as the thread's other views do; under its old name `list_delegations`, it
     // returns that tool's bare list.
-    const delegations = name === 'thread_read' && args.view === 'delegations' && calledAs !== 'list_delegations' && !outcome.isError
-    return this.reportingLacks(name, site, family ? familyPage(family, outcome, this.readableBy(caller, turn), caller.threadId, args) : delegations ? delegationsView(caller.threadId, outcome) : outcome)
+    const delegations = running.name === 'thread_read' && args.view === 'delegations' && site.calledAs !== 'list_delegations' && !outcome.isError
+    return this.reportingLacks(running.name, site, family ? familyPage(family, outcome, this.readableBy(caller, turn), caller.threadId, args) : delegations ? delegationsView(caller.threadId, outcome) : outcome)
   }
 
-  /** `call` once the call is admitted: a bot catalogue's `use_tool`, a user MCP tool, or an app tool. */
+  /**
+   * The call a bot catalogue turn's `use_tool` makes (docs/plans/bot-context.md §15): the tool it names, with its
+   * arguments, run exactly as if it were called directly, through every check a direct call passes. That is a Mousse
+   * tool the bot may be offered, or one of the owner's MCP tools the turn was offered (no `tool`), which goes through
+   * the same dispatcher (grant, masking, asks first) as its direct call. Its retry key is the `clientRequestId` inside
+   * its arguments, as Mousse's MCP server keys a direct call. Any other name is no tool of the bot's.
+   */
+  private botUseTool({ args, site }: RunningCall): RunningCall | { refused: ToolOutcome } {
+    const inner = useToolCall(args)
+    if ('refused' in inner) return { refused: refused('invalid_arguments', inner.refused) }
+    const at: CallSite = { ...site, calledAs: inner.calledAs, request: inner.clientRequestId ? { ...site.request, toolCallId: `mcp:${inner.clientRequestId}` } : site.request }
+    const named = this.tools.get(inner.name)
+    if (!named && this.options.userMcp && site.turn.bot?.mcpTools?.some((offered) => offered.providerName === inner.name))
+      return { name: inner.name, tool: undefined, args: inner.args, site: at }
+    if (!named || !toolNeeds(named).callable || inner.name === BOT_USE_TOOL || !(named.variants ?? [named]).some((tool) => botMayBeOffered(tool.name)))
+      return { refused: refused('unknown_tool', `You have no tool named ${inner.name}. tool_catalogue lists each group's tools.`) }
+    return { name: inner.name, tool: named, args: inner.args, site: at }
+  }
+
+  /** `call` once the call is admitted and names the tool that runs: a user MCP tool (no `tool`), or an app tool. */
   private async dispatch(name: string, tool: MousseTool | undefined, args: Record<string, unknown>, caller: McpCaller, site: CallSite): Promise<ToolOutcome> {
-    const { turn, request } = site
     try {
-      // A catalogue turn's call of a catalogued tool (docs/plans/bot-context.md §15): the tool it names runs exactly as if
-      // it were called directly, through every check below. That is a Mousse tool, or one of the owner's MCP tools the
-      // turn was offered, which goes through the same dispatcher (grant, masking, asks first) as its direct call.
-      if (name === BOT_USE_TOOL && turn.bot?.catalogue === 'use_tool') {
-        const inner = useToolCall(args)
-        if ('refused' in inner) return refused('invalid_arguments', inner.refused)
-        const innerRequest = inner.clientRequestId ? { ...request, toolCallId: `mcp:${inner.clientRequestId}` } : request
-        const named = this.tools.get(inner.name)
-        if (!named && this.options.userMcp && turn.bot.mcpTools?.some((offered) => offered.providerName === inner.name))
-          return await this.callUserMcp(inner.name, inner.args, { ...site, request: innerRequest })
-        if (!named || !toolNeeds(named).callable || inner.name === BOT_USE_TOOL || !(named.variants ?? [named]).some((tool) => botMayBeOffered(tool.name)))
-          return refused('unknown_tool', `You have no tool named ${inner.name}. tool_catalogue lists each group's tools.`)
-        return this.inOwnerZone(turn, await this.callAddressed(inner.name, named, inner.args, caller, { ...site, calledAs: inner.calledAs, request: innerRequest }))
-      }
       if (!tool) return await this.callUserMcp(name, args, site)
-      return this.inOwnerZone(turn, await this.callAddressed(name, tool, args, caller, site))
+      return this.inOwnerZone(site.turn, await this.callAddressed(name, tool, args, caller, site))
     } catch (error) {
       const outcome = refusalOutcome(error)
       if (outcome) return outcome
