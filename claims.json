@@ -1,4 +1,17 @@
 {
   "version": 1,
-  "claims": []
+  "claims": [
+    {
+      "task": "pi-stable-system-prompt",
+      "session": "Animatrix-14900e",
+      "machine": "Animatrix",
+      "branch": "pi-stable-system-prompt",
+      "paths": [
+        "src/mms/harness/pi/extension/index.ts",
+        "tests/harness/piExtension.test.ts"
+      ],
+      "claimedAt": "2026-12-06T10:17:25.034Z",
+      "expiresAt": "2026-12-06T12:17:25.034Z"
+    }
+  ]
 }
