@@ -489,7 +489,7 @@ describe('processing cues', () => {
     expect(track.enabled).toBe(true)
   })
 
-  it('stops on Stop the voice and says nothing more until the next spoken turn', async () => {
+  it('stops on Stop the voice and says nothing more until the next spoken turn, even after speech that sends nothing', async () => {
     const session = await startWaiting()
     await vi.advanceTimersByTimeAsync(CUE_TIMING.initialDelayMs)
     cues()[0]!.options.onPlaying?.()
@@ -497,6 +497,14 @@ describe('processing cues', () => {
     expect(cues()[0]!.abort).toHaveBeenCalledOnce()
     expect(track.enabled).toBe(true)
     expect(session.snapshot.state).toBe('thinking')
+    await vi.advanceTimersByTimeAsync(120_000)
+    expect(cues()).toHaveLength(1)
+
+    mocks.transcribeLocalSamples.mockResolvedValueOnce('  ')
+    frames(6, 0.9)
+    frames(25, 0)
+    await settle()
+    expect(chat.target.send).toHaveBeenCalledOnce()
     await vi.advanceTimersByTimeAsync(120_000)
     expect(cues()).toHaveLength(1)
 

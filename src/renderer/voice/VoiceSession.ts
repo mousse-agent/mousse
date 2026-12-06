@@ -326,7 +326,6 @@ export class VoiceSession {
     const generation = this.captureGeneration
     this.heard = false
     this.partial = ''
-    this.cuesSilenced = false
     this.preparing++
     // Cut the audio now. Admit messages in speech order even if a provider responds out of order.
     const text = Promise.allSettled([this.input.finishTurn(sendNow)])
@@ -337,6 +336,8 @@ export class VoiceSession {
         if (result.status === 'rejected') throw result.reason
         const words = result.value.trim()
         if (!words) return
+        // A new message: cues may speak again while it waits.
+        this.cuesSilenced = false
         this.awaitingReply = true
         try {
           await this.target.send(words, { spoken: true })
