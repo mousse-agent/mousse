@@ -2,6 +2,18 @@
   "version": 1,
   "claims": [
     {
+      "task": "bot-use-tool-unwrap-in-call",
+      "session": "Animatrix-b3b8cd",
+      "machine": "Animatrix",
+      "branch": "bot-use-tool-unwrap-in-call",
+      "paths": [
+        "src/mms/run/mcp/appTools/registry.ts",
+        "tests/run/botThreadTools.test.ts"
+      ],
+      "claimedAt": "2026-12-06T21:06:35.461Z",
+      "expiresAt": "2026-12-06T23:06:35.461Z"
+    },
+    {
       "task": "pi-stable-system-prompt",
       "session": "Animatrix-14900e",
       "machine": "Animatrix",
