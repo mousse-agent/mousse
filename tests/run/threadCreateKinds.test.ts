@@ -54,8 +54,11 @@ describe('thread_create kinds', () => {
     expect((await denied(call('thread_create', { kind: 'subagent', ...subagent, projectId: 'other' })))?.message).toMatch(/projectId is for kind "thread"/)
   })
 
-  it('lists a personal bot\'s own fields to bots only', async () => {
-    const { registry } = await setup()
+  it('lists a personal bot\'s own fields to bots only, and a subagent call that passes one is still refused', async () => {
+    const { registry, call, delegateTask } = await setup()
+    for (const field of ['hidden', 'level', 'retryFrom'])
+      expect((await denied(call('thread_create', { kind: 'subagent', ...subagent, [field]: field === 'hidden' ? true : 'x' })))?.message).toMatch(new RegExp(`${field} is for kind "thread"`))
+    expect(delegateTask).not.toHaveBeenCalled()
     const tool = registry.get('thread_create')!
     const names = (schema: unknown) => Object.keys((schema as { properties: Record<string, unknown> }).properties)
     const botOnly = ['level', 'slot', 'ask', 'retryFrom', 'hidden']
