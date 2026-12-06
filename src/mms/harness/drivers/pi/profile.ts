@@ -114,6 +114,20 @@ export function piLocalSubject(providerId: string, root: string): string {
 
 const BUILTIN_IDS = new Set(builtinProviders().map((provider) => provider.id))
 
+/**
+ * A Mousse tool's input schema as Pi's model reads it: without `clientRequestId`. Pi's extension sends Pi's own call id
+ * in its place on every call (`extension/index.ts`), so a value the model chose would never be read; leaving it out
+ * spares the model about 1.3K tokens of schema across the tools that declare it. A schema that refuses unknown fields
+ * keeps it, so Pi's own check never refuses a value the model sends anyway.
+ */
+export function piModelSchema(schema: Record<string, unknown>): Record<string, unknown> {
+  const properties = schema.properties as Record<string, unknown> | undefined
+  if (!properties || !Object.hasOwn(properties, 'clientRequestId') || schema.additionalProperties === false) return schema
+  const { clientRequestId: _unread, ...rest } = properties
+  const required = schema.required
+  return { ...schema, properties: rest, ...(Array.isArray(required) ? { required: required.filter((name) => name !== 'clientRequestId') } : {}) }
+}
+
 /** The profile's `rpc` options for the `pi` driver, or undefined when this build ships no runtime. */
 export function piRpcProfileOptions(inputs: PiProfileInputs): PiRpcDriverOptions | undefined {
   const runtime = inputs.runtime
@@ -188,7 +202,7 @@ export function piRpcProfileOptions(inputs: PiProfileInputs): PiRpcDriverOptions
           mousseTools: (threadId: string, runId?: string): PiMousseTool[] => inputs.registry!().listForTurn(threadId, runId).map((tool) => ({
             name: tool.name,
             description: tool.description,
-            inputSchema: tool.inputSchema as Record<string, unknown>,
+            inputSchema: piModelSchema(tool.inputSchema as Record<string, unknown>),
             class: tool.class
           })),
           userMcpTools: async (threadId: string, runId?: string): Promise<PiMousseTool[]> => ((await inputs.registry!().userMcpListingForTurn?.(threadId, runId)) ?? []).map((tool) => ({
