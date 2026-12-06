@@ -508,13 +508,21 @@ describe('processing cues', () => {
     expect(cues()).toHaveLength(2)
   })
 
-  it('stops when the user speaks over a cue with Interrupt by voice on', async () => {
+  it('stops when the user speaks over a cue with Interrupt by voice on, and still speaks the reply', async () => {
     const session = await startWaiting({ interruptByVoice: true })
+    chat.tool()
     await vi.advanceTimersByTimeAsync(CUE_TIMING.initialDelayMs)
     cues()[0]!.options.onPlaying?.()
+    mocks.transcribeLocalSamples.mockResolvedValueOnce('  ')
     frames(8, 0.9)
     expect(cues()[0]!.abort).toHaveBeenCalledOnce()
     expect(session.snapshot.state).toBe('hearing')
+    frames(25, 0)
+    await settle()
+    expect(chat.target.send).toHaveBeenCalledOnce()
+
+    chat.reply('The real answer.')
+    expect(replies()[0]!.append).toHaveBeenCalledWith('The real answer.')
   })
 
   it('waits for speech that starts before a cue to finish', async () => {

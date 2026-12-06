@@ -200,7 +200,9 @@ export class VoiceSession {
   /** Stops this reply's audio. The target's run continues and keeps its transcript. */
   interrupt(): void {
     if (this.lifetime.signal.aborted) return
-    if (this.reply) this.reply.suppressed = true
+    // Stopping a cue silences cues for this turn; the reply still to come plays.
+    const cueOnly = this.cueAudible && !this.audible
+    if (this.reply && !cueOnly) this.reply.suppressed = true
     this.cuesSilenced = true
     for (const speaker of this.draining) speaker.abort()
     this.audible = undefined
