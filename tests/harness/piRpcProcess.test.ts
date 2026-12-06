@@ -1,8 +1,13 @@
-import { existsSync, rmSync, symlinkSync, writeFileSync, mkdirSync } from 'node:fs'
+import { existsSync, readFileSync, rmSync, symlinkSync, writeFileSync, mkdirSync } from 'node:fs'
+import { createServer } from 'node:http'
+import type { AddressInfo } from 'node:net'
 import { pathToFileURL } from 'node:url'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { createAgentToolAccess } from '../../src/mms/agents/WorkspaceAccessPolicy'
+import { ToolRegistry, type MousseTool } from '../../src/mms/run/mcp/appTools/registry'
+import { AppToolTurns } from '../../src/mms/run/mcp/appTools/turns'
+import { appTurn } from '../run/appToolsFixture'
 import { isRetriesExhausted } from '../../src/shared/harness/types'
 import { harness, script, setup as setupEngine, type SetupOptions } from './piRpcEngineFixture'
 
@@ -51,6 +56,60 @@ describe('Pi RPC engine with the real Pi child', () => {
     expect(completed).toMatchObject({ summary: 'The tool returned an error.' })
     expect(String(completed?.response)).not.toContain('secret')
   }, 60_000)
+
+  it('a read-only child calls the Mousse tools a read-only subagent may, and is refused bash, edit and a tool that changes something', async () => {
+    const turns = new AppToolTurns()
+    const ran: string[] = []
+    const registry = new ToolRegistry({ activeRunId: () => 'r1', turns, readOnlyThread: () => true })
+    const declare = (name: string, access: MousseTool['access'], kind: MousseTool['class']) =>
+      ({ name, description: name, inputSchema: { type: 'object', properties: {} }, access, class: kind, handler: async () => (ran.push(name), { text: `${name} ran` }) }) as unknown as MousseTool
+    const tools = [declare('thread_read', 'readsOthers', 'read'), declare('web_search', 'reads', 'read'), declare('schedule_create', 'managesOthers', 'mutation')]
+    for (const tool of tools) registry.register(tool)
+    // Pi is sent every tool here, the one that changes something included, so the registry is what refuses it.
+    const { engine, recorder, project } = await setup({ mousseTools: () => tools.map(({ name, description, inputSchema, class: kind }) => ({ name, description, inputSchema, class: kind })) })
+    turns.register(appTurn({ threadId: 't1', runId: 'r1', turnToken: 'tt', projectPath: project }))
+    // The registry lists a read-only subagent only what it may call.
+    expect(registry.listForTurn('t1', 'r1').map((tool) => tool.name)).toEqual(['thread_read', 'web_search'])
+    const server = createServer(async (req, res) => {
+      let body = ''
+      for await (const chunk of req) body += chunk
+      const call = JSON.parse(body) as { id: string; params: { name: string; arguments: Record<string, unknown> } }
+      const { clientRequestId, ...args } = call.params.arguments
+      const outcome = await registry.call(call.params.name, args, {
+        credential: { threadId: 't1', runId: 'r1', provider: 'pi', binding: 'per_call', current: () => true },
+        toolCallId: `mcp:${String(clientRequestId)}`,
+        signal: new AbortController().signal
+      })
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ jsonrpc: '2.0', id: call.id, result: { content: [{ type: 'text', text: outcome.text }], isError: outcome.isError } }))
+    })
+    await new Promise<void>((done) => server.listen(0, '127.0.0.1', done))
+    cleanups.push(() => new Promise<void>((done) => server.close(() => done())))
+    writeFileSync(join(project, 'inside.txt'), 'before')
+    recorder.respond(script([
+      { tool: { name: 'thread_read', args: {} } },
+      { tool: { name: 'web_search', args: {} } },
+      { tool: { name: 'schedule_create', args: {} } },
+      { tool: { name: 'bash', args: { command: 'echo made > made.txt' } } },
+      { tool: { name: 'edit', args: { path: 'inside.txt', edits: [{ oldText: 'before', newText: 'after' }] } } },
+      { text: 'done' }
+    ]))
+    const child = harness(project, { child: { readOnly: true } }, {
+      bridge: { mcp: { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/mcp`, token: 'fake' }, turnToken: 'tt', sessionInstructions: '', turnPreamble: '', userMcp: 'proxy' }
+    })
+    child.host.tools.toolAccess = createAgentToolAccess({ version: 1, workspace: 'shared', access: 'read-only' }, project)
+    expect((await engine.startTurn(child.input, child.sink, child.ctl, child.host)).text).toBe('done')
+    const completed = child.events.filter((event) => event.kind === 'tool' && event.phase === 'complete')
+    expect(completed.map((event) => event.summary)).toEqual([
+      'The tool returned successfully.', 'The tool returned successfully.',
+      'The tool returned an error.', 'The tool returned an error.', 'The tool returned an error.'
+    ])
+    expect(String(completed[2].response)).toMatch(/read-only subagent cannot call it/)
+    // Only the two reads ran; nothing was made or changed.
+    expect(ran).toEqual(['thread_read', 'web_search'])
+    expect(existsSync(join(project, 'made.txt'))).toBe(false)
+    expect(readFileSync(join(project, 'inside.txt'), 'utf8')).toBe('before')
+  }, 90_000)
 
   it('a read-only child’s reads are checked on the path Pi opens: @, ~, file://, Git Bash and links cannot escape', async () => {
     const { engine, recorder, project, userHome } = await setup()
