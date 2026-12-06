@@ -1,6 +1,6 @@
 # A tool catalogue for threads on local models
 
-Status: design, level 2. Tracking issue #2823 (slices 6, 7 and 9). Written against `origin/master` at 68072abef.
+Status: design, level 2. Tracking issue #2823 (slices 6, 7 and 9). One outside review: 8 findings, all folded in. Written against `origin/master` at 68072abef.
 
 ## The problem
 
@@ -21,7 +21,7 @@ What is wrong at the root: every tool a thread may use is listed in full on ever
 2. A request fits a rarely used tool: "remind me in 20 minutes" (`wake`), "run this every Monday" (`schedule_create`), "switch to dark mode" (`theme_set`), "open this page and click Sign in" (`browser_*`), "you need my API key" (`secret_request`), "tell me when CI on PR 12 finishes" (`watch_pull_request`), "what's the error in my terminal" (`terminal_read`), "chart these numbers" (`publish_applet`). The model reads the tool's group, then calls the tool. It does not answer in chat or reach for the shell.
 3. A later turn uses a tool read earlier. The schema is still in the conversation, so the model calls it without reading again. The cached prefix is untouched.
 4. Pi compacts the conversation. The model may still remember the tool. A call with the right arguments runs; a call with wrong ones is refused with the schema; or the model reads the group again.
-5. The person switches the thread between a cloud model and a local one. The history's tool calls are ordinary calls under their real names; either side can run them.
+5. The person switches the thread between a cloud model and a local one, or turns the catalogue off. Mousse's rows and the history it hands to a new session name the tool that ran. Pi's own session still holds `use_tool` calls, so a model that copies one keeps working: on a Pi thread both catalogue tools stay registered (hidden when the catalogue is off).
 6. Settings change mid-thread. A tool turned off is refused at call time and drops out of the turn's "usable now" line. A new browser runtime, paired computer or MCP server adds tools the model reaches through the catalogue. The fixed prompt does not change.
 7. Failures: a call to a name that does not exist, wrong or stringified arguments, a tool this thread may not use. Each gets a refusal that says what to do instead.
 8. Undo: the person turns the catalogue off for the connection. The next turn of each thread sends the full list and pays one full re-read.
@@ -48,20 +48,20 @@ Threads on a Pi connection with the catalogue turned on get a small core set of 
 | The thread catalogue: core set per thread kind, groups (id, trigger line, tools, guidance), the index text | Code, `src/mms/run/mcp/appTools/threadCatalogue.ts`, with the group type and index builder shared with `src/shared/bots/personal/catalogue.ts` | run/mcp |
 | The switch | The connection's config (`ProviderInstanceConfig.config.toolCatalogue`: `auto`, `on` or `off`; `auto` means on for local servers) | ProviderInstanceService |
 | The turn's catalogue mode | `AppToolTurn.catalogue`, set when the turn is built (`completeAppTurn`) for a Pi connection with the switch on, never for a bot or an agent definition | OrchestratorService |
-| Declared or hidden, per tool | Computed by `listForTurn`, which marks catalogued tools `hidden` | registry |
+| Declared or hidden, per tool | Computed by `listForTurn` for app tools and by the user MCP listing for the person's MCP tools, which mark every catalogued tool `hidden` | registry |
 | The hidden set Pi applies | A closure in Mousse's Pi extension, read by `use_tool`'s `prepareLoadout` | the extension |
 | What a thread looked up | Nothing | none |
 
 Boundaries:
 
-- The registry decides permission; the catalogue only decides presentation. `use_tool` runs the inner tool through the registry's own call path (`callAddressed` → `callAdmitted` → `callVariant`), as the bot path already does.
+- The registry decides permission; the catalogue only decides presentation. `use_tool` is unwrapped at the registry's entry (`call`), right after admission, into the inner name and arguments. Everything after that sees the inner tool: dispatch, the result shaping that only some calls get (`thread_list` with `scope: "family"` is paged, `thread_read` with `view: "delegations"` is wrapped), and the report of a missing right. Today the bot path unwraps later, inside `dispatch`, and skips that shaping; moving the unwrap fixes bots too.
 - The Pi extension decides nothing. It registers tools, hides the catalogued declarations and forwards calls. The engine's gate and the registry check.
-- Only `listForTurn`, which only the Pi driver reads, gets the split. The Mousse MCP server's `tools/list`, `capabilityRevision` and its instructions do not change.
+- Only `listForTurn` and the user MCP listing for a turn, which only the Pi driver reads, get the split. The person's MCP tools, which the Pi engine appends after the app tools today, are hidden from the first slice: otherwise adding a server would change the tools block. The Mousse MCP server's `tools/list`, `capabilityRevision` and its instructions do not change.
 - Bots keep their own catalogue. Agent definitions keep their granted list and their own prompt.
 
 ### What the model sees
 
-Tools block (root and writing subagents): Pi's `read`, `bash`, `edit`, `write`, `grep`, `find`, `ls`; `task_list`, `task_create`, `task_update`, `task_delete`; `question_ask`; `web_search`, `web_fetch`; `goal_update`; `skill_list`, `skill_load`; `tool_catalogue`, `use_tool`. About 3.3K tokens. A read-only subagent gets Pi's read-only built-ins and its own core. These tools stay because they are a coding thread's everyday calls, `question_ask` must never be a lookup away, and `goal_update` must be called before every turn of a `/goal` thread ends. None of them changes with settings.
+Tools block (root and writing subagents): Pi's `read`, `bash`, `edit`, `write`, `grep`, `find`, `ls`; `task_list`, `task_create`, `task_update`, `task_delete`; `question_ask`; `web_search`, `web_fetch`; `goal_update`; `skill_list`, `skill_load`; `tool_catalogue`, `use_tool`. About 3.3K tokens. A read-only subagent gets Pi's read-only built-ins and its own core. `tool_catalogue` only reads, so it joins the read-only workspace allowlist (`WorkspaceAccessPolicy`) that Pi's gate checks; `use_tool` is judged as its inner tool. These tools stay because they are a coding thread's everyday calls, `question_ask` must never be a lookup away, and `goal_update` must be called before every turn of a `/goal` thread ends. None of them changes with settings.
 
 Every other tool goes into exactly one group: threads, delegation, requests, manage, later (wake-ups and PR watches), background, terminals, schedules, browser, showing (applets and `files_attach`), themes, computer, secrets, automations, mousse (bug reports, profiler), mcp (the person's own MCP servers). The system text names each group in one trigger line, for example "later: carry on in this thread later without the person writing: at a time, when a thread ends, when a pull request merges, its checks settle or it gets a review; never sleep or poll".
 
@@ -74,12 +74,13 @@ Estimated fixed prefix of a project thread: about 5.6K tokens, against about 34K
 ### Calls
 
 - `use_tool {"tool": "wake", "arguments": {...}}`: Mousse's Pi gate resolves the inner tool before anything runs and judges it as that tool: its class (a delegation runs sequentially and quiesces first), the read-only and definition limits, the tool-call charge (once, for the `use_tool` call). `use_tool` is registered sequential. The registry checks the inner arguments against the schema the lookup returned (the Pi-facing one, without transport fields) and parses arguments sent as a JSON string. A refusal of the inner tool keeps its code and text and adds the tool's schema. The approval, the ledger row and the chat row name the inner tool; the retry key is the Pi call id, as for a direct call.
-- A direct call to a catalogued tool by its real name runs: Pi keeps hidden tools active and callable. This covers a model that remembers a tool after compaction or copies a call from the history.
-- A name Pi never registered fails inside Pi with "Tool X not found" before any Mousse hook. The extension rewrites that failed result once, on the attempt's message end, into the catalogue's answer (the group index and the closest names), keeping its error status and call id.
+- The retry key on the Pi path is always the Pi call id. A `clientRequestId` inside `use_tool`'s arguments is dropped, not used as the key (the bot path uses it today). Group entries for Pi are rendered without the sentences about passing or reusing a `clientRequestId`, and the schemas they show are the Pi-facing ones, without it.
+- A direct call to a catalogued tool by its real name runs: Pi keeps hidden tools active and callable. This covers a model that remembers a tool after compaction or copies a call from the history. A hidden tool is registered in Pi with a schema that accepts any object (its declaration never reaches a request, so this costs nothing), so Pi's own argument check never refuses it; the gate checks the arguments against the real schema with the same checker `use_tool` uses and refuses with the schema. A wrong direct call and a wrong wrapped call get the same answer.
+- A name Pi never registered fails inside Pi with "Tool X not found" before any Mousse hook. The extension rewrites that failed result once, on the attempt's message end, into the catalogue's answer (the group index and the closest names), keeping its error status and call id, and charges the run's tool-call limit once for it, so repeating the mistake is never free.
 
 ### Cloud models and other drivers
 
-Pi on cloud models keeps the full list unless a connection turns the switch on. Claude Code keeps its own deferred tools. Codex, Cursor and ACP runtimes are not targeted. Antigravity's draft `tool_search`/`tool_call` (#2576) should later read the same core set and groups, so Mousse has one catalogue with a front end per runtime.
+Pi on cloud models keeps the full list unless a connection turns the switch on. Claude Code keeps its own deferred tools. Codex, Cursor and ACP runtimes are not targeted. Antigravity's draft `tool_search`/`tool_call` (#2576) should later read the same groups, so Mousse has one catalogue with a front end per runtime. Each runtime keeps its own core: Antigravity keeps `browser_act` listed, because its schema exceeds that runtime's lookup budget.
 
 ## Options compared
 
@@ -138,16 +139,16 @@ Thin slice (opt-in, off by default, no UI): the catalogue for Pi threads, root a
 
 1. `threadCatalogue.ts`: core sets per kind, the groups with guidance lifted verbatim from `instructions.ts` and `appletGuidance.ts`, and the index text.
 2. `AppToolTurn.catalogue`, set in `completeAppTurn`; `sessionInstructions` and `turnPreamble` take it.
-3. Registry: `listForTurn` marks catalogued tools hidden; `tool_catalogue` and `use_tool` get a thread branch (entry, one-tool lookup, "not usable now" reasons, argument check, string parsing); `use_tool` is listed to read-only subagents; `resolveCall` unwraps `use_tool` so gates judge the inner tool.
-4. Pi: `PiMousseTool.hidden` passes through `turnFor`; the extension gives `use_tool` a `prepareLoadout` returning the hidden names, sequential execution, string-argument parsing and a quiesce step for an inner delegation; the gate takes the class from the inner tool.
+3. Registry: `listForTurn` and the turn's user MCP listing mark catalogued tools hidden; `use_tool` is unwrapped in `call` right after admission, for bots and threads alike; `tool_catalogue` and `use_tool` get a thread branch (entry, one-tool lookup, "not usable now" reasons, string parsing, the nested `clientRequestId` dropped on Pi); one argument checker serves wrapped and direct calls of hidden tools; `use_tool` is listed to read-only subagents; `resolveCall` unwraps `use_tool` so gates judge the inner tool.
+4. Pi: `PiMousseTool.hidden` passes through `turnFor` for app and MCP tools; hidden tools are registered with an any-object schema; `tool_catalogue` and `use_tool` are always registered on a Pi thread and hidden when the catalogue is off; the extension gives `use_tool` a `prepareLoadout` returning the hidden names, sequential execution, string-argument parsing and a quiesce step for an inner delegation; the gate takes the class from the inner tool, checks hidden tools' arguments, and lets `tool_catalogue` through the read-only allowlist; the message-end rewrite of "not found" charges the budget once.
 5. Rows: a `use_tool` call shows as its inner tool.
 
 Checks:
 
 - Coverage: every tool that root, subagent and read-only kinds list today is in the core or in exactly one group, and every sentence of today's orchestration text and applet guide is in the base or in exactly one entry.
-- Prefix: through the test build's payload log, the request's tools are exactly the core set, and tools plus system prompt are byte-identical up to `<cwd>` for two threads in different projects with different settings, after a `tool_catalogue` and a `use_tool` call, and after a browser runtime appears mid-thread.
-- Registry: through `use_tool`, a read-only subagent is refused as for a direct call; an approval names the inner tool; a retry under the same Pi call id returns the first result; the ledger row names the inner tool; bad arguments are refused with the schema; stringified ones are accepted.
-- Pi: a batch of `use_tool(thread_create)` and `read` runs in order and quiesces; the budget is charged once per `use_tool`; a `use_tool(wake)` call shows as a `wake` row.
+- Prefix: through the test build's payload log, the request's tools are exactly the core set, and tools plus system prompt are byte-identical up to `<cwd>` for two threads in different projects with different settings (a user MCP server enabled in one), after a `tool_catalogue` and a `use_tool` call, and after a browser runtime appears mid-thread.
+- Registry: through `use_tool`, a read-only subagent is refused as for a direct call; an approval names the inner tool; a retry under the same Pi call id returns the first result and a nested `clientRequestId` changes nothing; the ledger row names the inner tool; `thread_list` with `scope: "family"` and `thread_read` with `view: "delegations"` return the same shape as their direct calls (for a bot too); bad arguments are refused with the schema, wrapped or direct; stringified ones are accepted.
+- Pi: a batch of `use_tool(thread_create)` and `read` runs in order and quiesces; the budget is charged once per `use_tool`, once per wrong direct call and once per unknown name; a `use_tool(wake)` call shows as a `wake` row; a read-only subagent can read a group; a copied `use_tool` call still runs after the catalogue is turned off.
 - Live, on a local server (not checkable without it): a new thread's first-request prompt tokens and time to first token; the flow 2 requests five times each with the switch on and off, counting the right tool, extra calls and argument errors; a long thread past compaction, then "cancel that reminder"; the switch flipped mid-thread.
 
-Next slices: `auto` on for local servers and the Settings switch, after the live check passes (slice 6b); how-to text derived from the groups for every driver (slice 7); the person's MCP tools through the `mcp` group (slice 9); Antigravity reading the same catalogue (#2576).
+Next slices: `auto` on for local servers and the Settings switch, after the live check passes (slice 6b); how-to text derived from the groups for every driver (slice 7); Antigravity reading the same groups (#2576). The person's MCP tools (slice 9 in #2823) are part of the thin slice.
