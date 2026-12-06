@@ -19,6 +19,8 @@ export interface ThreadAddresses {
   family?(callerThreadId: string): { members: FamilyMember[]; complete: boolean }
   /** The thread of the caller's subagent named by title, childThreadId or delegationId, as `task_status` reads it. */
   subagentOf?(callerThreadId: string, ref: string): string | undefined
+  /** Whether a thread here is the stand-in of a subagent that runs on another computer. */
+  runsElsewhere?(threadId: string): boolean
 }
 
 type ThreadTarget = Extract<AddressTarget, { kind: 'thread' }>
@@ -97,17 +99,22 @@ function keyConflict(earlier: ResolvedAddress): ToolOutcome {
 /**
  * A thread agent's note to one of its subagents named by `subagent` (title, childThreadId or delegationId), as
  * `threadId`. Work in that form is `continue_subagent` (a variant of `thread_send`); a note has no variant, so without
- * this the handler would find no thread. A bot's subagents are its own work's, reached through its own tools.
+ * this the handler would find no thread. A retry under a key whose first call named the same words reaches the thread
+ * that call recorded, even after a rename. A subagent on another computer is refused: a note to its stand-in here would
+ * not reach its run there. A bot's subagents are its own work's, reached through its own tools.
  */
-function subagentNote(call: AddressedCall): { args: Record<string, unknown> } | { refused: ToolOutcome } | undefined {
+function subagentNote(call: AddressedCall, earlier: ResolvedAddress | undefined): { args: Record<string, unknown> } | { refused: ToolOutcome } | undefined {
   const { tool, args, addresses, callerThreadId } = call
   if (tool !== 'thread_send' || call.bots !== 'own' || args.intent !== 'note' || args.threadId !== undefined || args.subagent === undefined) return undefined
   if (!addresses?.subagentOf) return undefined
   const { subagent, ...rest } = args
   const ref = typeof subagent === 'string' ? subagent.trim() : ''
-  const threadId = ref ? addresses.subagentOf(callerThreadId, ref) : undefined
+  const recorded = earlier?.form === 'subagent' && earlier.address === ref && earlier.targets.length === 1 && earlier.targets[0].kind === 'thread' ? earlier.targets[0].threadId : undefined
+  const threadId = recorded ?? (ref ? addresses.subagentOf(callerThreadId, ref) : undefined)
   if (!threadId)
     return { refused: refused('invalid_arguments', `subagent "${ref}" names none of your subagents. Name one by its title, childThreadId or delegationId (thread_list with scope "family" lists them), or give threadId.`) }
+  if (addresses.runsElsewhere?.(threadId))
+    return { refused: refused('unavailable', `Your subagent "${ref}" runs on another computer, where a note does not reach it. Send it the follow-up as work instead: subagent and content, without intent "note".`) }
   return { args: { ...rest, threadId } }
 }
 
@@ -134,7 +141,7 @@ export function addressedArgs(call: AddressedCall): AddressedArgs {
   const key = addresses && toolCallId ? addressReceiptKey(callerThreadId, tool, toolCallId) : undefined
   const earlier = key ? addresses!.recorded(key) : undefined
   if (args.thread === undefined) {
-    const note = subagentNote(call)
+    const note = subagentNote(call, earlier)
     if (note && 'refused' in note) return note
     const out = note ? note.args : args
     if (!key) return { args: out }

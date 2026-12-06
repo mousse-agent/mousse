@@ -95,6 +95,23 @@ describe('thread addresses', () => {
     expect(notes(reader)).toHaveLength(1)
   })
 
+  it('a retried note by subagent reaches the subagent its first call recorded, even after a rename', async () => {
+    const { send, result, notes, threads, reader, writer } = await family()
+    expect(await result(send('parent', { subagent: 'Reader', content: 'use v2', intent: 'note' }, 'mcp:n1'))).toMatchObject({ threadId: reader })
+    threads.set(reader, { ...threads.get(reader)!, name: 'Old reader' })
+    threads.set(writer, { ...threads.get(writer)!, name: 'Reader' })
+    expect(await result(send('parent', { subagent: 'Reader', content: 'use v2', intent: 'note' }, 'mcp:n1'))).toMatchObject({ threadId: reader })
+    expect(notes(writer)).toEqual([])
+    expect(notes(reader)).toHaveLength(1)
+  })
+
+  it('a note by subagent to a subagent on another computer is refused, not left on its stand-in here', async () => {
+    const { send, notes, threads, writer } = await family()
+    threads.set(writer, { ...threads.get(writer)!, runsOn: { node: 'node-b', computerName: 'Laptop' } })
+    expect(await denied(send('parent', { subagent: 'Writer', content: 'use v2', intent: 'note' }))).toMatchObject({ code: 'unavailable', message: expect.stringContaining('another computer') })
+    expect(notes(writer)).toEqual([])
+  })
+
   it('an address names the thread its id does: work to a sibling by address reaches it', async () => {
     const { send, result, reader, writer } = await family()
     expect(await result(send(reader, { thread: 'sibling:Writer', content: 'do it' }))).toMatchObject({ threadId: writer })
