@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { useReadAloudStore } from '../src/renderer/readAloud/readAloudStore'
 import { startStreamingSpeaker } from '../src/renderer/voice/streamingSpeaker'
+import { DEFAULT_SPEECH_PREFERENCES, useSpeechPreferences } from '../src/renderer/speech/speechPreferences'
+import { useAppStore } from '../src/renderer/stores/appStore'
 
 const store = useReadAloudStore.getState
 const played: FakeAudio[] = []
@@ -40,6 +42,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  useSpeechPreferences.setState({ profileId: null, preferences: { ...DEFAULT_SPEECH_PREFERENCES } })
   store().stop()
   store().closePicker()
   vi.restoreAllMocks()
@@ -229,4 +232,37 @@ it('waits for the end of a short opening and of every later sentence', async () 
   expect(voiced()).toEqual(['Hi there, friend.'])
   speaker.abort()
   await speaker.done
+})
+
+it('reads a reply on the computer chosen for read aloud, with no model on this one, sending what arrives meanwhile as one part', async () => {
+  store().setSelection(null)
+  useSpeechPreferences.setState({
+    profileId: useAppStore.getState().profileId,
+    preferences: { ...DEFAULT_SPEECH_PREFERENCES, readAloudNode: 'studio' }
+  })
+  const sent: string[] = []
+  const answers: Array<() => void> = []
+  const request = vi.fn((method: string, params: { node: string; method: string; params: { text: string } }) => {
+    if (method !== 'speech.remote.call') return Promise.resolve(undefined)
+    sent.push(`${params.node}: ${params.params.text}`)
+    // The other computer answers with no audio once the test lets it.
+    return new Promise((resolve) => answers.push(() => resolve({ ok: true, clips: 0 })))
+  })
+  vi.stubGlobal('window', { mousse: { platformRequest: { request }, speech: { onRemoteProgress: () => () => {} } } })
+
+  const speaker = startStreamingSpeaker('reply', 'thread')!
+  expect(speaker).not.toBeNull()
+  expect(store().pickerOpen).toBe(false)
+  speaker.append('First sentence. ')
+  await vi.waitFor(() => expect(sent).toEqual(['studio: First sentence.']))
+  speaker.append('Second sentence. Third sentence. ')
+  await flush()
+  expect(sent).toHaveLength(1)
+
+  answers.shift()!()
+  await vi.waitFor(() => expect(sent).toEqual(['studio: First sentence.', 'studio: Second sentence. Third sentence.']))
+  speaker.finish()
+  answers.shift()!()
+  await speaker.done
+  expect(synthesize).not.toHaveBeenCalled()
 })
