@@ -14,6 +14,18 @@
       "expiresAt": "2026-12-06T23:06:35.461Z"
     },
     {
+      "task": "pi-readonly-gate-builtins-only",
+      "session": "Animatrix-b3b8cd",
+      "machine": "Animatrix",
+      "branch": "pi-readonly-gate-builtins-only",
+      "paths": [
+        "src/mms/harness/pi/engine.ts",
+        "tests/harness/piRpcProcess.test.ts"
+      ],
+      "claimedAt": "2026-12-06T21:18:46.403Z",
+      "expiresAt": "2026-12-06T23:18:46.403Z"
+    },
+    {
       "task": "pi-stable-system-prompt",
       "session": "Animatrix-14900e",
       "machine": "Animatrix",
