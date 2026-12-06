@@ -42,6 +42,30 @@ describe('model-visible browser tool contract', () => {
     expect(check({ ...envelope, action: { type: 'upload', target, artifactIds: ['artifact_1'], resolvedArtifacts: [] } })).toBe(false)
   })
 
+  it('says each action field once, with the fields of each type in one line, in a few thousand characters', () => {
+    const act = getBrowserToolDefinitions({ vision: true, screenshots: true }).find((tool) => tool.name === 'browser_act')!
+    const action = (act.parameters as unknown as { properties: { action: { description: string; properties: Record<string, unknown> } } }).properties.action
+    expect(action.description).toContain('fill, type: target, text')
+    expect(action.description).toContain('drag: from, to')
+    expect(Object.keys(action.properties)).toEqual(['type', 'url', 'target', 'button', 'text', 'key', 'values', 'checked', 'deltaX', 'deltaY', 'from', 'to', 'artifactIds', 'accept', 'promptText'])
+    // Every action and its target were listed in full, about 11,400 characters.
+    expect(JSON.stringify(act.parameters).length).toBeLessThan(4_000)
+    // A backend without uploads lists neither the type nor its field.
+    const attached = getBrowserToolDefinitions({ vision: false, backend: 'electron-attached' }).find((tool) => tool.name === 'browser_act')!
+    expect(JSON.stringify(attached.parameters)).not.toContain('artifactIds')
+  })
+
+  it('refuses a missing, wrong or extra action field by name', () => {
+    const refused = (action: unknown) => { try { validateBrowserAction(action); return '' } catch (error) { return (error as Error).message } }
+    expect(refused({ type: 'fill', target })).toBe('invalid_action: text is missing')
+    expect(refused({ type: 'click' })).toBe('invalid_action: target is missing')
+    expect(refused({ type: 'click', target, text: 'hello' })).toBe('invalid_action: unexpected field "text"')
+    expect(refused({ type: 'drag', from: target, to: { kind: 'ref' } })).toBe('invalid_action: to.ref is missing')
+    expect(refused({ type: 'scroll', deltaX: 0 })).toBe('invalid_action: deltaY is missing')
+    expect(refused({ type: 'tap', target })).toBe('invalid_action: unsupported action type "tap"')
+    expect(() => validateBrowserWait({ type: 'text', text: 'Saved' })).toThrow('invalid_action: present is missing')
+  })
+
   it('only advertises coordinates for vision bindings', () => {
     const action = { type: 'click', target: { kind: 'image-point', point: { x: 10, y: 20 } } }
     expect(schema('browser_act')({ ...envelope, action })).toBe(false)
