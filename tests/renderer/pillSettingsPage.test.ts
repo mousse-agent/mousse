@@ -170,11 +170,12 @@ describe('Settings › Pill', () => {
     await pick('Reply toast', '15 seconds')
     await pick('Pause before sending', '1.2 s')
     await click(toggle('Interrupt by voice'))
+    await click(toggle('Say when a reply is slow'))
     await click(toggle('Record computer audio'))
     const pill = store.get().pill!
     expect(pill.size).toBe('large')
     expect(pill.toastSeconds).toBe(15)
-    expect(pill.voice).toEqual({ endOfTurnMs: 1200, interruptByVoice: true })
+    expect(pill.voice).toEqual({ endOfTurnMs: 1200, interruptByVoice: true, processingCues: false })
     expect(pill.meeting?.sources).toEqual(['microphone', 'computerAudio'])
 
     await click(toggle('Record computer audio'))

@@ -122,6 +122,7 @@ describe('pill settings validation', () => {
     [{ position: { extended: { x: 5, y: 0.5 } } }, 'pill.position.extended'],
     [{ voice: { endOfTurnMs: 1501 } }, 'pill.voice.endOfTurnMs'],
     [{ voice: { interruptByVoice: 1 } }, 'pill.voice.interruptByVoice'],
+    [{ voice: { processingCues: 'off' } }, 'pill.voice.processingCues'],
     [{ meeting: { sources: [] } }, 'pill.meeting.sources'],
     [{ meeting: { sources: ['microphone', 'microphone'] } }, 'pill.meeting.sources'],
     [{ meeting: { sources: ['unknown'] } }, 'pill.meeting.sources'],
