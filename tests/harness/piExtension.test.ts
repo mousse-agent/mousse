@@ -1,5 +1,5 @@
 import { builtinProviders } from '@earendil-works/pi-ai/providers/all'
-import type { Provider } from '@earendil-works/pi-ai'
+import { validateToolArguments, type Provider } from '@earendil-works/pi-ai'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { PiBridge, type PiBridgeHandlers } from '../../src/mms/harness/pi/bridge'
 import { isGuarded } from '../../src/mms/harness/pi/extension/guard'
@@ -53,7 +53,7 @@ const TURN: PiTurnResponse = {
   catalogRevision: 1
 }
 
-async function loaded(gate: (request: PiGateRequest) => ReturnType<PiBridgeHandlers['gate']>) {
+async function loaded(gate: (request: PiGateRequest) => ReturnType<PiBridgeHandlers['gate']>, turn: PiTurnResponse = TURN) {
   const bridge = new PiBridge()
   await bridge.start()
   cleanups.push(() => bridge.stop())
@@ -65,7 +65,7 @@ async function loaded(gate: (request: PiGateRequest) => ReturnType<PiBridgeHandl
       return { provider: { id: 'openrouter', builtin: true, models: [] }, catalogRevision: 1, ...(first ? { apiKey: 'stored-key' } : {}) }
     },
     ready: (request) => void ready.push(request),
-    turn: async () => TURN,
+    turn: async () => turn,
     gate,
     request: async () => ({ ok: true }),
     quiesce: async () => ({ ok: true }),
@@ -141,6 +141,22 @@ describe('Mousse’s Pi extension', () => {
     const shell = process.platform === 'win32' ? [] : [['bash', undefined]]
     expect(tools.map((tool) => [tool.name, tool.executionMode])).toEqual([...shell, ['delegate_task', 'sequential'], ['question_ask', undefined]])
     expect(active.at(-1)).toEqual(['read', 'grep', 'delegate_task', 'question_ask'])
+  })
+
+  it('drops a clientRequestId the model sends before Pi checks the arguments, unless the tool declares one', async () => {
+    const strict = { type: 'object', properties: { tool: { type: 'string' } }, required: ['tool'], additionalProperties: false }
+    const declared = { type: 'object', properties: { clientRequestId: { type: 'string' } } }
+    const { handlers, tools } = await loaded(async () => ({ allow: true }), { ...TURN, tools: [
+      { name: 'computer_use', description: 'c', parameters: strict, class: 'mutation' },
+      { name: 'GitHub__create_issue', description: 'g', parameters: declared, class: 'mutation' }
+    ] })
+    await handlers.get('before_agent_start')!({ systemPrompt: '' })
+    const use = tools.find((tool) => tool.name === 'computer_use')! as { prepareArguments: (args: unknown) => unknown }
+    // Any value, a string or not, is gone; what remains passes Pi's own check of a schema that refuses unknown fields.
+    const prepared = use.prepareArguments({ tool: 'click', clientRequestId: { not: 'a string' } })
+    expect(prepared).toEqual({ tool: 'click' })
+    expect(validateToolArguments({ name: 'computer_use', description: '', parameters: strict } as never, { type: 'toolCall', id: 'c1', name: 'computer_use', arguments: prepared } as never)).toEqual({ tool: 'click' })
+    expect(tools.find((tool) => tool.name === 'GitHub__create_issue')!.prepareArguments).toBeUndefined()
   })
 
   it('asks the gate for every call with the attempt token, blocks a denial, and blocks when the gate is down', async () => {
