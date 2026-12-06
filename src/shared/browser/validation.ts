@@ -79,7 +79,7 @@ export function validateBrowserAction(value: unknown): BrowserAction {
     case 'upload': {
       const p = object(value, ['type', 'target', 'artifactIds', 'resolvedArtifacts'])
       const artifactIds = strings(p.artifactIds, 16, 160, 'artifactIds').map((item) => id(item, 'each of artifactIds'))
-      if (!artifactIds.length) throw invalidAction('invalid_action: no upload artifacts')
+      if (!artifactIds.length) throw invalidAction('invalid_action: artifactIds is empty: name at least one file to upload')
       const resolvedArtifacts = p.resolvedArtifacts === undefined ? undefined : (() => {
         if (!Array.isArray(p.resolvedArtifacts) || p.resolvedArtifacts.length !== artifactIds.length) throw invalidAction('invalid_action: invalid resolved artifacts')
         return p.resolvedArtifacts.map((value) => {
@@ -100,7 +100,7 @@ export function validateBrowserWait(value: unknown): BrowserWaitCondition {
   switch (type) {
     case 'url': {
       const p = object(value, ['type', 'equals', 'includes'])
-      if ((p.equals === undefined) === (p.includes === undefined)) throw invalidAction('invalid_action: choose one URL condition')
+      if ((p.equals === undefined) === (p.includes === undefined)) throw invalidAction('invalid_action: a url condition takes exactly one of equals or includes')
       return p.equals === undefined ? { type, includes: string(p.includes, 8192, false, 'includes') } : { type, equals: browserNavigationUrl(p.equals, 'equals') }
     }
     case 'text': { const p = object(value, ['type', 'text', 'present']); return { type, text: string(p.text, 8192, false, 'text'), present: boolean(p.present, 'present') } }

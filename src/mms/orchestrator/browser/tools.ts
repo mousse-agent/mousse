@@ -1,5 +1,5 @@
 import { browserBackendCapabilities, type BrowserBackendCapabilities } from '../../../shared/browser/capabilities'
-import { Type, type Tool } from '@earendil-works/pi-ai'
+import { Type, type Tool, type TSchema } from '@earendil-works/pi-ai'
 import {
   BROWSER_AUTOMATION_TOOLS,
   type BrowserAutomationCapability,
@@ -129,51 +129,51 @@ function browserTabsListsOnly(args: unknown): boolean {
 
 const looseObject = Type.Object({}, { additionalProperties: true })
 
-// These objects are the public model contract, not the host-enriched upload payload. They say each field once: which
-// fields a type takes is one line of the description, and the runtime check (`validateBrowserAction`) holds every
-// limit and refuses a missing or extra field by name, so the model reads a few hundred tokens instead of thousands.
-const strictObject = <T extends Parameters<typeof Type.Object>[0]>(properties: T, description?: string) =>
-  Type.Object(properties, { additionalProperties: false, ...(description ? { description } : {}) })
+// These objects are the public model contract, not the host-enriched upload payload. Each field is listed once and says
+// which types use it, in a few words that a compact listing keeps (`compactListedTool` drops longer nested text). The
+// runtime check (`validateBrowserAction`) holds every limit and refuses a missing or extra field by name.
+const strictObject = <T extends Parameters<typeof Type.Object>[0]>(properties: T) => Type.Object(properties, { additionalProperties: false })
 const identifier = () => Type.String({ minLength: 1, maxLength: 160, pattern: '^[a-zA-Z0-9:_-]+$' })
 /** A string that is one of `values`: one `enum`, not a union of constants. */
-const oneOf = <T extends string>(values: readonly T[]) => Type.Unsafe<T>({ type: 'string', enum: [...values] })
+const oneOf = <T extends string>(values: readonly T[], description?: string) =>
+  Type.Unsafe<T>({ type: 'string', enum: [...values], ...(description ? { description } : {}) })
 const waitCondition = strictObject({
   type: oneOf(['url', 'text', 'element', 'document-ready']),
-  equals: Type.Optional(Type.String()),
-  includes: Type.Optional(Type.String()),
-  text: Type.Optional(Type.String()),
-  present: Type.Optional(Type.Boolean()),
-  ref: Type.Optional(Type.String()),
-  state: Type.Optional(oneOf(['visible', 'hidden', 'enabled', 'disabled']))
-}, 'Fields by type: url: equals or includes; text: text, present; element: ref, state; document-ready: none.')
+  equals: Type.Optional(Type.String({ description: 'For url: the exact address (or includes).' })),
+  includes: Type.Optional(Type.String({ description: 'For url: part of the address (or equals).' })),
+  text: Type.Optional(Type.String({ description: 'For text.' })),
+  present: Type.Optional(Type.Boolean({ description: 'For text: true when shown, false when gone.' })),
+  ref: Type.Optional(Type.String({ description: 'For element.' })),
+  state: Type.Optional(oneOf(['visible', 'hidden', 'enabled', 'disabled'], 'For element.'))
+})
 
-/** The fields each action type takes, in the order the action's description names them; `?` marks an optional one. */
-const ACTION_FIELDS: Record<BrowserBackendCapabilities['actions'][number], string> = {
-  navigate: 'url', back: 'none', forward: 'none', reload: 'none',
-  click: 'target, button?', 'double-click': 'target, button?', hover: 'target, button?',
-  fill: 'target, text', type: 'target, text', key: 'key, target?', select: 'target, values', check: 'target, checked',
-  scroll: 'deltaX, deltaY, target?', drag: 'from, to', upload: 'target, artifactIds', dialog: 'accept, promptText?'
-}
+type ActionType = BrowserBackendCapabilities['actions'][number]
 
 function actionSchema(vision: boolean, capabilities: BrowserBackendCapabilities) {
   const ref = strictObject({ kind: Type.Literal('ref'), ref: Type.String() })
-  const target = vision ? Type.Union([ref, strictObject({ kind: Type.Literal('image-point'), point: strictObject({ x: Type.Number(), y: Type.Number() }) })]) : ref
+  const target = (description: string) => vision
+    ? Type.Union([ref, strictObject({ kind: Type.Literal('image-point'), point: strictObject({ x: Type.Number(), y: Type.Number() }) })], { description })
+    : Type.Object(ref.properties, { additionalProperties: false, description })
+  // Each field with the types that use it: a field none of the backend's types uses is not listed.
+  const fields: Array<[string, readonly ActionType[], TSchema]> = [
+    ['url', ['navigate'], Type.String({ description: 'For navigate: HTTP(S), no credentials.' })],
+    ['target', ['click', 'double-click', 'hover', 'fill', 'type', 'select', 'check', 'upload', 'key', 'scroll'], target('The element; optional for key and scroll.')],
+    ['button', ['click', 'double-click', 'hover'], oneOf(['left', 'right', 'middle'], 'For clicks and hover; optional.')],
+    ['text', ['fill', 'type'], Type.String({ description: 'For fill and type.' })],
+    ['key', ['key'], Type.String({ description: 'For key, such as Enter.' })],
+    ['values', ['select'], Type.Array(Type.String(), { description: 'For select.' })],
+    ['checked', ['check'], Type.Boolean({ description: 'For check.' })],
+    ['deltaX', ['scroll'], Type.Number({ description: 'For scroll.' })],
+    ['deltaY', ['scroll'], Type.Number({ description: 'For scroll.' })],
+    ['from', ['drag'], target('For drag.')],
+    ['to', ['drag'], target('For drag.')],
+    ['artifactIds', ['upload'], Type.Array(Type.String(), { description: 'For upload.' })],
+    ['accept', ['dialog'], Type.Boolean({ description: 'For dialog.' })],
+    ['promptText', ['dialog'], Type.String({ description: 'For dialog; optional.' })]
+  ]
   const types = capabilities.actions
-  // Types that take the same fields share one entry: "click, double-click, hover: target, button?".
-  const byFields = new Map<string, string[]>()
-  for (const type of types) byFields.set(ACTION_FIELDS[type], [...(byFields.get(ACTION_FIELDS[type]) ?? []), type])
-  const fields = new Set(types.flatMap((type) => ACTION_FIELDS[type].split(', ').map((field) => field.replace('?', ''))))
-  const all = {
-    url: Type.String({ description: 'HTTP(S) URL without embedded credentials.' }),
-    target, button: oneOf(['left', 'right', 'middle'] as const), text: Type.String(), key: Type.String(), values: Type.Array(Type.String()),
-    checked: Type.Boolean(), deltaX: Type.Number(), deltaY: Type.Number(), from: target, to: target, artifactIds: Type.Array(Type.String()),
-    accept: Type.Boolean(), promptText: Type.String()
-  }
-  const properties = Object.fromEntries(Object.entries(all).filter(([name]) => fields.has(name)).map(([name, schema]) => [name, Type.Optional(schema)]))
-  return strictObject(
-    { type: oneOf(types), ...properties },
-    `Fields by type (? optional): ${[...byFields].map(([taken, named]) => `${named.join(', ')}: ${taken}`).join('; ')}.`
-  )
+  const listed = fields.filter(([, usedBy]) => usedBy.some((type) => types.includes(type)))
+  return strictObject({ type: oneOf(types), ...Object.fromEntries(listed.map(([name, , schema]) => [name, Type.Optional(schema)])) })
 }
 
 export function getBrowserToolDefinitions(options: { vision: boolean; backend?: 'managed-chromium' | 'electron-attached'; screenshots?: boolean } = { vision: false }): Tool[] {

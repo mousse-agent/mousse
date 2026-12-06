@@ -1,6 +1,8 @@
 import Ajv from 'ajv'
 import { describe, expect, it } from 'vitest'
 import { getBrowserToolDefinitions } from '../src/mms/orchestrator/browser/tools'
+import { compactListedTool } from '../src/mms/run/mcp/MousseMcpServer'
+import { plainSchema } from '../src/mms/run/mcp/appTools/types'
 import { validateBrowserAction, validateBrowserWait } from '../src/shared/browser/validation'
 
 const target = { kind: 'ref', ref: 'el_textbox_123' }
@@ -42,14 +44,21 @@ describe('model-visible browser tool contract', () => {
     expect(check({ ...envelope, action: { type: 'upload', target, artifactIds: ['artifact_1'], resolvedArtifacts: [] } })).toBe(false)
   })
 
-  it('says each action field once, with the fields of each type in one line, in a few thousand characters', () => {
+  it('lists each action field once, saying which types use it in words a compact listing keeps, in a few thousand characters', () => {
     const act = getBrowserToolDefinitions({ vision: true, screenshots: true }).find((tool) => tool.name === 'browser_act')!
-    const action = (act.parameters as unknown as { properties: { action: { description: string; properties: Record<string, unknown> } } }).properties.action
-    expect(action.description).toContain('fill, type: target, text')
-    expect(action.description).toContain('drag: from, to')
-    expect(Object.keys(action.properties)).toEqual(['type', 'url', 'target', 'button', 'text', 'key', 'values', 'checked', 'deltaX', 'deltaY', 'from', 'to', 'artifactIds', 'accept', 'promptText'])
+    type Fields = { properties: Record<string, { description?: string }> }
+    const fields = (parameters: unknown) => (parameters as { properties: { action: Fields; expected: Fields } }).properties
+    expect(Object.keys(fields(act.parameters).action.properties)).toEqual(['type', 'url', 'target', 'button', 'text', 'key', 'values', 'checked', 'deltaX', 'deltaY', 'from', 'to', 'artifactIds', 'accept', 'promptText'])
     // Every action and its target were listed in full, about 11,400 characters.
     expect(JSON.stringify(act.parameters).length).toBeLessThan(4_000)
+    // Antigravity's compact listing drops nested text over 50 characters: each field's note survives it.
+    const compact = fields(compactListedTool({ name: act.name, description: act.description, inputSchema: plainSchema(act) }).inputSchema)
+    expect(compact.action.properties.text!.description).toBe('For fill and type.')
+    expect(compact.action.properties.to!.description).toBe('For drag.')
+    expect(compact.expected.properties.present!.description).toBe('For text: true when shown, false when gone.')
+    for (const part of ['action', 'expected'] as const)
+      for (const [name, field] of Object.entries(fields(act.parameters)[part].properties))
+        if (name !== 'type') expect(compact[part].properties[name]?.description, `${part}.${name}`).toBe(field.description)
     // A backend without uploads lists neither the type nor its field.
     const attached = getBrowserToolDefinitions({ vision: false, backend: 'electron-attached' }).find((tool) => tool.name === 'browser_act')!
     expect(JSON.stringify(attached.parameters)).not.toContain('artifactIds')
@@ -63,7 +72,9 @@ describe('model-visible browser tool contract', () => {
     expect(refused({ type: 'drag', from: target, to: { kind: 'ref' } })).toBe('invalid_action: to.ref is missing')
     expect(refused({ type: 'scroll', deltaX: 0 })).toBe('invalid_action: deltaY is missing')
     expect(refused({ type: 'tap', target })).toBe('invalid_action: unsupported action type "tap"')
+    expect(refused({ type: 'upload', target, artifactIds: [] })).toMatch(/^invalid_action: artifactIds is empty/)
     expect(() => validateBrowserWait({ type: 'text', text: 'Saved' })).toThrow('invalid_action: present is missing')
+    expect(() => validateBrowserWait({ type: 'url' })).toThrow('invalid_action: a url condition takes exactly one of equals or includes')
   })
 
   it('only advertises coordinates for vision bindings', () => {
