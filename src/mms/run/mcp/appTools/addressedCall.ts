@@ -25,7 +25,8 @@ export interface ThreadAddresses {
 
 type ThreadTarget = Extract<AddressTarget, { kind: 'thread' }>
 
-const ONE = 'Instead of threadId: the thread by address. self; parent; child:<title> (your subagent); sibling:<title>; bot:<name>; the title of a thread of your family (your parent, siblings, subagents at any depth, and the helpers their runtimes started); or an id. A title that two of them share, or no one has, is refused with the candidates. An address only names a thread: what you may do there is decided as for its id. A retry with the same clientRequestId reaches the same thread, even after a rename.'
+// Said in each tool that takes an address, so it stays short: what a retry resolves to is the registry's to keep, not the model's.
+const ONE = 'Instead of threadId: self, parent, child:<title> (your subagent), sibling:<title>, bot:<name>, the title of a thread in your family (parent, siblings, subagents at any depth, and their helpers), or an id. A title two of them share, or none has, is refused with the candidates. What you may do there is decided as for its id.'
 const MANY = `${ONE} children (your subagents) or descendants (every subagent below you) send to, stop or wait on each of them, and return one result per thread.`
 
 const addressed = new WeakMap<object, JsonSchema>()

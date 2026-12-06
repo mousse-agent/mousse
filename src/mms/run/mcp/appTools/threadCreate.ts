@@ -32,6 +32,9 @@ export function threadCreateTool(kinds: { subagent: MousseTool; thread?: MousseT
     ...(kinds.thread ? { thread: kinds.thread } : {})
   }
   const properties = { subagent: subagentProperties(propertiesOf(kinds.subagent.inputSchema)), thread: propertiesOf(kinds.thread?.inputSchema) }
+  // What the thread kind takes from anyone, a personal bot's own fields included (listed to bots only): a subagent call
+  // that passes one is still a mistake about the kind.
+  const takes = { ...properties, thread: propertiesOf(kinds.thread?.botInputSchema ?? kinds.thread?.inputSchema) }
   const { definition: _definition, ...subagent } = kinds.subagent
   return {
     ...subagent,
@@ -43,7 +46,7 @@ export function threadCreateTool(kinds: { subagent: MousseTool; thread?: MousseT
     ...(kinds.thread ? { botDescription: kinds.thread.botDescription ?? kinds.thread.description, botInputSchema: withThreadKind(kinds.thread.botInputSchema ?? kinds.thread.inputSchema), botClass: kinds.thread.class } : {}),
     describe: () => 'Start a subagent or a thread',
     variants: Object.values(variants) as MousseTool[],
-    variantOf: (args, site) => kindOf(args, site, variants, properties),
+    variantOf: (args, site) => kindOf(args, site, variants, takes),
     handler: () => {
       throw new Error('thread_create runs as the kind its call names (variantOf).')
     }
