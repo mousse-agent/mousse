@@ -569,4 +569,13 @@ describe('when voice chat cannot run', () => {
     expect(toast()).toBeNull()
     expect(bridge.speech.claimMicrophone).toHaveBeenCalledOnce()
   })
+
+  it('starts with no models on this computer when another computer is chosen to run speech', async () => {
+    await mount()
+    choose(null, null)
+    localStorage.setItem(profilePreferenceKey(PROFILE, 'speech'), JSON.stringify({ dictationNode: 'studio', readAloudNode: 'studio' }))
+    await startVoice()
+    expect(toast()).toBeNull()
+    expect(bridge.speech.claimMicrophone).toHaveBeenCalledOnce()
+  })
 })
