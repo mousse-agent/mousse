@@ -908,11 +908,24 @@ describe('a bot\'s thread tools ("use your threads")', () => {
     }
     // A thread it may not reach, refused in the same words.
     expect(await text('use_tool', { tool: 'thread_read', arguments: { threadId: 'private' } })).toEqual(await text('thread_read', { threadId: 'private' }))
+    // The calls the registry shapes once they run (the family's pages, the delegations view), the same wrapped as direct.
+    expect(await text('use_tool', { tool: 'thread_list', arguments: { scope: 'family' } })).toEqual(await text('thread_list', { scope: 'family' }))
+    expect(await text('use_tool', { tool: 'thread_read', arguments: { view: 'delegations' } })).toEqual(await text('thread_read', { view: 'delegations' }))
     // What no bot holds, use_tool itself, and a name that is no tool.
     for (const tool of ['delegate_task', 'use_tool', 'no_such_tool']) expect((await text('use_tool', { tool, arguments: {} })).error, tool).toBe(true)
     expect((await text('use_tool', { tool: 'thread_list', arguments: 'all' })).error).toBe(true)
     expect(host.sendToThread).not.toHaveBeenCalled()
     expect(host.setThreadHidden).not.toHaveBeenCalled()
+  })
+
+  it('through use_tool, the clientRequestId inside its arguments is the retry key, as for a direct call over MCP', async () => {
+    const { text, host } = await world({ threads: 'all', catalogue: 'use_tool' })
+    const create = (key: string) => text('use_tool', { tool: 'thread_create', arguments: { projectId: 'p1', title: 'Fix login', firstMessage: 'Look.', clientRequestId: key } })
+    for (const key of ['k1', 'k1', 'k2']) expect((await create(key)).error, key).toBe(false)
+    const keys = vi.mocked(host.createThread!).mock.calls.map((made) => made[1].clientRequestId)
+    // The two calls under k1 are one request to the service; the one under k2 is another.
+    expect(new Set(keys).size).toBe(2)
+    expect(keys[0]).toBe(keys[1])
   })
 
   it('on Claude Code, use_tool is not listed and does nothing; tool_catalogue says how to load a group', async () => {
