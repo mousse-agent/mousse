@@ -54,6 +54,16 @@ describe('thread_create kinds', () => {
     expect((await denied(call('thread_create', { kind: 'subagent', ...subagent, projectId: 'other' })))?.message).toMatch(/projectId is for kind "thread"/)
   })
 
+  it('lists a personal bot\'s own fields to bots only', async () => {
+    const { registry } = await setup()
+    const tool = registry.get('thread_create')!
+    const names = (schema: unknown) => Object.keys((schema as { properties: Record<string, unknown> }).properties)
+    const botOnly = ['level', 'slot', 'ask', 'retryFrom', 'hidden']
+    expect(names(tool.inputSchema)).not.toEqual(expect.arrayContaining([expect.stringMatching(new RegExp(`^(${botOnly.join('|')})$`))]))
+    expect(names(tool.inputSchema)).toEqual(expect.arrayContaining(['kind', 'projectId', 'message', 'computer']))
+    expect(names(tool.botInputSchema)).toEqual(expect.arrayContaining(botOnly))
+  })
+
   it('delegate_task and create_subagent are the subagent kind, and a retry under the old name and the new one is the same request', async () => {
     const { call, delegateTask, createThread } = await setup()
     await call('delegate_task', subagent, 'mcp:same')
