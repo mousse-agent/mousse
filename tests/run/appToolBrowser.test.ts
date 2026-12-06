@@ -101,6 +101,16 @@ describe('browser tools over MCP', () => {
     expect(result.error).toBeUndefined()
     expect(result.isError).toBeUndefined()
     expect(result.content).toEqual([{ type: 'text', text: expect.any(String) }, { type: 'image', data: PNG, mimeType: 'image/png' }])
+
+    const agy = server.bearerForTurn({ threadId: 'thread-a', instanceId: 'antigravity', runId: run.runId, binding: 'drained_turn', generation: 'agy' })!
+    const names = await listTools(agy)
+    // The browser's large action schema stays accessible directly. Its screenshot still works through discovery.
+    expect(names).toContain('browser_act')
+    expect(names).not.toContain('browser_screenshot')
+    const search = await callTool(agy, 'tool_search', { query: 'browser_screenshot' })
+    expect(JSON.parse(search.text!).tools).toEqual([expect.objectContaining({ name: 'browser_screenshot' })])
+    const shot = await callTool(agy, 'tool_call', { name: 'browser_screenshot', arguments: { sessionId: 'session-1' } })
+    expect(shot.content).toEqual(result.content)
   })
 
   it('without vision no image comes back, and browser_screenshot is refused before it reaches the port', async () => {

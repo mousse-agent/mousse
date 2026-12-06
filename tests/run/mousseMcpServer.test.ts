@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Thread } from '../../src/shared/types'
-import { AppToolTurns, McpToolError, ToolRegistry, TURN_TOKEN_KEY, type McpTurnBinding } from '../../src/mms/run/mcp/appTools'
+import { AppToolTurns, McpToolError, ToolRegistry, TURN_TOKEN_KEY, type AppToolTurn, type McpTurnBinding } from '../../src/mms/run/mcp/appTools'
 import { McpCredentials } from '../../src/mms/run/mcp/McpCredentials'
 import type { Socket } from 'node:net'
 import { BOUNDARY_NOTICE_HEADER, MCP_ERROR_CODES, MousseMcpServer, type McpToolBoundary } from '../../src/mms/run/mcp/MousseMcpServer'
@@ -25,6 +25,9 @@ async function rpc(url: string, token: string | null, body: unknown) {
 }
 
 const call = (id: number, name: string, args: Record<string, unknown> = {}) => ({ jsonrpc: '2.0', id, method: 'tools/call', params: { name, arguments: args } })
+const list = { jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }
+const search = (query: string) => call(2, 'tool_search', { query })
+const invoke = (name: string, args: Record<string, unknown> = {}) => call(3, 'tool_call', { name, arguments: args })
 
 describe('MousseMcpServer (SPEC §15.1)', () => {
   let fx: DelegationFixture | undefined
@@ -51,7 +54,7 @@ describe('MousseMcpServer (SPEC §15.1)', () => {
         binding: input.binding ?? 'drained_turn', generation: input.generation ?? 'codex|default|0|0'
       })!
     const attachment = bearer()
-    return { fx, run, credentials, server, attachment, bearer, turns, registered, ...fake }
+    return { fx, run, credentials, server, attachment, bearer, registry, turns, registered, ...fake }
   }
 
   it('binds 127.0.0.1 on a random port and answers initialize, tools/list and tools/call', async () => {
@@ -398,18 +401,34 @@ describe('MousseMcpServer (SPEC §15.1)', () => {
       await surviving
       expect(reasons.get('thread-b')).toBe('The Mousse MCP server stopped')
     })
-    it('compacts tools/list schemas for Antigravity bearers so thread_create (and its subagents) stays well inside its eager tool budget, while keeping full schemas for other providers', async () => {
-      const { server, bearer } = await setup()
+    it('keeps delegation direct on Antigravity and finds and runs an optional tool through the smaller list', async () => {
+      const { server, bearer, tasks } = await setup()
+      tasks.createTask({ description: 'Review the first draft' })
       const codex = bearer({ instanceId: 'codex', generation: 'codex|default|0|0' })
-      const codexList = await rpc(server.url, codex.token, { jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} })
+      const codexList = await rpc(server.url, codex.token, list)
       expect(codexList.status).toBe(200)
+      expect((await rpc(server.url, codex.token, search('task_list'))).body.error.code).toBe(MCP_ERROR_CODES.mousse_unknown_tool)
 
-      const agy = bearer({ instanceId: 'antigravity', generation: 'antigravity|default|0|0' })
-      const agyList = await rpc(server.url, agy.token, { jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} })
+      const agy = bearer({ instanceId: 'antigravity:second', generation: 'antigravity:second|default|0|0' })
+      const agyList = await rpc(server.url, agy.token, list)
       expect(agyList.status).toBe(200)
       const codexTools = codexList.body.result.tools as Array<{ name: string; description: string; inputSchema: Record<string, unknown> }>
       const agyTools = agyList.body.result.tools as Array<{ name: string; description: string; inputSchema: Record<string, unknown> }>
-      expect(agyTools.map((t) => t.name)).toEqual(codexTools.map((t) => t.name))
+      expect(codexTools.map((tool) => tool.name)).toContain('task_list')
+      expect(agyTools.map((tool) => tool.name)).not.toContain('task_list')
+      expect(agyTools.map((tool) => tool.name)).toEqual(expect.arrayContaining(['thread_create', 'question_ask', 'tool_search', 'tool_call']))
+      const found = await rpc(server.url, agy.token, search('task_list'))
+      const [taskList] = JSON.parse(found.body.result.content[0].text).tools
+      expect(taskList).toMatchObject({ name: 'task_list', inputSchema: { type: 'object' } })
+      const used = await rpc(server.url, agy.token, invoke(taskList.name))
+      expect(JSON.parse(used.body.result.content[0].text)).toEqual([expect.objectContaining({ description: 'Review the first draft' })])
+      expect((await rpc(server.url, agy.token, list)).body.result.tools).toEqual(agyTools)
+
+      const create = invoke('task_create', { description: 'Make one task', clientRequestId: 'create-once' })
+      const first = (await rpc(server.url, agy.token, create)).body.result
+      expect(first.isError).toBeUndefined()
+      expect((await rpc(server.url, agy.token, create)).body.result).toEqual(first)
+      expect(tasks.list().filter((task) => task.description === 'Make one task')).toHaveLength(1)
 
       const codexDelegate = codexTools.find((t) => t.name === 'thread_create')!
       const agyDelegate = agyTools.find((t) => t.name === 'thread_create')!
@@ -429,6 +448,92 @@ describe('MousseMcpServer (SPEC §15.1)', () => {
       expect(agyProps.kind).toEqual({ type: 'string', enum: ['subagent', 'thread'] })
       expect(agyProps.workspace).toMatchObject({ type: 'string', enum: expect.arrayContaining(['isolated', 'shared']) })
       expect(agyProps.wake).toEqual({ type: 'string', enum: ['always', 'settled_only'], description: 'kind subagent only.' })
+    })
+
+    it('uses the current turn and caller for discovery and invocation', async () => {
+      const attribute = async (_threadId: string, meta: unknown): Promise<CallAttribution> => meta ? { kind: 'unattributed' } : { kind: 'host' }
+      const { server, bearer, registry, turns, registered, run } = await setup({}, { attribute })
+      registry.register({
+        name: 'owner_lookup', description: 'An owner lookup', inputSchema: { type: 'object' }, access: 'reads', class: 'read',
+        available: (turn) => turn.subagent ? 'Only the host can look this up.' : true,
+        handler: () => ({ text: 'owner result' })
+      })
+      const agy = bearer({ instanceId: 'antigravity' })
+      const send = (body: ReturnType<typeof call>, helper = false) => rpc(server.url, agy.token, helper ? { ...body, params: { ...body.params, _meta: {} } } : body)
+      const names = async (query: string, helper = false) => JSON.parse((await send(search(query), helper)).body.result.content[0].text).tools.map((tool: { name: string }) => tool.name)
+      expect(await names('owner_lookup')).toContain('owner_lookup')
+      expect(await names('owner_lookup', true)).toEqual([])
+      expect(refusalOfResponse((await send(invoke('owner_lookup'), true)).body)?.code).toBe('unknown_tool')
+
+      turns.update(run.runId, { settingsEnabled: (name) => name !== 'task_list' })
+      expect(await names('task_list')).not.toContain('task_list')
+      for (const name of ['task_list', 'tool_search', 'tool_call', 'thread_create'])
+        expect(refusalOfResponse((await send(invoke(name))).body)?.code).toBe('unknown_tool')
+
+      registered.drop()
+      for (const request of [search('owner_lookup'), invoke('owner_lookup')])
+        expect((await send(request)).body.error.code).toBe(MCP_ERROR_CODES.mousse_caller_not_live)
+    })
+
+    it('checks the nested arguments and asks before running a discovered tool that edits the workspace', async () => {
+      const ask = vi.fn(async () => ({ permission: 'reject' }))
+      const { server, bearer, registry } = await setup({ permissionModeFor: () => 'ask', askApproval: ask })
+      const handler = vi.fn(() => ({ text: 'done' }))
+      registry.register({
+        name: 'edit_probe', description: 'Edit the workspace', access: 'editsWorkspace', class: 'mutation',
+        inputSchema: { type: 'object', properties: { threadId: { type: 'string' } } }, handler
+      })
+      const agy = bearer({ instanceId: 'antigravity' })
+      const send = (body: ReturnType<typeof call>) => rpc(server.url, agy.token, body)
+      expect(refusalOfResponse((await send(call(1, 'tool_call', { name: 'edit_probe', arguments: [] }))).body)?.code).toBe('invalid_arguments')
+      expect(refusalOfResponse((await send(invoke('edit_probe', { threadId: 'thread-b' }))).body)?.code).toBe('mousse_scope_denied')
+      expect(ask).not.toHaveBeenCalled()
+      expect(refusalOfResponse((await send(invoke('edit_probe'))).body)?.code).toBe('not_approved')
+      expect(ask).toHaveBeenCalledTimes(1)
+      expect(handler).not.toHaveBeenCalled()
+    })
+
+    it('only discovers and runs optional tools the bot turn holds', async () => {
+      const { server, bearer, turns, run, tasks } = await setup({ botRole: () => 'activation' })
+      const appTools = new Set(['task_list'])
+      let revoked: string | undefined
+      turns.update(run.runId, { bot: {
+        appTools,
+        stillHolds: () => revoked,
+        check: () => revoked ? { ok: false, refused: { text: revoked, askId: '' } } : { ok: true }
+      } as AppToolTurn['bot'] })
+      tasks.createTask({ description: 'Bot task' })
+      const agy = bearer({ instanceId: 'antigravity' })
+      const names = async () => JSON.parse((await rpc(server.url, agy.token, search('task'))).body.result.content[0].text).tools.map((tool: { name: string }) => tool.name)
+      expect(await names()).toEqual(['task_list'])
+      const used = await rpc(server.url, agy.token, invoke('task_list'))
+      expect(JSON.parse(used.body.result.content[0].text)).toEqual([expect.objectContaining({ description: 'Bot task' })])
+      revoked = 'The owner switched this tool off.'
+      expect(await names()).toEqual([])
+      expect(refusalOfResponse((await rpc(server.url, agy.token, invoke('task_list'))).body)?.message).toBe(revoked)
+      appTools.clear()
+      expect(await names()).toEqual([])
+      expect(refusalOfResponse((await rpc(server.url, agy.token, invoke('task_list'))).body)?.code).toBe('unknown_tool')
+    })
+
+    it('limits search by UTF-8 bytes and leaves every returned schema whole', async () => {
+      const { server, bearer, registry } = await setup()
+      const longValue = '雪'.repeat(1_500)
+      for (const name of ['schema_first', 'schema_second']) registry.register({
+        name, description: 'Searchable schema', access: 'reads', class: 'read',
+        inputSchema: { type: 'object', properties: { value: { type: 'string', enum: [longValue] } }, required: ['value'] },
+        handler: () => ({ text: 'done' })
+      })
+      const agy = bearer({ instanceId: 'antigravity' })
+      const result = await rpc(server.url, agy.token, search('searchable'))
+      const text = result.body.result.content[0].text
+      expect(Buffer.byteLength(text)).toBeLessThanOrEqual(8_000)
+      const found = JSON.parse(text)
+      expect(found.more).toBe(true)
+      expect(found.tools).toHaveLength(1)
+      expect(found.tools[0].inputSchema).toMatchObject({ required: ['value'], properties: { value: { enum: [longValue] } } })
+      const exact = await rpc(server.url, agy.token, search('schema_second'))
+      expect(JSON.parse(exact.body.result.content[0].text).tools[0].name).toBe('schema_second')
     })
   })
 })

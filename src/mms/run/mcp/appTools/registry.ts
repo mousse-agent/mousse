@@ -634,8 +634,26 @@ export class ToolRegistry {
    * would refuse before any argument (`heldBeforeArguments`).
    */
   usableNow(turn: AppToolTurn): string[] {
+    return this.usableAppTools(turn).map((tool) => tool.name)
+  }
+
+  private usableAppTools(turn: AppToolTurn): MousseTool[] {
     const inputs = { readOnly: this.options.readOnlyThread?.(turn.threadId) === true, rootedInWebhook: () => this.options.rootedInWebhook?.(turn.runId) === true }
-    return this.listForThread(turn.threadId, turn.runId).filter((tool) => heldBeforeArguments(tool, turn, inputs)).map((tool) => tool.name)
+    return this.listForThread(turn.threadId, turn.runId).filter((tool) => heldBeforeArguments(tool, turn, inputs))
+  }
+
+  /** The app tools a live MCP caller can discover before it supplies any target arguments. */
+  async discoverAppTools(args: Record<string, unknown>, request: McpCallRequest): Promise<MousseTool[]> {
+    const { turn } = await this.admit(args, request)
+    // A bot's offered list is fixed at turn start. Search also respects permission changes since then.
+    return this.discoverableAppTools(turn).filter((tool) => !turn.bot?.turnRefusals?.has(tool.name) && !turn.bot?.stillHolds?.(tool.name))
+  }
+
+  private discoverableAppTools(turn: AppToolTurn): MousseTool[] {
+    const definition = turn.definition
+    return this.usableAppTools(turn).filter((tool) => toolNeeds(tool).callable && (!definition || (
+      tool.class !== 'delegation' && definitionToolGranted(tool.name, definition.grants, definition.mcpTools) && offeredThisTurn(tool, turn)
+    )))
   }
 
   /**
@@ -644,7 +662,7 @@ export class ToolRegistry {
    * handler write no ledger row. Only the faults (`REFUSAL_FAULT_CODES`: the credential's turn is
    * over, no such tool) are thrown as `McpToolError`s, which the server sends as JSON-RPC errors.
    */
-  async call(calledAs: string, rawArgs: Record<string, unknown>, request: McpCallRequest): Promise<ToolOutcome> {
+  async call(calledAs: string, rawArgs: Record<string, unknown>, request: McpCallRequest, options?: { discoveredAppTool?: true }): Promise<ToolOutcome> {
     // An old name is its new one from here on, before any check and before the ledger row or a receipt names the call:
     // the same checks, the same request key, and a retry under either name is the same request. An old name that became
     // one variant of its tool adds that variant's arguments (`canonicalToolCall`), so every check judges the variant.
@@ -654,6 +672,9 @@ export class ToolRegistry {
     // Any other name can only be one of the turn's proxied user MCP tools, looked up once the turn is known.
     if (!tool && (registered || !this.options.userMcp)) throw new McpToolError('mousse_unknown_tool', `No Mousse tool named ${name}.`)
     const { threadId, active, turn, args, caller, boundToken } = await this.admit(callArgs, request)
+    // A discovery invocation takes a name the current caller could search for. Never route it to user MCP or an alias.
+    if (options?.discoveredAppTool && (calledAs !== name || !this.discoverableAppTools(turn).some((entry) => entry.name === name)))
+      return refused('unknown_tool', 'No optional Mousse tool by that name is available in this turn. Use tool_search to find available tools.')
     // A bot's old tool is no other turn's, under its new name's arguments or not.
     if (!turn.bot && isBotVariant(calledAs)) return notBotsTool(calledAs)
     const { credential } = request
