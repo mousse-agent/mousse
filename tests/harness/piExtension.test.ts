@@ -133,10 +133,12 @@ describe('Mousse’s Pi extension', () => {
     expect(ready[0].aws).toEqual({ maxAttempts: process.env.AWS_MAX_ATTEMPTS ?? null, retryMode: process.env.AWS_RETRY_MODE ?? null })
   })
 
-  it('registers the turn’s tools (delegation sequential) and activates exactly the turn’s set', async () => {
+  it('registers the turn’s tools (delegation sequential), activates exactly the turn’s set, and adds its text as Pi’s addendum', async () => {
     const { handlers, tools, active } = await loaded(async () => ({ allow: true }))
-    const result = await handlers.get('before_agent_start')!({ systemPrompt: 'base' }) as { systemPrompt: string }
-    expect(result.systemPrompt).toBe('base\n\nUse Mousse tools.')
+    const systemPromptOptions = { appendSystemPrompt: 'An addendum already set.' }
+    // No finished prompt comes back: Pi renders it with the tools just activated, Mousse's text before `<cwd>`.
+    expect(await handlers.get('before_agent_start')!({ systemPrompt: 'base', systemPromptOptions })).toBeUndefined()
+    expect(systemPromptOptions.appendSystemPrompt).toBe('An addendum already set.\n\nUse Mousse tools.')
     // Off Windows the contained `bash` tool is registered at load, before any turn's tools.
     const shell = process.platform === 'win32' ? [] : [['bash', undefined]]
     expect(tools.map((tool) => [tool.name, tool.executionMode])).toEqual([...shell, ['delegate_task', 'sequential'], ['question_ask', undefined]])
@@ -152,7 +154,7 @@ describe('Mousse’s Pi extension', () => {
     const gate = handlers.get('tool_call')!
     // Before any turn: default deny without asking.
     expect(await gate({ toolCallId: 'c0', toolName: 'read', input: {} })).toEqual({ block: true, reason: GATE_REFUSALS.denied })
-    await handlers.get('before_agent_start')!({ systemPrompt: '' })
+    await handlers.get('before_agent_start')!({ systemPrompt: '', systemPromptOptions: { appendSystemPrompt: '' } })
     expect(await gate({ toolCallId: 'c1', toolName: 'read', input: { path: 'a' } })).toBeUndefined()
     expect(await gate({ toolCallId: 'c2', toolName: 'bash', input: { command: 'ls' } })).toEqual({ block: true, reason: GATE_REFUSALS.denied })
     expect(seen.map((request) => [request.attemptToken, request.toolName])).toEqual([['attempt-1', 'read'], ['attempt-1', 'bash']])
