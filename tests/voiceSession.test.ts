@@ -1,6 +1,7 @@
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { DictationSelection } from '../src/shared/dictation'
 import { VoiceSession } from '../src/renderer/voice/VoiceSession'
+import { CUE_PHRASES, CUE_TIMING } from '../src/renderer/voice/processingCues'
 import type { VoiceReply, VoiceTarget } from '../src/renderer/voice/voiceTarget'
 import type { StreamingReadOptions } from '../src/renderer/readAloud/readAloudStore'
 import { VAD_FRAME_SAMPLES } from '../src/renderer/voice/vad'
@@ -18,6 +19,7 @@ const mocks = vi.hoisted(() => ({
   startStreamingSpeaker: vi.fn(),
   selection: null as DictationSelection | null,
   ttsSelection: true as unknown,
+  readAloudActiveKey: null as string | null,
   holdLocalEngine: vi.fn(),
   sttPicker: vi.fn(),
   ttsPicker: vi.fn()
@@ -31,7 +33,7 @@ vi.mock('../src/renderer/dictation/localEngine', () => ({ transcribeLocalSamples
 vi.mock('../src/renderer/dictation/transcribe', () => ({ transcribeRecording: mocks.transcribeRecording }))
 vi.mock('../src/renderer/voice/streamingSpeaker', () => ({ startStreamingSpeaker: mocks.startStreamingSpeaker }))
 vi.mock('../src/renderer/readAloud/readAloudStore', () => ({
-  useReadAloudStore: { getState: () => ({ selection: mocks.ttsSelection, syncProfile() {}, openPicker: mocks.ttsPicker }) }
+  useReadAloudStore: { getState: () => ({ selection: mocks.ttsSelection, activeKey: mocks.readAloudActiveKey, syncProfile() {}, openPicker: mocks.ttsPicker }) }
 }))
 vi.mock('../src/renderer/readAloud/localEngine', () => ({ holdLocalEngine: mocks.holdLocalEngine }))
 vi.mock('../src/renderer/speech/speechPreferences', () => ({
@@ -79,6 +81,9 @@ function fakeTarget(conversation: () => ReturnType<VoiceTarget['conversation']> 
     reply: (text: string, turnId = 'reply') => {
       for (const listener of replies) listener({ turnId, rowId: turnId, text, threadId: 'thread' })
     },
+    tool: (turnId = 'reply', rowId = `${turnId}:tool`) => {
+      for (const listener of replies) listener({ turnId, rowId, text: '', kind: 'tool', threadId: 'thread' })
+    },
     end: (turnId = 'reply', error?: string) => { for (const listener of ends) listener(turnId, error) },
     subscriptions: () => replies.size + ends.size
   }
@@ -106,6 +111,7 @@ beforeEach(() => {
   mic = { stream: { getAudioTracks: () => [track] } as unknown as MediaStream, stop: vi.fn(), levels: { value: 0 } }
   mocks.selection = { source: 'local', modelId: 'parakeet-tdt-110m', label: 'Parakeet' }
   mocks.ttsSelection = true
+  mocks.readAloudActiveKey = null
   claimMicrophone.mockResolvedValue({ token: 7 })
   vi.stubGlobal('window', { mousse: { speech: { claimMicrophone, releaseMicrophone, voiceConversation } } })
   vi.stubGlobal('Worker', VadWorker)
@@ -387,4 +393,179 @@ it('does not load a local voice when replies use a provider voice', async () => 
   mocks.ttsSelection = { source: 'provider', providerId: 'openai', modelId: 'tts-1', label: 'OpenAI' }
   await start()
   expect(mocks.holdLocalEngine).not.toHaveBeenCalled()
+})
+
+describe('processing cues', () => {
+  interface Spoken {
+    key: string
+    options: StreamingReadOptions
+    append: ReturnType<typeof vi.fn>
+    abort: ReturnType<typeof vi.fn>
+    finish: ReturnType<typeof vi.fn>
+    end: () => void
+  }
+  let spoken: Spoken[]
+  const cues = () => spoken.filter(({ key }) => key.startsWith('voice-cue:'))
+  const replies = () => spoken.filter(({ key }) => key.startsWith('voice:'))
+  const phraseOf = (cue: Spoken) => cue.append.mock.calls[0]?.[0] as string
+  /** Lets the spoken turn's transcription and admission run, without moving the clock. */
+  const settle = async () => {
+    for (let tick = 0; tick < 30; tick++) await Promise.resolve()
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    spoken = []
+    mocks.startStreamingSpeaker.mockImplementation((key: string, _thread, options: StreamingReadOptions) => {
+      const { promise: done, resolve } = Promise.withResolvers<void>()
+      const entry: Spoken = { key, options, append: vi.fn(), abort: vi.fn(() => resolve()), finish: vi.fn(), end: () => resolve() }
+      spoken.push(entry)
+      return { done, append: entry.append, abort: entry.abort, finish: entry.finish }
+    })
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  async function startWaiting(options: { interruptByVoice?: boolean; processingCues?: boolean } = {}): Promise<VoiceSession> {
+    session = new VoiceSession({ target: chat.target, settings: options, onChange: vi.fn() })
+    await expect(session.start()).resolves.toBe(true)
+    frames(6, 0.9)
+    frames(25, 0)
+    await settle()
+    expect(chat.target.send).toHaveBeenCalledOnce()
+    expect(session.snapshot.state).toBe('thinking')
+    return session
+  }
+
+  it('says nothing when the reply starts within four seconds', async () => {
+    await startWaiting()
+    await vi.advanceTimersByTimeAsync(CUE_TIMING.initialDelayMs - 1)
+    chat.reply('Quick answer.')
+    await vi.advanceTimersByTimeAsync(120_000)
+    expect(cues()).toEqual([])
+    expect(replies()).toHaveLength(1)
+  })
+
+  it('speaks a thinking cue after the delay, stops it when the reply’s words arrive, and keeps it out of the conversation', async () => {
+    const session = await startWaiting()
+    await vi.advanceTimersByTimeAsync(CUE_TIMING.initialDelayMs)
+    expect(cues()).toHaveLength(1)
+    const [cue] = cues()
+    expect(CUE_PHRASES.thinking).toContain(phraseOf(cue!))
+    expect(cue!.finish).toHaveBeenCalledOnce()
+    // A playing cue shows as speaking, so the composer and the pill offer Stop the voice.
+    cue!.options.onPlaying?.()
+    expect(session.snapshot.state).toBe('speaking')
+
+    chat.reply('The real answer.')
+    expect(cue!.abort).toHaveBeenCalledOnce()
+    expect(cue!.abort.mock.invocationCallOrder[0]).toBeLessThan(mocks.startStreamingSpeaker.mock.invocationCallOrder.at(-1)!)
+    expect(replies()[0]!.append).toHaveBeenCalledWith('The real answer.')
+    await vi.advanceTimersByTimeAsync(120_000)
+    expect(cues()).toHaveLength(1)
+    expect(chat.target.send).toHaveBeenCalledOnce()
+  })
+
+  it('says it is checking once a tool runs, and keeps giving varied updates while the turn works', async () => {
+    await startWaiting()
+    chat.tool()
+    await vi.advanceTimersByTimeAsync(CUE_TIMING.initialDelayMs)
+    cues().at(-1)!.end()
+    await settle()
+    await vi.advanceTimersByTimeAsync(CUE_TIMING.followUpMs[0]!)
+    expect(cues()).toHaveLength(2)
+    const [first, second] = cues().map(phraseOf)
+    expect(CUE_PHRASES.checking).toContain(first)
+    expect(CUE_PHRASES.working).toContain(second)
+  })
+
+  it('does not hear its own cue: the microphone is off while one plays unless Interrupt by voice is on', async () => {
+    await startWaiting()
+    await vi.advanceTimersByTimeAsync(CUE_TIMING.initialDelayMs)
+    cues()[0]!.options.onPlaying?.()
+    expect(track.enabled).toBe(false)
+    cues()[0]!.end()
+    await settle()
+    expect(track.enabled).toBe(true)
+  })
+
+  it('stops on Stop the voice and says nothing more until the next spoken turn, even after speech that sends nothing', async () => {
+    const session = await startWaiting()
+    await vi.advanceTimersByTimeAsync(CUE_TIMING.initialDelayMs)
+    cues()[0]!.options.onPlaying?.()
+    session.interrupt()
+    expect(cues()[0]!.abort).toHaveBeenCalledOnce()
+    expect(track.enabled).toBe(true)
+    expect(session.snapshot.state).toBe('thinking')
+    await vi.advanceTimersByTimeAsync(120_000)
+    expect(cues()).toHaveLength(1)
+
+    mocks.transcribeLocalSamples.mockResolvedValueOnce('  ')
+    frames(6, 0.9)
+    frames(25, 0)
+    await settle()
+    expect(chat.target.send).toHaveBeenCalledOnce()
+    await vi.advanceTimersByTimeAsync(120_000)
+    expect(cues()).toHaveLength(1)
+
+    frames(6, 0.9)
+    frames(25, 0)
+    await settle()
+    expect(chat.target.send).toHaveBeenCalledTimes(2)
+    await vi.advanceTimersByTimeAsync(CUE_TIMING.initialDelayMs)
+    expect(cues()).toHaveLength(2)
+  })
+
+  it('stops when the user speaks over a cue with Interrupt by voice on, and still speaks the reply', async () => {
+    const session = await startWaiting({ interruptByVoice: true })
+    chat.tool()
+    await vi.advanceTimersByTimeAsync(CUE_TIMING.initialDelayMs)
+    cues()[0]!.options.onPlaying?.()
+    mocks.transcribeLocalSamples.mockResolvedValueOnce('  ')
+    frames(8, 0.9)
+    expect(cues()[0]!.abort).toHaveBeenCalledOnce()
+    expect(session.snapshot.state).toBe('hearing')
+    frames(25, 0)
+    await settle()
+    expect(chat.target.send).toHaveBeenCalledOnce()
+
+    chat.reply('The real answer.')
+    expect(replies()[0]!.append).toHaveBeenCalledWith('The real answer.')
+  })
+
+  it('leaves a message the user is having read aloud playing', async () => {
+    await startWaiting()
+    mocks.readAloudActiveKey = 'message-1'
+    await vi.advanceTimersByTimeAsync(120_000)
+    expect(cues()).toEqual([])
+  })
+
+  it('waits for speech that starts before a cue to finish', async () => {
+    const session = await startWaiting()
+    frames(6, 0.9)
+    expect(session.snapshot.state).toBe('hearing')
+    await vi.advanceTimersByTimeAsync(120_000)
+    expect(cues()).toEqual([])
+  })
+
+  it.each([
+    ['the turn ends without words', () => chat.end()],
+    ['the turn fails', () => chat.end('reply', 'The run failed')],
+    ['voice chat ends', () => session!.end()]
+  ])('stops a playing cue and schedules no more when %s', async (_case, stop) => {
+    await startWaiting()
+    await vi.advanceTimersByTimeAsync(CUE_TIMING.initialDelayMs)
+    stop()
+    expect(cues()[0]!.abort).toHaveBeenCalledOnce()
+    await vi.advanceTimersByTimeAsync(120_000)
+    expect(cues()).toHaveLength(1)
+  })
+
+  it('stays quiet with the setting off', async () => {
+    await startWaiting({ processingCues: false })
+    await vi.advanceTimersByTimeAsync(120_000)
+    expect(cues()).toEqual([])
+  })
 })

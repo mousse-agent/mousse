@@ -334,6 +334,20 @@ export function PillSettings({
             />
           }
         />
+        <SettingsRow
+          title="Say when a reply is slow"
+          anchor="pill-voice-processing-cues"
+          htmlFor="pill-voice-processing-cues"
+          description="Short spoken updates such as “Let me check that” while a reply takes a while to start. They are not added to the chat."
+          control={
+            <Switch
+              id="pill-voice-processing-cues"
+              label="Say when a reply is slow"
+              checked={pill.voice?.processingCues ?? DEFAULT_PILL_SETTINGS.voice.processingCues}
+              onChange={(processingCues) => save({ voice: { processingCues } })}
+            />
+          }
+        />
       </SettingsGroup>
       <SettingsGroup title="Meeting notes" icon={NotebookPen}>
         <SettingsRow
