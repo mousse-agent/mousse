@@ -231,4 +231,12 @@ describe('a tool with variants is held while any variant is', () => {
     expect(hidden(lost)).not.toContain('request_answer')
     expect((await lost.call('tool_catalogue', { tool: 'request_answer' })).text).not.toContain('Arguments:')
   })
+
+  it('a variant held at the start but revoked, and another live but never granted, hold nothing together', async () => {
+    // The bot's grant holds `approval_respond` only; it is revoked now, while the other variants pass the live check.
+    const split = await world({ threads: true, stillHolds: (tool) => (tool === 'approval_respond' ? 'revoked' : undefined) })
+    expect(split.granted).not.toContain('question_answer')
+    expect(hidden(split)).not.toContain('request_answer')
+    expect((await split.call('tool_catalogue', { tool: 'request_answer' })).text).not.toContain('Arguments:')
+  })
 })
