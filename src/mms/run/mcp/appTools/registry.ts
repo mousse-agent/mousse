@@ -779,7 +779,9 @@ export class ToolRegistry {
     const { args, site } = running
     const dispatched = await this.dispatch(running.name, running.tool, args, caller, site)
     // A refusal of the tool a thread's `use_tool` named for its arguments keeps its code and text, and adds the schema.
-    const outcome = withSchemaOnArgumentRefusal(dispatched, thread && !('refused' in thread) ? thread.schema : undefined)
+    // A direct call of a tool the catalogue turn hides (a model that remembers one) gets its schema the same way.
+    const schema = thread ? ('refused' in thread ? undefined : thread.schema) : this.hiddenToolSchema(calledAs, turn, threadId)
+    const outcome = withSchemaOnArgumentRefusal(dispatched, schema)
     // `thread_list scope: family` lists the family, with paging; called by its old name `list_subagents`, it returns
     // that tool's rows as it always did. A bot's own work list (`scope: bot_work`, `work_list`) is never paged here.
     const family = running.name === 'thread_list' && args.scope === 'family' && site.calledAs !== 'list_subagents' && !outcome.isError ? this.options.addresses?.family?.(caller.threadId) : undefined
@@ -850,6 +852,20 @@ export class ToolRegistry {
     } catch (error) {
       return { refused: refused('invalid_arguments', `${error instanceof Error ? error.message : String(error)}\n${argumentsLine(schema)}`) }
     }
+  }
+
+  /**
+   * The Pi-facing schema of a tool a catalogue turn hides and may use now, called by its own name (`calledAs`, an old
+   * name being the tool it became); undefined for a core tool, one the turn may not use, or off a catalogue turn. A
+   * direct call's argument refusal adds it, as a `use_tool` call's does.
+   */
+  private hiddenToolSchema(calledAs: string, turn: AppToolTurn | undefined, threadId: string): JsonSchema | undefined {
+    if (!threadCatalogueTurn(turn, threadId)) return undefined
+    const name = canonicalToolName(calledAs)
+    if (threadCoreTool(name)) return undefined
+    const offered = this.listForThread(turn.threadId, turn.runId).find((tool) => tool.name === name && toolNeeds(tool).callable)
+    const tool = offered ? this.tools.get(name) : undefined
+    return offered && tool && heldBeforeArguments(tool, turn, this.authorityInputs(turn)) ? piFacingSchema(offered.inputSchema) : undefined
   }
 
   /** What the "usable now" checks read of a turn (`heldBeforeArguments`). */
@@ -1087,11 +1103,19 @@ export class ToolRegistry {
       if (threadCatalogueTurn(turn, at.threadId)) {
         const inner = this.unwrapThreadUseTool(rawArgs, turn)
         if ('refused' in inner) return inner
-        const resolved = this.resolveCall(inner.calledAs, { ...inner.args, ...(rawArgs.clientRequestId !== undefined ? { clientRequestId: rawArgs.clientRequestId } : {}) }, at)
+        const resolved = this.resolveDirect(inner.calledAs, { ...inner.args, ...(rawArgs.clientRequestId !== undefined ? { clientRequestId: rawArgs.clientRequestId } : {}) }, at)
         // A refusal of its arguments here (a variant's or an address's) adds the schema, as one at dispatch does.
         return 'refused' in resolved ? { refused: withSchemaOnArgumentRefusal(resolved.refused, inner.schema) } : { ...resolved, via: BOT_USE_TOOL }
       }
     }
+    const resolved = this.resolveDirect(calledAs, rawArgs, at)
+    // A catalogue turn's direct call of a hidden tool (a model that remembers one): its argument refusal adds the schema too.
+    if (!('refused' in resolved)) return resolved
+    return { refused: withSchemaOnArgumentRefusal(resolved.refused, this.hiddenToolSchema(calledAs, this.options.turns?.get(at.runId), at.threadId)) }
+  }
+
+  /** `resolveCall` of a call by the tool's own name (or an old one), never through a catalogue's `use_tool`. */
+  private resolveDirect(calledAs: string, rawArgs: Record<string, unknown>, at: { threadId: string; runId: string }): ResolvedCall | { refused: ToolOutcome } {
     const { clientRequestId, ...given } = rawArgs
     const canonical = canonicalToolCall(calledAs, given)
     const { name } = canonical

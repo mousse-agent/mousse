@@ -140,9 +140,18 @@ describe('a thread\'s tool catalogue in the registry', () => {
     expect(refusal?.message).not.toMatch(/clientRequestId/)
     // Dispatch refuses the same call with the same text.
     expect((await call('use_tool', { tool: 'thread_create', arguments: both })).refusal?.message).toBe(refusal?.message)
-    // A direct call's refusal at the gate is as before: no schema added.
+    // A direct call of the hidden tool (a model that remembers it) passes Pi's check and is refused the same way, at the
+    // gate and at dispatch, under its old name too; a direct call off a catalogue turn is as before.
     const direct = registry.resolveCall('thread_create', { ...both, clientRequestId: 'pi-8' }, at)
-    expect(refusalOf((direct as { refused: { text: string; isError: true } }).refused)?.message).toBe('Give the task once, as message (prompt is its older name).')
+    expect(refusalOf((direct as { refused: { text: string; isError: true } }).refused)?.message).toBe(refusal?.message)
+    expect((await call('thread_create', both)).refusal?.message).toBe(refusal?.message)
+    const old = registry.resolveCall('delegate_task', { ...both, clientRequestId: 'pi-9' }, at)
+    expect(refusalOf((old as { refused: { text: string; isError: true } }).refused)?.message).toMatch(/\. Arguments: \{"type":"object"/)
+    fx!.dispose()
+    const off = await setup({ catalogue: false })
+    const plain = off.registry.resolveCall('thread_create', { ...both, clientRequestId: 'pi-10' }, { threadId: 'parent', runId: off.run.runId })
+    expect(refusalOf((plain as { refused: { text: string; isError: true } }).refused)?.message).toBe('Give the task once, as message (prompt is its older name).')
+    expect((await off.call('thread_create', both)).refusal?.message).toBe('Give the task once, as message (prompt is its older name).')
   })
 
   it('an approval through use_tool names the tool it runs', async () => {
