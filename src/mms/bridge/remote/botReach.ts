@@ -5,7 +5,6 @@ import { isBotLevel, type BotLevel } from '../../../shared/net/local'
 import type { PermissionMode } from '../../../shared/permissionMode'
 import type { NetIdentityService } from '../../net/identity/NetIdentityService'
 import type { BotDeviceAccessStore } from '../../bots/definitions/BotDeviceAccessStore'
-import { isListedComputer } from '../../../shared/net/listedComputer'
 
 /**
  * The owner's other devices on the account now: every node of the signed roster that is not revoked, but this one.
@@ -18,8 +17,9 @@ export function accountDevices(
 }
 
 /**
- * The phones among `accountDevices`: what the authority recorded as a phone, or, where nothing is recorded (on every
- * computer but the authority), a device not given "Works on threads", which only computers are (`isListedComputer`).
+ * The phones among `accountDevices`: only those the authority recorded as phones (`EnrollmentService.nodeKind`). A
+ * device whose kind is not recorded here (on every computer but the authority, most of them) is not taken as a phone,
+ * even without "Works on threads": a computer whose grant was taken away looks the same.
  */
 export function accountPhones(
   identity: Pick<NetIdentityService, 'self' | 'pinnedRootKey' | 'roster' | 'verifySigned'>,
@@ -27,7 +27,7 @@ export function accountPhones(
 ): NodeId[] | undefined {
   try {
     return accountDelegations(identity)
-      ?.filter((node) => !isListedComputer(kind(node.subject), node.caps))
+      ?.filter((node) => kind(node.subject) === 'phone')
       .map((node) => node.subject)
   } catch {
     return undefined
