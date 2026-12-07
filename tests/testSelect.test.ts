@@ -172,6 +172,27 @@ describe('change-based test selection plan', () => {
     for (const file of entries) expect(files.has(file), file).toBe(true)
   })
 
+  it('lists every test that starts the real Pi child in the process lane', async () => {
+    const { readFileSync, globSync } = await import('node:fs')
+    const lanes = JSON.parse(readFileSync(new URL('./test-lanes.json', import.meta.url), 'utf8'))
+    // Files that started it before this check and are not in the inventory yet; none may be added here.
+    const unlisted = new Set([
+      'tests/harness/piBotGate.test.ts',
+      'tests/harness/piDefinitionTurn.test.ts',
+      'tests/harness/piLocalServer.test.ts',
+      'tests/harness/piOAuthBroker.test.ts',
+      'tests/harness/piReplyRows.test.ts',
+      'tests/harness/piRpcSteerCut.test.ts',
+      'tests/harness/piUserMcp.test.ts'
+    ])
+    // The engine fixture's `setup` and the launcher's `launchPi` start the pinned Pi child.
+    const starts = /import \{[^}]*\b(?:setup|launchPi)\b[^}]*\} from '\.\/piRpc(?:Engine)?Fixture'/
+    const real = globSync('tests/**/*.test.ts').map((file) => file.replaceAll('\\', '/')).filter((file) => starts.test(readFileSync(file, 'utf8')))
+    expect(real).toContain('tests/harness/piToolCatalogue.test.ts')
+    for (const file of real) if (!unlisted.has(file)) expect(lanes.process, file).toContain(file)
+    for (const file of unlisted) expect(lanes.process, `${file} is listed now: take it off this list`).not.toContain(file)
+  })
+
   it('every manifest rule names at least one existing test file or project', async () => {
     const { globSync } = await import('node:fs')
     const { resolve } = await import('node:path')
