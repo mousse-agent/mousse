@@ -3803,7 +3803,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   }
 
   /** End and startup recovery share this consumption path; posting and deleting the key are one transaction. */
-  private postChatDraft(row: BotActivationRow): void {
+  private postChatDraft(row: BotActivationRow, skipLatestN?: number): void {
     if (row.lane !== 'chat' || !ENDED_ACTIVATION_STATUSES.has(row.status)) return
     const draft = this.chatDraft(row)
     if (!draft) return
@@ -3812,7 +3812,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const latest = this.store.lastMainDispatch(row.id)
     // Cleanup can also run during startup, before postMissingReplies. A completed continuation's
     // saved result wins there too. Its executor may still be delivering the final text in-process.
-    if (latest && latest.n > draft.n) {
+    if (latest && latest.n > draft.n && latest.n !== skipLatestN) {
       if (this.pendingReplies.has(`${row.id}:${latest.n}`)) return
       if (row.status === 'done' && latest.endedAt && row.result?.trim()) {
         this.postReply(row, latest, row.result, false)
@@ -3821,6 +3821,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     }
     const dispatch = this.store.dispatch(row.id, draft.n)
     if (dispatch) this.postReply(row, dispatch, draft.text, false, draft.replyTo)
+    else this.clearChatDraft(row)
   }
 
   /** What follows any end of an activation: its scratch and pack go, the lane moves on. */
@@ -8071,7 +8072,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       // A held draft for this dispatch that produced nothing to post goes, rather than re-entering `postChatDraft`.
       const draft = this.chatDraft(row)
       if (draft && draft.n === dispatch.n) this.clearChatDraft(row)
-      else if (ENDED_ACTIVATION_STATUSES.has(row.status)) this.postChatDraft(row)
+      else if (ENDED_ACTIVATION_STATUSES.has(row.status)) this.postChatDraft(row, dispatch.n)
       return
     }
     // A turn that asked and said nothing else shows its question alone.
