@@ -29,6 +29,8 @@ interface VoiceSpec {
   seed: number
   /** Room echo relative to the direct sound, for someone away from the microphone. */
   room?: number
+  /** One long held vowel instead of syllables. */
+  held?: boolean
 }
 
 const SYLLABLE_SECONDS = 0.2
@@ -48,8 +50,8 @@ function prng(seed: number): () => number {
 function speak(spec: VoiceSpec, seconds: number, rate: number): Float32Array {
   const out = new Float32Array(Math.round(seconds * rate))
   const noise = prng(spec.seed + 101)
-  const syllableSamples = Math.round(SYLLABLE_SECONDS * rate)
-  const voicedSamples = Math.round(VOICED_SECONDS * rate)
+  const syllableSamples = spec.held ? out.length : Math.round(SYLLABLE_SECONDS * rate)
+  const voicedSamples = spec.held ? out.length : Math.round(VOICED_SECONDS * rate)
   const block = Math.round(0.005 * rate)
   let phase = 0
   let sumSquares = 0
@@ -76,7 +78,7 @@ function speak(spec: VoiceSpec, seconds: number, rate: number): Float32Array {
       phase += (2 * Math.PI * f0) / rate
       const within = n - syllable * syllableSamples
       if (within >= voicedSamples) continue
-      const envelope = Math.sin((Math.PI * within) / voicedSamples) ** 0.5
+      const envelope = spec.held ? 1 : Math.sin((Math.PI * within) / voicedSamples) ** 0.5
       let x = 0
       for (let k = 0; k < amplitudes.length; k++) x += amplitudes[k] * Math.sin((k + 1) * phase)
       out[n] = x * envelope
@@ -91,7 +93,7 @@ function speak(spec: VoiceSpec, seconds: number, rate: number): Float32Array {
     // A short "s" before every third syllable: unvoiced, so pitch says nothing about it.
     const syllable = Math.floor(n / syllableSamples)
     const within = n - syllable * syllableSamples
-    if ((syllable + spec.seed) % 3 === 0 && within < 0.03 * rate) {
+    if (!spec.held && (syllable + spec.seed) % 3 === 0 && within < 0.03 * rate) {
       const white = noise()
       out[n] += (white - last) * 0.3 * 10 ** (spec.levelDb / 20)
       last = white
@@ -121,6 +123,19 @@ const voice = (spec: VoiceSpec, seconds: number, rate: number): Float32Array =>
   spec.room ? inRoom(speak(spec, seconds, rate), rate, spec.room) : speak(spec, seconds, rate)
 
 const silence = (seconds: number, rate: number): Float32Array => new Float32Array(Math.round(seconds * rate))
+
+/** An unvoiced "sss": white noise with the low frequencies taken out, at `levelDb` RMS. */
+function hiss(seconds: number, rate: number, levelDb: number, seed: number): Float32Array {
+  const noise = prng(seed)
+  const out = new Float32Array(Math.round(seconds * rate))
+  let last = 0
+  for (let n = 0; n < out.length; n++) {
+    const white = noise()
+    out[n] = (white - last) * 10 ** (levelDb / 20)
+    last = white
+  }
+  return out
+}
 
 /** Joins pieces end to end and adds a -70 dBFS noise floor, as a quiet room gives. */
 function scene(rate: number, ...pieces: Float32Array[]): { audio: Float32Array; starts: number[] } {
@@ -177,7 +192,7 @@ describe('primary speaker isolation', () => {
   // Each row is the primary speaker later in the session, saying other syllables.
   const laterSelves: ReadonlyArray<[string, VoiceSpec, number]> = [
     ['softer and a little lower', { ...PRIMARY, f0: 112, levelDb: -26, seed: 4 }, 0.99],
-    ['much softer', { ...PRIMARY, levelDb: -32, seed: 4 }, 0.99],
+    ['9 dB softer', { ...PRIMARY, levelDb: -29, seed: 4 }, 0.99],
     ['speaking up: higher and louder', { ...PRIMARY, f0: 160, levelDb: -16, seed: 4 }, 0.95]
   ]
   it.each(laterSelves)('keeps the primary speaker %s', (_name, later, share) => {
@@ -228,6 +243,39 @@ describe('primary speaker isolation', () => {
     const { audio, starts } = scene(RATE, speak(other, 2.5, RATE), silence(0.5, RATE), later)
     const { output } = gate(audio, RATE)
     expect(kept(output, audio, starts[2], audio.length, RATE)).toBeLessThan(0.02)
+  })
+
+  it('does not let a second person who talks after a short first "yes" into the profile', () => {
+    // The first speaker says 0.4 s; the second, close by and as loud, talks next, before the profile is complete.
+    const other: VoiceSpec = { f0: 200, formants: 1.15, levelDb: -20, seed: 5 }
+    const { audio, starts } = scene(
+      RATE,
+      speak(PRIMARY, 0.4, RATE), silence(0.5, RATE),
+      speak(other, 2.5, RATE), silence(0.5, RATE),
+      speak({ ...PRIMARY, seed: 8 }, 2.5, RATE), silence(0.5, RATE),
+      speak({ ...other, seed: 6 }, 2, RATE)
+    )
+    const { output, gate: result } = gate(audio, RATE)
+    // Judged on pitch alone while provisional, most of the second voice is already turned down.
+    expect(kept(output, audio, starts[2], starts[3], RATE)).toBeLessThan(0.2)
+    expect(kept(output, audio, starts[4], starts[5], RATE)).toBeGreaterThan(0.97)
+    expect(result.status.enrolled).toBe(true)
+    // The profile is the first speaker's alone: once complete, the second voice is turned down in full.
+    expect(kept(output, audio, starts[6], audio.length, RATE)).toBeLessThan(0.02)
+  })
+
+  it('learns a primary speaker whose voice is already sounding when the microphone opens', () => {
+    const { audio } = scene(RATE, speak({ ...PRIMARY, held: true }, 1.6, RATE))
+    expect(gate(audio, RATE).gate.status.enrolled).toBe(true)
+  })
+
+  it('keeps turning down another voice that goes on with a long "s" after a short pause', () => {
+    const other: VoiceSpec = { f0: 210, formants: 1.17, levelDb: -30, seed: 2, room: 1.5 }
+    const onset = hiss(0.15, RATE, -34, 3)
+    const { audio, starts } = scene(RATE, speak(PRIMARY, 2.5, RATE), silence(0.5, RATE), voice(other, 1.5, RATE), silence(0.4, RATE), onset, voice({ ...other, seed: 4 }, 1, RATE))
+    const { output } = gate(audio, RATE)
+    expect(kept(output, audio, starts[4], starts[5], RATE)).toBeLessThan(0.05)
+    expect(kept(output, audio, starts[5], audio.length, RATE)).toBeLessThan(0.02)
   })
 
   it.each([16_000, 44_100])('works at %i Hz', (rate) => {

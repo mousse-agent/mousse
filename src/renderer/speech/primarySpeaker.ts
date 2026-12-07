@@ -48,9 +48,17 @@ const SPEECH_MIN_DB = -65
 /** The noise floor follows quieter frames quickly and rises by this much per hop (6 dB/s) otherwise. */
 const FLOOR_RISE_DB = 0.1
 const FLOOR_FALL = 0.3
+/** The floor never starts above this, so a microphone that opens mid-word still hears that word as speech. */
+const FLOOR_START_MAX_DB = -50
 
 /** 1.2 s of voiced speech make the enrollment. */
 const ENROLL_VOICED_HOPS = 75
+/**
+ * Once the first speaker has this much voicing (128 ms), a provisional profile of their pitch, loudness and
+ * harmonicity judges the speech that follows a pause, and only speech that matches joins the enrollment. A second
+ * person who talks after a short first "yes" is turned down instead of becoming part of the profile.
+ */
+const PROVISIONAL_VOICED_HOPS = 8
 /** A segment is judged on its last eight voiced frames (128 ms of voicing), once it has three. */
 const WINDOW_VOICED_HOPS = 8
 const MIN_VOICED_TO_JUDGE = 3
@@ -62,12 +70,17 @@ const OPEN_AFTER_HOPS = 2
 /** A score above this is another voice. Once a segment is another voice, only a clear match (below the second) reopens it. */
 const OTHER_ABOVE = 1
 const PRIMARY_AGAIN_BELOW = 0.6
+/**
+ * Speech not judged yet when it leaves the delay (a long "s" before the first vowel) passes, unless another voice
+ * was turned down less than a second before: then it is most likely that voice going on.
+ */
+const RECENT_OTHER_HOPS = 62
 /** How far another voice is turned down: 40 dB. */
 export const OTHER_VOICE_GAIN = 0.01
 /** Confidently matched frames move the profile this much, to follow a voice that tires or warms up. */
 const ADAPT_RATE = 0.005
-/** Only frames scoring below this teach the profile. */
-const CONFIDENT_BELOW = 0.5
+/** Only frames whose pitch, loudness and harmonicity points stay below this teach the profile, including new sounds. */
+const CONFIDENT_BELOW = 0.25
 /** Gain changes ease in over about 4 ms, so a cut never clicks. */
 const GAIN_SMOOTHING_SECONDS = 0.004
 
@@ -75,6 +88,8 @@ const GAIN_SMOOTHING_SECONDS = 0.004
 const PITCH_ALLOWANCE_MIN = 3.5
 const PITCH_ALLOWANCE_MAX = 7
 const PITCH_SEMITONES_PER_POINT = 3
+/** While the profile is provisional, pitch is the main cue, so it counts for more. */
+const PROVISIONAL_PITCH_SEMITONES_PER_POINT = 2
 /** Speaking up raises the pitch: each dB louder than the profile allows half a semitone more upward, up to three. */
 const PITCH_ALLOWANCE_PER_LOUDER_DB = 0.5
 const PITCH_ALLOWANCE_LOUDER_MAX = 3
@@ -86,6 +101,11 @@ const HARMONICITY_ALLOWANCE = 0.08
 const HARMONICITY_PER_POINT = 0.1
 /** Codebook distance below which any voice matches, so a very steady enrollment does not make the gate brittle. */
 const MIN_SPECTRAL_REFERENCE = 0.35
+/**
+ * Voice shape alone never decides: an enrollment that heard few sounds (one held vowel) would otherwise reject the
+ * primary speaker's other sounds. Pitch, loudness or room echo has to agree.
+ */
+const SPECTRAL_POINTS_MAX = 0.8
 const SPECTRAL_REFERENCE_MARGIN = 1.6
 const MIN_CEPSTRAL_DEVIATION = 0.3
 /**
@@ -103,6 +123,8 @@ const MIN_PITCH_DEVIATION = 1
 const OPEN = 0
 const PRIMARY = 1
 const OTHER = 2
+/** Speech in a segment that is not judged yet. */
+const PENDING = 3
 const LABEL_RING = 128
 
 /** In-place radix-2 FFT. */
@@ -334,6 +356,8 @@ interface SpeakerProfile {
   harmonicity: number
   /** Mean codebook distance a window of n voiced frames of the primary speaker stays under, indexed by n. */
   spectralReference: Float64Array
+  /** Built from the first utterance only: voice shape is not judged yet, and matching speech joins the enrollment. */
+  provisional: boolean
 }
 
 interface Enrollment {
@@ -400,6 +424,9 @@ export class PrimarySpeakerGate {
 
   private segmentActive = false
   private segmentState = OPEN
+  private lastSegmentState = OPEN
+  private lastSegmentEnd = -Infinity
+  private pendingGain = 1
   private segmentStart = 0
   private quietHops = 0
   private streak = 0
@@ -412,6 +439,8 @@ export class PrimarySpeakerGate {
   private readonly windowDistance = new Float64Array(WINDOW_VOICED_HOPS)
   private readonly normalized = new Float64Array(CEPSTRA)
   private confidentHops = 0
+  /** Points the latest score gave for pitch, loudness and harmonicity, without voice shape. */
+  private cuePoints = 0
   private readonly scratch = new Float64Array(WINDOW_VOICED_HOPS)
   private otherVoiceHops = 0
 
@@ -424,7 +453,12 @@ export class PrimarySpeakerGate {
   }
 
   get status(): PrimarySpeakerStatus {
-    return { enrolled: this.profile !== null, otherVoiceHops: this.otherVoiceHops }
+    return { enrolled: this.profile !== null && !this.profile.provisional, otherVoiceHops: this.otherVoiceHops }
+  }
+
+  /** How many samples the output runs behind the input. */
+  get delaySamples(): number {
+    return this.delay.length
   }
 
   /** Writes `input` delayed and gated to `output`, which may be the same array. */
@@ -469,7 +503,9 @@ export class PrimarySpeakerGate {
     const hop = Math.floor((time - (FRAME - HOP) / 2) / HOP)
     if (hop < 0) return 1
     const slot = hop % LABEL_RING
-    return this.labelHops[slot] === hop && this.labels[slot] === OTHER ? OTHER_VOICE_GAIN : 1
+    if (this.labelHops[slot] !== hop) return 1
+    const label = this.labels[slot]
+    return label === OTHER ? OTHER_VOICE_GAIN : label === PENDING ? this.pendingGain : 1
   }
 
   private label(hop: number, label: number): void {
@@ -491,7 +527,11 @@ export class PrimarySpeakerGate {
     this.trackFloor(energyDb)
 
     if (!speech) {
-      if (this.segmentActive && ++this.quietHops >= SEGMENT_GAP_HOPS) this.segmentActive = false
+      if (this.segmentActive && ++this.quietHops >= SEGMENT_GAP_HOPS) {
+        this.segmentActive = false
+        this.lastSegmentState = this.segmentState
+        this.lastSegmentEnd = hop
+      }
       this.label(hop, this.segmentActive && this.segmentState === OTHER ? OTHER : OPEN)
       return
     }
@@ -502,6 +542,8 @@ export class PrimarySpeakerGate {
       this.streak = 0
       this.windowCount = 0
       this.windowIndex = 0
+      this.pendingGain = this.lastSegmentState === OTHER && hop - this.lastSegmentEnd <= RECENT_OTHER_HOPS ? OTHER_VOICE_GAIN : 1
+      if (!this.profile && this.enrollment.mfcc.length >= PROVISIONAL_VOICED_HOPS) this.profile = buildProfile(this.enrollment, true)
     }
     this.quietHops = 0
     if (voiced) this.remember(features)
@@ -514,11 +556,12 @@ export class PrimarySpeakerGate {
     if (this.segmentState === OPEN) {
       // Not judged yet: unvoiced and early hops wait, and take the segment's first decision.
       if (!voiced || this.windowCount < MIN_VOICED_TO_JUDGE) {
-        this.label(hop, OPEN)
+        this.label(hop, PENDING)
         return
       }
       this.segmentState = this.score(this.profile) <= OTHER_ABOVE ? PRIMARY : OTHER
       this.relabel(this.segmentStart, hop, this.segmentState)
+      if (this.segmentState === PRIMARY && this.profile.provisional && this.cuePoints < CONFIDENT_BELOW) this.enroll(features)
       return
     }
     if (!voiced) {
@@ -530,7 +573,11 @@ export class PrimarySpeakerGate {
     this.label(hop, this.segmentState)
     if (primary === (this.segmentState === PRIMARY)) {
       this.streak = 0
-      if (primary && score < CONFIDENT_BELOW) this.adapt(this.profile, features)
+      // Only a clear match teaches the profile, so a second voice that passes cannot reshape it.
+      if (primary && this.cuePoints < CONFIDENT_BELOW) {
+        if (this.profile.provisional) this.enroll(features)
+        else this.adapt(this.profile, features)
+      }
       return
     }
     if (this.streak++ === 0) this.streakStart = hop
@@ -543,7 +590,7 @@ export class PrimarySpeakerGate {
 
   private trackFloor(energyDb: number): void {
     if (!this.floorReady) {
-      this.floorDb = energyDb
+      this.floorDb = Math.min(energyDb, FLOOR_START_MAX_DB)
       this.floorReady = true
     } else if (energyDb < this.floorDb) {
       this.floorDb += (energyDb - this.floorDb) * FLOOR_FALL
@@ -575,10 +622,12 @@ export class PrimarySpeakerGate {
     harmonicity /= count
 
     const pitch = median(this.windowSemitones, count, this.scratch)
-    const louder = Math.min(PITCH_ALLOWANCE_LOUDER_MAX, Math.max(0, level - profile.levelDb) * PITCH_ALLOWANCE_PER_LOUDER_DB)
+    // Not while provisional: then a higher, louder voice is more likely a second person than the first one speaking up.
+    const louder = profile.provisional ? 0 : Math.min(PITCH_ALLOWANCE_LOUDER_MAX, Math.max(0, level - profile.levelDb) * PITCH_ALLOWANCE_PER_LOUDER_DB)
     const allowance = Math.min(PITCH_ALLOWANCE_MAX, Math.max(PITCH_ALLOWANCE_MIN, 2.5 * profile.semitoneDeviation))
     const offset = pitch - profile.semitones
-    const pitchPoints = Math.max(0, Math.abs(offset) - allowance - (offset > 0 ? louder : 0)) / PITCH_SEMITONES_PER_POINT
+    const pitchPoints = Math.max(0, Math.abs(offset) - allowance - (offset > 0 ? louder : 0)) /
+      (profile.provisional ? PROVISIONAL_PITCH_SEMITONES_PER_POINT : PITCH_SEMITONES_PER_POINT)
     const levelPoints = Math.max(0, profile.levelDb - level - LEVEL_ALLOWANCE_DB) / LEVEL_DB_PER_POINT
     const harmonicityPoints = Math.max(0, profile.harmonicity - harmonicity - HARMONICITY_ALLOWANCE) / HARMONICITY_PER_POINT
 
@@ -586,8 +635,9 @@ export class PrimarySpeakerGate {
     for (let i = 0; i < count; i++) distance += this.windowDistance[i]
     distance /= count
     const reference = profile.spectralReference[count]
-    const spectralPoints = Math.max(0, distance - reference) / reference
-    return pitchPoints + levelPoints + spectralPoints + harmonicityPoints
+    const spectralPoints = Math.min(SPECTRAL_POINTS_MAX, Math.max(0, distance - reference) / reference)
+    this.cuePoints = pitchPoints + levelPoints + harmonicityPoints
+    return this.cuePoints + spectralPoints
   }
 
   private adapt(profile: SpeakerProfile, features: FrameFeatures): void {
@@ -607,7 +657,7 @@ export class PrimarySpeakerGate {
     enrollment.harmonicity.push(features.harmonicity)
     enrollment.mfcc.push(Float64Array.from(features.mfcc))
     if (enrollment.mfcc.length < ENROLL_VOICED_HOPS) return
-    this.profile = buildProfile(enrollment)
+    this.profile = buildProfile(enrollment, false)
     enrollment.semitones = []
     enrollment.levels = []
     enrollment.harmonicity = []
@@ -637,7 +687,7 @@ function nearestDistance(profile: Pick<SpeakerProfile, 'codebook' | 'codebookSiz
   return Math.sqrt(best / CEPSTRA)
 }
 
-function buildProfile({ semitones, levels, harmonicity, mfcc }: Enrollment): SpeakerProfile {
+function buildProfile({ semitones, levels, harmonicity, mfcc }: Enrollment, provisional: boolean): SpeakerProfile {
   const count = mfcc.length
   const mfccMean = new Float64Array(CEPSTRA)
   const mfccDeviation = new Float64Array(CEPSTRA)
@@ -664,7 +714,8 @@ function buildProfile({ semitones, levels, harmonicity, mfcc }: Enrollment): Spe
       for (let i = start; i < start + size; i++) sum += distances[i]
       means.push(sum / size)
     }
-    spectralReference[size] = Math.max(MIN_SPECTRAL_REFERENCE, quantile(means, 0.5) * SPECTRAL_REFERENCE_MARGIN)
+    // A provisional profile has too few frames to say how far the voice strays, so voice shape does not count yet.
+    spectralReference[size] = provisional ? Infinity : Math.max(MIN_SPECTRAL_REFERENCE, quantile(means, 0.5) * SPECTRAL_REFERENCE_MARGIN)
   }
   return {
     mfccMean,
@@ -677,6 +728,7 @@ function buildProfile({ semitones, levels, harmonicity, mfcc }: Enrollment): Spe
     semitoneDeviation,
     levelDb: quantile(levels, 0.5),
     harmonicity: quantile(harmonicity, 0.5),
-    spectralReference
+    spectralReference,
+    provisional
   }
 }
