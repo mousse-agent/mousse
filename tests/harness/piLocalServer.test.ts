@@ -1,9 +1,10 @@
 import { mkdirSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { AdapterHost, TurnInput } from '../../src/mms/harness/adapter'
 import type { LocalModelFacts } from '../../src/shared/localServers'
-import { LOCAL_PLACEHOLDER_KEY } from '../../src/mms/providers/local/LocalConnections'
+import { LOCAL_PLACEHOLDER_KEY, LocalConnections } from '../../src/mms/providers/local/LocalConnections'
 import { harness, script, setup as setupEngine, type SetupOptions } from './piRpcEngineFixture'
 import { startRecorder } from './piRpcFixture'
 
@@ -51,6 +52,27 @@ describe('a local model server in the real Pi child', () => {
     expect(request!.headers.authorization).toBe('Bearer sk-local-123')
     expect(JSON.parse(request!.body).enable_tools).toBe(false)
   }, 90_000)
+
+  it('a llama.cpp model whose template thinks runs at Medium until the thread chooses, and Off turns its thinking off', async () => {
+    const thinking = facts({ thinking: true, loadedWindow: 65536 })
+    // The definition Mousse registers for the server, as the Providers page connected it.
+    const definitions = (url: string) => {
+      const connections = new LocalConnections(join(tmpdir(), 'mousse-no-such-local-connections.json'), {} as never, { get: () => undefined } as never)
+      const record = { id: 'mock', kind: 'llamacpp' as const, label: 'llama.cpp', root: url, keyed: false, models: [{ id: 'qwen4-35b-a3b', label: 'qwen4-35b-a3b', facts: thinking }] }
+      return [connections.modelDefinition(record, record.models[0]!)]
+    }
+    const { engine, recorder, project } = await setup({ models: definitions, apiKey: LOCAL_PLACEHOLDER_KEY, pin: (url) => ({ origin: url, keyless: true }), localModel: () => thinking })
+    recorder.respond(script([{ text: 'one' }, { text: 'two' }]))
+    const unchosen = harness(project, { model: 'qwen4-35b-a3b' })
+    await engine.startTurn(unchosen.input, unchosen.sink, unchosen.ctl, unchosen.host)
+    const off = harness(project, { model: 'qwen4-35b-a3b:off', threadId: 't-off' })
+    await engine.startTurn(off.input, off.sink, off.ctl, off.host)
+    const sent = chats(recorder.requests).map((request) => JSON.parse(request.body) as Record<string, unknown>)
+    expect(sent.map((body) => [body.chat_template_kwargs, body.thinking_budget_tokens])).toEqual([
+      [{ enable_thinking: true }, 8192],
+      [{ enable_thinking: false }, 0]
+    ])
+  }, 120_000)
 
   it('never follows a redirect: the address it points to gets no connection', async () => {
     const elsewhere = await startRecorder()

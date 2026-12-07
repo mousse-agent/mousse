@@ -44,7 +44,15 @@ export interface LocalModelFacts {
   cloud?: true
   /** In memory on the server now, when the server says. Absent: unknown. */
   loaded?: boolean
+  /**
+   * The model's chat template thinks (llama.cpp `/props`), so a turn chooses how long it thinks: Off, or a token
+   * budget per level. Absent: unknown, and nothing about thinking is sent (the server's default applies).
+   */
+  thinking?: boolean
 }
+
+/** A local thinking model's level when a thread chose none: Medium, near llama.cpp's own default budget. */
+export const LOCAL_THINKING_DEFAULT_EFFORT = 'medium'
 
 /** One model as the picker and the Providers page see it. */
 export interface LocalModelView extends LocalModelFacts {

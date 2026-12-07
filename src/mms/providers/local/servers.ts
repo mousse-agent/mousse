@@ -255,6 +255,7 @@ async function readLlamaCpp(root: string, options: ReadOptions): Promise<ReadOut
     const toolFlag = caps?.supports_tool_calls ?? caps?.supports_tools
     const inputs = list(record(row.architecture)?.input_modalities)
     const vision = record(props?.modalities)?.vision === true || inputs.includes('image')
+    const thinking = props ? llamaCppThinks(props) : undefined
     models.push({
       id: row.id,
       label: row.id,
@@ -262,11 +263,24 @@ async function readLlamaCpp(root: string, options: ReadOptions): Promise<ReadOut
         tools: toolFlag === true ? 'reported' : toolFlag === false ? 'none' : 'unknown',
         images: vision,
         loaded,
-        ...(window ? { loadedWindow: window } : {})
+        ...(window ? { loadedWindow: window } : {}),
+        ...(thinking !== undefined ? { thinking } : {})
       }
     })
   }
   return { ok: true, models }
+}
+
+/**
+ * Whether a llama.cpp model's chat template thinks: its capabilities say it renders reasoning, or the template
+ * itself switches thinking (`enable_thinking`) or writes a `<think>` block. Undefined when `/props` says neither way.
+ */
+export function llamaCppThinks(props: Record<string, unknown>): boolean | undefined {
+  const caps = record(props.chat_template_caps)
+  if (caps?.supports_reasoning_effort === true || caps?.supports_preserve_reasoning === true) return true
+  const template = text(props.chat_template)
+  if (template !== undefined) return /enable_thinking|<think>/.test(template)
+  return caps ? false : undefined
 }
 
 /** Whether `modelId` is in memory now, asking only what reports residency; undefined when the server cannot say. */
