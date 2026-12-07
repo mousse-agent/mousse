@@ -9742,6 +9742,21 @@ export class OrchestratorService extends EventEmitter {
   }
 
   /**
+   * Points a loaded primary-checkout session at the project's folder as it is now, so a folder changed in Settings
+   * (`projects.setPath`) is used by the next turn. Keeps the path it has when the project's folder cannot be read.
+   */
+  private refreshPrimaryCheckout(session: ThreadSession): void {
+    if (!session.primaryCheckout || !this.threadStore || !this.projectManager) return
+    if (this.threadStore.getThread(session.threadId)?.workspaceBinding?.policy !== 'primary') return
+    try {
+      const path = resolveThreadProjectPath(this.projectManager, this.threadStore, session.threadId)
+      if (path && path !== session.primaryCheckout.path) session.primaryCheckout = { path }
+    } catch {
+      // The project could not be read: the turn goes on with the folder it had.
+    }
+  }
+
+  /**
    * A scheduled per-run thread on the project's own checkout keeps that binding: a session built from
    * storage (after a restart, or once evicted) reads it back, so its turns never provision a worktree.
    */
@@ -17381,12 +17396,21 @@ export class OrchestratorService extends EventEmitter {
     } else if (session.primaryCheckout) {
       // A scheduled run on the project's own checkout: never a provisioned worktree, and never `null`,
       // so a tool that needs an owned workspace refuses instead of provisioning one.
+      // The project's folder as it is now: one changed in Settings since this session was loaded is the one used.
+      this.refreshPrimaryCheckout(session)
+      const checkoutDir = this.resolveThreadDir(session.threadId)
       // A checkout whose folder is gone (its drive unplugged) ends the turn here, saying so, before the provider starts.
-      await assertProjectFolderPresent(session.primaryCheckout.path)
+      // A scheduled occurrence keeps no copy for Retry: the job's next run is its retry.
+      try {
+        await assertProjectFolderPresent(session.primaryCheckout.path)
+      } catch (error) {
+        if (checkoutDir && !setupSignal.aborted && !this.lifecycle.signal.aborted) this.recordSetupFailure(session.threadId, checkoutDir, request, error, { runId: opts?.runId, retryable: !opts?.schedule && !reuseLastUser && !request.workflowInvocationId && !(typeof input !== 'string' && input.continuationOfRunId) })
+        throw error
+      }
+      if (checkoutDir) this.clearSetupFailure(session.threadId, checkoutDir)
       let gitBacked = false
       try {
-        const threadDir = this.resolveThreadDir(session.threadId)
-        gitBacked = Boolean(threadDir && (await new ThreadWorkspaceManager(threadDir).resolveRepositoryAsync(session.primaryCheckout.path)).capability.gitBacked)
+        gitBacked = Boolean(checkoutDir && (await new ThreadWorkspaceManager(checkoutDir).resolveRepositoryAsync(session.primaryCheckout.path)).capability.gitBacked)
       } catch {
         // Not a repository the checkout code understands: the context says so.
       }

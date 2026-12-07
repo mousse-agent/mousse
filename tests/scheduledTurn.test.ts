@@ -381,6 +381,8 @@ describe('scheduled jobs run as turns', () => {
       const job = addJob(w, { projectId: project.id, workspace: { kind: 'project' } })
       // The project's drive was unplugged: its folder is not there any more.
       const away = `${fx.repo}-unplugged`
+      const setups: Array<{ ok: boolean; failure?: { reason: string; retryable: boolean } }> = []
+      w.orch.on('workspace-setup', (event) => setups.push(event))
       renameSync(fx.repo, away)
       try {
         await runNow(w, job)
@@ -391,8 +393,31 @@ describe('scheduled jobs run as turns', () => {
         expect(record.error).not.toMatch(/MCP|without saying why/)
         expect(pi.turns).toHaveLength(0)
         expect(w.engine.getRun(record.runId!)?.status).toBe('failed')
+        // The thread is told why; the job's next run is its retry, so it keeps no copy of its own.
+        expect(setups).toEqual([{ threadId: record.threadId, runId: record.runId, ok: false, failure: expect.objectContaining({ reason: expect.stringContaining("This project's folder can't be found"), retryable: false }) }])
       } finally {
         renameSync(away, fx.repo)
+      }
+    })
+
+    it('runs the next turn of a loaded run thread in the folder the project was moved to in Settings (#2847)', async () => {
+      const pi = piAdapter(() => 'pi')
+      const w = boot([pi])
+      const project = projectOf(w)
+      const job = addJob(w, { projectId: project.id, workspace: { kind: 'project' } })
+      await runNow(w, job)
+      const record = await finished(w, job.id)
+      expect(pi.turns[0].cwd).toBe(resolveProjectWorkingDirectory(project.path))
+
+      const moved = `${fx.repo}-moved`
+      renameSync(fx.repo, moved)
+      try {
+        w.projects.setProjectPath(project.id, moved)
+        await w.orch.send({ content: 'again', mode: 'agent' }, false, { threadId: record.threadId!, clientRequestId: 'after-move', awaitMode: 'turn' })
+        expect(pi.turns).toHaveLength(2)
+        expect(pi.turns[1].cwd).toBe(resolveProjectWorkingDirectory(moved))
+      } finally {
+        renameSync(moved, fx.repo)
       }
     })
 
