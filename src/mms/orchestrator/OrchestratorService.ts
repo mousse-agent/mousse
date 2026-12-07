@@ -54,7 +54,8 @@ import {
 import { TitleModelCache, titleEffortFor, type TitleModelSource } from './TitleModelIndex'
 import { extractLimitFromError, shortCooldown, UsageLimitTracker } from '../models/usageLimits'
 import { candidateDeadlineMs, classifyOneShotFailure, oneShotWasSent } from '../harness/oneShot/runner'
-import { isLocalInstanceId } from '../../shared/localServers'
+import { isLocalInstanceId, localChatOnly } from '../../shared/localServers'
+import { findListedModel } from '../../shared/modelChoice'
 import { limitFamilyOf } from '../../shared/bots/personal/modelSlots'
 import type { BranchNameRequest } from '../workspace/branchNaming'
 import { piInstanceId, piProviderIdOf, PROVIDER_INSTANCE_ERROR_CODES, type ModelOverride } from '../../shared/providerInstances'
@@ -5462,13 +5463,17 @@ export class OrchestratorService extends EventEmitter {
    * Whether a turn gets the thread's tool catalogue (docs/plans/local-tool-catalogue.md): a thread's turn on a Pi
    * connection whose switch is on (`toolCatalogueOn`). Never a bot's, an agent definition's, an automation run's or the
    * Automation manager thread's: their instructions name tools such as `run_report` and `automation_*` to call directly.
+   * Never a `Chat only` local model's either: Pi sends it no tool, so the catalogue's text would name tools it cannot call.
    */
-  private threadCatalogueTurn(turn: AppToolTurn, input: { instanceId: string; automationRun?: true }): boolean {
+  private threadCatalogueTurn(turn: AppToolTurn, input: { instanceId: string; model: string; automationRun?: true }): boolean {
     if (turn.bot || turn.definition || input.automationRun) return false
     // Only a Pi connection (a `pi:` instance) takes its tools per turn and can hide them; its config holds the switch.
     if (piProviderIdOf(input.instanceId) === undefined) return false
     const instance = this.harness.instanceMap.get(input.instanceId)
     if (!instance?.enabled || !toolCatalogueOn(instance.config, input.instanceId)) return false
+    // The same facts the Pi engine reads to send the model no tool (`PiRpcEngine.chatOnly`).
+    const local = findListedModel(this.harness.catalog.models(input.instanceId, { kind: 'device' }), input.model)?.local
+    if (local && localChatOnly(local)) return false
     return !this.threadStore?.getThread(turn.threadId)?.automationManager
   }
 

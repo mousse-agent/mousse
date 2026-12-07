@@ -1876,7 +1876,8 @@ export class PiRpcEngine implements ProviderAdapter {
       const handoff = !resumed && history ? `Previous conversation (context only; do not repeat earlier actions):\n${history}\n\nCurrent request:\n` : ''
       // A definition's message is its own: no chat preamble (applets, the Mousse tools usable now). A catalogue turn's
       // line of tools names the person's MCP servers from the listing Pi registered, which the orchestrator never sees.
-      const turnPreamble = host.bridge?.turnPreamble && !host.definition ? withMcpServers(host.bridge.turnPreamble, catalogueTurn(turn) ? tools : []) : ''
+      // A `Chat only` model is sent no tool, so its line names no server either.
+      const turnPreamble = host.bridge?.turnPreamble && !host.definition ? withMcpServers(host.bridge.turnPreamble, catalogueTurn(turn) && !this.chatOnly(input.model) ? tools : []) : ''
       const preamble = turnPreamble ? `${turnPreamble}\n\n` : ''
       let message = `${handoff}${preamble}${input.prompt || '(image attachment)'}`
       // A leading `/` would run a Pi extension command instead of reaching the model.

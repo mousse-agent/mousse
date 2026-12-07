@@ -18,6 +18,7 @@ import {
   toolCatalogueOn
 } from '../../src/mms/run/mcp/appTools/threadCatalogue'
 import { OrchestratorService } from '../../src/mms/orchestrator/OrchestratorService'
+import type { LocalToolSupport } from '../../src/shared/localServers'
 import { appToolRegistry, appTurn, fakeAppToolHost } from './appToolsFixture'
 import { delegationFixture, type DelegationFixture } from './delegationFixture'
 
@@ -117,13 +118,17 @@ describe('which turns get the catalogue', () => {
   })
 
   /** `OrchestratorService.threadCatalogueTurn` over a fake instance map and thread store. */
-  const decide = (options: { driver?: string; config?: Record<string, unknown>; manager?: boolean }, turn: Parameters<typeof appTurn>[0], input: { automationRun?: true } = {}) => {
+  const decide = (options: { driver?: string; config?: Record<string, unknown>; manager?: boolean; tools?: LocalToolSupport }, turn: Parameters<typeof appTurn>[0], input: { automationRun?: true; model?: string } = {}) => {
     const self = {
-      harness: { instanceMap: { get: () => ({ driver: options.driver ?? 'pi', enabled: true, config: options.config ?? { toolCatalogue: 'on' } }) } },
+      harness: {
+        instanceMap: { get: () => ({ driver: options.driver ?? 'pi', enabled: true, config: options.config ?? { toolCatalogue: 'on' } }) },
+        // The connection's listing, as the Pi engine reads a local model's facts.
+        catalog: { models: () => [{ id: 'qwen3:8b', label: 'qwen3:8b', local: { tools: options.tools ?? 'reported', images: false, loadedWindow: 32768, loaded: true } }] }
+      },
       threadStore: { getThread: () => ({ automationManager: options.manager === true }) }
     }
     const method = (OrchestratorService.prototype as unknown as { threadCatalogueTurn: (turn: unknown, input: unknown) => boolean }).threadCatalogueTurn
-    return method.call(self, appTurn(turn), { instanceId: options.driver === 'codex' ? 'codex' : 'pi:local-lab', ...input })
+    return method.call(self, appTurn(turn), { instanceId: options.driver === 'codex' ? 'codex' : 'pi:local-lab', model: 'qwen3:8b', ...input })
   }
 
   it('a thread\'s turn on a Pi connection with the switch on; never a bot, a definition, an automation run or the Automation manager', () => {
@@ -135,5 +140,16 @@ describe('which turns get the catalogue', () => {
     expect(decide({}, { ...at, definition: {} as never })).toBe(false)
     expect(decide({}, at, { automationRun: true })).toBe(false)
     expect(decide({ manager: true }, at)).toBe(false)
+  })
+
+  it('never a Chat only local model\'s turn: Pi sends it no tool, so its text and turn line name none', () => {
+    const at = { threadId: 't1', runId: 'r1' }
+    expect(decide({ tools: 'none' }, at)).toBe(false)
+    expect(decide({ tools: 'failed' }, at)).toBe(false)
+    // Its thinking level is part of the id a turn runs.
+    expect(decide({ tools: 'none' }, at, { model: 'qwen3:8b:high' })).toBe(false)
+    expect(decide({ tools: 'reported' }, at)).toBe(true)
+    // A model the listing does not know (a hosted one) is no local model.
+    expect(decide({ tools: 'none' }, at, { model: 'gpt-5' })).toBe(true)
   })
 })

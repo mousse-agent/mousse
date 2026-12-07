@@ -16,7 +16,7 @@ import type { McpToolDescriptor } from '../../src/shared/integrations'
 import type { Thread } from '../../src/shared/types'
 import { appToolRegistry, appTurn, fakeAppToolHost } from '../run/appToolsFixture'
 import { delegationFixture, type DelegationFixture } from '../run/delegationFixture'
-import { harness, script, setup, type Step } from './piRpcEngineFixture'
+import { harness, script, setup, type SetupOptions, type Step } from './piRpcEngineFixture'
 import type { RecordedRequest } from './piRpcFixture'
 
 // A thread's tool catalogue on the real pinned Pi child (docs/plans/local-tool-catalogue.md, "Checks": prefix, turn line,
@@ -56,7 +56,7 @@ const toolResults = (request: RecordedRequest) => body(request).messages.filter(
  * A world of threads `parent` and `other`, each with a live run and a project of its own, over the real registry. The
  * user's MCP server (`LINEAR`) is enabled only in `mcpIn`'s project. Each turn runs on the real Pi child.
  */
-async function world(options: { mcpIn?: 'parent' | 'other' } = {}) {
+async function world(options: { mcpIn?: 'parent' | 'other'; localModel?: SetupOptions['localModel'] } = {}) {
   fx = delegationFixture()
   const runs = { parent: (await fx.runningRun('parent')).runId, other: (await fx.runningRun('other')).runId }
   const searches = vi.fn(() => [])
@@ -82,6 +82,7 @@ async function world(options: { mcpIn?: 'parent' | 'other' } = {}) {
   })
   const { engine, recorder, project, scratch } = await setup(cleanups, {
     capabilities: { ...PI_RPC_EXACT_CAPS },
+    ...(options.localModel ? { localModel: options.localModel } : {}),
     mousseTools: (threadId, runId) => registry.listForTurn(threadId, runId).map(asPi),
     userMcpTools: async (threadId, runId) => (await registry.userMcpListingForTurn(threadId, runId)).map(asPi)
   })
@@ -177,6 +178,15 @@ describe("a thread's tool catalogue on Pi (real pinned Pi child)", () => {
     const userText = (request: RecordedRequest) => JSON.stringify(body(request).messages.filter((message) => message.role === 'user'))
     expect(userText(other.requests[0]!)).toContain("The user's MCP servers (group mcp): linear (linear__create_issue).")
     expect(userText(parent.requests[0]!)).not.toContain('MCP servers')
+  }, 120_000)
+
+  it('a Chat only local model is sent no tool, and its turn line names no MCP server it could not call', async () => {
+    const { turn } = await world({ mcpIn: 'parent', localModel: () => ({ tools: 'none', images: false, loadedWindow: 32768, loaded: true }) })
+    const { result, requests } = await turn('parent', [{ text: 'hi' }])
+    expect(result).toMatchObject({ text: 'hi' })
+    expect(body(requests[0]!).tools ?? []).toEqual([])
+    const userText = JSON.stringify(body(requests[0]!).messages.filter((message) => message.role === 'user'))
+    expect(userText).not.toMatch(/MCP servers|linear__create_issue/)
   }, 120_000)
 
   it('a setting that adds a tool between turns of a thread (a user MCP server enabled) leaves its fixed prefix as it was', async () => {
