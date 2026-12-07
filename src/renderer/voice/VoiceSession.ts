@@ -11,7 +11,7 @@ import { useAppStore } from '../stores/appStore'
 import { ipcErrorMessage, normalizeVoiceError } from '../utils/voiceErrors'
 import { ProcessingCues, type CuePlayback } from './processingCues'
 import { startStreamingSpeaker, type StreamingSpeaker } from './streamingSpeaker'
-import { startVoiceInput, type VoiceInput } from './voiceInput'
+import { startVoiceInput, type SpeechEvent, type VoiceInput } from './voiceInput'
 import type { VoiceReply, VoiceTarget } from './voiceTarget'
 
 export type VoiceSessionState = 'starting' | 'listening' | 'hearing' | 'thinking' | 'speaking' | 'muted' | 'ended'
@@ -63,6 +63,8 @@ export class VoiceSession {
   private cuesSilenced = false
   private heard = false
   private interruptCandidate = false
+  /** The turn being captured began while a reply or cue was playing, so it can only be an interruption. */
+  private turnBeganWhilePlaying = false
   private muted = false
   private started = false
   private awaitingReply = false
@@ -301,27 +303,43 @@ export class VoiceSession {
   }
 
   private syncInput(): void {
-    const enabled = !this.muted && (!this.playing || this.interruptByVoice)
+    // A turn that began before playback is the user's: keep capturing it until the detector settles it.
+    const ownTurn = !this.turnBeganWhilePlaying && Boolean(this.input?.capturing())
+    const enabled = !this.muted && (!this.playing || this.interruptByVoice || ownTurn)
     for (const track of this.microphone?.stream.getAudioTracks() ?? []) track.enabled = enabled
     this.input?.setEnabled(enabled)
   }
 
-  private onSpeech(event: 'started' | 'sustained' | 'ended'): void {
+  private onSpeech(event: SpeechEvent): void {
     if (!this.input || this.muted || this.lifetime.signal.aborted) return
-    if (event === 'started') {
-      if (this.playing && !this.interruptByVoice) return
-      this.interruptCandidate = this.playing
-      this.heard = !this.interruptCandidate
-      this.error = undefined
-      this.publish()
-    } else if (event === 'sustained' && this.interruptCandidate) {
-      this.interruptCandidate = false
-      this.heard = true
-      this.interrupt()
-    } else if (event === 'ended') {
-      if (this.heard) this.sendTurn()
-      else this.input.discard()
-      this.interruptCandidate = false
+    switch (event) {
+      case 'began':
+        this.turnBeganWhilePlaying = this.playing
+        return
+      case 'started':
+        this.interruptCandidate = this.turnBeganWhilePlaying && this.playing
+        this.heard = !this.interruptCandidate
+        this.error = undefined
+        // Speech that began before a reply became audible holds the reply back, as if it had not started yet.
+        if (this.heard && this.playing) this.interrupt()
+        else this.publish()
+        return
+      case 'sustained':
+        if (!this.interruptCandidate) return
+        this.interruptCandidate = false
+        this.heard = true
+        this.interrupt()
+        return
+      case 'ended':
+      case 'short':
+        // A short sound is transcribed without showing as hearing; one made during playback is dropped.
+        if (this.heard || (event === 'short' && !this.turnBeganWhilePlaying)) this.sendTurn()
+        else this.input.drop()
+        this.interruptCandidate = false
+        this.syncInput()
+        return
+      case 'dropped':
+        this.syncInput()
     }
   }
 
