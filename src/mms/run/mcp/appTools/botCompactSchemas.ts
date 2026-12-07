@@ -71,7 +71,7 @@ const BOT_COMPACT: Record<string, CompactEntry> = {
   },
   remind: {
     description: () => `Remind the owner once, inMinutes from now or at a local date and time. text is what you will say then; add work (title, brief) to do something at that time. Confirm the time in words.`,
-    keep: { text: '', inMinutes: '', at: 'Like 2026-11-14T09:00.', work: { loose: { type: 'object', description: '{title, brief}.' } } }
+    keep: { text: '', inMinutes: '', at: 'Like 2026-11-14T09:00.', work: { loose: { type: 'object', required: ['title', 'brief'], description: '{title, brief}: both required.' } } }
   },
   memory_search: {
     description: () => 'Search what you and the owner said, your runs, tool results and memory; refs like j123 and m12. No query lists the latest. Search before saying you don\'t know.',

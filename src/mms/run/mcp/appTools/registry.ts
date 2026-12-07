@@ -811,6 +811,9 @@ export class ToolRegistry {
     // thread's (`threadUseTool`), which keeps the Pi call id as its retry key.
     const thread = name === BOT_USE_TOOL && threadCatalogueTurn(turn) ? this.threadUseTool(called) : undefined
     const bot = !thread && name === BOT_USE_TOOL && turn.bot?.catalogue === 'use_tool' ? this.botUseTool(called) : undefined
+    // A compact turn's direct call of a slimmed core tool: Pi checked it against the slim declaration only.
+    const slim = thread || bot ? undefined : this.compactDirectCheck(calledAs, callArgs, turn)
+    if (slim) return slim.refused
     const running = thread ?? bot ?? called
     if ('refused' in running) return running.refused
     const { args, site } = running
@@ -910,6 +913,28 @@ export class ToolRegistry {
     // call stays held to that variant (`variantOf`), so the bot stops only its own work with it.
     const registered = (tool: MousseTool) => [...this.variants.values()].filter((variant) => canonicalToolName(variant.name) === tool.name)
     return this.listFor(listing).filter((tool) => liveTool(tool) || registered(tool).some(liveTool)).map((tool) => this.asBotListed(tool, listing, turn))
+  }
+
+  /**
+   * A compact turn's direct call of a core tool it declares slim (`compactDeclaration`), held to the full schema the bot
+   * holds, as a `use_tool` call is (`unwrapBotUseTool`): Pi checked it only against the slim declaration, which leaves
+   * nested requirements out. A refusal carries the full schema. A tool the bot does not hold is not checked here: its
+   * call runs into its grant refusal, never its schema.
+   */
+  private compactDirectCheck(calledAs: string, rawArgs: Record<string, unknown>, turn: AppToolTurn | undefined): { refused: ToolOutcome } | undefined {
+    if (!turn || !piBotCatalogueTurn(turn)) return undefined
+    const { clientRequestId: _key, ...given } = rawArgs
+    const canonical = canonicalToolCall(calledAs, given)
+    if (!this.slimOnTurn(canonical.name, turn)) return undefined
+    const held = this.botHeld(turn).find((tool) => tool.name === canonical.name)
+    if (!held) return undefined
+    const schema = piFacingSchema(held.inputSchema)
+    try {
+      validateToolArguments({ name: canonical.name, description: '', parameters: schema as never }, { type: 'toolCall', id: 'direct', name: canonical.name, arguments: canonical.args as never })
+      return undefined
+    } catch (error) {
+      return { refused: refused('invalid_arguments', `${error instanceof Error ? error.message : String(error)}\n${argumentsLine(schema)}`) }
+    }
   }
 
   /** Whether `turn` declares core tool `name` slim (`compactDeclaration`), so a refusal of its arguments adds the full schema. */
@@ -1278,6 +1303,8 @@ export class ToolRegistry {
         return 'refused' in resolved ? { refused: withSchemaOnArgumentRefusal(resolved.refused, inner.schema) } : { ...resolved, via: BOT_USE_TOOL }
       }
     }
+    const slim = calledAs === BOT_USE_TOOL ? undefined : this.compactDirectCheck(calledAs, rawArgs, this.options.turns?.get(at.runId))
+    if (slim) return slim
     const resolved = this.resolveDirect(calledAs, rawArgs, at)
     // A catalogue turn's direct call of a hidden tool (a model that remembers one): its argument refusal adds the schema too.
     if (!('refused' in resolved)) return resolved

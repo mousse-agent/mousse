@@ -41,7 +41,7 @@ const WIDE: Partial<CompileInput['botTools']> = { threads: 'all', frontDesk: tru
 
 type World = Awaited<ReturnType<typeof world>>
 
-async function world(opts: { compact?: boolean; wide?: boolean } = {}) {
+async function world(opts: { compact?: boolean; wide?: boolean; timers?: boolean } = {}) {
   const starter = botStarterManifest()
   const grant = opts.wide ? { ...starter, appTools: [...starter.appTools, BOT_THREADS_PERMISSION] } : starter
   const scratch = join(base, 'scratch', Math.random().toString(36).slice(2))
@@ -49,7 +49,7 @@ async function world(opts: { compact?: boolean; wide?: boolean } = {}) {
   const compiled = compileBotThread({
     grant, digest: botManifestDigest(grant), thread: {}, scratch, profileHome: base,
     nativeNames: (tools) => ({ ok: true, names: [...tools] }), remaining: { deadlineMs: 600_000 },
-    botTools: { ...JOB, ...(opts.wide ? WIDE : {}), ...(opts.compact ? { promptProfile: 'compact' as const } : {}) }
+    botTools: { ...JOB, ...(opts.wide ? WIDE : {}), ...(opts.timers ? { timers: true } : {}), ...(opts.compact ? { promptProfile: 'compact' as const } : {}) }
   })
   if (!compiled.ok) throw new Error(compiled.error.message)
   const fx = delegationFixture({ profileHome: mkdtempSync(join(base, 'profile-')) })
@@ -222,5 +222,33 @@ describe('the full profile', () => {
     const w = await world({ wide })
     const digest = createHash('sha256').update(JSON.stringify([w.registry.listForTurn(THREAD, w.at.runId), w.thread()])).digest('hex')
     expect(digest).toBe(wide ? GOLDEN.wide : GOLDEN.starter)
+  })
+})
+
+describe('a direct call of a slimmed tool on a compact turn', () => {
+  // remind drops a work without its brief and saves a text-only reminder: the full schema must catch it before it runs.
+  const INCOMPLETE = { text: 'Check the weather', inMinutes: 5, work: { title: 'Check weather' } }
+  const COMPLETE = { text: 'Check the weather', inMinutes: 5, work: { title: 'Check weather', brief: 'Look up the weather and tell the owner.' } }
+
+  it('refuses a work without its brief, at the gate and when it runs, with the full schema', async () => {
+    const w = await world({ compact: true, timers: true })
+    const gate = w.registry.resolveCall('remind', INCOMPLETE, w.at)
+    expect('refused' in gate && gate.refused.text).toMatch(/invalid_arguments[\s\S]*brief[\s\S]*Arguments: \{/)
+    const ran = await w.call('remind', INCOMPLETE)
+    expect(ran.isError).toBe(true)
+    expect(ran.text).toMatch(/invalid_arguments[\s\S]*brief[\s\S]*Arguments: \{/)
+  })
+
+  it('passes a complete work through the full check', async () => {
+    const w = await world({ compact: true, timers: true })
+    const gate = w.registry.resolveCall('remind', COMPLETE, w.at)
+    expect('refused' in gate ? gate.refused.text : '').not.toContain('invalid_arguments')
+    expect((await w.call('remind', COMPLETE)).text).not.toContain('invalid_arguments')
+  })
+
+  it('leaves a tool the bot does not hold to its grant refusal, never its schema', async () => {
+    const w = await world({ compact: true, timers: true })
+    const ran = await w.call('permission_ask', { permission: 5 })
+    expect(ran.text).not.toContain('Arguments:')
   })
 })
