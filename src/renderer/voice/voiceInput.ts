@@ -20,8 +20,6 @@ const INTERRUPT_FRAMES = Math.ceil(250 / FRAME_MS)
 const INTERRUPT_PROBABILITY = 0.5
 const INTERRUPT_BRIDGE_PROBABILITY = 0.35
 const INTERRUPT_BRIDGE_FRAMES = 2
-/** The end of a word captured as playback starts: recorded, but never able to change the turn. */
-const SETTLE_TAIL_FRAMES = Math.ceil(300 / FRAME_MS)
 const MAX_WAITING_FRAMES = Math.ceil(10_000 / FRAME_MS)
 /** A provider model and another computer both take one recording per turn, up to the same size. */
 const MAX_RECORDING_FRAMES = Math.floor((Math.min(PROVIDER_STT_MAX_BYTES, PHONE_SPEECH_MAX_RECORDING_BYTES) - 44) / (2 * VAD_FRAME_SAMPLES))
@@ -54,11 +52,12 @@ export interface VoiceInput {
   /** Rejects the turn that just ended, keeping the audio already captured after it. */
   drop: () => void
   /**
-   * Playback is starting: decides an unconfirmed turn from the audio captured until now, once the detector
-   * has scored it, so sound from the speakers cannot add to it. It ends as `short` or is dropped, then `settled`.
+   * Playback is starting: decides an unconfirmed turn from the audio captured until now, including audio
+   * still in the capture buffer, once the detector has scored it. A possible word becomes `started`, the
+   * user talking; anything else is dropped. Then `settled`. Sound from the speakers cannot decide it.
    */
   settle: () => void
-  /** Whether audio captured before a settle call is still waiting for its scores. */
+  /** Whether audio captured before a settle call is still being delivered or scored. */
   settling: () => boolean
   /** Discards everything captured so far, including audio on its way to the detector. */
   discard: () => void
@@ -84,10 +83,10 @@ export async function startVoiceInput(options: VoiceInputOptions): Promise<Voice
   let consecutive = 0
   let bridged = 0
   let sustained = false
+  /** Waiting for the capture buffer before a settle call; a reset or a newer call supersedes it. */
+  let settleFlush: object | undefined
   /** Frames still to score before a settle call is decided; undefined when none is pending. */
   let settleRemaining: number | undefined
-  /** Frames of a settled word's tail still to record; undefined when there is none. */
-  let settleTail: number | undefined
   let partialFrame = new Float32Array(VAD_FRAME_SAMPLES)
   let filled = 0
 
@@ -107,20 +106,11 @@ export async function startVoiceInput(options: VoiceInputOptions): Promise<Voice
     signal,
     onError,
     onFrame: (probability, transition) => {
-      if (settleTail !== undefined) return recordTail(transition)
       handleFrame(probability, transition)
       if (settleRemaining !== undefined && --settleRemaining <= 0) decideSettle()
     }
   })
 
-  /** Records the end of a word that playback started over, ignoring what the detector makes of it. */
-  function recordTail(transition: TurnDetectorEvent | undefined): void {
-    const frame = pending.shift()
-    if (!frame || signal.aborted || !enabled || settleTail === undefined) return
-    append(frame)
-    settleTail--
-    if (settleTail <= 0 || transition?.type === 'speech-ended' || transition?.type === 'noise-ended') endSettledWord()
-  }
 
   function handleFrame(probability: number, transition: TurnDetectorEvent | undefined): void {
     const frame = pending.shift()
@@ -183,8 +173,8 @@ export async function startVoiceInput(options: VoiceInputOptions): Promise<Voice
     consecutive = 0
     bridged = 0
     sustained = false
+    settleFlush = undefined
     settleRemaining = undefined
-    settleTail = undefined
   }
 
   const receive = (samples: Float32Array): void => {
@@ -238,32 +228,31 @@ export async function startVoiceInput(options: VoiceInputOptions): Promise<Voice
     recordingOverflow = false
   }
 
-  /** The audio from before playback is scored: a possible word keeps its tail, anything else is dropped. */
+  /** The audio from before playback is scored: a possible word is the user talking, anything else is dropped. */
   function decideSettle(): void {
     settleRemaining = undefined
     if (hearing && !announced) {
       if (detector.mayBeWord()) {
-        settleTail = SETTLE_TAIL_FRAMES
-        return
+        announced = true
+        onSpeech('started')
+      } else {
+        detector.endTurn()
+        dropTurn()
       }
-      detector.endTurn()
-      dropTurn()
     }
     onSpeech('settled')
   }
 
-  function endSettledWord(): void {
-    settleTail = undefined
-    detector.endTurn()
-    onSpeech('short')
-    onSpeech('settled')
-  }
-
   const settle = (): void => {
-    if (!enabled || signal.aborted || settleRemaining !== undefined || settleTail !== undefined) return
-    if (!hearing && !pending.length) return
-    if (pending.length) settleRemaining = pending.length
-    else decideSettle()
+    if (!enabled || signal.aborted || settleFlush || settleRemaining !== undefined) return
+    const token = {}
+    settleFlush = token
+    void pcm?.flush().then(() => {
+      if (settleFlush !== token || signal.aborted) return
+      settleFlush = undefined
+      if (pending.length) settleRemaining = pending.length
+      else decideSettle()
+    })
   }
 
   /** Drops a turn the detector judged to be noise, keeping the frames already on their way. */
@@ -287,7 +276,7 @@ export async function startVoiceInput(options: VoiceInputOptions): Promise<Voice
     capturing: () => hearing,
     drop: dropTurn,
     settle,
-    settling: () => settleRemaining !== undefined || settleTail !== undefined,
+    settling: () => Boolean(settleFlush) || settleRemaining !== undefined,
     discard,
     finishTurn: async (sendNow) => {
       if (!hearing) return ''
