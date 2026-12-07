@@ -3,6 +3,8 @@
  * core set or in exactly one group, every sentence of today's orchestration text and applet guide is in the base text or
  * in exactly one group's entry, and the base text keeps the safety and message rules. Also which turns get it.
  */
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { APPLET_GENERATION_GUIDANCE } from '../../src/shared/appletGuidance'
 import { CLIENT_REQUEST_ID_BULLET, LOAD_LISTED_TOOL_BULLET, mousseOrchestrationInstructions, SECRETS_SENTENCES, THREAD_SEND_SENTENCES } from '../../src/mms/run/mcp/instructions'
@@ -93,6 +95,16 @@ describe('the thread catalogue covers every thread tool and every sentence of th
   it('the base text names no project, setting or server: it is the same for every thread', () => {
     expect(threadCatalogueInstructions()).toBe(threadCatalogueInstructions())
     expect(threadCatalogueInstructions()).not.toMatch(/linear|\/home\/|mousse-relay/)
+  })
+})
+
+describe("Pi's system prompt never names a Mousse tool", () => {
+  // Pi renders a process's first forced prompt with the hidden set of that moment, and lists only tools that carry a
+  // prompt snippet or guideline (docs/plans/local-tool-catalogue.md, "Facts"): a Mousse tool with one would put a hidden
+  // tool's name into the fixed prompt, or change it between turns.
+  it('the extension registers Mousse tools with no prompt snippet or guideline', () => {
+    const source = readFileSync(join(__dirname, '../../src/mms/harness/pi/extension/index.ts'), 'utf8')
+    expect(source).not.toMatch(/promptSnippet|promptGuidelines/)
   })
 })
 
