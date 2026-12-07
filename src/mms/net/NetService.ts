@@ -5304,34 +5304,16 @@ export class NetService {
   }
   /**
    * What `node` is, for a choice the owner just made about it (its bot access from Off to Use or Full): what the
-   * authority recorded, asking it first when this computer does not know yet. With no record anywhere (an authority
-   * from before kinds, or one that can't be reached), what the device showed here decides (`seenAsPhone`); else
-   * undefined, which callers take as "not a phone".
+   * authority recorded, asking it first when this computer does not know yet. Only the authority's record counts: no
+   * other evidence a device can show (its link, a missing routes record or `net.info` answer) proves it is a phone, so
+   * with no record (an authority from before kinds, or one out of reach) it is undefined, which callers take as "not a
+   * phone", and the device gets bots through each bot's About.
    */
   async deviceKind(node: NodeId): Promise<NodeKind | undefined> {
     const known = this.recordedNodeKind(node)
     if (known) return known
     await this.refreshNodeKinds()
-    return this.recordedNodeKind(node) ?? this.seenAsPhone(node)
-  }
-  /**
-   * A device of the account with no recorded kind is taken as a phone here only on what it showed this computer: its
-   * last session here came over the phone app's own WebRTC link (`phone-webrtc`, which only the phone app opens: no
-   * computer asks for a WebRTC offer), and it has no "Works on threads" grant, never answered `net.info` (a computer
-   * does, or refuses it as an older build) and never sent a signed routes record. Only the first is evidence for a
-   * phone; the others rule out a computer that showed itself as one. Anything less, a phone seen only over the relay
-   * or the LAN included, is not a phone here: it gets the bots through each bot's About.
-   */
-  private seenAsPhone(node: NodeId): 'phone' | undefined {
-    try {
-      if (this.currentNode(node).caps.includes('settings') || this.publishesRoutes(node)) return undefined
-      const seen = this.presences().get(node)
-      if (!seen?.lastSeenAt || seen.version || seen.legacy || seen.link?.transport !== PHONE_WEBRTC_TRANSPORT)
-        return undefined
-      return 'phone'
-    } catch {
-      return undefined
-    }
+    return this.recordedNodeKind(node)
   }
   /** True once the device has sent a signed routes record: computers always do, phones never. */
   private publishesRoutes(node: NodeId): boolean {
