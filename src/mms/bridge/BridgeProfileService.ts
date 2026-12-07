@@ -225,7 +225,8 @@ export class BridgeProfileService {
     const offPeers = this.peers.onChange(() => dropRemoved())
     // A phone given bot access in Settings → Devices, or joining through Mousse ID with it on, is put on every bot.
     const offers = services.phoneBotOffers
-    const phones = (): NodeId[] | undefined => accountPhones(rt.identity, (node) => rt.enrollment.nodeKind(node))
+    // On a computer that is not the authority, what the authority last told it each device is.
+    const phones = (): NodeId[] | undefined => accountPhones(rt.identity, (node) => net.recordedNodeKind(node))
     const phoneOffers =
       offers && typeof services.setPhoneBotAccess === 'function'
         ? offerBotsToPhones({
@@ -234,6 +235,9 @@ export class BridgeProfileService {
             present: () => this.peers.accountDevices(),
             isPhone: (node) =>
               services.netEngine?.phoneBotChoice(node as NodeId) === 'saved' || !!phones()?.includes(node as NodeId),
+            // A paired engine device answers its own bot access question; only the account's devices are looked up.
+            resolveKind: async (node) =>
+              services.netEngine?.phoneBotChoice(node as NodeId) !== undefined ? undefined : net.deviceKind(node as NodeId),
             level: (node) => rt.policy.get(node as NodeId).bots,
             blocked: (node) => rt.policy.isBlocked(node as NodeId),
             onAnyBot: (node) => access.choices().bots.some((choice) => botDeviceAllowed(choice, node)),
@@ -245,7 +249,9 @@ export class BridgeProfileService {
               (listener) => rt.policy.onChange(() => listener()),
               (listener) => rt.connections.onChange(() => listener()),
               (listener) => rt.identity.onRosterChanged(() => listener()),
-              (listener) => this.peers.onChange(listener)
+              (listener) => this.peers.onChange(listener),
+              // The authority's answer may name a phone this computer did not know: it is seen for the first time.
+              (listener) => net.onNodeKindsChanged(listener)
             ],
             warn: (message, error) => console.warn(message, error instanceof Error ? error.message : String(error))
           })
