@@ -377,3 +377,19 @@ function distance(a: string, b: string): number {
   }
   return row[b.length]!
 }
+
+/** Pi's own tools: a `use_tool` naming one is told to call it directly. */
+export const PI_BUILTIN_TOOL_NAMES: ReadonlySet<string> = new Set(['read', 'bash', 'edit', 'write', 'grep', 'find', 'ls', 'powershell'])
+
+/**
+ * A Mousse tool's input schema as Pi's model reads it: without `clientRequestId`. Pi's extension sends Pi's own call id
+ * in its place on every call (`extension/index.ts`), so a value the model chose would never be read. The catalogue shows
+ * and checks this schema too (`tool_catalogue`, `use_tool`).
+ */
+export function piFacingSchema(schema: Record<string, unknown>): Record<string, unknown> {
+  const properties = schema.properties as Record<string, unknown> | undefined
+  if (!properties || !Object.hasOwn(properties, 'clientRequestId')) return schema
+  const { clientRequestId: _unread, ...rest } = properties
+  const required = schema.required
+  return { ...schema, properties: rest, ...(Array.isArray(required) ? { required: required.filter((name) => name !== 'clientRequestId') } : {}) }
+}
