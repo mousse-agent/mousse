@@ -86,34 +86,37 @@ describe('voice turns on 16 kHz audio', () => {
     }
   })
 
-  it('starts on speech and waits for quiet before ending', async () => {
+  it('starts on speech, confirms it and waits for quiet before ending', async () => {
     const lead = silence(0.2)
     const events = await detect(lead, speech, silence(1))
-    expect(events.map((event) => event.type)).toEqual(['speech-started', 'speech-ended'])
+    expect(events.map((event) => event.type)).toEqual(['speech-started', 'speech-confirmed', 'speech-ended'])
     expect(events[0].sample).toBeGreaterThan(lead.length)
-    expect(events[0].sample).toBeLessThan(lead.length + speech.length)
-    const quietSeconds = (events[1].sample - lead.length - speech.length) / VAD_SAMPLE_RATE
+    expect(events[1].sample - events[0].sample).toBe(4 * VAD_FRAME_SAMPLES)
+    expect(events[1].sample).toBeLessThan(lead.length + speech.length)
+    const quietSeconds = (events[2].sample - lead.length - speech.length) / VAD_SAMPLE_RATE
     expect(quietSeconds).toBeGreaterThan(0.65)
     expect(quietSeconds).toBeLessThan(1)
   })
 
   it.each([
-    [0.5, ['speech-started', 'speech-ended']],
-    [1, ['speech-started', 'speech-ended', 'speech-started', 'speech-ended']]
-  ])('finds the right turn boundaries across a %s second pause', async (pause, types) => {
+    [0.5, 1],
+    [1, 2]
+  ])('finds the right turn boundaries across a %s second pause', async (pause, turns) => {
     const events = await detect(speech, silence(pause), speech, silence(1))
-    expect(events.map((event) => event.type)).toEqual(types)
+    expect(events.map((event) => event.type)).toEqual(
+      Array.from({ length: turns }, () => ['speech-started', 'speech-confirmed', 'speech-ended']).flat()
+    )
   })
 
   it('stays quiet through silence and keyboard noise', async () => {
     expect(await detect(silence(1), keyboardNoise(), silence(1))).toEqual([])
   })
 
-  it('stays quiet through a squeak the model briefly takes for a voice', async () => {
+  it('drops a squeak the model briefly takes for a voice', async () => {
     const clip = squeak(0.4)
-    // The model does score part of it as speech, so one confident frame is not enough to start a turn.
+    // The model scores part of it as speech, which used to start a turn on its own.
     expect(Math.max(...await scores(clip))).toBeGreaterThanOrEqual(0.5)
-    expect(await detect(silence(0.5), clip, silence(1))).toEqual([])
+    expect((await detect(silence(0.5), clip, silence(1))).map((event) => event.type)).toEqual(['speech-started', 'noise-ended'])
   })
 
   it.each([
@@ -123,8 +126,7 @@ describe('voice turns on 16 kHz audio', () => {
     [2000, 47]
   ])('ends at the first full frame at or beyond the configured pause of %s ms', (ms, frames) => {
     const detector = new TurnDetector(ms)
-    const events = scripted(detector, [0.9, 0.9, 0.9, 0.9, 0.9])
-    expect(events).toEqual([{ type: 'speech-started', sample: 5 * VAD_FRAME_SAMPLES }])
+    expect(types(scripted(detector, confirm))).toEqual(['speech-started', 'speech-confirmed'])
     for (let frame = 1; frame < frames; frame++) expect(detector.push(0)).toBeUndefined()
     expect(detector.push(0)?.type).toBe('speech-ended')
   })
@@ -134,44 +136,61 @@ function scripted(detector: TurnDetector, probabilities: number[]): TurnDetector
   return probabilities.flatMap((probability) => detector.push(probability) ?? [])
 }
 
+const types = (events: TurnDetectorEvent[]): string[] => events.map((event) => event.type)
 const repeat = (times: number, pattern: number[]): number[] => Array.from({ length: times }, () => pattern).flat()
-const start = [0.9, 0.9, 0.9, 0.9, 0.9]
+const quiet = (frames: number): number[] => repeat(frames, [0])
+const confirm = [0.9, 0.9, 0.9, 0.9, 0.9]
 
-// Probabilities per 32 ms frame. A turn starts on 160 ms of speech-like frames and ends on 800 ms of quiet.
+// Model scores per 32 ms frame. Capture starts on the first confident frame; 160 ms of confident frames
+// confirm the turn as speech; 800 ms of quiet end it.
 describe('turn decisions on model scores', () => {
+  // What a person might make near the microphone, and what the turn becomes.
   it.each([
-    ['a single confident frame (a click or creak)', repeat(10, [0.9, 0, 0, 0])],
-    ['bursts of four frames with a 96 ms gap', repeat(10, [0.9, 0.9, 0.9, 0.9, 0, 0, 0])],
-    ['steady borderline frames', repeat(40, [0.45])]
-  ])('does not start on %s', (_case, probabilities) => {
-    expect(scripted(new TurnDetector(), probabilities)).toEqual([])
+    ['a single confident frame (a click or creak)', [0.9], ['speech-started', 'noise-ended']],
+    ['two middling frames (a squeak)', [0.59, 0.52, 0.24], ['speech-started', 'noise-ended']],
+    ['three frames that never reach a clear peak', [0.7, 0.7, 0.7], ['speech-started', 'noise-ended']],
+    ['steady borderline sound (a fan)', repeat(40, [0.45]), []],
+    ['one short word ("no")', [0.773, 0.856, 0.974, 0.364, 0.351], ['speech-started', 'speech-ended']],
+    ['160 ms of speech', confirm, ['speech-started', 'speech-confirmed', 'speech-ended']],
+    ['speech with brief dips between syllables', [0.9, 0.9, 0.2, 0.9, 0.1, 0.1, 0.9, 0.9], ['speech-started', 'speech-confirmed', 'speech-ended']]
+  ])('%s', (_case, probabilities, expected) => {
+    expect(types(scripted(new TurnDetector(), [...probabilities, ...quiet(60)]))).toEqual(expected)
   })
 
-  it.each([
-    ['160 ms of speech', start, 5],
-    ['speech with brief dips between syllables', [0.9, 0.9, 0.2, 0.9, 0.1, 0.1, 0.9, 0.9], 8]
-  ])('starts on %s, at the frame that confirms it', (_case, probabilities, frame) => {
-    expect(scripted(new TurnDetector(), probabilities)).toEqual([{ type: 'speech-started', sample: frame * VAD_FRAME_SAMPLES }])
-  })
-
-  it('ends a turn on time through single-frame noise in the pause', () => {
+  it('confirms at the fifth confident frame, counting across dips but not across a 96 ms gap', () => {
     const detector = new TurnDetector()
-    scripted(detector, start)
-    const pause = repeat(5, [0, 0, 0, 0, 0.9])
-    expect(scripted(detector, pause)).toEqual([{ type: 'speech-ended', sample: (start.length + pause.length) * VAD_FRAME_SAMPLES }])
+    expect(scripted(detector, [0.9, 0.9, 0, 0, 0, 0.9, 0.9, 0.2, 0.9, 0.9, 0.9])).toEqual([
+      { type: 'speech-started', sample: VAD_FRAME_SAMPLES },
+      { type: 'speech-confirmed', sample: 11 * VAD_FRAME_SAMPLES }
+    ])
   })
 
-  it('keeps the turn going when speech resumes in the pause', () => {
+  it('ends a turn through single-frame noise in the pause, counting only the quiet frames', () => {
     const detector = new TurnDetector()
-    scripted(detector, start)
-    expect(scripted(detector, [...repeat(20, [0]), 0.4, 0.4, ...repeat(24, [0])])).toEqual([])
+    scripted(detector, confirm)
+    const pause = [...repeat(6, [0, 0, 0, 0, 0.9]), 0]
+    // The 25th quiet frame is the 31st of the pause.
+    expect(scripted(detector, pause)).toEqual([{ type: 'speech-ended', sample: (confirm.length + 31) * VAD_FRAME_SAMPLES }])
+  })
+
+  it('keeps speech that resumes on the pause deadline in the same turn', () => {
+    const detector = new TurnDetector()
+    scripted(detector, confirm)
+    expect(scripted(detector, [...quiet(24), ...confirm, ...quiet(24)])).toEqual([])
     expect(detector.push(0)?.type).toBe('speech-ended')
   })
 
-  it('needs a fresh onset after a turn ends', () => {
+  it('keeps a confirmed turn going through borderline frames', () => {
     const detector = new TurnDetector()
-    scripted(detector, [...start, ...repeat(25, [0])])
-    expect(scripted(detector, [0.9, 0.9, 0, 0, 0])).toEqual([])
-    expect(scripted(detector, start).map((event) => event.type)).toEqual(['speech-started'])
+    scripted(detector, confirm)
+    expect(scripted(detector, [...quiet(20), 0.4, 0.4, ...quiet(24)])).toEqual([])
+    expect(detector.push(0)?.type).toBe('speech-ended')
+  })
+
+  it('starts each turn afresh', () => {
+    const detector = new TurnDetector()
+    scripted(detector, [...confirm, ...quiet(25)])
+    expect(types(scripted(detector, [0.9, 0.9, ...quiet(25)]))).toEqual(['speech-started', 'noise-ended'])
+    expect(types(scripted(detector, confirm))).toEqual(['speech-started', 'speech-confirmed'])
   })
 })
