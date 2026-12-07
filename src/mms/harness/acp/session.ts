@@ -6,7 +6,7 @@ import { classifyCuaCall, guardedInput, guardedOutput, guardedTitle, isGuardedCa
 import type { PermissionMode } from '../../../shared/permissionMode'
 import type { LlmModelOption } from '../../../shared/settings'
 import type { ChatImageAttachment } from '../../../shared/types'
-import type { ProviderBackgroundTask } from '../../../shared/backgroundWork'
+import { providerTaskCommand, type ProviderBackgroundTask } from '../../../shared/backgroundWork'
 import { IMAGE_MAX_DATA_CHARS } from '../../../shared/imageLimits'
 import type { UserQuestionService } from '../../orchestrator/UserQuestionService'
 import { harnessAppError } from '../../../shared/harness/types'
@@ -178,6 +178,8 @@ interface AcpBackgroundTask {
   callId: string
   kind: 'command' | 'subagent'
   description: string
+  /** A command's whole command line (`providerTaskCommand`). */
+  command?: string
   startedAt: number
 }
 
@@ -909,7 +911,9 @@ export class AcpSessions {
     const tasks: ProviderBackgroundTask[] = [...(process.backgroundTasks?.values() ?? [])].map((task) => ({
       id: task.callId,
       kind: task.kind === 'command' ? 'shell' : 'agent',
-      description: task.description
+      description: task.description,
+      ...(task.command ? { command: task.command } : {}),
+      startedAt: new Date(task.startedAt).toISOString()
     }))
     const key = JSON.stringify(tasks)
     if (key === (process.reportedTasks ?? '[]')) return
@@ -1076,8 +1080,10 @@ export class AcpSessions {
     if (event.status === 'completed' || event.status === 'failed') return
     const task = process.backgroundTasks?.get(event.toolCallId)
     const name = task ? backgroundTaskName(event.rawInput, task.kind === 'subagent') : ''
-    if (!task || !name || name === task.description) return
-    task.description = name
+    const command = task?.kind === 'command' ? providerTaskCommand(commandLine(event.rawInput)) : undefined
+    if (!task || ((!name || name === task.description) && (!command || command === task.command))) return
+    if (name) task.description = name
+    if (command) task.command = command
     this.reportBackgroundTasks(process)
   }
 
@@ -1806,6 +1812,8 @@ export class AcpSessions {
       isDaemon: boolean
       isInvokeSubagent: boolean
       description: string
+      /** A command's whole command line, from whichever update brought it (`providerTaskCommand`). */
+      command?: string
       /** Any call but a subagent, a command or a computer use call: its row shows its bounded arguments and result. */
       plain: boolean
       /** The row has its arguments. */
@@ -1980,6 +1988,8 @@ export class AcpSessions {
             ? backgroundTaskName(event.rawInput, tracked.isInvokeSubagent)
             : ''
           if (named) tracked.description = named
+          const command = tracked.isInvokeSubagent ? undefined : providerTaskCommand(commandLine(event.rawInput))
+          if (command) tracked.command = command
         } else if (launched) {
           const named = backgroundTaskName(event.rawInput, true)
           if (named) launched.description = named
@@ -2454,7 +2464,8 @@ export class AcpSessions {
           input.onTool?.({ phase: 'complete', callId, title: tracked.title, toolName: tracked.name, status: 'background' })
           active.mayWake = true
           if (!tracked.isDaemon) {
-            ;(active.backgroundTasks ??= new Map()).set(callId, { callId, kind: 'command', description: tracked.description, startedAt: tracked.startedAt })
+            const command = tracked.command ?? providerTaskCommand(commandLine(tracked.rawInput))
+            ;(active.backgroundTasks ??= new Map()).set(callId, { callId, kind: 'command', description: tracked.description, ...(command ? { command } : {}), startedAt: tracked.startedAt })
           }
         } else {
           input.onTool?.({

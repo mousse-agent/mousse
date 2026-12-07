@@ -20,7 +20,7 @@ import {
 import { BackgroundObligations, LIVE_IDLE_CLOSE_MS, LiveSession, UNSURE_MEMORY_MS, type LiveTimings } from '../src/mms/harness/vendors/claude/liveSession'
 import { claudeAccountSubject } from '../src/mms/harness/vendors/claude/accountSubject'
 import { STOP_GRACE_MS } from '../src/mms/harness/stopProcesses'
-import { FakeClaudeCli, lifecycle, messageStart, notification, resultFrame, roster, SESSION, taskStarted, textDelta, toolResult, toolStart } from './run/fakeClaudeCli'
+import { FakeClaudeCli, lifecycle, messageStart, notification, resultFrame, roster, SESSION, taskStarted, textDelta, toolResult, toolStart, toolUse } from './run/fakeClaudeCli'
 
 const later = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 const homes: string[] = []
@@ -863,6 +863,74 @@ describe('background work', () => {
     await f.turn()
     await vi.waitFor(() => expect(f.host.backgroundTasks).toHaveBeenLastCalledWith('thread', []))
   })
+  it('a task carries the command of the call that started it, and when that call came', async () => {
+    const f = fixture()
+    const before = Date.now()
+    const long = `echo ${'x'.repeat(8_000)}`
+    // The order Claude Code 0.2.111 writes them in: the call, the roster that lists its task, then the task's start.
+    f.cli.reply = (message, process) => {
+      process.emit(
+        toolUse('call-1', 'Bash', { command: 'npm test -- --watch=false', run_in_background: true }),
+        toolUse('call-2', 'Monitor', { command: 'tail -f build.log | grep --line-buffered ERROR' }),
+        toolUse('call-3', 'Agent', { prompt: 'look into it', run_in_background: true }),
+        toolUse('call-4', 'Bash', { command: long, run_in_background: true }),
+        // A foreground command: not listed yet, but Claude may move it to the background later.
+        toolUse('call-5', 'Bash', { command: 'sleep 600' }),
+        roster({ id: 'bash-1' }, { id: 'watch-1' }, { id: 'agent-1', type: 'local_agent' }, { id: 'bash-4' }),
+        taskStarted('call-1', 'bash-1'), taskStarted('call-2', 'watch-1'), taskStarted('call-3', 'agent-1'), taskStarted('call-4', 'bash-4'),
+        taskStarted('call-5', 'bash-5', { is_backgrounded: false })
+      )
+      process.answer(String(message.uuid), 'started them')
+    }
+    await f.turn()
+    const listed = () => new Map((f.host.backgroundTasks.mock.lastCall?.[1] ?? []).map((task) => [task.id, task]))
+    await vi.waitFor(() => expect(listed().get('agent-1')?.startedAt).toBeDefined())
+    expect(listed().get('bash-1')?.command).toBe('npm test -- --watch=false')
+    expect(listed().get('watch-1')?.command).toBe('tail -f build.log | grep --line-buffered ERROR')
+    // An agent has no command; one too long to carry whole carries none, rather than a cut one.
+    expect(listed().get('agent-1')?.command).toBeUndefined()
+    expect(listed().get('bash-4')).toMatchObject({ id: 'bash-4', stoppable: true })
+    expect(listed().get('bash-4')?.command).toBeUndefined()
+    for (const task of listed().values()) {
+      const at = Date.parse(task.startedAt ?? '')
+      expect(at).toBeGreaterThanOrEqual(before)
+      expect(at).toBeLessThanOrEqual(Date.now())
+    }
+
+    // The foreground command moves to the background: its line has its command too.
+    f.cli.last.emit(roster({ id: 'bash-1' }, { id: 'watch-1' }, { id: 'agent-1', type: 'local_agent' }, { id: 'bash-4' }, { id: 'bash-5' }))
+    await vi.waitFor(() => expect(listed().get('bash-5')?.command).toBe('sleep 600'))
+  })
+
+  it('a task\'s start is when Claude asked for its call, not when Claude said the task started', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-12-07T10:00:00.000Z'))
+    const f = fixture()
+    f.cli.reply = (message, process) => {
+      process.emit(toolUse('call-1', 'Bash', { command: 'npm run build' }))
+      process.answer(String(message.uuid), 'building')
+    }
+    await f.turn()
+    // Claude Code says a task started some seconds into its command, and lists it then.
+    vi.setSystemTime(new Date('2026-12-07T10:00:05.000Z'))
+    f.cli.last.emit(roster({ id: 'bash-1' }), taskStarted('call-1', 'bash-1'))
+    await vi.waitFor(() => expect(f.host.backgroundTasks.mock.lastCall?.[1][0]).toMatchObject({ command: 'npm run build', startedAt: '2026-12-07T10:00:00.000Z' }))
+  })
+
+  it('a listed task keeps its command however many other tasks start after it', async () => {
+    const f = fixture()
+    f.cli.reply = (message, process) => {
+      process.emit(toolUse('call-bg', 'Bash', { command: 'sleep 999', run_in_background: true }), roster({ id: 'bash-bg' }), taskStarted('call-bg', 'bash-bg'))
+      process.answer(String(message.uuid), 'started it')
+    }
+    await f.turn()
+    // More foreground commands than the session remembers, each with a task of its own.
+    const many = Array.from({ length: 70 }, (_, n) => [toolUse(`call-${n}`, 'Bash', { command: `echo ${n}` }), taskStarted(`call-${n}`, `fg-${n}`, { is_backgrounded: false })]).flat()
+    f.cli.last.emit(...many, roster({ id: 'bash-bg' }, { id: 'fg-69' }))
+    await vi.waitFor(() => expect(f.host.backgroundTasks.mock.lastCall?.[1].map((task) => task.id)).toEqual(['bash-bg', 'fg-69']))
+    expect(f.host.backgroundTasks.mock.lastCall?.[1].map((task) => task.command)).toEqual(['sleep 999', 'echo 69'])
+  })
+
   it('reports no background task once the process ends with tasks still listed', async () => {
     const f = fixture()
     await withHelper(f)

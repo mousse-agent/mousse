@@ -1241,7 +1241,7 @@ describe('ACP sessions', () => {
         expect.objectContaining({ phase: 'complete', callId: 'cmd-1', toolName: 'run_command', status: 'background' })
       ])
       expect(bgStates).toEqual([['t-bg', true]])
-      expect(namedTasks).toEqual([['t-bg', [{ id: 'cmd-1', kind: 'shell', description: 'node scripts/verify.mjs' }]]])
+      expect(namedTasks).toEqual([['t-bg', [{ id: 'cmd-1', kind: 'shell', description: 'node scripts/verify.mjs', command: 'node scripts/verify.mjs', startedAt: expect.any(String) }]]])
 
       // Background command finishes out-of-turn: taskEnded updates the row while backgroundWork stays true during grace.
       await agentClient!.notify(methods.client.session.update, {
@@ -1463,7 +1463,7 @@ describe('ACP sessions', () => {
         expect.objectContaining({ phase: 'complete', callId: 'sub-slow', status: 'background' })
       ])
       expect(bgStates).toEqual([['t-sub', true]])
-      expect(namedTasks).toEqual([['t-sub', [{ id: 'sub-slow', kind: 'agent', description: 'Slow Researcher' }]]])
+      expect(namedTasks).toEqual([['t-sub', [{ id: 'sub-slow', kind: 'agent', description: 'Slow Researcher', startedAt: expect.any(String) }]]])
 
       // Reactive wakeup arrives when slow subagent finishes.
       await agentClient!.notify(methods.client.session.update, {
@@ -1520,9 +1520,9 @@ describe('ACP sessions', () => {
 
       await sessions.chat({ threadId: 't-stop', cwd: process.cwd(), model: 'default', prompt: 'build', onText: vi.fn() })
       expect(bgStates).toEqual([['t-stop', true]])
-      expect(namedTasks).toEqual([['t-stop', [{ id: 'cmd-stop', kind: 'shell', description: 'npm run build' }]]])
+      expect(namedTasks).toEqual([['t-stop', [{ id: 'cmd-stop', kind: 'shell', description: 'npm run build', command: 'npm run build', startedAt: expect.any(String) }]]])
       expect(sessions.stopThread('t-stop')).toBe('stopped')
-      expect(namedTasks).toEqual([['t-stop', [{ id: 'cmd-stop', kind: 'shell', description: 'npm run build' }]], ['t-stop', []]])
+      expect(namedTasks).toEqual([['t-stop', [{ id: 'cmd-stop', kind: 'shell', description: 'npm run build', command: 'npm run build', startedAt: expect.any(String) }]], ['t-stop', []]])
       expect(endedTasks).toEqual([['t-stop', expect.objectContaining({ toolUseId: 'cmd-stop', status: 'stopped' })]])
       expect(bgStates).toEqual([['t-stop', true], ['t-stop', false]])
       expect(agent.connections[0].killed).toBe(true)
@@ -1559,12 +1559,13 @@ describe('ACP sessions', () => {
 
       await sessions.chat({ threadId: 't-late', cwd: process.cwd(), model: 'default', prompt: 'go', onText: vi.fn() })
       expect(namedTasks).toEqual([['t-late', expect.arrayContaining([
-        { id: 'cmd-late', kind: 'shell', description: 'npm test' },
-        { id: 'cmd-partial', kind: 'shell', description: 'npm run lint' },
-        { id: 'cmd-bare', kind: 'shell', description: 'Run command' },
-        { id: 'sub-late', kind: 'agent', description: 'Reviewer' },
-        { id: 'sub-on-launch', kind: 'agent', description: 'Tester' },
-        { id: 'sub-after-launch', kind: 'agent', description: 'Auditor' }
+        { id: 'cmd-late', kind: 'shell', description: 'npm test', command: 'npm test', startedAt: expect.any(String) },
+        { id: 'cmd-partial', kind: 'shell', description: 'npm run lint', command: 'npm run lint', startedAt: expect.any(String) },
+        // No command line ever came: the title names it, and there is no command to open or copy.
+        { id: 'cmd-bare', kind: 'shell', description: 'Run command', startedAt: expect.any(String) },
+        { id: 'sub-late', kind: 'agent', description: 'Reviewer', startedAt: expect.any(String) },
+        { id: 'sub-on-launch', kind: 'agent', description: 'Tester', startedAt: expect.any(String) },
+        { id: 'sub-after-launch', kind: 'agent', description: 'Auditor', startedAt: expect.any(String) }
       ])]])
       expect(namedTasks[0]![1]).toHaveLength(6)
       sessions.stopThread('t-late')
@@ -1594,7 +1595,7 @@ describe('ACP sessions', () => {
       await sessions.chat({ threadId: 't-after', cwd: process.cwd(), model: 'default', prompt: 'go', onText: vi.fn() })
       const byId = (tasks: ProviderBackgroundTask[]) => Object.fromEntries(tasks.map((task) => [task.id, task]))
       expect(byId(namedTasks.at(-1)![1])).toEqual({
-        'cmd-after': { id: 'cmd-after', kind: 'shell', description: 'Run command' },
+        'cmd-after': { id: 'cmd-after', kind: 'shell', description: 'Run command', startedAt: expect.any(String) },
         'sub-after': expect.objectContaining({ id: 'sub-after', kind: 'agent' })
       })
       const reported = namedTasks.length
@@ -1603,14 +1604,14 @@ describe('ACP sessions', () => {
       await later!({ sessionUpdate: 'tool_call_update', toolCallId: 'cmd-after', status: 'in_progress', rawInput: { Cwd: '/repo' } })
       await later!({ sessionUpdate: 'tool_call_update', toolCallId: 'cmd-after', status: 'in_progress', rawInput: { CommandLine: 'npm test' } })
       await vi.waitFor(() => expect(namedTasks).toHaveLength(reported + 1))
-      expect(byId(namedTasks.at(-1)![1])['cmd-after']).toEqual({ id: 'cmd-after', kind: 'shell', description: 'npm test' })
+      expect(byId(namedTasks.at(-1)![1])['cmd-after']).toEqual({ id: 'cmd-after', kind: 'shell', description: 'npm test', command: 'npm test', startedAt: expect.any(String) })
 
       // The subagent's role comes while the next turn runs.
       sessions.commitConversation('t-after', 'h-after')
       await sessions.chat({ threadId: 't-after', cwd: process.cwd(), model: 'default', history: 'h-after', prompt: 'next', onText: vi.fn() })
       expect(byId(namedTasks.at(-1)![1])).toEqual({
-        'cmd-after': { id: 'cmd-after', kind: 'shell', description: 'npm test' },
-        'sub-after': { id: 'sub-after', kind: 'agent', description: 'Reviewer' }
+        'cmd-after': { id: 'cmd-after', kind: 'shell', description: 'npm test', command: 'npm test', startedAt: expect.any(String) },
+        'sub-after': { id: 'sub-after', kind: 'agent', description: 'Reviewer', startedAt: expect.any(String) }
       })
       expect(namedTasks).toHaveLength(reported + 2)
       sessions.stopThread('t-after')

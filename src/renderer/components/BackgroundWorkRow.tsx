@@ -49,7 +49,7 @@ export interface BackgroundLine {
   mark: BackgroundLineMark
   /** Where it runs (a subagent's model, a native subagent's kind of agent), next to its title. */
   detail?: string
-  /** The command or script it runs, shown in full under its title. Only work items have one; none of them opens. */
+  /** The command or script it runs, shown in full under its title: a work item's, or a provider shell task's when the provider said it. None of them opens. */
   command?: string
   lastLine?: string
   /** What it is doing or waits for, under its title: a subagent's state, a wake-up's time, a monitor's address. */
@@ -227,7 +227,8 @@ function listedAsNative(nativeTaskIds: readonly (string | null)[]): (task: Provi
  * The provider's own background work: a line for each task it names, titled with its description, less the helper
  * agents a native subagent's line already stands for. A provider that names none gets one line for all of it, left out
  * while a native subagent is listed, since that agent is what it was. A task that finished says so, and has no Stop: only its agent reading its result is left. One the provider can stop
- * on its own (Claude) has its own Stop. Otherwise the provider's work stops only as a whole (its process ends, with any
+ * on its own (Claude) has its own Stop. A shell task whose command the provider said opens to it and copies it, as the agent's own
+ * background commands do, and one still running says for how long. Otherwise the provider's work stops only as a whole (its process ends, with any
  * native subagent it runs), so a task's line has a Stop only when it is the only task and no native subagent is
  * listed; Stop all covers the rest.
  */
@@ -253,6 +254,9 @@ function providerLines(work: ThreadBackgroundWork | undefined, nativeTaskIds: re
     // A kind a newer version (on another computer) added reads as a plain task.
     const words = PROVIDER_TASK_WORDS[task.kind] ?? PROVIDER_TASK_WORDS.other
     const description = typeof task.description === 'string' ? task.description.replace(/\s+/g, ' ').trim() : ''
+    const command = typeof task.command === 'string' && task.command.trim() ? task.command : undefined
+    // A finished task's time would keep counting while its result waits to be read.
+    const since = task.ended ? undefined : msOf(task.startedAt)
     const stop = task.ended || task.stopping
       ? undefined
       : task.stoppable
@@ -262,11 +266,13 @@ function providerLines(work: ThreadBackgroundWork | undefined, nativeTaskIds: re
           : undefined
     return {
       key: providerTaskStopId(task.id),
-      title: description || words.untitled,
+      title: description || (command ? command.replace(/\s+/g, ' ').trim() : words.untitled),
       kind: words.kind,
       mark: { kind: 'command' },
       tooltip: task.ended ? `${words.tooltip}. It finished; the agent has not read its result yet` : words.tooltip,
       ...(task.ended ? { note: 'Finished, not read yet', finished: true as const } : task.stopping ? { note: 'Stopping' } : {}),
+      ...(command ? { command } : {}),
+      ...(since !== undefined ? { since } : {}),
       ...(stop ? { stop } : {})
     }
   })

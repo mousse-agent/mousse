@@ -4,7 +4,7 @@ import { DELEGATE_IDLE_CLOSE_MS, idleCloseFromEnv } from '../../idleCloseFromEnv
 import type { Query, SDKMessage, SDKResultMessage, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk'
 import { observeRateLimit, RejectedWindows } from './usageLimit'
 import type { SpawnedRoot } from '../../stopProcesses'
-import { providerTaskKind, type ProviderBackgroundTask } from '../../../../shared/backgroundWork'
+import { providerTaskCommand, providerTaskKind, type ProviderBackgroundTask } from '../../../../shared/backgroundWork'
 
 /**
  * Claude threads run on a long-lived query (issue #142): the prompt is a queue-backed iterable that
@@ -195,6 +195,12 @@ export class PromptQueue implements AsyncIterable<SDKUserMessage> {
     }
   }
 }
+
+/**
+ * How many tool calls' commands, and tasks' starts beyond those still listed, a session remembers. Best effort: a
+ * foreground command moved to the background after more than this many other tasks started has no command or time.
+ */
+const LAUNCH_MEMORY = 64
 
 /** A task Claude started in the background, as the roster names it. */
 interface BackgroundTask {
@@ -831,6 +837,14 @@ export class LiveSession<Turn = unknown> {
   private readonly stopWaits = new Map<string, ReturnType<typeof setTimeout>>()
   /** The task list last reported to `hooks.backgroundTasks`, as JSON; empty when none was. */
   private reportedTasks = '[]'
+  /** The latest tool calls that carry a command (Bash, Monitor), by call id, with when Claude asked for them; bounded. */
+  private readonly callCommands = new Map<string, { command: string | undefined; at: number }>()
+  /**
+   * What started each task (`task_started` names its call): the call's command and when it began. Every task's, a
+   * foreground one's too, since Claude may move a running command to the background later. Bounded, keeping the tasks
+   * still listed.
+   */
+  private readonly launches = new Map<string, { command?: string; startedAt: string }>()
   lastUsed = Date.now()
 
   constructor(
@@ -1634,6 +1648,8 @@ export class LiveSession<Turn = unknown> {
       return
     }
     if (message.type !== 'stream_event' && message.type !== 'assistant' && message.type !== 'user') return
+    // Any agent's call, a background agent's too: its task may outlive the turn that asked for it.
+    if (message.type === 'assistant') this.noteCalls(message)
     const echoed = echoedIds(message)
     const owner = echoed.length ? this.ownerOf(echoed) : undefined
     // A frame that names a message of ours belongs to its run, or to no one once that run is over. Then so does the rest
@@ -1786,8 +1802,37 @@ export class LiveSession<Turn = unknown> {
     return [...owners].reverse().find((run) => !run.abandoned && !run.settled) ?? owners[owners.length - 1]
   }
 
+  /** Remembers the command of each tool call that has one, for the task Claude may start for it (`noteLaunch`). */
+  private noteCalls(message: SDKMessage & { type: 'assistant' }): void {
+    const content = (message.message as { content?: unknown } | undefined)?.content
+    if (!Array.isArray(content)) return
+    for (const block of content) {
+      if (!isRecord(block) || block.type !== 'tool_use' || typeof block.id !== 'string' || !isRecord(block.input)) continue
+      if (typeof block.input.command !== 'string' || this.callCommands.has(block.id)) continue
+      this.callCommands.set(block.id, { command: providerTaskCommand(block.input.command), at: Date.now() })
+      for (const id of this.callCommands.keys()) {
+        if (this.callCommands.size <= LAUNCH_MEMORY) break
+        this.callCommands.delete(id)
+      }
+    }
+  }
+
+  /** A task started: what its call ran, and since when (the call's time, as the task starts some seconds into it). */
+  private noteLaunch(taskId: string, callId: unknown): void {
+    const call = typeof callId === 'string' ? this.callCommands.get(callId) : undefined
+    this.launches.set(taskId, { ...(call?.command ? { command: call.command } : {}), startedAt: new Date(call?.at ?? Date.now()).toISOString() })
+    for (const id of this.launches.keys()) {
+      if (this.launches.size <= LAUNCH_MEMORY) break
+      if (!this.obligations.has(id)) this.launches.delete(id)
+    }
+  }
+
   private routeSystem(message: SDKMessage & { type: 'system' }): void {
     const frame = message as unknown as Record<string, unknown>
+    if (frame.subtype === 'task_started' && typeof frame.task_id === 'string' && !this.launches.has(frame.task_id)) {
+      this.noteLaunch(frame.task_id, frame.tool_use_id)
+      if (this.obligations.has(frame.task_id)) this.reportTasks(this.currentTasks())
+    }
     if (frame.subtype === 'task_started' && typeof frame.tool_use_id === 'string' && typeof frame.task_id === 'string' && this.helpersToStop.delete(frame.tool_use_id)) {
       this.stopHelpers([{ callId: frame.tool_use_id, taskId: frame.task_id }]).catch((error: unknown) => {
         this.hooks.notice?.(`The model changed, but Claude Code could not stop a subagent. ${error instanceof Error ? error.message : String(error)}`)
@@ -2280,7 +2325,9 @@ export class LiveSession<Turn = unknown> {
     const tasks = this.obligations.list()
     for (const id of this.stopping) if (!tasks.some((task) => task.id === id && !task.ended)) this.stopping.delete(id)
     const canStop = typeof this.stopTaskOf() === 'function'
-    return tasks.map((task) => {
+    return tasks.map((listed) => {
+      const launch = this.launches.get(listed.id)
+      const task: ProviderBackgroundTask = launch ? { ...listed, ...launch } : listed
       if (task.ended) return task
       if (this.stopping.has(task.id)) return { ...task, stopping: true as const }
       return canStop ? { ...task, stoppable: true as const } : task

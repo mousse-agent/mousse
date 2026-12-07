@@ -261,6 +261,34 @@ describe('the island', () => {
     expect(full('CI for PR 12')).toBeNull()
   })
 
+  it('the provider\'s own shell task opens to its command and copies it, and says how long it has run until it finishes', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] })
+    vi.setSystemTime(new Date('2026-11-20T10:05:12.000Z'))
+    const providerWork: ThreadBackgroundWork = {
+      threadId: 't1', items: [], providerWork: true,
+      providerTasks: [
+        { id: 'b1', kind: 'shell', description: 'Wait until all model slots are idle', command: 'until curl -s localhost:8080/slots | jq -e "all(.idle)"; do sleep 2; done', startedAt: '2026-11-20T10:00:00.000Z', stoppable: true },
+        { id: 'b2', kind: 'shell', description: 'Old build', command: 'npm run build', startedAt: '2026-11-20T09:00:00.000Z', ended: true },
+        // From an older version, or a provider that does not say them: nothing to open, no time.
+        { id: 'b3', kind: 'shell', description: 'Run the tests', stoppable: true }
+      ]
+    }
+    await act(async () => root.render(createElement(BackgroundWorkRow, { threadId: 't1', subagents: [], work: providerWork, onStopAll: () => undefined })))
+    act(() => { island()!.click() })
+    const line = lineOf('Wait until all model slots are idle')
+    expect(line.querySelector('.bgi-state')?.textContent).toBe('Running5m 12s')
+    act(() => { line.querySelector<HTMLButtonElement>('button.bgi-line-main')!.click() })
+    expect(line.querySelector('.bgi-line-full[data-open]')!.textContent).toContain('until curl -s localhost:8080/slots')
+    await act(async () => { line.querySelector<HTMLElement>('button[aria-label="Copy command"]')!.click() })
+    expect(writeText).toHaveBeenCalledWith('until curl -s localhost:8080/slots | jq -e "all(.idle)"; do sleep 2; done')
+
+    // Finished, its result not read yet: its command still opens, and its time no longer counts.
+    expect(lineOf('Old build').querySelector('button[aria-label="Copy command"]')).not.toBeNull()
+    expect(lineOf('Old build').querySelector('.bgi-time')).toBeNull()
+    expect(lineOf('Run the tests').querySelector('button.bgi-line-main')).toBeNull()
+    expect(lineOf('Run the tests').querySelector('.bgi-time')).toBeNull()
+  })
+
   it('lists the thread\'s scheduled jobs after what runs: one opens it in Automations, and none has a Stop', async () => {
     const openJob = vi.fn()
     const withJob = { ...threadWork, jobs: [job('job-1', { name: 'Check the nightly' })] }
