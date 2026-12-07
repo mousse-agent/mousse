@@ -50,6 +50,10 @@ const prefix = (request: RecordedRequest) => {
   const system = String(messages.find((message) => message.role === 'system')?.content ?? '')
   return { tools: JSON.stringify(tools), system: system.slice(0, system.lastIndexOf('<cwd>')) }
 }
+/** Pi's own tools, declared on every turn. */
+const PI_BUILTINS = ['read', 'bash', 'edit', 'write', 'grep', 'find', 'ls']
+/** `text` in the shape Pi sent a message's content in: a string, or one text part. */
+const userContent = (text: string, sent: unknown) => (typeof sent === 'string' ? text : [{ type: 'text', text }])
 const toolResults = (request: RecordedRequest) => body(request).messages.filter((message) => message.role === 'tool').map((message) => String(message.content))
 
 /**
@@ -137,7 +141,7 @@ async function world(options: { mcpIn?: 'parent' | 'other'; localModel?: SetupOp
     const outcome = await engine.startTurn(h.input, h.sink, h.ctl, h.host).then((result) => ({ result }), (error: unknown) => ({ error }))
     return { ...outcome, requests: recorder.requests.slice(before), events: h.events, counters }
   }
-  return { turn, registry, searches, mcpCalls, projects, delegation: fake.delegation, setMcpIn: (who: 'parent' | 'other') => void (mcpProject = projects[who]) }
+  return { turn, registry, runs, searches, mcpCalls, projects, scratch, delegation: fake.delegation, setMcpIn: (who: 'parent' | 'other') => void (mcpProject = projects[who]) }
 }
 
 describe("a thread's tool catalogue on Pi (real pinned Pi child)", () => {
@@ -247,4 +251,54 @@ describe("a thread's tool catalogue on Pi (real pinned Pi child)", () => {
     expect(counters.toolCalls).toBe(0)
     expect(prefix(requests[0]!).system).not.toContain('Tool groups:')
   }, 120_000)
+
+  it('with the catalogue off, the complete request carries every tool as the registry lists it, today\'s text and today\'s turn line', async () => {
+    const { turn, registry, runs } = await world({ mcpIn: 'parent' })
+    const { result, requests } = await turn('parent', [{ text: 'done' }], { catalogue: false })
+    expect(result).toMatchObject({ text: 'done' })
+    const sent = body(requests[0]!) as Body & { tools: Array<{ type: string; function: { name: string; description: string; parameters: unknown } }> }
+    // Every Mousse and user MCP tool as written, its schema as Pi's model reads it (`piModelSchema`), none hidden or added.
+    const listed = [...registry.listForTurn('parent', runs.parent), ...await registry.userMcpListingForTurn('parent', runs.parent)]
+    expect(listed.map((tool) => tool.name)).toContain('linear__create_issue')
+    const mousse = sent.tools.filter((tool) => !PI_BUILTINS.includes(tool.function.name))
+    expect(mousse.map((tool) => ({ name: tool.function.name, description: tool.function.description, parameters: tool.function.parameters })))
+      .toEqual(listed.map((tool) => ({ name: tool.name, description: tool.description, parameters: piModelSchema(tool.inputSchema) })))
+    expect(sent.tools.every((tool) => tool.type === 'function')).toBe(true)
+    // The system text holds today's instructions word for word; the message is today's turn line, then the prompt.
+    const [system, user, ...rest] = sent.messages
+    expect(rest).toEqual([])
+    expect(String(system!.content)).toContain(sessionInstructions({ mcp: true }))
+    expect(String(system!.content)).not.toMatch(/Tool groups:|tool_catalogue|use_tool/)
+    const usable = registry.usableNow(appTurn({ threadId: 'parent', runId: runs.parent }))
+    expect(JSON.stringify(user!.content)).toBe(JSON.stringify(userContent(`${turnPreamble({ loadedSkills: [], usableTools: usable })}\n\nGo`, user!.content)))
+  }, 120_000)
+
+  it('switched off after a catalogue turn, a thread sends the complete request a thread that never had it sends', async () => {
+    // The control: a thread whose turns never had the catalogue.
+    const control = await world({ mcpIn: 'parent' })
+    const c1 = await control.turn('parent', [{ text: 'one' }], { catalogue: false })
+    const c2 = await control.turn('parent', [{ text: 'two' }], { catalogue: false })
+    fx?.dispose()
+    // The same thread switched on for a turn, with a lookup and a hidden tool's call, then off again.
+    const subject = await world({ mcpIn: 'parent' })
+    const s1 = await subject.turn('parent', [{ text: 'one' }], { catalogue: false })
+    const on = await subject.turn('parent', [{ tool: { name: 'tool_catalogue', args: { group: 'threads' } } }, { tool: { name: 'use_tool', args: { tool: 'thread_list' } } }, { text: 'mid' }])
+    expect(on.result).toMatchObject({ text: 'mid' })
+    expect(toolNames(on.requests[0]!)).not.toContain('thread_list')
+    const s2 = await subject.turn('parent', [{ text: 'two' }], { catalogue: false })
+    for (const turnOf of [c1, c2, s1, s2]) expect(turnOf.requests).toHaveLength(1)
+    // Each request in full, its folders written as placeholders (each world has its own), and the second turn's without the
+    // history before its own message (the subject's has the catalogue turn in it).
+    const placed = (request: RecordedRequest, where: { projects: Record<string, string>; scratch: string }) =>
+      request.body.split(where.projects.parent).join('<project>').split(where.projects.other).join('<other>').split(where.scratch).join('<scratch>')
+    const latest = (text: string) => {
+      const parsed = JSON.parse(text) as Body
+      return JSON.stringify({ ...parsed, messages: [parsed.messages[0], parsed.messages.at(-1)] })
+    }
+    expect(placed(s1.requests[0]!, subject)).toBe(placed(c1.requests[0]!, control))
+    expect(latest(placed(s2.requests[0]!, subject))).toBe(latest(placed(c2.requests[0]!, control)))
+    // Off again, the hidden tools are declared again, and nothing says the catalogue.
+    expect(toolNames(s2.requests[0]!)).toContain('thread_list')
+    expect(s2.requests[0]!.body).not.toMatch(/Tool groups:/)
+  }, 240_000)
 })
