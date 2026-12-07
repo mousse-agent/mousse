@@ -6234,7 +6234,7 @@ export class OrchestratorService extends EventEmitter {
     const joined = bot || options.chainHold ? undefined : this.joinedSend(threadId, options.clientRequestId)
     if (joined) return this.replayJoined(threadId, input, options, joined)
     const sender = bot ? botSenderHops(options.actor) : this.withAgentHops(options.actor)
-    const letter = bot ? this.botLetter(sender, bot, input.content) : this.agentLetter(sender, input.content, true, options.hidePreamble)
+    const letter = bot ? this.botLetter(sender, bot, input.content) : this.agentLetter(sender, input.content, true, options.hidePreamble, Boolean(options.notify))
     this.assertQueueOpen(threadId)
     if (turnBot && !savedSend) this.assertBotRequestKey('thread_send', options.clientRequestId, options.actor, turnBot)
     const mode = bot ? undefined : this.senderMode(sender)
@@ -6260,7 +6260,8 @@ export class OrchestratorService extends EventEmitter {
     // The same message from the same sender while its first copy still waits in the queue becomes that copy (issue
     // #2044): its key replays the copy from now on, and its notify watches the copy's run (the tool makes the watch).
     if (joinMode) {
-      const copy = this.queuedCopyOf(threadId, sender, letter.content, joinMode)
+      const body = letter.sender.body ? letter.content.slice(letter.sender.body.head, letter.content.length - letter.sender.body.tail) : letter.content
+      const copy = this.queuedCopyOf(threadId, sender, body, joinMode)
       if (copy) {
         this.recordJoinedSend(options.clientRequestId, threadId, copy.clientRequestId, joinFingerprint(threadId, input.content, joinMode))
         return { ...copy.sent, joined: true }
@@ -6402,7 +6403,9 @@ export class OrchestratorService extends EventEmitter {
     for (const item of listPendingQueue(this.pendingQueueOf(threadId))) {
       const origin = item.origin?.kind === 'agent' ? item.origin : undefined
       if (!origin || origin.bot || item.intent !== 'normal' || item.state !== 'pending' || !item.clientRequestId || !item.runId) continue
-      if (!sender.chain || agentSenderKey(origin) !== agentSenderKey(sender) || origin.chain !== sender.chain || item.content !== content) continue
+      if (!sender.chain || agentSenderKey(origin) !== agentSenderKey(sender) || origin.chain !== sender.chain) continue
+      const itemBody = origin.body ? item.content.slice(origin.body.head, item.content.length - origin.body.tail) : item.content
+      if (itemBody !== content) continue
       if ((item.mode ?? DEFAULT_CHAT_MODE) !== DEFAULT_CHAT_MODE || item.images?.length || item.permissionMode !== mode) continue
       if (engine.getRun(item.runId)?.status !== 'queued') continue
       const sent = this.earlierAgentSend(threadId, item.clientRequestId)
@@ -6445,8 +6448,10 @@ export class OrchestratorService extends EventEmitter {
     }
     if (hold?.status === 'stopped') throw new DomainRpcError('message_not_sent', 'The person chose Stop for this message, so it was not sent. Do not send it again unless the person asks.')
     if (hold?.status === 'failed') throw new DomainRpcError('message_not_sent', 'The person chose Continue for this message, but it could not be sent. Nothing more was sent.')
+    const earlier = this.earlierAgentSend(threadId, joined.joinedKey)
+    if (earlier) return { ...earlier, joined: true }
     try {
-      return { ...await this.sendToThreadAsAgent(threadId, input, { ...options, clientRequestId: joined.joinedKey }), joined: true }
+      return { ...await this.sendToThreadAsAgent(threadId, input, { ...options, clientRequestId: joined.joinedKey, notify: undefined }), joined: true }
     } catch (error) {
       if (error instanceof AgentMessageHeld) throw new AgentMessageHeld({ ...error.held, joined: true })
       throw error
@@ -6552,7 +6557,12 @@ export class OrchestratorService extends EventEmitter {
                 clientRequestId: work.clientRequestId, actor: { ...work.actor, hops: 1 }, chainHold: current.holdId,
                 ...(work.hidePreamble ? { fromLauncher: true } : {}), ...(work.runningMinutes !== undefined ? { runningMinutes: work.runningMinutes } : {})
               })
-              : await this.sendToThreadAsAgent(work.threadId, work.input, { clientRequestId: work.clientRequestId, actor: work.actor, chainHold: current.holdId })
+              : await this.sendToThreadAsAgent(work.threadId, work.input, {
+                clientRequestId: work.clientRequestId,
+                actor: work.actor,
+                chainHold: current.holdId,
+                ...(work.watchKey ? { notify: { messageKey: work.watchKey } } : work.watchers?.[0] ? { notify: { messageKey: work.watchers[0].messageKey } } : {})
+              })
             // Its sender's watch, and those of repeats that joined it until it was sent.
             this.makeHoldWatches(current.holdId, sent.runId)
           } else {
@@ -6653,11 +6663,11 @@ export class OrchestratorService extends EventEmitter {
    * origin the message is stored with. With `hidePreamble`, a subagent's guidance at the start of the words
    * (`withoutSubagentPreamble`) is left out of where they sit, so the chat shows only the task.
    */
-  private agentLetter(sender: AgentActor, content: string, labelled = true, hidePreamble = false): { content: string; sender: AgentSender } {
+  private agentLetter(sender: AgentActor, content: string, labelled = true, hidePreamble = false, notify = false): { content: string; sender: AgentSender } {
     // A sender on another computer has no thread here: its title came with the call, and the label names its computer.
     const name = sender.remote ? sender.remote.title : this.titleOf(sender.threadId)
     const title = name?.trim().slice(0, AGENT_TITLE_MAX_CHARS)
-    const envelope = labelled ? agentMessage(sender.threadId, name, content, sender.remote ? { computer: sender.remote.computer } : undefined) : { text: content, head: 0, tail: 0 }
+    const envelope = labelled ? agentMessage(sender.threadId, name, content, sender.remote ? { computer: sender.remote.computer } : undefined, notify ? { notify: true } : undefined) : { text: content, head: 0, tail: 0 }
     const words = envelope.text.slice(envelope.head, envelope.text.length - envelope.tail)
     const head = envelope.head + (hidePreamble ? words.length - withoutSubagentPreamble(words).length : 0)
     return { content: envelope.text, sender: { ...sender, body: { head, tail: envelope.tail }, ...(title ? { title } : {}) } }
