@@ -7,8 +7,8 @@ import type { PhoneBotOffers } from '../../bots/definitions/PhoneBotOffers'
  * - **Its bot access turns on.** Settings → Devices goes from Off to Use or Full for a phone (one that joined through
  *   Mousse ID, or a paired phone whose bot access question is answered): it is put on every bot then, as Yes to that
  *   question does. Off to Off, Use to Full and the other way, or any other setting, change nothing. A device not known
- *   here as a phone yet is looked up first (`resolveKind`: the authority, then what it showed here), and put on the
- *   bots once that says phone, if its bot access is still on.
+ *   here as a phone yet is looked up first (`resolveKind`: the authority's record), and put on the bots once that says
+ *   phone, if its bot access is still on.
  * - **It joins with bot access on.** A phone of the account that joined through Mousse ID never sees that question, so
  *   the first time this computer sees it (`phones`) with bot access on, it is put on every bot. A phone seen with bot
  *   access off is only remembered; turning it on later is the first case. A blocked phone waits until it is unblocked.
@@ -36,8 +36,8 @@ export function offerBotsToPhones(options: {
   /** A phone whose bot access is decided here: one of `phones`, or a paired phone whose question is answered. */
   isPhone(node: string): boolean
   /**
-   * For a device whose bot access just went from Off to Use or Full and that `isPhone` does not know: what it is, asking
-   * the authority and then what it showed here (`NetService.deviceKind`). Undefined, or a failure, is "not a phone".
+   * For a device whose bot access just went from Off to Use or Full and that `isPhone` does not know: what the authority
+   * recorded it is, asking it first (`NetService.deviceKind`). Undefined, or a failure, is "not a phone".
    */
   resolveKind?(node: string): Promise<'phone' | 'computer' | undefined>
   /**
@@ -65,6 +65,8 @@ export function offerBotsToPhones(options: {
       // A warning never stops the offer.
     }
   }
+  /** Each Off to Use waiting on its lookup; `put` once a sweep put that phone on every bot meanwhile. */
+  const lookups = new Set<{ node: string; put: boolean }>()
   let running = false
   let again = false
   const sweep = (): void => {
@@ -110,6 +112,8 @@ export function offerBotsToPhones(options: {
     for (const node of adding) {
       try {
         options.addToEveryBot(node)
+        // An Off to Use waiting on its lookup for this phone has nothing left to do.
+        for (const waiting of lookups) if (waiting.node === node) waiting.put = true
       } catch (error) {
         // Forgotten again only when nothing was written (it is on no bot), so the next sweep tries again; once on a bot,
         // it stays remembered and a bot the owner turns off for it later stays off.
@@ -150,10 +154,13 @@ export function offerBotsToPhones(options: {
     // Not known here as a phone (on a computer that is not the authority, before it heard what the device is): ask.
     if (!options.resolveKind) return
     // Every failure, of the lookup or of reading the owner's choice after it, is caught here: none escapes unhandled.
+    const waiting = { node, put: false }
+    lookups.add(waiting)
     let lookup: Promise<'phone' | 'computer' | undefined>
     try {
       lookup = options.resolveKind(node)
     } catch (error) {
+      lookups.delete(waiting)
       return warn('a phone could not be put on the bots', error)
     }
     void lookup
@@ -163,12 +170,13 @@ export function offerBotsToPhones(options: {
         if (options.level(node) === 'off' || options.blocked(node)) return
         const present = options.present()
         if (present && !present.includes(node)) return
-        // A sweep that learned it is a phone meanwhile put it on the bots already; never twice.
-        const state = options.offers.state()
-        if (state.kind === 'listed' && state.nodes.has(node)) return
+        // A sweep that learned it is a phone meanwhile and put it on every bot did this already; never twice. One that
+        // only remembered it (its bots chosen by hand) did not: Off to Use asks for every bot, so it still gets them.
+        if (waiting.put) return
         if (canPut()) putOn(node)
       })
       .catch((error: unknown) => warn('a phone could not be put on the bots', error))
+      .finally(() => lookups.delete(waiting))
   })
   const guarded = (): void => {
     try {
