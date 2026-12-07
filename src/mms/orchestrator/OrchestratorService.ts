@@ -5388,7 +5388,9 @@ export class OrchestratorService extends EventEmitter {
       // Whether the model sees images in tool results: a bot's MCP results carry them only then, and `preview_applet`
       // takes a screenshot for any turn only then.
       toolImages: this.harness.catalog.toolImages(input.instanceId, input.model),
-      ...(this.threadCatalogueTurn(registered, input) ? { threadCatalogue: true as const } : {})
+      ...(this.threadCatalogueTurn(registered, input) ? { threadCatalogue: true as const } : {}),
+      // A Pi connection takes its tools per turn: a bot's catalogue turn there hides its catalogued tools.
+      ...(piProviderIdOf(input.instanceId) !== undefined ? { piTools: true as const } : {})
     }) ?? registered
     const descriptor = typeof turn.mode === 'string' ? this.modeRegistry.getModeSync(turn.mode, { projectPath: turn.projectPath }) : undefined
     // Agent and Build run natively in the runtime; another mode's own instructions go into the preamble.

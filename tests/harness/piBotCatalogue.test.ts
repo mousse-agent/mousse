@@ -1,0 +1,138 @@
+import { createServer } from 'node:http'
+import type { AddressInfo } from 'node:net'
+import { mkdirSync } from 'node:fs'
+import { join } from 'node:path'
+import { afterEach, describe, expect, it } from 'vitest'
+import type { AdapterHost } from '../../src/mms/harness/adapter'
+import { PI_RPC_EXACT_CAPS } from '../../src/mms/harness/drivers/pi'
+import { piModelSchema } from '../../src/mms/harness/drivers/pi/profile'
+import type { PiMousseTool } from '../../src/mms/harness/pi/engine'
+import { createBotAuthority } from '../../src/mms/bots/authority/botAuthority'
+import { botManifestDigest, compileBotThread, type CompileInput } from '../../src/mms/bots/grants/compile'
+import { NO_FILE_SCOPE } from '../../src/mms/bots/files/BotFileAccess'
+import type { AppToolHost, BotAppToolDeps } from '../../src/mms/run/mcp/appTools'
+import { botStarterManifest } from '../../src/shared/bots/personal/manifest'
+import { RunCounters } from '../../src/mms/harness/budget'
+import { appToolRegistry, appTurn, fakeAppToolHost } from '../run/appToolsFixture'
+import { delegationFixture, type DelegationFixture } from '../run/delegationFixture'
+import { harness, script, setup, type Step } from './piRpcEngineFixture'
+import type { RecordedRequest } from './piRpcFixture'
+
+// A personal bot's tool catalogue on the real pinned Pi child (docs/plans/bot-context.md §15): the tools it holds beyond
+// its core set are registered hidden, so no request declares them, yet a direct call of one runs; a name it holds no tool
+// by gets its catalogue's answer (its groups, less the switched-off); a `use_tool` call shows as the tool it ran.
+// Mousse's extension built from source, the real tool registry behind a local MCP endpoint, an OpenAI-compatible mock
+// on 127.0.0.1. Fake key only; nothing leaves the machine.
+
+const cleanups: Array<() => unknown> = []
+let fx: DelegationFixture | undefined
+afterEach(async () => {
+  for (const cleanup of cleanups.splice(0).reverse()) await cleanup()
+  fx?.dispose()
+  fx = undefined
+})
+
+const THREAD = 'bot-run'
+const JOB: CompileInput['botTools'] = {
+  workWaiting: false, escalate: true, consult: false, memory: true, scheduled: false, frontDesk: false, watcherStart: false, threads: 'read', profiler: false,
+  themes: false, owner: true, tasks: true, images: false, applets: false, subagents: true, questions: false, cards: false, bots: false, catalogue: 'use_tool'
+}
+
+type Body = { messages: Array<{ role: string; content: unknown }>; tools?: Array<{ function: { name: string } }> }
+const body = (request: RecordedRequest) => JSON.parse(request.body) as Body
+const toolNames = (request: RecordedRequest) => (body(request).tools ?? []).map((tool) => tool.function.name)
+const toolResults = (request: RecordedRequest) => body(request).messages.filter((message) => message.role === 'tool').map((message) => String(message.content))
+
+async function world() {
+  fx = delegationFixture()
+  const runId = (await fx.runningRun(THREAD)).runId
+  const fake = fakeAppToolHost({ botRole: () => 'activation' } as Partial<AppToolHost>)
+  const deps = { host: { activationOf: () => ({ botId: 'b1', activationId: 'act-1', lane: 'run' }) }, activity: { onAppResult: () => undefined, onAllowed: () => undefined, drain: () => [] } } as unknown as BotAppToolDeps
+  const { registry, turns } = appToolRegistry(fx.engine, fake.host, { bots: () => deps, botMemory: () => undefined })
+  const asPi = (tool: { name: string; description: string; inputSchema: Record<string, unknown>; class: PiMousseTool['class']; hidden?: true }): PiMousseTool => ({
+    name: tool.name, description: tool.description, inputSchema: piModelSchema(tool.inputSchema), class: tool.class, ...(tool.hidden ? { hidden: true as const } : {})
+  })
+  const { engine, recorder, project, scratch } = await setup(cleanups, {
+    capabilities: { ...PI_RPC_EXACT_CAPS },
+    onBotProcess: () => {},
+    mousseTools: (threadId, run) => registry.listForTurn(threadId, run).map(asPi)
+  })
+  const botScratch = join(scratch, 'bot-scratch')
+  mkdirSync(botScratch, { recursive: true })
+  const starter = botStarterManifest()
+  const compiled = compileBotThread({
+    grant: starter, digest: botManifestDigest(starter), thread: {}, scratch: botScratch, profileHome: scratch,
+    nativeNames: (tools) => ({ ok: true, names: [...tools] }), remaining: { deadlineMs: 600_000 }, botTools: JOB
+  })
+  if (!compiled.ok) throw new Error(compiled.error.message)
+  const authority = createBotAuthority({
+    files: NO_FILE_SCOPE, activationId: 'act-1', role: 'activation', permissions: compiled.permissions, waiting: () => false,
+    counters: new RunCounters(), time: { deadline: () => Number.MAX_SAFE_INTEGER, signal: new AbortController().signal }, spend: null,
+    catalogueOff: () => new Set(['browser'])
+  })
+  const server = createServer(async (req, res) => {
+    let raw = ''
+    for await (const chunk of req) raw += chunk
+    const call = JSON.parse(raw) as { id: string; params: { name: string; arguments: Record<string, unknown> } }
+    const { clientRequestId, ...args } = call.params.arguments
+    const outcome = await registry.call(call.params.name, args, {
+      credential: { threadId: THREAD, runId, provider: 'pi', accessLevel: 'manage', binding: 'per_call', current: () => true },
+      toolCallId: `mcp:${String(clientRequestId)}`,
+      signal: new AbortController().signal
+    }).catch((error: unknown) => ({ text: error instanceof Error ? error.message : String(error), isError: true }))
+    res.writeHead(200, { 'content-type': 'application/json' })
+    res.end(JSON.stringify({ jsonrpc: '2.0', id: call.id, result: { content: [{ type: 'text', text: outcome.text }], isError: outcome.isError } }))
+  })
+  await new Promise<void>((done) => server.listen(0, '127.0.0.1', done))
+  cleanups.push(() => new Promise<void>((done) => server.close(() => done())))
+  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/mcp`
+
+  const turn = async (steps: Step[]) => {
+    turns.dropRun(runId)
+    turns.register(appTurn({ threadId: THREAD, runId, turnToken: 'tt-bot', projectPath: project, bot: authority, approvals: 'never', piTools: true }))
+    const before = recorder.requests.length
+    recorder.respond(script(steps))
+    const bridge: AdapterHost['bridge'] = { mcp: { url, token: 'fake' }, turnToken: 'tt-bot', sessionInstructions: 'You are a test bot.', turnPreamble: '', userMcp: 'proxy' }
+    const h = harness(project, { threadId: THREAD, runId, prompt: 'Go' }, {
+      bridge,
+      bot: authority,
+      tools: {
+        resolveAppCall: (name, args) => registry.resolveCall(name, args, { threadId: THREAD, runId }),
+        catalogueAnswer: (name, kind) => registry.catalogueAnswer(name, kind, { threadId: THREAD, runId })
+      }
+    })
+    const outcome = await engine.startTurn(h.input, h.sink, h.ctl, h.host).then((result) => ({ result }), (error: unknown) => ({ error }))
+    return { ...outcome, requests: recorder.requests.slice(before), events: h.events }
+  }
+  return { turn, registry, runId }
+}
+
+describe("a bot's tool catalogue on Pi (real pinned Pi child)", () => {
+  it('declares no hidden tool, runs a direct call of one, answers an unknown name from its catalogue, and shows use_tool as the tool it ran', async () => {
+    const { turn, registry, runId } = await world()
+    const { result, requests, events } = await turn([
+      { tool: { name: 'model_list', args: {} } },
+      { tool: { name: 'files_reed', args: {} } },
+      { tool: { name: 'use_tool', args: { tool: 'model_list' } } },
+      { text: 'done' }
+    ] as Step[])
+    expect(result).toMatchObject({ text: 'done' })
+    const hidden = registry.listForTurn(THREAD, runId).filter((tool) => tool.hidden).map((tool) => tool.name)
+    expect(hidden).toContain('model_list')
+    expect(requests).toHaveLength(4)
+    const declared = toolNames(requests[0]!)
+    expect(declared).toEqual(expect.arrayContaining(['tool_catalogue', 'use_tool']))
+    for (const name of hidden) expect(declared).not.toContain(name)
+    for (const request of requests.slice(1)) expect(JSON.stringify(body(request).tools)).toBe(JSON.stringify(body(requests[0]!).tools))
+    // The direct call of a hidden tool ran: neither Pi nor the gate refused it.
+    const [direct] = toolResults(requests[1]!)
+    expect(direct).not.toMatch(/not found|not available in this turn/)
+    const [unknown] = toolResults(requests[2]!).slice(-1)
+    expect(unknown).toMatch(/^You have no tool named files_reed\. The closest: files_read/)
+    expect(unknown).toMatch(/^- threads:/m)
+    expect(unknown).not.toMatch(/^- browser:/m)
+    const titles = events.filter((event) => event.kind === 'tool').map((event) => event.title)
+    expect(titles).toContain('Tool model_list')
+    expect(titles).not.toContain('Tool use_tool')
+  }, 120_000)
+})

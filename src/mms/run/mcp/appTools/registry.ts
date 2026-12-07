@@ -8,7 +8,8 @@ import type { ApprovalTag } from '../../../orchestrator/UserQuestionService'
 import type { AgentToolAccess } from '../../../agents/WorkspaceAccessPolicy'
 import { authorizeDefinitionCall, definitionRefusal, definitionToolGranted, takeAuthorizedCall, withoutTransportFields } from '../../../agentDefinitions/definitionGate'
 import { botMayBeOffered } from '../../../../shared/bots/personal/manifest'
-import { BOT_USE_TOOL } from '../../../../shared/bots/personal/catalogue'
+import { BOT_CATALOGUE_TOOL, BOT_USE_TOOL, botCatalogueGroupOf, botCatalogueIndex, botCoreTool } from '../../../../shared/bots/personal/catalogue'
+import { botAppToolRefusal } from '../../../../shared/bots/personal/walls'
 import { useToolArguments } from '../../../../shared/cuaActivity'
 import { validateToolArguments } from '@earendil-works/pi-ai'
 import {
@@ -22,6 +23,7 @@ import {
   THREAD_MCP_GROUP,
   threadCatalogueGroup,
   threadCatalogueIndex,
+  closestNames,
   threadCoreTool,
   unknownToolAnswer,
   type EntryTool
@@ -230,6 +232,33 @@ export function threadCatalogueTurn(turn: AppToolTurn | undefined, threadId?: st
 }
 
 /**
+ * Whether `turn` is a personal bot's catalogue turn on Pi (docs/plans/bot-context.md §15): its catalogued tools are
+ * registered hidden, and its `use_tool` arguments are repaired as Pi repairs a direct call's. Never a definition's.
+ */
+export function piBotCatalogueTurn(turn: AppToolTurn | undefined, threadId?: string): turn is AppToolTurn & { bot: NonNullable<AppToolTurn['bot']> } {
+  return Boolean(turn?.piTools && turn.bot && !turn.definition && turn.bot.catalogue === 'use_tool' && (threadId === undefined || turn.threadId === threadId))
+}
+
+/** A bot catalogue turn's `use_tool` on Pi: `arguments` may be left out or sent as a JSON string, as a thread's may. */
+export const PI_BOT_USE_TOOL_SCHEMA = {
+  type: 'object',
+  properties: {
+    tool: { type: 'string', description: 'The tool to call, by the name tool_catalogue gives it.' },
+    arguments: { type: ['object', 'string'], description: 'Its arguments, as its schema in tool_catalogue says. Leave out when it takes none.' }
+  },
+  required: ['tool']
+} as const
+
+/** A bot's answer to a name it holds no tool by: the closest names it holds, then its groups (less the switched-off). */
+function botUnknownToolAnswer(name: string, held: readonly string[], off: ReadonlySet<string>): string {
+  const closest = closestNames(name, held)
+  return [
+    `You have no tool named ${name}.${closest.length ? ` The closest: ${closest.join(', ')}.` : ''} Read a group with ${BOT_CATALOGUE_TOOL} {"group": "<id>"} to see its tools.`,
+    botCatalogueIndex(off)
+  ].join('\n')
+}
+
+/**
  * A `use_tool` call of a catalogue turn, unwrapped: the tool it names, its checked arguments and its Pi-facing schema.
  * No schema for a tool the turn may not use now: its call is refused with its reason, never with its schema.
  */
@@ -241,13 +270,18 @@ interface ThreadUseTool {
   schema?: JsonSchema
 }
 
+/** A bot catalogue turn's `use_tool` call, unwrapped (`unwrapBotUseTool`): as `ThreadUseTool`, with its retry key. */
+interface BotUseTool extends ThreadUseTool {
+  clientRequestId?: string
+}
+
 /** A user MCP tool's description as a runtime is sent it. */
 function userMcpDescription(tool: McpToolDescriptor): string {
   return tool.description || `Call ${tool.toolName} on MCP server ${tool.serverName}.`
 }
 
 /** A user MCP tool's input schema as a runtime is sent it: an object schema, or one that takes any object. */
-function userMcpSchema(tool: McpToolDescriptor): JsonSchema {
+function userMcpSchema(tool: Pick<McpToolDescriptor, 'inputSchema'>): JsonSchema {
   return tool.inputSchema && (tool.inputSchema as { type?: unknown }).type === 'object' ? tool.inputSchema : { type: 'object', additionalProperties: true }
 }
 
@@ -473,21 +507,6 @@ function namesThread(text: string, threadId: string): boolean {
 }
 
 /**
- * The tool a `use_tool` call names and its arguments, with the `clientRequestId` a retry gives taken out of them as
- * Mousse's MCP server takes it out of a direct call; or why the call is malformed.
- */
-function useToolCall(args: Record<string, unknown>): { name: string; calledAs: string; args: Record<string, unknown>; clientRequestId?: string } | { refused: string } {
-  const calledAs = typeof args.tool === 'string' ? args.tool.trim().replace(/^mcp__mousse__/, '') : ''
-  if (!calledAs) return { refused: 'use_tool needs tool: the name of a tool from tool_catalogue.' }
-  const given = args.arguments ?? {}
-  if (typeof given !== 'object' || given === null || Array.isArray(given)) return { refused: 'use_tool needs arguments as an object: the arguments of the tool it names.' }
-  const { clientRequestId, ...rest } = given as Record<string, unknown>
-  // An old name is the tool it was renamed to, with the arguments it adds (`canonicalToolCall`), here as for a direct call.
-  const call = canonicalToolCall(calledAs, rest)
-  return { ...call, calledAs, ...(typeof clientRequestId === 'string' && clientRequestId.trim() ? { clientRequestId: clientRequestId.trim() } : {}) }
-}
-
-/**
  * Tool name → schema, access class, availability and handler, for both transports (PR 2 §2): the
  * Mousse MCP server lists and calls through it with a credential's authority, and the pi loop calls
  * it in process with its own. A caller is never re-pointed to another run: an MCP credential acts
@@ -647,6 +666,14 @@ export class ToolRegistry {
     // catalogue's two tools, read-only subagents included (`use_tool` is judged as the tool it names).
     if (threadCatalogueTurn(turn, threadId))
       return [...listed.map((tool) => (threadCoreTool(tool.name) ? plain(tool) : { ...plain(tool), hidden: true as const })), ...THREAD_CATALOGUE_DECLARATIONS.map((tool) => ({ ...tool }))]
+    // A bot's catalogue turn on Pi: its core set declared (its `use_tool` taking arguments as a thread's does), and every
+    // other tool it holds now registered hidden, callable by name without its declaration in any request. A tool it does
+    // not hold (no grant, switched off) is not registered at all.
+    if (piBotCatalogueTurn(turn, threadId)) {
+      const core = listed.map((tool) => (tool.name === BOT_USE_TOOL ? { ...plain(tool), inputSchema: PI_BOT_USE_TOOL_SCHEMA as unknown as JsonSchema } : plain(tool)))
+      const declared = new Set(core.map((tool) => tool.name))
+      return [...core, ...this.botHeld(turn).filter((tool) => !declared.has(tool.name)).map((tool) => ({ ...plain(tool), inputSchema: piFacingSchema(tool.inputSchema), hidden: true as const }))]
+    }
     if (!turn?.definition || turn.threadId !== threadId) return listed.map(plain)
     const { grants, mcpTools } = turn.definition
     return listed
@@ -716,7 +743,8 @@ export class ToolRegistry {
   async userMcpListingForTurn(threadId: string, runId: string | undefined): Promise<UserMcpListing[]> {
     const tools = await this.userMcpForTurn(threadId, runId)
     // A catalogue turn reaches them through `use_tool`: adding a server never changes what its requests declare.
-    const hidden = threadCatalogueTurn(runId ? this.options.turns?.get(runId) : undefined, threadId)
+    const listedTurn = runId ? this.options.turns?.get(runId) : undefined
+    const hidden = threadCatalogueTurn(listedTurn, threadId) || piBotCatalogueTurn(listedTurn, threadId)
     return tools.map((tool) => ({
       name: tool.providerName,
       description: userMcpDescription(tool),
@@ -774,7 +802,8 @@ export class ToolRegistry {
     // A catalogue turn's `use_tool` is the tool it names from here on, so everything below sees that tool: a bot's, or a
     // thread's (`threadUseTool`), which keeps the Pi call id as its retry key.
     const thread = name === BOT_USE_TOOL && threadCatalogueTurn(turn) ? this.threadUseTool(called) : undefined
-    const running = thread ?? (name === BOT_USE_TOOL && turn.bot?.catalogue === 'use_tool' ? this.botUseTool(called) : called)
+    const bot = !thread && name === BOT_USE_TOOL && turn.bot?.catalogue === 'use_tool' ? this.botUseTool(called) : undefined
+    const running = thread ?? bot ?? called
     if ('refused' in running) return running.refused
     const { args, site } = running
     const outcome = await this.dispatch(running.name, running.tool, args, caller, site)
@@ -788,27 +817,112 @@ export class ToolRegistry {
     // A refusal of the tool a thread's `use_tool` named for its arguments keeps its code and text, and adds the schema;
     // so does one of a tool the catalogue turn hides, called directly (a model that remembers one). Added last, so a
     // refusal the shaping above gives (a family page's bad cursor) gets it too.
-    const schema = thread ? ('refused' in thread ? undefined : thread.schema) : this.hiddenToolSchema(calledAs, turn, threadId)
+    const unwrapped = thread ?? bot
+    const schema = unwrapped ? ('refused' in unwrapped ? undefined : unwrapped.schema) : this.hiddenToolSchema(calledAs, turn, threadId)
     return this.reportingLacks(running.name, site, withSchemaOnArgumentRefusal(shaped, schema))
   }
 
   /**
    * The call a bot catalogue turn's `use_tool` makes (docs/plans/bot-context.md §15): the tool it names, with its
-   * arguments, run exactly as if it were called directly, through every check a direct call passes. That is a Mousse
-   * tool the bot may be offered, or one of the owner's MCP tools the turn was offered (no `tool`), which goes through
-   * the same dispatcher (grant, masking, asks first) as its direct call. Its retry key is the `clientRequestId` inside
-   * its arguments, as Mousse's MCP server keys a direct call. Any other name is no tool of the bot's.
+   * arguments, run exactly as if it were called directly, through every check a direct call passes (`unwrapBotUseTool`).
+   * Its retry key is the `clientRequestId` inside its arguments, as Mousse's MCP server keys a direct call; without one,
+   * the call's own.
    */
-  private botUseTool({ args, site }: RunningCall): RunningCall | { refused: ToolOutcome } {
-    const inner = useToolCall(args)
-    if ('refused' in inner) return { refused: refused('invalid_arguments', inner.refused) }
+  private botUseTool({ args, site }: RunningCall): (RunningCall & { schema?: JsonSchema }) | { refused: ToolOutcome } {
+    const inner = this.unwrapBotUseTool(args, site.turn)
+    if ('refused' in inner) return inner
     const at: CallSite = { ...site, calledAs: inner.calledAs, request: inner.clientRequestId ? { ...site.request, toolCallId: `mcp:${inner.clientRequestId}` } : site.request }
-    const named = this.tools.get(inner.name)
-    if (!named && this.options.userMcp && site.turn.bot?.mcpTools?.some((offered) => offered.providerName === inner.name))
-      return { name: inner.name, tool: undefined, args: inner.args, site: at }
-    if (!named || !toolNeeds(named).callable || inner.name === BOT_USE_TOOL || !(named.variants ?? [named]).some((tool) => botMayBeOffered(tool.name)))
-      return { refused: refused('unknown_tool', `You have no tool named ${inner.name}. tool_catalogue lists each group's tools.`) }
-    return { name: inner.name, tool: named, args: inner.args, site: at }
+    return { name: inner.name, tool: inner.tool, args: inner.args, site: at, ...(inner.schema ? { schema: inner.schema } : {}) }
+  }
+
+  /**
+   * A bot catalogue turn's `use_tool` call, unwrapped as both the gate (`resolveCall`) and dispatch (`call`) read it: the
+   * tool it names (a Mousse tool a bot may be offered, an old name being the tool it became, or one of the owner's MCP
+   * tools the turn was offered), its arguments (absent as `{}`; a nested `clientRequestId` taken out as the retry key).
+   * On Pi (`piBotCatalogueTurn`) its `arguments` may also be a JSON string, and they are held to Pi's own check of the
+   * schema `tool_catalogue` shows, which repairs near misses (a number as a string), as for a direct call; a refusal of
+   * them carries that schema. A tool the turn does not hold now skips every argument check: its call is refused with
+   * its reason when it runs, never with its schema. A name it holds no tool by gets the closest names it holds.
+   */
+  private unwrapBotUseTool(raw: Record<string, unknown>, turn: AppToolTurn): BotUseTool | { refused: ToolOutcome } {
+    const pi = piBotCatalogueTurn(turn)
+    const calledAs = typeof raw.tool === 'string' ? raw.tool.trim().replace(/^mcp__mousse__/, '') : ''
+    if (!calledAs) return { refused: refused('invalid_arguments', 'use_tool needs tool: the name of a tool from tool_catalogue.') }
+    if (calledAs === BOT_USE_TOOL) return { refused: refused('invalid_arguments', 'use_tool runs one tool: call the tool you mean with use_tool itself, never inside another use_tool.') }
+    // Off Pi `arguments` is an object, as its schema says; on Pi a JSON string of one is read too.
+    const given = pi || typeof raw.arguments !== 'string' ? useToolArguments(raw.arguments) : { invalid: 'type' as const }
+    const { clientRequestId, ...rest } = 'value' in given ? given.value : {}
+    const key = typeof clientRequestId === 'string' && clientRequestId.trim() ? clientRequestId.trim() : undefined
+    // An old name is the tool it was renamed to, with the arguments it adds (`canonicalToolCall`), here as for a direct call.
+    const canonical = canonicalToolCall(calledAs, rest)
+    const named = this.tools.get(canonical.name)
+    const mcp = !named && this.options.userMcp ? turn.bot?.mcpTools?.find((offered) => offered.providerName === calledAs) : undefined
+    if (!mcp && (!named || !toolNeeds(named).callable || !(named.variants ?? [named]).some((tool) => botMayBeOffered(tool.name))))
+      return { refused: refused('unknown_tool', pi ? this.botUnknownTool(calledAs, turn) : `You have no tool named ${calledAs}. tool_catalogue lists each group's tools.`) }
+    const name = mcp ? calledAs : canonical.name
+    const base = { name, calledAs, tool: mcp ? undefined : named, ...(key ? { clientRequestId: key } : {}) }
+    if (!pi) {
+      if ('invalid' in given) return { refused: refused('invalid_arguments', 'use_tool needs arguments as an object: the arguments of the tool it names.') }
+      return { ...base, args: canonical.args }
+    }
+    // The grant first: a tool the turn does not hold runs into its refusal, whatever its arguments.
+    const held = mcp ? undefined : this.botHeld(turn).find((tool) => tool.name === name)
+    if (!mcp && !held) return { ...base, args: canonical.args }
+    const schema = held ? piFacingSchema(held.inputSchema) : userMcpSchema(mcp!)
+    if ('invalid' in given)
+      return { refused: refused('invalid_arguments', `${given.invalid === 'json' ? `The arguments of ${calledAs} are not valid JSON.` : `The arguments of ${calledAs} must be an object.`} ${argumentsLine(schema)}`) }
+    try {
+      const checked = validateToolArguments({ name, description: '', parameters: schema as never }, { type: 'toolCall', id: 'use_tool', name, arguments: canonical.args as never }) as Record<string, unknown>
+      return { ...base, args: checked, schema }
+    } catch (error) {
+      return { refused: refused('invalid_arguments', `${error instanceof Error ? error.message : String(error)}\n${argumentsLine(schema)}`) }
+    }
+  }
+
+  /**
+   * The app tools a bot's turn holds now, as its thread reads them (`asBotListed`): every tool its thread would list
+   * without the catalogue that dispatch would not refuse before any argument (`heldBeforeArguments`). None off a bot's turn.
+   */
+  private botHeld(turn: AppToolTurn): MousseTool[] {
+    const bot = this.botListing(turn.threadId)
+    if (!bot.botRole || !turn.bot) return []
+    const listing: ToolListing = { threadId: turn.threadId, readOnly: this.options.readOnlyThread?.(turn.threadId) === true, ...bot, botTurnTools: turn.bot.appTools }
+    const inputs = this.authorityInputs(turn)
+    return this.listFor(listing).filter((tool) => heldBeforeArguments(tool, turn, inputs)).map((tool) => this.asBotListed(tool, listing, turn))
+  }
+
+  /** A bot's answer to a tool name it holds nothing by (`botUnknownToolAnswer`): its held tools, its MCP tools, its groups. */
+  private botUnknownTool(name: string, turn: AppToolTurn): string {
+    const held = [...this.botHeld(turn).map((tool) => tool.name), ...(turn.bot?.mcpTools ?? []).map((tool) => tool.providerName)]
+    return botUnknownToolAnswer(name, held, turn.bot?.catalogueOff?.() ?? new Set())
+  }
+
+  /**
+   * `tool_catalogue {"tool": ...}` on a bot's turn: one tool it holds now by name, with its description, its schema (as
+   * Pi's model reads it on Pi) and how to call it here. A tool it does not hold gets why, or, when its group is switched
+   * off or no such tool is the bot's, the closest names it holds and its groups: never a schema.
+   */
+  botToolEntry(asked: string, turn: AppToolTurn): string {
+    const pi = piBotCatalogueTurn(turn)
+    const shape = (schema: JsonSchema): JsonSchema => (pi ? piFacingSchema(schema) : schema)
+    const useTool = turn.bot?.catalogue === 'use_tool'
+    const one = asked.trim().replace(/^mcp__mousse(?:-relay)?__/, '')
+    const name = canonicalToolName(one)
+    const tool = this.botHeld(turn).find((held) => held.name === name)
+    if (tool) return [`# ${tool.name}`, tool.description, argumentsLine(shape(tool.inputSchema)), '', useTool ? `Call it with ${BOT_USE_TOOL} {"tool": "${tool.name}", "arguments": {...}}.` : `Load it with ToolSearch ("select:mcp__mousse__${tool.name}"), then call it by name.`].join('\n')
+    const mcp = turn.bot?.mcpTools?.find((held) => held.providerName === one || held.name === one)
+    if (mcp) {
+      const called = useTool ? mcp.providerName : mcp.name
+      return [`# ${called}`, `A tool of your owner's MCP server ${mcp.serverName}.`, mcp.description || `Call ${mcp.tool} on MCP server ${mcp.serverName}.`, argumentsLine(userMcpSchema(mcp)), '', useTool ? `Call it with ${BOT_USE_TOOL} {"tool": "${called}", "arguments": {...}}.` : `Load it with ToolSearch ("select:mcp__mousse-relay__${called}"), then call it by name.`].join('\n')
+    }
+    const registered = this.tools.get(name)
+    const group = botCatalogueGroupOf(name)
+    const off = turn.bot?.catalogueOff?.() ?? new Set<string>()
+    if (turn.bot && registered && botMayBeOffered(name) && !(group && off.has(group))) {
+      const why = botAppToolRefusal(turn.bot, name, {})
+      return `${name} is not yours on this turn${why ? `: ${why}` : '.'}${group ? ` Read its group with ${BOT_CATALOGUE_TOOL} {"group": "${group}"} for how to get it.` : ''}`
+    }
+    return this.botUnknownTool(one, turn)
   }
 
   /** A catalogue turn's `use_tool` as the call of the tool it names (`unwrapThreadUseTool`), under the same retry key. */
@@ -861,6 +975,12 @@ export class ToolRegistry {
    * direct call's argument refusal adds it, as a `use_tool` call's does.
    */
   private hiddenToolSchema(calledAs: string, turn: AppToolTurn | undefined, threadId: string): JsonSchema | undefined {
+    // A bot's catalogue turn on Pi: a tool it holds now, never one without its grant or switched off.
+    if (piBotCatalogueTurn(turn, threadId)) {
+      const name = canonicalToolName(calledAs)
+      const held = botCoreTool(name) ? undefined : this.botHeld(turn).find((tool) => tool.name === name)
+      return held ? piFacingSchema(held.inputSchema) : undefined
+    }
     if (!threadCatalogueTurn(turn, threadId)) return undefined
     const name = canonicalToolName(calledAs)
     if (threadCoreTool(name)) return undefined
@@ -935,6 +1055,7 @@ export class ToolRegistry {
    */
   catalogueAnswer(name: string, kind: 'unknown' | 'arguments', at: { threadId: string; runId: string }): string | undefined {
     const turn = this.options.turns?.get(at.runId)
+    if (piBotCatalogueTurn(turn, at.threadId)) return this.botCatalogueAnswer(name, kind, turn)
     if (!threadCatalogueTurn(turn, at.threadId)) return undefined
     if (kind === 'unknown') return unknownToolAnswer(name, this.catalogueNames(turn))
     if (threadCoreTool(name)) return undefined
@@ -946,6 +1067,20 @@ export class ToolRegistry {
     }
     const mcp = this.offeredUserMcpOf(turn).find((offered) => offered.providerName === name)
     return mcp ? `The arguments do not match ${name}'s schema. ${argumentsLine(userMcpSchema(mcp))}` : undefined
+  }
+
+  /**
+   * `catalogueAnswer` on a bot's catalogue turn on Pi: an unknown name gets the closest names it holds and its groups
+   * (less the switched-off); a hidden tool it holds, its schema; a tool it does not hold, why not, never its schema.
+   */
+  private botCatalogueAnswer(name: string, kind: 'unknown' | 'arguments', turn: AppToolTurn): string | undefined {
+    if (kind === 'unknown') return this.botUnknownTool(name, turn)
+    if (botCoreTool(name)) return undefined
+    const tool = this.botHeld(turn).find((held) => held.name === name)
+    if (tool) return `The arguments do not match ${name}'s schema. ${argumentsLine(piFacingSchema(tool.inputSchema))}`
+    const mcp = turn.bot?.mcpTools?.find((held) => held.providerName === name)
+    if (mcp) return `The arguments do not match ${name}'s schema. ${argumentsLine(userMcpSchema(mcp))}`
+    return undefined
   }
 
   /** `call` once the call is admitted and names the tool that runs: a user MCP tool (no `tool`), or an app tool. */
@@ -1106,6 +1241,14 @@ export class ToolRegistry {
         if ('refused' in inner) return inner
         const resolved = this.resolveDirect(inner.calledAs, { ...inner.args, ...(rawArgs.clientRequestId !== undefined ? { clientRequestId: rawArgs.clientRequestId } : {}) }, at)
         // A refusal of its arguments here (a variant's or an address's) adds the schema, as one at dispatch does.
+        return 'refused' in resolved ? { refused: withSchemaOnArgumentRefusal(resolved.refused, inner.schema) } : { ...resolved, via: BOT_USE_TOOL }
+      }
+      // A bot's catalogue turn on Pi: judged as the tool it names, unwrapped as dispatch unwraps it, keyed as it keys it.
+      if (piBotCatalogueTurn(turn, at.threadId)) {
+        const inner = this.unwrapBotUseTool(rawArgs, turn)
+        if ('refused' in inner) return inner
+        const key = inner.clientRequestId ?? rawArgs.clientRequestId
+        const resolved = this.resolveDirect(inner.calledAs, { ...inner.args, ...(key !== undefined ? { clientRequestId: key } : {}) }, at)
         return 'refused' in resolved ? { refused: withSchemaOnArgumentRefusal(resolved.refused, inner.schema) } : { ...resolved, via: BOT_USE_TOOL }
       }
     }

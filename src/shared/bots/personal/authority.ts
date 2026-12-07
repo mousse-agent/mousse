@@ -388,6 +388,11 @@ export interface BotAuthority {
    */
   catalogue?: 'search' | 'use_tool'
   /**
+   * The catalogue groups whose power the owner switched off for this bot (`browser`, `threads`, ...), read now: an
+   * answer that lists the groups leaves them out, as the system text does. Absent: none.
+   */
+  catalogueOff?(): ReadonlySet<string>
+  /**
    * Why the turn may not use the app tool `tool` now (its grant was removed or replaced, this computer switched it off,
    * the activation ended), decided without asking anyone or showing a chip; undefined while it may. For a call that
    * waited (`thread_wait`), checked again before it returns anything.
