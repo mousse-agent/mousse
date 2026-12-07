@@ -63,6 +63,11 @@ export interface PiTurnTool {
   parameters: Record<string, unknown>
   /** `delegation` tools register with `executionMode: 'sequential'`. */
   class: 'read' | 'mutation' | 'delegation'
+  /**
+   * A catalogue turn's catalogued tool (docs/plans/local-tool-catalogue.md): registered and active, so a direct call of
+   * it runs, but its declaration is left out of every request (`use_tool`'s `prepareLoadout`).
+   */
+  hidden?: true
 }
 
 /** `/pi/turn`, fetched at `before_agent_start`. */
@@ -82,6 +87,11 @@ export interface PiTurnResponse {
   catalogRevision: number
   /** A bot's turn: how its `bash` runs (its command sandbox, read for the turn). Absent: not a bot's turn. */
   commandSandbox?: PiCommandSandbox
+  /**
+   * The thread's tool catalogue is on: `use_tool` hides the catalogued tools' declarations, runs one call at a time, and
+   * a call Pi refuses before the gate is charged (`/pi/charge`) and its text answered by the catalogue.
+   */
+  catalogue?: true
 }
 
 /**
@@ -110,10 +120,29 @@ export interface PiGateRequest {
 }
 
 /**
+ * `quiesce`: the call is a delegation (a `use_tool` of one, judged as the tool it names): the tool waits on `/pi/quiesce`
+ * before it runs, as a delegation tool does.
  * `input`: arguments the call must run with instead of its own (a read-only child's path, resolved
  * the way Pi resolves it and checked); the extension applies them before the tool runs.
  */
-export type PiGateResponse = { allow: true; input?: Record<string, unknown> } | { allow: false; reason: string }
+export type PiGateResponse = { allow: true; input?: Record<string, unknown>; quiesce?: true } | { allow: false; reason: string }
+
+/**
+ * `/pi/charge`, on a catalogue turn: a call Pi refused before the gate saw it (an unknown name, arguments that failed
+ * its check or did not parse, a call of a message cut by the output limit), charged once to the run's tool-call limit
+ * from Pi's `tool_execution_end`, which Pi awaits before it prepares the next call of the batch. `error` is Pi's text.
+ */
+export interface PiChargeRequest {
+  attemptToken: string
+  toolCallId: string
+  toolName: string
+  error: string
+}
+
+/** `rewrite`: the text the call's result gets instead of Pi's (the catalogue's answer); absent, Pi's stays. */
+export interface PiChargeResponse {
+  rewrite?: string
+}
 
 /**
  * `/pi/request`, before every model request the guarded wrapper lets through (agent requests,

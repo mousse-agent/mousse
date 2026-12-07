@@ -197,13 +197,16 @@ export function piRpcProfileOptions(inputs: PiProfileInputs): PiRpcDriverOptions
             name: tool.name,
             description: tool.description,
             inputSchema: piModelSchema(tool.inputSchema as Record<string, unknown>),
-            class: tool.class
+            class: tool.class,
+            ...(tool.hidden ? { hidden: true as const } : {})
           })),
           userMcpTools: async (threadId: string, runId?: string): Promise<PiMousseTool[]> => ((await inputs.registry!().userMcpListingForTurn?.(threadId, runId)) ?? []).map((tool) => ({
             name: tool.name,
             description: tool.description,
             inputSchema: tool.inputSchema as Record<string, unknown>,
-            class: tool.class
+            class: tool.class,
+            ...(tool.hidden ? { hidden: true as const } : {}),
+            ...(tool.server ? { server: tool.server } : {})
           }))
         }
       : {})

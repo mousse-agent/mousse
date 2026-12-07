@@ -422,7 +422,12 @@ export interface ToolHost {
    * A Mousse tool call as the registry will run it (`ToolRegistry.resolveCall`): its canonical name, the variant it is
    * and the arguments it runs with, or the refusal it gets. A runtime's gate judges that call, never the raw one.
    */
-  resolveAppCall?: (name: string, args: Record<string, unknown>) => { name: string; variant: string; args: Record<string, unknown> } | { refused: { text: string } }
+  resolveAppCall?: (name: string, args: Record<string, unknown>) => { name: string; variant: string; args: Record<string, unknown>; via?: 'use_tool' } | { refused: { text: string } }
+  /**
+   * A catalogue turn (`TurnBridge.threadCatalogue`): what the model is told instead of the runtime's own text when the
+   * runtime refused a call before its gate (`ToolRegistry.catalogueAnswer`), or undefined to keep the runtime's text.
+   */
+  catalogueAnswer?: (name: string, kind: 'unknown' | 'arguments') => string | undefined
   /**
    * What hides the secrets the thread may use (and ones removed while it runs), read at each tool result: a runtime that
    * runs its own tools masks their results with it before its model sees them or its session file keeps them.
