@@ -10,6 +10,7 @@ import { withoutWebhookData } from '../../../scheduled/promptPlaceholders'
 import type { SkillsRegistry } from '../../../integrations/skills/SkillsRegistry'
 import type { ModeRegistry } from '../../../modes/ModeRegistry'
 import { mousseOrchestrationInstructions } from '../instructions'
+import { threadCatalogueInstructions } from './threadCatalogue'
 import { normalizeSkillName } from './skills'
 import { truncateForModel, type ModeFacts } from './types'
 
@@ -190,7 +191,10 @@ export const LAST_REPLY_SESSION_INSTRUCTION = 'Your last reply of a turn is the 
  * text: the last-reply sentence, Mousse's tool guidance when its MCP server is attached (with one sentence for the
  * MCP relay when that is attached too), and the applet guidance when applets are on.
  */
-export function sessionInstructions(input: { mcp: boolean; relay?: boolean; appletGuidance?: string }): string {
+export function sessionInstructions(input: { mcp: boolean; relay?: boolean; appletGuidance?: string; threadCatalogue?: boolean }): string {
+  // A catalogue turn (`threadCatalogue.ts`): the catalogue's base text, whose groups carry the rest, the applet guide
+  // included. The relay is never attached on Pi, which proxies the person's MCP servers itself.
+  if (input.mcp && input.threadCatalogue) return [LAST_REPLY_SESSION_INSTRUCTION, threadCatalogueInstructions()].join('\n\n')
   return [
     LAST_REPLY_SESSION_INSTRUCTION,
     ...(input.mcp ? [mousseOrchestrationInstructions()] : []),
@@ -214,6 +218,11 @@ export function turnPreamble(input: {
   modePrompt?: string
   appletCatalogue?: string
   usableTools?: string[]
+  /**
+   * A catalogue turn: the groups with a tool usable now, named after the core tools of `usableTools`
+   * (`threadCatalogueUsable`). Absent: every usable tool is in `usableTools`.
+   */
+  usableGroups?: string[]
   /** What already runs for the turn's folder (`runningNote`); empty or absent: nothing runs, and no section. */
   running?: string
 }): string {
@@ -223,6 +232,9 @@ export function turnPreamble(input: {
   if (input.modePrompt?.trim()) sections.push(`## Mode\n${input.modePrompt.trim()}`)
   if (input.appletCatalogue?.trim()) sections.push(`## Applets${input.appletCatalogue}`)
   if (input.running?.trim()) sections.push(`## Running now\n${input.running.trim()}`)
-  if (input.usableTools) sections.push(`## Mousse tools this turn\n${input.usableTools.length ? `Usable now: ${input.usableTools.join(', ')}.` : 'None of Mousse\'s tools are usable this turn.'}`)
+  if (input.usableTools && input.usableGroups) {
+    const groups = input.usableGroups.length ? ` Groups with tools usable now: ${input.usableGroups.join(', ')}.` : ''
+    sections.push(`## Mousse tools this turn\n${input.usableTools.length ? `Usable now: ${input.usableTools.join(', ')}.` : 'None of the tools you see are usable this turn.'}${groups}`)
+  } else if (input.usableTools) sections.push(`## Mousse tools this turn\n${input.usableTools.length ? `Usable now: ${input.usableTools.join(', ')}.` : 'None of Mousse\'s tools are usable this turn.'}`)
   return sections.join('\n\n')
 }

@@ -472,6 +472,11 @@ export interface TurnBridge {
   userMcp: 'native' | 'proxy'
   /** Answers the runtime's permission requests for this turn (the thread's questions). */
   permission?: PermissionPrompter
+  /**
+   * The thread's tool catalogue is on (`AppToolTurn.threadCatalogue`, docs/plans/local-tool-catalogue.md): a runtime that
+   * takes its tools per turn (Pi) declares the core set only, and charges and answers the calls it refuses itself.
+   */
+  threadCatalogue?: true
 }
 
 export interface AdapterHost {

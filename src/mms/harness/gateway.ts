@@ -679,6 +679,8 @@ export interface TurnAppContext {
    * runtime, whether the relay is on. Absent: no relay (a bot or definition turn, or no catalogue).
    */
   relay?: { revision: string; runtimes: Partial<Record<McpRelayRuntime, boolean>> }
+  /** The thread's tool catalogue is on for the turn (`AppToolTurn.threadCatalogue`); the runtime's bridge carries it. */
+  threadCatalogue?: true
 }
 
 export interface TurnHandle {
@@ -2452,6 +2454,7 @@ export class Harness implements HarnessGateway {
         ...(app.skillsSnapshot ? { skillsSnapshot: app.skillsSnapshot } : {}),
         ...(binding.policy.tools ? { toolPolicy: binding.policy.tools } : {}),
         userMcp: record.driver.userMcp ?? 'native',
+        ...(app.threadCatalogue ? { threadCatalogue: true as const } : {}),
         // `never`: nobody answers, so every permission request is denied without asking.
         permission: binding.policy.approvals === 'never' ? refusingPrompter() : questionsPrompter(this.options.questions)
       },
