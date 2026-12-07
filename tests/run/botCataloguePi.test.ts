@@ -17,7 +17,7 @@ import { botManifestDigest, compileBotThread, type CompileInput } from '../../sr
 import { AppToolTurns, createAppToolRegistry, type AppToolHost, type AppToolTurn, type BotAppToolDeps, type McpCallRequest } from '../../src/mms/run/mcp/appTools'
 import type { BotMcpTool } from '../../src/shared/bots/personal/authority'
 import { BROWSER_AUTOMATION_TOOLS } from '../../src/shared/browser/automation'
-import { botStarterManifest } from '../../src/shared/bots/personal/manifest'
+import { BOT_THREADS_PERMISSION, botStarterManifest } from '../../src/shared/bots/personal/manifest'
 import { appTurn, fakeAppToolHost } from './appToolsFixture'
 import { delegationFixture } from './delegationFixture'
 import { NO_FILE_SCOPE } from '../../src/mms/bots/files/BotFileAccess'
@@ -43,13 +43,14 @@ afterEach(() => {
   for (const dispose of disposers.splice(0)) dispose()
 })
 
-async function world(opts: { pi?: boolean; off?: string[]; stillHolds?: (tool: string) => string | undefined } = {}) {
+async function world(opts: { pi?: boolean; off?: string[]; stillHolds?: (tool: string) => string | undefined; threads?: boolean } = {}) {
   const starter = botStarterManifest()
+  const grant = opts.threads ? { ...starter, appTools: [...starter.appTools, BOT_THREADS_PERMISSION] } : starter
   const scratch = join(base, 'scratch', Math.random().toString(36).slice(2))
   mkdirSync(scratch, { recursive: true })
   const compiled = compileBotThread({
-    grant: starter, digest: botManifestDigest(starter), thread: {}, scratch, profileHome: base,
-    nativeNames: (tools) => ({ ok: true, names: [...tools] }), remaining: { deadlineMs: 600_000 }, botTools: JOB
+    grant, digest: botManifestDigest(grant), thread: {}, scratch, profileHome: base,
+    nativeNames: (tools) => ({ ok: true, names: [...tools] }), remaining: { deadlineMs: 600_000 }, botTools: opts.threads ? { ...JOB, threads: 'all' } : JOB
   })
   if (!compiled.ok) throw new Error(compiled.error.message)
   const fx = delegationFixture({ profileHome: mkdtempSync(join(base, 'profile-')) })
@@ -216,5 +217,18 @@ describe('what a bot holds is read live, not from its turn\'s start', () => {
     const text = (await w.call('tool_catalogue', { tool: 'no_such_tool' })).text
     expect(text).not.toMatch(/^- commands:/m)
     expect(text).toMatch(/^- threads:/m)
+  })
+})
+
+describe('a tool with variants is held while any variant is', () => {
+  const hidden = (w: Awaited<ReturnType<typeof world>>) => w.listed().filter((tool) => tool.hidden).map((tool) => tool.name)
+  it('a bot holding only approval_respond keeps request_answer; with every variant revoked it loses it', async () => {
+    const others = ['request_answer', 'answer_subagent', 'question_answer']
+    const kept = await world({ threads: true, stillHolds: (tool) => (others.includes(tool) ? 'not held' : undefined) })
+    expect(hidden(kept)).toContain('request_answer')
+    expect((await kept.call('tool_catalogue', { tool: 'request_answer' })).text).toContain('Arguments: {')
+    const lost = await world({ threads: true, stillHolds: (tool) => ([...others, 'approval_respond'].includes(tool) ? 'revoked' : undefined) })
+    expect(hidden(lost)).not.toContain('request_answer')
+    expect((await lost.call('tool_catalogue', { tool: 'request_answer' })).text).not.toContain('Arguments:')
   })
 })

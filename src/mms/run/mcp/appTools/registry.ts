@@ -895,7 +895,9 @@ export class ToolRegistry {
       const group = botCatalogueGroupOf(name)
       return !(group && off.has(group)) && turn.bot?.stillHolds?.(name) === undefined
     }
-    return this.listFor(listing).filter((tool) => heldBeforeArguments(tool, turn, inputs) && live(tool.name)).map((tool) => this.asBotListed(tool, listing, turn))
+    // A tool with variants (`request_answer`, whose `approval_respond` a bot holds) is held while any of them is.
+    const liveTool = (tool: MousseTool): boolean => (tool.variants ? tool.variants.some(liveTool) : live(tool.name))
+    return this.listFor(listing).filter((tool) => heldBeforeArguments(tool, turn, inputs) && liveTool(tool)).map((tool) => this.asBotListed(tool, listing, turn))
   }
 
   /** A bot's answer to a tool name it holds nothing by (`botUnknownToolAnswer`): its held tools, its MCP tools, its groups. */
