@@ -1385,7 +1385,11 @@ export class PiRpcEngine implements ProviderAdapter {
     const tools: PiTurnTool[] = chatOnly ? [] : turn.tools.map((tool) => ({ name: tool.name, description: tool.description, parameters: tool.inputSchema, class: tool.class, ...(catalogue && tool.hidden ? { hidden: true as const } : {}) }))
     // An agent definition's system prompt (with its granted skills, as the loop sends them) replaces
     // Pi's as written: none of Mousse's chat instructions (orchestration, applets) is added.
-    const instructions = turn.input.instructions?.placement === 'replace' ? turn.input.instructions.text : undefined
+    const definitionPrompt = turn.input.instructions?.placement === 'replace' ? turn.input.instructions.text : undefined
+    // A bot's turn (not an agent definition's) runs on its own instructions alone: Pi's coding-agent prompt (its docs,
+    // "operating inside pi") contradicts them and costs every turn. Empty instructions keep Pi's prompt.
+    const botText = turn.host.bot && !turn.host.definition && definitionPrompt === undefined ? bridgeTexts(turn).sessionInstructions : ''
+    const instructions = definitionPrompt ?? (botText ? botText : undefined)
     return {
       attemptToken: turn.attemptToken,
       sessionInstructions: instructions === undefined ? bridgeTexts(turn).sessionInstructions : '',

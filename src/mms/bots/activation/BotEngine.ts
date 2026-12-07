@@ -568,7 +568,7 @@ export interface BotEngineHost {
    * The Mousse tools the runtime of the run `runId` on `threadId` is offered now: how many, and the characters of their
    * names, descriptions and schemas (`bot_turn_usage`). A measurement; undefined when unknown.
    */
-  toolList?(threadId: string, runId: string): { count: number; chars: number } | undefined
+  toolList?(threadId: string, runId: string, instanceId?: string): { count: number; chars: number } | undefined
   /** Archives a thread (#681): a deleted bot's threads, kept 30 days before the purge. */
   archiveThread?(threadId: string): Promise<unknown> | void
   /**
@@ -4120,7 +4120,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       row, n: dispatch.n, fresh: dispatch.kind === 'start' && (cleared || row.lane !== 'chat'), contextGen: epoch?.id ?? row.id, prompt,
       ...(told.instructions ? { instructions: told.instructions } : {}), ...(preamble ? { preamble } : {})
     }, {
-      store: this.store, now: () => this.now(), ...(this.host.toolList ? { tools: () => this.host.toolList!(payload.threadId, payload.runId) } : {}),
+      store: this.store, now: () => this.now(), ...(this.host.toolList ? { tools: () => this.host.toolList!(payload.threadId, payload.runId, selection.instanceId) } : {}),
       mirror: accounting.mirror
     })
     // Where the reply's time goes, marked from here on the bot's thread (`turnTiming`).

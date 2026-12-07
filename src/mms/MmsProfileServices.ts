@@ -221,6 +221,7 @@ import { schedulePlaceSweep } from './harness/oneShot/sweep'
 import { sweepLegacyGrokOneShots } from './harness/grok/legacyOneShots'
 import { ANTIGRAVITY_LEFTOVER_RULES, sweepLegacyAntigravityOneShots } from './harness/acp/presets/antigravity/oneShotGuards'
 import { botDigestOneShot, botNameOneShot } from './bots/botOneShots'
+import { meterToolList } from './bots/activation/toolListMeter'
 
 const STORAGE_LIFECYCLE_METHODS = new Set([
   'threads.delete'
@@ -1075,10 +1076,11 @@ export class MmsProfileServices {
       activity: botActivity,
       clearContext: (threadId) => this.orchestrator.clearConversationContext(threadId),
       // A turn's Mousse tools as its runtime lists them (`bot_turn_usage`): how many, and their characters.
-      toolList: (threadId, runId) => {
-        const tools = this.orchestrator.mcpToolRegistry().listForTurn(threadId, runId)
-        return { count: tools.length, chars: tools.reduce((sum, tool) => sum + tool.name.length + tool.description.length + JSON.stringify(tool.inputSchema ?? {}).length, 0) }
-      },
+      // Hidden (catalogued) tools are never declared; Pi declares each schema without `clientRequestId` (`piModelSchema`).
+      toolList: (threadId, runId, instanceId) => meterToolList(
+        this.orchestrator.mcpToolRegistry().listForTurn(threadId, runId),
+        instanceId !== undefined && this.providerInstances.get(instanceId)?.driver === 'pi'
+      ),
       // Bot chat epochs (docs/plans/bot-context.md §14) run where the runtime resumes the thread's own session: Claude
       // Code and Codex. Pi's bot process is made for each turn and seeds a new session from the transcript, which holds
       // none of the packs, so its chat starts every turn from a cleared context, as before.
