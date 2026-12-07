@@ -128,6 +128,23 @@ describe('a thread\'s tool catalogue in the registry', () => {
     }
   })
 
+  it('an argument refusal the gate gives (a variant\'s) carries the schema too, as one at dispatch does', async () => {
+    const { registry, run, call } = await setup()
+    const at = { threadId: 'parent', runId: run.runId }
+    const both = { kind: 'subagent', title: 'Surveyor', message: 'Survey it', prompt: 'Survey it' }
+    const gate = registry.resolveCall('use_tool', { tool: 'thread_create', arguments: both, clientRequestId: 'pi-7' }, at)
+    expect(gate).toHaveProperty('refused')
+    const refusal = refusalOf((gate as { refused: { text: string; isError: true } }).refused)
+    expect(refusal?.refused.code).toBe('invalid_arguments')
+    expect(refusal?.message).toMatch(/^Give the task once, as message \(prompt is its older name\)\. Arguments: \{"type":"object"/)
+    expect(refusal?.message).not.toMatch(/clientRequestId/)
+    // Dispatch refuses the same call with the same text.
+    expect((await call('use_tool', { tool: 'thread_create', arguments: both })).refusal?.message).toBe(refusal?.message)
+    // A direct call's refusal at the gate is as before: no schema added.
+    const direct = registry.resolveCall('thread_create', { ...both, clientRequestId: 'pi-8' }, at)
+    expect(refusalOf((direct as { refused: { text: string; isError: true } }).refused)?.message).toBe('Give the task once, as message (prompt is its older name).')
+  })
+
   it('an approval through use_tool names the tool it runs', async () => {
     const askApproval = vi.fn(async () => ({ permission: 'reject' }))
     const { call } = await setup({ askApproval })

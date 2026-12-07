@@ -250,6 +250,14 @@ function userMcpSchema(tool: McpToolDescriptor): JsonSchema {
   return tool.inputSchema && (tool.inputSchema as { type?: unknown }).type === 'object' ? tool.inputSchema : { type: 'object', additionalProperties: true }
 }
 
+/**
+ * A catalogue `use_tool` call's outcome: a refusal of its arguments (`invalid_arguments`) with the schema of the tool it
+ * named added (`withArguments`), when the turn may use that tool; any other outcome as it is.
+ */
+function withSchemaOnArgumentRefusal(outcome: ToolOutcome, schema: JsonSchema | undefined): ToolOutcome {
+  return schema && outcome.isError && readRefusal(outcome.text)?.code === 'invalid_arguments' ? withArguments(outcome, schema) : outcome
+}
+
 /** A refusal's text with the tool's arguments added to its message, keeping its code and everything else. */
 function withArguments(outcome: ToolOutcome, schema: JsonSchema): ToolOutcome {
   try {
@@ -770,8 +778,7 @@ export class ToolRegistry {
     const { args, site } = running
     const dispatched = await this.dispatch(running.name, running.tool, args, caller, site)
     // A refusal of the tool a thread's `use_tool` named for its arguments keeps its code and text, and adds the schema.
-    const schema = thread && !('refused' in thread) ? thread.schema : undefined
-    const outcome = schema && dispatched.isError && readRefusal(dispatched.text)?.code === 'invalid_arguments' ? withArguments(dispatched, schema) : dispatched
+    const outcome = withSchemaOnArgumentRefusal(dispatched, thread && !('refused' in thread) ? thread.schema : undefined)
     // `thread_list scope: family` lists the family, with paging; called by its old name `list_subagents`, it returns
     // that tool's rows as it always did. A bot's own work list (`scope: bot_work`, `work_list`) is never paged here.
     const family = running.name === 'thread_list' && args.scope === 'family' && site.calledAs !== 'list_subagents' && !outcome.isError ? this.options.addresses?.family?.(caller.threadId) : undefined
@@ -1080,7 +1087,8 @@ export class ToolRegistry {
         const inner = this.unwrapThreadUseTool(rawArgs, turn)
         if ('refused' in inner) return inner
         const resolved = this.resolveCall(inner.calledAs, { ...inner.args, ...(rawArgs.clientRequestId !== undefined ? { clientRequestId: rawArgs.clientRequestId } : {}) }, at)
-        return 'refused' in resolved ? resolved : { ...resolved, via: BOT_USE_TOOL }
+        // A refusal of its arguments here (a variant's or an address's) adds the schema, as one at dispatch does.
+        return 'refused' in resolved ? { refused: withSchemaOnArgumentRefusal(resolved.refused, inner.schema) } : { ...resolved, via: BOT_USE_TOOL }
       }
     }
     const { clientRequestId, ...given } = rawArgs
