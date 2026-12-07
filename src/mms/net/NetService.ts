@@ -5193,19 +5193,29 @@ export class NetService {
     }
   }
   /**
-   * What the account's authority recorded `node` is: its own record on the authority, else what the authority last
-   * told this computer (`AuthorityNodeKinds`). Undefined when neither knows.
+   * What the device that keeps the list now (the signed roster's authority) recorded `node` is: this computer's own
+   * record while it is that device, else what that device last told this one (`AuthorityNodeKinds`). A record kept from
+   * when this computer was the authority, or an answer from an earlier authority, is never read. Undefined when the
+   * current authority's record is not known here.
    */
   recordedNodeKind(node: NodeId): NodeKind | undefined {
     const rt = this.state
     if (!rt) return undefined
     try {
-      const own = rt.enrollment.nodeKind(node)
-      if (own || rt.identity.self()?.isAuthority) return own
-      return rt.nodeKinds.kind(node)
+      const self = rt.identity.self()
+      const authority = this.authorityNodeNow(rt)
+      if (!self || !authority) return undefined
+      if (authority === self.node) return rt.enrollment.nodeKind(node)
+      return rt.nodeKinds.kind(node, authority)
     } catch {
       return undefined
     }
+  }
+  /** Whether this computer knows what devices are only from the authority's answers (it does not keep the list). */
+  learnsNodeKinds(): boolean {
+    const rt = this.state
+    const self = rt?.identity.self()
+    return !!rt && !!self && this.authorityNodeNow(rt) !== self.node
   }
   /** Hears each new answer from the authority (`refreshNodeKinds`) that changed what this computer knows. */
   onNodeKindsChanged(listener: () => void): () => void {

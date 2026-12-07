@@ -48,10 +48,11 @@ export class AuthorityNodeKinds {
     private readonly clock: Pick<Clock, 'now'>
   ) {}
 
-  kind(node: NodeId | string): NodeKind | undefined {
-    const row = this.db.database.prepare('SELECT kind FROM net_authority_node_kinds WHERE node=?').get(node) as
-      | { kind: NodeKind }
-      | undefined
+  /** What `authority` said `node` is; an answer from any other device (an authority before a transfer) is not read. */
+  kind(node: NodeId | string, authority: NodeId): NodeKind | undefined {
+    const row = this.db.database
+      .prepare('SELECT kind FROM net_authority_node_kinds WHERE node=? AND authority=?')
+      .get(node, authority) as { kind: NodeKind } | undefined
     return row?.kind
   }
 
