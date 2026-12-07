@@ -206,6 +206,29 @@ export function piGuidance(text: string): string {
   return out
 }
 
+/**
+ * The words about `clientRequestId` in Mousse tools' descriptions, as a Pi thread's lookup shows them: each with what
+ * stays. A retry under a fresh Pi call id is a new call, so a description that told the model to reuse a key would
+ * promise a guard Pi's calls do not have (`thread_create` would start a second thread). Every catalogued tool's
+ * description is checked for the word (`threadCatalogueRegistry.test.ts`), so a new one is added here.
+ */
+const PI_DESCRIPTION_DROPPED: ReadonlyArray<readonly [string, string]> = [
+  [' Pass a clientRequestId and reuse it to retry: the same thread comes back, never a second one, and a first message that was not sent is sent.', ''],
+  [': call again with the same clientRequestId, which continues the same launch and never sends twice)', ')'],
+  [' After delivery, a fresh clientRequestId sends the same text again. Reuse the earlier clientRequestId to get its result.', ''],
+  [' (the same clientRequestId never starts it twice, under any name, and Mousse sends you the result without notify)', ' (Mousse sends you the result without notify)'],
+  [' (call again with the same clientRequestId: it is never sent twice)', ''],
+  [' (call again with the same clientRequestId to get its first answer; it never acts twice)', ''],
+  [', or a retry with the same clientRequestId,', '']
+]
+
+/** A Mousse tool's description as a Pi thread's lookup shows it: without the words about `clientRequestId`. */
+export function piDescription(text: string): string {
+  let out = text
+  for (const [dropped, kept] of PI_DESCRIPTION_DROPPED) out = out.split(dropped).join(kept)
+  return out
+}
+
 /** The catalogue's rule in the base text: when to read a group, and how to call its tools. */
 export const THREAD_CATALOGUE_RULE = `- Beyond the tools you see, more come in the groups below. When a request fits a group, read it with ${THREAD_CATALOGUE_TOOL} {"group": "<id>"} the first time in a conversation, then call its tools with ${THREAD_USE_TOOL} {"tool": "<name>", "arguments": {...}}; its entry counts as these instructions. Never answer in chat or use the shell instead, and never say a tool is missing before you look.`
 

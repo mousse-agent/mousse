@@ -15,6 +15,7 @@ import {
   argumentsLine,
   MCP_ENTRY_TOOLS,
   PI_BUILTIN_TOOL_NAMES,
+  piDescription,
   piFacingSchema,
   renderThreadEntry,
   THREAD_CATALOGUE_DECLARATIONS,
@@ -871,14 +872,14 @@ export class ToolRegistry {
     const listed = new Map(this.listForThread(turn.threadId, turn.runId).map((tool) => [tool.name, tool]))
     const entryTool = (tool: MousseTool): EntryTool => {
       const why = this.notUsableNow(tool, turn, caller)
-      return why ? { name: tool.name, why } : { name: tool.name, description: tool.description, inputSchema: piFacingSchema(tool.inputSchema) }
+      return why ? { name: tool.name, why } : { name: tool.name, description: piDescription(tool.description), inputSchema: piFacingSchema(tool.inputSchema) }
     }
     const one = typeof args.tool === 'string' ? args.tool.trim().replace(/^mcp__mousse__/, '') : ''
     if (one) {
       const tool = listed.get(canonicalToolName(one))
       if (tool) {
         const entry = entryTool(tool)
-        return 'why' in entry ? `${tool.name} is not usable now: ${entry.why}` : [`# ${tool.name}`, tool.description, argumentsLine(entry.inputSchema), '', `Call it with use_tool {"tool": "${tool.name}", "arguments": {...}}.`].join('\n')
+        return 'why' in entry ? `${tool.name} is not usable now: ${entry.why}` : [`# ${tool.name}`, entry.description, argumentsLine(entry.inputSchema), '', `Call it with use_tool {"tool": "${tool.name}", "arguments": {...}}.`].join('\n')
       }
       const mcp = this.offeredUserMcpOf(turn).find((tool) => tool.providerName === one)
       if (mcp) return [`# ${mcp.providerName}`, `A tool of the user's MCP server ${mcp.serverName}.`, userMcpDescription(mcp), argumentsLine(userMcpSchema(mcp)), '', `Call it with use_tool {"tool": "${mcp.providerName}", "arguments": {...}}.`].join('\n')

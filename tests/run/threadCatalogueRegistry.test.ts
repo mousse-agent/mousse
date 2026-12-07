@@ -7,7 +7,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { McpToolDescriptor } from '../../src/shared/integrations'
 import type { Thread } from '../../src/shared/types'
-import { THREAD_CATALOGUE_DECLARATIONS, THREAD_CORE_TOOLS } from '../../src/mms/run/mcp/appTools/threadCatalogue'
+import { piDescription, THREAD_CATALOGUE, THREAD_CATALOGUE_DECLARATIONS, THREAD_CORE_TOOLS } from '../../src/mms/run/mcp/appTools/threadCatalogue'
 import type { UserMcpProxy } from '../../src/mms/run/mcp/appTools/registry'
 import { appToolRegistry, appTurn, fakeAppToolHost, refusalOf } from './appToolsFixture'
 import { delegationFixture, type DelegationFixture } from './delegationFixture'
@@ -208,18 +208,31 @@ describe('a thread\'s tool catalogue in the registry', () => {
     const threads = (await call('tool_catalogue', { group: 'threads' })).text
     expect(threads).toMatch(/^# threads\nthread_list and thread_search find any thread/)
     expect(threads).toMatch(/## thread_read\n/)
-    // The guidance never asks for a clientRequestId (the tools' own descriptions are as Pi declares them today), and the
-    // schemas never take one.
-    const guidance = (entry: string) => entry.slice(0, entry.indexOf('\nCall these with'))
-    expect(guidance(threads)).not.toMatch(/clientRequestId/)
-    expect(threads).not.toMatch(/"clientRequestId":/)
+    // Neither the guidance, the tools' descriptions nor their schemas ask for a clientRequestId (`threadUseTool` drops it).
+    expect(threads).not.toMatch(/clientRequestId/)
     const delegation = (await call('tool_catalogue', { group: 'delegation' })).text
     expect(delegation).toMatch(/## thread_create/)
-    expect(guidance(delegation)).not.toMatch(/clientRequestId/)
-    expect(delegation).not.toMatch(/"clientRequestId":/)
-    expect((await call('tool_catalogue', { tool: 'thread_create' })).text).toMatch(/^# thread_create\n/)
+    expect(delegation).not.toMatch(/clientRequestId/)
+    const create = (await call('tool_catalogue', { tool: 'thread_create' })).text
+    expect(create).toMatch(/^# thread_create\n/)
+    // The words around a dropped one stay.
+    expect(create).toMatch(/the result's firstMessage is sent, failed \(the thread is still returned\) or uncertain \(that computer did not confirm it\)\./)
+    expect(create).toMatch(/the result's firstMessage\.held\)\. Returns the thread's id/)
     expect((await call('tool_catalogue', {})).text).toMatch(/^Tool groups:\n- threads: /)
     expect((await call('tool_catalogue', { group: 'nope' })).text).toMatch(/^There is no group named nope\. Tool groups:/)
+  })
+
+  it('no lookup tells a Pi thread to pass or reuse a clientRequestId: every group entry and every catalogued tool by name', async () => {
+    const { call, registry, run } = await setup()
+    for (const group of THREAD_CATALOGUE) expect((await call('tool_catalogue', { group: group.id })).text, group.id).not.toMatch(/clientRequestId/)
+    const catalogued = new Set(THREAD_CATALOGUE.flatMap((group) => group.tools))
+    const looked = registry.listForTurn('parent', run.runId).filter((tool) => catalogued.has(tool.name))
+    expect(looked.map((tool) => tool.name)).toEqual(expect.arrayContaining(['thread_create', 'thread_send', 'thread_archive']))
+    for (const tool of looked) expect((await call('tool_catalogue', { tool: tool.name })).text, tool.name).not.toMatch(/clientRequestId/)
+    // Every catalogued tool registered, whatever this thread lists (`schedule_delete` among them), as a lookup shows it.
+    const registered = registry.list().filter((tool) => catalogued.has(tool.name))
+    expect(registered.map((tool) => tool.name)).toContain('schedule_delete')
+    for (const tool of registered) expect(piDescription(tool.description), tool.name).not.toMatch(/clientRequestId/)
   })
 
   it('a gate judges a use_tool call as the tool it names, with the arguments that will run', async () => {
