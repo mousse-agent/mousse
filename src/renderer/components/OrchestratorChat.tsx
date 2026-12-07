@@ -260,20 +260,30 @@ function startedAsPrompt(
   content: string,
   ownPreviewId?: string | null
 ): boolean {
-  const added: ChatMessage[] = []
+  const arrived: ChatMessage[] = []
   // New rows come last: read back to the first one that was already there.
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index]!
     if (seenBefore.has(message.id)) break
-    if (message.role === 'user' && !message.id.startsWith('optimistic:') && sameSentMessage(content, message.content) &&
-      !previous.some((row) => row.id === message.id)) added.push(message)
+    if (message.role === 'user' && !message.id.startsWith('optimistic:') &&
+      !previous.some((row) => row.id === message.id)) arrived.push(message)
   }
-  if (!added.length) return false
-  const earlierCopies = previous.filter((row) =>
+  if (!arrived.length) return false
+  arrived.reverse()
+  let earlierCopies = previous.filter((row) =>
     row.id !== ownPreviewId && row.id.startsWith('optimistic:') && seenBefore.has(row.id) && !messages.some((message) => message.id === row.id)
   )
-  const replaced = earlierCopies.length - withoutLandedCopies(earlierCopies, added.reverse()).length
-  return added.length > replaced
+  for (const message of arrived) {
+    if (earlierCopies.length) {
+      const remaining = withoutLandedCopies(earlierCopies, [message])
+      if (remaining.length < earlierCopies.length) {
+        earlierCopies = remaining
+        continue
+      }
+    }
+    if (sameSentMessage(content, message.content)) return true
+  }
+  return false
 }
 
 /** Why Continue cannot go out now, said on the "Run interrupted" notice; undefined when it can. */
