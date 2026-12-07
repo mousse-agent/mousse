@@ -11,6 +11,9 @@
  * - its state: on no bot, already on a bot, blocked, a computer rather than a phone, a paired phone (asked directly)
  * - the bots: not open, Devices lists not explicit yet (snapshot pending), adding fails
  * - the offers file: missing, not JSON, unreadable
+ * - on a computer that is not the authority: a phone not known as one until the authority's answer arrives (bot access
+ *   on or Off then); Off→Use before it is known, the lookup answering phone, computer, nothing, or failing, and the
+ *   owner's choice changing (Off again, blocked, left the account) or the offer closing before it answers
  */
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -33,7 +36,18 @@ afterEach(() => {
 type PolicyEvent = { node: string; before: { bots: BotLevel }; after: { bots: BotLevel } }
 
 /** This computer's bots folder, with explicit (version 2) Devices lists unless `snapshotted` is false. */
-function computer(options: { snapshotted?: boolean; phones?: string[]; paired?: string[]; computers?: string[] } = {}) {
+function computer(options: {
+  snapshotted?: boolean
+  phones?: string[]
+  paired?: string[]
+  computers?: string[]
+  /** On the account, but not known here as phones until `learn` (a computer that is not the authority). */
+  unknown?: string[]
+  /** What `resolveKind` answers (the authority, then what the device showed here); absent: no lookup at all. */
+  resolveKind?: (node: string) => Promise<'phone' | 'computer' | undefined>
+  /** This computer knows phones only from the authority's answers (it does not keep the list). */
+  learned?: boolean
+} = {}) {
   const folder = mkdtempSync(join(tmpdir(), 'phone-bot-offers-'))
   cleanup.push(() => rmSync(folder, { recursive: true, force: true }))
   if (options.snapshotted !== false) writeFileSync(join(folder, 'device-access.json'), JSON.stringify({ version: 2, bots: {} }))
@@ -42,6 +56,7 @@ function computer(options: { snapshotted?: boolean; phones?: string[]; paired?: 
   const phones = [...(options.phones ?? [])]
   const paired = new Set(options.paired ?? [])
   const computers = [...(options.computers ?? [])]
+  const unknown = [...(options.unknown ?? [])]
   const levels = new Map<string, BotLevel>()
   const blocked = new Set<string>()
   const policy = new Set<(event: PolicyEvent) => void>()
@@ -49,22 +64,30 @@ function computer(options: { snapshotted?: boolean; phones?: string[]; paired?: 
   let botsOpen = true
   let failing: false | 'before' | 'after' = false
   const added: string[] = []
-  const level = (node: string): BotLevel => levels.get(node) ?? 'use'
+  let unreadable = false
+  const level = (node: string): BotLevel => {
+    if (unreadable) throw new Error('database is locked')
+    return levels.get(node) ?? 'use'
+  }
   const reach = createBotReach({
     access: (botId) => access.get(botId).access,
     choices: () => access.choices(),
     level,
-    devices: () => [...phones, ...paired, ...computers],
+    devices: () => [...phones, ...paired, ...computers, ...unknown],
     changes: [(listener) => access.onChange(listener), (listener) => { roster.add(listener); return () => roster.delete(listener) }]
   })
   cleanup.push(() => reach.close())
   let offer: ReturnType<typeof offerBotsToPhones> | undefined
+  const warnings: string[] = []
   const start = () => {
     offer = offerBotsToPhones({
       offers,
       phones: () => [...phones],
-      present: () => [...phones, ...paired, ...computers],
+      present: () => [...phones, ...paired, ...computers, ...unknown],
       isPhone: (node) => paired.has(node) || phones.includes(node),
+      ...(options.resolveKind ? { resolveKind: options.resolveKind } : {}),
+      ...(options.learned ? { learned: () => true } : {}),
+      warn: (message) => { warnings.push(message) },
       level,
       blocked: (node) => blocked.has(node),
       onAnyBot: (node) => access.choices().bots.some((choice) => botDeviceAllowed(choice, node)),
@@ -88,8 +111,14 @@ function computer(options: { snapshotted?: boolean; phones?: string[]; paired?: 
     offers,
     reach,
     added,
+    warnings,
     start,
+    close: () => offer?.close(),
     restart: () => { offer?.close(); start() },
+    /** The authority's answer arrived and names `node` a phone (`AuthorityNodeKinds` heard a change). */
+    learn: (node: string) => { unknown.splice(unknown.indexOf(node), 1); phones.push(node); rosterChanged() },
+    /** Gone from the account while still unknown here. */
+    drop: (node: string) => { unknown.splice(unknown.indexOf(node), 1); rosterChanged() },
     join: (node: string) => { phones.push(node); rosterChanged() },
     leave: (node: string) => { phones.splice(phones.indexOf(node), 1); rosterChanged() },
     reconnect: rosterChanged,
@@ -103,6 +132,8 @@ function computer(options: { snapshotted?: boolean; phones?: string[]; paired?: 
     closeBots: () => { botsOpen = false },
     openBots: () => { botsOpen = true; rosterChanged() },
     fail: (when: false | 'before' | 'after') => { failing = when },
+    /** Settings → Devices can't be read (a locked database). */
+    unreadable: (on: boolean) => { unreadable = on },
     /** The bots `node` finds in its own lists, as `MmsListsSource` filters them. */
     finds: (node: string) => BOTS.filter((botId) => !reach.hiddenFor(node)?.(botId)),
     /** Turns one bot off for `node` in that bot's About → Devices. */
@@ -346,5 +377,153 @@ describe('a paired phone (asked the bot access question directly)', () => {
     c.setLevel(laptop, 'off')
     c.setLevel(laptop, 'use')
     expect(c.added).toEqual([])
+  })
+})
+
+describe('on a computer that is not the authority (it knows a phone only from the authority\'s answer)', () => {
+  it('a phone already on the account with bot access on finds every bot once the answer arrives; one at Off is only remembered', () => {
+    const phone = newId('node')
+    const resting = newId('node')
+    // As on the owner's other computers before the fix: the first run wrote the offers file with no phone.
+    const c = computer({ unknown: [phone, resting] })
+    c.setLevel(resting, 'off')
+    c.start()
+    expect(c.offers.state()).toMatchObject({ kind: 'listed', nodes: new Set() })
+    expect(c.finds(phone)).toEqual([])
+    c.learn(phone)
+    c.learn(resting)
+    expect(c.finds(phone)).toEqual(BOTS)
+    expect(c.added).toEqual([phone])
+    // Off, then Use, now that it is known: every bot.
+    c.setLevel(resting, 'use')
+    expect(c.finds(resting)).toEqual(BOTS)
+  })
+
+  /** Off→Use for a device not known here as a phone; the lookup answers when the row says. */
+  const rows: Array<{
+    name: string
+    answer: 'phone' | 'computer' | undefined | Error
+    /** What happens before the lookup answers. */
+    meanwhile?: (c: ReturnType<typeof computer>, node: string) => void
+    put: boolean
+  }> = [
+    { name: 'the lookup says phone', answer: 'phone', put: true },
+    { name: 'the lookup says computer', answer: 'computer', put: false },
+    { name: 'nobody knows what it is', answer: undefined, put: false },
+    { name: 'the lookup fails', answer: new Error('The authority could not be reached.'), put: false },
+    { name: 'its bot access went back to Off first', answer: 'phone', meanwhile: (c, node) => c.setLevel(node, 'off'), put: false },
+    { name: 'it was blocked first', answer: 'phone', meanwhile: (c, node) => c.block(node, true), put: false },
+    { name: 'it left the account first', answer: 'phone', meanwhile: (c, node) => c.drop(node), put: false },
+    { name: 'the offer closed first (Bridge stopped)', answer: 'phone', meanwhile: (c) => c.close(), put: false }
+  ]
+  for (const row of rows)
+    it(`Off to Use before it is known: ${row.name} → ${row.put ? 'every bot' : 'no bot'}`, async () => {
+      const node = newId('node')
+      let answer!: (value: 'phone' | 'computer' | undefined) => void
+      let fail!: (error: Error) => void
+      const asked: string[] = []
+      const c = computer({
+        unknown: [node],
+        resolveKind: (asking) => {
+          asked.push(asking)
+          return new Promise((resolve, reject) => { answer = resolve; fail = reject })
+        }
+      })
+      c.start()
+      c.setLevel(node, 'off')
+      c.setLevel(node, 'use')
+      expect(asked).toEqual([node])
+      expect(c.added).toEqual([])
+      row.meanwhile?.(c, node)
+      if (row.answer instanceof Error) fail(row.answer)
+      else answer(row.answer)
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      expect(c.added).toEqual(row.put ? [node] : [])
+      if (row.answer instanceof Error) expect(c.warnings).toContain('a phone could not be put on the bots')
+    })
+
+  it('Off to Use is put on the bots once when the authority\'s answer also reaches the sweep first', async () => {
+    const node = newId('node')
+    let c!: ReturnType<typeof computer>
+    c = computer({
+      unknown: [node],
+      // As `NetService.deviceKind`: asking the authority stores its answer, which every listener hears, then answers.
+      resolveKind: async () => {
+        c.learn(node)
+        return 'phone'
+      }
+    })
+    c.start()
+    c.setLevel(node, 'off')
+    c.setLevel(node, 'use')
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(c.added).toEqual([node])
+    expect(c.finds(node)).toEqual(BOTS)
+  })
+
+  it('a phone some bot here already lists keeps the bots the owner chose by hand when the answer arrives, and Off to Use gives it every bot', () => {
+    const phone = newId('node')
+    const c = computer({ unknown: [phone], learned: true })
+    c.start()
+    // Before this computer could tell it was a phone: on the first bot by hand, the second left off.
+    c.access.set(BOTS[0], { mode: 'chosen', nodes: [phone] })
+    c.learn(phone)
+    expect(c.finds(phone)).toEqual([BOTS[0]])
+    expect(c.offers.state()).toMatchObject({ kind: 'listed', nodes: new Set([phone]) })
+    c.setLevel(phone, 'off')
+    c.setLevel(phone, 'use')
+    expect(c.finds(phone)).toEqual(BOTS)
+  })
+
+  it('Off to Use whose lookup answers while Settings → Devices cannot be read warns and adds nothing, with no unhandled failure', async () => {
+    const node = newId('node')
+    let answer!: (value: 'phone') => void
+    const unhandled: unknown[] = []
+    const record = (reason: unknown) => { unhandled.push(reason) }
+    process.on('unhandledRejection', record)
+    cleanup.push(() => { process.off('unhandledRejection', record) })
+    const c = computer({ unknown: [node], resolveKind: () => new Promise((resolve) => { answer = resolve }) })
+    c.start()
+    c.setLevel(node, 'off')
+    c.setLevel(node, 'use')
+    c.unreadable(true)
+    answer('phone')
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    c.unreadable(false)
+    expect(c.added).toEqual([])
+    expect(c.warnings).toContain('a phone could not be put on the bots')
+    expect(unhandled).toEqual([])
+  })
+
+  it('Off to Use for a phone with hand-chosen bots, whose lookup makes the sweep only remember it, still gives it every bot', async () => {
+    const phone = newId('node')
+    let c!: ReturnType<typeof computer>
+    c = computer({
+      unknown: [phone],
+      learned: true,
+      // As `NetService.deviceKind`: the authority's answer reaches the sweep before the lookup returns.
+      resolveKind: async () => {
+        c.learn(phone)
+        return 'phone'
+      }
+    })
+    c.start()
+    c.access.set(BOTS[0], { mode: 'chosen', nodes: [phone] })
+    c.setLevel(phone, 'off')
+    c.setLevel(phone, 'use')
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(c.finds(phone)).toEqual(BOTS)
+    expect(c.added).toEqual([phone])
+  })
+
+  it('a device already known as a phone is put on the bots at once, with no lookup', () => {
+    const phone = newId('node')
+    const asked: string[] = []
+    const c = computer({ phones: [phone], resolveKind: async (node) => { asked.push(node); return 'phone' } })
+    c.start()
+    c.setLevel(phone, 'off')
+    c.setLevel(phone, 'use')
+    expect(c.finds(phone)).toEqual(BOTS)
+    expect(asked).toEqual([])
   })
 })

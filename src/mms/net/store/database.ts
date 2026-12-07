@@ -542,4 +542,6 @@ CREATE TABLE IF NOT EXISTS net_lan_port(singleton INTEGER PRIMARY KEY CHECK(sing
 CREATE TABLE IF NOT EXISTS net_lan_last_address(node TEXT PRIMARY KEY, address TEXT NOT NULL, at INTEGER NOT NULL) STRICT;
 CREATE TABLE IF NOT EXISTS remote_lists_cache(node TEXT PRIMARY KEY, saved_at INTEGER NOT NULL, snapshot TEXT NOT NULL) STRICT;
 CREATE TABLE IF NOT EXISTS net_update_rollout(singleton INTEGER PRIMARY KEY CHECK(singleton=1), value TEXT NOT NULL) STRICT;
+-- What the account's authority last said each device is (\`AuthorityNodeKinds\`); an older build ignores it.
+CREATE TABLE IF NOT EXISTS net_authority_node_kinds(node TEXT PRIMARY KEY, kind TEXT NOT NULL CHECK(kind IN ('computer','phone')), authority TEXT NOT NULL, at INTEGER NOT NULL) STRICT;
 `

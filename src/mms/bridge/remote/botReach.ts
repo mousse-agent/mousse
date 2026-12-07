@@ -17,9 +17,9 @@ export function accountDevices(
 }
 
 /**
- * The phones among `accountDevices`: only those the authority recorded as phones (`EnrollmentService.nodeKind`). A
- * device whose kind is not recorded here (on every computer but the authority, most of them) is not taken as a phone,
- * even without "Works on threads": a computer whose grant was taken away looks the same.
+ * The phones among `accountDevices`: only those the authority recorded as phones (`NetService.recordedNodeKind`: its
+ * own record on the authority, what the authority last told this computer on the others). A device with no kind known
+ * is not taken as a phone, even without "Works on threads": a computer whose grant was taken away looks the same.
  */
 export function accountPhones(
   identity: Pick<NetIdentityService, 'self' | 'pinnedRootKey' | 'roster' | 'verifySigned'>,
