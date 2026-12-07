@@ -5626,6 +5626,7 @@ export class OrchestratorService extends EventEmitter {
       toolLedger: (runId) => this.toolLedgerFor(runId),
       readOnlyThread: (threadId) => this.isReadOnlyChild(threadId),
       projectPathFor: (threadId) => this.getOrCreateSession(threadId).projectCwd ?? undefined,
+      commandFolderFor: (threadId, runId) => this.commandFolderFor(threadId, runId),
       subagentThread: (threadId) => this.isSubagentThread(threadId),
       parentThread: (threadId) => this.subagentParentOf(threadId),
       reportLacks: (report) => this.reportSubagentLacks(report),
@@ -9316,6 +9317,22 @@ export class OrchestratorService extends EventEmitter {
    * read). A binding recorded before permission modes enforced none of them, and reads as `ask`. A tool call's ask and an
    * agent's answer read this: what it cannot read refuses them instead of narrowing to Ask.
    */
+  /**
+   * The folder a thread with no project runs `background_run` and `monitor_start` in: the one its run's runtime keeps
+   * for it and starts its own shell in (`ProviderAdapter.standaloneWorkspace`). A thread in a project gets none (its
+   * folder is `projectPathFor`'s), and neither does a bot's turn: those commands refuse instead of running elsewhere.
+   */
+  private commandFolderFor(threadId: string, runId: string): string | undefined {
+    try {
+      const thread = this.threadStore?.getThread(threadId)
+      if (!thread || thread.projectId || this.appToolTurns.get(runId)?.bot) return undefined
+      const instanceId = this.runEngine?.bindingForRun(runId)?.instanceId
+      return instanceId ? this.harness.standaloneWorkspace?.(instanceId, threadId) : undefined
+    } catch {
+      return undefined
+    }
+  }
+
   private readRunPermissionMode(runId: string): PermissionMode | undefined {
     let binding: ExecutionBinding | undefined
     try {
