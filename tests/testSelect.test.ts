@@ -62,11 +62,13 @@ describe('change-based test selection plan', () => {
     const selected = new Set(plan.runGlobs.flatMap((glob: string) => globSync(glob, { cwd: root })).map(posix))
     const readsFiles = /\b(readFileSync|readFile|readdirSync)\b/
     const namesRendererFile = /src\/renderer|renderer\/styles|['"`][^'"`\n]*\.css['"`]/
-    // Module specifiers are not reads: drop whole import statements (they can span lines), re-exports and vi.mock paths.
+    // Module specifiers are not reads: drop whole import statements (they can span lines), dynamic imports of a
+    // literal path (the import graph follows those too), re-exports and vi.mock paths.
     const withoutImports = (source: string) =>
       source
         .replace(/\bimport\b[^;'"]*?\bfrom\s*['"][^'"\n]+['"]/g, '')
         .replace(/\bimport\s*['"][^'"\n]+['"]/g, '')
+        .replace(/\bimport\(\s*['"][^'"\n]+['"]\s*\)/g, '')
         .split('\n')
         .filter((line) => !/^\s*(export .* from|vi\.mock\()/.test(line))
         .join('\n')
