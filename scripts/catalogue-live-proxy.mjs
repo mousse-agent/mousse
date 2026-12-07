@@ -9,26 +9,14 @@
  * A line holds what the request declared (tool count and names, tools and system prompt in characters, a hash of the
  * fixed prefix up to the final `<cwd>` line), how the server read it (llama.cpp's `timings`: prompt tokens processed,
  * tokens reused from its cache, prompt time) and the time to the first streamed byte, and the tools the model called in
- * its answer. No message text is written: only sizes, hashes and tool names.
+ * its answer. No message text is written: only sizes, hashes and tool names. A request whose client goes away, or whose
+ * answer the server cuts off, is cancelled on the other side too.
  */
 import { createHash } from 'node:crypto'
 import { appendFileSync } from 'node:fs'
 import { createServer, request as httpRequest } from 'node:http'
 import { request as httpsRequest } from 'node:https'
-
-const args = process.argv.slice(2)
-const flag = (name, fallback) => {
-  const at = args.indexOf(name)
-  return at >= 0 && args[at + 1] ? args[at + 1] : fallback
-}
-const target = flag('--target')
-if (!target) {
-  console.error('usage: node scripts/catalogue-live-proxy.mjs --target http://127.0.0.1:8080 [--port 8089] [--log catalogue-live.jsonl]')
-  process.exit(2)
-}
-const upstream = new URL(target)
-const port = Number(flag('--port', '8089'))
-const log = flag('--log', 'catalogue-live.jsonl')
+import { pathToFileURL } from 'node:url'
 
 const hash = (text) => createHash('sha256').update(text).digest('hex').slice(0, 16)
 
@@ -94,48 +82,81 @@ function readAnswer(text) {
   return { timings, usage, calls }
 }
 
-createServer((req, res) => {
-  const chunks = []
-  req.on('data', (chunk) => chunks.push(chunk))
-  req.on('end', () => {
-    const body = Buffer.concat(chunks)
-    const started = performance.now()
-    const described = req.url?.includes('/chat/completions') ? describeRequest(body.toString('utf8')) : undefined
-    const send = upstream.protocol === 'https:' ? httpsRequest : httpRequest
-    const headers = { ...req.headers, host: upstream.host, 'content-length': body.length }
-    const out = send({ protocol: upstream.protocol, hostname: upstream.hostname, port: upstream.port, method: req.method, path: req.url, headers }, (answer) => {
-      res.writeHead(answer.statusCode ?? 502, answer.headers)
-      let firstByteMs
-      const seen = []
-      answer.on('data', (chunk) => {
-        firstByteMs ??= Math.round(performance.now() - started)
-        if (described) seen.push(chunk)
-        res.write(chunk)
+/** Starts the proxy in front of `target` on 127.0.0.1:`port`, appending one line per chat request to `log`. */
+export function startProxy({ target, port, log, quiet = false }) {
+  const upstream = new URL(target)
+  const server = createServer((req, res) => {
+    const chunks = []
+    req.on('data', (chunk) => chunks.push(chunk))
+    req.on('end', () => {
+      const body = Buffer.concat(chunks)
+      const started = performance.now()
+      const described = req.url?.includes('/chat/completions') ? describeRequest(body.toString('utf8')) : undefined
+      const send = upstream.protocol === 'https:' ? httpsRequest : httpRequest
+      const headers = { ...req.headers, host: upstream.host, 'content-length': body.length }
+      const out = send({ protocol: upstream.protocol, hostname: upstream.hostname, port: upstream.port, method: req.method, path: req.url, headers }, (answer) => {
+        res.writeHead(answer.statusCode ?? 502, answer.headers)
+        let firstByteMs
+        const seen = []
+        answer.on('data', (chunk) => {
+          firstByteMs ??= Math.round(performance.now() - started)
+          if (described) seen.push(chunk)
+          res.write(chunk)
+        })
+        // An answer the server cut off ends the client's response too, instead of leaving it waiting; it is not logged.
+        answer.on('close', () => {
+          if (!answer.complete) res.destroy()
+        })
+        answer.on('error', () => res.destroy())
+        answer.on('end', () => {
+          res.end()
+          if (!described) return
+          const { timings, usage, calls } = readAnswer(Buffer.concat(seen).toString('utf8'))
+          const line = {
+            at: new Date().toISOString(),
+            status: answer.statusCode,
+            ...described,
+            firstByteMs,
+            totalMs: Math.round(performance.now() - started),
+            promptTokens: timings?.prompt_n ?? usage?.prompt_tokens ?? null,
+            cachedTokens: timings?.cache_n ?? null,
+            promptMs: timings?.prompt_ms ?? null,
+            calls
+          }
+          appendFileSync(log, `${JSON.stringify(line)}\n`)
+          if (quiet) return
+          const inner = calls.map((call) => (call.inner ? `use_tool(${call.inner})` : call.name)).join(', ')
+          console.log(`${line.at} tools=${line.tools} prefix=${line.prefixHash} prompt=${line.promptTokens} cached=${line.cachedTokens} firstByte=${firstByteMs}ms${inner ? ` called: ${inner}` : ''}`)
+        })
       })
-      answer.on('end', () => {
-        res.end()
-        if (!described) return
-        const { timings, usage, calls } = readAnswer(Buffer.concat(seen).toString('utf8'))
-        const line = {
-          at: new Date().toISOString(),
-          status: answer.statusCode,
-          ...described,
-          firstByteMs,
-          totalMs: Math.round(performance.now() - started),
-          promptTokens: timings?.prompt_n ?? usage?.prompt_tokens ?? null,
-          cachedTokens: timings?.cache_n ?? null,
-          promptMs: timings?.prompt_ms ?? null,
-          calls
-        }
-        appendFileSync(log, `${JSON.stringify(line)}\n`)
-        const inner = calls.map((call) => (call.inner ? `use_tool(${call.inner})` : call.name)).join(', ')
-        console.log(`${line.at} tools=${line.tools} prefix=${line.prefixHash} prompt=${line.promptTokens} cached=${line.cachedTokens} firstByte=${firstByteMs}ms${inner ? ` called: ${inner}` : ''}`)
+      // A client that goes away before its response ended cancels the request upstream, so the server stops generating
+      // and the next request's timing is not held up by an answer nobody reads.
+      res.on('close', () => {
+        if (!res.writableFinished) out.destroy()
       })
+      out.on('error', (error) => {
+        if (res.destroyed || res.headersSent) return void res.destroy()
+        res.writeHead(502, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ error: { message: `proxy: ${error.message}` } }))
+      })
+      out.end(body)
     })
-    out.on('error', (error) => {
-      res.writeHead(502, { 'content-type': 'application/json' })
-      res.end(JSON.stringify({ error: { message: `proxy: ${error.message}` } }))
-    })
-    out.end(body)
   })
-}).listen(port, '127.0.0.1', () => console.log(`recording ${upstream.origin} on http://127.0.0.1:${port}, log ${log}`))
+  return new Promise((resolve) => server.listen(port, '127.0.0.1', () => resolve(server)))
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const args = process.argv.slice(2)
+  const flag = (name, fallback) => {
+    const at = args.indexOf(name)
+    return at >= 0 && args[at + 1] ? args[at + 1] : fallback
+  }
+  const target = flag('--target')
+  if (!target) {
+    console.error('usage: node scripts/catalogue-live-proxy.mjs --target http://127.0.0.1:8080 [--port 8089] [--log catalogue-live.jsonl]')
+    process.exit(2)
+  }
+  const log = flag('--log', 'catalogue-live.jsonl')
+  const server = await startProxy({ target, port: Number(flag('--port', '8089')), log })
+  console.log(`recording ${new URL(target).origin} on http://127.0.0.1:${server.address().port}, log ${log}`)
+}
