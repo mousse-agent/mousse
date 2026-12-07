@@ -67,11 +67,12 @@ const BOT_COMPACT: Record<string, CompactEntry> = {
   thread_send: {
     description: (has, holds) => [
       has('threadId') ? 'Send a message to one of your owner\'s threads (thread, or threadId from thread_list).' : 'Send to your work or subagents.',
+      ...(has('queue') ? ['A send joins the thread\'s running turn by default; queue: true waits behind it instead.'] : []),
       ...(has('runId') ? ['intent "note" with runId gives your running work what the owner added or changed.'] : []),
       ...(holds('subagent_send') ? ['subagent (its title) sends one of your subagents more work; read what it returned first.'] : []),
-      lookUp('thread_send', 'queueing, attention, interrupts, notify or subagents')
+      lookUp('thread_send', 'queue revisions, attention, interrupts, notify or subagents')
     ].join(' '),
-    keep: { intent: '', runId: 'The work\'s id (thread_list scope "bot_work").', subagent: 'Its title.', thread: '', content: 'The message, standing on its own.' }
+    keep: { intent: '', runId: 'The work\'s id (thread_list scope "bot_work").', subagent: 'Its title.', thread: '', queue: '', content: 'The message, standing on its own.' }
   },
   memory_save: {
     description: () => `Save one fact or note to remember in every later turn, under 400 characters. kind owner: about the owner, from what they said; kind note: your own. ${lookUp('memory_save', 'merges and validFrom')}`,

@@ -291,4 +291,10 @@ describe('slim descriptions keep their variant\'s rules', () => {
     expect(text).toContain('End your turn after starting it')
     expect(text).not.toContain('Before you report')
   })
+
+  it('thread_send to the owner\'s threads keeps queue and says a send joins a running turn by default', async () => {
+    const send = (await world({ wide: true, compact: true })).declared().find((tool) => tool.name === 'thread_send')!
+    expect(send.inputSchema).toHaveProperty('properties.queue.type', 'boolean')
+    expect(send.description).toContain('queue: true waits behind it')
+  })
 })
