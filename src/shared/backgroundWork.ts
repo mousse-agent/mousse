@@ -67,6 +67,10 @@ export interface ProviderBackgroundTask {
   kind: ProviderTaskKind
   /** The provider's short description of it ("Run the tests"); may be empty. */
   description: string
+  /** A shell task's whole command, from the call that started it; absent when the provider does not say it, or it is too long (`providerTaskCommand`). */
+  command?: string
+  /** When it started (ISO); absent when the provider does not say. */
+  startedAt?: string
   /** It finished, but its agent has not read its result yet: the thread still waits for that. */
   ended?: true
   /** It can be stopped on its own (`providerTaskStopId`), leaving the provider's other work running. */
@@ -84,6 +88,18 @@ export function providerTaskStopId(taskId: string): string {
 export function providerTaskOfStopId(id: string): string | undefined {
   const prefix = `${PROVIDER_BACKGROUND_ID}:`
   return id.startsWith(prefix) && id.length > prefix.length ? id.slice(prefix.length) : undefined
+}
+
+/** The longest command a provider task carries: as long as a monitor's may be. */
+export const PROVIDER_TASK_COMMAND_CHARS = 8_000
+
+/**
+ * A provider task's command from the arguments of the call that started it, trimmed. Undefined when there is none, or
+ * when it is longer than `PROVIDER_TASK_COMMAND_CHARS`: a cut command would be copied as if it were whole.
+ */
+export function providerTaskCommand(value: unknown): string | undefined {
+  const command = typeof value === 'string' ? value.trim() : ''
+  return command && command.length <= PROVIDER_TASK_COMMAND_CHARS ? command : undefined
 }
 
 /** The kind of a provider task from the provider's own type name (`local_bash`, `local_agent`, ...). */
