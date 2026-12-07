@@ -37,6 +37,7 @@ import type { RelayAdmission, RelayGrant } from '../relay/types'
 import { callForBot, type BotMcp } from '../../../bots/mcp/BotMcp'
 import { localizeIsoTimes } from '../../../bots/memory/render'
 import type { AppToolTurns } from './turns'
+import { botCompactTool, compactDeclaration } from './botCompactSchemas'
 import type { AgentAccessLevel } from '../../../../shared/settings'
 import {
   ACCESS_CLASSES,
@@ -670,7 +671,14 @@ export class ToolRegistry {
     // other tool it holds now registered hidden, callable by name without its declaration in any request. A tool it does
     // not hold (no grant, switched off) is not registered at all.
     if (piBotCatalogueTurn(turn, threadId)) {
-      const core = listed.map((tool) => (tool.name === BOT_USE_TOOL ? { ...plain(tool), inputSchema: PI_BOT_USE_TOOL_SCHEMA as unknown as JsonSchema } : plain(tool)))
+      // A compact turn (`BotPromptProfile`) declares its core tools slim; each is still checked against its full schema.
+      const compact = turn.bot.promptProfile === 'compact'
+      const declare = (tool: MousseTool) => {
+        const full = tool.name === BOT_USE_TOOL ? { ...plain(tool), inputSchema: PI_BOT_USE_TOOL_SCHEMA as unknown as JsonSchema } : plain(tool)
+        const slim = compact ? compactDeclaration(full) : undefined
+        return slim ? { ...full, ...slim } : full
+      }
+      const core = listed.map(declare)
       const declared = new Set(core.map((tool) => tool.name))
       return [...core, ...this.botHeld(turn).filter((tool) => !declared.has(tool.name)).map((tool) => ({ ...plain(tool), inputSchema: piFacingSchema(tool.inputSchema), hidden: true as const }))]
     }
@@ -904,6 +912,11 @@ export class ToolRegistry {
     return this.listFor(listing).filter((tool) => liveTool(tool) || registered(tool).some(liveTool)).map((tool) => this.asBotListed(tool, listing, turn))
   }
 
+  /** Whether `turn` declares core tool `name` slim (`compactDeclaration`), so a refusal of its arguments adds the full schema. */
+  private slimOnTurn(name: string, turn: AppToolTurn): boolean {
+    return turn.bot?.promptProfile === 'compact' && name !== BOT_USE_TOOL && botCompactTool(name)
+  }
+
   /** A bot's answer to a tool name it holds nothing by (`botUnknownToolAnswer`): its held tools, its MCP tools, its groups. */
   private botUnknownTool(name: string, turn: AppToolTurn): string {
     const held = [...this.botHeld(turn).map((tool) => tool.name), ...(turn.bot?.mcpTools ?? []).map((tool) => tool.providerName)]
@@ -991,7 +1004,7 @@ export class ToolRegistry {
     // A bot's catalogue turn on Pi: a tool it holds now, never one without its grant or switched off.
     if (piBotCatalogueTurn(turn, threadId)) {
       const name = canonicalToolName(calledAs)
-      const held = botCoreTool(name) ? undefined : this.botHeld(turn).find((tool) => tool.name === name)
+      const held = botCoreTool(name) && !this.slimOnTurn(name, turn) ? undefined : this.botHeld(turn).find((tool) => tool.name === name)
       return held ? piFacingSchema(held.inputSchema) : undefined
     }
     if (!threadCatalogueTurn(turn, threadId)) return undefined
@@ -1088,7 +1101,7 @@ export class ToolRegistry {
    */
   private botCatalogueAnswer(name: string, kind: 'unknown' | 'arguments', turn: AppToolTurn): string | undefined {
     if (kind === 'unknown') return this.botUnknownTool(name, turn)
-    if (botCoreTool(name)) return undefined
+    if (botCoreTool(name) && !this.slimOnTurn(name, turn)) return undefined
     const tool = this.botHeld(turn).find((held) => held.name === name)
     if (tool) return `The arguments do not match ${name}'s schema. ${argumentsLine(piFacingSchema(tool.inputSchema))}`
     const mcp = turn.bot?.mcpTools?.find((held) => held.providerName === name)

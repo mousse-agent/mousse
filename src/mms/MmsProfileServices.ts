@@ -99,6 +99,7 @@ import { BOT_PACK_REACTIONS, type BotSituation } from './bots/memory/contextPack
 import { BOT_CHAT_DIGEST } from '../shared/bots/personal/memory'
 import { BOT_LAUNCHED_RECENT_MS } from '../shared/bots/personal/chat'
 import { BOT_COMPUTER_PERMISSION, BOT_THREADS_PERMISSION } from '../shared/bots/personal/manifest'
+import { botPromptProfile } from '../shared/bots/personal/catalogue'
 import { createBotModelResolver, type BotModelChooser } from './bots/model/BotModelResolver'
 import { UsageLimitTracker } from './models/usageLimits'
 import { BOT_SUPERVISOR_MISSING, createBotProcessRegistry, type BotProcessRegistry } from './bots/supervisor/BotProcessRegistry'
@@ -1087,6 +1088,8 @@ export class MmsProfileServices {
       // A bot's tool catalogue (docs/plans/bot-context.md §15): Claude Code loads listed tools on demand with its own tool
       // search; every other runtime (Codex, Pi, an ACP agent) is listed the core set and calls the rest through `use_tool`.
       toolCatalogue: (instanceId) => (this.providerInstances.get(instanceId)?.driver === 'claude' ? 'search' : 'use_tool'),
+      // A bot's prompt profile follows the connection's tool catalogue switch (`botPromptProfile`).
+      promptProfile: (instanceId) => botPromptProfile(this.providerInstances.get(instanceId)?.config, instanceId),
       chatResumes: (instanceId) => {
         const driver = this.providerInstances.get(instanceId)?.driver
         return driver === 'claude' || driver === 'codex'

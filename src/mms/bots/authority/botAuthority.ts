@@ -105,6 +105,7 @@ export function createBotAuthority(input: BotAuthorityInput): BotAuthority {
     ...(permissions.allSkills ? { allSkills: true as const } : {}),
     mcp,
     ...(permissions.catalogue ? { catalogue: permissions.catalogue } : {}),
+    ...(permissions.promptProfile === 'compact' ? { promptProfile: 'compact' as const } : {}),
     ...(input.catalogueOff ? { catalogueOff: input.catalogueOff } : {}),
     workspace: workspace ? {
       roots: [...workspace.roots], access: workspace.access, writeRoots: [...workspace.writeRoots], scratch: workspace.scratch,
