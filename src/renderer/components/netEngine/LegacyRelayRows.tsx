@@ -29,17 +29,14 @@ export const legacyRelaysSet = (net: LegacyNet): boolean => relaysOf(net).length
 
 /**
  * What a relay row's switch asks for. Turning a relay on must carry its settings (the daemon refuses an enable
- * without them as malformed); the Mousse relay keeps what is saved (its priority) with the address it showed.
+ * without them as malformed); both relays keep what is saved (their priority) with the address the row showed.
  * Turning one off leaves them out, so the daemon keeps the saved ones.
  */
 export function relaySwitchParams(net: LegacyNet, id: string, enabled: boolean) {
   if (!enabled) return { id, enabled }
   const address = savedAddress(net, id)
   const saved = net.saved[id]
-  const kept =
-    id === 'plus-relay' && saved && typeof saved === 'object' && !Array.isArray(saved)
-      ? (saved as Record<string, unknown>)
-      : {}
+  const kept = saved && typeof saved === 'object' && !Array.isArray(saved) ? (saved as Record<string, unknown>) : {}
   return { id, enabled, settings: { ...kept, address } }
 }
 
