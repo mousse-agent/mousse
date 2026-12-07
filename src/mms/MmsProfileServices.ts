@@ -121,6 +121,7 @@ import { ThreadMonitors, withShellPath } from './monitors/ThreadMonitors'
 import { BackgroundJobService } from './background/BackgroundJobService'
 import { ThreadWakes } from './wakes/ThreadWakes'
 import { sharedShellPath } from './harness/shellPath'
+import { syncProcessGraphicalSession } from './harness/graphicalSession'
 import { postNote } from './run/mcp/appTools/threadNotes'
 import { McpRegistry } from './integrations/mcp/McpRegistry'
 import { McpManager } from './integrations/mcp/McpManager'
@@ -879,6 +880,8 @@ export class MmsProfileServices {
       },
       cwd: () => this.worktrees.getRepoRoot(),
       piDisplayName: (providerId) => this.providerAuth.getProviderDisplayName(providerId),
+      // Linux: each turn starts on the desktop's current display; Mousse's own environment follows it too.
+      graphicalSession: syncProcessGraphicalSession,
       // A moved entry's device default follows it to the agent; its title model becomes Automatic.
       defaults: {
         rewrite: (from, to) => {

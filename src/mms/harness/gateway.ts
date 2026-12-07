@@ -87,6 +87,7 @@ import type { BotAuthority } from '../../shared/bots/personal/authority'
 import type { BotSandboxSupport } from '../bots/sandbox/BotSandboxResolver'
 import { HarnessScopeStore, instanceEnabled } from './scope'
 import { captureShellPath, sharedShellPath, type ShellPathResult } from './shellPath'
+import { applyGraphicalSession, type GraphicalSession } from './graphicalSession'
 import { packageFolder, releaseInstallFolder } from './installHolders'
 import { runOwnerUpdate } from './ownerUpdate'
 import { fingerprintOf, PROBE_TIMEOUTS, probeInstance, rollbackOffer, sameBinary, updateAffordance, type ProbeResult } from './status'
@@ -774,6 +775,12 @@ export interface HarnessGatewayOptions {
    * login shell is read once).
    */
   recaptureShellPath?: () => Promise<ShellPathResult>
+  /**
+   * The desktop session's display variables as they are now (Linux, `graphicalSession.ts`), read before
+   * each turn: the instance's environment takes them, so its agent and the tools it starts (a GUI MCP
+   * server) reach the current desktop even when Mousse started before it or outlived a logout. Absent: none.
+   */
+  graphicalSession?: () => Promise<GraphicalSession | undefined>
   probeTimeouts?: Partial<typeof PROBE_TIMEOUTS>
   now?: () => number
   /** Newest published CLI versions; looked up in the npm registry at most daily by default. */
@@ -1631,6 +1638,8 @@ export class Harness implements HarnessGateway {
           })
         // A bot turn's runtime reads its policy facts again first: admission decides on a fresh reading.
         if (botPolicy) await this.refreshPolicyFacts(record.instanceId)
+        // The display the agent's process starts with is the desktop's now, not the one Mousse started with.
+        if (this.options.graphicalSession) applyGraphicalSession(record.env.env, await this.options.graphicalSession())
         await this.admitTurn(record, spec, entry)
         // Admission awaits; the fence is checked again right before the runtime is reached.
         this.refuseStopped(record, entry)
