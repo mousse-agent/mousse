@@ -5465,8 +5465,10 @@ export class OrchestratorService extends EventEmitter {
    */
   private threadCatalogueTurn(turn: AppToolTurn, input: { instanceId: string; automationRun?: true }): boolean {
     if (turn.bot || turn.definition || input.automationRun) return false
+    // Only a Pi connection (a `pi:` instance) takes its tools per turn and can hide them; its config holds the switch.
+    if (piProviderIdOf(input.instanceId) === undefined) return false
     const instance = this.harness.instanceMap.get(input.instanceId)
-    if (instance?.driver !== 'pi' || !toolCatalogueOn(instance.config, input.instanceId)) return false
+    if (!instance?.enabled || !toolCatalogueOn(instance.config, input.instanceId)) return false
     return !this.threadStore?.getThread(turn.threadId)?.automationManager
   }
 

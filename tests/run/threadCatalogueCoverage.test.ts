@@ -123,7 +123,7 @@ describe('which turns get the catalogue', () => {
       threadStore: { getThread: () => ({ automationManager: options.manager === true }) }
     }
     const method = (OrchestratorService.prototype as unknown as { threadCatalogueTurn: (turn: unknown, input: unknown) => boolean }).threadCatalogueTurn
-    return method.call(self, appTurn(turn), { instanceId: 'pi:local-lab', ...input })
+    return method.call(self, appTurn(turn), { instanceId: options.driver === 'codex' ? 'codex' : 'pi:local-lab', ...input })
   }
 
   it('a thread\'s turn on a Pi connection with the switch on; never a bot, a definition, an automation run or the Automation manager', () => {
