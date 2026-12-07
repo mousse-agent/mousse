@@ -14,7 +14,7 @@ const ONSET_GAP_FRAMES = 3
 /**
  * A turn too short to confirm is still worth transcribing when it may be one short word: the model scores
  * a quick "no" for as little as two frames in a row. Speech-to-text then decides whether it had words.
- * A lone confident frame (a click, a knock) is dropped.
+ * Lone confident frames (a click, a knock), even several of them, are dropped.
  */
 const SHORT_WORD_FRAMES = 2
 /** Consecutive speech frames that resume a turn in a pause, so a lone noisy frame does not hold it open. */
@@ -42,8 +42,9 @@ export class TurnDetector {
   /** Confident frames counted towards confirming, and the quiet frames since the last one. */
   private onsetFrames = 0
   private onsetGap = 0
-  /** The most confident frames one onset reached, for the short-word check. */
-  private bestOnset = 0
+  /** Confident frames in a row, and the longest such run in the turn, for the short-word check. */
+  private strongRun = 0
+  private bestRun = 0
   /** Consecutive speech frames within a turn. */
   private run = 0
 
@@ -58,8 +59,14 @@ export class TurnDetector {
     this.quietSamples = 0
     this.onsetFrames = 0
     this.onsetGap = 0
-    this.bestOnset = 0
+    this.strongRun = 0
+    this.bestRun = 0
     this.run = 0
+  }
+
+  /** Whether the turn so far is speech, or may hold one short word. */
+  mayBeWord(): boolean {
+    return this.confirmed || this.bestRun >= SHORT_WORD_FRAMES
   }
 
   push(probability: number): TurnDetectorEvent | undefined {
@@ -72,10 +79,11 @@ export class TurnDetector {
     }
 
     if (!this.confirmed) {
+      this.strongRun = probability >= START_PROBABILITY ? this.strongRun + 1 : 0
+      this.bestRun = Math.max(this.bestRun, this.strongRun)
       if (probability >= START_PROBABILITY) {
         this.onsetFrames++
         this.onsetGap = 0
-        this.bestOnset = Math.max(this.bestOnset, this.onsetFrames)
       } else if (this.onsetFrames && ++this.onsetGap >= ONSET_GAP_FRAMES) {
         this.onsetFrames = 0
         this.onsetGap = 0
@@ -97,7 +105,7 @@ export class TurnDetector {
       return { type: 'speech-confirmed', sample: this.sample }
     }
     if (this.quietSamples < this.endOfTurnSamples) return
-    const worthTranscribing = this.confirmed || this.bestOnset >= SHORT_WORD_FRAMES
+    const worthTranscribing = this.mayBeWord()
     this.reset()
     return { type: worthTranscribing ? 'speech-ended' : 'noise-ended', sample: this.sample }
   }
@@ -117,6 +125,10 @@ export interface ListeningTurnDetector {
   push: (samples: Float32Array) => void
   /** Disregards pending frames and starts a fresh turn at the next frame boundary. */
   reset: () => void
+  /** Ends the current turn after the frame being handled, keeping the frames still pending. */
+  endTurn: () => void
+  /** Whether the current turn is speech, or may hold one short word. */
+  mayBeWord: () => boolean
   /** Ends listening and frees the worker and its model. */
   close: () => void
 }
@@ -169,7 +181,7 @@ export async function startTurnDetector({
       if (closed) return
       if (data.type === 'ready') {
         ready = true
-        resolve({ push, reset, close })
+        resolve({ push, reset, close, endTurn: () => detector.reset(), mayBeWord: () => detector.mayBeWord() })
       } else if (data.type === 'error') {
         fail(new Error(data.message))
       } else {
