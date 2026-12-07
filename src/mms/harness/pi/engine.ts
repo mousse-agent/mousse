@@ -2523,9 +2523,9 @@ export class PiRpcEngine implements ProviderAdapter {
           kind: open?.mousse ? 'mcp_tool_call' : 'build_tool_result',
           phase: 'complete',
           callId,
-          title: `Tool ${open?.useToolTarget ?? name}`,
+          title: `Tool ${(catalogueTurn(turn) ? open?.useToolTarget : undefined) ?? name}`,
           summary: failed ? 'The tool returned an error.' : 'The tool returned successfully.',
-          details: [`Tool: ${open?.useToolTarget ?? name}`],
+          details: [`Tool: ${(catalogueTurn(turn) ? open?.useToolTarget : undefined) ?? name}`],
           response: textOf(event.result).slice(0, 4000)
         }, { toolName: name, ...(open?.useToolTarget ? { useToolTarget: open.useToolTarget } : {}), ...(failed ? { status: 'failed' } : {}) }))
         if (!failed && (name === 'edit' || name === 'write')) {
@@ -2682,8 +2682,8 @@ export class PiRpcEngine implements ProviderAdapter {
     turn.openTools.set(callId, { name, mousse, ...(useToolTarget ? { useToolTarget } : {}) })
     // A note that came before this call keeps its own row, above it; the next one starts below.
     turn.reply.break()
-    // A `use_tool` call shows as the tool it runs (rule 1); the guard still reads it as `use_tool` with its arguments.
-    const shown = useToolTarget ?? name
+    // A catalogue turn's `use_tool` call shows as the tool it runs (rule 1); the guard still reads it as `use_tool`.
+    const shown = (catalogueTurn(turn) ? useToolTarget : undefined) ?? name
     turn.sink.tool(toolRowsOf(turn).apply({
       kind: mousse ? 'mcp_tool_call' : 'build_tool_call',
       phase: 'start',
