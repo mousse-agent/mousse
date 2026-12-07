@@ -139,6 +139,16 @@ describe('thread_create kinds', () => {
     expect(delegateTask).toHaveBeenLastCalledWith(expect.objectContaining({ computer: 'Mac', maxMinutes: 10 }), expect.anything())
   })
 
+  it('ignores notify on kind subagent instead of refusing it as a kind mismatch', async () => {
+    const { call, delegateTask } = await setup()
+    const start = { kind: 'subagent', title: 'Log reader', message: 'Read the logs' }
+    expect((await call('thread_create', { ...start, notify: true })).isError).toBeUndefined()
+    expect(delegateTask).toHaveBeenLastCalledWith(expect.not.objectContaining({ notify: expect.anything() }), expect.anything())
+    expect((await call('thread_create', { ...start, title: 'Log reader 2', notify: false })).isError).toBeUndefined()
+    expect(delegateTask).toHaveBeenLastCalledWith(expect.not.objectContaining({ notify: expect.anything() }), expect.anything())
+    expect(delegateTask).toHaveBeenCalledTimes(2)
+  })
+
   it('an older call with no kind starts the thread it always did, its hidden one shown, under the same request key', async () => {
     const { call, createThread, delegateTask } = await setup()
     await call('thread_create', { projectId: 'home', title: 'Docs pass', firstMessage: 'Tidy the docs' })
