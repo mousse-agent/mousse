@@ -122,6 +122,20 @@ function subagentNote(call: AddressedCall, earlier: ResolvedAddress | undefined)
 }
 
 /**
+ * The threads a send to several skips: the ones the caller can read that have no work under way here, since a message
+ * would start a new turn on a subagent that finished. One on another computer has no runs here to tell, so it is sent
+ * to; one the caller can't read is not looked at, so its row never says whether it is working.
+ */
+function idleTargets(call: AddressedCall, targets: AddressTarget[]): string[] {
+  const { addresses, visible } = call
+  if (!addresses?.working) return []
+  return targets
+    .filter((target): target is ThreadTarget => target.kind === 'thread')
+    .map((target) => target.threadId)
+    .filter((threadId) => (!visible || visible(threadId)) && !addresses.runsElsewhere?.(threadId) && !addresses.working!(threadId))
+}
+
+/**
  * The call's arguments with its `thread` resolved. A tool that changes something records what each call names under the
  * call's retry key, by address or by id: a retry with the same words never resolves a name again, and one in other
  * words must name the same set of threads, else it is `client_request_id_conflict`, so a key never widens from one
@@ -166,7 +180,8 @@ export function addressedArgs(call: AddressedCall): AddressedArgs {
     if (!resolution.ok)
       return { refused: refused('invalid_arguments', resolution.message, { data: { reason: resolution.reason, address, ...(resolution.candidates?.length ? { candidates: resolution.candidates } : {}) } }) }
     const { ok: _ok, ...found } = resolution
-    const now: ResolvedAddress = { form: 'thread', ...found }
+    const idle = tool === 'thread_send' && found.many ? idleTargets(call, found.targets) : []
+    const now: ResolvedAddress = { form: 'thread', ...found, ...(idle.length ? { idle } : {}) }
     if (earlier && !sameTargets(earlier, now)) return { refused: keyConflict(earlier) }
     // A key whose first call named the same threads in other words runs as that call did, under the same keys.
     resolved = earlier ?? (record && key ? addresses.record(key, callerThreadId, now) : now)

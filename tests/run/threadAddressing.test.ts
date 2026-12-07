@@ -159,6 +159,23 @@ describe('thread addresses', () => {
     expect((below.results as Array<Record<string, unknown>>).map((row) => [row.threadId, row.status])).toEqual([[reader, undefined], [writer, 'skipped'], [nested, undefined]])
   })
 
+  it('a retried send to children skips the same subagents its first call skipped, and replays the ones it reached', async () => {
+    const { f, runs, send, result, notes, reader, writer } = await family()
+    f.engine.markTerminal(runs[writer], 'completed')
+    const rows = (out: Record<string, unknown>) => (out.results as Array<Record<string, unknown>>).map((row) => [row.threadId, row.status])
+    expect(rows(await result(send('parent', { thread: 'children', content: 'use v2', intent: 'note' }, 'mcp:skip')))).toEqual([[reader, undefined], [writer, 'skipped']])
+    // Writer got new work meanwhile: the retry still skips it, and Reader's note is not sent twice.
+    await f.runningRun(writer)
+    expect(rows(await result(send('parent', { thread: 'children', content: 'use v2', intent: 'note' }, 'mcp:skip')))).toEqual([[reader, undefined], [writer, 'skipped']])
+    expect(notes(writer)).toEqual([])
+    expect(notes(reader)).toHaveLength(1)
+    // The other way: Reader finishes after a send reached it; the retry replays its note rather than skipping it.
+    f.engine.markTerminal(runs[reader], 'completed')
+    const retried = await result(send('parent', { thread: 'children', content: 'use v2', intent: 'note' }, 'mcp:skip'))
+    expect((retried.results as Array<Record<string, unknown>>)[0]).toMatchObject({ threadId: reader, result: { replayed: true } })
+    expect(notes(reader)).toHaveLength(1)
+  })
+
   it('bot: resolves only a bot the caller may reach', async () => {
     const { send, threads, reader } = await family()
     expect(await denied(send('parent', { thread: 'bot:Pip', content: 'hi', intent: 'note' }))).toMatchObject({ code: 'unknown_address', message: expect.stringContaining('you may reach none') })

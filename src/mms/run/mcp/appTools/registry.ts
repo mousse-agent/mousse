@@ -1013,13 +1013,12 @@ export class ToolRegistry {
       return fanOutRow(target, outcome, visible(target.threadId))
     }
     const rows = new Map<string, Record<string, unknown>>()
-    // A send to several reaches only the subagents working now: one that finished would start a new turn on a message
-    // meant for the ones still at work. One on another computer has no runs here to tell, so it is sent as before.
-    const addresses = this.options.addresses
-    const idle = (threadId: string) => name === 'thread_send' && visible(threadId) && addresses?.working !== undefined && !addresses.working(threadId) && !addresses.runsElsewhere?.(threadId)
+    // A send to several reaches only the subagents that were working when it was first made (`idleTargets`): one that
+    // finished would start a new turn on a message meant for the ones still at work. A retry skips the same ones.
+    const idle = new Set(name === 'thread_send' ? resolved.idle ?? [] : [])
     let skipped = 0
     const calls = fanOutCalls(name, args, resolved).filter((call) => {
-      if (!idle(call.target.threadId)) return true
+      if (!idle.has(call.target.threadId)) return true
       rows.set(call.target.threadId, idleRow(call.target, visible(call.target.threadId)))
       skipped += 1
       return false
