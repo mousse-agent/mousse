@@ -693,7 +693,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   // Steers sent here and still on their way, by their request ids. One the running turn could not take yet is queued
   // and then sent now: it shows in the reply it joins, never for a moment in the queue too.
   const [steersOnTheWay, setSteersOnTheWay] = useState<ReadonlySet<string>>(() => new Set())
-  useEffect(() => { setSendError(null); setSendChanges(null) }, [profileId, activeThreadId])
+  useEffect(() => { setSendError(null); setSendChanges(null); setConnectionFailed(false) }, [profileId, activeThreadId])
   const [optimisticQueueItems, setOptimisticQueueItems] = useState<QueuedMessage[]>([])
   const [lastSteer, setLastSteer] = useState<{ text: string; at: number } | null>(null)
   // Once a push has shown the saved row, the queue owns its lifetime. A send reply can still carry that row
@@ -1005,7 +1005,8 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
 
   useEffect(() => {
     if (sidePanel) return
-    const unsubConnection = window.mousse.orchestrator.onConnectionFailed(() => {
+    const unsubConnection = window.mousse.orchestrator.onConnectionFailed((data) => {
+      if (data?.threadId && data.threadId !== activeThreadId) return
       setConnectionFailed(true)
     })
     return () => {
