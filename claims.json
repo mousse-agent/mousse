@@ -2,6 +2,17 @@
   "version": 1,
   "claims": [
     {
+      "task": "fix-mousse-relay-switch-on",
+      "session": "Aeonix-be7a8e",
+      "machine": "Aeonix",
+      "branch": "fix-mousse-relay-switch-on",
+      "paths": [
+        "src/renderer/components/netEngine/LegacyRelayRows.tsx"
+      ],
+      "claimedAt": "2026-12-07T08:08:22.473Z",
+      "expiresAt": "2026-12-07T10:08:22.473Z"
+    },
+    {
       "task": "pi-readonly-gate-builtins-only",
       "session": "Animatrix-b3b8cd",
       "machine": "Animatrix",
