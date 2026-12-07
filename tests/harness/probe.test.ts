@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process'
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -277,6 +278,15 @@ describe('login-shell PATH', () => {
     expect(shellPathCommand('/usr/bin/fish', 'linux').args[0]).toBe('-l')
     expect(shellPathCommand('/usr/bin/nu', 'linux').command).toBe('/bin/sh')
     expect(shellPathCommand('C:\\Windows\\cmd.exe', 'win32').command).toBe('powershell.exe')
+  })
+
+  it.skipIf(process.platform === 'win32')('a POSIX shell running the capture script prints the PATH between the markers', () => {
+    // `$PATH__MOUSSE_PATH__` would be read as one (empty) variable name, losing the PATH and the closing marker.
+    for (const shell of ['/bin/bash', '/usr/bin/nu']) {
+      const script = shellPathCommand(shell, 'linux').args.at(-1)!
+      const output = execFileSync('/bin/sh', ['-c', script], { env: { PATH: '/opt/fnm/bin:/usr/bin:/bin' }, encoding: 'utf8' })
+      expect(parseShellPath(output, 'linux')).toEqual(['/opt/fnm/bin', '/usr/bin', '/bin'])
+    }
   })
 
   it('an empty capture is retried once, then logged as a failure', async () => {

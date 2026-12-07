@@ -54,9 +54,9 @@ export function shellPathCommand(shell: string, platform: NodeJS.Platform): { co
   if (name === 'fish') return { command: shell, args: ['-l', '-c', `printf '%s' '${MARK}'(string join : $PATH)'${MARK}'`] }
   // POSIX shells read their login profile with -l; -i also reads the rc file version managers edit.
   if (['bash', 'zsh', 'sh', 'dash', 'ksh', 'mksh'].includes(name))
-    return { command: shell, args: ['-ilc', `printf '%s' "${MARK}$PATH${MARK}"`] }
+    return { command: shell, args: ['-ilc', `printf '%s' "${MARK}\${PATH}${MARK}"`] }
   // Non-POSIX shells (nu, xonsh, elvish, pwsh): a POSIX login shell still reads /etc/profile.
-  return { command: '/bin/sh', args: ['-lc', `printf '%s' "${MARK}$PATH${MARK}"`] }
+  return { command: '/bin/sh', args: ['-lc', `printf '%s' "${MARK}\${PATH}${MARK}"`] }
 }
 
 /** The PATH between the markers, split and de-duplicated; empty when there is none. */
