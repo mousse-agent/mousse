@@ -270,6 +270,22 @@ it('keeps a line with a pipe until the next line shows whether it heads a table'
   await speaker.done
 })
 
+it('voices the whole first sentence after a tool row when an opening voiced before it became a table', async () => {
+  const speaker = startStreamingSpeaker('reply', 'thread')!
+  speaker.append('Name of the item in this column')
+  speaker.append('\n')
+  speaker.append('|---|\n| Example |\n\n')
+  speaker.append('', 'tool')
+  speaker.append('The build passed.')
+  speaker.finish()
+  for (let index = 0; index < 2; index++) {
+    await flush()
+    played[index]?.onended?.()
+  }
+  await speaker.done
+  expect(voiced()).toEqual(['Name of the item in this column', 'The build passed.'])
+})
+
 it('reads a reply on the computer chosen for read aloud, with no model on this one, sending what arrives meanwhile as one part', async () => {
   store().setSelection(null)
   useSpeechPreferences.setState({
