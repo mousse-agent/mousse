@@ -2,19 +2,6 @@
   "version": 1,
   "claims": [
     {
-      "task": "local-llamacpp-thinking-levels",
-      "session": "animatrix-k-1ff985",
-      "machine": "animatrix-k",
-      "branch": "local-llamacpp-thinking-levels",
-      "paths": [
-        "src/mms/providers/local",
-        "src/shared/localServers.ts",
-        "src/mms/providers/ProviderAuthService.ts"
-      ],
-      "claimedAt": "2026-12-07T13:56:07.280Z",
-      "expiresAt": "2026-12-07T15:56:07.280Z"
-    },
-    {
       "task": "pi-readonly-gate-builtins-only",
       "session": "Animatrix-b3b8cd",
       "machine": "Animatrix",
