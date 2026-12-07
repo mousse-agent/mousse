@@ -6,7 +6,9 @@ import type { PhoneBotOffers } from '../../bots/definitions/PhoneBotOffers'
  *
  * - **Its bot access turns on.** Settings → Devices goes from Off to Use or Full for a phone (one that joined through
  *   Mousse ID, or a paired phone whose bot access question is answered): it is put on every bot then, as Yes to that
- *   question does. Off to Off, Use to Full and the other way, or any other setting, change nothing.
+ *   question does. Off to Off, Use to Full and the other way, or any other setting, change nothing. A device not known
+ *   here as a phone yet is looked up first (`resolveKind`: the authority, then what it showed here), and put on the
+ *   bots once that says phone, if its bot access is still on.
  * - **It joins with bot access on.** A phone of the account that joined through Mousse ID never sees that question, so
  *   the first time this computer sees it (`phones`) with bot access on, it is put on every bot. A phone seen with bot
  *   access off is only remembered; turning it on later is the first case. A blocked phone waits until it is unblocked.
@@ -16,7 +18,9 @@ import type { PhoneBotOffers } from '../../bots/definitions/PhoneBotOffers'
  * file, or one that is not JSON or not a version this build knows), every phone already on the account is only
  * remembered: one the owner took off every bot looks the same as one never put on them. Such a phone gets every bot
  * when its bot access goes from Off to Use or Full. Only a phone the authority recorded as a phone counts
- * (`accountPhones`), so on another computer of the account a Mousse ID phone is not offered the bots on joining.
+ * (`accountPhones`). On the owner's other computers that is what the authority last told them (`AuthorityNodeKinds`),
+ * so a phone already on the account with bot access on, never seen as a phone here, is put on the bots once the
+ * authority's answer arrives, as if it had just joined.
  *
  * Nothing happens until `ready` (the bots are open and their Devices lists are explicit), nor while the offers file
  * can't be read. Putting a phone on the bots writes their Devices lists, which every stream that lists bots hears at once.
@@ -29,6 +33,11 @@ export function offerBotsToPhones(options: {
   present(): readonly string[] | undefined
   /** A phone whose bot access is decided here: one of `phones`, or a paired phone whose question is answered. */
   isPhone(node: string): boolean
+  /**
+   * For a device whose bot access just went from Off to Use or Full and that `isPhone` does not know: what it is, asking
+   * the authority and then what it showed here (`NetService.deviceKind`). Undefined, or a failure, is "not a phone".
+   */
+  resolveKind?(node: string): Promise<'phone' | 'computer' | undefined>
   /** Its bot access as stored (Settings → Devices). */
   level(node: string): BotLevel
   blocked(node: string): boolean
@@ -99,18 +108,51 @@ export function offerBotsToPhones(options: {
       }
     }
   }
-  const offPolicy = options.onPolicy((event) => {
-    if (event.before.bots !== 'off' || event.after.bots === 'off' || !options.isPhone(event.node)) return
-    if (!options.ready()) return warn('a phone could not be put on the bots', new Error('The bots are not open yet.'))
+  let closed = false
+  /** Whether a phone given bot access can be put on the bots now; warns when it can't. */
+  const canPut = (): boolean => {
+    if (!options.ready()) {
+      warn('a phone could not be put on the bots', new Error('The bots are not open yet.'))
+      return false
+    }
     // Only once it can be remembered: else a later sweep could not tell it was put on them.
-    if (options.offers.state().kind === 'unavailable')
-      return warn('a phone could not be put on the bots', new Error('The phones put on the bots can not be read.'))
+    if (options.offers.state().kind === 'unavailable') {
+      warn('a phone could not be put on the bots', new Error('The phones put on the bots can not be read.'))
+      return false
+    }
+    return true
+  }
+  const putOn = (node: string): void => {
     try {
-      options.offers.add([event.node])
-      options.addToEveryBot(event.node)
+      options.offers.add([node])
+      options.addToEveryBot(node)
     } catch (error) {
       warn('a phone could not be put on the bots', error)
     }
+  }
+  const offPolicy = options.onPolicy((event) => {
+    if (event.before.bots !== 'off' || event.after.bots === 'off') return
+    const node = event.node
+    if (options.isPhone(node)) {
+      if (canPut()) putOn(node)
+      return
+    }
+    // Not known here as a phone (on a computer that is not the authority, before it heard what the device is): ask.
+    if (!options.resolveKind) return
+    void options.resolveKind(node).then(
+      (kind) => {
+        if (closed || kind !== 'phone') return
+        // Only while the owner's choice still stands: bot access still on, not blocked, still on the account.
+        if (options.level(node) === 'off' || options.blocked(node)) return
+        const present = options.present()
+        if (present && !present.includes(node)) return
+        // A sweep that learned it is a phone meanwhile put it on the bots already; never twice.
+        const state = options.offers.state()
+        if (state.kind === 'listed' && state.nodes.has(node)) return
+        if (canPut()) putOn(node)
+      },
+      (error) => warn('a phone could not be put on the bots', error)
+    )
   })
   const guarded = (): void => {
     try {
@@ -124,6 +166,7 @@ export function offerBotsToPhones(options: {
   return {
     sweep: guarded,
     close: () => {
+      closed = true
       offPolicy()
       for (const off of offs) off()
     }
