@@ -15,6 +15,21 @@ const SEARCH_SECONDS = 0.012
  */
 const COARSE_STEP = 4
 
+/**
+ * Kokoro's own speed control drops words when it speeds up: it shortens every sound and rounds
+ * the shortest ones away, so a segment loses its first word and short words such as "and", "a" and
+ * "the", and at 2x whole clauses. Played back through speech recognition, a reply lost 9 words at
+ * 1.5x and 26 at 2x this way, and none at either speed when voiced at 1x and stretched. Kokoro
+ * therefore voices at no more than this pace, and `stretchSpeech` makes up the rest.
+ */
+export const KOKORO_MAX_MODEL_SPEED = 1
+
+/** The pace a model voices at, at most `maxModelSpeed`, and the factor `stretchSpeech` applies after it. */
+export function splitSpeed(speed: number, maxModelSpeed: number): { model: number; stretch: number } {
+  const model = Math.min(speed, maxModelSpeed)
+  return { model, stretch: speed / model }
+}
+
 /** `samples` played `speed` times as fast (`speed` above 1 shortens it), at the same pitch. */
 export function stretchSpeech(samples: Float32Array, sampleRate: number, speed: number): Float32Array {
   if (!(speed > 0) || Math.abs(speed - 1) < 0.01) return samples
