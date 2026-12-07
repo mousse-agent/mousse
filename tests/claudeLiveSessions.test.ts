@@ -902,6 +902,35 @@ describe('background work', () => {
     await vi.waitFor(() => expect(listed().get('bash-5')?.command).toBe('sleep 600'))
   })
 
+  it('a task\'s start is when Claude asked for its call, not when Claude said the task started', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-12-07T10:00:00.000Z'))
+    const f = fixture()
+    f.cli.reply = (message, process) => {
+      process.emit(toolUse('call-1', 'Bash', { command: 'npm run build' }))
+      process.answer(String(message.uuid), 'building')
+    }
+    await f.turn()
+    // Claude Code says a task started some seconds into its command, and lists it then.
+    vi.setSystemTime(new Date('2026-12-07T10:00:05.000Z'))
+    f.cli.last.emit(roster({ id: 'bash-1' }), taskStarted('call-1', 'bash-1'))
+    await vi.waitFor(() => expect(f.host.backgroundTasks.mock.lastCall?.[1][0]).toMatchObject({ command: 'npm run build', startedAt: '2026-12-07T10:00:00.000Z' }))
+  })
+
+  it('a listed task keeps its command however many other tasks start after it', async () => {
+    const f = fixture()
+    f.cli.reply = (message, process) => {
+      process.emit(toolUse('call-bg', 'Bash', { command: 'sleep 999', run_in_background: true }), roster({ id: 'bash-bg' }), taskStarted('call-bg', 'bash-bg'))
+      process.answer(String(message.uuid), 'started it')
+    }
+    await f.turn()
+    // More foreground commands than the session remembers, each with a task of its own.
+    const many = Array.from({ length: 70 }, (_, n) => [toolUse(`call-${n}`, 'Bash', { command: `echo ${n}` }), taskStarted(`call-${n}`, `fg-${n}`, { is_backgrounded: false })]).flat()
+    f.cli.last.emit(...many, roster({ id: 'bash-bg' }, { id: 'fg-69' }))
+    await vi.waitFor(() => expect(f.host.backgroundTasks.mock.lastCall?.[1].map((task) => task.id)).toEqual(['bash-bg', 'fg-69']))
+    expect(f.host.backgroundTasks.mock.lastCall?.[1].map((task) => task.command)).toEqual(['sleep 999', 'echo 69'])
+  })
+
   it('reports no background task once the process ends with tasks still listed', async () => {
     const f = fixture()
     await withHelper(f)

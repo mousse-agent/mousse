@@ -196,7 +196,10 @@ export class PromptQueue implements AsyncIterable<SDKUserMessage> {
   }
 }
 
-/** How many tool calls' commands, and tasks' starts beyond those still listed, a session remembers. */
+/**
+ * How many tool calls' commands, and tasks' starts beyond those still listed, a session remembers. Best effort: a
+ * foreground command moved to the background after more than this many other tasks started has no command or time.
+ */
 const LAUNCH_MEMORY = 64
 
 /** A task Claude started in the background, as the roster names it. */

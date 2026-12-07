@@ -49,7 +49,7 @@ export interface BackgroundLine {
   mark: BackgroundLineMark
   /** Where it runs (a subagent's model, a native subagent's kind of agent), next to its title. */
   detail?: string
-  /** The command or script it runs, shown in full under its title. Only work items have one; none of them opens. */
+  /** The command or script it runs, shown in full under its title: a work item's, or a provider shell task's when the provider said it. None of them opens. */
   command?: string
   lastLine?: string
   /** What it is doing or waits for, under its title: a subagent's state, a wake-up's time, a monitor's address. */
