@@ -20,6 +20,9 @@ import { NetService } from '../../../../src/mms/net/NetService'
 import { BridgeProfileService } from '../../../../src/mms/bridge/BridgeProfileService'
 import { NetError, newId, type NodeId, type StreamDescriptor } from '../../../../src/shared/net'
 import { EventEmitter } from 'node:events'
+import { ThreadDisplayProjection } from '../../../../src/mms/bridge/remote/ThreadDisplayProjection'
+import { LISTS_STREAM_THREAD_ID } from '../../../../src/mms/bridge/remote/MmsListsSource'
+import { decodeEnvelope } from '../../../../src/mms/net/sync/codec'
 
 const cleanup: Array<() => void | Promise<void>> = []
 afterEach(async () => {
@@ -98,7 +101,25 @@ async function owner(at?: { home: string; profileId: string }) {
         onError: (code) => { seen.error = code }
       })
       cleanup.push(() => subscription.close())
-      return seen
+      /** The bots in the newest lists snapshot this phone stored from the stream. */
+      const bots = (): string[] | undefined => {
+        const reader = device.runtime().streams.openSnapshot(descriptor.id)
+        const projection = new ThreadDisplayProjection(LISTS_STREAM_THREAD_ID)
+        let snapshot: { bots?: Array<{ id: string }> } | undefined
+        try {
+          for (;;) {
+            const page = reader.next(4 * 1024 * 1024)
+            for (const record of page.records) {
+              const update = projection.accept(decodeEnvelope(record.envelope).envelope)
+              if (update?.kind === 'snapshot') snapshot = update.value as typeof snapshot
+            }
+            if (page.done) return snapshot?.bots?.map((bot) => bot.id).sort()
+          }
+        } finally {
+          reader.close()
+        }
+      }
+      return Object.assign(seen, { bots })
     }
     return { node: joined.node, rpc, answer, watch }
   }
@@ -242,8 +263,13 @@ it('a phone that joins through Mousse ID finds every bot; a bot turned off for i
   await vi.waitFor(() => expect(finds(mine.node)).toEqual([keeper, writer]))
   expect(await mine.answer('bots.get', { botId: writer })).toMatchObject({ ok: { summary: { id: writer } } })
 
+  // The phone's own lists stream, opened once and kept open through every change below.
+  const lists = mine.watch(((await mine.rpc('bridge.lists.open', {})) as { descriptor: StreamDescriptor }).descriptor)
+  await vi.waitFor(() => expect(lists.bots()).toEqual([keeper, writer].sort()), { timeout: 15_000 })
+
   // About → Devices of Writer: the phone turned off.
   o.services.botDeviceAccess.set(writer, { mode: 'this_computer' })
+  await vi.waitFor(() => expect(lists.bots()).toEqual([keeper]), { timeout: 15_000 })
   const missing = await mine.answer('bots.get', { botId: 'bot-ffffffffffff' })
   expect(await mine.answer('bots.get', { botId: writer })).toEqual(missing)
   // Another phone joining (a roster change, and a connection) and Use to Full leave Writer off for it.
@@ -259,6 +285,9 @@ it('a phone that joins through Mousse ID finds every bot; a bot turned off for i
   await o.net.request('bridge.policy', { node: mine.node, bots: 'use' })
   expect(finds(mine.node)).toEqual([keeper, writer])
   expect(await mine.answer('bots.get', { botId: writer })).toMatchObject({ ok: { summary: { id: writer } } })
+  // The same open stream gets both bots, with no reconnect.
+  await vi.waitFor(() => expect(lists.bots()).toEqual([keeper, writer].sort()), { timeout: 15_000 })
+  expect(lists.error).toBeUndefined()
 }, 120_000)
 
 it('a bot turn held to a phone acts up to the phone\'s limit here, and only reads once the phone is blocked, off, off the bot\'s list or out of the account', async () => {
