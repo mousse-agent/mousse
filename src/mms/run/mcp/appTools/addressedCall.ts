@@ -21,13 +21,15 @@ export interface ThreadAddresses {
   subagentOf?(callerThreadId: string, ref: string): string | undefined
   /** Whether a thread here is the stand-in of a subagent that runs on another computer. */
   runsElsewhere?(threadId: string): boolean
+  /** Whether a thread has work under way here: a run that is active, paused or queued. */
+  working?(threadId: string): boolean
 }
 
 type ThreadTarget = Extract<AddressTarget, { kind: 'thread' }>
 
 // Said in each tool that takes an address, so it stays short: what a retry resolves to is the registry's to keep, not the model's.
 const ONE = 'Instead of threadId: self, parent, child:<title> (your subagent), sibling:<title>, bot:<name>, the title of a thread in your family (parent, siblings, subagents at any depth, and their helpers), or an id. A title two of them share, or none has, is refused with the candidates. What you may do there is decided as for its id.'
-const MANY = `${ONE} children (your subagents) or descendants (every subagent below you) send to, stop or wait on each of them, and return one result per thread.`
+const MANY = `${ONE} children (your subagents) or descendants (every subagent below you) send to, stop or wait on each of them, and return one result per thread. A send reaches only the ones working now; finished ones are skipped, so name one to give it new work.`
 
 const addressed = new WeakMap<object, JsonSchema>()
 
@@ -97,6 +99,13 @@ function keyConflict(earlier: ResolvedAddress): ToolOutcome {
   return refused('conflict', 'This clientRequestId was first used for other threads, so it can\'t name these. Use a new clientRequestId for a new call.', { data: { conflict: 'client_request_id_conflict' } })
 }
 
+/** A retry that names, alone, a thread its first call (a send to several) skipped. One the caller can no longer read is only out of reach. */
+function skippedConflict(call: AddressedCall, named: ResolvedAddress): ToolOutcome {
+  const target = named.targets[0]
+  if (target?.kind === 'thread' && call.visible && !call.visible(target.threadId)) return OUT_OF_REACH
+  return refused('conflict', 'This clientRequestId was first used for a send that skipped this thread, so nothing was sent to it. Use a new clientRequestId to send to it.', { data: { conflict: 'client_request_id_conflict' } })
+}
+
 /**
  * A thread agent's note to one of its subagents named by `subagent` (title, childThreadId or delegationId), as
  * `threadId`. Work in that form is `continue_subagent` (a variant of `thread_send`); a note has no variant, so without
@@ -117,6 +126,20 @@ function subagentNote(call: AddressedCall, earlier: ResolvedAddress | undefined)
   if (addresses.runsElsewhere?.(threadId))
     return { refused: refused('unavailable', `Your subagent "${ref}" runs on another computer, where a note does not reach it. Send it the follow-up as work instead: subagent and content, without intent "note".`) }
   return { args: { ...rest, threadId } }
+}
+
+/**
+ * The threads a send to several skips: the ones the caller can read that have no work under way here, since a message
+ * would start a new turn on a subagent that finished. One on another computer has no runs here to tell, so it is sent
+ * to; one the caller can't read is not looked at, so its row never says whether it is working.
+ */
+function idleTargets(call: AddressedCall, targets: AddressTarget[]): string[] {
+  const { addresses, visible } = call
+  if (!addresses?.working) return []
+  return targets
+    .filter((target): target is ThreadTarget => target.kind === 'thread')
+    .map((target) => target.threadId)
+    .filter((threadId) => (!visible || visible(threadId)) && !addresses.runsElsewhere?.(threadId) && !addresses.working!(threadId))
 }
 
 /**
@@ -148,7 +171,12 @@ export function addressedArgs(call: AddressedCall): AddressedArgs {
     if (!key) return { args: out }
     const named = olderForm(args, (ref) => addresses!.subagentOf?.(callerThreadId, ref))
     if (!named) return { args: out }
-    if (earlier) return sameTargets(earlier, named) ? { args: out } : { refused: keyConflict(earlier) }
+    if (earlier) {
+      if (!sameTargets(earlier, named)) return { refused: keyConflict(earlier) }
+      // A send to several that skipped this thread sent it nothing: a retry by id must not send it now.
+      if (earlier.idle?.length) return { refused: skippedConflict(call, named) }
+      return { args: out }
+    }
     if (record) addresses!.record(key, callerThreadId, named)
     return { args: out }
   }
@@ -164,8 +192,11 @@ export function addressedArgs(call: AddressedCall): AddressedArgs {
     if (!resolution.ok)
       return { refused: refused('invalid_arguments', resolution.message, { data: { reason: resolution.reason, address, ...(resolution.candidates?.length ? { candidates: resolution.candidates } : {}) } }) }
     const { ok: _ok, ...found } = resolution
-    const now: ResolvedAddress = { form: 'thread', ...found }
+    const idle = tool === 'thread_send' && found.many ? idleTargets(call, found.targets) : []
+    const now: ResolvedAddress = { form: 'thread', ...found, ...(idle.length ? { idle } : {}) }
     if (earlier && !sameTargets(earlier, now)) return { refused: keyConflict(earlier) }
+    // Named in other words than the send to several that skipped it (its id, child:<title>): refused, as by threadId.
+    if (earlier?.idle?.length && !now.many) return { refused: skippedConflict(call, now) }
     // A key whose first call named the same threads in other words runs as that call did, under the same keys.
     resolved = earlier ?? (record && key ? addresses.record(key, callerThreadId, now) : now)
   }
@@ -218,6 +249,11 @@ export function fanOutRow(target: ThreadTarget, outcome: ToolOutcome, visible: b
 /** A target the call never reached: it was cancelled first. */
 export function notSentRow(target: ThreadTarget, visible: boolean): Record<string, unknown> {
   return { ...named(target, visible), status: 'not_sent', note: 'The call was cancelled before it reached this thread.' }
+}
+
+/** A send's target that has no work under way: a message would start a new turn there, so it is not sent. */
+export function idleRow(target: ThreadTarget, visible: boolean): Record<string, unknown> {
+  return { ...named(target, visible), status: 'skipped', note: 'Not working now, so nothing was sent: a message would start a new turn there. Name it to give it new work.' }
 }
 
 /**
