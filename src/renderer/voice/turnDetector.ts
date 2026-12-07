@@ -4,19 +4,30 @@ const DEFAULT_END_OF_TURN_MS = 800
 const START_PROBABILITY = 0.5
 const END_PROBABILITY = 0.35
 /**
- * Frames at or above the start threshold a turn needs before it starts (160 ms). A creaking chair,
- * a click, a horn or a fan gust can fool the model for a frame or two, but rarely for this long.
+ * Frames at or above the start threshold that confirm a turn as speech (160 ms). A creaking chair,
+ * a click or a horn can fool the model for a frame or two; until a turn is confirmed it changes nothing
+ * the user can see or hear.
  */
 const ONSET_FRAMES = 5
-/** Frames below the start threshold that abandon an onset still being confirmed (96 ms). */
+/** Frames below the start threshold that restart the count towards confirming (96 ms). */
 const ONSET_GAP_FRAMES = 3
-/** Consecutive frames at or above the end threshold that keep a turn going, so a lone blip in a pause does not. */
+/**
+ * A turn too short to confirm is still worth transcribing when it looks like one short word ("no",
+ * "yes"): a few confident frames with a clear peak. Speech-to-text then decides whether it had words.
+ */
+const SHORT_WORD_FRAMES = 3
+const SHORT_WORD_PEAK = 0.85
+/** Consecutive speech frames that resume a turn in a pause, so a lone noisy frame does not hold it open. */
 const RESUME_FRAMES = 2
-/** The most frames an onset can span before it is confirmed; the caller keeps at least this much audio. */
-export const ONSET_MAX_FRAMES = ONSET_FRAMES + (ONSET_FRAMES - 1) * (ONSET_GAP_FRAMES - 1)
 
 export interface TurnDetectorEvent {
-  type: 'speech-started' | 'speech-ended'
+  /**
+   * `speech-started`: the first frame that may be speech; capture starts here.
+   * `speech-confirmed`: enough speech to treat the turn as the user talking.
+   * `speech-ended`: the turn ended and is worth transcribing (confirmed, or one short word).
+   * `noise-ended`: the turn ended without enough speech; its audio is dropped.
+   */
+  type: 'speech-started' | 'speech-confirmed' | 'speech-ended' | 'noise-ended'
   /** Position at the end of the frame that caused the event, in 16 kHz samples since start. */
   sample: number
 }
@@ -26,11 +37,15 @@ export class TurnDetector {
   private readonly endOfTurnSamples: number
   private sample = 0
   private speaking = false
+  private confirmed = false
   private quietSamples = 0
-  /** Speech frames counted towards a start that is not yet confirmed. */
+  /** Confident frames counted towards confirming, and the quiet frames since the last one. */
   private onsetFrames = 0
   private onsetGap = 0
-  /** Consecutive frames at or above the end threshold within a turn. */
+  /** Confident frames in the whole turn, and the highest score, for the short-word check. */
+  private strongFrames = 0
+  private peak = 0
+  /** Consecutive speech frames within a turn. */
   private run = 0
 
   constructor(endOfTurnMs: number = DEFAULT_END_OF_TURN_MS) {
@@ -40,35 +55,54 @@ export class TurnDetector {
 
   reset(): void {
     this.speaking = false
+    this.confirmed = false
     this.quietSamples = 0
     this.onsetFrames = 0
     this.onsetGap = 0
+    this.strongFrames = 0
+    this.peak = 0
     this.run = 0
   }
 
   push(probability: number): TurnDetectorEvent | undefined {
     this.sample += VAD_FRAME_SAMPLES
+    let started = false
     if (!this.speaking) {
+      if (probability < START_PROBABILITY) return
+      this.speaking = true
+      started = true
+    }
+
+    if (!this.confirmed) {
       if (probability >= START_PROBABILITY) {
         this.onsetFrames++
         this.onsetGap = 0
+        this.strongFrames++
+        this.peak = Math.max(this.peak, probability)
       } else if (this.onsetFrames && ++this.onsetGap >= ONSET_GAP_FRAMES) {
         this.onsetFrames = 0
         this.onsetGap = 0
       }
-      if (this.onsetFrames < ONSET_FRAMES) return
-      this.reset()
-      this.speaking = true
-      return { type: 'speech-started', sample: this.sample }
     }
 
-    // A lower threshold after speech starts keeps borderline frames from cutting a word short,
-    // but only a run of them counts as speech: a single noisy frame does not hold the turn open.
-    this.run = probability >= END_PROBABILITY ? this.run + 1 : 0
-    this.quietSamples = this.run >= RESUME_FRAMES ? 0 : this.quietSamples + VAD_FRAME_SAMPLES
+    // A confirmed turn uses a lower threshold so borderline frames do not cut a word short; an
+    // unconfirmed one needs confident frames to keep going. Only a run of speech frames resets the pause,
+    // and a speech frame never completes it, so speech resuming on the deadline stays in the turn.
+    const speech = probability >= (this.confirmed ? END_PROBABILITY : START_PROBABILITY)
+    this.run = speech ? this.run + 1 : 0
+    if (this.run >= RESUME_FRAMES) this.quietSamples = 0
+    else if (!speech) this.quietSamples += VAD_FRAME_SAMPLES
+
+    if (started) return { type: 'speech-started', sample: this.sample }
+    if (!this.confirmed && this.onsetFrames >= ONSET_FRAMES) {
+      this.confirmed = true
+      this.quietSamples = 0
+      return { type: 'speech-confirmed', sample: this.sample }
+    }
     if (this.quietSamples < this.endOfTurnSamples) return
+    const worthTranscribing = this.confirmed || (this.strongFrames >= SHORT_WORD_FRAMES && this.peak >= SHORT_WORD_PEAK)
     this.reset()
-    return { type: 'speech-ended', sample: this.sample }
+    return { type: worthTranscribing ? 'speech-ended' : 'noise-ended', sample: this.sample }
   }
 }
 
