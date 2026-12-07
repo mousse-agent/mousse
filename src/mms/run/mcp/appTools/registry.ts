@@ -228,13 +228,16 @@ export function threadCatalogueTurn(turn: AppToolTurn | undefined, threadId?: st
   return Boolean(turn?.threadCatalogue && !turn.bot && !turn.definition && (threadId === undefined || turn.threadId === threadId))
 }
 
-/** A `use_tool` call of a catalogue turn, unwrapped: the tool it names, its checked arguments and its Pi-facing schema. */
+/**
+ * A `use_tool` call of a catalogue turn, unwrapped: the tool it names, its checked arguments and its Pi-facing schema.
+ * No schema for a tool the turn may not use now: its call is refused with its reason, never with its schema.
+ */
 interface ThreadUseTool {
   name: string
   calledAs: string
   tool: MousseTool | undefined
   args: Record<string, unknown>
-  schema: JsonSchema
+  schema?: JsonSchema
 }
 
 /** A user MCP tool's description as a runtime is sent it. */
@@ -767,7 +770,8 @@ export class ToolRegistry {
     const { args, site } = running
     const dispatched = await this.dispatch(running.name, running.tool, args, caller, site)
     // A refusal of the tool a thread's `use_tool` named for its arguments keeps its code and text, and adds the schema.
-    const outcome = thread && 'schema' in thread && dispatched.isError && readRefusal(dispatched.text)?.code === 'invalid_arguments' ? withArguments(dispatched, thread.schema) : dispatched
+    const schema = thread && !('refused' in thread) ? thread.schema : undefined
+    const outcome = schema && dispatched.isError && readRefusal(dispatched.text)?.code === 'invalid_arguments' ? withArguments(dispatched, schema) : dispatched
     // `thread_list scope: family` lists the family, with paging; called by its old name `list_subagents`, it returns
     // that tool's rows as it always did. A bot's own work list (`scope: bot_work`, `work_list`) is never paged here.
     const family = running.name === 'thread_list' && args.scope === 'family' && site.calledAs !== 'list_subagents' && !outcome.isError ? this.options.addresses?.family?.(caller.threadId) : undefined
@@ -797,10 +801,10 @@ export class ToolRegistry {
   }
 
   /** A catalogue turn's `use_tool` as the call of the tool it names (`unwrapThreadUseTool`), under the same retry key. */
-  private threadUseTool({ args, site }: RunningCall): (RunningCall & { schema: JsonSchema }) | { refused: ToolOutcome } {
+  private threadUseTool({ args, site }: RunningCall): (RunningCall & { schema?: JsonSchema }) | { refused: ToolOutcome } {
     const inner = this.unwrapThreadUseTool(args, site.turn)
     if ('refused' in inner) return inner
-    return { name: inner.name, tool: inner.tool, args: inner.args, site: { ...site, calledAs: inner.calledAs }, schema: inner.schema }
+    return { name: inner.name, tool: inner.tool, args: inner.args, site: { ...site, calledAs: inner.calledAs }, ...(inner.schema ? { schema: inner.schema } : {}) }
   }
 
   /**
@@ -811,7 +815,7 @@ export class ToolRegistry {
    * which repairs near misses (a number as a string, a `null` optional) as it does for a direct call. Refused, with what
    * to do instead: a name this turn does not offer (a catalogue answer, never a JSON-RPC error), a personal bot's own
    * tool, a nested `use_tool`, one of Pi's own tools, and arguments that fail the check (with the schema). A tool the turn
-   * may not use now skips the check: its call is refused with its reason, not its schema.
+   * may not use now skips every argument check, a parse included: its call is refused with its reason, not its schema.
    */
   private unwrapThreadUseTool(raw: Record<string, unknown>, turn: AppToolTurn): ThreadUseTool | { refused: ToolOutcome } {
     const calledAs = typeof raw.tool === 'string' ? raw.tool.trim().replace(/^mcp__mousse__/, '') : ''
@@ -828,10 +832,10 @@ export class ToolRegistry {
     const name = offered ? canonical.name : calledAs
     const schema = offered ? piFacingSchema(offered.inputSchema) : userMcpSchema(mcp!)
     const tool = offered ? this.tools.get(name) : undefined
+    // A tool the turn may not use now is refused with its reason when it runs, never with its schema, whatever its arguments.
+    if (tool && !heldBeforeArguments(tool, turn, this.authorityInputs(turn))) return { name, calledAs, tool, args: canonical.args }
     if ('invalid' in given)
       return { refused: refused('invalid_arguments', `${given.invalid === 'json' ? `The arguments of ${calledAs} are not valid JSON.` : `The arguments of ${calledAs} must be an object.`} ${argumentsLine(schema)}`) }
-    // A tool the turn may not use now is refused with its reason when it runs, never with its schema.
-    if (tool && !heldBeforeArguments(tool, turn, this.authorityInputs(turn))) return { name, calledAs, tool, args: canonical.args, schema }
     try {
       const checked = validateToolArguments({ name, description: '', parameters: schema as never }, { type: 'toolCall', id: 'use_tool', name, arguments: canonical.args as never }) as Record<string, unknown>
       return { name, calledAs, tool, args: checked, schema }

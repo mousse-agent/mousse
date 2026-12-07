@@ -71,14 +71,14 @@ export function normalizeUseToolTarget(tool: unknown): string | undefined {
 
 /**
  * A `use_tool` call's `arguments` as the tool it names takes them: absent is `{}`, and a JSON string is parsed (a
- * runtime announces a call with its raw arguments, before any parsing). `invalid`: a string that is not JSON, or
- * anything that is not an object. The one reader of them, for the registry, the rows and the computer use guard alike.
+ * runtime announces a call with its raw arguments, before any parsing). `invalid`: a string that is not JSON (a blank
+ * one included: it is not "no arguments", which is leaving them out), or anything that is not an object. The one reader
+ * of them, for the registry, the rows and the computer use guard alike.
  */
 export function useToolArguments(given: unknown): { value: Record<string, unknown> } | { invalid: 'json' | 'type' } {
   if (given === undefined || given === null) return { value: {} }
   let parsed = given
   if (typeof given === 'string') {
-    if (!given.trim()) return { value: {} }
     try {
       parsed = JSON.parse(given)
     } catch {

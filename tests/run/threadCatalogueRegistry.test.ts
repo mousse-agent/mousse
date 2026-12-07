@@ -120,6 +120,12 @@ describe('a thread\'s tool catalogue in the registry', () => {
     expect(bad.refusal?.message).not.toMatch(/clientRequestId/)
     const unparsed = await call('use_tool', { tool: 'thread_list', arguments: '{limit: 2' })
     expect(unparsed.refusal?.message).toMatch(/not valid JSON\. Arguments: /)
+    // A blank string is not leaving the arguments out: it is refused as JSON that does not parse, and nothing runs.
+    for (const blank of ['  ', '']) {
+      const refusedBlank = await call('use_tool', { tool: 'thread_list', arguments: blank })
+      expect(refusedBlank.refusal?.refused.code, JSON.stringify(blank)).toBe('invalid_arguments')
+      expect(refusedBlank.refusal?.message).toMatch(/^The arguments of thread_list are not valid JSON\. Arguments: /)
+    }
   })
 
   it('an approval through use_tool names the tool it runs', async () => {
@@ -137,6 +143,13 @@ describe('a thread\'s tool catalogue in the registry', () => {
     expect(off.refusal?.refused.code).toBe('unavailable')
     expect(off.refusal?.message).toMatch(/disabled in Settings/)
     expect(off.refusal?.message).not.toMatch(/Arguments:/)
+    // Arguments that do not parse, or a blank string, get the same reason: the Settings refusal comes before any parse.
+    for (const given of ['{', '  ']) {
+      const unparsed = await call('use_tool', { tool: 'task_create', arguments: given })
+      expect(unparsed.refusal?.refused.code, given).toBe('unavailable')
+      expect(unparsed.refusal?.message).toMatch(/disabled in Settings/)
+      expect(unparsed.refusal?.message).not.toMatch(/Arguments:|not valid JSON/)
+    }
   })
 
   it('refuses a nested use_tool, one of Pi\'s own tools and a name no tool has with catalogue answers, never a JSON-RPC error', async () => {

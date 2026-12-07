@@ -16,6 +16,10 @@ describe('a use_tool call as its rows read it', () => {
     expect(useToolArguments('{"brief": "x"}')).toEqual({ value: { brief: 'x' } })
     expect(useToolArguments('{brief')).toEqual({ invalid: 'json' })
     expect(useToolArguments('[1]')).toEqual({ invalid: 'type' })
+    // A blank string is not leaving the arguments out.
+    expect(useToolArguments('  ')).toEqual({ invalid: 'json' })
+    expect(useToolArguments('')).toEqual({ invalid: 'json' })
+    expect(useToolTargetOf({ tool: 'thread_list', arguments: '  ' })).toBeUndefined()
     expect(useToolTargetOf({ tool: 'wake', arguments: '{"brief": "Check CI", "inMinutes": "20"}' })).toBe('wake')
     expect(useToolTargetOf({ tool: 'wake', arguments: { brief: 'Check CI' } })).toBe('wake')
     expect(useToolTargetOf({ tool: 'wake' })).toBe('wake')
