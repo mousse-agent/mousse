@@ -428,6 +428,8 @@ export class MmsListsSource {
           path: project.path,
           order: project.order,
           pinnedAt: project.pinnedAt,
+          // Its folder is gone on this computer: the others mark it so, and start nothing there.
+          ...(project.folderMissing ? { folderMissing: true } : {}),
           ...(own ? {
             repositoryOrigin: cachedProjectOrigin(project),
             checkoutOf: project.checkoutOf,

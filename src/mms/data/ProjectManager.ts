@@ -1,4 +1,5 @@
 import { existsSync, readFileSync, realpathSync, statSync } from 'fs'
+import { stat } from 'fs/promises'
 import { basename, join, resolve } from 'path'
 import { v4 as uuidv4 } from 'uuid'
 import { projectGroupIds } from '../../shared/projectGroups'
@@ -23,9 +24,38 @@ function samePath(a: string, b: string): boolean {
   return process.platform === 'win32' ? left.toLowerCase() === right.toLowerCase() : left === right
 }
 
+/** How often each project's folder is looked at, and how long one look may take before it counts as unknown. */
+export const PROJECT_FOLDER_CHECK_MS = 30_000
+const PROJECT_FOLDER_STAT_TIMEOUT_MS = 5_000
+
+/**
+ * Whether `folder` is gone: true when it does not exist or is not a folder, false when it is there, undefined when it
+ * could not be read (no permission, say): the last answer then stands.
+ */
+function folderGone(folder: string): Promise<boolean | undefined> {
+  return stat(folder).then((entry) => !entry.isDirectory(), (error: NodeJS.ErrnoException) =>
+    error.code === 'ENOENT' || error.code === 'ENOTDIR' ? true : undefined)
+}
+
+/** The look's answer, or undefined when it takes longer than `ms` (a volume that does not answer). */
+async function within<T>(look: Promise<T>, ms: number): Promise<T | undefined> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const late = new Promise<undefined>((resolve) => {
+    timer = setTimeout(resolve, ms, undefined)
+    timer.unref?.()
+  })
+  try {
+    return await Promise.race([look, late])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 export class ProjectManager {
   private projects: Project[] = []
   private threadStore: ThreadDataStore | null = null
+  /** Projects whose folder is being looked at: a look that hangs (an unanswering drive) is not started again. */
+  private readonly folderLooks = new Set<string>()
 
   private readonly projectsPath: string
   private readonly actionsPath: string
@@ -54,6 +84,48 @@ export class ProjectManager {
     return this.projects.find((p) => p.id === id)
   }
 
+  /**
+   * Looks whether each project's folder is still there and marks the ones that are gone (`Project.folderMissing`).
+   * Returns whether any mark changed.
+   */
+  async checkFolders(timeoutMs = PROJECT_FOLDER_STAT_TIMEOUT_MS): Promise<boolean> {
+    const changed = await Promise.all(this.projects.map(async ({ id, path }) => {
+      if (this.folderLooks.has(id)) return false
+      this.folderLooks.add(id)
+      const look = folderGone(path)
+      // A look that outlasts the timeout still holds its place until it ends.
+      void look.finally(() => this.folderLooks.delete(id))
+      const missing = await within(look, timeoutMs)
+      // The project may have been removed, moved to another folder, or replaced by a reorder meanwhile.
+      const project = this.getProject(id)
+      if (missing === undefined || !project || project.path !== path || Boolean(project.folderMissing) === missing) return false
+      if (missing) project.folderMissing = true
+      else delete project.folderMissing
+      return true
+    }))
+    return changed.includes(true)
+  }
+
+  /** Looks at the projects' folders now and every `everyMs`, calling `changed` when one is found gone or back. */
+  watchFolders(changed: () => void, everyMs = PROJECT_FOLDER_CHECK_MS): () => void {
+    let stopped = false
+    let running = false
+    const check = (): void => {
+      if (stopped || running) return
+      running = true
+      void this.checkFolders()
+        .then((any) => { if (any && !stopped) changed() }, () => { /* the next look tries again */ })
+        .finally(() => { running = false })
+    }
+    const timer = setInterval(check, everyMs)
+    timer.unref?.()
+    check()
+    return () => {
+      stopped = true
+      clearInterval(timer)
+    }
+  }
+
   openProject(folderPath: string, link?: ProjectCheckoutLink): Project {
     if (link) {
       try {
@@ -71,6 +143,8 @@ export class ProjectManager {
         this.applyCheckoutLink(existing, link)
         return existing
       }
+      // A folder just picked is there.
+      delete existing.folderMissing
       // Opening a project again looks for its icon again.
       if (existing.iconDetectedAt) {
         delete existing.iconDetectedAt
@@ -195,6 +269,7 @@ export class ProjectManager {
     if (!project.checkoutOf && !this.projects.some((other) => other.checkoutOf === id) && project.name === basename(project.path))
       project.name = basename(folderPath)
     project.path = folderPath
+    delete project.folderMissing
     delete project.detectedIconPath
     delete project.iconDetectedAt
     delete project.iconDetector
@@ -360,7 +435,7 @@ export class ProjectManager {
   }
 
   private persist(): void {
-    atomicWriteJsonSync(this.projectsPath, this.projects.map(({ quickActionsVersion: _version, ...project }) => project))
+    atomicWriteJsonSync(this.projectsPath, this.projects.map(({ quickActionsVersion: _version, folderMissing: _missing, ...project }) => project))
   }
 
   private sortProjects(projects: Project[]): Project[] {

@@ -663,6 +663,10 @@ html[data-theme='high-contrast'] .threads-sidebar-thread.threads-sidebar-card.pr
   color: var(--text-secondary);
 }
 
+/* Its project's folder is gone: the warning mark, and the project's name dimmed, as on the project's row. */
+.threads-sidebar-card-mark.threads-sidebar-card-mark-missing { color: var(--warning); }
+.threads-sidebar-card-project[data-folder-missing] { opacity: 0.55; }
+
 .threads-sidebar-card-body {
   display: flex;
   flex-direction: column;
@@ -744,6 +748,12 @@ html[data-theme='high-contrast'] .threads-sidebar-thread.threads-sidebar-card.pr
 .threads-sidebar-project-status--needs-me { color: var(--status-input); }
 .threads-sidebar-project-status--working { color: var(--status-running); }
 .threads-sidebar-project-status--paused { color: var(--warning); }
+
+/* A project whose folder is gone: a warning mark in place of its icon, its name, computer and threads dimmed. */
+.app .threads-sidebar-project[data-folder-missing] .threads-sidebar-project-icon.threads-sidebar-project-missing { color: var(--warning); }
+.threads-sidebar-project[data-folder-missing] .threads-sidebar-project-name,
+.threads-sidebar-project[data-folder-missing] .threads-sidebar-project-computer,
+.threads-sidebar-project[data-folder-missing] > .threads-sidebar-children { opacity: 0.55; }
 
 .threads-sidebar-status-dot {
   width: 7px;

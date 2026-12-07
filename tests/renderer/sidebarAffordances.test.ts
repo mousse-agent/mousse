@@ -163,6 +163,40 @@ describe('starting work', () => {
   })
 })
 
+describe('a project whose folder is gone', () => {
+  const missing = (over: Partial<Project> = {}): Project => ({ ...project('p1', 'Mousse'), folderMissing: true, ...over })
+  const group = () => projectRow().closest<HTMLElement>('.threads-sidebar-project')!
+
+  it('says so in its tooltip, dims the group, and keeps its threads and New thread', () => {
+    show([thread('a', 'Fix tests')], { projects: [missing()] })
+    expect(projectRow().title).toBe('Folder not found · Mousse · /p/Mousse')
+    expect(projectRow().getAttribute('aria-description')).toMatch(/^Folder not found · /)
+    expect(group().hasAttribute('data-folder-missing')).toBe(true)
+    click(projectRow())
+    expect(row('a')).not.toBeNull()
+    click(byLabel('New thread in Mousse')!)
+    expect(actions.createAndSelectProjectThread).toHaveBeenCalledWith('p1')
+  })
+
+  it('marks its threads in the list view too', async () => {
+    show([thread('a', 'Fix tests'), thread('b', 'Loose', { projectId: undefined })], { projects: [missing()], view: 'threads' })
+    const card = (id: string) => row(id).querySelector<HTMLElement>('.threads-sidebar-card-meta')!
+    expect(card('a').querySelector('[role="img"]')?.getAttribute('aria-label')).toBe('Folder not found')
+    expect(card('a').querySelector<HTMLElement>('.threads-sidebar-card-project')!.title).toBe('Folder not found · Mousse')
+    expect(card('b').querySelector('[aria-label="Folder not found"]')).toBeNull()
+  })
+
+  it('is not marked while one computer of the group still has the folder', () => {
+    const here = project('p1', 'Mousse')
+    const there = missing({ id: 'n1:p1', node: 'n1', sameAs: 'p1' })
+    show([thread('a', 'Fix tests')], { projects: [here, there] })
+    // One group, holding both computers' checkouts.
+    expect(host.querySelectorAll('.threads-sidebar-project:not(.threads-sidebar-other-threads)')).toHaveLength(1)
+    expect(projectRow().title).not.toMatch(/Folder not found/)
+    expect(group().hasAttribute('data-folder-missing')).toBe(false)
+  })
+})
+
 describe('tabs', () => {
   it('label both segments, not only the selected one', () => {
     show([thread('a', 'Fix tests')])
