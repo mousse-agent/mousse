@@ -163,38 +163,29 @@ it('only the authority answers what each device is, and only to a device of the 
   await expect(ask(a.laptop, a.keeper)).rejects.toBeInstanceOf(NetError)
 }, 120_000)
 
-it('with no kind recorded anywhere, Off to Use puts a device on the bots only when everything it showed here says phone', async () => {
+it('with no kind recorded anywhere, Off to Use guesses nothing from what a device showed here', async () => {
   const a = await account()
   const keeper = await a.make('Server keeper')
   const pocket = await a.phone('pocket')
   const db = a.laptop.runtime().db.database
   /** What the laptop remembers of a device's sessions here (`PeerPresence`). */
-  const seen = (node: NodeId, row: { version?: string; legacy?: 1; route?: string } | undefined) => {
+  const seen = (node: NodeId, route: string) => {
     db.prepare('DELETE FROM net_peer_presence WHERE node=?').run(node)
-    if (row) db.prepare('INSERT INTO net_peer_presence(node,version,legacy,route,direction,last_seen_at) VALUES(?,?,?,?,?,?)').run(node, row.version ?? null, row.legacy ?? 0, row.route ?? 'phone-webrtc', 'in', Date.now())
+    db.prepare('INSERT INTO net_peer_presence(node,route,direction,last_seen_at) VALUES(?,?,?,?)').run(node, route, 'in', Date.now())
   }
-  // The authority answers nothing (an earlier build, or out of reach): the laptop's asks stay held.
-  for (const [name, row, kind] of [
-    ['never connected here', undefined, undefined],
-    ['answered net.info as a computer does', { version: '0.2.1' }, undefined],
-    ['refused net.info as an older computer does', { legacy: 1 }, undefined],
-    // A computer may open a session with no routes record, and is not asked net.info then: only the phone app's link counts.
-    ['came over the relay, nothing else known', { route: 'plus-relay' }, undefined],
-    ['came over the LAN, nothing else known', { route: 'phone-lan' }, undefined],
-    ['came directly, nothing else known', { route: 'direct' }, undefined],
-    ['came over the phone app\'s WebRTC link, no grant, no net.info answer, no routes record', {}, 'phone']
-  ] as const) {
-    seen(pocket, row)
-    expect(await a.laptop.deviceKind(pocket), name).toBe(kind)
+  // The authority answers nothing (an earlier build, or out of reach): the laptop's asks stay held. A device's link,
+  // and a missing routes record or net.info answer, prove nothing: a computer of the account can show the same.
+  for (const route of ['phone-webrtc', 'plus-relay', 'phone-lan', 'direct']) {
+    seen(pocket, route)
+    expect(await a.laptop.deviceKind(pocket), route).toBeUndefined()
   }
-  // The authority is a computer by everything it showed: its grant and its routes record.
-  seen(a.keeper, {})
-  expect(await a.laptop.deviceKind(a.keeper)).toBeUndefined()
-
-  // Settings → Devices on the laptop, Off then Use, for the phone it saw: every bot.
   await a.laptop.request('bridge.policy', { node: pocket, bots: 'off' })
   await a.laptop.request('bridge.policy', { node: pocket, bots: 'use' })
-  await vi.waitFor(() => expect(a.reaches(keeper, pocket)).toBe(true), { timeout: 15_000 })
+  await new Promise((resolve) => setTimeout(resolve, 200))
+  expect(a.reaches(keeper, pocket)).toBe(false)
+  // About → Devices still gives it a bot.
+  a.services.botDeviceAccess.set(keeper, { mode: 'chosen', nodes: [pocket] })
+  expect(a.reaches(keeper, pocket)).toBe(true)
 }, 120_000)
 
 it('only the current authority\'s record counts: a former authority\'s own rows, and answers from an earlier authority, are not read', async () => {
