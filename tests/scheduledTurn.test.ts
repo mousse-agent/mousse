@@ -400,6 +400,28 @@ describe('scheduled jobs run as turns', () => {
       }
     })
 
+    it('keeps no Retry copy for a job on a project thread whose folder is gone; the next run is its retry (#2847)', async () => {
+      const pi = piAdapter(() => 'pi')
+      const w = boot([pi])
+      const project = projectOf(w)
+      const thread = w.store.createThread('Bound', project.id, project.path)
+      w.orch.setThreadModelOverride(thread.id, PI)
+      const job = addJob(w, { threadId: thread.id, projectId: project.id })
+      const setups: Array<{ ok: boolean; failure?: { reason: string; retryable: boolean } }> = []
+      w.orch.on('workspace-setup', (event) => setups.push(event))
+      const away = `${fx.repo}-unplugged`
+      renameSync(fx.repo, away)
+      try {
+        await runNow(w, job)
+        const record = await finished(w, job.id)
+        expect(record).toMatchObject({ status: 'error', error: expect.stringContaining("This project's folder can't be found") })
+        expect(pi.turns).toHaveLength(0)
+        expect(setups).toEqual([expect.objectContaining({ ok: false, failure: expect.objectContaining({ reason: expect.stringContaining("This project's folder can't be found"), retryable: false }) })])
+      } finally {
+        renameSync(away, fx.repo)
+      }
+    })
+
     it('runs the next turn of a loaded run thread in the folder the project was moved to in Settings (#2847)', async () => {
       const pi = piAdapter(() => 'pi')
       const w = boot([pi])
@@ -1693,6 +1715,27 @@ describe('scheduled jobs run as turns', () => {
       await runNow(w, w.jobs.getJob(job.id)!)
       await waitFor(() => (w.jobs.getJob(job.id)!.runHistory?.length ?? 0) === 2 && !w.jobs.getJob(job.id)!.runClaim, 'the second run')
       expect(w.jobs.getJob(job.id)!.runHistory!.at(-1)!.agent).toMatchObject({ revision: 'rev-2', changed: true })
+    })
+
+    it('fails a saved agent\'s run whose project folder is gone with what to do, before the agent starts (#2847)', async () => {
+      const w = boot([claudeAdapter(() => 'unused')])
+      const project = projectOf(w)
+      const runner = vi.fn(async () => { throw new Error('the agent should not start') })
+      w.orch.setScheduledAgentRunner(runner)
+      const job = addJob(w, { projectId: project.id, workspace: { kind: 'project' }, agent: { definitionId: 'agent-1' } })
+      const setups: Array<{ ok: boolean; failure?: { reason: string; retryable: boolean } }> = []
+      w.orch.on('workspace-setup', (event) => setups.push(event))
+      const away = `${fx.repo}-unplugged`
+      renameSync(fx.repo, away)
+      try {
+        await runNow(w, job)
+        const record = await finished(w, job.id)
+        expect(record).toMatchObject({ status: 'error', error: expect.stringContaining(`This project's folder can't be found: ${project.path}.`) })
+        expect(runner).not.toHaveBeenCalled()
+        expect(setups).toEqual([expect.objectContaining({ ok: false, failure: expect.objectContaining({ retryable: false }) })])
+      } finally {
+        renameSync(away, fx.repo)
+      }
     })
 
     it('fails the run with what to do when the agent cannot run', async () => {

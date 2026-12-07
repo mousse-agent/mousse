@@ -343,7 +343,7 @@ import { resolveThreadProjectPath } from '../data/resolveActiveProjectPath'
 import { waitForFolderAccess, type WaitOptions } from '../files/folderAccess'
 import { disconnectedWorktreeFolder, driveNotConnectedText, waitForWorktreeFolder } from '../worktree/worktreeLayout'
 import { resolveProjectWorkingDirectory } from '../data/projectWorkingDirectory'
-import { assertProjectFolderPresent } from '../data/projectFolderMissing'
+import { assertProjectFolderPresent, ProjectFolderMissingError } from '../data/projectFolderMissing'
 import { lineageForChild } from '../data/subagentLineage'
 import { SNAPSHOT_STORE_REASON, WorkspaceResolver, modeMutatesFiles, unprovisionedContext } from '../workspace/WorkspaceResolver'
 import { isPreparing, PREPARED_WORKTREE_MAX_AGE_MS, prepareThreadWorkspace, releasePreparedWorkspace, settledPreparation, stopPreparation } from '../workspace/workspacePreparation'
@@ -17254,6 +17254,8 @@ export class OrchestratorService extends EventEmitter {
     // Before recovery and provisioning read the folder synchronously: a pending macOS permission prompt
     // then holds only this turn, not the daemon. Turns from schedules, channels and restarts start here too.
     if (session.threadId !== '__unbound__') {
+      // A folder changed in Settings is the one waited for, not the one this session was loaded with.
+      this.refreshPrimaryCheckout(session)
       let waited = await this.waitForThreadFolders(
         session.threadId,
         [session.sharedWorkspace?.path, session.primaryCheckout?.path, this.threadProjectPath(session.threadId)],
@@ -17396,8 +17398,6 @@ export class OrchestratorService extends EventEmitter {
     } else if (session.primaryCheckout) {
       // A scheduled run on the project's own checkout: never a provisioned worktree, and never `null`,
       // so a tool that needs an owned workspace refuses instead of provisioning one.
-      // The project's folder as it is now: one changed in Settings since this session was loaded is the one used.
-      this.refreshPrimaryCheckout(session)
       const checkoutDir = this.resolveThreadDir(session.threadId)
       // A checkout whose folder is gone (its drive unplugged) ends the turn here, saying so, before the provider starts.
       // A scheduled occurrence keeps no copy for Retry: the job's next run is its retry.
@@ -17441,7 +17441,8 @@ export class OrchestratorService extends EventEmitter {
               .resolve(request.mode, 'main', setupSignal, session.executionLease ?? undefined, acceptedNameFrom, setupStep)
           } catch (error) {
             // Never a silent blank thread: the chat, the sidebar row and whoever sent it are told why (`Thread.setupFailure`).
-            if (!setupSignal.aborted && !this.lifecycle.signal.aborted) this.recordSetupFailure(session.threadId, threadDir, request, error, { runId: opts?.runId, retryable: !reuseLastUser && !request.workflowInvocationId && !(typeof input !== 'string' && input.continuationOfRunId) })
+            // A scheduled occurrence keeps no copy for Retry: the job's next run is its retry.
+            if (!setupSignal.aborted && !this.lifecycle.signal.aborted) this.recordSetupFailure(session.threadId, threadDir, request, error, { runId: opts?.runId, retryable: !opts?.schedule && !reuseLastUser && !request.workflowInvocationId && !(typeof input !== 'string' && input.continuationOfRunId) })
             throw error
           }
           session.projectCwd = session.workspace.projectPath
@@ -21166,6 +21167,9 @@ export class OrchestratorService extends EventEmitter {
     try {
       workspaceRoot = await this.scheduledAgentWorkspace(threadId)
     } catch (error) {
+      // The thread shows why; the job's next run is its retry, so it keeps no copy.
+      const threadDir = error instanceof ProjectFolderMissingError ? this.resolveThreadDir(threadId) : undefined
+      if (threadDir) this.recordSetupFailure(threadId, threadDir, { content: prompt }, error, { retryable: false })
       return { text: '', silent: false, error: error instanceof Error ? error.message : String(error), threadId, transcriptWritten: true }
     }
     const runId = `schedule-agent:${ingress.jobId}:${uuidv4()}`
@@ -21199,6 +21203,8 @@ export class OrchestratorService extends EventEmitter {
       mkdirSync(scratch, { recursive: true })
       return scratch
     }
+    // A project folder that is gone (its drive unplugged, or moved) is said plainly before the agent starts.
+    await assertProjectFolderPresent(projectPath)
     if (this.threadStore?.getThread(threadId)?.workspaceBinding?.policy === 'primary') return resolveProjectWorkingDirectory(projectPath)
     const workspace = await new WorkspaceResolver(threadDir, threadId, projectPath, this.placementOf(threadId), this.restoreNotifier(threadId))
       .resolve('agent', 'main', this.lifecycle.signal, undefined, this.branchNameSource(threadId))
