@@ -250,7 +250,9 @@ export async function startVoiceInput(options: VoiceInputOptions): Promise<Voice
     void pcm?.flush().then(() => {
       if (settleFlush !== token || signal.aborted) return
       settleFlush = undefined
-      if (pending.length) settleRemaining = pending.length
+      // A frame the boundary falls inside is scored too, once the next few milliseconds complete it.
+      const waiting = pending.length + (filled ? 1 : 0)
+      if (waiting) settleRemaining = waiting
       else decideSettle()
     })
   }
