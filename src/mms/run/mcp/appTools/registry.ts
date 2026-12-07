@@ -675,7 +675,7 @@ export class ToolRegistry {
       const compact = turn.bot.promptProfile === 'compact'
       const declare = (tool: MousseTool) => {
         const full = tool.name === BOT_USE_TOOL ? { ...plain(tool), inputSchema: PI_BOT_USE_TOOL_SCHEMA as unknown as JsonSchema } : plain(tool)
-        const slim = compact ? compactDeclaration(full) : undefined
+        const slim = compact ? compactDeclaration(full, (name) => turn.bot.appTools.has(name)) : undefined
         return slim ? { ...full, ...slim } : full
       }
       const core = listed.map(declare)

@@ -13,8 +13,12 @@ import type { JsonSchema } from './types'
 type KeptField = string | { loose: JsonSchema }
 
 interface CompactEntry {
-  /** The slim description. `has` says whether the full schema has a field, so a variant's text shows only when held. */
-  description: (has: (field: string) => boolean) => string
+  /**
+   * The slim description. `has` says whether the full schema has a field, and `holds` whether the turn holds an app tool
+   * (a variant by its own name), so a lane's rules show only where they hold: a run that holds `subagent_start` waits
+   * for its subagents before reporting; the chat's work ends the turn.
+   */
+  description: (has: (field: string) => boolean, holds: (tool: string) => boolean) => string
   keep: Record<string, KeptField>
 }
 
@@ -43,8 +47,11 @@ const BOT_COMPACT: Record<string, CompactEntry> = {
     }
   },
   thread_create: {
-    description: (has) => [
-      'kind "subagent": start your own work beside the chat, with the whole task in brief (it sees your memory, not this chat). End your turn after starting it.',
+    description: (has, holds) => [
+      // kind "subagent" on a run that holds subagents is `subagent_start`: their results come back to this turn, so it
+      // waits for them; anywhere else it is the chat's work (`work_start`), which reports by itself.
+      ...(!holds('subagent_start') ? ['kind "subagent": start your own work beside the chat, with the whole task in brief (it sees your memory, not this chat). End your turn after starting it.'] : []),
+      ...(holds('subagent_start') ? ['kind "subagent": start a subagent for one part of this job, with the whole task in brief; it returns its result to you. Before you report, wait for the ones you need (thread_wait) and stop the rest: one still running when you report is stopped.'] : []),
       ...(has('projectId') ? ['kind "thread": a regular thread in one of your owner\'s projects (projectId from thread_list, or null for No project), started with message.'] : []),
       lookUp('thread_create', 'models, slots, asks, retries or other computers')
     ].join(' '),
@@ -58,19 +65,20 @@ const BOT_COMPACT: Record<string, CompactEntry> = {
     }
   },
   thread_send: {
-    description: (has) => [
+    description: (has, holds) => [
       has('threadId') ? 'Send a message to one of your owner\'s threads (thread, or threadId from thread_list).' : 'Send to your work or subagents.',
       ...(has('runId') ? ['intent "note" with runId gives your running work what the owner added or changed.'] : []),
+      ...(holds('subagent_send') ? ['subagent (its title) sends one of your subagents more work; read what it returned first.'] : []),
       lookUp('thread_send', 'queueing, attention, interrupts, notify or subagents')
     ].join(' '),
-    keep: { intent: '', runId: 'The work\'s id (thread_list scope "bot_work").', thread: '', content: 'The message, standing on its own.' }
+    keep: { intent: '', runId: 'The work\'s id (thread_list scope "bot_work").', subagent: 'Its title.', thread: '', content: 'The message, standing on its own.' }
   },
   memory_save: {
     description: () => `Save one fact or note to remember in every later turn, under 400 characters. kind owner: about the owner, from what they said; kind note: your own. ${lookUp('memory_save', 'merges and validFrom')}`,
     keep: { text: '', kind: '', replaces: 'The ref of the entry this replaces (m12).', expiresAt: 'When it stops being true, like 2026-11-12.' }
   },
   remind: {
-    description: () => `Remind the owner once, inMinutes from now or at a local date and time. text is what you will say then; add work (title, brief) to do something at that time. Confirm the time in words.`,
+    description: () => `Remind the owner once, inMinutes from now or at a local date and time. text is what you will say then; add work (title, brief) to do something at that time (from the chat only: a run's reminder only says its text). Confirm the time in words.`,
     keep: { text: '', inMinutes: '', at: 'Like 2026-11-14T09:00.', work: { loose: { type: 'object', required: ['title', 'brief'], description: '{title, brief}: both required.' } } }
   },
   memory_search: {
@@ -156,7 +164,7 @@ function bare(schema: unknown): unknown {
  * The compact declaration of `tool` (its full description and schema as the bot's thread lists them), or undefined when
  * it has none. Fields are picked from the full schema; one the full schema lacks (a variant not held) is left out.
  */
-export function compactDeclaration(tool: { name: string; inputSchema: JsonSchema }): { description: string; inputSchema: JsonSchema } | undefined {
+export function compactDeclaration(tool: { name: string; inputSchema: JsonSchema }, holds: (tool: string) => boolean = () => false): { description: string; inputSchema: JsonSchema } | undefined {
   const entry = Object.hasOwn(BOT_COMPACT, tool.name) ? BOT_COMPACT[tool.name] : undefined
   if (!entry) return undefined
   const full = tool.inputSchema as { properties?: Record<string, SchemaNode>; required?: string[] }
@@ -173,5 +181,5 @@ export function compactDeclaration(tool: { name: string; inputSchema: JsonSchema
     else properties[field] = how.loose
   }
   const has = (field: string) => field in fullProperties
-  return { description: entry.description(has), inputSchema: { type: 'object', properties, ...(required.length ? { required } : {}) } }
+  return { description: entry.description(has, holds), inputSchema: { type: 'object', properties, ...(required.length ? { required } : {}) } }
 }

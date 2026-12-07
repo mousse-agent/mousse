@@ -41,7 +41,7 @@ const WIDE: Partial<CompileInput['botTools']> = { threads: 'all', frontDesk: tru
 
 type World = Awaited<ReturnType<typeof world>>
 
-async function world(opts: { compact?: boolean; wide?: boolean; timers?: boolean } = {}) {
+async function world(opts: { compact?: boolean; wide?: boolean; timers?: boolean; chat?: boolean } = {}) {
   const starter = botStarterManifest()
   const grant = opts.wide ? { ...starter, appTools: [...starter.appTools, BOT_THREADS_PERMISSION] } : starter
   const scratch = join(base, 'scratch', Math.random().toString(36).slice(2))
@@ -49,7 +49,7 @@ async function world(opts: { compact?: boolean; wide?: boolean; timers?: boolean
   const compiled = compileBotThread({
     grant, digest: botManifestDigest(grant), thread: {}, scratch, profileHome: base,
     nativeNames: (tools) => ({ ok: true, names: [...tools] }), remaining: { deadlineMs: 600_000 },
-    botTools: { ...JOB, ...(opts.wide ? WIDE : {}), ...(opts.timers ? { timers: true } : {}), ...(opts.compact ? { promptProfile: 'compact' as const } : {}) }
+    botTools: { ...JOB, ...(opts.wide ? WIDE : {}), ...(opts.timers ? { timers: true } : {}), ...(opts.chat ? { frontDesk: true, subagents: false } : {}), ...(opts.compact ? { promptProfile: 'compact' as const } : {}) }
   })
   if (!compiled.ok) throw new Error(compiled.error.message)
   const fx = delegationFixture({ profileHome: mkdtempSync(join(base, 'profile-')) })
@@ -274,5 +274,21 @@ describe('a direct call of a slimmed tool on a compact turn', () => {
     const ran = await w.call('tool_catalogue', args)
     expect(ran.isError).toBeFalsy()
     expect(ran.text).not.toContain('invalid_arguments')
+  })
+})
+
+describe('slim descriptions keep their variant\'s rules', () => {
+  const slimCreate = async (opts: Parameters<typeof world>[0]) => (await world({ ...opts, compact: true })).declared().find((tool) => tool.name === 'thread_create')!.description
+
+  it('a run\'s thread_create (its subagents) says to wait for their results before reporting, never to end the turn', async () => {
+    const text = await slimCreate({})
+    expect(text).toContain('Before you report, wait for the ones you need')
+    expect(text).not.toContain('End your turn after starting it')
+  })
+
+  it('the chat\'s thread_create (its work) says to end the turn after starting it', async () => {
+    const text = await slimCreate({ chat: true })
+    expect(text).toContain('End your turn after starting it')
+    expect(text).not.toContain('Before you report')
   })
 })
