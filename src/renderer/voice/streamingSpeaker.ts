@@ -45,13 +45,22 @@ function hasUnfinishedInline(nodes: readonly PhrasingContent[], text: string, li
   })
 }
 
-/** Keep pipe-delimited headers and lines followed by a possible divider until the table is known. */
+/**
+ * Keep pipe-delimited headers, and lines followed by a possible divider, until the table is known.
+ * A finished line without a pipe cannot become a table header, so it is confirmed at its line break
+ * instead of waiting for the next line's first word.
+ */
 function confirmedTextEnd(markdown: string): number {
   const lineBreak = markdown.lastIndexOf('\n')
   const tail = markdown.slice(lineBreak + 1)
-  if (lineBreak >= 0 && /^[\s>|:+-]*$/.test(tail)) return markdown.lastIndexOf('\n', lineBreak - 1) + 1
+  if (lineBreak >= 0 && /^[\s>|:+-]*$/.test(tail)) {
+    const lineStart = markdown.lastIndexOf('\n', lineBreak - 1) + 1
+    if (tail.trim() || markdown.slice(lineStart, lineBreak).includes('|')) return lineStart
+    return markdown.length
+  }
   return tail.includes('|') ? lineBreak + 1 : markdown.length
 }
+
 
 /** The opening words of a reply are voiced before their sentence ends once they make a clause of at least this many words... */
 const EARLY_CLAUSE_WORDS = 3
