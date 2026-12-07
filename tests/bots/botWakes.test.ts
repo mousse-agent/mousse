@@ -646,4 +646,19 @@ describe('a wake-up with nothing to say', () => {
     await finish(f, turn.payload, 'completed', { text: 'Killed. [SILENT]' })
     expect(postedBy(turn.activation.id).map((message) => message.text)).toEqual(['Killed.'])
   })
+
+  it("an owner's turn that already posted and then calls a tool before ending with [SILENT] never posts an empty message", async () => {
+    const turn = await chat('Search sanwork for hardening records', 'm5')
+    f.bots.chat.post({ id: `bm_mid_${turn.activation.id}`, botId, author: 'bot', kind: 'text', text: 'Searching through sanwork now.', activationId: turn.activation.id, lane: 'chat' })
+    turn.prepared.activity?.record({ tool: 'memory_search', input: { query: 'hardening' } })
+    await finish(f, turn.payload, 'completed', { text: '[SILENT]' })
+    expect(postedBy(turn.activation.id).map((message) => message.text)).toEqual(['Searching through sanwork now.'])
+  })
+
+  it("an owner's turn that calls a tool and ends with whitespace-only text never posts an empty message", async () => {
+    const turn = await chat('Check the logs', 'm6')
+    turn.prepared.activity?.record({ tool: 'memory_search', input: { query: 'logs' } })
+    await finish(f, turn.payload, 'completed', { text: '   \n  ' })
+    expect(postedBy(turn.activation.id)).toEqual([])
+  })
 })
