@@ -166,6 +166,17 @@ function withMcpServers(preamble: string, tools: readonly PiMousseTool[]): strin
 
 const TOOLS_THIS_TURN = '## Mousse tools this turn'
 
+/**
+ * The session text and preamble a turn sends: the bridge's, or on a catalogue turn whose model runs with no tool (found
+ * `Chat only` when the dispatch read the server's list again) the texts as they are with the catalogue off
+ * (`TurnBridge.catalogueOff`), so the text never names a catalogue tool the model cannot call.
+ */
+function bridgeTexts(turn: PiTurn): { sessionInstructions: string; turnPreamble: string } {
+  const bridge = turn.host.bridge
+  const off = catalogueTurn(turn) && turn.chatOnly ? bridge?.catalogueOff : undefined
+  return off ?? { sessionInstructions: bridge?.sessionInstructions ?? '', turnPreamble: bridge?.turnPreamble ?? '' }
+}
+
 export interface PiEngineCatalog {
   provider: PiCatalogProvider
   revision: number
@@ -491,6 +502,11 @@ function toolRowsOf(turn: object): CuaRowGuard {
 /** One turn on a process: the attempt, its tools, the episode and the event state. */
 class PiTurn {
   readonly episode: WriterEpisode
+  /**
+   * A `Chat only` local model runs the turn with no tool at all, read once from the facts the dispatch just refreshed, so
+   * the tools and the texts of every request of the turn follow the same answer.
+   */
+  chatOnly = false
   /** A bot's turn whose `bash` is held: the bot's own sandbox network its commands join (`BotCommandSandbox.localNetwork`). */
   localNetwork?: { enter: readonly string[] }
   readonly classes = new Map<string, PiToolClass>()
@@ -1353,7 +1369,7 @@ export class PiRpcEngine implements ProviderAdapter {
     const catalogRevision = this.options.catalog().revision
     if (!turn) return { attemptToken: '', sessionInstructions: '', tools: [], activeBuiltins: [], mcp: null, catalogRevision }
     // A `Chat only` local model runs with no tool at all, Pi's own included.
-    const chatOnly = this.chatOnly(turn.input.model)
+    const { chatOnly } = turn
     // A catalogue turn's catalogued tools are registered hidden: active and callable, never declared.
     const catalogue = !chatOnly && catalogueTurn(turn)
     const tools: PiTurnTool[] = chatOnly ? [] : turn.tools.map((tool) => ({ name: tool.name, description: tool.description, parameters: tool.inputSchema, class: tool.class, ...(catalogue && tool.hidden ? { hidden: true as const } : {}) }))
@@ -1362,7 +1378,7 @@ export class PiRpcEngine implements ProviderAdapter {
     const instructions = turn.input.instructions?.placement === 'replace' ? turn.input.instructions.text : undefined
     return {
       attemptToken: turn.attemptToken,
-      sessionInstructions: instructions === undefined ? turn.host.bridge?.sessionInstructions ?? '' : '',
+      sessionInstructions: instructions === undefined ? bridgeTexts(turn).sessionInstructions : '',
       ...(instructions !== undefined ? { systemPrompt: instructions } : {}),
       tools,
       activeBuiltins: chatOnly ? [] : [...turn.active].filter((name) => Object.hasOwn(BUILTIN_CLASSES, name)),
@@ -1858,6 +1874,7 @@ export class PiRpcEngine implements ProviderAdapter {
       builtins = builtins.filter((name) => granted.has(name))
     }
     const turn = new PiTurn(key, host.bridge?.turnToken ?? key, input, sink, ctl, host, tools, builtins)
+    turn.chatOnly = this.chatOnly(input.model)
     // A bot whose `bash` is held: its commands join its own sandbox network, started now (none: each its own).
     if (host.bot?.sandbox?.policy.kind === 'held' && builtins.includes('bash')) {
       try {
@@ -1877,7 +1894,8 @@ export class PiRpcEngine implements ProviderAdapter {
       // A definition's message is its own: no chat preamble (applets, the Mousse tools usable now). A catalogue turn's
       // line of tools names the person's MCP servers from the listing Pi registered, which the orchestrator never sees.
       // A `Chat only` model is sent no tool, so its line names no server either.
-      const turnPreamble = host.bridge?.turnPreamble && !host.definition ? withMcpServers(host.bridge.turnPreamble, catalogueTurn(turn) && !this.chatOnly(input.model) ? tools : []) : ''
+      const texts = bridgeTexts(turn)
+      const turnPreamble = texts.turnPreamble && !host.definition ? withMcpServers(texts.turnPreamble, catalogueTurn(turn) && !turn.chatOnly ? tools : []) : ''
       const preamble = turnPreamble ? `${turnPreamble}\n\n` : ''
       let message = `${handoff}${preamble}${input.prompt || '(image attachment)'}`
       // A leading `/` would run a Pi extension command instead of reaching the model.
@@ -1952,7 +1970,7 @@ export class PiRpcEngine implements ProviderAdapter {
       const committed = host.context.nativeHistoryAfterTurn(text)
       if (thread.sessionId) {
         const leaves = await this.turnLeaf(thread, input.threadId, key)
-        this.save(input.threadId, { sessionId: thread.sessionId, historyFingerprint: fingerprint(committed), instructionsHash: fingerprint(host.bridge?.sessionInstructions ?? ''), ...leaves })
+        this.save(input.threadId, { sessionId: thread.sessionId, historyFingerprint: fingerprint(committed), instructionsHash: fingerprint(bridgeTexts(turn).sessionInstructions), ...leaves })
       }
     } else if (thread.sessionId && thread.alive && host.context.nativeHistoryNow) {
       this.save(input.threadId, { sessionId: thread.sessionId, historyFingerprint: fingerprint(host.context.nativeHistoryNow()), ...this.leavesOf(input.threadId, thread.sessionId) })

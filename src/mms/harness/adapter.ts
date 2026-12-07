@@ -482,6 +482,12 @@ export interface TurnBridge {
    * takes its tools per turn (Pi) declares the core set only, and charges and answers the calls it refuses itself.
    */
   threadCatalogue?: true
+  /**
+   * A catalogue turn's texts as they are with the catalogue off: what a runtime sends instead when it learns only at
+   * dispatch that the turn runs with no tool at all (a local model found `Chat only` when its list is read again), so
+   * the text never names `tool_catalogue` or `use_tool` to a model that cannot call them.
+   */
+  catalogueOff?: { sessionInstructions: string; turnPreamble: string }
 }
 
 export interface AdapterHost {

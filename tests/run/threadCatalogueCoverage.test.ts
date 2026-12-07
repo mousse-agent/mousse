@@ -142,6 +142,18 @@ describe('which turns get the catalogue', () => {
     expect(decide({ manager: true }, at)).toBe(false)
   })
 
+  it('the turn line of a catalogue turn names the core tools and groups; with the catalogue off, every usable tool', () => {
+    const usable = ['task_list', 'question_ask', 'thread_read', 'wake']
+    const self = { usableAppTools: () => usable, appToolTurns: new Map() }
+    const line = (OrchestratorService.prototype as unknown as { usableToolsLine: (turn: unknown, held: unknown, catalogue?: boolean) => { usableTools?: string[]; usableGroups?: string[] } }).usableToolsLine
+    const turn = appTurn({ threadId: 't1', runId: 'r1', threadCatalogue: true })
+    const on = line.call(self, turn, undefined)
+    expect(on.usableTools).not.toContain('thread_read')
+    expect(on.usableGroups?.length).toBeGreaterThan(0)
+    // `TurnBridge.catalogueOff`'s line, for a turn found to run with no tool.
+    expect(line.call(self, turn, undefined, false)).toEqual({ usableTools: usable })
+  })
+
   it('never a Chat only local model\'s turn: Pi sends it no tool, so its text and turn line name none', () => {
     const at = { threadId: 't1', runId: 'r1' }
     expect(decide({ tools: 'none' }, at)).toBe(false)

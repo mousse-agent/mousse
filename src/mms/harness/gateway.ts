@@ -661,8 +661,11 @@ export interface TurnAppContext {
    */
   requiredTools?: readonly string[]
   skillsSnapshot?: SkillsRegistrySnapshot
-  /** The session text and turn preamble, given whether the server and the MCP relay were attached. */
-  instructions(mcpAttached: boolean, relayAttached?: boolean): { sessionInstructions: string; turnPreamble: string }
+  /**
+   * The session text and turn preamble, given whether the server and the MCP relay were attached; with `catalogue`
+   * false, a catalogue turn's texts as they are with the catalogue off (`TurnBridge.catalogueOff`).
+   */
+  instructions(mcpAttached: boolean, relayAttached?: boolean, catalogue?: boolean): { sessionInstructions: string; turnPreamble: string }
   /**
    * The definition authority of the turn's registered app tools (`AppToolTurn.definition`): its one
    * source. The gateway hands the same object to the runtime (`AdapterHost.definition`), so Pi's
@@ -2454,7 +2457,7 @@ export class Harness implements HarnessGateway {
         ...(app.skillsSnapshot ? { skillsSnapshot: app.skillsSnapshot } : {}),
         ...(binding.policy.tools ? { toolPolicy: binding.policy.tools } : {}),
         userMcp: record.driver.userMcp ?? 'native',
-        ...(app.threadCatalogue ? { threadCatalogue: true as const } : {}),
+        ...(app.threadCatalogue ? { threadCatalogue: true as const, catalogueOff: app.instructions(attachment !== null, relay !== undefined, false) } : {}),
         // `never`: nobody answers, so every permission request is denied without asking.
         permission: binding.policy.approvals === 'never' ? refusingPrompter() : questionsPrompter(this.options.questions)
       },

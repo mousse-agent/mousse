@@ -60,7 +60,7 @@ const toolResults = (request: RecordedRequest) => body(request).messages.filter(
  * A world of threads `parent` and `other`, each with a live run and a project of its own, over the real registry. The
  * user's MCP server (`LINEAR`) is enabled only in `mcpIn`'s project. Each turn runs on the real Pi child.
  */
-async function world(options: { mcpIn?: 'parent' | 'other'; localModel?: SetupOptions['localModel'] } = {}) {
+async function world(options: { mcpIn?: 'parent' | 'other'; localModel?: SetupOptions['localModel']; refreshLocal?: SetupOptions['refreshLocal'] } = {}) {
   fx = delegationFixture()
   const runs = { parent: (await fx.runningRun('parent')).runId, other: (await fx.runningRun('other')).runId }
   const searches = vi.fn(() => [])
@@ -87,6 +87,7 @@ async function world(options: { mcpIn?: 'parent' | 'other'; localModel?: SetupOp
   const { engine, recorder, project, scratch } = await setup(cleanups, {
     capabilities: { ...PI_RPC_EXACT_CAPS },
     ...(options.localModel ? { localModel: options.localModel } : {}),
+    ...(options.refreshLocal ? { refreshLocal: options.refreshLocal } : {}),
     mousseTools: (threadId, runId) => registry.listForTurn(threadId, runId).map(asPi),
     userMcpTools: async (threadId, runId) => (await registry.userMcpListingForTurn(threadId, runId)).map(asPi)
   })
@@ -127,7 +128,8 @@ async function world(options: { mcpIn?: 'parent' | 'other'; localModel?: SetupOp
       sessionInstructions: sessionInstructions({ mcp: true, ...(catalogue ? { threadCatalogue: true } : {}) }),
       turnPreamble: turnPreamble({ loadedSkills: [], usableTools: catalogue ? usable.filter((name) => THREAD_CORE_TOOLS.includes(name)) : usable, ...(catalogue ? { usableGroups: ['threads'] } : {}) }),
       userMcp: 'proxy',
-      ...(catalogue ? { threadCatalogue: true as const } : {})
+      // As the gateway sends a catalogue turn: its texts with the catalogue off beside them (`TurnBridge.catalogueOff`).
+      ...(catalogue ? { threadCatalogue: true as const, catalogueOff: { sessionInstructions: sessionInstructions({ mcp: true }), turnPreamble: turnPreamble({ loadedSkills: [], usableTools: usable }) } } : {})
     }
     const counters = new RunCounters()
     const h = harness(projects[who], { threadId: who, runId, prompt: 'Go' }, {
@@ -191,6 +193,25 @@ describe("a thread's tool catalogue on Pi (real pinned Pi child)", () => {
     expect(body(requests[0]!).tools ?? []).toEqual([])
     const userText = JSON.stringify(body(requests[0]!).messages.filter((message) => message.role === 'user'))
     expect(userText).not.toMatch(/MCP servers|linear__create_issue/)
+  }, 120_000)
+
+  it('a model found Chat only when the dispatch reads the server again gets the switch-off texts, from the same facts as its tools', async () => {
+    // The orchestrator saw the model with tools and built the catalogue's texts; the dispatch's refresh finds it Chat only.
+    let tools: 'reported' | 'none' = 'reported'
+    const { turn } = await world({
+      mcpIn: 'parent',
+      localModel: () => ({ tools, images: false, loadedWindow: 32768, loaded: true }),
+      refreshLocal: async () => void (tools = 'none')
+    })
+    const { result, requests } = await turn('parent', [{ text: 'hi' }])
+    expect(result).toMatchObject({ text: 'hi' })
+    const sent = body(requests[0]!)
+    expect(sent.tools ?? []).toEqual([])
+    const system = String(sent.messages.find((message) => message.role === 'system')?.content ?? '')
+    expect(system).toContain(sessionInstructions({ mcp: true }))
+    expect(system).not.toMatch(/Tool groups:|tool_catalogue|use_tool/)
+    const userText = JSON.stringify(sent.messages.filter((message) => message.role === 'user'))
+    expect(userText).not.toMatch(/tool_catalogue|use_tool|group mcp|linear__create_issue/)
   }, 120_000)
 
   it('a setting that adds a tool between turns of a thread (a user MCP server enabled) leaves its fixed prefix as it was', async () => {

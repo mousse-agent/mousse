@@ -5412,9 +5412,11 @@ export class OrchestratorService extends EventEmitter {
       ...(relay ? { relay } : {}),
       ...(turn.threadCatalogue ? { threadCatalogue: true as const } : {}),
       // A definition's turn runs on its own prompt and its granted skills only (`runDefinitionTurn`).
-      instructions: (mcpAttached, relayAttached) => turn.definition ? { sessionInstructions: '', turnPreamble: '' } : ({
+      // `catalogue` false: the texts of a catalogue turn as they are with it off, for a runtime that finds at dispatch that
+      // the turn runs with no tool (`TurnBridge.catalogueOff`).
+      instructions: (mcpAttached, relayAttached, catalogue = true) => turn.definition ? { sessionInstructions: '', turnPreamble: '' } : ({
         sessionInstructions: turn.bot ? input.botInstructions?.trim() ?? '' : [
-          sessionInstructions({ mcp: mcpAttached, relay: relayAttached, appletGuidance: this.appletStore ? APPLET_GENERATION_GUIDANCE : undefined, ...(turn.threadCatalogue ? { threadCatalogue: true } : {}) }),
+          sessionInstructions({ mcp: mcpAttached, relay: relayAttached, appletGuidance: this.appletStore ? APPLET_GENERATION_GUIDANCE : undefined, ...(turn.threadCatalogue && catalogue ? { threadCatalogue: true } : {}) }),
           // The Automation manager's thread runs the default agent with its own brief (v4 Automations).
           ...(mcpAttached && this.threadStore?.getThread(turn.threadId)?.automationManager ? [AUTOMATION_MANAGER_INSTRUCTIONS] : [])
         ].filter(Boolean).join('\n\n'),
@@ -5422,7 +5424,7 @@ export class OrchestratorService extends EventEmitter {
           loadedSkills: turn.loadedSkills,
           modePrompt,
           appletCatalogue,
-          ...(mcpAttached ? this.usableToolsLine(turn, input.botToolsHeld) : {}),
+          ...(mcpAttached ? this.usableToolsLine(turn, input.botToolsHeld, catalogue) : {}),
           running
         }), input.botPreamble), input.spoken ? SPOKEN_REPLY_PREAMBLE : undefined].filter(Boolean).join('\n\n')
       })
@@ -5452,9 +5454,9 @@ export class OrchestratorService extends EventEmitter {
    * The turn line's tools: every Mousse tool usable now, or on a catalogue turn the core ones and the groups with a
    * usable tool (`threadCatalogueUsable`).
    */
-  private usableToolsLine(turn: AppToolTurn, botToolsHeld: ((names: readonly string[]) => boolean) | undefined): { usableTools?: string[]; usableGroups?: string[] } {
+  private usableToolsLine(turn: AppToolTurn, botToolsHeld: ((names: readonly string[]) => boolean) | undefined, catalogue = true): { usableTools?: string[]; usableGroups?: string[] } {
     const usable = botUsableTools(this.usableAppTools(this.appToolTurns.get(turn.runId) ?? turn), botToolsHeld)
-    if (!turn.threadCatalogue || !usable) return { usableTools: usable }
+    if (!turn.threadCatalogue || !catalogue || !usable) return { usableTools: usable }
     const { tools, groups } = threadCatalogueUsable(usable)
     return { usableTools: tools, usableGroups: groups }
   }
