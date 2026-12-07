@@ -7,17 +7,18 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
   microphone: { stream: { id: 'mic' }, levels: {}, stop: vi.fn() },
+  openMicrophone: vi.fn(),
   startLiveTranscription: vi.fn(),
   transcribeRecording: vi.fn(),
   claimMicrophone: vi.fn(),
   releaseMicrophone: vi.fn(),
   warmLocalEngine: vi.fn()
 }))
-vi.mock('../src/renderer/dictation/microphone', () => ({ openMicrophone: async () => mocks.microphone }))
+vi.mock('../src/renderer/dictation/microphone', () => ({ openMicrophone: mocks.openMicrophone }))
 vi.mock('../src/renderer/dictation/liveTranscription', () => ({ startLiveTranscription: mocks.startLiveTranscription }))
 vi.mock('../src/renderer/dictation/transcribe', () => ({ transcribeRecording: mocks.transcribeRecording }))
 vi.mock('../src/renderer/dictation/localEngine', () => ({ warmLocalEngine: mocks.warmLocalEngine, disposeLocalEngine: vi.fn() }))
-vi.mock('../src/renderer/speech/speechPreferences', () => ({ currentSpeechPreferences: () => ({ reduceNoise: true }) }))
+vi.mock('../src/renderer/speech/speechPreferences', () => ({ currentSpeechPreferences: () => ({ reduceNoise: true, isolateVoice: true }) }))
 vi.mock('../src/renderer/stores/appStore', () => ({ useAppStore: { getState: () => ({ profileId: 'profile' }) } }))
 
 const { useDictation } = await import('../src/renderer/dictation/useDictation')
@@ -60,6 +61,8 @@ beforeEach(async () => {
   FakeRecorder.all = []
   transcripts.length = 0
   mocks.microphone.stop.mockReset()
+  mocks.openMicrophone.mockReset()
+  mocks.openMicrophone.mockResolvedValue(mocks.microphone)
   mocks.startLiveTranscription.mockReset()
   mocks.transcribeRecording.mockReset()
   vi.stubGlobal('MediaRecorder', FakeRecorder)
@@ -100,6 +103,7 @@ describe('the composer microphone', () => {
     mocks.startLiveTranscription.mockResolvedValue({ finish, cancel: vi.fn() })
 
     await act(async () => dictation.start())
+    expect(mocks.openMicrophone).toHaveBeenCalledWith({ reduceNoise: true, isolateVoice: true })
     expect(mocks.warmLocalEngine).toHaveBeenCalledWith('parakeet-tdt-110m')
     expect(mocks.startLiveTranscription).toHaveBeenCalledWith('parakeet-tdt-110m', mocks.microphone.stream)
     expect(dictation.isRecording).toBe(true)

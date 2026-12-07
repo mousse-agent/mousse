@@ -74,7 +74,8 @@ export async function openDictationCapture(
     if (!navigator.mediaDevices?.getUserMedia) throw new DOMException('Unavailable', 'NotSupportedError')
     // Load the model while the user speaks rather than after they stop.
     if (selection.source === 'local') warmLocalEngine(selection.modelId)
-    device = await openMicrophone({ reduceNoise: currentSpeechPreferences().reduceNoise })
+    const { reduceNoise, isolateVoice } = currentSpeechPreferences()
+    device = await openMicrophone({ reduceNoise, isolateVoice })
     const { levels, stream } = device
     if (selection.source === 'local') {
       const live = await startLiveTranscription(selection.modelId, stream).catch((error: unknown) => {

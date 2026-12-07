@@ -126,7 +126,7 @@ export class VoiceSession {
       try {
         hold = await claimVoiceChatMicrophone()
         signal.throwIfAborted()
-        const device = await openMicrophone({ reduceNoise: preferences.reduceNoise })
+        const device = await openMicrophone({ reduceNoise: preferences.reduceNoise, isolateVoice: preferences.isolateVoice })
         if (signal.aborted) {
           device.stop()
           return false

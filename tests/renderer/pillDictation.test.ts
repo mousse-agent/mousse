@@ -280,6 +280,16 @@ describe('starting dictation', () => {
     expect(bridge.pill.resize).toHaveBeenCalledTimes(1)
   })
 
+  it.each([
+    ['on by default', undefined, true],
+    ['turned off', false, false]
+  ] as const)('opens the microphone with "Ignore other voices" %s', async (_name, saved, isolateVoice) => {
+    if (saved !== undefined) localStorage.setItem(profilePreferenceKey(PROFILE, 'speech'), JSON.stringify({ isolateVoice: saved }))
+    await mount()
+    await dictate()
+    expect(mocks.openMicrophone).toHaveBeenCalledWith({ reduceNoise: true, isolateVoice })
+  })
+
   it('starts from the Dictate hover button without taking focus', async () => {
     await mount()
     await act(async () => { host.querySelector('.pill-capsule')!.dispatchEvent(new PointerEvent('pointerover', { bubbles: true, relatedTarget: document.body })) })
