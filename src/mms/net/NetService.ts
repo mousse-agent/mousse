@@ -5230,17 +5230,30 @@ export class NetService {
   /**
    * Asks the account's authority what it recorded each device is and keeps the answer. Nothing to ask on the authority
    * itself or with no session open with it; false when nothing was learned, an authority from before `net.nodeKinds`
-   * included. One question at a time: a caller during one shares its answer.
+   * included. One question at a time: a call during one asks once more when it ends (the roster or the authority may
+   * have changed meanwhile), and every caller gets the last answer.
    */
   refreshNodeKinds(): Promise<boolean> {
-    if (this.nodeKindsAsk) return this.nodeKindsAsk
-    const ask = this.askNodeKinds().finally(() => {
+    if (this.nodeKindsAsk) {
+      this.nodeKindsAgain = true
+      return this.nodeKindsAsk
+    }
+    const asking = async (): Promise<boolean> => {
+      let learned: boolean
+      do {
+        this.nodeKindsAgain = false
+        learned = await this.askNodeKinds()
+      } while (this.nodeKindsAgain)
+      return learned
+    }
+    const ask = asking().finally(() => {
       if (this.nodeKindsAsk === ask) this.nodeKindsAsk = undefined
     })
     this.nodeKindsAsk = ask
     return ask
   }
   private nodeKindsAsk?: Promise<boolean>
+  private nodeKindsAgain = false
   private async askNodeKinds(): Promise<boolean> {
     try {
       const rt = this.requireEnrolled(),
