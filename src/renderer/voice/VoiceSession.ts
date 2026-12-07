@@ -65,6 +65,10 @@ export class VoiceSession {
   private interruptCandidate = false
   /** The turn being captured began while a reply or cue was playing, so it can only be an interruption. */
   private turnBeganWhilePlaying = false
+  /** Playback was already under way at the last input sync. */
+  private playbackBegun = false
+  /** Inside syncInput: settling the input calls back into the session, and the outer sync finishes the job. */
+  private syncing = false
   private muted = false
   private started = false
   private awaitingReply = false
@@ -303,9 +307,22 @@ export class VoiceSession {
   }
 
   private syncInput(): void {
-    // A turn that began before playback is the user's: keep capturing it until the detector settles it.
-    const ownTurn = !this.turnBeganWhilePlaying && Boolean(this.input?.capturing())
-    const enabled = !this.muted && (!this.playing || this.interruptByVoice || ownTurn)
+    if (this.syncing) return
+    const playing = this.playing
+    if (!playing) {
+      this.playbackBegun = false
+    } else if (!this.playbackBegun) {
+      this.playbackBegun = true
+      // A sound that began before playback is decided on the audio before it, so the speakers cannot add to it.
+      this.syncing = true
+      try {
+        if (!this.muted && !this.heard) this.input?.settle()
+      } finally {
+        this.syncing = false
+      }
+    }
+    // Audio captured before playback stays on until it is scored, even when voice cannot interrupt.
+    const enabled = !this.muted && (!playing || this.interruptByVoice || Boolean(this.input?.settling()))
     for (const track of this.microphone?.stream.getAudioTracks() ?? []) track.enabled = enabled
     this.input?.setEnabled(enabled)
   }
@@ -314,7 +331,8 @@ export class VoiceSession {
     if (!this.input || this.muted || this.lifetime.signal.aborted) return
     switch (event) {
       case 'began':
-        this.turnBeganWhilePlaying = this.playing
+        // Frames still being settled were captured before playback began.
+        this.turnBeganWhilePlaying = this.playing && !this.input.settling()
         return
       case 'started':
         this.interruptCandidate = this.turnBeganWhilePlaying && this.playing
@@ -339,6 +357,7 @@ export class VoiceSession {
         this.syncInput()
         return
       case 'dropped':
+      case 'settled':
         this.syncInput()
     }
   }
