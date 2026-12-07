@@ -2,6 +2,17 @@
   "version": 1,
   "claims": [
     {
+      "task": "fix-dialog-dismiss-keeps-draft",
+      "session": "animatrix-k-5dac06",
+      "machine": "animatrix-k",
+      "branch": "fix-dialog-dismiss-keeps-draft",
+      "paths": [
+        "src/renderer/components/ui/Modal.tsx"
+      ],
+      "claimedAt": "2026-12-07T15:19:32.229Z",
+      "expiresAt": "2026-12-07T17:19:32.229Z"
+    },
+    {
       "task": "issue-2847-sidebar-missing-folder",
       "session": "animatrix-k-92877d",
       "machine": "animatrix-k",
