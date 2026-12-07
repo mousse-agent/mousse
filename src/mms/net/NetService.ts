@@ -8,7 +8,7 @@ import {
   type HostedNetHost,
   type HostedNetModule
 } from './hosted'
-import type { NodeInviteInput, PreparedNodeJoin } from './enrollment/service'
+import type { NodeInviteInput, NodeKind, PreparedNodeJoin } from './enrollment/service'
 import {
   LINK_INVITE_TTL_MS,
   LINK_TTL_MS,
@@ -173,6 +173,7 @@ import { NET_PROTO_MINOR, WEBRTC_SDP_MAX_BYTES } from '../../shared/net/limits'
 import { mousseVersion } from '../appVersion'
 import type { SelfUpdateReport } from '../../shared/updates'
 import { ensurePresenceTable, PeerPresence, parsePeerInfo, versionStanding, type PeerInfo, type PeerLink } from './presence'
+import { AuthorityNodeKinds, NODE_KINDS_MAX, NODE_KINDS_METHOD, parseNodeKinds, type NodeKindsAnswer } from './nodeKinds'
 import { isReleaseVersion, UPDATE_NET_METHODS, type UpdateNetMethod } from '../../shared/remoteUpdates'
 import type { RemoteUpdates } from '../updates/remoteUpdates'
 import { askUpdate, validateUpdateThere, type UpdateThereParams } from '../updates/askUpdate'
@@ -345,6 +346,8 @@ export interface NetRuntime {
   /** The connect links made here (`net_link_offers`). */
   links: LinkOffers
   transfer: AuthorityTransferDelivery
+  /** What the account's authority last told this computer each device is (`net_authority_node_kinds`). */
+  nodeKinds: AuthorityNodeKinds
 }
 /**
  * Display streams that one computer of the user reads and no other (see `bridge/remote/privateStreams.ts`).
@@ -835,6 +838,30 @@ export class NetService {
         })
       })
       this.registerUpdateMethods(rpc)
+      // What the authority recorded each device is, for the owner's other computers (`AuthorityNodeKinds`). No family:
+      // a device of the account that is not blocked here may read it; another user's device never.
+      rpc.register({
+        method: NODE_KINDS_METHOD,
+        capability: 'read',
+        mutating: false,
+        ephemeral: true,
+        validate: (params) => {
+          if (
+            !params ||
+            typeof params !== 'object' ||
+            Array.isArray(params) ||
+            Object.keys(params).length
+          )
+            throw new NetError('bad_request')
+          return params
+        },
+        authorize: (_params, context) => {
+          const caller = v1Caller(context.caller)
+          if (policy.isBlocked(caller.node) || caller.user !== identity.self()?.user)
+            throw new NetError('forbidden')
+        },
+        handle: async () => this.recordedNodeKinds()
+      })
       // What this computer lets the caller do here, for the caller's Settings, Devices. No family, so a blocked caller
       // is told it is blocked; one not connected here is refused above, like every call that is not control traffic.
       rpc.register({
@@ -872,7 +899,8 @@ export class NetService {
         connections,
         audit: new SqliteBridgeAudit(db, this.clock),
         remoteLists: new SqliteRemoteLists(db, this.clock),
-        rpc
+        rpc,
+        nodeKinds: new AuthorityNodeKinds(db, this.clock)
       }
       // Before the endpoint, an editor connection ended at the system's SSH server. A device that already has the switch
       // on keeps that server, so the upgrade changes neither what it reaches nor how it signs in; every other device
@@ -979,6 +1007,8 @@ export class NetService {
         this.closeRevokedWebRtc()
         // Mousse ID admits relay connections against the roster it last received.
         if (user === identity.self()?.user) this.hosted?.rosterChanged()
+        // A device that joined (or a new authority): what it is was recorded by the authority, so ask it again.
+        if (user === identity.self()?.user) void this.refreshNodeKinds()
       })
       // Once when Net starts: whatever an earlier run of the daemon left running for a device that has no right now.
       void this.tunnels.sweepStrays()
@@ -2723,6 +2753,8 @@ export class NetService {
           this.lastError = undefined
           this.domain?.onSessionOpened?.(session)
           this.observePeer(session)
+          // A session with the authority: ask it what each device is (it may have recorded some while apart).
+          if (this.state && session.peer.node === this.authorityNodeNow(this.state)) void this.refreshNodeKinds()
           this.emit()
         },
         () => {}
@@ -5158,6 +5190,89 @@ export class NetService {
       void this.track(this.readPeerInfo(session, peer.node))
     } catch {
       // Presence never affects a session.
+    }
+  }
+  /**
+   * What the account's authority recorded `node` is: its own record on the authority, else what the authority last
+   * told this computer (`AuthorityNodeKinds`). Undefined when neither knows.
+   */
+  recordedNodeKind(node: NodeId): NodeKind | undefined {
+    const rt = this.state
+    if (!rt) return undefined
+    try {
+      const own = rt.enrollment.nodeKind(node)
+      if (own || rt.identity.self()?.isAuthority) return own
+      return rt.nodeKinds.kind(node)
+    } catch {
+      return undefined
+    }
+  }
+  /** Hears each new answer from the authority (`refreshNodeKinds`) that changed what this computer knows. */
+  onNodeKindsChanged(listener: () => void): () => void {
+    let off: (() => void) | undefined
+    try {
+      off = this.runtime().nodeKinds.onChange(listener)
+    } catch {
+      // Net is not running: nothing is learned until it is.
+    }
+    return () => off?.()
+  }
+  /**
+   * Asks the account's authority what it recorded each device is and keeps the answer. Nothing to ask on the authority
+   * itself or with no session open with it; false when nothing was learned, an authority from before `net.nodeKinds`
+   * included. One question at a time: a caller during one shares its answer.
+   */
+  refreshNodeKinds(): Promise<boolean> {
+    if (this.nodeKindsAsk) return this.nodeKindsAsk
+    const ask = this.askNodeKinds().finally(() => {
+      if (this.nodeKindsAsk === ask) this.nodeKindsAsk = undefined
+    })
+    this.nodeKindsAsk = ask
+    return ask
+  }
+  private nodeKindsAsk?: Promise<boolean>
+  private async askNodeKinds(): Promise<boolean> {
+    try {
+      const rt = this.requireEnrolled(),
+        self = rt.identity.self()!
+      if (self.isAuthority) return false
+      const authority = this.authorityNodeNow(rt)
+      if (!authority || authority === self.node) return false
+      const session = this.session(authority)
+      if (session.peer.node !== authority || session.peer.user !== self.user) return false
+      const kinds = parseNodeKinds(
+        await session.rpc(NODE_KINDS_METHOD, {}, { id: newId('rpc'), deadlineMs: 10_000 })
+      )
+      // The role may have moved while the answer was on its way: only the device that keeps the list now is believed.
+      if (!kinds || this.state !== rt || this.authorityNodeNow(rt) !== authority) return false
+      rt.nodeKinds.replace(authority, kinds)
+      return true
+    } catch {
+      return false
+    }
+  }
+  /** `net.nodeKinds`, on the authority: every device of the account it recorded a kind for, and itself as a computer. */
+  private recordedNodeKinds(): NodeKindsAnswer {
+    const rt = this.requireEnrolled(),
+      self = rt.identity.self()!
+    if (!self.isAuthority) throw new NetError('forbidden', 'Only the device that keeps the list knows what each device is.')
+    const kinds: NodeKindsAnswer['kinds'] = [{ node: self.node, kind: 'computer' }]
+    for (const node of listedOwnNodes(rt.identity) ?? []) {
+      const kind = rt.enrollment.nodeKind(node)
+      if (kind) kinds.push({ node, kind })
+    }
+    return { v: 1, kinds: kinds.slice(0, NODE_KINDS_MAX) }
+  }
+  /** The device the signed roster names as authority now; undefined when the roster can't be read. */
+  private authorityNodeNow(rt: NetRuntime): NodeId | undefined {
+    try {
+      const self = rt.identity.self()
+      const signed = self && rt.identity.roster(self.user)
+      const root = self && rt.identity.pinnedRootKey(self.user)
+      if (!signed || !root) return undefined
+      return rt.identity.verifySigned<Roster>(signed, root).authorityNode
+    } catch {
+      return undefined
     }
   }
   /** True once the device has sent a signed routes record: computers always do, phones never. */
