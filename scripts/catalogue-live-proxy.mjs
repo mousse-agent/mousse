@@ -7,10 +7,10 @@
  *   node scripts/catalogue-live-proxy.mjs --target http://127.0.0.1:8080 [--port 8089] [--log catalogue-live.jsonl]
  *
  * A line holds what the request declared (tool count and names, tools and system prompt in characters, a hash of the
- * fixed prefix up to the final `<cwd>` line), how the server read it (llama.cpp's `timings`: prompt tokens processed,
- * tokens reused from its cache, prompt time) and the time to the first streamed byte, and the tools the model called in
- * its answer. No message text is written: only sizes, hashes and tool names. A request whose client goes away, or whose
- * answer the server cuts off, is cancelled on the other side too.
+ * fixed prefix up to the final `<cwd>` line), how the server read it (the prompt's tokens in all, those it processed and
+ * those it reused from its cache, from llama.cpp's `timings` or the answer's `usage`; the prompt time) and the time to the
+ * first streamed byte, and the tools the model called in its answer. No message text is written: only sizes, hashes and
+ * tool names. A request whose client goes away, or whose answer the server cuts off, is cancelled on the other side too.
  */
 import { createHash } from 'node:crypto'
 import { appendFileSync } from 'node:fs'
@@ -82,6 +82,18 @@ function readAnswer(text) {
   return { timings, usage, calls }
 }
 
+/**
+ * A request's prompt tokens: in all (`promptTokens`), processed now (`processedTokens`) and reused from the server's cache
+ * (`cachedTokens`). llama.cpp's `timings.prompt_n` counts only the processed ones, so on a warm cache it is far below
+ * the prompt: the total is `usage.prompt_tokens` when the answer has it, else processed plus cached. Unknown is null.
+ */
+export function promptTokenCounts(timings, usage) {
+  const processed = typeof timings?.prompt_n === 'number' ? timings.prompt_n : null
+  const cached = typeof timings?.cache_n === 'number' ? timings.cache_n : null
+  const total = typeof usage?.prompt_tokens === 'number' ? usage.prompt_tokens : processed !== null && cached !== null ? processed + cached : null
+  return { promptTokens: total, processedTokens: processed, cachedTokens: cached }
+}
+
 /** Starts the proxy in front of `target` on 127.0.0.1:`port`, appending one line per chat request to `log`. */
 export function startProxy({ target, port, log, quiet = false }) {
   const upstream = new URL(target)
@@ -118,15 +130,14 @@ export function startProxy({ target, port, log, quiet = false }) {
             ...described,
             firstByteMs,
             totalMs: Math.round(performance.now() - started),
-            promptTokens: timings?.prompt_n ?? usage?.prompt_tokens ?? null,
-            cachedTokens: timings?.cache_n ?? null,
+            ...promptTokenCounts(timings, usage),
             promptMs: timings?.prompt_ms ?? null,
             calls
           }
           appendFileSync(log, `${JSON.stringify(line)}\n`)
           if (quiet) return
           const inner = calls.map((call) => (call.inner ? `use_tool(${call.inner})` : call.name)).join(', ')
-          console.log(`${line.at} tools=${line.tools} prefix=${line.prefixHash} prompt=${line.promptTokens} cached=${line.cachedTokens} firstByte=${firstByteMs}ms${inner ? ` called: ${inner}` : ''}`)
+          console.log(`${line.at} tools=${line.tools} prefix=${line.prefixHash} prompt=${line.promptTokens} processed=${line.processedTokens} cached=${line.cachedTokens} firstByte=${firstByteMs}ms${inner ? ` called: ${inner}` : ''}`)
         })
       })
       // A client that goes away before its response ended cancels the request upstream, so the server stops generating

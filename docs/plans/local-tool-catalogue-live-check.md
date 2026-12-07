@@ -22,7 +22,8 @@ Each check runs once with `"toolCatalogue": "off"` and once with `"on"` (restart
 ## Checks
 
 1. **First request.** Start a new thread in a project and send "hi". Record the first line's `promptTokens` and
-   `firstByteMs`. Expect on: about 4.5-6K prompt tokens with the Pi built-ins (measured 4.4K in the test harness with
+   `firstByteMs`. A line's `promptTokens` is the whole prompt; `processedTokens` is what the server read anew and
+   `cachedTokens` what it reused, so on a warm cache `processedTokens` is far below `promptTokens`. Expect on: about 4.5-6K prompt tokens with the Pi built-ins (measured 4.4K in the test harness with
    the Qwen3 tokenizer, against 29.3K off for the same tools).
 2. **Prefix stability.** In the same thread send two more messages, one of which makes the model call a tool through
    the catalogue. Every line of the thread must have the same `prefixHash`, and from the second request on
@@ -31,7 +32,7 @@ Each check runs once with `"toolCatalogue": "off"` and once with `"on"` (restart
 3. **Shared prefix.** Start a second thread in another project with different settings (an MCP server enabled in one).
    With the catalogue on, both threads' first lines have the same `prefixHash`.
 4. **Warm threads.** Open N threads of about equal length (start with 3, then 5, 8), and send one message to each in
-   turn, twice round. Count on the second round how many first requests had `cachedTokens` close to their prompt. Note
+   turn, twice round. Count on the second round how many first requests had `cachedTokens` close to their `promptTokens`. Note
    the largest N that stays warm, off and on.
 5. **Tool choice.** In a fresh thread each time, five runs per request, off and on:
    - "remind me in 20 minutes to check the build" (`wake`)

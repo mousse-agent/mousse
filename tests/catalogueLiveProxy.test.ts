@@ -1,7 +1,8 @@
 /**
  * The live check's recording proxy (`scripts/catalogue-live-proxy.mjs`, docs/plans/local-tool-catalogue-live-check.md):
  * a client that goes away cancels its request upstream, and an answer the server cuts off ends the client's response.
- * In process, against a stand-in server on 127.0.0.1.
+ * Its log counts a prompt's tokens in all, not only those a warm cache left to process. In process, against a stand-in
+ * server on 127.0.0.1.
  */
 import { createServer, request, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
@@ -10,7 +11,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 // @ts-expect-error a plain script, without types
-import { startProxy } from '../scripts/catalogue-live-proxy.mjs'
+import { promptTokenCounts, startProxy } from '../scripts/catalogue-live-proxy.mjs'
 
 const cleanups: Array<() => unknown> = []
 afterEach(async () => {
@@ -75,5 +76,17 @@ describe('the catalogue live-check proxy', () => {
       setTimeout(() => done('waiting'), 2_000)
     })
     expect(['cut', 'error']).toContain(ended)
+  })
+})
+
+describe("the proxy's prompt token counts", () => {
+  it('logs the whole prompt, not only what a warm cache left to process', () => {
+    // llama.cpp on a warm cache: 100 tokens processed, 9,900 reused.
+    expect(promptTokenCounts({ prompt_n: 100, cache_n: 9_900, prompt_ms: 40 }, { prompt_tokens: 10_000 })).toEqual({ promptTokens: 10_000, processedTokens: 100, cachedTokens: 9_900 })
+    expect(promptTokenCounts({ prompt_n: 100, cache_n: 9_900 }, undefined)).toEqual({ promptTokens: 10_000, processedTokens: 100, cachedTokens: 9_900 })
+    // A server with no timings: the answer's usage alone.
+    expect(promptTokenCounts(undefined, { prompt_tokens: 512 })).toEqual({ promptTokens: 512, processedTokens: null, cachedTokens: null })
+    // Processed tokens without the cached count give no total.
+    expect(promptTokenCounts({ prompt_n: 100 }, undefined)).toEqual({ promptTokens: null, processedTokens: 100, cachedTokens: null })
   })
 })
