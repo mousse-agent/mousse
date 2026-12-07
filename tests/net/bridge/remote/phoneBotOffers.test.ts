@@ -21,7 +21,7 @@ import type { BotLevel } from '../../../../src/shared/net/local'
 import { BotDeviceAccessStore } from '../../../../src/mms/bots/definitions/BotDeviceAccessStore'
 import { PhoneBotOffers, PHONE_BOT_OFFERS_FILE } from '../../../../src/mms/bots/definitions/PhoneBotOffers'
 import { offerBotsToPhones } from '../../../../src/mms/bridge/remote/phoneBotOffers'
-import { createBotReach } from '../../../../src/mms/bridge/remote/botReach'
+import { accountPhones, createBotReach } from '../../../../src/mms/bridge/remote/botReach'
 import { botDeviceAllowed } from '../../../../src/shared/bots/personal/deviceAccess'
 
 const BOTS = ['bot-0123456789aa', 'bot-0123456789bb']
@@ -198,7 +198,8 @@ describe('a phone that joined through Mousse ID', () => {
 })
 
 describe('the first run on a profile (no offers file yet)', () => {
-  it('puts a phone on no bot on every bot, and leaves a phone already on a bot, one switched off and a computer as they are', () => {
+  it('only remembers the phones already on the account, whatever bots they are on, and Off to Use still gives them every bot', () => {
+    // Taken off every bot by the owner, or never put on one: the two look the same, so neither is put on any.
     const lost = newId('node')
     const chosen = newId('node')
     const off = newId('node')
@@ -207,14 +208,16 @@ describe('the first run on a profile (no offers file yet)', () => {
     c.access.set(BOTS[0], { mode: 'chosen', nodes: [chosen] })
     c.setLevel(off, 'off')
     c.start()
-    expect(c.finds(lost)).toEqual(BOTS)
+    expect(c.added).toEqual([])
+    expect(c.finds(lost)).toEqual([])
     expect(c.finds(chosen)).toEqual([BOTS[0]])
-    expect(c.added).toEqual([lost])
-    expect(c.finds(laptop)).toEqual([])
-    // All three are remembered: a restart adds nothing.
-    c.restart()
-    expect(c.added).toEqual([lost])
     expect(JSON.parse(readFileSync(join(c.folder, PHONE_BOT_OFFERS_FILE), 'utf8')).nodes.sort()).toEqual([lost, chosen, off].sort())
+    c.restart()
+    expect(c.added).toEqual([])
+    c.setLevel(lost, 'off')
+    c.setLevel(lost, 'use')
+    expect(c.finds(lost)).toEqual(BOTS)
+    expect(c.finds(laptop)).toEqual([])
   })
 
   it('writes the file with no phone, so a phone already on a bot that joins later still gets every bot', () => {
@@ -231,8 +234,10 @@ describe('the first run on a profile (no offers file yet)', () => {
 describe('nothing is added on a guess', () => {
   it('waits for the bots to open, and tries again after adding failed', () => {
     const c = computer()
-    c.closeBots()
+    // An earlier run wrote the offers file; this one starts before the bots open.
     c.start()
+    c.closeBots()
+    c.restart()
     const phone = newId('node')
     c.join(phone)
     expect(c.finds(phone)).toEqual([])
@@ -262,30 +267,63 @@ describe('nothing is added on a guess', () => {
     expect(c.finds(phone)).toEqual([BOTS[1]])
   })
 
-  it('waits until the Devices lists are explicit (the one-time snapshot)', () => {
+  it('writes no Devices list before they are explicit (the one-time snapshot), and then only remembers the phones there', () => {
     const phone = newId('node')
     const c = computer({ snapshotted: false, phones: [phone] })
     c.start()
     expect(c.added).toEqual([])
+    expect(c.access.needsSnapshot()).toBe(true)
     c.access.snapshot(BOTS, [])
-    expect(c.finds(phone)).toEqual(BOTS)
+    expect(c.added).toEqual([])
+    expect(c.offers.state()).toMatchObject({ kind: 'listed', nodes: new Set([phone]) })
   })
 
-  it('adds nothing while the offers file cannot be read, and treats one that is not JSON as never written', () => {
+  it('adds nothing while the offers file cannot be read, not even on Off to Use', () => {
     const phone = newId('node')
     const c = computer({ phones: [phone] })
     // A folder where the file should be: reading it fails with something other than "not there".
     mkdirSync(join(c.folder, PHONE_BOT_OFFERS_FILE))
     c.start()
+    c.setLevel(phone, 'off')
+    c.setLevel(phone, 'use')
     expect(c.added).toEqual([])
     expect(c.offers.state()).toEqual({ kind: 'unavailable' })
+  })
 
-    const d = computer({ phones: [phone] })
-    d.access.set(BOTS[0], { mode: 'chosen', nodes: [phone] })
-    writeFileSync(join(d.folder, PHONE_BOT_OFFERS_FILE), '{not json')
-    d.start()
-    // As on the first run: already on a bot, so left as it is.
-    expect(d.finds(phone)).toEqual([BOTS[0]])
+  for (const [name, text] of [['not JSON', '{not json'], ['a version this build does not know', '{"version":2,"nodes":[]}']] as const)
+    it(`treats an offers file that is ${name} as the first run: a phone taken off every bot stays off through a restart`, () => {
+      const phone = newId('node')
+      const c = computer()
+      c.start()
+      c.join(phone)
+      c.turnOff(BOTS[0], phone)
+      c.turnOff(BOTS[1], phone)
+      writeFileSync(join(c.folder, PHONE_BOT_OFFERS_FILE), text)
+      // A fresh store, as after a restart.
+      const d = computer({ phones: [phone] })
+      writeFileSync(join(d.folder, PHONE_BOT_OFFERS_FILE), text)
+      d.start()
+      expect(d.added).toEqual([])
+      expect(d.finds(phone)).toEqual([])
+    })
+})
+
+describe('which devices are phones (`accountPhones`)', () => {
+  /** A roster this computer can read, with each delegation already verified. */
+  const identity = (devices: Array<{ node: string; caps: string[] }>) => {
+    const self = { node: newId('node'), user: 'usr_x' }
+    const node = (subject: string, caps: string[]) => ({ subject, caps, keyEpoch: 1, issuedAt: 1 })
+    const roster = { nodes: [node(self.node, ['settings']), ...devices.map((d) => node(d.node, d.caps))], revoked: [] }
+    return { self: () => self, pinnedRootKey: () => 'root', roster: () => roster, verifySigned: (value: unknown) => value } as never
+  }
+
+  it('is only what the authority recorded as a phone: a device without "Works on threads" whose kind is not recorded here is not one', () => {
+    const phone = newId('node')
+    const laptop = newId('node')
+    const unknown = newId('node')
+    const kinds = new Map<string, 'phone' | 'computer'>([[phone, 'phone'], [laptop, 'computer']])
+    const found = accountPhones(identity([{ node: phone, caps: ['read', 'chat'] }, { node: laptop, caps: ['read'] }, { node: unknown, caps: ['read', 'chat'] }]), (node) => kinds.get(node))
+    expect(found).toEqual([phone])
   })
 })
 

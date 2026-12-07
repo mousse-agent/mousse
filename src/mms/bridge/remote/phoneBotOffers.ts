@@ -13,8 +13,10 @@ import type { PhoneBotOffers } from '../../bots/definitions/PhoneBotOffers'
  *
  * Each phone is remembered once it had its chance (`PhoneBotOffers`), so reconnecting, a restart or a change of the
  * roster never puts it back on a bot the owner turned off for it. The first time this runs on a profile (no offers
- * file), a phone already on some bot is taken as decided by the owner and only remembered; one on no bot is the case
- * this fixes, and is put on every bot.
+ * file, or one that is not JSON or not a version this build knows), every phone already on the account is only
+ * remembered: one the owner took off every bot looks the same as one never put on them. Such a phone gets every bot
+ * when its bot access goes from Off to Use or Full. Only a phone the authority recorded as a phone counts
+ * (`accountPhones`), so on another computer of the account a Mousse ID phone is not offered the bots on joining.
  *
  * Nothing happens until `ready` (the bots are open and their Devices lists are explicit), nor while the offers file
  * can't be read. Putting a phone on the bots writes their Devices lists, which every stream that lists bots hears at once.
@@ -30,7 +32,7 @@ export function offerBotsToPhones(options: {
   /** Its bot access as stored (Settings → Devices). */
   level(node: string): BotLevel
   blocked(node: string): boolean
-  /** Some bot's Devices list names it already. */
+  /** Some bot's Devices list names it already: after a failed add, whether anything was written. */
   onAnyBot(node: string): boolean
   ready(): boolean
   /** Puts it on every bot (`MmsProfileServices.setPhoneBotAccess`) in one write; throws, having written nothing, when it can't. */
@@ -78,8 +80,9 @@ export function offerBotsToPhones(options: {
     for (const node of new Set(phones)) {
       if (state.nodes.has(node) || options.blocked(node)) continue
       seen.push(node)
-      // First run on this profile: a phone already on a bot was set by the owner.
-      if (state.kind === 'new' && options.onAnyBot(node)) continue
+      // First run on this profile (or a file that was not ours to read): a phone already on the account may have been
+      // taken off its bots by the owner, which looks the same as never put on them, so it is only remembered.
+      if (state.kind === 'new') continue
       if (options.level(node) !== 'off') adding.push(node)
     }
     // Remembered before it is put on the bots, so a write that half happened never puts it back on a bot the owner
@@ -99,6 +102,9 @@ export function offerBotsToPhones(options: {
   const offPolicy = options.onPolicy((event) => {
     if (event.before.bots !== 'off' || event.after.bots === 'off' || !options.isPhone(event.node)) return
     if (!options.ready()) return warn('a phone could not be put on the bots', new Error('The bots are not open yet.'))
+    // Only once it can be remembered: else a later sweep could not tell it was put on them.
+    if (options.offers.state().kind === 'unavailable')
+      return warn('a phone could not be put on the bots', new Error('The phones put on the bots can not be read.'))
     try {
       options.offers.add([event.node])
       options.addToEveryBot(event.node)

@@ -15,7 +15,8 @@ import { atomicWriteJsonSync } from '../../data/AtomicFs'
  * stays off. Turning its bot access from Off to Use or Full puts it on every bot again (`phoneBotOffers.ts`).
  *
  * - No file: never written (`state` says `new`), so the caller decides which phones already had their chance.
- * - Not JSON, or a version this build does not know: also `new`; the next write replaces it.
+ * - Not JSON, or a version this build does not know: also `new` (the phones on the account then are only remembered,
+ *   never put on a bot); the next write replaces it.
  * - Can't be read now (not a missing file): `unavailable`, and nothing is written over it, so no phone is put on a bot
  *   on a guess.
  */
