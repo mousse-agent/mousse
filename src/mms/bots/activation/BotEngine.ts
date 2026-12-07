@@ -3803,7 +3803,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   }
 
   /** End and startup recovery share this consumption path; posting and deleting the key are one transaction. */
-  private postChatDraft(row: BotActivationRow): void {
+  private postChatDraft(row: BotActivationRow, skipLatestN?: number): void {
     if (row.lane !== 'chat' || !ENDED_ACTIVATION_STATUSES.has(row.status)) return
     const draft = this.chatDraft(row)
     if (!draft) return
@@ -3812,7 +3812,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const latest = this.store.lastMainDispatch(row.id)
     // Cleanup can also run during startup, before postMissingReplies. A completed continuation's
     // saved result wins there too. Its executor may still be delivering the final text in-process.
-    if (latest && latest.n > draft.n) {
+    if (latest && latest.n > draft.n && latest.n !== skipLatestN) {
       if (this.pendingReplies.has(`${row.id}:${latest.n}`)) return
       if (row.status === 'done' && latest.endedAt && row.result?.trim()) {
         this.postReply(row, latest, row.result, false)
@@ -3821,6 +3821,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     }
     const dispatch = this.store.dispatch(row.id, draft.n)
     if (dispatch) this.postReply(row, dispatch, draft.text, false, draft.replyTo)
+    else this.clearChatDraft(row)
   }
 
   /** What follows any end of an activation: its scratch and pack go, the lane moves on. */
@@ -8064,15 +8065,18 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const askOwnerName = row.lane === 'chat' && !silent && (named.question !== undefined || (Boolean(named.text.trim()) && !atWall)) && this.host.ownerAddress?.asking(row.id) === true
     const nameQuestion = askOwnerName && this.host.ownerAddress!.spend(row.id) ? named.question ?? OWNER_NAME_FALLBACK_QUESTION : undefined
     const body = managesReport || (workReply && /^done[.!]?$/i.test(named.text.trim())) ? '' : named.text
-    if (!body && !nameQuestion && !chips.length && !asks.length && !report && !waiting && !questions.length && !cards) {
-      // A held draft that is itself the silent marker says nothing either: it goes, rather than coming back here.
+    const toolImages = !managesReport && !workReply && hasToolImages(row.id)
+    // Ordinary tool chips never justify an empty chat bubble on their own; only a handoff (`handedOff`), tool image,
+    // card, ask, question, report, waiting room notice, or name question does.
+    if (!body && !nameQuestion && !handedOff && !toolImages && !asks.length && !report && !waiting && !questions.length && !cards) {
+      // A held draft for this dispatch that produced nothing to post goes, rather than re-entering `postChatDraft`.
       const draft = this.chatDraft(row)
-      if (draft && draft.n === dispatch.n && readSilentReply(draft.text).marked && !readSilentReply(draft.text).text) this.clearChatDraft(row)
-      else if (ENDED_ACTIVATION_STATUSES.has(row.status)) this.postChatDraft(row)
+      if (draft && draft.n === dispatch.n) this.clearChatDraft(row)
+      else if (ENDED_ACTIVATION_STATUSES.has(row.status)) this.postChatDraft(row, dispatch.n)
       return
     }
     // A turn that asked and said nothing else shows its question alone.
-    const reply = Boolean(body || (!managesReport && !workReply && chips.length) || asks.length || report || waiting || (!managesReport && cards))
+    const reply = Boolean(body || (!managesReport && !workReply && handedOff && chips.length) || toolImages || asks.length || report || waiting || (!managesReport && cards))
     const kind = row.lane === 'chat' ? 'text' : report ? 'run_report' : 'notice'
     const onlyStartedCommands = kind === 'text' && !body && !chips.length && !asks.length && !waiting && onlyWatcherStartCards(row.id)
     const name = this.host.definitions.revision(row.botId, row.revision)?.name ?? 'This bot'
