@@ -43,14 +43,14 @@ afterEach(() => {
   for (const dispose of disposers.splice(0)) dispose()
 })
 
-async function world(opts: { pi?: boolean; off?: string[]; stillHolds?: (tool: string) => string | undefined; threads?: boolean } = {}) {
+async function world(opts: { pi?: boolean; off?: string[]; stillHolds?: (tool: string) => string | undefined; threads?: boolean; frontDesk?: boolean } = {}) {
   const starter = botStarterManifest()
   const grant = opts.threads ? { ...starter, appTools: [...starter.appTools, BOT_THREADS_PERMISSION] } : starter
   const scratch = join(base, 'scratch', Math.random().toString(36).slice(2))
   mkdirSync(scratch, { recursive: true })
   const compiled = compileBotThread({
     grant, digest: botManifestDigest(grant), thread: {}, scratch, profileHome: base,
-    nativeNames: (tools) => ({ ok: true, names: [...tools] }), remaining: { deadlineMs: 600_000 }, botTools: opts.threads ? { ...JOB, threads: 'all' } : JOB
+    nativeNames: (tools) => ({ ok: true, names: [...tools] }), remaining: { deadlineMs: 600_000 }, botTools: { ...JOB, ...(opts.threads ? { threads: 'all' as const } : {}), ...(opts.frontDesk ? { frontDesk: true } : {}) }
   })
   if (!compiled.ok) throw new Error(compiled.error.message)
   const fx = delegationFixture({ profileHome: mkdtempSync(join(base, 'profile-')) })
@@ -238,5 +238,23 @@ describe('a tool with variants is held while any variant is', () => {
     expect(split.granted).not.toContain('question_answer')
     expect(hidden(split)).not.toContain('request_answer')
     expect((await split.call('tool_catalogue', { tool: 'request_answer' })).text).not.toContain('Arguments:')
+  })
+})
+
+describe('a tool held through a variant registered apart', () => {
+  it('a bot holding work_stop but not thread_stop has thread_stop hidden, and its use_tool call is judged as work_stop', async () => {
+    const w = await world({ frontDesk: true })
+    expect(w.granted).toContain('work_stop')
+    expect(w.granted).not.toContain('thread_stop')
+    expect(w.listed().filter((tool) => tool.hidden).map((tool) => tool.name)).toContain('thread_stop')
+    // Stopping its own work resolves to the work_stop variant; the grant check that follows holds it to that variant.
+    const resolved = w.registry.resolveCall('use_tool', { tool: 'work_stop', arguments: { workId: 'w1' } }, w.at)
+    expect(resolved).toMatchObject({ name: 'thread_stop', variant: 'work_stop', via: 'use_tool' })
+  })
+
+  it('a bot holding neither has no thread_stop registered', async () => {
+    const w = await world()
+    expect(w.granted).not.toContain('work_stop')
+    expect(w.listed().map((tool) => tool.name)).not.toContain('thread_stop')
   })
 })
