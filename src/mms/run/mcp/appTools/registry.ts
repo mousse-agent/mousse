@@ -888,7 +888,14 @@ export class ToolRegistry {
     if (!bot.botRole || !turn.bot) return []
     const listing: ToolListing = { threadId: turn.threadId, readOnly: this.options.readOnlyThread?.(turn.threadId) === true, ...bot, botTurnTools: turn.bot.appTools }
     const inputs = this.authorityInputs(turn)
-    return this.listFor(listing).filter((tool) => heldBeforeArguments(tool, turn, inputs)).map((tool) => this.asBotListed(tool, listing, turn))
+    // Held now, not only at the turn's start: a power switched off (or a grant removed) since then holds nothing, so
+    // no answer gives its schema. `stillHolds` asks nobody and shows no chip.
+    const off = turn.bot.catalogueOff?.() ?? new Set<string>()
+    const live = (name: string) => {
+      const group = botCatalogueGroupOf(name)
+      return !(group && off.has(group)) && turn.bot?.stillHolds?.(name) === undefined
+    }
+    return this.listFor(listing).filter((tool) => heldBeforeArguments(tool, turn, inputs) && live(tool.name)).map((tool) => this.asBotListed(tool, listing, turn))
   }
 
   /** A bot's answer to a tool name it holds nothing by (`botUnknownToolAnswer`): its held tools, its MCP tools, its groups. */

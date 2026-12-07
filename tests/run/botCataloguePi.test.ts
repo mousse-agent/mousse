@@ -21,6 +21,7 @@ import { botStarterManifest } from '../../src/shared/bots/personal/manifest'
 import { appTurn, fakeAppToolHost } from './appToolsFixture'
 import { delegationFixture } from './delegationFixture'
 import { NO_FILE_SCOPE } from '../../src/mms/bots/files/BotFileAccess'
+import { catalogueWithout } from '../../src/mms/bots/instructions'
 
 const THREAD = 'bot-run'
 const base = mkdtempSync(join(tmpdir(), 'mousse-bot-catalogue-pi-'))
@@ -42,7 +43,7 @@ afterEach(() => {
   for (const dispose of disposers.splice(0)) dispose()
 })
 
-async function world(opts: { pi?: boolean; off?: string[] } = {}) {
+async function world(opts: { pi?: boolean; off?: string[]; stillHolds?: (tool: string) => string | undefined } = {}) {
   const starter = botStarterManifest()
   const scratch = join(base, 'scratch', Math.random().toString(36).slice(2))
   mkdirSync(scratch, { recursive: true })
@@ -64,7 +65,7 @@ async function world(opts: { pi?: boolean; off?: string[] } = {}) {
     catalogueOff: () => new Set(opts.off ?? [])
   })
   const runId = runRow.runId
-  turns.register(appTurn({ threadId: THREAD, runId, turnToken: 'turn-1', bot: { ...authority, mcpTools: [NOTES] }, approvals: 'never', ...(opts.pi === false ? {} : { piTools: true as const }) }) as AppToolTurn)
+  turns.register(appTurn({ threadId: THREAD, runId, turnToken: 'turn-1', bot: { ...authority, mcpTools: [NOTES], ...(opts.stillHolds ? { stillHolds: opts.stillHolds } : {}) }, approvals: 'never', ...(opts.pi === false ? {} : { piTools: true as const }) }) as AppToolTurn)
   const request = (): McpCallRequest => ({
     credential: { threadId: THREAD, runId, provider: opts.pi === false ? 'codex' : 'pi', accessLevel: 'manage', binding: 'drained_turn', current: () => true },
     toolCallId: `mcp:call-${Math.random()}`,
@@ -194,5 +195,26 @@ describe('use_tool off Pi (Codex) stays as it was', () => {
     const ran = await w.call('use_tool', { tool: 'memory_list', arguments: '{}' })
     expect(ran.text).toContain('use_tool needs arguments as an object')
     expect(w.registry.catalogueAnswer('files_reed', 'unknown', w.at)).toBeUndefined()
+  })
+})
+
+describe('what a bot holds is read live, not from its turn\'s start', () => {
+  it('a tool switched off mid-turn gets no schema from a lookup, a malformed use_tool or the catalogue answer; one still held keeps its schema', async () => {
+    const w = await world({ stillHolds: (tool) => (tool === 'files_read' ? 'Your owner switched this off.' : undefined) })
+    expect((await w.call('tool_catalogue', { tool: 'files_read' })).text).not.toContain('Arguments:')
+    const ran = await w.call('use_tool', { tool: 'files_read', arguments: 'not json' })
+    expect(ran.isError).toBe(true)
+    expect(ran.text).not.toContain('Arguments:')
+    expect(w.registry.catalogueAnswer('files_read', 'arguments', w.at) ?? '').not.toContain('Arguments:')
+    expect(w.listed().map((tool) => tool.name)).not.toContain('files_read')
+    expect((await w.call('tool_catalogue', { tool: 'files_list' })).text).toContain('Arguments: {')
+  })
+
+  it('shell switched off leaves the commands group out of the index a lookup gives', async () => {
+    expect(catalogueWithout({ shell: true })).toContain('commands')
+    const w = await world({ off: [...catalogueWithout({ shell: true })] })
+    const text = (await w.call('tool_catalogue', { tool: 'no_such_tool' })).text
+    expect(text).not.toMatch(/^- commands:/m)
+    expect(text).toMatch(/^- threads:/m)
   })
 })

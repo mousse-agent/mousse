@@ -12,6 +12,9 @@ import { botManifestDigest, compileBotThread, type CompileInput } from '../../sr
 import { NO_FILE_SCOPE } from '../../src/mms/bots/files/BotFileAccess'
 import type { AppToolHost, BotAppToolDeps } from '../../src/mms/run/mcp/appTools'
 import { botStarterManifest } from '../../src/shared/bots/personal/manifest'
+import { BROWSER_AUTOMATION_TOOLS } from '../../src/shared/browser/automation'
+
+const BROWSER_TOOL = BROWSER_AUTOMATION_TOOLS[0]!
 import { RunCounters } from '../../src/mms/harness/budget'
 import { appToolRegistry, appTurn, fakeAppToolHost } from '../run/appToolsFixture'
 import { delegationFixture, type DelegationFixture } from '../run/delegationFixture'
@@ -47,7 +50,7 @@ async function world() {
   fx = delegationFixture()
   const runId = (await fx.runningRun(THREAD)).runId
   const fake = fakeAppToolHost({ botRole: () => 'activation' } as Partial<AppToolHost>)
-  const deps = { host: { activationOf: () => ({ botId: 'b1', activationId: 'act-1', lane: 'run' }) }, activity: { onAppResult: () => undefined, onAllowed: () => undefined, drain: () => [] } } as unknown as BotAppToolDeps
+  const deps = { host: { activationOf: () => ({ botId: 'b1', activationId: 'act-1', lane: 'chat' }), rows: () => ({}) }, models: { pickable: async () => [{ instanceId: 'pi:mock', entry: 'Mock', model: 'mock-model', label: 'Mock Model', efforts: [] }] }, activity: { onAppResult: () => undefined, onAllowed: () => undefined, drain: () => [] } } as unknown as BotAppToolDeps
   const { registry, turns } = appToolRegistry(fx.engine, fake.host, { bots: () => deps, botMemory: () => undefined })
   const asPi = (tool: { name: string; description: string; inputSchema: Record<string, unknown>; class: PiMousseTool['class']; hidden?: true }): PiMousseTool => ({
     name: tool.name, description: tool.description, inputSchema: piModelSchema(tool.inputSchema), class: tool.class, ...(tool.hidden ? { hidden: true as const } : {})
@@ -68,7 +71,7 @@ async function world() {
   const authority = createBotAuthority({
     files: NO_FILE_SCOPE, activationId: 'act-1', role: 'activation', permissions: compiled.permissions, waiting: () => false,
     counters: new RunCounters(), time: { deadline: () => Number.MAX_SAFE_INTEGER, signal: new AbortController().signal }, spend: null,
-    catalogueOff: () => new Set(['browser'])
+    catalogueOff: () => new Set(['automation'])
   })
   const server = createServer(async (req, res) => {
     let raw = ''
@@ -113,24 +116,30 @@ describe("a bot's tool catalogue on Pi (real pinned Pi child)", () => {
     const { result, requests, events } = await turn([
       { tool: { name: 'model_list', args: {} } },
       { tool: { name: 'files_reed', args: {} } },
+      { tool: { name: 'use_tool', args: { tool: 'model_list', arguments: {} } } },
       { tool: { name: 'use_tool', args: { tool: 'model_list' } } },
+      { tool: { name: 'use_tool', args: { tool: BROWSER_TOOL, arguments: {} } } },
       { text: 'done' }
     ] as Step[])
     expect(result).toMatchObject({ text: 'done' })
     const hidden = registry.listForTurn(THREAD, runId).filter((tool) => tool.hidden).map((tool) => tool.name)
     expect(hidden).toContain('model_list')
-    expect(requests).toHaveLength(4)
+    expect(requests).toHaveLength(6)
     const declared = toolNames(requests[0]!)
     expect(declared).toEqual(expect.arrayContaining(['tool_catalogue', 'use_tool']))
     for (const name of hidden) expect(declared).not.toContain(name)
     for (const request of requests.slice(1)) expect(JSON.stringify(body(request).tools)).toBe(JSON.stringify(body(requests[0]!).tools))
     // The direct call of a hidden tool ran: neither Pi nor the gate refused it.
-    const [direct] = toolResults(requests[1]!)
-    expect(direct).not.toMatch(/not found|not available in this turn/)
-    const [unknown] = toolResults(requests[2]!).slice(-1)
+    const ran = (request: RecordedRequest) => toolResults(request).at(-1)!
+    // The direct call and both use_tool forms ran model_list and returned its listing.
+    for (const request of [requests[1]!, requests[3]!, requests[4]!]) expect(ran(request)).toContain('Mock Model')
+    // An ungranted tool through use_tool gets the grant's reason, not a generic unavailable, and never its schema.
+    expect(ran(requests[5]!)).toMatch(/"code":"not_granted".*you may not use the browser/)
+    expect(ran(requests[5]!)).not.toContain('Arguments:')
+    const unknown = toolResults(requests[2]!).at(-1)!
     expect(unknown).toMatch(/^You have no tool named files_reed\. The closest: files_read/)
     expect(unknown).toMatch(/^- threads:/m)
-    expect(unknown).not.toMatch(/^- browser:/m)
+    expect(unknown).not.toMatch(/^- automation:/m)
     const titles = events.filter((event) => event.kind === 'tool').map((event) => event.title)
     expect(titles).toContain('Tool model_list')
     expect(titles).not.toContain('Tool use_tool')

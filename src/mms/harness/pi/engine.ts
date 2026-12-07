@@ -1552,7 +1552,12 @@ export class PiRpcEngine implements ProviderAdapter {
     const inner = (catalogue || piBotCatalogueTurn(turn)) && app?.via ? app.name : undefined
     // A bot's owner MCP tool reached through `use_tool` need not be registered (a chat lists none): its grant decides below.
     const innerMcp = inner !== undefined && turn.host.bot?.mcpTools?.some((tool) => tool.providerName === inner)
-    if (inner !== undefined && !innerMcp && !turn.active.has(inner)) return refuse('unavailable', `${GATE_REFUSALS.denied}: ${inner} is not available in this turn`)
+    if (inner !== undefined && !innerMcp && !turn.active.has(inner)) {
+      // A bot's tool it does not hold is not registered: it gets its grant's reason (how to ask for it), never its schema.
+      const why = turn.host.bot && app && !('refused' in app) ? botAppToolRefusal(turn.host.bot, app.variant, withoutTransportFields(app.args)) : undefined
+      if (why) return refuse('not_granted', why)
+      return refuse('unavailable', `${GATE_REFUSALS.denied}: ${inner} is not available in this turn`)
+    }
     const kind = turn.classes.get(inner ?? request.toolName) ?? 'mutation'
     // An app or MCP tool is approved as the registry will run it: without transport fields.
     if (definition && !builtin) input = withoutTransportFields(app?.args ?? request.input)
