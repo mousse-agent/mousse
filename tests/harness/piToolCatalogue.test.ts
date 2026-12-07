@@ -8,6 +8,7 @@ import { RunCounters, TurnBudget } from '../../src/mms/harness/budget'
 import { PI_RPC_EXACT_CAPS } from '../../src/mms/harness/drivers/pi'
 import { piModelSchema } from '../../src/mms/harness/drivers/pi/profile'
 import type { PiMousseTool } from '../../src/mms/harness/pi/engine'
+import { WriterEpisode } from '../../src/mms/harness/pi/episode'
 import { sessionInstructions, turnPreamble } from '../../src/mms/run/mcp/appTools/assemble'
 import type { UserMcpProxy } from '../../src/mms/run/mcp/appTools/registry'
 import { THREAD_CORE_TOOLS } from '../../src/mms/run/mcp/appTools/threadCatalogue'
@@ -135,7 +136,7 @@ async function world(options: { mcpIn?: 'parent' | 'other' } = {}) {
     const outcome = await engine.startTurn(h.input, h.sink, h.ctl, h.host).then((result) => ({ result }), (error: unknown) => ({ error }))
     return { ...outcome, requests: recorder.requests.slice(before), events: h.events, counters }
   }
-  return { turn, registry, searches, mcpCalls, projects }
+  return { turn, registry, searches, mcpCalls, projects, delegation: fake.delegation, setMcpIn: (who: 'parent' | 'other') => void (mcpProject = projects[who]) }
 }
 
 describe("a thread's tool catalogue on Pi (real pinned Pi child)", () => {
@@ -176,6 +177,31 @@ describe("a thread's tool catalogue on Pi (real pinned Pi child)", () => {
     const userText = (request: RecordedRequest) => JSON.stringify(body(request).messages.filter((message) => message.role === 'user'))
     expect(userText(other.requests[0]!)).toContain("The user's MCP servers (group mcp): linear (linear__create_issue).")
     expect(userText(parent.requests[0]!)).not.toContain('MCP servers')
+  }, 120_000)
+
+  it('a setting that adds a tool between turns of a thread (a user MCP server enabled) leaves its fixed prefix as it was', async () => {
+    const { turn, setMcpIn } = await world()
+    const first = await turn('parent', [{ text: 'one' }])
+    setMcpIn('parent')
+    const second = await turn('parent', [{ tool: { name: 'use_tool', args: { tool: 'linear__create_issue', arguments: { title: 'Bug' } } } }, { text: 'two' }])
+    expect(second.result).toMatchObject({ text: 'two' })
+    for (const request of second.requests) expect(prefix(request)).toEqual(prefix(first.requests[0]!))
+  }, 120_000)
+
+  it('a batch of use_tool of a delegation and a read runs one call at a time, in order, and quiesces before the delegation; so does its old name', async () => {
+    const quiesced = vi.spyOn(WriterEpisode.prototype, 'quiesce')
+    const { turn, delegation } = await world()
+    const { result, requests } = await turn('parent', [
+      { tools: [{ name: 'use_tool', args: { tool: 'thread_create', arguments: { kind: 'subagent', title: 'Surveyor', message: 'Survey the run engine' } } }, { name: 'read', args: { path: 'notes.txt' } }] },
+      { tools: [{ name: 'use_tool', args: { tool: 'delegate_task', arguments: { title: 'Second', prompt: 'Survey again' } } }] },
+      { text: 'done' }
+    ])
+    expect(result).toMatchObject({ text: 'done' })
+    expect(delegation.delegateTask).toHaveBeenCalledTimes(2)
+    // Each delegation waited for the parent's writers first; the read did not.
+    expect(quiesced).toHaveBeenCalledTimes(2)
+    expect(toolResults(requests[1]!)).toHaveLength(2)
+    quiesced.mockRestore()
   }, 120_000)
 
   it('a call Pi refuses before the gate is answered by the catalogue and counts once: an unknown name, a hidden tool\'s bad arguments', async () => {

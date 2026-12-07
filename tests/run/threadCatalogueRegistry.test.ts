@@ -29,7 +29,7 @@ describe('a thread\'s tool catalogue in the registry', () => {
     fx = undefined
   })
 
-  const setup = async (options: { catalogue?: boolean; readOnly?: boolean; settingsOff?: string[] } = {}) => {
+  const setup = async (options: { catalogue?: boolean; readOnly?: boolean; settingsOff?: string[]; askApproval?: ReturnType<typeof vi.fn> } = {}) => {
     fx = delegationFixture()
     const run = await fx.runningRun('parent')
     const threads = new Map<string, Thread>([['parent', thread('parent')], ['other', thread('other', { name: 'Fix the login page' })]])
@@ -53,7 +53,9 @@ describe('a thread\'s tool catalogue in the registry', () => {
         return { content: [{ type: 'text', text: `made ${String(args.title)}` }] } as never
       }
     }
-    const { registry, turns, request } = appToolRegistry(fx.engine, fake.host, { options: { userMcp } })
+    const { registry, turns, request } = appToolRegistry(fx.engine, fake.host, {
+      options: { userMcp, ...(options.askApproval ? { permissionModeFor: () => 'ask' as const, askApproval: options.askApproval as never } : {}) }
+    })
     turns.register(appTurn({
       threadId: 'parent', runId: run.runId,
       ...(options.catalogue === false ? {} : { threadCatalogue: true as const }),
@@ -118,6 +120,15 @@ describe('a thread\'s tool catalogue in the registry', () => {
     expect(bad.refusal?.message).not.toMatch(/clientRequestId/)
     const unparsed = await call('use_tool', { tool: 'thread_list', arguments: '{limit: 2' })
     expect(unparsed.refusal?.message).toMatch(/not valid JSON\. Arguments: /)
+  })
+
+  it('an approval through use_tool names the tool it runs', async () => {
+    const askApproval = vi.fn(async () => ({ permission: 'reject' }))
+    const { call } = await setup({ askApproval })
+    const refused = await call('use_tool', { tool: 'thread_return', arguments: {} })
+    expect(refused.refusal?.refused.code).toBe('not_approved')
+    expect(refused.refusal?.message).toMatch(/did not approve thread_return/)
+    expect(askApproval).toHaveBeenCalledWith('parent', expect.anything(), expect.objectContaining({ approval: expect.objectContaining({ tool: expect.objectContaining({ name: 'thread_return' }) }) }))
   })
 
   it('a tool turned off in Settings is refused with its reason, not its schema', async () => {
