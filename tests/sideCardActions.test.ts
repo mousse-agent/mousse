@@ -125,6 +125,23 @@ describe('quick actions store', () => {
     expect(stored('alice')?.map((action) => action.label)).toEqual(['Commit and push'])
   })
 
+  it('keeps the new-action draft when the editor closes and drops it on a profile switch', () => {
+    const store = useQuickActionsStore.getState()
+    store.syncProfile()
+    store.openEditor({ mode: 'add' }, 'alice')
+    store.setDraft({ label: 'Half written', kind: 'bash', payload: 'git status' })
+    store.closeEditor()
+    expect(useQuickActionsStore.getState().draft).toEqual({ label: 'Half written', kind: 'bash', payload: 'git status' })
+
+    // Reopening "Add action" offers the draft again; it is still not an action.
+    useQuickActionsStore.getState().openEditor({ mode: 'add' }, 'alice')
+    expect(labels()).toEqual(['Commit and push'])
+
+    setProfile('bob')
+    useQuickActionsStore.getState().syncProfile()
+    expect(useQuickActionsStore.getState().draft).toBeNull()
+  })
+
   it('adds an action created by the agent once and ignores malformed ones', () => {
     const created = { id: 'agent-1', label: 'Run tests', kind: 'bash', payload: 'npm test' }
     const store = useQuickActionsStore.getState()
@@ -355,6 +372,17 @@ describe('quick action editor dialog', () => {
     expect(footer).toContain('Delete')
     expect(footer).toContain('Cancel')
     expect(footer).toContain('btn btn-primary')
+  })
+
+  it('starts from the kept draft when creating, so closing without saving loses nothing', () => {
+    const html = renderToStaticMarkup(createElement(QuickActionDialog, {
+      action: null,
+      draft: { label: 'Half written', kind: 'bash', payload: 'git status' },
+      onSave: () => undefined,
+      onClose: () => undefined
+    }))
+    expect(html).toContain('value="Half written"')
+    expect(html).toContain('git status')
   })
 })
 

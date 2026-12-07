@@ -23,6 +23,13 @@ export interface QuickActionInput {
 /** What the editor dialog is open for: a new action, or the action being edited. */
 export type QuickActionEditorTarget = { mode: 'add' } | { mode: 'edit'; action: QuickAction }
 
+/** What the person has typed into the "new action" editor so far; kept until the action is saved. */
+export interface QuickActionDraft {
+  label: string
+  kind: QuickActionKind
+  payload: string
+}
+
 interface QuickActionsState {
   /** Profile the list was loaded for; null until the first load. */
   profileId: string | null
@@ -41,6 +48,13 @@ interface QuickActionsState {
   editor: { profileId: string; target: QuickActionEditorTarget } | null
   openEditor: (target: QuickActionEditorTarget, profileId: string) => void
   closeEditor: () => void
+  /**
+   * The half-typed draft of a new action, so closing the editor without saving (a stray
+   * outside click, a Cancel) does not lose it and "Add action" picks up where it left off.
+   * Cleared once the action is saved, and on a profile switch.
+   */
+  draft: QuickActionDraft | null
+  setDraft: (draft: QuickActionDraft | null) => void
   /** Load the active profile's list when it is not the one already held. */
   syncProfile: () => void
   /**
@@ -130,6 +144,8 @@ export const useQuickActionsStore = create<QuickActionsState>((set, get) => {
     projectActions: {},
     runs: {},
     editor: null,
+    draft: null,
+    setDraft: (draft) => set({ draft }),
     runAction: async (action, profileId) => {
       if (useAppStore.getState().profileId !== profileId) return
       await controllerFor(profileId).run(action, profileId)
@@ -145,7 +161,7 @@ export const useQuickActionsStore = create<QuickActionsState>((set, get) => {
       // The departing profile's open editor and run feedback do not carry over; a run
       // that finishes later reports nothing.
       if (previous) controllers.get(previous)?.cancel()
-      set({ profileId, actions: loadQuickActions(profileId), projectActions: {}, editor: null })
+      set({ profileId, actions: loadQuickActions(profileId), projectActions: {}, editor: null, draft: null })
       get().syncProjects()
     },
     syncProjects: () => {
