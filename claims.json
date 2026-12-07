@@ -2,6 +2,20 @@
   "version": 1,
   "claims": [
     {
+      "task": "cohere-transcribe-2-nano",
+      "session": "animatrix-k-380db8",
+      "machine": "animatrix-k",
+      "branch": "cohere-transcribe-2-nano",
+      "paths": [
+        "src/shared/dictation.ts",
+        "src/shared/localModels.ts",
+        "src/main/localModels",
+        "src/renderer/dictation"
+      ],
+      "claimedAt": "2026-12-07T16:39:44.251Z",
+      "expiresAt": "2026-12-07T18:39:44.251Z"
+    },
+    {
       "task": "fix-dialog-dismiss-keeps-draft",
       "session": "animatrix-k-5dac06",
       "machine": "animatrix-k",
