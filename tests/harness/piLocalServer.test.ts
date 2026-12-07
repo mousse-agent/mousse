@@ -103,17 +103,18 @@ describe('a local model server in the real Pi child', () => {
     expect([spawned.length, recorder.requests.length]).toEqual([before, sent])
   }, 90_000)
 
-  it('refuses an agent turn on an unknown or too small window, and delegated work on tools the server only reported', async () => {
+  it('refuses an agent turn on an unknown or too small window, and allows delegated work on tools the server reported or left unknown', async () => {
     let current = facts({ loadedWindow: undefined })
     const { engine, recorder, project, spawned } = await setup({ models, apiKey: LOCAL_PLACEHOLDER_KEY, pin: (url) => ({ origin: url, keyless: true }), localModel: () => current })
     const turn = harness(project, { model: 'phi3:medium' })
     await expect(engine.startTurn(turn.input, turn.sink, turn.ctl, turn.host)).rejects.toMatchObject({ message: expect.stringMatching(/window is unknown/) })
     current = facts({ loadedWindow: 4096 })
     await expect(engine.startTurn(turn.input, turn.sink, turn.ctl, turn.host)).rejects.toMatchObject({ message: expect.stringMatching(/4K window/) })
-    current = facts()
-    const child = harness(project, { model: 'phi3:medium', child: {} as never })
-    await expect(engine.startTurn(child.input, child.sink, child.ctl, child.host)).rejects.toMatchObject({ message: expect.stringMatching(/Check tools/) })
     expect([spawned.length, recorder.connections()]).toEqual([0, 0])
+    recorder.respond(script([{ text: 'ok' }]))
+    current = facts({ tools: 'unknown' })
+    const child = harness(project, { model: 'phi3:medium', child: {} as never })
+    await expect(engine.startTurn(child.input, child.sink, child.ctl, child.host)).resolves.toBeDefined()
   }, 90_000)
 
   it('a Stop while the server’s list is read again reaches the turn: it ends aborted and nothing starts', async () => {
