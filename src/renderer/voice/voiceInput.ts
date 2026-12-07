@@ -7,12 +7,15 @@ import { transcribeRecording } from '../dictation/transcribe'
 import { transcribeOnRemoteComputer } from '../speech/remoteSpeechClient'
 import type { DictationRoute } from '../speech/speechRoute'
 import { encodeWav } from '../speechRelay/audioEncoding'
-import { startTurnDetector } from './turnDetector'
+import { ONSET_MAX_FRAMES, startTurnDetector } from './turnDetector'
 import { VAD_FRAME_SAMPLES, VAD_SAMPLE_RATE } from './vad'
 
 const FRAME_MS = 1000 * VAD_FRAME_SAMPLES / VAD_SAMPLE_RATE
-const PRE_ROLL_FRAMES = Math.ceil(300 / FRAME_MS)
+/** The lead-in before a turn, plus the frames the detector spends confirming that it is speech. */
+const PRE_ROLL_FRAMES = Math.ceil(300 / FRAME_MS) + ONSET_MAX_FRAMES
+/** Speech that interrupts playback: a quarter second of confident frames in a row, counted from its first frame. */
 const INTERRUPT_FRAMES = Math.ceil(250 / FRAME_MS)
+const INTERRUPT_PROBABILITY = 0.5
 const MAX_WAITING_FRAMES = Math.ceil(10_000 / FRAME_MS)
 /** A provider model and another computer both take one recording per turn, up to the same size. */
 const MAX_RECORDING_FRAMES = Math.floor((Math.min(PROVIDER_STT_MAX_BYTES, PHONE_SPEECH_MAX_RECORDING_BYTES) - 44) / (2 * VAD_FRAME_SAMPLES))
@@ -51,6 +54,7 @@ export async function startVoiceInput(options: VoiceInputOptions): Promise<Voice
   let enabled = false
   let hearing = false
   let consecutive = 0
+  let sustained = false
   let partialFrame = new Float32Array(VAD_FRAME_SAMPLES)
   let filled = 0
 
@@ -72,8 +76,11 @@ export async function startVoiceInput(options: VoiceInputOptions): Promise<Voice
     onFrame: (probability, transition) => {
       const frame = pending.shift()
       if (!frame || signal.aborted || !enabled) return
+      // Count confident speech from its first frame, including the frames that confirmed the turn.
+      consecutive = probability >= INTERRUPT_PROBABILITY ? consecutive + 1 : 0
       if (transition?.type === 'speech-started') {
         hearing = true
+        sustained = false
         for (const lead of preRoll.splice(0)) append(lead)
         onSpeech('started')
         if (!enabled || signal.aborted || !hearing) return
@@ -84,9 +91,10 @@ export async function startVoiceInput(options: VoiceInputOptions): Promise<Voice
         return
       }
       append(frame)
-      // Count continuous speech, excluding the quiet frames the detector allows inside a turn.
-      consecutive = probability >= 0.35 ? consecutive + 1 : 0
-      if (consecutive === INTERRUPT_FRAMES) onSpeech('sustained')
+      if (!sustained && consecutive >= INTERRUPT_FRAMES) {
+        sustained = true
+        onSpeech('sustained')
+      }
       if (transition?.type === 'speech-ended') onSpeech('ended')
     }
   })
@@ -98,6 +106,7 @@ export async function startVoiceInput(options: VoiceInputOptions): Promise<Voice
     preRoll.length = 0
     hearing = false
     consecutive = 0
+    sustained = false
   }
 
   const receive = (samples: Float32Array): void => {
