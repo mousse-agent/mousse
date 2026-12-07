@@ -256,13 +256,22 @@ it('ignores a short noise during playback, then interrupts only the audio after 
   expect(mocks.startStreamingSpeaker).toHaveBeenCalledTimes(2)
 })
 
-it('ignores a brief noise while a reply is on its way, then plays the reply', async () => {
+/** One frame per score; each frame's samples hold `level(index)`, so the recording can be checked. */
+function scored(probabilities: number[], level = (_index: number) => 0.25): void {
+  probabilities.forEach((probability, index) => {
+    const previous = VadWorker.current.pending
+    receive(new Float32Array(VAD_FRAME_SAMPLES).fill(level(index)))
+    if (VadWorker.current.pending > previous) VadWorker.current.score([probability])
+  })
+}
+
+it('drops a squeak while a reply is on its way, then plays the reply', async () => {
+  mocks.selection = { source: 'provider', providerId: 'openai', modelId: 'whisper-1', label: 'Whisper' }
   const session = await start()
   frames(6, 0.9)
   frames(25, 0)
   await vi.waitFor(() => expect(chat.target.send).toHaveBeenCalledOnce())
-  // A creak or a horn the model scores as speech for a few frames.
-  frames(4, 0.9)
+  scored([0.59, 0.52, 0.24])
   expect(session.snapshot.state).toBe('thinking')
   frames(25, 0)
   chat.reply('The answer.')
@@ -270,7 +279,65 @@ it('ignores a brief noise while a reply is on its way, then plays the reply', as
   audio.onPlaying?.()
   expect(abortAudio).not.toHaveBeenCalled()
   expect(session.snapshot.state).toBe('speaking')
+  expect(mocks.transcribeRecording).toHaveBeenCalledOnce()
+})
+
+it('keeps a reply that arrives during a short sound, and sends nothing when the sound had no words', async () => {
+  const session = await start()
+  frames(6, 0.9)
+  frames(25, 0)
+  await vi.waitFor(() => expect(chat.target.send).toHaveBeenCalledOnce())
+  mocks.transcribeLocalSamples.mockResolvedValue('')
+  scored([0.9, 0.9, 0.9])
+  expect(session.snapshot.state).toBe('thinking')
+  chat.reply('The answer.')
+  expect(appendAudio).toHaveBeenCalledWith('The answer.')
+  frames(25, 0)
+  audio.onPlaying?.()
+  expect(abortAudio).not.toHaveBeenCalled()
+  expect(session.snapshot.state).toBe('speaking')
+  await new Promise((resolve) => setTimeout(resolve, 0))
   expect(chat.target.send).toHaveBeenCalledOnce()
+})
+
+it('sends one short word that never lasts long enough to confirm', async () => {
+  await start()
+  scored([0.773, 0.856, 0.974, 0.364, 0.351])
+  frames(25, 0)
+  await vi.waitFor(() => expect(chat.target.send).toHaveBeenCalledOnce())
+})
+
+it('sends a word on Send now before it is confirmed as speech', async () => {
+  mocks.selection = { source: 'provider', providerId: 'openai', modelId: 'whisper-1', label: 'Whisper' }
+  const session = await start()
+  scored([0.9, 0.9])
+  session.sendNow()
+  await vi.waitFor(() => expect(chat.target.send).toHaveBeenCalledWith('Provider words', { spoken: true }))
+  expect((mocks.transcribeRecording.mock.calls[0][0] as Blob).size).toBe(44 + 2 * VAD_FRAME_SAMPLES * 2)
+})
+
+it('records a hesitant start from its first frame', async () => {
+  mocks.selection = { source: 'provider', providerId: 'openai', modelId: 'whisper-1', label: 'Whisper' }
+  await start()
+  // The longest start the detector allows: a confident frame, then two quiet ones, five times over.
+  const onset = [0.9, 0.2, 0.2, 0.9, 0.2, 0.2, 0.9, 0.2, 0.2, 0.9, 0.2, 0.2, 0.9]
+  scored([0, 0, ...onset], (index) => (index + 1) / 64)
+  frames(25, 0)
+  await vi.waitFor(() => expect(mocks.transcribeRecording).toHaveBeenCalledOnce())
+  const wav = new DataView(await (mocks.transcribeRecording.mock.calls[0][0] as Blob).arrayBuffer())
+  const firstSample = (frame: number): number => wav.getInt16(44 + frame * VAD_FRAME_SAMPLES * 2, true) / 32768
+  // Two frames of lead-in, then every frame of the start in order.
+  for (let frame = 0; frame < 2 + onset.length; frame++) expect(firstSample(frame)).toBeCloseTo((frame + 1) / 64, 3)
+})
+
+it('interrupts playback on speech with one borderline frame in it', async () => {
+  await start(true)
+  chat.reply('An answer.')
+  audio.onPlaying?.()
+  scored([0.9, 0.9, 0.9, 0.9, 0.45, 0.9, 0.9, 0.9])
+  expect(abortAudio).not.toHaveBeenCalled()
+  scored([0.9])
+  expect(abortAudio).toHaveBeenCalledOnce()
 })
 
 it('keeps playing through borderline sound that is not confidently speech', async () => {
