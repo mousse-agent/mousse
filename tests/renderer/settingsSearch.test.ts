@@ -72,7 +72,8 @@ describe('the settings search', () => {
       expect(searchSettings(title, PAGES).find((result) => result.section === 'agents')?.title, title).toBe(title)
     }
     expect(searchSettings('minutes apart', PAGES)[0]).toMatchObject({ title: 'At least', section: 'guardrails', anchor: 'guardrails-automations-interval' })
-    expect(searchSettings('cache time', PAGES)[0]).toMatchObject({ title: 'Cache time', anchor: 'agents-cache-time' })
+    // The prompt cache time is a provider setting, so it is found under Providers only.
+    expect(searchSettings('cache time', PAGES)[0]).toMatchObject({ section: 'providers', anchor: 'providers-prompt-cache-hour' })
     // Old titles still find the renamed rows.
     expect(searchSettings('own worktree', PAGES)[0]).toMatchObject({ title: 'Worktree per subagent' })
   })

@@ -881,18 +881,6 @@ html[data-theme='high-contrast'] .settings-seg button.on {
   color: var(--text-primary);
 }
 
-/* Agents → Context → Cache time: each entry's time, then Change where it has a switch. */
-.agents-cache-times .agent-access-cap {
-  align-items: center;
-}
-
-.agents-cache-time {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-12);
-  flex-shrink: 0;
-}
-
 /* A quiet tag after a row title, e.g. "Experimental". */
 .settings-badge {
   display: inline-flex;
