@@ -9,11 +9,10 @@
       "paths": [
         "tests/testSelect.test.ts",
         "tests/renderer/warm-start-column-electron.test.ts",
-        "tests/renderer/profileReady-startup-electron.test.ts",
-        "scripts/check-composer-workspace.mjs"
+        "tests/renderer/profileReady-startup-electron.test.ts"
       ],
       "claimedAt": "2026-12-07T06:38:45.588Z",
-      "expiresAt": "2026-12-07T08:38:45.588Z"
+      "expiresAt": "2026-12-07T08:42:38.079Z"
     },
     {
       "task": "pi-readonly-gate-builtins-only",
