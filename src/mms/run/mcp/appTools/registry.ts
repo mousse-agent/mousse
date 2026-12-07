@@ -55,7 +55,7 @@ import {
 import { asRefusal, readRefusal, refused, refusalText } from './refusal'
 import { threadLink } from '../../../../shared/threadLink'
 import { declaredThreadArgs, locatedThreadArgs, withCandidates, withElsewhereFix, type DeclaredThread, type LocatedThread, type ThreadHomes } from './threadHomes'
-import { addressedArgs, familyPage, fanOutCalls, fanOutRow, fanOutRows, notSentRow, OUT_OF_REACH, withAddress, type ThreadAddresses } from './addressedCall'
+import { addressedArgs, familyPage, fanOutCalls, fanOutRow, fanOutRows, idleRow, notSentRow, OUT_OF_REACH, withAddress, type ThreadAddresses } from './addressedCall'
 import { ADDRESSED_TOOLS, botReachSends, type BotReach } from '../../addressing'
 import { BOT_SEND_TOOL } from '../../../../shared/bots/personal/botMessages'
 import { delegableTurn, hostingTurn, type CallAttribution } from '../../nativeHelpers'
@@ -1012,13 +1012,29 @@ export class ToolRegistry {
       }
       return fanOutRow(target, outcome, visible(target.threadId))
     }
-    const calls = fanOutCalls(name, args, resolved)
     const rows = new Map<string, Record<string, unknown>>()
+    // A send to several reaches only the subagents working now: one that finished would start a new turn on a message
+    // meant for the ones still at work. One on another computer has no runs here to tell, so it is sent as before.
+    const addresses = this.options.addresses
+    const idle = (threadId: string) => name === 'thread_send' && visible(threadId) && addresses?.working !== undefined && !addresses.working(threadId) && !addresses.runsElsewhere?.(threadId)
+    let skipped = 0
+    const calls = fanOutCalls(name, args, resolved).filter((call) => {
+      if (!idle(call.target.threadId)) return true
+      rows.set(call.target.threadId, idleRow(call.target, visible(call.target.threadId)))
+      skipped += 1
+      return false
+    })
     // Waits run side by side; a send or a Stop runs one target at a time, in the order the address recorded.
     if (name === 'thread_wait') (await Promise.all(calls.map(one))).forEach((row, index) => rows.set(calls[index].target.threadId, row))
     else for (const call of calls) rows.set(call.target.threadId, await one(call))
     const results = fanOutRows(resolved, rows, visible)
-    const note = !results.length ? `"${resolved.address}" names no thread now.` : name === 'thread_stop' ? 'Stopping each of your subagents also stops what it delegated, deepest first.' : undefined
+    const note = !results.length
+      ? `"${resolved.address}" names no thread now.`
+      : name === 'thread_stop'
+        ? 'Stopping each of your subagents also stops what it delegated, deepest first.'
+        : skipped > 0
+          ? `${skipped === results.length ? 'None of them is' : `${skipped} of them ${skipped === 1 ? 'is' : 'are'}`} working now, so ${skipped === 1 ? 'it was' : 'they were'} skipped. Name one to give it new work.`
+          : undefined
     return { text: JSON.stringify({ address: resolved.address, results, ...(note ? { note } : {}) }) }
   }
 

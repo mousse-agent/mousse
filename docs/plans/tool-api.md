@@ -28,7 +28,7 @@ The structure every tool an agent or a personal bot can call should have: how to
 - The `thread` parameter takes an id, or a qualified `<computer>:<thread>`.
 - It also takes `self`, `parent`, `child:<title>`, `sibling:<title>`, `bot:<name>` or a bare title.
 - From a thread, `bot:<name>` names the bot that started it, a bot the person tagged in that thread, or any other of the owner's bots; only `thread_send` reaches such a bot (docs/bots.md, "A bot tagged in a thread").
-- `children` and `descendants` work on send, stop and wait only.
+- `children` and `descendants` work on send, stop and wait only. A send reaches only the ones with work under way (a run that is active, paused or queued); the others are skipped, since a message would start a new turn there. One on another computer is sent as before.
 - The reserved words and prefixes can't be subagent titles or computer names. Titles people give their own threads are not restricted.
 - Titles are unique among a parent's children. A bare title resolves only inside the family; any other thread needs an id.
 - A bare title that matches both a child and a sibling is refused, and so is an unknown name. The refusal lists the candidates.

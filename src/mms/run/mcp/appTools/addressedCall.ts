@@ -21,13 +21,15 @@ export interface ThreadAddresses {
   subagentOf?(callerThreadId: string, ref: string): string | undefined
   /** Whether a thread here is the stand-in of a subagent that runs on another computer. */
   runsElsewhere?(threadId: string): boolean
+  /** Whether a thread has work under way here: a run that is active, paused or queued. */
+  working?(threadId: string): boolean
 }
 
 type ThreadTarget = Extract<AddressTarget, { kind: 'thread' }>
 
 // Said in each tool that takes an address, so it stays short: what a retry resolves to is the registry's to keep, not the model's.
 const ONE = 'Instead of threadId: self, parent, child:<title> (your subagent), sibling:<title>, bot:<name>, the title of a thread in your family (parent, siblings, subagents at any depth, and their helpers), or an id. A title two of them share, or none has, is refused with the candidates. What you may do there is decided as for its id.'
-const MANY = `${ONE} children (your subagents) or descendants (every subagent below you) send to, stop or wait on each of them, and return one result per thread.`
+const MANY = `${ONE} children (your subagents) or descendants (every subagent below you) send to, stop or wait on each of them, and return one result per thread. A send reaches only the ones working now; finished ones are skipped, so name one to give it new work.`
 
 const addressed = new WeakMap<object, JsonSchema>()
 
@@ -218,6 +220,11 @@ export function fanOutRow(target: ThreadTarget, outcome: ToolOutcome, visible: b
 /** A target the call never reached: it was cancelled first. */
 export function notSentRow(target: ThreadTarget, visible: boolean): Record<string, unknown> {
   return { ...named(target, visible), status: 'not_sent', note: 'The call was cancelled before it reached this thread.' }
+}
+
+/** A send's target that has no work under way: a message would start a new turn there, so it is not sent. */
+export function idleRow(target: ThreadTarget, visible: boolean): Record<string, unknown> {
+  return { ...named(target, visible), status: 'skipped', note: 'Not working now, so nothing was sent: a message would start a new turn there. Name it to give it new work.' }
 }
 
 /**

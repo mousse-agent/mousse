@@ -54,7 +54,7 @@ describe('thread addresses', () => {
     const notes = (threadId: string) => f.engine.inbox.listForThread(threadId).filter((row) => (row.payload as { kind?: string }).kind === 'agent_note')
     const call = (tool: string, from: string, args: Record<string, unknown>, options: { toolCallId?: string; signal?: AbortSignal } = {}) =>
       registry.call(tool, args, request({ threadId: from, runId: runs[from], ...options }))
-    return { f, parentRun, threads, send, call, result, notes, delegation: fake.delegation, reader: reader.childThreadId, writer: writer.childThreadId, nested: nested.childThreadId }
+    return { f, parentRun, runs, threads, send, call, result, notes, delegation: fake.delegation, reader: reader.childThreadId, writer: writer.childThreadId, nested: nested.childThreadId }
   }
 
   it('a bare title that is both a child and a sibling is refused, with both candidates; child: and sibling: single one out', async () => {
@@ -140,6 +140,23 @@ describe('thread addresses', () => {
     expect((retry.results as Array<{ threadId: string }>).map((row) => row.threadId)).toEqual([reader, writer])
     expect(notes(late.childThreadId)).toEqual([])
     expect(notes(reader)).toHaveLength(1)
+  })
+
+  it('a send to children or descendants skips the ones that finished, so it never starts a new turn there', async () => {
+    const { f, runs, call, result, send, notes, delegation, reader, writer, nested } = await family()
+    f.engine.markTerminal(runs[writer], 'completed')
+    const noted = await result(send('parent', { thread: 'children', content: 'report with screenshots', intent: 'note' }))
+    expect((noted.results as Array<Record<string, unknown>>).map((row) => [row.threadId, row.status])).toEqual([[reader, undefined], [writer, 'skipped']])
+    expect(noted.note).toContain('skipped')
+    expect(notes(reader)).toHaveLength(1)
+    expect(notes(writer)).toEqual([])
+    // Work to children reaches only Reader; Writer is still reached by name.
+    await call('thread_send', 'parent', { thread: 'children', content: 'next step' })
+    expect(vi.mocked(delegation.continueSubagent).mock.calls.map(([input]) => input.subagent)).toEqual([reader])
+    expect(await result(send('parent', { thread: 'child:Writer', content: 'one more', intent: 'note' }))).toMatchObject({ threadId: writer })
+    // A subagent whose run is still queued counts as working.
+    const below = await result(send('parent', { thread: 'descendants', content: 'heads up', intent: 'note' }))
+    expect((below.results as Array<Record<string, unknown>>).map((row) => [row.threadId, row.status])).toEqual([[reader, undefined], [writer, 'skipped'], [nested, undefined]])
   })
 
   it('bot: resolves only a bot the caller may reach', async () => {
