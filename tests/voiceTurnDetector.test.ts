@@ -149,6 +149,7 @@ describe('turn decisions on model scores', () => {
   it.each([
     ['a single confident frame (a click or creak)', [0.9], ['speech-started', 'noise-ended']],
     ['separate clicks', [0.9, 0, 0, 0, 0.9, 0, 0, 0, 0.9], ['speech-started', 'noise-ended']],
+    ['two clicks 96 ms apart', [0.9, 0, 0, 0.9], ['speech-started', 'noise-ended']],
     ['steady borderline sound (a fan)', repeat(40, [0.45]), []],
     ['one short word ("no")', [0.773, 0.856, 0.974, 0.364, 0.351], ['speech-started', 'speech-ended']],
     ['one quick word ("no", said fast)', [0.544, 0.633, 0.2], ['speech-started', 'speech-ended']],

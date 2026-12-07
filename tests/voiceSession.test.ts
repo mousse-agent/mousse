@@ -297,14 +297,42 @@ it.each([false, true])('sends a short word said just before a reply starts playi
   if (!interruptByVoice) expect(track.enabled).toBe(false)
 })
 
-it('holds a reply back when speech that began before it is confirmed', async () => {
+it('holds a reply back while the user is already talking', async () => {
   const session = await start()
   chat.reply('An answer.')
-  scored([0.9, 0.9])
+  scored([0.9, 0.9, 0.9, 0.9, 0.9])
   audio.onPlaying?.()
-  scored([0.9, 0.9, 0.9])
   expect(abortAudio).toHaveBeenCalledOnce()
   expect(session.snapshot.state).toBe('hearing')
+})
+
+it.each([false, true])('sends a quick word whose scores arrive after the reply starts playing (interrupt by voice %s)', async (interruptByVoice) => {
+  await start(interruptByVoice)
+  chat.reply('An answer.')
+  // Both frames were captured before playback; the detector scores them after it starts.
+  receive(new Float32Array(2 * VAD_FRAME_SAMPLES).fill(0.25))
+  audio.onPlaying?.()
+  expect(track.enabled).toBe(true)
+  VadWorker.current.score([0.544, 0.633])
+  // The end of the word is recorded after playback starts.
+  expect(track.enabled).toBe(true)
+  frames(12, 0)
+  await vi.waitFor(() => expect(chat.target.send).toHaveBeenCalledWith(expect.stringMatching(/^Hello there\./), { spoken: true }))
+  expect(abortAudio).not.toHaveBeenCalled()
+  expect(track.enabled).toBe(interruptByVoice)
+})
+
+it.each([false, true])('never lets sound from the speakers confirm a click made just before playback (interrupt by voice %s)', async (interruptByVoice) => {
+  const session = await start(interruptByVoice)
+  chat.reply('An answer.')
+  scored([0.9])
+  audio.onPlaying?.()
+  expect(track.enabled).toBe(interruptByVoice)
+  scored([0.9, 0.9, 0.9, 0.9])
+  frames(25, 0)
+  expect(abortAudio).not.toHaveBeenCalled()
+  expect(session.snapshot.state).toBe('speaking')
+  expect(mocks.transcribeLocalSamples).not.toHaveBeenCalled()
 })
 
 it('does not let a dropped sound or long borderline sound count towards interrupting playback', async () => {
