@@ -67,8 +67,8 @@ export const TERMINAL_INPUT_WAIT_MS = 3000
 export const TERMINAL_GAP_WAIT_MS = 250
 /**
  * A device whose connection to this computer has been gone this long has its terminals ended. A short drop
- * (a laptop lid, a link that comes back) keeps them; a shell does not outlive its device for good, because it
- * holds the thread's writer lease and the owner's turns for that thread wait for it.
+ * (a laptop lid, a link that comes back) keeps them; a shell does not outlive its device for good, because on a
+ * thread with a project it holds the thread's writer lease and the owner's turns for that thread wait for it.
  */
 export const TERMINAL_AWAY_GRACE_MS = 10 * 60 * 1000
 const AWAY_SWEEP_MS = 30 * 1000

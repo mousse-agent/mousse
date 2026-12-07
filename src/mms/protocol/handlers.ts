@@ -4331,9 +4331,13 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
           cwd = assertEpisodePath(metadata.worktreePath, cwd)
         }
       }
+      // A thread with no project and no workspace has nothing for its terminal to checkpoint or undo: the shell runs in
+      // the thread's scratch folder, so it takes no writer lease. It opens while a turn runs, and a prompt sent while it
+      // stays open runs at once (#1389). Admission still refuses a trashed or deleted thread.
+      const scratchOnly = !!task && !task.projectId && !manager?.load()
       // The thread's terminals (from this computer, or from one other computer) are one writer under one lease: the
       // first takes it and starts the terminal turn, the others join, and the last to end checkpoints and releases.
-      const member = directory ? await threadTerminalWriters.join(`${resolve(directory)}|${routed ? `node:${routed.node}` : 'local'}`, {
+      const member = directory && !scratchOnly ? await threadTerminalWriters.join(`${resolve(directory)}|${routed ? `node:${routed.node}` : 'local'}`, {
         acquire: () => tryAcquireExecutionLease(directory, { source: 'task-terminal' }),
         busy: () => new DomainRpcError('workspace_busy', leaseBusyMessage(readLeaseOwner(getExecutionLeasePath(directory)), 'Task writer is busy; wait for it to finish before opening a terminal')),
         begin: async (lease) => {
@@ -4358,7 +4362,8 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         admit: (lease) => withThreadLifecyclePath(directory, 'execution', () => assertHeldThreadLease(directory, lease))
       }) : undefined
       let ptyId: string
-      try {
+      // Sets up the folder and starts the shell; synchronous, so a lease-free terminal runs it inside the admission check.
+      const open = (): string => {
         const metadata = manager?.load()
         terminalFolder(metadata)
         if (task && !task.projectId && !metadata) {
@@ -4374,10 +4379,13 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
           mkdirSync(cwd, { recursive: true })
           cwd = assertEpisodePath(directory!, binding.workspaceRelativePath)
         }
-        ptyId = ctx.mms.ptyManager.create(agentId, startable(cwd), command, { threadId, env, shellArgs, ...(label ? { label } : {}),
+        return ctx.mms.ptyManager.create(agentId, startable(cwd), command, { threadId, env, shellArgs, ...(label ? { label } : {}),
           ownership: member ? { assert: () => assertHeldThreadLease(directory!, member.lease), heartbeat: () => { heartbeatExecutionLease(member.lease) },
             settled: () => member.leave() } : undefined
         })
+      }
+      try {
+        ptyId = scratchOnly ? withThreadLifecyclePath(directory!, 'execution', open) : open()
         member?.started()
       } catch (error) { if (member) await member.leave(); throw error }
       // A terminal another computer opened is that computer's from the moment it exists.
