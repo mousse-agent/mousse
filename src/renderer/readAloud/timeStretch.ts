@@ -9,9 +9,10 @@
 const FRAME_SECONDS = 0.03
 const SEARCH_SECONDS = 0.012
 /**
- * The search tries every fourth shift, then the shifts around the best of those. Speech's
- * strongest components repeat over dozens of samples, so this finds the same join for about a
- * quarter of the work, which matters where it runs on the page's own thread.
+ * The search tries every fourth shift, then the shifts around the best of those, for about a
+ * quarter of the work, which matters where it runs on the page's own thread. Speech's strongest
+ * components repeat over dozens of samples, so this usually finds the best join; a sharp click
+ * can be missed and joined less smoothly, which does not change what is said.
  */
 const COARSE_STEP = 4
 
