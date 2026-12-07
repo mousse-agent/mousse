@@ -11624,11 +11624,28 @@ export class OrchestratorService extends EventEmitter {
       }
       const detail = setupFailureDetail(message)
       const failure: ThreadSetupFailure = { reason: setupFailureReason(message), ...(detail ? { detail } : {}), at, ...(options.runId ? { runId: options.runId } : {}), retryable }
-      this.threadStore?.setThreadSetupFailure(threadId, failure)
+      // A failure with nothing to retry (a scheduled run's) never hides a person's message still kept for Retry.
+      if (retryable || !this.keepsMessageForRetry(threadId, threadDir)) this.threadStore?.setThreadSetupFailure(threadId, failure)
       this.setTurnPhase(threadId, 'failed', { error: failure.reason })
       this.noteSetupOutcome(threadId, options.runId, false, failure)
     } catch (recordError) {
       console.warn("a thread's setup failure could not be recorded", { threadId, error: recordError instanceof Error ? recordError.message : String(recordError) })
+    }
+  }
+
+  /** Whether the thread shows a failure whose message is kept for Retry (`SETUP_RETRY_FILE`). */
+  private keepsMessageForRetry(threadId: string, threadDir: string): boolean {
+    return Boolean(this.threadStore?.getThread(threadId)?.setupFailure?.retryable) && existsSync(join(threadDir, SETUP_RETRY_FILE))
+  }
+
+  /** A failure with nothing to retry (a scheduled run's) goes once its setup succeeds; a person's kept message stays. */
+  private clearUnretryableSetupFailure(threadId: string): void {
+    const failure = this.threadStore?.getThread(threadId)?.setupFailure
+    if (!failure || failure.retryable) return
+    try {
+      this.threadStore!.setThreadSetupFailure(threadId, undefined)
+    } catch (error) {
+      console.warn("a thread's setup failure could not be cleared", { threadId, error: error instanceof Error ? error.message : String(error) })
     }
   }
 
@@ -17407,7 +17424,9 @@ export class OrchestratorService extends EventEmitter {
         if (checkoutDir && !setupSignal.aborted && !this.lifecycle.signal.aborted) this.recordSetupFailure(session.threadId, checkoutDir, request, error, { runId: opts?.runId, retryable: !opts?.schedule && !reuseLastUser && !request.workflowInvocationId && !(typeof input !== 'string' && input.continuationOfRunId) })
         throw error
       }
-      if (checkoutDir) this.clearSetupFailure(session.threadId, checkoutDir)
+      // A scheduled run that got past the check leaves a person's message kept for Retry alone.
+      if (opts?.schedule) this.clearUnretryableSetupFailure(session.threadId)
+      else if (checkoutDir) this.clearSetupFailure(session.threadId, checkoutDir)
       let gitBacked = false
       try {
         gitBacked = Boolean(checkoutDir && (await new ThreadWorkspaceManager(checkoutDir).resolveRepositoryAsync(session.primaryCheckout.path)).capability.gitBacked)
@@ -21166,6 +21185,7 @@ export class OrchestratorService extends EventEmitter {
     let workspaceRoot: string
     try {
       workspaceRoot = await this.scheduledAgentWorkspace(threadId)
+      this.clearUnretryableSetupFailure(threadId)
     } catch (error) {
       // The thread shows why; the job's next run is its retry, so it keeps no copy.
       const threadDir = error instanceof ProjectFolderMissingError ? this.resolveThreadDir(threadId) : undefined
@@ -21203,7 +21223,9 @@ export class OrchestratorService extends EventEmitter {
       mkdirSync(scratch, { recursive: true })
       return scratch
     }
-    // A project folder that is gone (its drive unplugged, or moved) is said plainly before the agent starts.
+    // A project folder that is gone (its drive unplugged, or moved) is said plainly before the agent starts, once its
+    // volume answers.
+    await waitForFolderAccess([projectPath], { signal: this.lifecycle.signal })
     await assertProjectFolderPresent(projectPath)
     if (this.threadStore?.getThread(threadId)?.workspaceBinding?.policy === 'primary') return resolveProjectWorkingDirectory(projectPath)
     const workspace = await new WorkspaceResolver(threadDir, threadId, projectPath, this.placementOf(threadId), this.restoreNotifier(threadId))

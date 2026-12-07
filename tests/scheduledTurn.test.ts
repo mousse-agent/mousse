@@ -4,7 +4,7 @@
  * A plain-prompt job is admitted like any send (`schedule:<job>:<occurrence>`), runs on its target or
  * per-run thread with the job's model and workspace, and is held until its run is terminal.
  */
-import { renameSync, rmSync } from 'node:fs'
+import { existsSync, renameSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MousseConfigStore } from '../src/mms/config/MousseConfigStore'
@@ -420,6 +420,28 @@ describe('scheduled jobs run as turns', () => {
       } finally {
         renameSync(away, fx.repo)
       }
+    })
+
+    it('leaves a person\'s message kept for Retry in place when a scheduled run on the thread also fails (#2847)', async () => {
+      const pi = piAdapter(() => 'pi')
+      const w = boot([pi])
+      const project = projectOf(w)
+      const thread = w.store.createThread('Bound', project.id, project.path)
+      w.orch.setThreadModelOverride(thread.id, PI)
+      const job = addJob(w, { threadId: thread.id, projectId: project.id })
+      const threadDir = w.store.getThreadDir(thread.id)
+      const away = `${fx.repo}-unplugged`
+      renameSync(fx.repo, away)
+      try {
+        await w.orch.send({ content: 'mine', mode: 'agent' }, false, { threadId: thread.id, clientRequestId: 'person' }).catch(() => undefined)
+        await runNow(w, job)
+        expect(await finished(w, job.id)).toMatchObject({ status: 'error' })
+      } finally {
+        renameSync(away, fx.repo)
+      }
+      expect(w.store.getThread(thread.id)?.setupFailure).toMatchObject({ retryable: true })
+      expect(existsSync(join(threadDir, 'setup-retry.json'))).toBe(true)
+      expect(pi.turns).toHaveLength(0)
     })
 
     it('runs the next turn of a loaded run thread in the folder the project was moved to in Settings (#2847)', async () => {
@@ -1736,6 +1758,30 @@ describe('scheduled jobs run as turns', () => {
       } finally {
         renameSync(away, fx.repo)
       }
+    })
+
+    it('clears a saved agent\'s missing-folder failure once a later run gets its folder (#2847)', async () => {
+      const w = boot([claudeAdapter(() => 'unused')])
+      const project = projectOf(w)
+      const thread = w.store.createThread('Bound', project.id, project.path)
+      let runs = 0
+      w.orch.setScheduledAgentRunner(async () => { runs += 1; return { status: 'completed', text: 'done' } as any })
+      const job = addJob(w, { threadId: thread.id, projectId: project.id, agent: { definitionId: 'agent-1' } })
+      const away = `${fx.repo}-unplugged`
+      renameSync(fx.repo, away)
+      try {
+        await runNow(w, job)
+        expect(await finished(w, job.id)).toMatchObject({ status: 'error' })
+      } finally {
+        renameSync(away, fx.repo)
+      }
+      expect(w.store.getThread(thread.id)?.setupFailure).toMatchObject({ retryable: false })
+      expect(runs).toBe(0)
+
+      await runNow(w, job)
+      expect(await finished(w, job.id)).toMatchObject({ status: 'ok' })
+      expect(runs).toBe(1)
+      expect(w.store.getThread(thread.id)?.setupFailure).toBeUndefined()
     })
 
     it('fails the run with what to do when the agent cannot run', async () => {
