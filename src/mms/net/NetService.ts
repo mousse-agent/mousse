@@ -5275,6 +5275,34 @@ export class NetService {
       return undefined
     }
   }
+  /**
+   * What `node` is, for a choice the owner just made about it (its bot access from Off to Use or Full): what the
+   * authority recorded, asking it first when this computer does not know yet. With no record anywhere (an authority
+   * from before kinds, or one that can't be reached), what the device showed here decides (`seenAsPhone`); else
+   * undefined, which callers take as "not a phone".
+   */
+  async deviceKind(node: NodeId): Promise<NodeKind | undefined> {
+    const known = this.recordedNodeKind(node)
+    if (known) return known
+    await this.refreshNodeKinds()
+    return this.recordedNodeKind(node) ?? this.seenAsPhone(node)
+  }
+  /**
+   * A device of the account with no recorded kind is taken as a phone here only on everything it showed this computer
+   * at once: it has connected here, it has no "Works on threads" grant, it never answered `net.info` (a computer does,
+   * or refuses it as an older build) and it never sent a signed routes record (every computer does). A computer whose
+   * grant was taken away still does both, so it is never taken for a phone.
+   */
+  private seenAsPhone(node: NodeId): 'phone' | undefined {
+    try {
+      if (this.currentNode(node).caps.includes('settings') || this.publishesRoutes(node)) return undefined
+      const seen = this.presences().get(node)
+      if (!seen?.lastSeenAt || seen.version || seen.legacy) return undefined
+      return 'phone'
+    } catch {
+      return undefined
+    }
+  }
   /** True once the device has sent a signed routes record: computers always do, phones never. */
   private publishesRoutes(node: NodeId): boolean {
     try {
