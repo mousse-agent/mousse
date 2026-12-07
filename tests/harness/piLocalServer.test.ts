@@ -70,7 +70,7 @@ describe('a local model server in the real Pi child', () => {
     const sent = chats(recorder.requests).map((request) => JSON.parse(request.body) as Record<string, unknown>)
     expect(sent.map((body) => [body.chat_template_kwargs, body.thinking_budget_tokens])).toEqual([
       [{ enable_thinking: true }, 8192],
-      [{ enable_thinking: false }, undefined]
+      [{ enable_thinking: false }, 0]
     ])
   }, 120_000)
 

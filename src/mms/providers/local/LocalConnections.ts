@@ -109,6 +109,17 @@ function thinkingMaxTokensFor(window: number): number {
  */
 const LLAMACPP_THINKING_LEVELS = { minimal: null, xhigh: null } as const
 
+/**
+ * A fresh read's models with whether each thinks kept from `saved` where the read could not say (a model out of
+ * memory is read without `/props`), so its levels stay; a read that says no wins.
+ */
+function keepThinking(models: LocalModelRead[], saved: readonly LocalModelRead[]): LocalModelRead[] {
+  return models.map((model) => {
+    const before = model.facts.thinking === undefined ? saved.find((entry) => entry.id === model.id)?.facts.thinking : undefined
+    return before === undefined ? model : { ...model, facts: { ...model.facts, thinking: before } }
+  })
+}
+
 /** Whether a connection's model gets thinking levels: a llama.cpp model whose template thinks. */
 export function localThinks(kind: LocalRuntimeKind, facts: Pick<LocalModelFacts, 'thinking'>): boolean {
   return kind === 'llamacpp' && facts.thinking === true
@@ -249,7 +260,7 @@ export class LocalConnections {
       root: address.root,
       keyed: Boolean(apiKey) || (current?.keyed ?? false),
       ...(input.allowCleartext || current?.cleartext ? { cleartext: true as const } : {}),
-      models: listed.models,
+      models: keepThinking(listed.models, current?.models ?? []),
       refreshedAt: Date.now()
     }
     this.records.set(id, record)
@@ -274,12 +285,7 @@ export class LocalConnections {
     if (!listed?.ok || options.signal?.aborted) return false
     const current = this.records.get(providerId)
     if (!current) return false
-    // A model out of memory is read without `/props`: whether it thinks stays as last read, so its levels stay.
-    const models = listed.models.map((model) => {
-      const before = model.facts.thinking === undefined ? current.models.find((entry) => entry.id === model.id)?.facts.thinking : undefined
-      return before === undefined ? model : { ...model, facts: { ...model.facts, thinking: before } }
-    })
-    this.records.set(providerId, { ...current, models, refreshedAt: Date.now() })
+    this.records.set(providerId, { ...current, models: keepThinking(listed.models, current.models), refreshedAt: Date.now() })
     this.save()
     this.register(providerId)
     return true
@@ -387,6 +393,8 @@ export class LocalConnections {
       baseUrl: `${record.root}/v1`,
       reasoning: thinks,
       ...(thinks ? { thinkingLevelMap: { ...LLAMACPP_THINKING_LEVELS } } : {}),
+      // Off also ends thinking at once: a template that always thinks ignores `enable_thinking`, but not a zero budget.
+      ...(thinks ? { samplingParamsByThinkingLevel: { off: { thinking_budget_tokens: 0 } } } : {}),
       input: facts.images ? ['text', 'image'] : ['text'],
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
       contextWindow: window,

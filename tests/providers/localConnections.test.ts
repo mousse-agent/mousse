@@ -334,7 +334,8 @@ describe('local model servers', () => {
       expect(await service.local.connect({ address: llama.root })).toMatchObject({ ok: true, kind: 'llamacpp' })
       const listed = service.getConfiguredLlmProviders().find((provider) => provider.id === 'local-llamacpp')!.models[0]!
       expect([listed.efforts, listed.defaultEffort]).toEqual([['low', 'medium', 'high'], 'medium'])
-      expect(await sent(llama, service, 'qwen4-35b-a3b:off')).toEqual({ kwargs: { enable_thinking: false }, budget: undefined, maxTokens: expect.any(Number) })
+      // Off ends thinking at once even on a template that ignores `enable_thinking`.
+      expect(await sent(llama, service, 'qwen4-35b-a3b:off')).toMatchObject({ kwargs: { enable_thinking: false }, budget: 0 })
       expect(await sent(llama, service, 'qwen4-35b-a3b:low')).toMatchObject({ kwargs: { enable_thinking: true }, budget: 2048 })
       expect(await sent(llama, service, 'qwen4-35b-a3b:medium')).toMatchObject({ kwargs: { enable_thinking: true }, budget: 8192 })
       // High's whole budget fits under the output cap, with room left to answer.
@@ -351,12 +352,14 @@ describe('local model servers', () => {
       expect(await sent(llama, service, 'qwen4-35b-a3b')).toMatchObject({ kwargs: undefined, budget: undefined })
     })
 
-    it('keeps the levels when a later read cannot see /props', async () => {
+    it('keeps the levels when a later read or a connect to the same address cannot see /props', async () => {
       const llama = await server(llamaCpp(thinkingProps))
       const { service } = await auth()
       await service.local.connect({ address: llama.root })
       llama.route('/props', (_r, res) => json(res, 500, {}))
       expect(await service.local.refresh('local-llamacpp')).toBe(true)
+      expect(service.getConfiguredLlmProviders().find((provider) => provider.id === 'local-llamacpp')!.models[0]!.efforts).toEqual(['low', 'medium', 'high'])
+      expect(await service.local.connect({ address: llama.root })).toMatchObject({ ok: true, providerId: 'local-llamacpp' })
       expect(service.getConfiguredLlmProviders().find((provider) => provider.id === 'local-llamacpp')!.models[0]!.efforts).toEqual(['low', 'medium', 'high'])
       // A read that sees a template that does not think takes the levels away.
       llama.route('/props', llamaCpp({ chat_template_caps: {}, chat_template: '{{ messages }}' })['/props'])
