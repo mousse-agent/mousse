@@ -13,10 +13,10 @@ import { execFile } from 'node:child_process'
 export const DISPLAY_VARIABLES = ['DISPLAY', 'WAYLAND_DISPLAY', 'XAUTHORITY'] as const
 /** Which desktop the session runs; taken from the manager when it names them. */
 export const SESSION_VARIABLES = ['XDG_CURRENT_DESKTOP', 'XDG_SESSION_DESKTOP', 'XDG_SESSION_TYPE'] as const
-/** Set only when missing: the session bus stays where it was. */
-const FILL_VARIABLES = ['DBUS_SESSION_BUS_ADDRESS'] as const
+/** Set only when missing: the session bus and the runtime folder (where a Wayland socket is) stay where they were. */
+const FILL_VARIABLES = ['DBUS_SESSION_BUS_ADDRESS', 'XDG_RUNTIME_DIR'] as const
 /** What a process with a minimal environment (an MCP server) needs to reach the desktop. */
-const DESKTOP_VARIABLES = [...DISPLAY_VARIABLES, ...SESSION_VARIABLES, ...FILL_VARIABLES, 'XDG_RUNTIME_DIR'] as const
+const DESKTOP_VARIABLES = [...DISPLAY_VARIABLES, ...SESSION_VARIABLES, ...FILL_VARIABLES] as const
 
 /** The manager's values of the variables above, present only when it names a display. */
 export type GraphicalSession = Readonly<Record<string, string>>

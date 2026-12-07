@@ -57,6 +57,7 @@ describe('reading the user manager', () => {
       WAYLAND_DISPLAY: 'wayland-0',
       XAUTHORITY: '/run/user/1000/xauth_kepbpE',
       XDG_CURRENT_DESKTOP: 'KDE',
+      XDG_RUNTIME_DIR: '/run/user/1000',
       XDG_SESSION_DESKTOP: 'KDE',
       XDG_SESSION_TYPE: 'wayland'
     })
@@ -84,14 +85,15 @@ describe('bringing an environment to the session', () => {
       session: plasma,
       expected: {
         HOME: '/home/user', DISPLAY: ':0', WAYLAND_DISPLAY: 'wayland-0', XAUTHORITY: '/run/user/1000/xauth_kepbpE',
-        XDG_CURRENT_DESKTOP: 'KDE', XDG_SESSION_DESKTOP: 'KDE', XDG_SESSION_TYPE: 'wayland', DBUS_SESSION_BUS_ADDRESS: 'unix:path=/run/user/1000/bus'
+        XDG_CURRENT_DESKTOP: 'KDE', XDG_SESSION_DESKTOP: 'KDE', XDG_SESSION_TYPE: 'wayland', DBUS_SESSION_BUS_ADDRESS: 'unix:path=/run/user/1000/bus',
+        XDG_RUNTIME_DIR: '/run/user/1000'
       }
     },
     {
       name: "an earlier session's X authority file is replaced by the new one",
       env: { DISPLAY: ':0', WAYLAND_DISPLAY: 'wayland-0', XAUTHORITY: '/run/user/1000/xauth_OLDOLD', XDG_CURRENT_DESKTOP: 'KDE', XDG_SESSION_DESKTOP: 'KDE', XDG_SESSION_TYPE: 'wayland' },
       session: plasma,
-      expected: { DISPLAY: ':0', WAYLAND_DISPLAY: 'wayland-0', XAUTHORITY: '/run/user/1000/xauth_kepbpE', XDG_CURRENT_DESKTOP: 'KDE', XDG_SESSION_DESKTOP: 'KDE', XDG_SESSION_TYPE: 'wayland', DBUS_SESSION_BUS_ADDRESS: 'unix:path=/run/user/1000/bus' }
+      expected: { DISPLAY: ':0', WAYLAND_DISPLAY: 'wayland-0', XAUTHORITY: '/run/user/1000/xauth_kepbpE', XDG_CURRENT_DESKTOP: 'KDE', XDG_SESSION_DESKTOP: 'KDE', XDG_SESSION_TYPE: 'wayland', DBUS_SESSION_BUS_ADDRESS: 'unix:path=/run/user/1000/bus', XDG_RUNTIME_DIR: '/run/user/1000' }
     },
     {
       name: 'an earlier Wayland session\'s socket goes when the new session is X11 only, and so does its X authority',
@@ -106,10 +108,10 @@ describe('bringing an environment to the session', () => {
       expected: { DISPLAY: ':0', XAUTHORITY: '/home/user/.Xauthority' }
     },
     {
-      name: 'the session bus is only filled in, never moved',
-      env: { DBUS_SESSION_BUS_ADDRESS: 'unix:path=/tmp/dbus-own' },
-      session: { WAYLAND_DISPLAY: 'wayland-1', DBUS_SESSION_BUS_ADDRESS: 'unix:path=/run/user/1000/bus' },
-      expected: { DBUS_SESSION_BUS_ADDRESS: 'unix:path=/tmp/dbus-own', WAYLAND_DISPLAY: 'wayland-1' }
+      name: 'the session bus and the runtime folder are only filled in, never moved',
+      env: { DBUS_SESSION_BUS_ADDRESS: 'unix:path=/tmp/dbus-own', XDG_RUNTIME_DIR: '/tmp/runtime-own' },
+      session: { WAYLAND_DISPLAY: 'wayland-1', DBUS_SESSION_BUS_ADDRESS: 'unix:path=/run/user/1000/bus', XDG_RUNTIME_DIR: '/run/user/1000' },
+      expected: { DBUS_SESSION_BUS_ADDRESS: 'unix:path=/tmp/dbus-own', XDG_RUNTIME_DIR: '/tmp/runtime-own', WAYLAND_DISPLAY: 'wayland-1' }
     },
     {
       name: 'with no session the environment stays as it is',
@@ -130,6 +132,11 @@ describe('bringing an environment to the session', () => {
   it('a process with a minimal environment gets the display, the desktop and the runtime folder, and no other variable', () => {
     expect(desktopVariables({ HOME: '/home/user', ANTHROPIC_API_KEY: 'k', XDG_RUNTIME_DIR: '/run/user/1000' }, { WAYLAND_DISPLAY: 'wayland-0', XDG_SESSION_TYPE: 'wayland' }))
       .toEqual({ WAYLAND_DISPLAY: 'wayland-0', XDG_SESSION_TYPE: 'wayland', XDG_RUNTIME_DIR: '/run/user/1000' })
+  })
+
+  it("a daemon without a runtime folder passes the session's, so a Wayland client finds its socket", () => {
+    expect(desktopVariables({ HOME: '/home/user' }, { WAYLAND_DISPLAY: 'wayland-0', XDG_RUNTIME_DIR: '/run/user/1000' }))
+      .toEqual({ WAYLAND_DISPLAY: 'wayland-0', XDG_RUNTIME_DIR: '/run/user/1000' })
   })
 })
 

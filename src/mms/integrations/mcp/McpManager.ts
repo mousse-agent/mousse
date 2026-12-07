@@ -1221,7 +1221,12 @@ export class McpManager {
         env,
         cwd: server.cwd,
         signal: abort,
-        desktop: currentDesktopVariables
+        // A display variable the server's settings name, even empty, stays as they say.
+        desktop: async () => {
+          const desktop = await currentDesktopVariables()
+          for (const name of Object.keys(server.env ?? {})) delete desktop[name]
+          return desktop
+        }
       })
       transport.stderr.on('data', (chunk) => {
         stderrLines.push(redactSensitiveText(String(chunk).slice(0, 4_000)))
