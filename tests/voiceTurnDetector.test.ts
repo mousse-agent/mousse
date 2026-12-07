@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import * as ort from 'onnxruntime-web'
 import { describe, expect, it, vi } from 'vitest'
 import { startTurnDetector, TurnDetector, type TurnDetectorEvent } from '../src/renderer/voice/turnDetector'
-import { createVoiceActivityModel, VAD_SAMPLE_RATE } from '../src/renderer/voice/vad'
+import { createVoiceActivityModel, VAD_FRAME_SAMPLES, VAD_SAMPLE_RATE } from '../src/renderer/voice/vad'
 
 const model = readFileSync(new URL('../src/renderer/voice/models/silero_vad.onnx', import.meta.url))
 const pcm = readFileSync(new URL('./voiceTurnDetector/speech.s16le', import.meta.url))
@@ -20,6 +20,32 @@ function keyboardNoise(): Float32Array {
     }
   }
   return samples
+}
+
+/** A pitched squeak, like a chair or a door: harmonics with a voice-like spectrum, gliding up for a moment. */
+function squeak(seconds: number): Float32Array {
+  const samples = silence(seconds)
+  let phase = 0
+  let seed = 5
+  for (let i = 0; i < samples.length; i++) {
+    // A slightly unsteady pitch, as friction gives.
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0
+    const pitch = 180 + 80 * i / samples.length + 8 * (seed / 2 ** 32 - 0.5)
+    phase += 2 * Math.PI * pitch / VAD_SAMPLE_RATE
+    let value = 0
+    for (let harmonic = 1; harmonic < 20; harmonic++) {
+      const hz = pitch * harmonic
+      const gain = Math.exp(-((hz - 700) ** 2) / 2e5) + 0.6 * Math.exp(-((hz - 1200) ** 2) / 3e5) + 0.1
+      value += gain * Math.sin(harmonic * phase) / harmonic
+    }
+    samples[i] = 0.3 * value * Math.min(1, i / 300, (samples.length - i) / 300)
+  }
+  return samples
+}
+
+async function scores(clip: Float32Array): Promise<Float32Array> {
+  ort.env.wasm.numThreads = 1
+  return (await createVoiceActivityModel(ort, model)).push(clip)
 }
 
 async function detect(...clips: Float32Array[]): Promise<TurnDetectorEvent[]> {
@@ -83,6 +109,13 @@ describe('voice turns on 16 kHz audio', () => {
     expect(await detect(silence(1), keyboardNoise(), silence(1))).toEqual([])
   })
 
+  it('stays quiet through a squeak the model briefly takes for a voice', async () => {
+    const clip = squeak(0.4)
+    // The model does score part of it as speech, so one confident frame is not enough to start a turn.
+    expect(Math.max(...await scores(clip))).toBeGreaterThanOrEqual(0.5)
+    expect(await detect(silence(0.5), clip, silence(1))).toEqual([])
+  })
+
   it.each([
     [undefined, 25],
     [200, 16],
@@ -90,8 +123,55 @@ describe('voice turns on 16 kHz audio', () => {
     [2000, 47]
   ])('ends at the first full frame at or beyond the configured pause of %s ms', (ms, frames) => {
     const detector = new TurnDetector(ms)
-    expect(detector.push(0.9)?.type).toBe('speech-started')
+    const events = scripted(detector, [0.9, 0.9, 0.9, 0.9, 0.9])
+    expect(events).toEqual([{ type: 'speech-started', sample: 5 * VAD_FRAME_SAMPLES }])
     for (let frame = 1; frame < frames; frame++) expect(detector.push(0)).toBeUndefined()
     expect(detector.push(0)?.type).toBe('speech-ended')
+  })
+})
+
+function scripted(detector: TurnDetector, probabilities: number[]): TurnDetectorEvent[] {
+  return probabilities.flatMap((probability) => detector.push(probability) ?? [])
+}
+
+const repeat = (times: number, pattern: number[]): number[] => Array.from({ length: times }, () => pattern).flat()
+const start = [0.9, 0.9, 0.9, 0.9, 0.9]
+
+// Probabilities per 32 ms frame. A turn starts on 160 ms of speech-like frames and ends on 800 ms of quiet.
+describe('turn decisions on model scores', () => {
+  it.each([
+    ['a single confident frame (a click or creak)', repeat(10, [0.9, 0, 0, 0])],
+    ['bursts of four frames with a 96 ms gap', repeat(10, [0.9, 0.9, 0.9, 0.9, 0, 0, 0])],
+    ['steady borderline frames', repeat(40, [0.45])]
+  ])('does not start on %s', (_case, probabilities) => {
+    expect(scripted(new TurnDetector(), probabilities)).toEqual([])
+  })
+
+  it.each([
+    ['160 ms of speech', start, 5],
+    ['speech with brief dips between syllables', [0.9, 0.9, 0.2, 0.9, 0.1, 0.1, 0.9, 0.9], 8]
+  ])('starts on %s, at the frame that confirms it', (_case, probabilities, frame) => {
+    expect(scripted(new TurnDetector(), probabilities)).toEqual([{ type: 'speech-started', sample: frame * VAD_FRAME_SAMPLES }])
+  })
+
+  it('ends a turn on time through single-frame noise in the pause', () => {
+    const detector = new TurnDetector()
+    scripted(detector, start)
+    const pause = repeat(5, [0, 0, 0, 0, 0.9])
+    expect(scripted(detector, pause)).toEqual([{ type: 'speech-ended', sample: (start.length + pause.length) * VAD_FRAME_SAMPLES }])
+  })
+
+  it('keeps the turn going when speech resumes in the pause', () => {
+    const detector = new TurnDetector()
+    scripted(detector, start)
+    expect(scripted(detector, [...repeat(20, [0]), 0.4, 0.4, ...repeat(24, [0])])).toEqual([])
+    expect(detector.push(0)?.type).toBe('speech-ended')
+  })
+
+  it('needs a fresh onset after a turn ends', () => {
+    const detector = new TurnDetector()
+    scripted(detector, [...start, ...repeat(25, [0])])
+    expect(scripted(detector, [0.9, 0.9, 0, 0, 0])).toEqual([])
+    expect(scripted(detector, start).map((event) => event.type)).toEqual(['speech-started'])
   })
 })
