@@ -17,8 +17,8 @@ import { build as viteBuild } from 'vite'
 /** The app's global.css is compiled by Tailwind into styles.css; the bundle's copy keeps only the app's own rules. */
 const APP_CSS_ONLY: Plugin = { name: 'app-css-only', setup(builder) {
   builder.onLoad({ filter: /[/\\]styles[/\\]global\.css$/ }, args => ({ contents: readFileSync(args.path, 'utf8').replace('@import "tailwindcss";', '').replace(/^@source .*;\r?\n/gm, '').replace(/^@custom-variant [\s\S]*?^\}\r?\n/gm, ''), loader: 'css' }))
-  // Vite's `?url` imports (dictation's noise-suppressor assets) only need a URL string here.
-  builder.onResolve({ filter: /\?url$/ }, args => ({ path: args.path, namespace: 'asset-url' }))
+  // Vite's `?url` and `?worker&url` imports (dictation's noise-suppressor assets and speaker worklet) only need a URL string here.
+  builder.onResolve({ filter: /[?&]url$/ }, args => ({ path: args.path, namespace: 'asset-url' }))
   builder.onLoad({ filter: /.*/, namespace: 'asset-url' }, args => ({ contents: `export default ${JSON.stringify(args.path)}`, loader: 'js' }))
 } }
 
