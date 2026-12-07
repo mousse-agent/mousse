@@ -12,11 +12,11 @@ const ONSET_FRAMES = 5
 /** Frames below the start threshold that restart the count towards confirming (96 ms). */
 const ONSET_GAP_FRAMES = 3
 /**
- * A turn too short to confirm is still worth transcribing when it looks like one short word ("no",
- * "yes"): a few confident frames with a clear peak. Speech-to-text then decides whether it had words.
+ * A turn too short to confirm is still worth transcribing when it may be one short word: the model scores
+ * a quick "no" for as little as two frames in a row. Speech-to-text then decides whether it had words.
+ * A lone confident frame (a click, a knock) is dropped.
  */
-const SHORT_WORD_FRAMES = 3
-const SHORT_WORD_PEAK = 0.85
+const SHORT_WORD_FRAMES = 2
 /** Consecutive speech frames that resume a turn in a pause, so a lone noisy frame does not hold it open. */
 const RESUME_FRAMES = 2
 
@@ -42,9 +42,8 @@ export class TurnDetector {
   /** Confident frames counted towards confirming, and the quiet frames since the last one. */
   private onsetFrames = 0
   private onsetGap = 0
-  /** Confident frames in the whole turn, and the highest score, for the short-word check. */
-  private strongFrames = 0
-  private peak = 0
+  /** The most confident frames one onset reached, for the short-word check. */
+  private bestOnset = 0
   /** Consecutive speech frames within a turn. */
   private run = 0
 
@@ -59,8 +58,7 @@ export class TurnDetector {
     this.quietSamples = 0
     this.onsetFrames = 0
     this.onsetGap = 0
-    this.strongFrames = 0
-    this.peak = 0
+    this.bestOnset = 0
     this.run = 0
   }
 
@@ -77,8 +75,7 @@ export class TurnDetector {
       if (probability >= START_PROBABILITY) {
         this.onsetFrames++
         this.onsetGap = 0
-        this.strongFrames++
-        this.peak = Math.max(this.peak, probability)
+        this.bestOnset = Math.max(this.bestOnset, this.onsetFrames)
       } else if (this.onsetFrames && ++this.onsetGap >= ONSET_GAP_FRAMES) {
         this.onsetFrames = 0
         this.onsetGap = 0
@@ -100,7 +97,7 @@ export class TurnDetector {
       return { type: 'speech-confirmed', sample: this.sample }
     }
     if (this.quietSamples < this.endOfTurnSamples) return
-    const worthTranscribing = this.confirmed || (this.strongFrames >= SHORT_WORD_FRAMES && this.peak >= SHORT_WORD_PEAK)
+    const worthTranscribing = this.confirmed || this.bestOnset >= SHORT_WORD_FRAMES
     this.reset()
     return { type: worthTranscribing ? 'speech-ended' : 'noise-ended', sample: this.sample }
   }
