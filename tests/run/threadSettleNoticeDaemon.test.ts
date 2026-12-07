@@ -8,6 +8,7 @@
  * settling together; a chain of sends answered by notices; a daemon restart.
  */
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { AGENT_MESSAGE_NOTIFY_HINT } from '../../src/mms/run/mcp/appTools/agentMessage'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -568,5 +569,49 @@ describe('the settle notice: an agent that sends with notify is told when the wo
     expect(notice).toMatchObject({ event: 'ended', status: 'completed' })
     expect(second.d.engine.getRun(notice.runId!)?.outcome?.continuationOf).toBe(sent.runId)
     expect(second.watch(sent.notify.watchId)).toMatchObject({ state: 'ended', end_notice: 'sent' })
+  })
+
+  it('tells the receiver in the envelope header when notify is set, and omits it when not set', async () => {
+    const prompts: string[] = []
+    const w = world(async (input, mcp) => {
+      if (input.threadId === w.other.id) {
+        prompts.push(input.prompt)
+        return 'done'
+      }
+      if (input.threadId === w.parent.id && input.prompt === GO) {
+        await call(mcp!, 'thread_send', { threadId: w.other.id, content: 'with notify', clientRequestId: 'n1', notify: true })
+        await call(mcp!, 'thread_send', { threadId: w.other.id, content: 'without notify', clientRequestId: 'n2' })
+      }
+      return 'ok'
+    })
+    await w.attach()
+    await w.d.orch.send(GO, false, { threadId: w.parent.id, clientRequestId: 'go' })
+    await waitFor(() => prompts.length === 2, 'both target prompts', 30_000)
+    expect(prompts.find((p) => p.includes('with notify'))).toContain(AGENT_MESSAGE_NOTIFY_HINT)
+    expect(prompts.find((p) => p.includes('without notify'))).not.toContain(AGENT_MESSAGE_NOTIFY_HINT)
+  })
+
+  it('carries the notify hint in the envelope when a held notify send is continued', async () => {
+    const prompts: string[] = []
+    let chainId = ''
+    const w = world(async (input, mcp, d) => {
+      if (input.threadId === w.other.id) {
+        prompts.push(input.prompt)
+        return 'done'
+      }
+      if (input.threadId === w.parent.id && input.prompt === GO) {
+        chainId = `chain:${input.runId}`
+        spendChain(d.engine, chainId, w.parent.id, w.other.id)
+        await call(mcp!, 'thread_send', { threadId: w.other.id, content: 'held notify work', clientRequestId: 'h1', notify: true })
+      }
+      return 'ok'
+    })
+    await w.attach()
+    await w.d.orch.send(GO, false, { threadId: w.parent.id, clientRequestId: 'go' })
+    await waitFor(() => w.d.engine.chains.heldFor(chainId).length === 1, 'the held send')
+    await w.d.orch.answerChainHold(w.parent.id, chainId, 'continue')
+    await waitFor(() => prompts.length === 1, 'the continued target prompt', 30_000)
+    expect(prompts[0]).toContain('held notify work')
+    expect(prompts[0]).toContain(AGENT_MESSAGE_NOTIFY_HINT)
   })
 })

@@ -95,7 +95,7 @@ const THREAD_SEARCH_DEFAULT_LIMIT = 50
 const THREAD_SEARCH_MAX_LIMIT = 200
 const THREAD_SEARCH_MAX_QUERY_CHARS = 512
 /** What a tool result says next when the caller asked to be told (`notify`), so it ends its turn instead of polling. */
-export const NOTIFY_NEXT = 'Mousse will tell you when it settles. Do not call thread_wait or thread_read to check. End your turn when nothing else is left.'
+export const NOTIFY_NEXT = 'Mousse will tell you when it settles (quoting up to 2,000 characters of its final reply). Do not ask that thread to send its result back with thread_send, and do not call thread_wait or thread_read to check. End your turn when nothing else is left.'
 const NOTIFY_SCHEMA = {
   type: 'boolean',
   description: 'For messages to threads only. Set it when you need the result: Mousse tells you when the work this message starts ends, and once before that if it waits for a person. Your turn then needs no thread_wait.'
