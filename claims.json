@@ -27,6 +27,22 @@
       "expiresAt": "2026-12-07T17:19:32.229Z"
     },
     {
+      "task": "linux-graphical-session-env",
+      "session": "animatrix-k-7041a2",
+      "machine": "animatrix-k",
+      "branch": "linux-graphical-session-env",
+      "paths": [
+        "src/mms/harness/graphicalSession.ts",
+        "src/mms/harness/gateway.ts",
+        "src/mms/integrations/mcp/ownedStdioTransport.ts",
+        "src/mms/integrations/mcp/McpManager.ts",
+        "src/mms/computerUse/ComputerUseDriver.ts",
+        "src/mms/MmsProfileServices.ts"
+      ],
+      "claimedAt": "2026-12-07T16:49:21.271Z",
+      "expiresAt": "2026-12-07T18:49:21.271Z"
+    },
+    {
       "task": "pi-readonly-gate-builtins-only",
       "session": "Animatrix-b3b8cd",
       "machine": "Animatrix",
