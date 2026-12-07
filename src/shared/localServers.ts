@@ -65,9 +65,9 @@ export function localToolsAttended(tools: LocalToolSupport): boolean {
   return tools === 'passed' || tools === 'reported'
 }
 
-/** `tools` that let a bot or a delegated child run with tools: only a passed check. */
+/** `tools` that let a bot or a delegated child run with tools: anything not explicitly `none` or `failed`. */
 export function localToolsUnattended(tools: LocalToolSupport): boolean {
-  return tools === 'passed'
+  return tools !== 'none' && tools !== 'failed'
 }
 
 /** A model that runs tool-free turns only (`Chat only`). */

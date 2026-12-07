@@ -1305,7 +1305,7 @@ export class PiRpcEngine implements ProviderAdapter {
   /**
    * A local server's model, checked before anything starts (the list read again first, within {@link LOCAL_DISPATCH_REFRESH_MS}):
    * a `Chat only` model runs a person's thread tool-free and is refused for bots, agent definitions and delegated work;
-   * those need a passed tool check; an agent turn needs a window that is known and large enough for Mousse's tools.
+   * an agent turn needs a window that is known and large enough for Mousse's tools.
    */
   private async checkLocalTurn(input: TurnInput, host: AdapterHost): Promise<void> {
     if (!this.options.localModel) return
