@@ -16,17 +16,6 @@
       "expiresAt": "2026-12-07T18:39:44.251Z"
     },
     {
-      "task": "fix-dialog-dismiss-keeps-draft",
-      "session": "animatrix-k-5dac06",
-      "machine": "animatrix-k",
-      "branch": "fix-dialog-dismiss-keeps-draft",
-      "paths": [
-        "src/renderer/components/ui/Modal.tsx"
-      ],
-      "claimedAt": "2026-12-07T15:19:32.229Z",
-      "expiresAt": "2026-12-07T17:19:32.229Z"
-    },
-    {
       "task": "linux-graphical-session-env",
       "session": "animatrix-k-7041a2",
       "machine": "animatrix-k",
