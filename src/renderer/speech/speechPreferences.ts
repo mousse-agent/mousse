@@ -16,6 +16,8 @@ export interface SpeechPreferences {
   voices: Record<string, string>
   /** Dictation runs the microphone through noise suppression before the model hears it. */
   reduceNoise: boolean
+  /** Voice chat and dictation keep the voice of whoever speaks first and turn other people's voices down. */
+  isolateVoice: boolean
   /** Names local dictation should write when it hears them. */
   vocabulary: DictationVocabularyTerm[]
   /** Whether this computer serves TTS and STT requests from other connected computers and phones. */
@@ -30,6 +32,7 @@ export const DEFAULT_SPEECH_PREFERENCES: SpeechPreferences = {
   speed: 1,
   voices: {},
   reduceNoise: true,
+  isolateVoice: true,
   vocabulary: [],
   serveRemoteSpeech: true,
   readAloudNode: null,
@@ -53,12 +56,14 @@ export function parseSpeechPreferences(value: unknown): SpeechPreferences {
     }
   }
   const reduceNoise = typeof record.reduceNoise === 'boolean' ? record.reduceNoise : DEFAULT_SPEECH_PREFERENCES.reduceNoise
+  const isolateVoice = typeof record.isolateVoice === 'boolean' ? record.isolateVoice : DEFAULT_SPEECH_PREFERENCES.isolateVoice
   const serveRemoteSpeech =
     typeof record.serveRemoteSpeech === 'boolean' ? record.serveRemoteSpeech : DEFAULT_SPEECH_PREFERENCES.serveRemoteSpeech
   return {
     speed,
     voices,
     reduceNoise,
+    isolateVoice,
     vocabulary: normalizeVocabulary(record.vocabulary),
     serveRemoteSpeech,
     readAloudNode: parseNodeId(record.readAloudNode),
@@ -103,6 +108,7 @@ interface SpeechPreferencesState {
   setSpeed: (speed: number) => void
   setVoice: (selection: ReadAloudSelection, voice: string) => void
   setReduceNoise: (reduceNoise: boolean) => void
+  setIsolateVoice: (isolateVoice: boolean) => void
   setVocabulary: (vocabulary: readonly DictationVocabularyTerm[]) => void
   setServeRemoteSpeech: (serveRemoteSpeech: boolean) => void
   setReadAloudNode: (node: string | null) => void
@@ -131,6 +137,7 @@ export const useSpeechPreferences = create<SpeechPreferencesState>((set, get) =>
     setSpeed: (speed) => update({ speed }),
     setVoice: (selection, voice) => update({ voices: { ...get().preferences.voices, [readAloudVoiceKey(selection)]: voice } }),
     setReduceNoise: (reduceNoise) => update({ reduceNoise }),
+    setIsolateVoice: (isolateVoice) => update({ isolateVoice }),
     setVocabulary: (vocabulary) => update({ vocabulary: normalizeVocabulary(vocabulary) }),
     setServeRemoteSpeech: (serveRemoteSpeech) => update({ serveRemoteSpeech }),
     setReadAloudNode: (readAloudNode) => update({ readAloudNode: parseNodeId(readAloudNode) }),

@@ -68,6 +68,8 @@ export class VoiceSession {
   /** Playback was already under way at the last input sync. */
   private playbackBegun = false
   private muted = false
+  /** Send now is waiting for the microphone to let out the end of the turn; the turn must not be discarded meanwhile. */
+  private cutting = 0
   private started = false
   private awaitingReply = false
   private sends = Promise.resolve()
@@ -130,7 +132,7 @@ export class VoiceSession {
       try {
         hold = await claimVoiceChatMicrophone()
         signal.throwIfAborted()
-        const device = await openMicrophone({ reduceNoise: preferences.reduceNoise })
+        const device = await openMicrophone({ reduceNoise: preferences.reduceNoise, isolateVoice: preferences.isolateVoice })
         if (signal.aborted) {
           device.stop()
           return false
@@ -140,7 +142,7 @@ export class VoiceSession {
         hold = undefined
         // Its replies are spoken, so main keeps their turn-finished alerts quiet while this session runs.
         this.tellConversation()
-        if (this.muted) for (const track of device.stream.getAudioTracks()) track.enabled = false
+        if (this.muted) device.setEnabled(false)
       } catch (error) {
         if (!signal.aborted) this.error = normalizeVoiceError(error).message
         this.end()
@@ -315,7 +317,7 @@ export class VoiceSession {
     }
     // Audio captured before playback stays on until it is scored, even when voice cannot interrupt.
     const enabled = !this.muted && (!playing || this.interruptByVoice || Boolean(this.input?.settling()))
-    for (const track of this.microphone?.stream.getAudioTracks() ?? []) track.enabled = enabled
+    this.microphone?.setEnabled(enabled)
     this.input?.setEnabled(enabled)
   }
 
@@ -344,7 +346,7 @@ export class VoiceSession {
       case 'short':
         // A short sound is transcribed without showing as hearing; one made during playback is dropped.
         if (this.heard || (event === 'short' && !this.turnBeganWhilePlaying)) this.sendTurn()
-        else this.input.drop()
+        else if (!this.cutting) this.input.drop()
         this.interruptCandidate = false
         this.syncInput()
         return
@@ -361,8 +363,18 @@ export class VoiceSession {
     this.heard = false
     this.partial = ''
     this.preparing++
-    // Cut the audio now. Admit messages in speech order even if a provider responds out of order.
-    const text = Promise.allSettled([this.input.finishTurn(sendNow)])
+    // Cut the audio now (on Send now, once the microphone has let out what it holds). Admit messages in speech order
+    // even if a provider responds out of order.
+    const input = this.input
+    const microphone = this.microphone
+    let cut: Promise<string>
+    if (sendNow && microphone) {
+      this.cutting++
+      cut = microphone.drain().then(() => input.finishTurn(true)).finally(() => { this.cutting-- })
+    } else {
+      cut = input.finishTurn(sendNow)
+    }
+    const text = Promise.allSettled([cut])
     this.sends = this.sends.then(async () => {
       try {
         const [result] = await text

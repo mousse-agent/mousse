@@ -100,7 +100,7 @@ let abortAudio: ReturnType<typeof vi.fn>
 let finishAudio: ReturnType<typeof vi.fn>
 let appendAudio: ReturnType<typeof vi.fn>
 let audio: StreamingReadOptions
-let mic: { stop: ReturnType<typeof vi.fn>; stream: MediaStream; levels: { value: number } }
+let mic: { stop: ReturnType<typeof vi.fn>; stream: MediaStream; levels: { value: number }; drain: ReturnType<typeof vi.fn>; setEnabled: (enabled: boolean) => void }
 const closePcm = vi.fn()
 /** Audio the worklet captured but has not delivered yet. */
 const captureBuffer: Float32Array[] = []
@@ -114,7 +114,14 @@ beforeEach(() => {
   useAppStore.setState({ profileId: 'profile' })
   chat = fakeTarget()
   track = { enabled: true }
-  mic = { stream: { getAudioTracks: () => [track] } as unknown as MediaStream, stop: vi.fn(), levels: { value: 0 } }
+  mic = {
+    stream: { getAudioTracks: () => [track] } as unknown as MediaStream,
+    stop: vi.fn(),
+    levels: { value: 0 },
+    drain: vi.fn(async () => {}),
+    // The real microphone also turns off the device that feeds its processing (tests/speech/microphoneIsolation.test.ts).
+    setEnabled: (enabled) => { track.enabled = enabled }
+  }
   mocks.selection = { source: 'local', modelId: 'parakeet-tdt-110m', label: 'Parakeet' }
   mocks.ttsSelection = true
   mocks.preferences = {}
@@ -171,6 +178,12 @@ function frames(count: number, probability: number, level = probability ? 0.25 :
   }
 }
 
+it.each([true, false])('opens the microphone keeping only the first voice when "Ignore other voices" is %s', async (isolateVoice) => {
+  mocks.preferences = { isolateVoice }
+  await start()
+  expect(mocks.openMicrophone).toHaveBeenCalledWith({ reduceNoise: true, isolateVoice })
+})
+
 it('shows live words, sends a completed turn, and streams and finishes just its reply', async () => {
   const session = await start()
   frames(405, 0.9)
@@ -220,6 +233,23 @@ it('uses one provider recording on Send now, then accepts a new turn', async () 
   frames(5, 0.9)
   frames(25, 0)
   await vi.waitFor(() => expect(chat.target.send).toHaveBeenCalledTimes(2))
+})
+
+it('waits on Send now for the microphone to let out the end of the turn, which the turn keeps', async () => {
+  mocks.selection = { source: 'provider', providerId: 'openai', modelId: 'whisper-1', label: 'Whisper' }
+  const drained = Promise.withResolvers<void>()
+  mic.drain.mockReturnValueOnce(drained.promise)
+  const session = await start()
+  frames(5, 0.9)
+  session.sendNow()
+  // What arrives while the microphone drains is the end of this turn, not the start of the next.
+  frames(2, 0.9)
+  frames(25, 0)
+  expect(mocks.transcribeRecording).not.toHaveBeenCalled()
+  drained.resolve()
+  await vi.waitFor(() => expect(chat.target.send).toHaveBeenCalledWith('Provider words', { spoken: true }))
+  const recording = mocks.transcribeRecording.mock.calls[0][0] as Blob
+  expect(recording.size).toBeGreaterThan(44 + 5 * VAD_FRAME_SAMPLES * 2)
 })
 
 it.each(['thread', 'bot chat'] as const)('sends the spoken option from the session through the %s target', async (kind) => {

@@ -166,7 +166,7 @@ let host: HTMLDivElement
 let root: Root
 let stop: () => void
 let bridge: ReturnType<typeof mockBridge>
-let mic: { stop: ReturnType<typeof vi.fn>; stream: MediaStream; levels: () => number[] }
+let mic: { stop: ReturnType<typeof vi.fn>; stream: MediaStream; levels: () => number[]; drain: ReturnType<typeof vi.fn>; setEnabled: () => void }
 let live: FakeLive
 
 beforeEach(() => {
@@ -176,7 +176,7 @@ beforeEach(() => {
   vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null)
   Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: { getUserMedia: vi.fn() } })
   choose(LOCAL)
-  mic = { stream: {} as MediaStream, stop: vi.fn(), levels: () => [] }
+  mic = { stream: {} as MediaStream, stop: vi.fn(), levels: () => [], drain: vi.fn(async () => {}), setEnabled: () => undefined }
   mocks.openMicrophone.mockResolvedValue(mic)
   mocks.startLiveTranscription.mockImplementation(async () => {
     const { promise, resolve, reject } = Promise.withResolvers<string>()
@@ -278,6 +278,16 @@ describe('starting dictation', () => {
     // The composer's room beside the bead, laid out in the fixed frame: main is asked only for the bead's size.
     expect(stageBox()).toMatchObject({ width: 372, height: 56 })
     expect(bridge.pill.resize).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    ['on by default', undefined, true],
+    ['turned off', false, false]
+  ] as const)('opens the microphone with "Ignore other voices" %s', async (_name, saved, isolateVoice) => {
+    if (saved !== undefined) localStorage.setItem(profilePreferenceKey(PROFILE, 'speech'), JSON.stringify({ isolateVoice: saved }))
+    await mount()
+    await dictate()
+    expect(mocks.openMicrophone).toHaveBeenCalledWith({ reduceNoise: true, isolateVoice })
   })
 
   it('starts from the Dictate hover button without taking focus', async () => {
@@ -392,6 +402,20 @@ describe('finishing dictation', () => {
     await click(button('Undo'))
     expect(bridge.pill.undoDelivery).toHaveBeenCalledOnce()
     expect(toast()).toBeNull()
+  })
+
+  it('lets the microphone give out the end of the last word before the recording ends', async () => {
+    const drained = Promise.withResolvers<void>()
+    mic.drain.mockReturnValueOnce(drained.promise)
+    await mount()
+    await dictate()
+    await click(button('Done'))
+    expect(live.finish).not.toHaveBeenCalled()
+    await act(async () => drained.resolve())
+    expect(live.finish).toHaveBeenCalledOnce()
+    await act(async () => { live.text('All of it.') })
+    await settle()
+    expect(bridge.pill.deliverText).toHaveBeenCalledWith('All of it.')
   })
 
   it('finishes with Done as with the shortcut', async () => {

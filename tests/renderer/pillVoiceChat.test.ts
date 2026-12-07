@@ -197,7 +197,7 @@ let root: Root
 let stop: () => void
 let bridge: ReturnType<typeof mockBridge>
 let receive: (samples: Float32Array) => void
-let mic: { stop: ReturnType<typeof vi.fn>; stream: MediaStream; levels: () => number[] }
+let mic: { stop: ReturnType<typeof vi.fn>; stream: MediaStream; levels: () => number[]; drain: () => Promise<void>; setEnabled: (enabled: boolean) => void }
 let spoken: string[]
 let speaker: StreamingReadOptions | undefined
 
@@ -208,11 +208,18 @@ beforeEach(() => {
   vi.stubGlobal('Worker', VadWorker)
   choose(STT, TTS)
   const track = { enabled: true }
-  mic = { stream: { getAudioTracks: () => [track] } as unknown as MediaStream, stop: vi.fn(), levels: () => [] }
+  mic = {
+    stream: { getAudioTracks: () => [track] } as unknown as MediaStream,
+    stop: vi.fn(),
+    levels: () => [],
+    drain: async () => {},
+    setEnabled: (enabled) => { track.enabled = enabled }
+  }
   mocks.openMicrophone.mockResolvedValue(mic)
   mocks.capturePcm.mockImplementation(async (_stream: MediaStream, _rate: number, onSamples: (samples: Float32Array) => void) => {
     receive = onSamples
-    return { close: vi.fn() }
+    // Playback start flushes the capture buffer (voiceInput); nothing is held back here.
+    return { flush: async () => {}, close: vi.fn() }
   })
   mocks.transcribeLocalSamples.mockResolvedValue('What is on tomorrow?')
   spoken = []
