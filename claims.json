@@ -2,6 +2,19 @@
   "version": 1,
   "claims": [
     {
+      "task": "local-llamacpp-thinking-levels",
+      "session": "animatrix-k-1ff985",
+      "machine": "animatrix-k",
+      "branch": "local-llamacpp-thinking-levels",
+      "paths": [
+        "src/mms/providers/local",
+        "src/shared/localServers.ts",
+        "src/mms/providers/ProviderAuthService.ts"
+      ],
+      "claimedAt": "2026-12-07T13:56:07.280Z",
+      "expiresAt": "2026-12-07T15:56:07.280Z"
+    },
+    {
       "task": "pi-readonly-gate-builtins-only",
       "session": "Animatrix-b3b8cd",
       "machine": "Animatrix",
@@ -12,18 +25,6 @@
       ],
       "claimedAt": "2026-12-06T21:18:46.403Z",
       "expiresAt": "2026-12-06T23:18:46.403Z"
-    },
-    {
-      "task": "pi-stable-system-prompt",
-      "session": "Animatrix-14900e",
-      "machine": "Animatrix",
-      "branch": "pi-stable-system-prompt",
-      "paths": [
-        "src/mms/harness/pi/extension/index.ts",
-        "tests/harness/piExtension.test.ts"
-      ],
-      "claimedAt": "2026-12-06T10:17:25.034Z",
-      "expiresAt": "2026-12-06T12:17:25.034Z"
     }
   ]
 }
