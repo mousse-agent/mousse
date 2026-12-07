@@ -67,8 +67,6 @@ export class VoiceSession {
   private turnBeganWhilePlaying = false
   /** Playback was already under way at the last input sync. */
   private playbackBegun = false
-  /** Inside syncInput: settling the input calls back into the session, and the outer sync finishes the job. */
-  private syncing = false
   private muted = false
   private started = false
   private awaitingReply = false
@@ -307,19 +305,13 @@ export class VoiceSession {
   }
 
   private syncInput(): void {
-    if (this.syncing) return
     const playing = this.playing
     if (!playing) {
       this.playbackBegun = false
     } else if (!this.playbackBegun) {
       this.playbackBegun = true
       // A sound that began before playback is decided on the audio before it, so the speakers cannot add to it.
-      this.syncing = true
-      try {
-        if (!this.muted && !this.heard) this.input?.settle()
-      } finally {
-        this.syncing = false
-      }
+      if (!this.muted && !this.heard) this.input?.settle()
     }
     // Audio captured before playback stays on until it is scored, even when voice cannot interrupt.
     const enabled = !this.muted && (!playing || this.interruptByVoice || Boolean(this.input?.settling()))
