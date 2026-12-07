@@ -8064,17 +8064,18 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const askOwnerName = row.lane === 'chat' && !silent && (named.question !== undefined || (Boolean(named.text.trim()) && !atWall)) && this.host.ownerAddress?.asking(row.id) === true
     const nameQuestion = askOwnerName && this.host.ownerAddress!.spend(row.id) ? named.question ?? OWNER_NAME_FALLBACK_QUESTION : undefined
     const body = managesReport || (workReply && /^done[.!]?$/i.test(named.text.trim())) ? '' : named.text
-    // Ordinary tool chips never justify an empty chat bubble on their own; only a handoff (`handedOff`), card, ask,
-    // question, report, waiting room notice, or name question does.
-    if (!body && !nameQuestion && !handedOff && !asks.length && !report && !waiting && !questions.length && !cards) {
-      // A held draft that is itself the silent marker says nothing either: it goes, rather than coming back here.
+    const toolImages = !managesReport && !workReply && hasToolImages(row.id)
+    // Ordinary tool chips never justify an empty chat bubble on their own; only a handoff (`handedOff`), tool image,
+    // card, ask, question, report, waiting room notice, or name question does.
+    if (!body && !nameQuestion && !handedOff && !toolImages && !asks.length && !report && !waiting && !questions.length && !cards) {
+      // A held draft for this dispatch that produced nothing to post goes, rather than re-entering `postChatDraft`.
       const draft = this.chatDraft(row)
-      if (draft && draft.n === dispatch.n && readSilentReply(draft.text).marked && !readSilentReply(draft.text).text) this.clearChatDraft(row)
+      if (draft && draft.n === dispatch.n) this.clearChatDraft(row)
       else if (ENDED_ACTIVATION_STATUSES.has(row.status)) this.postChatDraft(row)
       return
     }
     // A turn that asked and said nothing else shows its question alone.
-    const reply = Boolean(body || (!managesReport && !workReply && handedOff && chips.length) || asks.length || report || waiting || (!managesReport && cards))
+    const reply = Boolean(body || (!managesReport && !workReply && handedOff && chips.length) || toolImages || asks.length || report || waiting || (!managesReport && cards))
     const kind = row.lane === 'chat' ? 'text' : report ? 'run_report' : 'notice'
     const onlyStartedCommands = kind === 'text' && !body && !chips.length && !asks.length && !waiting && onlyWatcherStartCards(row.id)
     const name = this.host.definitions.revision(row.botId, row.revision)?.name ?? 'This bot'
