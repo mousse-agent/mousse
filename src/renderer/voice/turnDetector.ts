@@ -3,6 +3,17 @@ import { VAD_FRAME_SAMPLES, VAD_SAMPLE_RATE, type VadWorkerEvent } from './vad'
 const DEFAULT_END_OF_TURN_MS = 800
 const START_PROBABILITY = 0.5
 const END_PROBABILITY = 0.35
+/**
+ * Frames at or above the start threshold a turn needs before it starts (160 ms). A creaking chair,
+ * a click, a horn or a fan gust can fool the model for a frame or two, but rarely for this long.
+ */
+const ONSET_FRAMES = 5
+/** Frames below the start threshold that abandon an onset still being confirmed (96 ms). */
+const ONSET_GAP_FRAMES = 3
+/** Consecutive frames at or above the end threshold that keep a turn going, so a lone blip in a pause does not. */
+const RESUME_FRAMES = 2
+/** The most frames an onset can span before it is confirmed; the caller keeps at least this much audio. */
+export const ONSET_MAX_FRAMES = ONSET_FRAMES + (ONSET_FRAMES - 1) * (ONSET_GAP_FRAMES - 1)
 
 export interface TurnDetectorEvent {
   type: 'speech-started' | 'speech-ended'
@@ -16,6 +27,11 @@ export class TurnDetector {
   private sample = 0
   private speaking = false
   private quietSamples = 0
+  /** Speech frames counted towards a start that is not yet confirmed. */
+  private onsetFrames = 0
+  private onsetGap = 0
+  /** Consecutive frames at or above the end threshold within a turn. */
+  private run = 0
 
   constructor(endOfTurnMs: number = DEFAULT_END_OF_TURN_MS) {
     const ms = Number.isFinite(endOfTurnMs) ? Math.min(1500, Math.max(500, endOfTurnMs)) : DEFAULT_END_OF_TURN_MS
@@ -25,21 +41,33 @@ export class TurnDetector {
   reset(): void {
     this.speaking = false
     this.quietSamples = 0
+    this.onsetFrames = 0
+    this.onsetGap = 0
+    this.run = 0
   }
 
   push(probability: number): TurnDetectorEvent | undefined {
     this.sample += VAD_FRAME_SAMPLES
     if (!this.speaking) {
-      if (probability < START_PROBABILITY) return
+      if (probability >= START_PROBABILITY) {
+        this.onsetFrames++
+        this.onsetGap = 0
+      } else if (this.onsetFrames && ++this.onsetGap >= ONSET_GAP_FRAMES) {
+        this.onsetFrames = 0
+        this.onsetGap = 0
+      }
+      if (this.onsetFrames < ONSET_FRAMES) return
+      this.reset()
       this.speaking = true
       return { type: 'speech-started', sample: this.sample }
     }
 
-    // A lower threshold after speech starts keeps borderline frames from cutting a word short.
-    this.quietSamples = probability < END_PROBABILITY ? this.quietSamples + VAD_FRAME_SAMPLES : 0
+    // A lower threshold after speech starts keeps borderline frames from cutting a word short,
+    // but only a run of them counts as speech: a single noisy frame does not hold the turn open.
+    this.run = probability >= END_PROBABILITY ? this.run + 1 : 0
+    this.quietSamples = this.run >= RESUME_FRAMES ? 0 : this.quietSamples + VAD_FRAME_SAMPLES
     if (this.quietSamples < this.endOfTurnSamples) return
-    this.speaking = false
-    this.quietSamples = 0
+    this.reset()
     return { type: 'speech-ended', sample: this.sample }
   }
 }
