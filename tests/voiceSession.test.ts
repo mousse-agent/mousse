@@ -256,6 +256,33 @@ it('ignores a short noise during playback, then interrupts only the audio after 
   expect(mocks.startStreamingSpeaker).toHaveBeenCalledTimes(2)
 })
 
+it('ignores a brief noise while a reply is on its way, then plays the reply', async () => {
+  const session = await start()
+  frames(6, 0.9)
+  frames(25, 0)
+  await vi.waitFor(() => expect(chat.target.send).toHaveBeenCalledOnce())
+  // A creak or a horn the model scores as speech for a few frames.
+  frames(4, 0.9)
+  expect(session.snapshot.state).toBe('thinking')
+  frames(25, 0)
+  chat.reply('The answer.')
+  expect(appendAudio).toHaveBeenCalledWith('The answer.')
+  audio.onPlaying?.()
+  expect(abortAudio).not.toHaveBeenCalled()
+  expect(session.snapshot.state).toBe('speaking')
+  expect(chat.target.send).toHaveBeenCalledOnce()
+})
+
+it('keeps playing through borderline sound that is not confidently speech', async () => {
+  const session = await start(true)
+  chat.reply('An answer.')
+  audio.onPlaying?.()
+  frames(5, 0.9)
+  frames(20, 0.4)
+  expect(abortAudio).not.toHaveBeenCalled()
+  expect(session.snapshot.state).toBe('speaking')
+})
+
 it('keeps playback out of capture by default until a tap interrupts it', async () => {
   const session = await start()
   chat.reply('Playing through speakers.')
