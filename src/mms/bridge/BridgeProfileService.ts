@@ -28,7 +28,9 @@ import { MmsRemoteBackend, RemoteApi, ThreadStreamAdapter } from './remote'
 import { MmsThreadSource } from './remote/MmsThreadSource'
 import { LISTS_STREAM_THREAD_ID, MmsListsSource, readerListsKey, readerOfListsKey } from './remote/MmsListsSource'
 import { copyLimits } from './copyLimits'
-import { botTurnLimit, createBotReach, keepMakerInReach } from './remote/botReach'
+import { accountPhones, botTurnLimit, createBotReach, keepMakerInReach } from './remote/botReach'
+import { offerBotsToPhones } from './remote/phoneBotOffers'
+import { botDeviceAllowed } from '../../shared/bots/personal/deviceAccess'
 import { otherComputersBots } from './routed/otherComputersBots'
 import { RemoteBotBrowsers } from './remote/RemoteBotBrowsers'
 import { RemoteBotViews } from './routed/remoteBotViews'
@@ -221,6 +223,33 @@ export class BridgeProfileService {
     dropRemoved()
     const offRoster = rt.identity.onRosterChanged(() => dropRemoved())
     const offPeers = this.peers.onChange(() => dropRemoved())
+    // A phone given bot access in Settings → Devices, or joining through Mousse ID with it on, is put on every bot.
+    const offers = services.phoneBotOffers
+    const phones = (): NodeId[] | undefined => accountPhones(rt.identity, (node) => rt.enrollment.nodeKind(node))
+    const phoneOffers =
+      offers && typeof services.setPhoneBotAccess === 'function'
+        ? offerBotsToPhones({
+            offers,
+            phones,
+            present: () => this.peers.accountDevices(),
+            isPhone: (node) =>
+              services.netEngine?.phoneBotChoice(node as NodeId) === 'saved' || !!phones()?.includes(node as NodeId),
+            level: (node) => rt.policy.get(node as NodeId).bots,
+            blocked: (node) => rt.policy.isBlocked(node as NodeId),
+            onAnyBot: (node) => access.choices().bots.some((choice) => botDeviceAllowed(choice, node)),
+            ready: () => !!services.personalBots && !access.needsSnapshot(),
+            addToEveryBot: (node) => services.setPhoneBotAccess(node, true),
+            onPolicy: (listener) => rt.policy.onChange(listener),
+            changes: [
+              (listener) => access.onChange(listener),
+              (listener) => rt.policy.onChange(() => listener()),
+              (listener) => rt.connections.onChange(() => listener()),
+              (listener) => rt.identity.onRosterChanged(() => listener()),
+              (listener) => this.peers.onChange(listener)
+            ],
+            warn: (message, error) => console.warn(message, error instanceof Error ? error.message : String(error))
+          })
+        : undefined
     // A message from a device that lost the bot, still waiting for its turn, is not delivered.
     const offWithdraw = reach.onChange(() => {
       const chat = services.personalBots?.service
@@ -234,6 +263,7 @@ export class BridgeProfileService {
     this.disposers.add(() => {
       offRoster()
       offPeers()
+      phoneOffers?.close()
       offWithdraw()
       reach.close()
       feedCallers.clear()

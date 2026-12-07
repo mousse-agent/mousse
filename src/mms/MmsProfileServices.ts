@@ -172,6 +172,7 @@ import type { EditorAsksPort } from './protocol/editorAsksPort'
 import type { BotReachPort } from './protocol/botReachPort'
 import type { OtherComputersBotsPort } from './protocol/otherComputersBotsPort'
 import { BotDeviceAccessStore } from './bots/definitions/BotDeviceAccessStore'
+import { PhoneBotOffers } from './bots/definitions/PhoneBotOffers'
 import { BotOfferAccessStore } from './bots/definitions/BotOfferAccessStore'
 import { ensureBuiltInBots, renameOldDefaultBot } from './bots/builtIn'
 import { BotMarksStore } from './bots/marks/BotMarksStore'
@@ -418,6 +419,25 @@ export class MmsProfileServices {
   }
 
   /**
+   * Puts a phone on every bot here (each bot's About → Devices), or takes it off all of them, in one write: the answer
+   * to a paired phone's bot access question, and a phone of the account given bot access (`offerBotsToPhones`).
+   */
+  setPhoneBotAccess(node: string, enabled: boolean): void {
+    const bots = this.personalBots
+    if (!bots) throw new Error('Bots are unavailable on this computer.')
+    const ids = bots.botIds()
+    this.botDeviceAccess.setPhoneAccess(ids, node, enabled)
+    // The lists are written: telling each bot is best effort, so a caller never takes the write as not done.
+    for (const id of ids) {
+      try {
+        bots.reachChanged(id)
+      } catch (error) {
+        console.warn('a bot could not hear its devices changed', { botId: id, error: error instanceof Error ? error.message : String(error) })
+      }
+    }
+  }
+
+  /**
    * The one-time move to explicit Devices lists (`BotDeviceAccessStore.snapshot`): every bot that reached every device
    * ("All my devices", or no choice stored) gets the owner's other devices linked now, so nobody loses a bot they reached
    * and a device linked later reaches none. Until then such a bot reaches this computer alone. A profile with no
@@ -516,6 +536,8 @@ export class MmsProfileServices {
   readonly botBrowsers: BotBrowsers
   /** Which devices reach each bot (About → Devices), in `<profile>/bots/device-access.json`. */
   readonly botDeviceAccess: BotDeviceAccessStore
+  /** The phones already put on every bot once (`offerBotsToPhones`). */
+  readonly phoneBotOffers: PhoneBotOffers
   /** Which bots here take offered messages (issue #2490); Make private closes a bot. */
   readonly botOfferAccess: BotOfferAccessStore
   /** Pin, hide, mute and marked unread on every bot this computer lists, in `<profile>/bots/bot-marks.json`. */
@@ -919,6 +941,7 @@ export class MmsProfileServices {
     })
     this.botBrowsers = botBrowsers
     this.botDeviceAccess = new BotDeviceAccessStore(join(homeDir, 'bots'))
+    this.phoneBotOffers = new PhoneBotOffers(join(homeDir, 'bots'))
     this.botOfferAccess = new BotOfferAccessStore(join(homeDir, 'bots'))
     // Read on first use (the Bots list asks once it shows), never here.
     this.botMarks = new BotMarksStore(join(homeDir, 'bots'))
@@ -1774,13 +1797,7 @@ export class MmsProfileServices {
       loginStart: loginStartQuestion(shared.installationHome),
       net: this.net,
       bridge: () => this.bridgeService,
-      setPhoneBotAccess: (node, enabled) => {
-        const bots = this.personalBots
-        if (!bots) throw new Error('Bots are unavailable on this computer.')
-        const ids = bots.botIds()
-        this.botDeviceAccess.setPhoneAccess(ids, node, enabled)
-        for (const id of ids) bots.reachChanged(id)
-      },
+      setPhoneBotAccess: (node, enabled) => this.setPhoneBotAccess(node, enabled),
       // "<computer> (<profile>)", as the other computer's question names it (§5.1).
       name: () => {
         const computer = computerNameIfKnown() || hostname()

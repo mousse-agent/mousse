@@ -13,6 +13,30 @@ import type { BotDeviceAccessStore } from '../../bots/definitions/BotDeviceAcces
 export function accountDevices(
   identity: Pick<NetIdentityService, 'self' | 'pinnedRootKey' | 'roster' | 'verifySigned'>
 ): NodeId[] | undefined {
+  return accountDelegations(identity)?.map((node) => node.subject)
+}
+
+/**
+ * The phones among `accountDevices`: only those the authority recorded as phones (`EnrollmentService.nodeKind`). A
+ * device whose kind is not recorded here (on every computer but the authority, most of them) is not taken as a phone,
+ * even without "Works on threads": a computer whose grant was taken away looks the same.
+ */
+export function accountPhones(
+  identity: Pick<NetIdentityService, 'self' | 'pinnedRootKey' | 'roster' | 'verifySigned'>,
+  kind: (node: NodeId) => 'computer' | 'phone' | undefined
+): NodeId[] | undefined {
+  try {
+    return accountDelegations(identity)
+      ?.filter((node) => kind(node.subject) === 'phone')
+      .map((node) => node.subject)
+  } catch {
+    return undefined
+  }
+}
+
+function accountDelegations(
+  identity: Pick<NetIdentityService, 'self' | 'pinnedRootKey' | 'roster' | 'verifySigned'>
+): NodeDelegation[] | undefined {
   try {
     const self = identity.self()
     const root = self && identity.pinnedRootKey(self.user)
@@ -25,9 +49,9 @@ export function accountDevices(
       const old = current.get(node.subject)
       if (!old || node.keyEpoch > old.keyEpoch || (node.keyEpoch === old.keyEpoch && node.issuedAt > old.issuedAt)) current.set(node.subject, node)
     }
-    return [...current.values()]
-      .filter((node) => node.subject !== self.node && !roster.revoked.some((row) => row.subject === node.subject && row.throughKeyEpoch >= node.keyEpoch))
-      .map((node) => node.subject)
+    return [...current.values()].filter(
+      (node) => node.subject !== self.node && !roster.revoked.some((row) => row.subject === node.subject && row.throughKeyEpoch >= node.keyEpoch)
+    )
   } catch {
     return undefined
   }
