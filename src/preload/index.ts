@@ -454,8 +454,8 @@ const api = {
     /** Retry on a thread whose worktree could not be set up: sends the message it kept again, once. */
     retrySetup: (threadId: string): Promise<{ ok: boolean; queued: boolean }> =>
       invoke('orchestrator:retrySetup', threadId),
-    onConnectionFailed: (cb: () => void): (() => void) => {
-      const handler = () => cb()
+    onConnectionFailed: (cb: (data?: { threadId?: string }) => void): (() => void) => {
+      const handler = (_: Electron.IpcRendererEvent, data?: { threadId?: string }) => cb(data)
       ipcRenderer.on('orchestrator:connection-failed', handler)
       return () => ipcRenderer.removeListener('orchestrator:connection-failed', handler)
     }

@@ -234,4 +234,25 @@ describe('the composer follows what a send did', () => {
     expect(useAppStore.getState().loading).toBe(false)
     expect(host.textContent).toContain(SERVICE_LOST_TITLE)
   })
+
+  it('clears the service notice when switching to a new thread', async () => {
+    await mount()
+    await act(async () => { for (const listener of listeners['orchestrator.onConnectionFailed'] ?? []) listener({ threadId: 'thread-a' }) })
+    await settle()
+    expect(host.textContent).toContain(SERVICE_LOST_TITLE)
+
+    const { useAppStore } = await import('../../src/renderer/stores/appStore')
+    await act(async () => {
+      useAppStore.setState({ activeThreadId: null })
+    })
+    await settle()
+    expect(host.textContent).not.toContain(SERVICE_LOST_TITLE)
+  })
+
+  it('ignores connection-failed events for a different thread', async () => {
+    await mount()
+    await act(async () => { for (const listener of listeners['orchestrator.onConnectionFailed'] ?? []) listener({ threadId: 'thread-other' }) })
+    await settle()
+    expect(host.textContent).not.toContain(SERVICE_LOST_TITLE)
+  })
 })

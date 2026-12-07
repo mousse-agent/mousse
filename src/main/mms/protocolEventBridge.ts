@@ -502,6 +502,6 @@ export function broadcastThreadSnapshot(
     ...(snapshot.earlier ? { earlier: snapshot.earlier } : {})
   })
   if (snapshot.connectionFailed) {
-    broadcast('orchestrator:connection-failed', undefined)
+    broadcast('orchestrator:connection-failed', { threadId })
   }
 }
