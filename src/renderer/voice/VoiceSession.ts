@@ -190,9 +190,13 @@ export class VoiceSession {
     this.publish()
   }
 
-  /** Finishes heard speech immediately. With no speech in progress it acts as tap to interrupt. */
+  /**
+   * Finishes heard speech immediately, including a word too short to have been confirmed as speech yet.
+   * With no speech in progress, or only a sound during playback, it acts as tap to interrupt.
+   */
   sendNow(): void {
-    if (!this.lifetime.signal.aborted && this.heard) this.sendTurn(true)
+    if (this.lifetime.signal.aborted) return
+    if (this.heard || (!this.playing && this.input?.capturing())) this.sendTurn(true)
     else this.interrupt()
   }
 
