@@ -185,6 +185,8 @@ html[data-theme='high-contrast'] :is(.settings-page, .settings-scope) {
   position: relative;
   display: flex;
   align-items: center;
+  /* The nav scrolls when its rows overflow; without this the field squeezes down to its text. */
+  flex-shrink: 0;
   margin-bottom: var(--space-8);
 }
 
