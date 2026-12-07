@@ -117,17 +117,29 @@ export function findThreadChips(input: string, registry: ThreadChipRegistry): Th
   return spans
 }
 
-/** `input` with each chip back as its link: what is sent, copied and saved elsewhere. */
+/** A thread link at the start of text: how far a reader of the sent text takes it. */
+const THREAD_LINK_AT_START = /^mousse:\/\/thread\/[\w-]+(?::[\w-]+)?\/?/i
+
+/** Whether `after`, put straight after `link`, would be read as part of it: text typed right against a chip. */
+function runsIntoLink(link: string, after: string): boolean {
+  return (THREAD_LINK_AT_START.exec(link + after)?.[0].length ?? 0) > link.length
+}
+
+/**
+ * `input` with each chip back as its link: what is sent, copied and saved elsewhere. The chip looks set apart from what
+ * follows it, so text typed right after it (`<chip>How`) gets a space: else the link would read as one to `…How`.
+ */
 export function expandThreadChips(input: string, registry: ThreadChipRegistry): string {
   const spans = findThreadChips(input, registry)
   if (!spans.length) return input
-  let out = ''
-  let from = 0
-  for (const span of spans) {
-    out += input.slice(from, span.index) + span.link
-    from = span.index + span.length
+  // From the end, so the text after each link is already expanded (a chip right after a chip is its link).
+  let out = input.slice(spans[spans.length - 1].index + spans[spans.length - 1].length)
+  for (let i = spans.length - 1; i >= 0; i -= 1) {
+    const span = spans[i]
+    const before = i > 0 ? spans[i - 1].index + spans[i - 1].length : 0
+    out = input.slice(before, span.index) + span.link + (runsIntoLink(span.link, out) ? ' ' : '') + out
   }
-  return out + input.slice(from)
+  return out
 }
 
 export interface ChippedText {
