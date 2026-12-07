@@ -343,6 +343,7 @@ import { resolveThreadProjectPath } from '../data/resolveActiveProjectPath'
 import { waitForFolderAccess, type WaitOptions } from '../files/folderAccess'
 import { disconnectedWorktreeFolder, driveNotConnectedText, waitForWorktreeFolder } from '../worktree/worktreeLayout'
 import { resolveProjectWorkingDirectory } from '../data/projectWorkingDirectory'
+import { assertProjectFolderPresent } from '../data/projectFolderMissing'
 import { lineageForChild } from '../data/subagentLineage'
 import { SNAPSHOT_STORE_REASON, WorkspaceResolver, modeMutatesFiles, unprovisionedContext } from '../workspace/WorkspaceResolver'
 import { isPreparing, PREPARED_WORKTREE_MAX_AGE_MS, prepareThreadWorkspace, releasePreparedWorkspace, settledPreparation, stopPreparation } from '../workspace/workspacePreparation'
@@ -17380,6 +17381,8 @@ export class OrchestratorService extends EventEmitter {
     } else if (session.primaryCheckout) {
       // A scheduled run on the project's own checkout: never a provisioned worktree, and never `null`,
       // so a tool that needs an owned workspace refuses instead of provisioning one.
+      // A checkout whose folder is gone (its drive unplugged) ends the turn here, saying so, before the provider starts.
+      await assertProjectFolderPresent(session.primaryCheckout.path)
       let gitBacked = false
       try {
         const threadDir = this.resolveThreadDir(session.threadId)
@@ -17398,6 +17401,8 @@ export class OrchestratorService extends EventEmitter {
         const threadDir = this.resolveThreadDir(session.threadId)
         if (projectPath && threadDir) {
           try {
+            // A project folder that is gone (its drive unplugged, or moved) is said plainly, not as a worktree or provider failure.
+            await assertProjectFolderPresent(projectPath)
             const pending = opts?.agent ? agentMessageWords(request.content, agentOriginOf(opts.agent)) : request.content
             const nameFrom = this.branchNameSource(session.threadId, session.messages, pending)
             // The workspace can be ready while the first input still waits for a snapshot or workflow admission.

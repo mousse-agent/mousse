@@ -4,7 +4,7 @@
  * A plain-prompt job is admitted like any send (`schedule:<job>:<occurrence>`), runs on its target or
  * per-run thread with the job's model and workspace, and is held until its run is terminal.
  */
-import { rmSync } from 'node:fs'
+import { renameSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MousseConfigStore } from '../src/mms/config/MousseConfigStore'
@@ -372,6 +372,28 @@ describe('scheduled jobs run as turns', () => {
       expect(record).toMatchObject({ status: 'error', error: expect.stringMatching(/project no longer exists/i) })
       expect(w.store.listAllThreads().filter((thread) => thread.scheduledJobId === job.id)).toHaveLength(0)
       expect(pi.turns).toHaveLength(0)
+    })
+
+    it('fails a run whose project folder is gone with what to do, before the agent starts (#2847)', async () => {
+      const pi = piAdapter(() => 'pi')
+      const w = boot([pi])
+      const project = projectOf(w)
+      const job = addJob(w, { projectId: project.id, workspace: { kind: 'project' } })
+      // The project's drive was unplugged: its folder is not there any more.
+      const away = `${fx.repo}-unplugged`
+      renameSync(fx.repo, away)
+      try {
+        await runNow(w, job)
+        const record = await finished(w, job.id)
+
+        expect(record).toMatchObject({ status: 'error', error: expect.stringContaining(`This project's folder can't be found: ${project.path}.`) })
+        expect(record.error).toMatch(/connect the drive/)
+        expect(record.error).not.toMatch(/MCP|without saying why/)
+        expect(pi.turns).toHaveLength(0)
+        expect(w.engine.getRun(record.runId!)?.status).toBe('failed')
+      } finally {
+        renameSync(away, fx.repo)
+      }
     })
 
     it('fails a job whose existing worktree has no owner any more', async () => {
