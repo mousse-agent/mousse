@@ -95,6 +95,25 @@ function maxTokensFor(window: number): number {
   return Math.max(256, Math.min(Math.floor(window / 4), 8192))
 }
 
+/**
+ * A thinking model's output cap: its thoughts and its answer share `max_tokens`, and pi-ai fits the level's budget
+ * under it (High's 16,384 plus room to answer), so a long think does not leave the answer no room.
+ */
+function thinkingMaxTokensFor(window: number): number {
+  return Math.max(256, Math.min(Math.floor(window / 2), 16384 + 8192))
+}
+
+/**
+ * The levels a llama.cpp thinking model offers besides Off: pi-ai's default budgets, sent as `thinking_budget_tokens`
+ * (Low 2,048, Medium 8,192, High 16,384 tokens). Minimal and Extra high would repeat Low's and High's budgets.
+ */
+const LLAMACPP_THINKING_LEVELS = { minimal: null, xhigh: null } as const
+
+/** Whether a connection's model gets thinking levels: a llama.cpp model whose template thinks. */
+export function localThinks(kind: LocalRuntimeKind, facts: Pick<LocalModelFacts, 'thinking'>): boolean {
+  return kind === 'llamacpp' && facts.thinking === true
+}
+
 export class LocalConnections {
   private records = new Map<string, LocalConnectionRecord>()
   private retired = new Set<string>()
@@ -255,7 +274,12 @@ export class LocalConnections {
     if (!listed?.ok || options.signal?.aborted) return false
     const current = this.records.get(providerId)
     if (!current) return false
-    this.records.set(providerId, { ...current, models: listed.models, refreshedAt: Date.now() })
+    // A model out of memory is read without `/props`: whether it thinks stays as last read, so its levels stay.
+    const models = listed.models.map((model) => {
+      const before = model.facts.thinking === undefined ? current.models.find((entry) => entry.id === model.id)?.facts.thinking : undefined
+      return before === undefined ? model : { ...model, facts: { ...model.facts, thinking: before } }
+    })
+    this.records.set(providerId, { ...current, models, refreshedAt: Date.now() })
     this.save()
     this.register(providerId)
     return true
@@ -354,24 +378,34 @@ export class LocalConnections {
   modelDefinition(record: LocalConnectionRecord, model: LocalModelRead): Model<'openai-completions'> {
     const facts = this.facts(record.id, model.id) ?? model.facts
     const window = localEffectiveWindow(facts) ?? LOCAL_PLANNING_WINDOW
+    const thinks = localThinks(record.kind, facts)
     return {
       id: model.id,
       name: model.label,
       api: 'openai-completions',
       provider: record.id,
       baseUrl: `${record.root}/v1`,
-      reasoning: false,
+      reasoning: thinks,
+      ...(thinks ? { thinkingLevelMap: { ...LLAMACPP_THINKING_LEVELS } } : {}),
       input: facts.images ? ['text', 'image'] : ['text'],
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
       contextWindow: window,
-      maxTokens: maxTokensFor(window),
+      maxTokens: thinks ? thinkingMaxTokensFor(window) : maxTokensFor(window),
       compat: {
         supportsStore: false,
         supportsDeveloperRole: false,
         supportsReasoningEffort: false,
         supportsUsageInStreaming: true,
         supportsStrictMode: false,
-        maxTokensField: 'max_tokens'
+        maxTokensField: 'max_tokens',
+        // Off turns the template's thinking off; a level caps it at that level's budget.
+        ...(thinks
+          ? {
+              thinkingFormat: 'chat-template' as const,
+              chatTemplateKwargs: { enable_thinking: { $var: 'thinking.enabled' as const } },
+              thinkingTokenBudgetField: 'thinking_budget_tokens' as const
+            }
+          : {})
       }
     }
   }

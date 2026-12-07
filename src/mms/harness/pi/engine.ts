@@ -13,7 +13,7 @@ import { permissionActionForWrite } from '../../files/gitMetadataWrite'
 import { harnessAppError } from '../../../shared/harness/types'
 import type { CredentialKind } from '../../../shared/harness/status'
 import { parseListedModelId } from '../../../shared/modelVariants'
-import { LOCAL_AGENT_MIN_WINDOW, localChatOnly, localEffectiveWindow, localToolsUnattended, type LocalModelFacts } from '../../../shared/localServers'
+import { LOCAL_AGENT_MIN_WINDOW, LOCAL_THINKING_DEFAULT_EFFORT, localChatOnly, localEffectiveWindow, localToolsUnattended, type LocalModelFacts } from '../../../shared/localServers'
 import type { ChatImageAttachment } from '../../../shared/types'
 import { atomicWriteFileSync, atomicWriteJsonSync } from '../../data/AtomicFs'
 import { normalizeProviderError } from '../../orchestrator/providerErrors'
@@ -973,7 +973,7 @@ export class PiRpcEngine implements ProviderAdapter {
     const { baseId, effort } = this.parseModel(model)
     const entry = this.options.catalog().provider.models.find((candidate) => candidate.id === baseId)
     if (!entry) return undefined
-    const level = piThinkingLevel(effort)
+    const level = piThinkingLevel(effort ?? this.defaultEffort(baseId))
     const reasoning = level === 'off' || !entry.reasoning ? undefined : (level as PiReasoning)
     const rates = reservationRates(entry.api, entry.cost, fallbackModels(entry).map((fallback) => fallback.cost))
     return {
@@ -994,8 +994,18 @@ export class PiRpcEngine implements ProviderAdapter {
 
   private thinkingFor(model: string): { modelId: string; thinking: PiThinkingLevel } {
     const { baseId, effort } = this.parseModel(model)
-    const thinking = piThinkingLevel(effort)
+    const thinking = piThinkingLevel(effort ?? this.defaultEffort(baseId))
     return { modelId: baseId, thinking }
+  }
+
+  /**
+   * The level a model runs at when the thread chose none: a local server's thinking model runs at
+   * {@link LOCAL_THINKING_DEFAULT_EFFORT}, as its picker says (`off` is chosen explicitly); any other model at none.
+   */
+  private defaultEffort(baseId: string): string | undefined {
+    if (!this.options.localModel?.(baseId)) return undefined
+    const entry = this.options.catalog().provider.models.find((candidate) => candidate.id === baseId)
+    return entry?.reasoning ? LOCAL_THINKING_DEFAULT_EFFORT : undefined
   }
 
   /**
