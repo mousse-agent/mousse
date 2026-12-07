@@ -50,17 +50,6 @@
       ],
       "claimedAt": "2026-12-07T04:47:51.718Z",
       "expiresAt": "2026-12-07T06:47:51.718Z"
-    },
-    {
-      "task": "voice-whitespace-stalls",
-      "session": "Aeonix-fea789",
-      "machine": "Aeonix",
-      "branch": "voice-whitespace-stalls",
-      "paths": [
-        "src/renderer/voice/streamingSpeaker.ts"
-      ],
-      "claimedAt": "2026-12-07T04:49:45.896Z",
-      "expiresAt": "2026-12-07T06:49:45.896Z"
     }
   ]
 }
