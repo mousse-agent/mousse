@@ -1625,6 +1625,13 @@ export class PiRpcEngine implements ProviderAdapter {
     }
   }
 
+  /** The folder a thread with no project runs in (`ProviderAdapter.standaloneWorkspace`), made when first asked for. */
+  standaloneWorkspace(threadId: string): string {
+    const directory = join(this.options.stateDir, 'chats', fingerprint(threadId).slice(0, 16))
+    mkdirSync(directory, { recursive: true })
+    return directory
+  }
+
   async startTurn(input: TurnInput, sink: TurnSink, ctl: TurnControl, host: AdapterHost): Promise<TurnResult> {
     // An agent definition's turn (PR 4 4d-rpc) comes whole: its authority, its own system prompt in
     // place of Pi's, and a session of its own. Anything less is refused before anything runs.
@@ -1677,7 +1684,7 @@ export class PiRpcEngine implements ProviderAdapter {
       }
     }
     try {
-      const cwd = input.cwd ?? join(this.options.stateDir, 'chats', fingerprint(input.threadId).slice(0, 16))
+      const cwd = input.cwd ?? this.standaloneWorkspace(input.threadId)
       mkdirSync(cwd, { recursive: true })
       const history = input.nativeHistory ?? ''
       let saved: SavedThread | undefined = this.saved()[input.threadId]
@@ -1743,7 +1750,7 @@ export class PiRpcEngine implements ProviderAdapter {
     // A bot's turn works in its files folder, as on Claude Code and Codex: its commands start there,
     // and the gate resolves every relative path against it (`gate`).
     const files = host.bot && !host.definition ? host.bot.workspace?.files : undefined
-    const cwd = files ?? input.cwd ?? join(this.options.stateDir, 'chats', fingerprint(input.threadId).slice(0, 16))
+    const cwd = files ?? input.cwd ?? this.standaloneWorkspace(input.threadId)
     mkdirSync(cwd, { recursive: true })
     let bot: PiBotProcess | undefined
     if (host.bot && !host.definition) {

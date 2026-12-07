@@ -494,6 +494,12 @@ export interface AppToolHost extends DelegationToolsHost {
   readOnlyThread?(threadId: string): boolean
   /** The thread's project directory, which scopes the MCP relay's servers; absent: global servers only. */
   projectPathFor?(threadId: string): string | undefined
+  /**
+   * Where a thread with no project folder runs its background commands and monitors: the private folder the run's
+   * runtime keeps for the thread (`ProviderAdapter.standaloneWorkspace`), where its own shell commands run. Undefined
+   * for a thread in a project, a bot, and a runtime that keeps no such folder.
+   */
+  commandFolderFor?(threadId: string, runId: string): string | undefined
   /** The thread is a Mousse subagent, from its lineage. */
   subagentThread?(threadId: string): boolean
   /** The parent a subagent's lineage names; undefined for a thread that is not a subagent. */

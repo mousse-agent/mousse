@@ -59,7 +59,9 @@ export function monitorTools(host: AppToolHost): MousseTool[] {
   if (!host.monitors) return []
   const monitors = (): ThreadMonitors | undefined => host.monitors?.()
   const listed = (listing: { botRole?: unknown }): boolean => !listing.botRole && Boolean(monitors())
-  const cwdOf = (ctx: ToolCallContext): string | undefined => ctx.turn.projectPath ?? host.projectPathFor?.(threadOf(ctx))
+  // A thread with no project runs them in the folder its agent works in, as its own shell commands do.
+  const cwdOf = (ctx: ToolCallContext): string | undefined =>
+    ctx.turn.projectPath ?? host.projectPathFor?.(threadOf(ctx)) ?? host.commandFolderFor?.(threadOf(ctx), ctx.transport === 'mcp' ? ctx.caller.runId : ctx.turn.runId)
   const run = (work: (service: ThreadMonitors) => Record<string, unknown>): ToolOutcome => {
     const service = monitors()
     if (!service) return { text: 'Monitors are not available here.', isError: true }
@@ -75,7 +77,7 @@ export function monitorTools(host: AppToolHost): MousseTool[] {
       name: 'monitor_start',
       description: [
         'Start a monitor: a watcher that runs in the background while you keep working (or end your turn), and whose output reaches you as notices (<mousse_notice kind="monitor_event">).',
-        'command: a shell script run in the thread\'s project folder (sh on macOS and Linux, cmd on Windows); every line it prints, stdout and stderr, is an event.',
+        'command: a shell script run in the thread\'s project folder, or in No project the folder the thread works in (sh on macOS and Linux, cmd on Windows); every line it prints, stdout and stderr, is an event.',
         'url: a WebSocket (wss://, or ws:// on this computer only); every message the server sends is an event.',
         `Events within ${MONITOR_BATCH_MS} ms of each other arrive as one notice.`,
         'Make the script print on failure, on exit and on timeout too, not only on success: a script that prints nothing looks the same as one still waiting.',
@@ -119,7 +121,7 @@ export function monitorTools(host: AppToolHost): MousseTool[] {
     {
       name: 'background_run',
       description: [
-        'Run one shell command in the background, in the thread\'s project folder (sh on macOS and Linux, cmd on Windows), and be told once when it ends:',
+        'Run one shell command in the background, in the thread\'s project folder, or in No project the folder the thread works in (sh on macOS and Linux, cmd on Windows), and be told once when it ends:',
         'a notice (<mousse_notice kind="monitor_event">) with its exit code and the end of its output. Use it for "tell me when this finishes" (a build, a test run, a wait loop that exits when something happens) instead of waiting in your turn.',
         'You may end your turn: the notice starts a new one. The thread shows as Working while it runs. Stop it with background_stop.'
       ].join(' '),
