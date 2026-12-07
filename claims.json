@@ -2,6 +2,20 @@
   "version": 1,
   "claims": [
     {
+      "task": "issue-2847-sidebar-missing-folder",
+      "session": "animatrix-k-92877d",
+      "machine": "animatrix-k",
+      "branch": "issue-2847-sidebar-missing-folder",
+      "paths": [
+        "src/mms/data/ProjectManager.ts",
+        "src/renderer/components/ThreadsSidebar.tsx",
+        "src/mms/bridge/routed/listRows.ts",
+        "src/mms/bridge/remote/MmsListsSource.ts"
+      ],
+      "claimedAt": "2026-12-07T15:13:18.577Z",
+      "expiresAt": "2026-12-07T17:13:18.577Z"
+    },
+    {
       "task": "pi-readonly-gate-builtins-only",
       "session": "Animatrix-b3b8cd",
       "machine": "Animatrix",
