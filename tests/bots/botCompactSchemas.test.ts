@@ -57,7 +57,8 @@ async function world(opts: { compact?: boolean; wide?: boolean; timers?: boolean
   const runRow = await fx.runningRun(THREAD)
   const fake = fakeAppToolHost({ botRole: () => 'activation' } as Partial<AppToolHost>)
   const turns = new AppToolTurns()
-  const deps = { host: { activationOf: () => ({ botId: 'b1', activationId: 'act-1', lane: 'run' }) }, activity: { onAppResult: () => undefined, onAllowed: () => undefined, drain: () => [] } } as unknown as BotAppToolDeps
+  const reminders: Array<Record<string, unknown>> = []
+  const deps = { host: { activationOf: () => ({ botId: 'b1', activationId: 'act-1', lane: 'run' }), reminders: { add: (_bot: string, _activation: string, reminder: Record<string, unknown>) => (reminders.push(reminder), { id: 'r1', ...reminder }) } }, activity: { onAppResult: () => undefined, onAllowed: () => undefined, drain: () => [] } } as unknown as BotAppToolDeps
   const { registry } = createAppToolRegistry({ host: fake.host, engine: fx.engine, turns, bots: () => deps, botMemory: () => undefined, options: { userMcp: {} as never } })
   const authority = createBotAuthority({
     files: NO_FILE_SCOPE, activationId: 'act-1', role: 'activation', permissions: compiled.permissions, waiting: () => false,
@@ -72,7 +73,7 @@ async function world(opts: { compact?: boolean; wide?: boolean; timers?: boolean
   })
   const call = async (name: string, args: Record<string, unknown>) => (await registry.call(name, args, request())) as { text: string; isError?: boolean }
   const declared = () => registry.listForTurn(THREAD, runId).filter((tool) => !tool.hidden)
-  return { registry, call, at: { threadId: THREAD, runId }, declared, thread: () => registry.listForThread(THREAD, runId), compiled }
+  return { reminders, registry, call, at: { threadId: THREAD, runId }, declared, thread: () => registry.listForThread(THREAD, runId), compiled }
 }
 
 const declaredSize = (tool: { name: string; description: string; inputSchema: JsonSchema }) => tool.name.length + tool.description.length + JSON.stringify(tool.inputSchema).length
@@ -250,5 +251,28 @@ describe('a direct call of a slimmed tool on a compact turn', () => {
     const w = await world({ compact: true, timers: true })
     const ran = await w.call('permission_ask', { permission: 5 })
     expect(ran.text).not.toContain('Arguments:')
+  })
+
+  it('runs with the arguments the full check repaired: a brief given as a number keeps the reminder\'s work', async () => {
+    const w = await world({ compact: true, timers: true })
+    const ran = await w.call('remind', { text: 'Check the weather', inMinutes: 5, work: { title: 'Check weather', brief: 42 } })
+    expect(ran.isError).toBeFalsy()
+    expect(w.reminders.at(-1)).toMatchObject({ text: 'Check the weather', work: { title: 'Check weather', brief: '42' } })
+  })
+
+  it('keeps a complete work', async () => {
+    const w = await world({ compact: true, timers: true })
+    await w.call('remind', COMPLETE)
+    expect(w.reminders.at(-1)).toMatchObject({ work: COMPLETE.work })
+  })
+
+  it('checks a closed full schema without the turn tokens Pi\'s extension adds', async () => {
+    const w = await world({ compact: true })
+    const args = { group: 'memory', _mousse_turn: 'turn-1', _mousse_attempt: 'a-1' }
+    const gate = w.registry.resolveCall('tool_catalogue', args, w.at)
+    expect('refused' in gate ? gate.refused.text : '').toBe('')
+    const ran = await w.call('tool_catalogue', args)
+    expect(ran.isError).toBeFalsy()
+    expect(ran.text).not.toContain('invalid_arguments')
   })
 })

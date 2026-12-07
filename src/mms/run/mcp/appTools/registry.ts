@@ -812,9 +812,10 @@ export class ToolRegistry {
     const thread = name === BOT_USE_TOOL && threadCatalogueTurn(turn) ? this.threadUseTool(called) : undefined
     const bot = !thread && name === BOT_USE_TOOL && turn.bot?.catalogue === 'use_tool' ? this.botUseTool(called) : undefined
     // A compact turn's direct call of a slimmed core tool: Pi checked it against the slim declaration only.
-    const slim = thread || bot ? undefined : this.compactDirectCheck(calledAs, callArgs, turn)
-    if (slim) return slim.refused
-    const running = thread ?? bot ?? called
+    // Checked as admitted (the turn tokens taken out), and run with the arguments the check repaired.
+    const slim = thread || bot ? undefined : this.compactDirectCheck(calledAs, admitted.args, turn)
+    if (slim && 'refused' in slim) return slim.refused
+    const running = thread ?? bot ?? (slim ? { ...called, args: slim.args } : called)
     if ('refused' in running) return running.refused
     const { args, site } = running
     const outcome = await this.dispatch(running.name, running.tool, args, caller, site)
@@ -918,20 +919,22 @@ export class ToolRegistry {
   /**
    * A compact turn's direct call of a core tool it declares slim (`compactDeclaration`), held to the full schema the bot
    * holds, as a `use_tool` call is (`unwrapBotUseTool`): Pi checked it only against the slim declaration, which leaves
-   * nested requirements out. A refusal carries the full schema. A tool the bot does not hold is not checked here: its
+   * nested requirements out. A refusal carries the full schema; a pass gives the arguments as the check repaired them. A tool the bot does not hold is not checked here: its
    * call runs into its grant refusal, never its schema.
    */
-  private compactDirectCheck(calledAs: string, rawArgs: Record<string, unknown>, turn: AppToolTurn | undefined): { refused: ToolOutcome } | undefined {
+  private compactDirectCheck(calledAs: string, rawArgs: Record<string, unknown>, turn: AppToolTurn | undefined): { refused: ToolOutcome } | { args: Record<string, unknown> } | undefined {
     if (!turn || !piBotCatalogueTurn(turn)) return undefined
-    const { clientRequestId: _key, ...given } = rawArgs
+    // Never the keys the model did not send: the retry key and the turn tokens Pi's extension adds.
+    const { clientRequestId, [TURN_TOKEN_KEY]: _turn, [ATTEMPT_TOKEN_KEY]: _attempt, ...given } = rawArgs
     const canonical = canonicalToolCall(calledAs, given)
     if (!this.slimOnTurn(canonical.name, turn)) return undefined
     const held = this.botHeld(turn).find((tool) => tool.name === canonical.name)
     if (!held) return undefined
     const schema = piFacingSchema(held.inputSchema)
     try {
-      validateToolArguments({ name: canonical.name, description: '', parameters: schema as never }, { type: 'toolCall', id: 'direct', name: canonical.name, arguments: canonical.args as never })
-      return undefined
+      // The arguments as the check repaired them (a number given for a string), as `use_tool`'s run.
+      const checked = validateToolArguments({ name: canonical.name, description: '', parameters: schema as never }, { type: 'toolCall', id: 'direct', name: canonical.name, arguments: canonical.args as never }) as Record<string, unknown>
+      return { args: { ...checked, ...(clientRequestId !== undefined ? { clientRequestId } : {}) } }
     } catch (error) {
       return { refused: refused('invalid_arguments', `${error instanceof Error ? error.message : String(error)}\n${argumentsLine(schema)}`) }
     }
@@ -1304,8 +1307,8 @@ export class ToolRegistry {
       }
     }
     const slim = calledAs === BOT_USE_TOOL ? undefined : this.compactDirectCheck(calledAs, rawArgs, this.options.turns?.get(at.runId))
-    if (slim) return slim
-    const resolved = this.resolveDirect(calledAs, rawArgs, at)
+    if (slim && 'refused' in slim) return slim
+    const resolved = this.resolveDirect(calledAs, slim ? slim.args : rawArgs, at)
     // A catalogue turn's direct call of a hidden tool (a model that remembers one): its argument refusal adds the schema too.
     if (!('refused' in resolved)) return resolved
     return { refused: withSchemaOnArgumentRefusal(resolved.refused, this.hiddenToolSchema(calledAs, this.options.turns?.get(at.runId), at.threadId)) }
