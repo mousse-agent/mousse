@@ -55,13 +55,24 @@ export function botCoreTool(name: string): boolean {
   return CORE.has(name)
 }
 
-export interface BotCatalogueGroup {
+/**
+ * A group of a tool catalogue, a bot's (`BOT_CATALOGUE`) or a thread's (`run/mcp/appTools/threadCatalogue.ts`): one
+ * line in the system text, read whole with `tool_catalogue`.
+ */
+export interface CatalogueGroup {
   id: string
   /** The one line the system text gives it: what it is for, and the permission it needs, if any. */
   line: string
   tools: readonly string[]
   /** How to use them: what the system text said about them before the catalogue. */
   guidance: string
+}
+
+export type BotCatalogueGroup = CatalogueGroup
+
+/** A catalogue group's line in an index: `- threads: ...`. */
+export function catalogueLine(group: Pick<CatalogueGroup, 'id' | 'line'>): string {
+  return `- ${group.id}: ${group.line}`
 }
 
 const THREADS_GUIDANCE = [
@@ -232,7 +243,7 @@ export function botCatalogueGroupOf(tool: string): string | undefined {
 
 /** The index line that starts a group's entry in the system text: `- threads: ...`. */
 export function botCatalogueLine(group: Pick<BotCatalogueGroup, 'id' | 'line'>): string {
-  return `- ${group.id}: ${group.line}`
+  return catalogueLine(group)
 }
 
 /**

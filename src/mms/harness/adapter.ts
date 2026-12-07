@@ -422,7 +422,12 @@ export interface ToolHost {
    * A Mousse tool call as the registry will run it (`ToolRegistry.resolveCall`): its canonical name, the variant it is
    * and the arguments it runs with, or the refusal it gets. A runtime's gate judges that call, never the raw one.
    */
-  resolveAppCall?: (name: string, args: Record<string, unknown>) => { name: string; variant: string; args: Record<string, unknown> } | { refused: { text: string } }
+  resolveAppCall?: (name: string, args: Record<string, unknown>) => { name: string; variant: string; args: Record<string, unknown>; via?: 'use_tool' } | { refused: { text: string } }
+  /**
+   * A catalogue turn (`TurnBridge.threadCatalogue`): what the model is told instead of the runtime's own text when the
+   * runtime refused a call before its gate (`ToolRegistry.catalogueAnswer`), or undefined to keep the runtime's text.
+   */
+  catalogueAnswer?: (name: string, kind: 'unknown' | 'arguments') => string | undefined
   /**
    * What hides the secrets the thread may use (and ones removed while it runs), read at each tool result: a runtime that
    * runs its own tools masks their results with it before its model sees them or its session file keeps them.
@@ -472,6 +477,17 @@ export interface TurnBridge {
   userMcp: 'native' | 'proxy'
   /** Answers the runtime's permission requests for this turn (the thread's questions). */
   permission?: PermissionPrompter
+  /**
+   * The thread's tool catalogue is on (`AppToolTurn.threadCatalogue`, docs/plans/local-tool-catalogue.md): a runtime that
+   * takes its tools per turn (Pi) declares the core set only, and charges and answers the calls it refuses itself.
+   */
+  threadCatalogue?: true
+  /**
+   * A catalogue turn's texts as they are with the catalogue off: what a runtime sends instead when it learns only at
+   * dispatch that the turn runs with no tool at all (a local model found `Chat only` when its list is read again), so
+   * the text never names `tool_catalogue` or `use_tool` to a model that cannot call them.
+   */
+  catalogueOff?: { sessionInstructions: string; turnPreamble: string }
 }
 
 export interface AdapterHost {

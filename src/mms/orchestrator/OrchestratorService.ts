@@ -54,7 +54,8 @@ import {
 import { TitleModelCache, titleEffortFor, type TitleModelSource } from './TitleModelIndex'
 import { extractLimitFromError, shortCooldown, UsageLimitTracker } from '../models/usageLimits'
 import { candidateDeadlineMs, classifyOneShotFailure, oneShotWasSent } from '../harness/oneShot/runner'
-import { isLocalInstanceId } from '../../shared/localServers'
+import { isLocalInstanceId, localChatOnly } from '../../shared/localServers'
+import { findListedModel } from '../../shared/modelChoice'
 import { limitFamilyOf } from '../../shared/bots/personal/modelSlots'
 import type { BranchNameRequest } from '../workspace/branchNaming'
 import { piInstanceId, piProviderIdOf, PROVIDER_INSTANCE_ERROR_CODES, type ModelOverride } from '../../shared/providerInstances'
@@ -140,6 +141,7 @@ import { AgentMessageHeld, chainIdOf, chainNudgeNote, holdOutcomeNote, JOINED_SE
 import { postNote } from '../run/mcp/appTools/threadNotes'
 import type { PlannedQueueCommand, QueueEffects } from '../queue/queueJournal'
 import { modeFactsFor, prepareSkills, sessionInstructions, settingsToolEnabled, turnPreamble, type SkillsContext } from '../run/mcp/appTools/assemble'
+import { threadCatalogueUsable, toolCatalogueOn } from '../run/mcp/appTools/threadCatalogue'
 import { SPOKEN_REPLY_PREAMBLE } from '../run/spokenReply'
 import type { AutomationToolHost } from '../run/mcp/appTools/automations'
 import type { AppearanceToolHost } from '../run/mcp/appTools/appearance'
@@ -5340,7 +5342,7 @@ export class OrchestratorService extends EventEmitter {
    */
   private async completeAppTurn(
     registered: AppToolTurn,
-    input: { browser?: AppToolTurn['browser']; onPublishApplet?: AppToolTurn['onPublishApplet']; onReadApplet?: AppToolTurn['onReadApplet']; onPrepareApplet?: AppToolTurn['onPrepareApplet']; onAttachFiles?: AppToolTurn['onAttachFiles']; userContent: string; instanceId: string; model: string; approvals: RunPolicy['approvals']; spoken?: true; botInstructions?: string; botPreamble?: string; botToolsHeld?: (names: readonly string[]) => boolean; grants?: EffectiveAgentGrants }
+    input: { browser?: AppToolTurn['browser']; onPublishApplet?: AppToolTurn['onPublishApplet']; onReadApplet?: AppToolTurn['onReadApplet']; onPrepareApplet?: AppToolTurn['onPrepareApplet']; onAttachFiles?: AppToolTurn['onAttachFiles']; userContent: string; instanceId: string; model: string; approvals: RunPolicy['approvals']; spoken?: true; botInstructions?: string; botPreamble?: string; botToolsHeld?: (names: readonly string[]) => boolean; grants?: EffectiveAgentGrants; automationRun?: true }
   ): Promise<TurnAppContext> {
     // The relay's listing and the running note read nothing the skills change: they are read side by side with them.
     // Only a profile with an MCP manager can relay; the others start the turn without waiting.
@@ -5385,7 +5387,8 @@ export class OrchestratorService extends EventEmitter {
       ...(registered.bot ? (registered.bot.allSkills ? turnSkills : grantedSkills(turnSkills, registered.bot.skills)) : turnSkills),
       // Whether the model sees images in tool results: a bot's MCP results carry them only then, and `preview_applet`
       // takes a screenshot for any turn only then.
-      toolImages: this.harness.catalog.toolImages(input.instanceId, input.model)
+      toolImages: this.harness.catalog.toolImages(input.instanceId, input.model),
+      ...(this.threadCatalogueTurn(registered, input) ? { threadCatalogue: true as const } : {})
     }) ?? registered
     const descriptor = typeof turn.mode === 'string' ? this.modeRegistry.getModeSync(turn.mode, { projectPath: turn.projectPath }) : undefined
     // Agent and Build run natively in the runtime; another mode's own instructions go into the preamble.
@@ -5408,10 +5411,13 @@ export class OrchestratorService extends EventEmitter {
       ...(turn.definition ? { definition: turn.definition } : {}),
       ...(turn.bot ? { bot: turn.bot } : {}),
       ...(relay ? { relay } : {}),
+      ...(turn.threadCatalogue ? { threadCatalogue: true as const } : {}),
       // A definition's turn runs on its own prompt and its granted skills only (`runDefinitionTurn`).
-      instructions: (mcpAttached, relayAttached) => turn.definition ? { sessionInstructions: '', turnPreamble: '' } : ({
+      // `catalogue` false: the texts of a catalogue turn as they are with it off, for a runtime that finds at dispatch that
+      // the turn runs with no tool (`TurnBridge.catalogueOff`).
+      instructions: (mcpAttached, relayAttached, catalogue = true) => turn.definition ? { sessionInstructions: '', turnPreamble: '' } : ({
         sessionInstructions: turn.bot ? input.botInstructions?.trim() ?? '' : [
-          sessionInstructions({ mcp: mcpAttached, relay: relayAttached, appletGuidance: this.appletStore ? APPLET_GENERATION_GUIDANCE : undefined }),
+          sessionInstructions({ mcp: mcpAttached, relay: relayAttached, appletGuidance: this.appletStore ? APPLET_GENERATION_GUIDANCE : undefined, ...(turn.threadCatalogue && catalogue ? { threadCatalogue: true } : {}) }),
           // The Automation manager's thread runs the default agent with its own brief (v4 Automations).
           ...(mcpAttached && this.threadStore?.getThread(turn.threadId)?.automationManager ? [AUTOMATION_MANAGER_INSTRUCTIONS] : [])
         ].filter(Boolean).join('\n\n'),
@@ -5419,7 +5425,7 @@ export class OrchestratorService extends EventEmitter {
           loadedSkills: turn.loadedSkills,
           modePrompt,
           appletCatalogue,
-          usableTools: mcpAttached ? botUsableTools(this.usableAppTools(this.appToolTurns.get(turn.runId) ?? turn), input.botToolsHeld) : undefined,
+          ...(mcpAttached ? this.usableToolsLine(turn, input.botToolsHeld, catalogue) : {}),
           running
         }), input.botPreamble), input.spoken ? SPOKEN_REPLY_PREAMBLE : undefined].filter(Boolean).join('\n\n')
       })
@@ -5443,6 +5449,35 @@ export class OrchestratorService extends EventEmitter {
   /** The Mousse tools a thread's credential lists that the turn may use now. */
   private usableAppTools(turn: AppToolTurn): string[] {
     return this.mcpToolRegistry().usableNow(turn)
+  }
+
+  /**
+   * The turn line's tools: every Mousse tool usable now, or on a catalogue turn the core ones and the groups with a
+   * usable tool (`threadCatalogueUsable`).
+   */
+  private usableToolsLine(turn: AppToolTurn, botToolsHeld: ((names: readonly string[]) => boolean) | undefined, catalogue = true): { usableTools?: string[]; usableGroups?: string[] } {
+    const usable = botUsableTools(this.usableAppTools(this.appToolTurns.get(turn.runId) ?? turn), botToolsHeld)
+    if (!turn.threadCatalogue || !catalogue || !usable) return { usableTools: usable }
+    const { tools, groups } = threadCatalogueUsable(usable)
+    return { usableTools: tools, usableGroups: groups }
+  }
+
+  /**
+   * Whether a turn gets the thread's tool catalogue (docs/plans/local-tool-catalogue.md): a thread's turn on a Pi
+   * connection whose switch is on (`toolCatalogueOn`). Never a bot's, an agent definition's, an automation run's or the
+   * Automation manager thread's: their instructions name tools such as `run_report` and `automation_*` to call directly.
+   * Never a `Chat only` local model's either: Pi sends it no tool, so the catalogue's text would name tools it cannot call.
+   */
+  private threadCatalogueTurn(turn: AppToolTurn, input: { instanceId: string; model: string; automationRun?: true }): boolean {
+    if (turn.bot || turn.definition || input.automationRun) return false
+    // Only a Pi connection (a `pi:` instance) takes its tools per turn and can hide them; its config holds the switch.
+    if (piProviderIdOf(input.instanceId) === undefined) return false
+    const instance = this.harness.instanceMap.get(input.instanceId)
+    if (!instance?.enabled || !toolCatalogueOn(instance.config, input.instanceId)) return false
+    // The same facts the Pi engine reads to send the model no tool (`PiRpcEngine.chatOnly`).
+    const local = findListedModel(this.harness.catalog.models(input.instanceId, { kind: 'device' }), input.model)?.local
+    if (local && localChatOnly(local)) return false
+    return !this.threadStore?.getThread(turn.threadId)?.automationManager
   }
 
   /** `ToolRegistry.capabilityRevision` of a thread; undefined without a run engine or when it cannot be read. */
@@ -18579,7 +18614,8 @@ export class OrchestratorService extends EventEmitter {
         ...(request.spoken && displayUserMessage && !reuseLastUser && !turnInput.continuation ? { spoken: true } : {}),
         ...(opts?.bot?.instructions ? { botInstructions: opts.bot.instructions } : {}),
         ...(botPreamble ? { botPreamble } : {}),
-        ...(opts?.bot?.usableToolsHeld ? { botToolsHeld: opts.bot.usableToolsHeld.bind(opts.bot) } : {})
+        ...(opts?.bot?.usableToolsHeld ? { botToolsHeld: opts.bot.usableToolsHeld.bind(opts.bot) } : {}),
+        ...(opts?.schedule ? { automationRun: true as const } : {})
       }) : undefined
       turnTimingMark(session.threadId, 'appTurn')
       const adapterHost: AdapterHost = {
@@ -18594,7 +18630,10 @@ export class OrchestratorService extends EventEmitter {
           toolLedger: this.toolLedgerFor(engineRunId),
           // The app tools act only while this run is the thread's active one.
           ...(engineRunId && this.runEngine ? { runActive: () => this.runEngine?.getActiveRun(session.threadId)?.runId === engineRunId } : {}),
-          ...(engineRunId ? { resolveAppCall: (name: string, args: Record<string, unknown>) => this.mcpToolRegistry().resolveCall(name, args, { threadId: session.threadId, runId: engineRunId }) } : {}),
+          ...(engineRunId ? {
+            resolveAppCall: (name: string, args: Record<string, unknown>) => this.mcpToolRegistry().resolveCall(name, args, { threadId: session.threadId, runId: engineRunId }),
+            catalogueAnswer: (name: string, kind: 'unknown' | 'arguments') => this.mcpToolRegistry().catalogueAnswer(name, kind, { threadId: session.threadId, runId: engineRunId })
+          } : {}),
           // A runtime with its own tools hides the thread's secrets in their results before its session file keeps them.
           secretMasker: () => this.secretMaskerFor?.(session.threadId)
         },

@@ -2,7 +2,7 @@ import { BOT_CATALOGUE, BOT_CATALOGUE_TOOL, BOT_USE_TOOL, botCatalogueGroup, bot
 import { BOT_COMPUTER_PERMISSION } from '../../../../shared/bots/personal/manifest'
 import { COMPUTER_TOOL_NAMES, COMPUTER_USE_REQUEST_TOOL, COMPUTER_USE_TOOL } from '../../../../shared/computerUse'
 import type { MousseTool, ToolCallContext } from './types'
-import type { ToolRegistry } from './registry'
+import { threadCatalogueTurn, type ToolRegistry } from './registry'
 
 /**
  * A bot's tool catalogue (docs/plans/bot-context.md §15): `tool_catalogue` reads a group's entry (its guidance, and the
@@ -83,10 +83,11 @@ export function botCatalogueTools(registry: () => ToolRegistry): MousseTool[] {
       // Claude Code defers listed tools behind its tool search: this one is how a bot finds the rest, so it is loaded.
       alwaysLoad: true,
       listed: (listing) => listing.botRole === 'activation' && Boolean(listing.botTurnTools?.has(BOT_CATALOGUE_TOOL)),
-      available: (turn) => (turn.bot?.appTools.has(BOT_CATALOGUE_TOOL) ? true : 'The tool catalogue is only for a bot\'s own turns.'),
-      offered: (turn) => Boolean(turn.bot?.appTools.has(BOT_CATALOGUE_TOOL)),
-      describe: (args) => `Read tool group${typeof args.group === 'string' ? ` ${args.group}` : 's'}`,
-      handler: async (args, ctx) => ({ text: entry(args.group, ctx, registry) })
+      // A thread's catalogue turn on Pi reads the thread's catalogue (`threadCatalogue.ts`), declared by `listForTurn`.
+      available: (turn) => (turn.bot?.appTools.has(BOT_CATALOGUE_TOOL) || threadCatalogueTurn(turn) ? true : 'The tool catalogue is only for a bot\'s own turns.'),
+      offered: (turn) => Boolean(turn.bot?.appTools.has(BOT_CATALOGUE_TOOL)) || threadCatalogueTurn(turn),
+      describe: (args) => (typeof args.tool === 'string' && args.tool ? `Read tool ${args.tool}` : `Read tool group${typeof args.group === 'string' ? ` ${args.group}` : 's'}`),
+      handler: async (args, ctx) => ({ text: !ctx.turn.bot && threadCatalogueTurn(ctx.turn) ? registry().threadCatalogueEntry(args, ctx.turn, ctx.caller) : entry(args.group, ctx, registry) })
     },
     {
       name: BOT_USE_TOOL,

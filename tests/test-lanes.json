@@ -47,6 +47,7 @@
     "tests/harness/piRuntimeProcess.test.ts",
     "tests/harness/piSpendReservation.test.ts",
     "tests/harness/piToolBudget.test.ts",
+    "tests/harness/piToolCatalogue.test.ts",
     "tests/mmsOwnerLease.test.ts",
     "tests/monitors/threadMonitorsProcess.test.ts",
     "tests/namedAgentProtocol.test.ts",
