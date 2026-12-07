@@ -348,6 +348,22 @@ it.each([
   await vi.waitFor(() => expect(chat.target.send).toHaveBeenCalledWith(expect.stringMatching(/^Hello there[.]/), { spoken: true }))
 })
 
+it.each([false, true])('holds a reply back for a quick word whose last frame playback starts inside (interrupt by voice %s)', async (interruptByVoice) => {
+  await start(interruptByVoice)
+  chat.reply('An answer.')
+  // One and three quarter frames before playback; the rest of the second frame arrives just after.
+  receive(new Float32Array(VAD_FRAME_SAMPLES + 384).fill(0.25))
+  audio.onPlaying?.()
+  await afterFlush()
+  VadWorker.current.score([0.544])
+  expect(track.enabled).toBe(true)
+  receive(new Float32Array(VAD_FRAME_SAMPLES - 384).fill(0.25))
+  VadWorker.current.score([0.633])
+  expect(abortAudio).toHaveBeenCalledOnce()
+  frames(25, 0)
+  await vi.waitFor(() => expect(chat.target.send).toHaveBeenCalledWith(expect.stringMatching(/^Hello there[.]/), { spoken: true }))
+})
+
 it.each([false, true])('never lets sound from the speakers confirm a click made just before playback (interrupt by voice %s)', async (interruptByVoice) => {
   const session = await start(interruptByVoice)
   chat.reply('An answer.')
