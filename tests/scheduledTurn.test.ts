@@ -4,7 +4,7 @@
  * A plain-prompt job is admitted like any send (`schedule:<job>:<occurrence>`), runs on its target or
  * per-run thread with the job's model and workspace, and is held until its run is terminal.
  */
-import { rmSync } from 'node:fs'
+import { existsSync, renameSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MousseConfigStore } from '../src/mms/config/MousseConfigStore'
@@ -372,6 +372,104 @@ describe('scheduled jobs run as turns', () => {
       expect(record).toMatchObject({ status: 'error', error: expect.stringMatching(/project no longer exists/i) })
       expect(w.store.listAllThreads().filter((thread) => thread.scheduledJobId === job.id)).toHaveLength(0)
       expect(pi.turns).toHaveLength(0)
+    })
+
+    it('fails a run whose project folder is gone with what to do, before the agent starts (#2847)', async () => {
+      const pi = piAdapter(() => 'pi')
+      const w = boot([pi])
+      const project = projectOf(w)
+      const job = addJob(w, { projectId: project.id, workspace: { kind: 'project' } })
+      // The project's drive was unplugged: its folder is not there any more.
+      const away = `${fx.repo}-unplugged`
+      const setups: Array<{ ok: boolean; failure?: { reason: string; retryable: boolean } }> = []
+      w.orch.on('workspace-setup', (event) => setups.push(event))
+      renameSync(fx.repo, away)
+      try {
+        await runNow(w, job)
+        const record = await finished(w, job.id)
+
+        expect(record).toMatchObject({ status: 'error', error: expect.stringContaining(`This project's folder can't be found: ${project.path}.`) })
+        expect(record.error).toMatch(/connect the drive/)
+        expect(record.error).not.toMatch(/MCP|without saying why/)
+        expect(pi.turns).toHaveLength(0)
+        expect(w.engine.getRun(record.runId!)?.status).toBe('failed')
+        // The thread is told why; the job's next run is its retry, so it keeps no copy of its own.
+        expect(setups).toEqual([{ threadId: record.threadId, runId: record.runId, ok: false, failure: expect.objectContaining({ reason: expect.stringContaining("This project's folder can't be found"), retryable: false }) }])
+      } finally {
+        renameSync(away, fx.repo)
+      }
+    })
+
+    it('keeps no Retry copy for a job on a project thread whose folder is gone; the next run is its retry (#2847)', async () => {
+      const pi = piAdapter(() => 'pi')
+      const w = boot([pi])
+      const project = projectOf(w)
+      const thread = w.store.createThread('Bound', project.id, project.path)
+      w.orch.setThreadModelOverride(thread.id, PI)
+      const job = addJob(w, { threadId: thread.id, projectId: project.id })
+      const setups: Array<{ ok: boolean; failure?: { reason: string; retryable: boolean } }> = []
+      w.orch.on('workspace-setup', (event) => setups.push(event))
+      const away = `${fx.repo}-unplugged`
+      renameSync(fx.repo, away)
+      try {
+        await runNow(w, job)
+        const record = await finished(w, job.id)
+        expect(record).toMatchObject({ status: 'error', error: expect.stringContaining("This project's folder can't be found") })
+        expect(pi.turns).toHaveLength(0)
+        expect(setups).toEqual([expect.objectContaining({ ok: false, failure: expect.objectContaining({ reason: expect.stringContaining("This project's folder can't be found"), retryable: false }) })])
+      } finally {
+        renameSync(away, fx.repo)
+      }
+    })
+
+    it('leaves a person\'s message kept for Retry in place when a scheduled run on the thread also fails (#2847)', async () => {
+      const pi = piAdapter(() => 'pi')
+      const w = boot([pi])
+      const project = projectOf(w)
+      const thread = w.store.createThread('Bound', project.id, project.path)
+      w.orch.setThreadModelOverride(thread.id, PI)
+      const job = addJob(w, { threadId: thread.id, projectId: project.id })
+      const threadDir = w.store.getThreadDir(thread.id)
+      const away = `${fx.repo}-unplugged`
+      renameSync(fx.repo, away)
+      try {
+        await w.orch.send({ content: 'mine', mode: 'agent' }, false, { threadId: thread.id, clientRequestId: 'person' }).catch(() => undefined)
+        await runNow(w, job)
+        expect(await finished(w, job.id)).toMatchObject({ status: 'error' })
+      } finally {
+        renameSync(away, fx.repo)
+      }
+      expect(w.store.getThread(thread.id)?.setupFailure).toMatchObject({ retryable: true })
+      expect(existsSync(join(threadDir, 'setup-retry.json'))).toBe(true)
+      expect(pi.turns).toHaveLength(0)
+
+      // The folder is back and the job's next run succeeds: the person's message is still there for Retry.
+      await runNow(w, job)
+      expect(await finished(w, job.id)).toMatchObject({ status: 'ok' })
+      expect(pi.turns).toHaveLength(1)
+      expect(w.store.getThread(thread.id)?.setupFailure).toMatchObject({ retryable: true })
+      expect(existsSync(join(threadDir, 'setup-retry.json'))).toBe(true)
+    })
+
+    it('runs the next turn of a loaded run thread in the folder the project was moved to in Settings (#2847)', async () => {
+      const pi = piAdapter(() => 'pi')
+      const w = boot([pi])
+      const project = projectOf(w)
+      const job = addJob(w, { projectId: project.id, workspace: { kind: 'project' } })
+      await runNow(w, job)
+      const record = await finished(w, job.id)
+      expect(pi.turns[0].cwd).toBe(resolveProjectWorkingDirectory(project.path))
+
+      const moved = `${fx.repo}-moved`
+      renameSync(fx.repo, moved)
+      try {
+        w.projects.setProjectPath(project.id, moved)
+        await w.orch.send({ content: 'again', mode: 'agent' }, false, { threadId: record.threadId!, clientRequestId: 'after-move', awaitMode: 'turn' })
+        expect(pi.turns).toHaveLength(2)
+        expect(pi.turns[1].cwd).toBe(resolveProjectWorkingDirectory(moved))
+      } finally {
+        renameSync(moved, fx.repo)
+      }
     })
 
     it('fails a job whose existing worktree has no owner any more', async () => {
@@ -1646,6 +1744,51 @@ describe('scheduled jobs run as turns', () => {
       await runNow(w, w.jobs.getJob(job.id)!)
       await waitFor(() => (w.jobs.getJob(job.id)!.runHistory?.length ?? 0) === 2 && !w.jobs.getJob(job.id)!.runClaim, 'the second run')
       expect(w.jobs.getJob(job.id)!.runHistory!.at(-1)!.agent).toMatchObject({ revision: 'rev-2', changed: true })
+    })
+
+    it('fails a saved agent\'s run whose project folder is gone with what to do, before the agent starts (#2847)', async () => {
+      const w = boot([claudeAdapter(() => 'unused')])
+      const project = projectOf(w)
+      const runner = vi.fn(async () => { throw new Error('the agent should not start') })
+      w.orch.setScheduledAgentRunner(runner)
+      const job = addJob(w, { projectId: project.id, workspace: { kind: 'project' }, agent: { definitionId: 'agent-1' } })
+      const setups: Array<{ ok: boolean; failure?: { reason: string; retryable: boolean } }> = []
+      w.orch.on('workspace-setup', (event) => setups.push(event))
+      const away = `${fx.repo}-unplugged`
+      renameSync(fx.repo, away)
+      try {
+        await runNow(w, job)
+        const record = await finished(w, job.id)
+        expect(record).toMatchObject({ status: 'error', error: expect.stringContaining(`This project's folder can't be found: ${project.path}.`) })
+        expect(runner).not.toHaveBeenCalled()
+        expect(setups).toEqual([expect.objectContaining({ ok: false, failure: expect.objectContaining({ retryable: false }) })])
+      } finally {
+        renameSync(away, fx.repo)
+      }
+    })
+
+    it('clears a saved agent\'s missing-folder failure once a later run gets its folder (#2847)', async () => {
+      const w = boot([claudeAdapter(() => 'unused')])
+      const project = projectOf(w)
+      const thread = w.store.createThread('Bound', project.id, project.path)
+      let runs = 0
+      w.orch.setScheduledAgentRunner(async () => { runs += 1; return { status: 'completed', text: 'done' } as any })
+      const job = addJob(w, { threadId: thread.id, projectId: project.id, agent: { definitionId: 'agent-1' } })
+      const away = `${fx.repo}-unplugged`
+      renameSync(fx.repo, away)
+      try {
+        await runNow(w, job)
+        expect(await finished(w, job.id)).toMatchObject({ status: 'error' })
+      } finally {
+        renameSync(away, fx.repo)
+      }
+      expect(w.store.getThread(thread.id)?.setupFailure).toMatchObject({ retryable: false })
+      expect(runs).toBe(0)
+
+      await runNow(w, job)
+      expect(await finished(w, job.id)).toMatchObject({ status: 'ok' })
+      expect(runs).toBe(1)
+      expect(w.store.getThread(thread.id)?.setupFailure).toBeUndefined()
     })
 
     it('fails the run with what to do when the agent cannot run', async () => {

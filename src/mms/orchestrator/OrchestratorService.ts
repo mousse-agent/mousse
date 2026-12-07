@@ -343,6 +343,7 @@ import { resolveThreadProjectPath } from '../data/resolveActiveProjectPath'
 import { waitForFolderAccess, type WaitOptions } from '../files/folderAccess'
 import { disconnectedWorktreeFolder, driveNotConnectedText, waitForWorktreeFolder } from '../worktree/worktreeLayout'
 import { resolveProjectWorkingDirectory } from '../data/projectWorkingDirectory'
+import { assertProjectFolderPresent, ProjectFolderMissingError } from '../data/projectFolderMissing'
 import { lineageForChild } from '../data/subagentLineage'
 import { SNAPSHOT_STORE_REASON, WorkspaceResolver, modeMutatesFiles, unprovisionedContext } from '../workspace/WorkspaceResolver'
 import { isPreparing, PREPARED_WORKTREE_MAX_AGE_MS, prepareThreadWorkspace, releasePreparedWorkspace, settledPreparation, stopPreparation } from '../workspace/workspacePreparation'
@@ -9741,6 +9742,21 @@ export class OrchestratorService extends EventEmitter {
   }
 
   /**
+   * Points a loaded primary-checkout session at the project's folder as it is now, so a folder changed in Settings
+   * (`projects.setPath`) is used by the next turn. Keeps the path it has when the project's folder cannot be read.
+   */
+  private refreshPrimaryCheckout(session: ThreadSession): void {
+    if (!session.primaryCheckout || !this.threadStore || !this.projectManager) return
+    if (this.threadStore.getThread(session.threadId)?.workspaceBinding?.policy !== 'primary') return
+    try {
+      const path = resolveThreadProjectPath(this.projectManager, this.threadStore, session.threadId)
+      if (path && path !== session.primaryCheckout.path) session.primaryCheckout = { path }
+    } catch {
+      // The project could not be read: the turn goes on with the folder it had.
+    }
+  }
+
+  /**
    * A scheduled per-run thread on the project's own checkout keeps that binding: a session built from
    * storage (after a restart, or once evicted) reads it back, so its turns never provision a worktree.
    */
@@ -11608,11 +11624,28 @@ export class OrchestratorService extends EventEmitter {
       }
       const detail = setupFailureDetail(message)
       const failure: ThreadSetupFailure = { reason: setupFailureReason(message), ...(detail ? { detail } : {}), at, ...(options.runId ? { runId: options.runId } : {}), retryable }
-      this.threadStore?.setThreadSetupFailure(threadId, failure)
+      // A failure with nothing to retry (a scheduled run's) never hides a person's message still kept for Retry.
+      if (retryable || !this.keepsMessageForRetry(threadId, threadDir)) this.threadStore?.setThreadSetupFailure(threadId, failure)
       this.setTurnPhase(threadId, 'failed', { error: failure.reason })
       this.noteSetupOutcome(threadId, options.runId, false, failure)
     } catch (recordError) {
       console.warn("a thread's setup failure could not be recorded", { threadId, error: recordError instanceof Error ? recordError.message : String(recordError) })
+    }
+  }
+
+  /** Whether the thread shows a failure whose message is kept for Retry (`SETUP_RETRY_FILE`). */
+  private keepsMessageForRetry(threadId: string, threadDir: string): boolean {
+    return Boolean(this.threadStore?.getThread(threadId)?.setupFailure?.retryable) && existsSync(join(threadDir, SETUP_RETRY_FILE))
+  }
+
+  /** A failure with nothing to retry (a scheduled run's) goes once its setup succeeds; a person's kept message stays. */
+  private clearUnretryableSetupFailure(threadId: string): void {
+    const failure = this.threadStore?.getThread(threadId)?.setupFailure
+    if (!failure || failure.retryable) return
+    try {
+      this.threadStore!.setThreadSetupFailure(threadId, undefined)
+    } catch (error) {
+      console.warn("a thread's setup failure could not be cleared", { threadId, error: error instanceof Error ? error.message : String(error) })
     }
   }
 
@@ -17238,6 +17271,8 @@ export class OrchestratorService extends EventEmitter {
     // Before recovery and provisioning read the folder synchronously: a pending macOS permission prompt
     // then holds only this turn, not the daemon. Turns from schedules, channels and restarts start here too.
     if (session.threadId !== '__unbound__') {
+      // A folder changed in Settings is the one waited for, not the one this session was loaded with.
+      this.refreshPrimaryCheckout(session)
       let waited = await this.waitForThreadFolders(
         session.threadId,
         [session.sharedWorkspace?.path, session.primaryCheckout?.path, this.threadProjectPath(session.threadId)],
@@ -17380,10 +17415,21 @@ export class OrchestratorService extends EventEmitter {
     } else if (session.primaryCheckout) {
       // A scheduled run on the project's own checkout: never a provisioned worktree, and never `null`,
       // so a tool that needs an owned workspace refuses instead of provisioning one.
+      const checkoutDir = this.resolveThreadDir(session.threadId)
+      // A checkout whose folder is gone (its drive unplugged) ends the turn here, saying so, before the provider starts.
+      // A scheduled occurrence keeps no copy for Retry: the job's next run is its retry.
+      try {
+        await assertProjectFolderPresent(session.primaryCheckout.path)
+      } catch (error) {
+        if (checkoutDir && !setupSignal.aborted && !this.lifecycle.signal.aborted) this.recordSetupFailure(session.threadId, checkoutDir, request, error, { runId: opts?.runId, retryable: !opts?.schedule && !reuseLastUser && !request.workflowInvocationId && !(typeof input !== 'string' && input.continuationOfRunId) })
+        throw error
+      }
+      // A scheduled run that got past the check leaves a person's message kept for Retry alone.
+      if (opts?.schedule) this.clearUnretryableSetupFailure(session.threadId)
+      else if (checkoutDir) this.clearSetupFailure(session.threadId, checkoutDir)
       let gitBacked = false
       try {
-        const threadDir = this.resolveThreadDir(session.threadId)
-        gitBacked = Boolean(threadDir && (await new ThreadWorkspaceManager(threadDir).resolveRepositoryAsync(session.primaryCheckout.path)).capability.gitBacked)
+        gitBacked = Boolean(checkoutDir && (await new ThreadWorkspaceManager(checkoutDir).resolveRepositoryAsync(session.primaryCheckout.path)).capability.gitBacked)
       } catch {
         // Not a repository the checkout code understands: the context says so.
       }
@@ -17398,6 +17444,8 @@ export class OrchestratorService extends EventEmitter {
         const threadDir = this.resolveThreadDir(session.threadId)
         if (projectPath && threadDir) {
           try {
+            // A project folder that is gone (its drive unplugged, or moved) is said plainly, not as a worktree or provider failure.
+            await assertProjectFolderPresent(projectPath)
             const pending = opts?.agent ? agentMessageWords(request.content, agentOriginOf(opts.agent)) : request.content
             const nameFrom = this.branchNameSource(session.threadId, session.messages, pending)
             // The workspace can be ready while the first input still waits for a snapshot or workflow admission.
@@ -17412,11 +17460,14 @@ export class OrchestratorService extends EventEmitter {
               .resolve(request.mode, 'main', setupSignal, session.executionLease ?? undefined, acceptedNameFrom, setupStep)
           } catch (error) {
             // Never a silent blank thread: the chat, the sidebar row and whoever sent it are told why (`Thread.setupFailure`).
-            if (!setupSignal.aborted && !this.lifecycle.signal.aborted) this.recordSetupFailure(session.threadId, threadDir, request, error, { runId: opts?.runId, retryable: !reuseLastUser && !request.workflowInvocationId && !(typeof input !== 'string' && input.continuationOfRunId) })
+            // A scheduled occurrence keeps no copy for Retry: the job's next run is its retry.
+            if (!setupSignal.aborted && !this.lifecycle.signal.aborted) this.recordSetupFailure(session.threadId, threadDir, request, error, { runId: opts?.runId, retryable: !opts?.schedule && !reuseLastUser && !request.workflowInvocationId && !(typeof input !== 'string' && input.continuationOfRunId) })
             throw error
           }
           session.projectCwd = session.workspace.projectPath
-          this.clearSetupFailure(session.threadId, threadDir)
+          // A scheduled run that got set up leaves a person's message kept for Retry alone.
+          if (opts?.schedule) this.clearUnretryableSetupFailure(session.threadId)
+          else this.clearSetupFailure(session.threadId, threadDir)
         } else {
           session.workspace = null
           session.projectCwd = projectPath ? resolveProjectWorkingDirectory(projectPath) : this.automationManagerCwd(session.threadId)
@@ -21136,7 +21187,11 @@ export class OrchestratorService extends EventEmitter {
     let workspaceRoot: string
     try {
       workspaceRoot = await this.scheduledAgentWorkspace(threadId)
+      this.clearUnretryableSetupFailure(threadId)
     } catch (error) {
+      // The thread shows why; the job's next run is its retry, so it keeps no copy.
+      const threadDir = error instanceof ProjectFolderMissingError ? this.resolveThreadDir(threadId) : undefined
+      if (threadDir) this.recordSetupFailure(threadId, threadDir, { content: prompt }, error, { retryable: false })
       return { text: '', silent: false, error: error instanceof Error ? error.message : String(error), threadId, transcriptWritten: true }
     }
     const runId = `schedule-agent:${ingress.jobId}:${uuidv4()}`
@@ -21170,6 +21225,10 @@ export class OrchestratorService extends EventEmitter {
       mkdirSync(scratch, { recursive: true })
       return scratch
     }
+    // A project folder that is gone (its drive unplugged, or moved) is said plainly before the agent starts, once its
+    // volume answers. A Stop of the thread ends the wait, and the agent does not start.
+    if (await this.waitForThreadFolders(threadId, [projectPath]) !== 'ready') throw new Error('Stopped')
+    await assertProjectFolderPresent(projectPath)
     if (this.threadStore?.getThread(threadId)?.workspaceBinding?.policy === 'primary') return resolveProjectWorkingDirectory(projectPath)
     const workspace = await new WorkspaceResolver(threadDir, threadId, projectPath, this.placementOf(threadId), this.restoreNotifier(threadId))
       .resolve('agent', 'main', this.lifecycle.signal, undefined, this.branchNameSource(threadId))
