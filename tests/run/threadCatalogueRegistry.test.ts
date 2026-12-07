@@ -154,6 +154,20 @@ describe('a thread\'s tool catalogue in the registry', () => {
     expect((await off.call('thread_create', both)).refusal?.message).toBe('Give the task once, as message (prompt is its older name).')
   })
 
+  it('a refusal the family page gives (a cursor it never gave) carries the schema too', async () => {
+    const { call } = await setup()
+    const wrapped = await call('use_tool', { tool: 'thread_list', arguments: { scope: 'family', cursor: 'not-a-cursor' } })
+    expect(wrapped.refusal?.refused.code).toBe('invalid_arguments')
+    expect(wrapped.refusal?.message).toMatch(/\. Arguments: \{"type":"object"/)
+    // So does the direct call of the hidden tool; off a catalogue turn the refusal is as before.
+    expect((await call('thread_list', { scope: 'family', cursor: 'not-a-cursor' })).refusal?.message).toBe(wrapped.refusal?.message)
+    fx!.dispose()
+    const off = await setup({ catalogue: false })
+    const plain = await off.call('thread_list', { scope: 'family', cursor: 'not-a-cursor' })
+    expect(plain.refusal?.refused.code).toBe('invalid_arguments')
+    expect(plain.refusal?.message).not.toMatch(/Arguments:/)
+  })
+
   it('an approval through use_tool names the tool it runs', async () => {
     const askApproval = vi.fn(async () => ({ permission: 'reject' }))
     const { call } = await setup({ askApproval })

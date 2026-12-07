@@ -777,18 +777,19 @@ export class ToolRegistry {
     const running = thread ?? (name === BOT_USE_TOOL && turn.bot?.catalogue === 'use_tool' ? this.botUseTool(called) : called)
     if ('refused' in running) return running.refused
     const { args, site } = running
-    const dispatched = await this.dispatch(running.name, running.tool, args, caller, site)
-    // A refusal of the tool a thread's `use_tool` named for its arguments keeps its code and text, and adds the schema.
-    // A direct call of a tool the catalogue turn hides (a model that remembers one) gets its schema the same way.
-    const schema = thread ? ('refused' in thread ? undefined : thread.schema) : this.hiddenToolSchema(calledAs, turn, threadId)
-    const outcome = withSchemaOnArgumentRefusal(dispatched, schema)
+    const outcome = await this.dispatch(running.name, running.tool, args, caller, site)
     // `thread_list scope: family` lists the family, with paging; called by its old name `list_subagents`, it returns
     // that tool's rows as it always did. A bot's own work list (`scope: bot_work`, `work_list`) is never paged here.
     const family = running.name === 'thread_list' && args.scope === 'family' && site.calledAs !== 'list_subagents' && !outcome.isError ? this.options.addresses?.family?.(caller.threadId) : undefined
     // `thread_read view: delegations` reads as the thread's other views do; under its old name `list_delegations`, it
     // returns that tool's bare list.
     const delegations = running.name === 'thread_read' && args.view === 'delegations' && site.calledAs !== 'list_delegations' && !outcome.isError
-    return this.reportingLacks(running.name, site, family ? familyPage(family, outcome, this.readableBy(caller, turn), caller.threadId, args) : delegations ? delegationsView(caller.threadId, outcome) : outcome)
+    const shaped = family ? familyPage(family, outcome, this.readableBy(caller, turn), caller.threadId, args) : delegations ? delegationsView(caller.threadId, outcome) : outcome
+    // A refusal of the tool a thread's `use_tool` named for its arguments keeps its code and text, and adds the schema;
+    // so does one of a tool the catalogue turn hides, called directly (a model that remembers one). Added last, so a
+    // refusal the shaping above gives (a family page's bad cursor) gets it too.
+    const schema = thread ? ('refused' in thread ? undefined : thread.schema) : this.hiddenToolSchema(calledAs, turn, threadId)
+    return this.reportingLacks(running.name, site, withSchemaOnArgumentRefusal(shaped, schema))
   }
 
   /**
