@@ -5,6 +5,7 @@ import { isBotLevel, type BotLevel } from '../../../shared/net/local'
 import type { PermissionMode } from '../../../shared/permissionMode'
 import type { NetIdentityService } from '../../net/identity/NetIdentityService'
 import type { BotDeviceAccessStore } from '../../bots/definitions/BotDeviceAccessStore'
+import { isListedComputer } from '../../../shared/net/listedComputer'
 
 /**
  * The owner's other devices on the account now: every node of the signed roster that is not revoked, but this one.
@@ -13,6 +14,29 @@ import type { BotDeviceAccessStore } from '../../bots/definitions/BotDeviceAcces
 export function accountDevices(
   identity: Pick<NetIdentityService, 'self' | 'pinnedRootKey' | 'roster' | 'verifySigned'>
 ): NodeId[] | undefined {
+  return accountDelegations(identity)?.map((node) => node.subject)
+}
+
+/**
+ * The phones among `accountDevices`: what the authority recorded as a phone, or, where nothing is recorded (on every
+ * computer but the authority), a device not given "Works on threads", which only computers are (`isListedComputer`).
+ */
+export function accountPhones(
+  identity: Pick<NetIdentityService, 'self' | 'pinnedRootKey' | 'roster' | 'verifySigned'>,
+  kind: (node: NodeId) => 'computer' | 'phone' | undefined
+): NodeId[] | undefined {
+  try {
+    return accountDelegations(identity)
+      ?.filter((node) => !isListedComputer(kind(node.subject), node.caps))
+      .map((node) => node.subject)
+  } catch {
+    return undefined
+  }
+}
+
+function accountDelegations(
+  identity: Pick<NetIdentityService, 'self' | 'pinnedRootKey' | 'roster' | 'verifySigned'>
+): NodeDelegation[] | undefined {
   try {
     const self = identity.self()
     const root = self && identity.pinnedRootKey(self.user)
@@ -25,9 +49,9 @@ export function accountDevices(
       const old = current.get(node.subject)
       if (!old || node.keyEpoch > old.keyEpoch || (node.keyEpoch === old.keyEpoch && node.issuedAt > old.issuedAt)) current.set(node.subject, node)
     }
-    return [...current.values()]
-      .filter((node) => node.subject !== self.node && !roster.revoked.some((row) => row.subject === node.subject && row.throughKeyEpoch >= node.keyEpoch))
-      .map((node) => node.subject)
+    return [...current.values()].filter(
+      (node) => node.subject !== self.node && !roster.revoked.some((row) => row.subject === node.subject && row.throughKeyEpoch >= node.keyEpoch)
+    )
   } catch {
     return undefined
   }
