@@ -1,4 +1,4 @@
-import { BOT_CATALOGUE, BOT_CATALOGUE_TOOL, BOT_USE_TOOL, botCatalogueGroup, botCatalogueLine } from '../../../../shared/bots/personal/catalogue'
+import { BOT_CATALOGUE, BOT_CATALOGUE_TOOL, BOT_USE_TOOL, botCatalogueGroup, botCatalogueGroups, botCatalogueLine } from '../../../../shared/bots/personal/catalogue'
 import { BOT_COMPUTER_PERMISSION } from '../../../../shared/bots/personal/manifest'
 import { COMPUTER_TOOL_NAMES, COMPUTER_USE_REQUEST_TOOL, COMPUTER_USE_TOOL } from '../../../../shared/computerUse'
 import type { MousseTool, ToolCallContext } from './types'
@@ -35,10 +35,12 @@ const USE_TOOL_SCHEMA = {
 /** A group's entry as the turn reads it: its guidance, how to call its tools here, and each tool it holds. */
 function entry(groupId: unknown, ctx: ToolCallContext, registry: () => ToolRegistry): string {
   const bot = ctx.turn.bot
-  const group = typeof groupId === 'string' ? botCatalogueGroup(groupId.trim()) : undefined
+  // A compact turn's groups also hold the core tools it does not declare (`botCatalogueGroups`).
+  const profile = bot?.promptProfile ?? 'full'
+  const group = typeof groupId === 'string' ? botCatalogueGroup(groupId.trim(), profile) : undefined
   if (!group) {
     const asked = typeof groupId === 'string' && groupId.trim() ? `There is no group named ${groupId.trim()}. ` : ''
-    return `${asked}The groups:\n${BOT_CATALOGUE.map(botCatalogueLine).join('\n')}`
+    return `${asked}The groups:\n${botCatalogueGroups(profile).map(botCatalogueLine).join('\n')}`
   }
   const held = registry().catalogued(ctx.caller.threadId, ctx.turn, group.tools)
   const missing = group.tools.filter((name) => !held.some((tool) => tool.name === name))

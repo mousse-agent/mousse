@@ -18,7 +18,7 @@ import { createBotAuthority } from '../../src/mms/bots/authority/botAuthority'
 import { botManifestDigest, compileBotThread, type CompileInput } from '../../src/mms/bots/grants/compile'
 import { AppToolTurns, createAppToolRegistry, type AppToolHost, type AppToolTurn, type BotAppToolDeps, type JsonSchema, type McpCallRequest } from '../../src/mms/run/mcp/appTools'
 import { botCompactTool } from '../../src/mms/run/mcp/appTools/botCompactSchemas'
-import { BOT_COMPACT_AUTO_FOR_LOCAL, botPromptProfile } from '../../src/shared/bots/personal/catalogue'
+import { BOT_COMPACT_AUTO_FOR_LOCAL, botCoreTool, botPromptProfile } from '../../src/shared/bots/personal/catalogue'
 import { BOT_THREADS_PERMISSION, botStarterManifest } from '../../src/shared/bots/personal/manifest'
 import { NO_FILE_SCOPE } from '../../src/mms/bots/files/BotFileAccess'
 import { appTurn, fakeAppToolHost } from '../run/appToolsFixture'
@@ -131,8 +131,8 @@ describe('slim declarations', () => {
   it.each([false, true])('accept everything the full ones do, and no more is required (wide powers: %s)', async (wide) => {
     const full = new Map((await world({ wide })).declared().map((tool) => [tool.name, tool]))
     const slim = (await world({ wide, compact: true })).declared()
-    // Compact declares the same tools, nothing it does not hold.
-    expect(slim.map((tool) => tool.name)).toEqual([...full.keys()])
+    // Compact declares its smaller core set of the tools full declares (`BOT_COMPACT_CORE_TOOLS`), nothing it does not hold.
+    expect(slim.map((tool) => tool.name)).toEqual([...full.keys()].filter((name) => botCoreTool(name, 'compact')))
     for (const tool of slim.filter((one) => botCompactTool(one.name))) {
       const fullSchema = full.get(tool.name)!.inputSchema as { properties: Record<string, Record<string, unknown>>; required?: string[] }
       const schema = tool.inputSchema as { properties: Record<string, Record<string, unknown>>; required?: string[] }
@@ -292,9 +292,14 @@ describe('slim descriptions keep their variant\'s rules', () => {
     expect(text).not.toContain('Before you report')
   })
 
-  it('thread_send to the owner\'s threads keeps queue and says a send joins a running turn by default', async () => {
-    const send = (await world({ wide: true, compact: true })).declared().find((tool) => tool.name === 'thread_send')!
-    expect(send.inputSchema).toHaveProperty('properties.queue.type', 'boolean')
-    expect(send.description).toContain('queue: true waits behind it')
+  // That its declaration is the same with or without the owner's threads is botLocalHello.test.ts's.
+  it('thread_send to the owner\'s threads points to its full declaration, and a direct send with queue passes Pi\'s check and the full one', async () => {
+    const wide = await world({ wide: true, compact: true })
+    const send = wide.declared().find((tool) => tool.name === 'thread_send')!
+    expect(send.description).toContain('tool_catalogue {"tool": "thread_send"}')
+    const args = { threadId: 't1', content: 'Use the open tab.', queue: true }
+    expect(passes(send.inputSchema, 'thread_send', args)).toBe(true)
+    const gate = wide.registry.resolveCall('thread_send', args, wide.at)
+    expect('refused' in gate ? gate.refused.text : '').not.toContain('invalid_arguments')
   })
 })

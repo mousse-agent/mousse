@@ -46,11 +46,13 @@ const body = (request: RecordedRequest) => JSON.parse(request.body) as Body
 const toolNames = (request: RecordedRequest) => (body(request).tools ?? []).map((tool) => tool.function.name)
 const toolResults = (request: RecordedRequest) => body(request).messages.filter((message) => message.role === 'tool').map((message) => String(message.content))
 
-async function world() {
+/** compact: the chat lane (wake is the chat's) on the compact prompt profile. */
+async function world(opts: { compact?: boolean } = {}) {
   fx = delegationFixture()
   const runId = (await fx.runningRun(THREAD)).runId
   const fake = fakeAppToolHost({ botRole: () => 'activation' } as Partial<AppToolHost>)
-  const deps = { host: { activationOf: () => ({ botId: 'b1', activationId: 'act-1', lane: 'chat' }), rows: () => ({}) }, models: { pickable: async () => [{ instanceId: 'pi:mock', entry: 'Mock', model: 'mock-model', label: 'Mock Model', efforts: [] }] }, activity: { onAppResult: () => undefined, onAllowed: () => undefined, drain: () => [] } } as unknown as BotAppToolDeps
+  const wakes: Array<Record<string, unknown>> = []
+  const deps = { host: { activationOf: () => ({ botId: 'b1', activationId: 'act-1', lane: 'chat' }), rows: () => ({}), wakes: { add: async (_bot: string, _activation: string, wake: Record<string, unknown>) => (wakes.push(wake), { wakeId: `w${wakes.length}`, dueAt: String(wake.dueAt) }) } }, models: { pickable: async () => [{ instanceId: 'pi:mock', entry: 'Mock', model: 'mock-model', label: 'Mock Model', efforts: [] }] }, activity: { onAppResult: () => undefined, onAllowed: () => undefined, drain: () => [] } } as unknown as BotAppToolDeps
   const { registry, turns } = appToolRegistry(fx.engine, fake.host, { bots: () => deps, botMemory: () => undefined })
   const asPi = (tool: { name: string; description: string; inputSchema: Record<string, unknown>; class: PiMousseTool['class']; hidden?: true }): PiMousseTool => ({
     name: tool.name, description: tool.description, inputSchema: piModelSchema(tool.inputSchema), class: tool.class, ...(tool.hidden ? { hidden: true as const } : {})
@@ -65,7 +67,7 @@ async function world() {
   const starter = botStarterManifest()
   const compiled = compileBotThread({
     grant: starter, digest: botManifestDigest(starter), thread: {}, scratch: botScratch, profileHome: scratch,
-    nativeNames: (tools) => ({ ok: true, names: [...tools] }), remaining: { deadlineMs: 600_000 }, botTools: JOB
+    nativeNames: (tools) => ({ ok: true, names: [...tools] }), remaining: { deadlineMs: 600_000 }, botTools: { ...JOB, ...(opts.compact ? { frontDesk: true, subagents: false, promptProfile: 'compact' as const } : {}) }
   })
   if (!compiled.ok) throw new Error(compiled.error.message)
   const authority = createBotAuthority({
@@ -107,7 +109,7 @@ async function world() {
     const outcome = await engine.startTurn(h.input, h.sink, h.ctl, h.host).then((result) => ({ result }), (error: unknown) => ({ error }))
     return { ...outcome, requests: recorder.requests.slice(before), events: h.events }
   }
-  return { turn, registry, runId }
+  return { turn, registry, runId, wakes }
 }
 
 describe("a bot's tool catalogue on Pi (real pinned Pi child)", () => {
@@ -144,4 +146,33 @@ describe("a bot's tool catalogue on Pi (real pinned Pi child)", () => {
     expect(titles).toContain('Tool model_list')
     expect(titles).not.toContain('Tool use_tool')
   }, 120_000)
+
+  // The compact profile (`BotPromptProfile`) declares a smaller core set: wake is not declared, yet the bot still reaches
+  // it both ways, and nothing it looks up or calls changes what a request declares or its instructions.
+  it('on a compact turn, wake is undeclared yet runs directly and through tool_catalogue then use_tool, with every request the same', async () => {
+    const { turn, wakes } = await world({ compact: true })
+    const { result, requests } = await turn([
+      { tool: { name: 'wake', args: { inMinutes: 30, brief: 'Check the build.' } } },
+      { tool: { name: 'tool_catalogue', args: { group: 'reminders' } } },
+      { tool: { name: 'use_tool', args: { tool: 'wake', arguments: { inMinutes: 60, brief: 'Check the build again.' } } } },
+      { text: 'done' }
+    ] as Step[])
+    expect(result).toMatchObject({ text: 'done' })
+    expect(requests).toHaveLength(4)
+    expect(toolNames(requests[0]!)).not.toContain('wake')
+    const ran = (request: RecordedRequest) => toolResults(request).at(-1)!
+    // The direct call ran: neither Pi nor the gate refused it.
+    expect(ran(requests[1]!)).not.toMatch(/no tool named|not found|invalid_arguments|isError/i)
+    // The group's entry gives wake with its full schema.
+    expect(ran(requests[2]!)).toMatch(/^## wake$/m)
+    expect(ran(requests[2]!)).toContain('"pr"')
+    expect(ran(requests[3]!)).not.toMatch(/no tool named|not found|invalid_arguments/i)
+    expect(wakes.map((wake) => wake.brief)).toEqual(['Check the build.', 'Check the build again.'])
+    const system = (request: RecordedRequest) => JSON.stringify(body(request).messages.filter((message) => message.role === 'system'))
+    for (const request of requests.slice(1)) {
+      expect(JSON.stringify(body(request).tools)).toBe(JSON.stringify(body(requests[0]!).tools))
+      expect(system(request)).toBe(system(requests[0]!))
+    }
+  }, 120_000)
 })
+

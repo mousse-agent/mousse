@@ -8,7 +8,7 @@ import type { ApprovalTag } from '../../../orchestrator/UserQuestionService'
 import type { AgentToolAccess } from '../../../agents/WorkspaceAccessPolicy'
 import { authorizeDefinitionCall, definitionRefusal, definitionToolGranted, takeAuthorizedCall, withoutTransportFields } from '../../../agentDefinitions/definitionGate'
 import { botMayBeOffered } from '../../../../shared/bots/personal/manifest'
-import { BOT_CATALOGUE_TOOL, BOT_USE_TOOL, botCatalogueGroupOf, botCatalogueIndex, botCoreTool } from '../../../../shared/bots/personal/catalogue'
+import { BOT_CATALOGUE_TOOL, BOT_USE_TOOL, botCatalogueGroupOf, botCatalogueIndex, botCoreTool, type BotPromptProfile } from '../../../../shared/bots/personal/catalogue'
 import { botAppToolRefusal } from '../../../../shared/bots/personal/walls'
 import { useToolArguments } from '../../../../shared/cuaActivity'
 import { validateToolArguments } from '@earendil-works/pi-ai'
@@ -251,11 +251,11 @@ export const PI_BOT_USE_TOOL_SCHEMA = {
 } as const
 
 /** A bot's answer to a name it holds no tool by: the closest names it holds, then its groups (less the switched-off). */
-function botUnknownToolAnswer(name: string, held: readonly string[], off: ReadonlySet<string>): string {
+function botUnknownToolAnswer(name: string, held: readonly string[], off: ReadonlySet<string>, profile: BotPromptProfile = 'full'): string {
   const closest = closestNames(name, held)
   return [
     `You have no tool named ${name}.${closest.length ? ` The closest: ${closest.join(', ')}.` : ''} Read a group with ${BOT_CATALOGUE_TOOL} {"group": "<id>"} to see its tools.`,
-    botCatalogueIndex(off)
+    botCatalogueIndex(off, profile)
   ].join('\n')
 }
 
@@ -678,7 +678,8 @@ export class ToolRegistry {
         const slim = compact ? compactDeclaration(full, (name) => turn.bot.appTools.has(name)) : undefined
         return slim ? { ...full, ...slim } : full
       }
-      const core = listed.map(declare)
+      // A compact turn declares only its smaller core set (`BOT_COMPACT_CORE_TOOLS`): the rest it holds are registered hidden.
+      const core = (compact ? listed.filter((tool) => botCoreTool(isBotVariant(tool.name) ? canonicalToolName(tool.name) : tool.name, 'compact')) : listed).map(declare)
       const declared = new Set(core.map((tool) => tool.name))
       return [...core, ...this.botHeld(turn).filter((tool) => !declared.has(tool.name)).map((tool) => ({ ...plain(tool), inputSchema: piFacingSchema(tool.inputSchema), hidden: true as const }))]
     }
@@ -783,7 +784,10 @@ export class ToolRegistry {
    */
   usableNow(turn: AppToolTurn): string[] {
     const inputs = { readOnly: this.options.readOnlyThread?.(turn.threadId) === true, rootedInWebhook: () => this.options.rootedInWebhook?.(turn.runId) === true }
-    return this.listForThread(turn.threadId, turn.runId).filter((tool) => heldBeforeArguments(tool, turn, inputs)).map((tool) => tool.name)
+    const listed = this.listForThread(turn.threadId, turn.runId).filter((tool) => heldBeforeArguments(tool, turn, inputs)).map((tool) => tool.name)
+    // A compact bot turn names only the tools it declares (`BOT_COMPACT_CORE_TOOLS`); the rest are in its groups.
+    if (turn.bot?.promptProfile !== 'compact' || !piBotCatalogueTurn(turn)) return listed
+    return listed.filter((name) => botCoreTool(isBotVariant(name) ? canonicalToolName(name) : name, 'compact'))
   }
 
   /**
@@ -948,7 +952,7 @@ export class ToolRegistry {
   /** A bot's answer to a tool name it holds nothing by (`botUnknownToolAnswer`): its held tools, its MCP tools, its groups. */
   private botUnknownTool(name: string, turn: AppToolTurn): string {
     const held = [...this.botHeld(turn).map((tool) => tool.name), ...(turn.bot?.mcpTools ?? []).map((tool) => tool.providerName)]
-    return botUnknownToolAnswer(name, held, turn.bot?.catalogueOff?.() ?? new Set())
+    return botUnknownToolAnswer(name, held, turn.bot?.catalogueOff?.() ?? new Set(), turn.bot?.promptProfile)
   }
 
   /**
@@ -1032,7 +1036,7 @@ export class ToolRegistry {
     // A bot's catalogue turn on Pi: a tool it holds now, never one without its grant or switched off.
     if (piBotCatalogueTurn(turn, threadId)) {
       const name = canonicalToolName(calledAs)
-      const held = botCoreTool(name) && !this.slimOnTurn(name, turn) ? undefined : this.botHeld(turn).find((tool) => tool.name === name)
+      const held = botCoreTool(name, turn.bot.promptProfile) && !this.slimOnTurn(name, turn) ? undefined : this.botHeld(turn).find((tool) => tool.name === name)
       return held ? piFacingSchema(held.inputSchema) : undefined
     }
     if (!threadCatalogueTurn(turn, threadId)) return undefined
@@ -1129,7 +1133,7 @@ export class ToolRegistry {
    */
   private botCatalogueAnswer(name: string, kind: 'unknown' | 'arguments', turn: AppToolTurn): string | undefined {
     if (kind === 'unknown') return this.botUnknownTool(name, turn)
-    if (botCoreTool(name) && !this.slimOnTurn(name, turn)) return undefined
+    if (botCoreTool(name, turn.bot?.promptProfile) && !this.slimOnTurn(name, turn)) return undefined
     const tool = this.botHeld(turn).find((held) => held.name === name)
     if (tool) return `The arguments do not match ${name}'s schema. ${argumentsLine(piFacingSchema(tool.inputSchema))}`
     const mcp = turn.bot?.mcpTools?.find((held) => held.providerName === name)

@@ -1,0 +1,98 @@
+/**
+ * A bot's hello on a local model (`BotPromptProfile` `compact`): the tools a catalogue turn on Pi declares. The claim: a
+ * compact turn declares only `BOT_COMPACT_CORE_TOOLS`, slim, in under 8,500 characters on each lane, and the same bytes
+ * whatever the bot's grant (a starter bot, or one holding every power), so a grant change never changes its declared
+ * tools; every tool a bot can hold is still a declared tool or in a catalogue group, on either profile.
+ *
+ * Inputs: the lane (chat, run) × the grant (starter, every power) × the profile (full, compact).
+ */
+import { afterEach, describe, expect, it } from 'vitest'
+import { createBotAuthority } from '../../src/mms/bots/authority/botAuthority'
+import { botManifestDigest, compileBotThread, type CompileInput } from '../../src/mms/bots/grants/compile'
+import { NO_FILE_SCOPE } from '../../src/mms/bots/files/BotFileAccess'
+import { createAppToolRegistry, AppToolTurns, type AppToolHost, type AppToolTurn, type BotAppToolDeps } from '../../src/mms/run/mcp/appTools'
+import { BOT_COMPACT_CORE_TOOLS, botCatalogueGroups, botCoreTool, type BotPromptProfile } from '../../src/shared/bots/personal/catalogue'
+import { botStarterManifest } from '../../src/shared/bots/personal/manifest'
+import { appTurn, fakeAppToolHost } from '../run/appToolsFixture'
+import { delegationFixture, type DelegationFixture } from '../run/delegationFixture'
+
+const THREAD = 'bot-local'
+const CEILING = 8_500
+
+const fixtures: DelegationFixture[] = []
+afterEach(() => {
+  for (const fx of fixtures.splice(0)) fx.dispose()
+})
+
+const starter = botStarterManifest()
+const EVERYTHING = { ...starter, tools: [...starter.tools, 'shell'], appTools: [...starter.appTools, 'browser', 'threads', 'profiler', 'themes', 'schedules', 'secrets', 'quick_actions'] }
+
+/** A main turn's powers on `lane`, as `botHelloCeiling.test.ts` gives them. */
+const powers = (lane: 'chat' | 'run'): CompileInput['botTools'] => ({
+  workWaiting: lane === 'run', escalate: true, consult: false, memory: true, scheduled: false, frontDesk: lane === 'chat', watcherStart: lane === 'chat',
+  threads: 'all', profiler: true, themes: true, owner: true, images: true, applets: true, subagents: lane === 'run', questions: true, cards: true, bots: true, catalogue: 'use_tool'
+})
+
+async function turnTools(lane: 'chat' | 'run', grant: typeof starter, profile: BotPromptProfile) {
+  const compiled = compileBotThread({
+    grant, digest: botManifestDigest(grant), thread: {}, scratch: '/tmp/bot-scratch', profileHome: '/tmp/bot-home',
+    nativeNames: (tools) => ({ ok: true, names: [...tools] }), remaining: { deadlineMs: 600_000 },
+    botTools: { ...powers(lane), ...(profile === 'compact' ? { promptProfile: 'compact' as const } : {}) }
+  })
+  if (!compiled.ok) throw new Error(compiled.error.message)
+  const fx = delegationFixture()
+  fixtures.push(fx)
+  const { runId } = await fx.runningRun(THREAD)
+  const turns = new AppToolTurns()
+  const deps = { host: { activationOf: () => ({ botId: 'b1', activationId: 'act-1', lane }) }, activity: { onAppResult: () => undefined, onAllowed: () => undefined, drain: () => [] } } as unknown as BotAppToolDeps
+  const { registry } = createAppToolRegistry({ host: fakeAppToolHost({ botRole: () => 'activation' } as Partial<AppToolHost>).host, engine: fx.engine, turns, bots: () => deps, botMemory: () => undefined, options: { userMcp: {} as never } })
+  const authority = createBotAuthority({
+    files: NO_FILE_SCOPE, activationId: 'act-1', role: 'activation', permissions: compiled.permissions, waiting: () => false,
+    counters: { charge: () => ({ ok: true, count: 1 }) }, time: { deadline: () => 0, signal: new AbortController().signal }, spend: null
+  })
+  const turn = appTurn({ threadId: THREAD, runId, turnToken: 'turn-1', bot: { ...authority }, approvals: 'never', piTools: true as const }) as AppToolTurn
+  turns.register(turn)
+  const all = registry.listForTurn(THREAD, runId)
+  const declared = all.filter((tool) => !tool.hidden).map(({ name, description, inputSchema }) => ({ name, description, inputSchema }))
+  return { usable: registry.usableNow(turn), all, declared, json: JSON.stringify(declared), chars: declared.reduce((sum, tool) => sum + tool.name.length + tool.description.length + JSON.stringify(tool.inputSchema).length, 0) }
+}
+
+describe('a bot\'s hello on a local model (compact profile)', () => {
+  it.each(['chat', 'run'] as const)('on the %s lane, declares only the compact core set, under the ceiling, the same for a starter bot and one with every power', async (lane) => {
+    const few = await turnTools(lane, starter, 'compact')
+    const every = await turnTools(lane, EVERYTHING, 'compact')
+    for (const { declared } of [few, every]) expect(declared.map((tool) => tool.name).filter((name) => !BOT_COMPACT_CORE_TOOLS.includes(name))).toEqual([])
+    expect(every.chars).toBeLessThanOrEqual(CEILING)
+    expect(few.chars).toBeLessThanOrEqual(CEILING)
+    // The grant changes what the bot holds, never what its requests declare.
+    expect(every.json).toBe(few.json)
+    // ...while the wide grant does hold more, registered hidden.
+    expect(every.all.length).toBeGreaterThan(few.all.length)
+  })
+
+  it.each(['full', 'compact'] as const)('with the %s profile, every tool a bot holds is declared or in a catalogue group', async (profile) => {
+    for (const lane of ['chat', 'run'] as const) {
+      for (const grant of [starter, EVERYTHING]) {
+        const { all } = await turnTools(lane, grant, profile)
+        const groups = botCatalogueGroups(profile)
+        const homeless = all.map((tool) => tool.name).filter((name) => !botCoreTool(name, profile) && !groups.some((group) => group.tools.includes(name)))
+        expect(homeless, `${lane} ${grant === starter ? 'starter' : 'everything'}`).toEqual([])
+      }
+    }
+  })
+
+  it('the six tools the compact profile defers are each in a group, and still held as hidden tools', async () => {
+    const { all } = await turnTools('chat', EVERYTHING, 'compact')
+    for (const name of ['wake', 'show_card', 'item_save', 'save_owner_name', 'thread_read', 'thread_archive']) {
+      expect(botCoreTool(name, 'compact'), name).toBe(false)
+      expect(botCatalogueGroups('compact').some((group) => group.tools.includes(name)), name).toBe(true)
+      expect(all.find((tool) => tool.name === name), name).toMatchObject({ hidden: true })
+    }
+  })
+
+  it('the turn\'s line of usable tools names only what it declares on a compact turn, and every held tool on a full one', async () => {
+    const compact = await turnTools('chat', EVERYTHING, 'compact')
+    expect(compact.usable.filter((name) => !BOT_COMPACT_CORE_TOOLS.includes(name))).toEqual([])
+    expect((await turnTools('chat', EVERYTHING, 'full')).usable).toEqual(expect.arrayContaining(['wake', 'thread_read', 'save_owner_name']))
+  })
+})
