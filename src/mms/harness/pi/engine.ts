@@ -152,6 +152,21 @@ function catalogueTurn(turn: PiTurn): boolean {
 }
 
 /**
+ * Whether a turn is a personal bot's catalogue turn (docs/plans/bot-context.md §15): its catalogued tools are registered
+ * hidden, its `use_tool` is judged as the tool it names and shown by that name, as on a thread's catalogue turn. Its
+ * grant checks, its budget and its texts stay a bot's own.
+ */
+function piBotCatalogueTurn(turn: PiTurn): boolean {
+  const bot = turn.host.bot
+  return Boolean(bot && !turn.host.definition && bot.catalogue === 'use_tool')
+}
+
+/** Whether a turn hides catalogued tools behind `use_tool`: a thread's catalogue turn or a bot's (`piBotCatalogueTurn`). */
+function hidesCatalogue(turn: PiTurn): boolean {
+  return catalogueTurn(turn) || piBotCatalogueTurn(turn)
+}
+
+/**
  * A catalogue turn's preamble with the person's MCP servers added to its line of tools (`mcpServersLine`), from the
  * user MCP tools the turn registered with Pi. Unchanged without them, or without the line.
  */
@@ -1381,7 +1396,7 @@ export class PiRpcEngine implements ProviderAdapter {
     // A `Chat only` local model runs with no tool at all, Pi's own included.
     const { chatOnly } = turn
     // A catalogue turn's catalogued tools are registered hidden: active and callable, never declared.
-    const catalogue = !chatOnly && catalogueTurn(turn)
+    const catalogue = !chatOnly && hidesCatalogue(turn)
     const tools: PiTurnTool[] = chatOnly ? [] : turn.tools.map((tool) => ({ name: tool.name, description: tool.description, parameters: tool.inputSchema, class: tool.class, ...(catalogue && tool.hidden ? { hidden: true as const } : {}) }))
     // An agent definition's system prompt (with its granted skills, as the loop sends them) replaces
     // Pi's as written: none of Mousse's chat instructions (orchestration, applets) is added.
@@ -1413,9 +1428,12 @@ export class PiRpcEngine implements ProviderAdapter {
    */
   private chargeRefused(thread: PiThreadProcess, request: PiChargeRequest): PiChargeResponse {
     const turn = thread.turn
-    if (!turn || turn.attemptToken !== request.attemptToken || !catalogueTurn(turn)) return {}
-    const counted = turn.host.budget?.toolCall() ?? { ok: true }
-    if (!counted.ok) turn.refusal ??= BUDGET_EXHAUSTED
+    if (!turn || turn.attemptToken !== request.attemptToken || !hidesCatalogue(turn)) return {}
+    // A bot's turn keeps its own budget rules: only a call its gate saw is charged.
+    if (catalogueTurn(turn)) {
+      const counted = turn.host.budget?.toolCall() ?? { ok: true }
+      if (!counted.ok) turn.refusal ??= BUDGET_EXHAUSTED
+    }
     const error = typeof request.error === 'string' ? request.error : ''
     const kind = /^Tool \S+ not found$/.test(error) ? 'unknown' : /^(?:Validation failed for tool|Invalid arguments for tool)/.test(error) ? 'arguments' : undefined
     const rewrite = kind ? turn.host.tools.catalogueAnswer?.(String(request.toolName), kind) : undefined
@@ -1531,8 +1549,15 @@ export class PiRpcEngine implements ProviderAdapter {
     if (app && 'refused' in app) return { allow: false, reason: app.refused.text }
     // A catalogue turn's `use_tool` is judged as the tool it names (`resolveCall` unwrapped it): that tool must be one the
     // turn offers (hidden tools are active), and its class decides the writer barrier and whether the call quiesces first.
-    const inner = catalogue && app?.via ? app.name : undefined
-    if (inner !== undefined && !turn.active.has(inner)) return refuse('unavailable', `${GATE_REFUSALS.denied}: ${inner} is not available in this turn`)
+    const inner = (catalogue || piBotCatalogueTurn(turn)) && app?.via ? app.name : undefined
+    // A bot's owner MCP tool reached through `use_tool` need not be registered (a chat lists none): its grant decides below.
+    const innerMcp = inner !== undefined && turn.host.bot?.mcpTools?.some((tool) => tool.providerName === inner)
+    if (inner !== undefined && !innerMcp && !turn.active.has(inner)) {
+      // A bot's tool it does not hold is not registered: it gets its grant's reason (how to ask for it), never its schema.
+      const why = turn.host.bot && app && !('refused' in app) ? botAppToolRefusal(turn.host.bot, app.variant, withoutTransportFields(app.args)) : undefined
+      if (why) return refuse('not_granted', why)
+      return refuse('unavailable', `${GATE_REFUSALS.denied}: ${inner} is not available in this turn`)
+    }
     const kind = turn.classes.get(inner ?? request.toolName) ?? 'mutation'
     // An app or MCP tool is approved as the registry will run it: without transport fields.
     if (definition && !builtin) input = withoutTransportFields(app?.args ?? request.input)
@@ -1567,8 +1592,8 @@ export class PiRpcEngine implements ProviderAdapter {
     // (the registry checks it again when it runs), so a refused call never costs a tool call. An MCP tool is checked as
     // the grant holds it (server and tool), as Claude Code's gate checks a relayed one.
     if (bot && !builtin) {
-      const args = withoutTransportFields(request.input)
-      const mcp = bot.mcpTools?.find((tool) => tool.providerName === request.toolName)
+      const args = withoutTransportFields(inner !== undefined && app ? app.args : request.input)
+      const mcp = bot.mcpTools?.find((tool) => tool.providerName === (inner ?? request.toolName))
       if (mcp) {
         const decided = bot.check({ kind: 'mcp', server: mcp.server, tool: mcp.tool, serverName: mcp.serverName, args })
         if (!decided.ok) return refuse('not_granted', checkMessage(decided))
@@ -2563,9 +2588,9 @@ export class PiRpcEngine implements ProviderAdapter {
           kind: open?.mousse ? 'mcp_tool_call' : 'build_tool_result',
           phase: 'complete',
           callId,
-          title: `Tool ${(catalogueTurn(turn) ? open?.useToolTarget : undefined) ?? name}`,
+          title: `Tool ${(hidesCatalogue(turn) ? open?.useToolTarget : undefined) ?? name}`,
           summary: failed ? 'The tool returned an error.' : 'The tool returned successfully.',
-          details: [`Tool: ${(catalogueTurn(turn) ? open?.useToolTarget : undefined) ?? name}`],
+          details: [`Tool: ${(hidesCatalogue(turn) ? open?.useToolTarget : undefined) ?? name}`],
           response: textOf(event.result).slice(0, 4000)
         }, { toolName: name, ...(open?.useToolTarget ? { useToolTarget: open.useToolTarget } : {}), ...(failed ? { status: 'failed' } : {}) }))
         if (!failed && (name === 'edit' || name === 'write')) {
@@ -2723,7 +2748,7 @@ export class PiRpcEngine implements ProviderAdapter {
     // A note that came before this call keeps its own row, above it; the next one starts below.
     turn.reply.break()
     // A catalogue turn's `use_tool` call shows as the tool it runs (rule 1); the guard still reads it as `use_tool`.
-    const shown = (catalogueTurn(turn) ? useToolTarget : undefined) ?? name
+    const shown = (hidesCatalogue(turn) ? useToolTarget : undefined) ?? name
     turn.sink.tool(toolRowsOf(turn).apply({
       kind: mousse ? 'mcp_tool_call' : 'build_tool_call',
       phase: 'start',

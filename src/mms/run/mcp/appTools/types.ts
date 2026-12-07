@@ -182,6 +182,12 @@ export interface AppToolTurn {
    * `tool_catalogue` and `use_tool`, and its session text is the catalogue's. Named apart from a bot's `bot.catalogue`.
    */
   threadCatalogue?: true
+  /**
+   * The turn runs on a Pi connection, which takes its tools per turn (`ToolRegistry.listForTurn`) and checks and repairs
+   * their arguments itself. A bot's catalogue turn there (`piBotCatalogueTurn`) registers its catalogued tools hidden and
+   * repairs `use_tool` arguments as Pi does.
+   */
+  piTools?: true
   /** The turn's model takes images in tool results (`toolImages`): an MCP result's images reach it, within limits. */
   toolImages?: boolean
   /**

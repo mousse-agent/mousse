@@ -272,8 +272,9 @@ const POWER_NOTES: Readonly<Record<'shell' | 'browser' | 'mcp' | 'threads' | 'co
 }
 
 /** The catalogue groups a bot is not told of while the owner has them switched off for it. */
-function catalogueWithout(off?: BotSwitchedOff): ReadonlySet<string> {
-  return new Set([...(off?.browser ? ['browser'] : []), ...(off?.threads ? ['threads'] : []), ...(off?.computer ? ['computer'] : []), ...(off?.mcp ? ['mcp'] : []), ...(off?.skills ? ['skills'] : []), ...(off?.automation ? ['automation'] : [])])
+/** The catalogue groups a bot's switched-off powers leave out of its index. */
+export function catalogueWithout(off?: BotSwitchedOff): ReadonlySet<string> {
+  return new Set([...(off?.browser ? ['browser'] : []), ...(off?.threads ? ['threads'] : []), ...(off?.computer ? ['computer'] : []), ...(off?.mcp ? ['mcp'] : []), ...(off?.skills ? ['skills'] : []), ...(off?.automation ? ['automation'] : []), ...(off?.shell ? ['commands'] : [])])
 }
 
 /** The heading of `botPowerNotes`' block. */

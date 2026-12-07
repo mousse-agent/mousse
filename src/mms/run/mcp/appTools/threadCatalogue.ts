@@ -377,7 +377,7 @@ export function unknownToolAnswer(name: string, known: readonly string[]): strin
 }
 
 /** Up to three of `names` closest to `name`: sharing a word of it first, then by edit distance. */
-function closestNames(name: string, names: readonly string[]): string[] {
+export function closestNames(name: string, names: readonly string[]): string[] {
   const wanted = name.toLowerCase()
   const words = wanted.split(/[^a-z0-9]+/).filter((word) => word.length > 2)
   const score = (candidate: string) => {
