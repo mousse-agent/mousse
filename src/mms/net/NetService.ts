@@ -5238,17 +5238,21 @@ export class NetService {
       this.nodeKindsAgain = true
       return this.nodeKindsAsk
     }
-    const asking = async (): Promise<boolean> => {
-      let learned: boolean
-      do {
-        this.nodeKindsAgain = false
-        learned = await this.askNodeKinds()
-      } while (this.nodeKindsAgain)
-      return learned
-    }
-    const ask = asking().finally(() => {
-      if (this.nodeKindsAsk === ask) this.nodeKindsAsk = undefined
-    })
+    // Let go of in the same step as the last check of `nodeKindsAgain`, so no call falls between the two unheard.
+    // Assigned before the body below first resumes: the ask always awaits before the `finally` can run.
+    let ask!: Promise<boolean>
+    ask = (async () => {
+      try {
+        let learned: boolean
+        do {
+          this.nodeKindsAgain = false
+          learned = await this.askNodeKinds()
+        } while (this.nodeKindsAgain)
+        return learned
+      } finally {
+        if (this.nodeKindsAsk === ask) this.nodeKindsAsk = undefined
+      }
+    })()
     this.nodeKindsAsk = ask
     return ask
   }
