@@ -177,14 +177,24 @@ describe('thread addresses', () => {
   })
 
   it('a send to children that skipped a thread never sends to it on a retry by id', async () => {
-    const { f, send, result, notes, reader, nested } = await family()
+    const { f, send, result, notes, threads, reader, nested } = await family()
     // Reader's only subagent has finished: its children name that one thread, and the send skips it.
     f.engine.markTerminal(f.engine.listRuns(nested)[0].runId, 'completed')
     expect((await result(send(reader, { thread: 'children', content: 'use v2', intent: 'note' }, 'mcp:one'))).results).toEqual([expect.objectContaining({ threadId: nested, status: 'skipped' })])
     await f.runningRun(nested)
     // The retry by threadId names the same set of threads: refused, not sent.
     expect(await denied(send(reader, { threadId: nested, content: 'use v2', intent: 'note' }, 'mcp:one'))).toMatchObject({ code: 'conflict', message: expect.stringContaining('skipped this thread') })
+    // By its id or title as thread, the same.
+    expect(await denied(send(reader, { thread: nested, content: 'use v2', intent: 'note' }, 'mcp:one'))).toMatchObject({ code: 'conflict', message: expect.stringContaining('skipped this thread') })
+    expect(await denied(send(reader, { thread: 'child:Writer', content: 'use v2', intent: 'note' }, 'mcp:one'))).toMatchObject({ code: 'conflict', message: expect.stringContaining('skipped this thread') })
+    // The same words as the first call replay its skipped row.
+    expect((await result(send(reader, { thread: 'children', content: 'use v2', intent: 'note' }, 'mcp:one'))).results).toEqual([expect.objectContaining({ threadId: nested, status: 'skipped' })])
     expect(notes(nested)).toEqual([])
+    // Once the caller can't read it, the refusal says only that it is out of reach.
+    threads.set(nested, { ...threads.get(nested)!, localOnly: true })
+    const hidden = await denied(send(reader, { threadId: nested, content: 'use v2', intent: 'note' }, 'mcp:one'))
+    expect(hidden).toMatchObject({ code: 'scope_denied' })
+    expect(hidden!.message).not.toContain('skipped')
   })
 
   it('a skipped thread the caller can no longer read gets an out-of-reach row on the retry, not a skipped one', async () => {

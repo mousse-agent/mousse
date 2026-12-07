@@ -99,7 +99,10 @@ function keyConflict(earlier: ResolvedAddress): ToolOutcome {
   return refused('conflict', 'This clientRequestId was first used for other threads, so it can\'t name these. Use a new clientRequestId for a new call.', { data: { conflict: 'client_request_id_conflict' } })
 }
 
-function skippedConflict(): ToolOutcome {
+/** A retry that names, alone, a thread its first call (a send to several) skipped. One the caller can no longer read is only out of reach. */
+function skippedConflict(call: AddressedCall, named: ResolvedAddress): ToolOutcome {
+  const target = named.targets[0]
+  if (target?.kind === 'thread' && call.visible && !call.visible(target.threadId)) return OUT_OF_REACH
   return refused('conflict', 'This clientRequestId was first used for a send that skipped this thread, so nothing was sent to it. Use a new clientRequestId to send to it.', { data: { conflict: 'client_request_id_conflict' } })
 }
 
@@ -171,7 +174,7 @@ export function addressedArgs(call: AddressedCall): AddressedArgs {
     if (earlier) {
       if (!sameTargets(earlier, named)) return { refused: keyConflict(earlier) }
       // A send to several that skipped this thread sent it nothing: a retry by id must not send it now.
-      if (earlier.idle?.length) return { refused: skippedConflict() }
+      if (earlier.idle?.length) return { refused: skippedConflict(call, named) }
       return { args: out }
     }
     if (record) addresses!.record(key, callerThreadId, named)
@@ -192,6 +195,8 @@ export function addressedArgs(call: AddressedCall): AddressedArgs {
     const idle = tool === 'thread_send' && found.many ? idleTargets(call, found.targets) : []
     const now: ResolvedAddress = { form: 'thread', ...found, ...(idle.length ? { idle } : {}) }
     if (earlier && !sameTargets(earlier, now)) return { refused: keyConflict(earlier) }
+    // Named in other words than the send to several that skipped it (its id, child:<title>): refused, as by threadId.
+    if (earlier?.idle?.length && !now.many) return { refused: skippedConflict(call, now) }
     // A key whose first call named the same threads in other words runs as that call did, under the same keys.
     resolved = earlier ?? (record && key ? addresses.record(key, callerThreadId, now) : now)
   }
