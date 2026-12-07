@@ -124,8 +124,10 @@ describe('Cohere Transcribe 2 Nano', () => {
     for (const file of COHERE_TRANSCRIBE_2_NANO.files.filter((entry) => entry.packed)) {
       expect(file.packed!.sha256).toMatch(/^[0-9a-f]{64}$/)
     }
-    // About 285 MB to download for about 481 MB on disk.
-    expect(localModelBytes(COHERE_TRANSCRIBE_2_NANO)).toBe(284767339)
+    const downloaded = COHERE_TRANSCRIBE_2_NANO.files.reduce((total, file) => total + (file.packed ? file.packed.size : file.size), 0)
+    const onDisk = COHERE_TRANSCRIBE_2_NANO.files.reduce((total, file) => total + file.size, 0)
+    expect(localModelBytes(COHERE_TRANSCRIBE_2_NANO)).toBe(downloaded)
+    expect(downloaded).toBeLessThan(onDisk)
   })
 })
 

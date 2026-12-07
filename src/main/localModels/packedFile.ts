@@ -87,7 +87,7 @@ export function restorePackedFile(output: FileHandle, maxBytes: number): PackedF
         return
       }
       hash.update(chunk)
-      output.write(chunk).then(() => done(), done)
+      output.writeFile(chunk).then(() => done(), done)
     }
   })
   const finished = pipeline(gunzip, new UnshuffleStream(), sink)

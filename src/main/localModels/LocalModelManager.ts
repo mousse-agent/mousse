@@ -255,6 +255,9 @@ export class LocalModelManager<M extends LocalModelManifest> {
     const hash = createHash('sha256')
     const output = await open(partPath, 'w', 0o600)
     const restorer: PackedFileRestorer | null = file.packed ? restorePackedFile(output, file.size) : null
+    const unpackFailure = (error: unknown): never => {
+      throw new DownloadVerificationError(`${source.path} could not be unpacked (${error instanceof Error ? error.message : String(error)})`)
+    }
     let bytes = 0
     try {
       for (;;) {
@@ -264,16 +267,14 @@ export class LocalModelManager<M extends LocalModelManifest> {
         bytes += part.value.byteLength
         if (bytes > source.size) throw new DownloadVerificationError(`${source.path} is larger than expected`)
         hash.update(part.value)
-        if (restorer) await restorer.write(part.value)
+        if (restorer) await restorer.write(part.value).catch(unpackFailure)
         else await output.writeFile(part.value)
         onBytes(part.value.byteLength)
       }
       if (bytes !== source.size) throw new DownloadVerificationError(`${source.path} is incomplete (${bytes} of ${source.size} bytes)`)
       if (hash.digest('hex') !== source.sha256) throw new DownloadVerificationError(`${source.path} failed verification`)
       if (restorer) {
-        const restored = await restorer.end().catch((error: unknown) => {
-          throw new DownloadVerificationError(`${source.path} could not be unpacked (${error instanceof Error ? error.message : String(error)})`)
-        })
+        const restored = await restorer.end().catch(unpackFailure)
         if (restored.bytes !== file.size || restored.sha256 !== file.sha256) {
           throw new DownloadVerificationError(`${file.path} failed verification after unpacking`)
         }

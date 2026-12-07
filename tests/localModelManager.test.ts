@@ -397,15 +397,17 @@ describe('LocalModelManager packed files', () => {
   })
 
   it.each([
-    ['the packed bytes fail their checksum', packedModel({ packedSha: sha('other') }), PACKED],
-    ['the restored bytes fail their checksum', packedModel({ restoredSha: sha('other') }), PACKED],
-    ['the file restores to more bytes than expected', packedModel({ restoredSize: RESTORED.byteLength - 1 }), PACKED],
-    ['the file is not gzip data', packedModel({ packedSha: sha(RESTORED.subarray(0, PACKED.byteLength)) }), RESTORED.subarray(0, PACKED.byteLength)]
-  ])('reports an error and keeps nothing of the file when %s', async (_case, model, served) => {
+    ['the packed bytes fail their checksum', packedModel({ packedSha: sha('other') }), PACKED, /onnx\/model\.onnx\.data\.bsgz failed verification/],
+    ['the restored bytes fail their checksum', packedModel({ restoredSha: sha('other') }), PACKED, /failed verification after unpacking/],
+    // Stopped while unpacking, before the extra bytes reach the disk.
+    ['the file restores to more bytes than expected', packedModel({ restoredSize: SHUFFLE_BLOCK_BYTES }), PACKED, /could not be unpacked \(the restored file is larger than expected\)/],
+    ['the file is not gzip data', packedModel({ packedSha: sha(RESTORED.subarray(0, PACKED.byteLength)) }), RESTORED.subarray(0, PACKED.byteLength), /could not be unpacked/]
+  ])('reports an error and keeps nothing of the file when %s', async (_case, model, served, message) => {
     const rootDir = tempRoot()
     const manager = new LocalModelManager({ rootDir, models: [model], fetchImpl: packedFetch(model, served) })
     const result = await manager.download('kokoro-82m')
-    expect(result.state.status).toBe('error')
+    expect(result.state).toEqual({ status: 'error', message: expect.stringMatching(message) })
+    expect(result.state).toEqual({ status: 'error', message: expect.stringMatching(/^Download failed: .* Try again\.$/) })
     const dir = join(rootDir, 'kokoro-82m', 'abc123')
     expect(listFiles(dir).map((path) => path.slice(dir.length + 1))).toEqual(['config.json'])
   })

@@ -56,6 +56,18 @@ describe('cohereFeatures', () => {
     expect(data.subarray(valid * SPECTRUM_BINS).every((value) => value === 0)).toBe(true)
   })
 
+  it('centres each frame’s window on its hop: a click is loudest in the frame at its sample', () => {
+    const samples = new Float32Array(16000)
+    samples[8000] = 1
+    const { data, valid } = cohereFeatures(samples, frontend)
+    for (const bin of [10, 100, 200]) {
+      let loudest = 0
+      for (let frame = 1; frame < valid; frame += 1) if (data[frame * SPECTRUM_BINS + bin] > data[loudest * SPECTRUM_BINS + bin]) loudest = frame
+      // Frame 50 is centred on sample 50 × 160 = 8000.
+      expect(loudest).toBe(50)
+    }
+  })
+
   it('has no valid frame for less than one hop of audio', () => {
     expect(cohereFeatures(new Float32Array(100), frontend)).toMatchObject({ frames: 1, valid: 0 })
   })
