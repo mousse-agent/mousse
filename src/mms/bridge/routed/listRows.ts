@@ -248,6 +248,7 @@ export function projectRow(
   if (isRecord(raw.threadDefaults)) row.threadDefaults = readProjectThreadDefaults(raw.threadDefaults)
   if (typeof raw.quickActionsVersion === 'number' && Number.isSafeInteger(raw.quickActionsVersion) && raw.quickActionsVersion > 0) row.quickActionsVersion = raw.quickActionsVersion
   if (typeof raw.pinnedAt === 'string') row.pinnedAt = raw.pinnedAt
+  if (raw.folderMissing === true) row.folderMissing = true
   if (sameAs) row.sameAs = sameAs
   else if (similarTo) row.similarTo = similarTo
   if (context.notShared) row.notShared = true

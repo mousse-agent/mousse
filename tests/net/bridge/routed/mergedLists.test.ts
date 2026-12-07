@@ -268,6 +268,15 @@ describe('rows of another computer', () => {
     for (const plain of ['"p1"', '"c1"', '"proj1"']) expect(json).not.toContain(plain)
   })
 
+  it('marks a project whose folder is gone on the computer that holds it, and clears the mark when it is back', async () => {
+    const h = harness()
+    const project = (over: Record<string, unknown> = {}) => ({ id: 'proj1', name: 'calur', path: '/Users/o/calur', order: 0, ...over })
+    await h.feed(snapshot([], { projects: [project({ folderMissing: true })] }))
+    expect(h.lists.projects()).toMatchObject([{ id: h.q('proj1'), folderMissing: true }])
+    await h.feed(snapshot([], { projects: [project()] }))
+    expect(h.lists.projects()[0]).not.toHaveProperty('folderMissing')
+  })
+
   it('read as archived when a computer that runs an older Mousse names the archive time settledAt', async () => {
     const h = harness()
     await h.feed(

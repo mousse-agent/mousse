@@ -5,7 +5,7 @@ import { openProjectSettings } from '../lib/settingsNavigation'
 import { expiresAtAfter } from '../../shared/threadExpiry'
 import type { ComponentProps, CSSProperties, KeyboardEvent } from 'react'
 
-import { Archive, ChevronRight, Folder, FolderOpen, Layers, ListTree, Loader2, Lock, MessagesSquare, MessageSquarePlus, MoreHorizontal, Pause, Pin, Trash2 } from '../lib/icons'
+import { AlertTriangle, Archive, ChevronRight, Folder, FolderOpen, Layers, ListTree, Loader2, Lock, MessagesSquare, MessageSquarePlus, MoreHorizontal, Pause, Pin, Trash2 } from '../lib/icons'
 import '../styles/private-threads.css'
 import { useThreadsAwaitingApproval } from '../hooks/useThreadsAwaitingApproval'
 import { useThreadMessageMatches } from '../hooks/useThreadMessageMatches'
@@ -66,7 +66,7 @@ import { AlsoOnBadge, ThreadComputerBadge } from './ComputerBadge'
 import { ThreadAnsweredAsTag, ThreadBranchLine, ThreadHoverCard, ThreadModelIcon, type ThreadLineShows } from './ThreadRowDetails'
 import { hasTooltipTarget } from './AppTooltip'
 import { UNKNOWN_COMPUTER_NAME, offlineLabel, threadComputerState, useComputers } from '../lib/computers'
-import { groupComputers, groupOnSeveralComputers, groupProjects, newThreadCheckout, type ProjectGroup } from '../lib/projectGroups'
+import { groupComputers, groupFolderMissing, groupOnSeveralComputers, groupProjects, newThreadCheckout, type ProjectGroup } from '../lib/projectGroups'
 import { projectHueColor, projectHues } from '../lib/projectHues'
 import { ProjectIcon } from './ProjectIcon'
 import { projectTooltip, thisHomeFolder } from '../lib/projectTooltip'
@@ -323,7 +323,8 @@ export function ThreadCardBody({
   linkStatus,
   terseStatus = false,
   lineShows = 'branch',
-  unsent = false
+  unsent = false,
+  folderMissing = false
 }: {
   thread: Pick<Thread, 'name' | 'projectId' | 'updatedAt' | 'pinnedAt' | 'node' | 'offline' | 'notShared' | 'localOnly' | 'expiresAt' | 'expiryStopsRun' | 'setupFailure' | 'archiveKept' | 'worktreeEnabled' | 'modelOverride' | 'answeredAs'> & { titleSource?: Thread['titleSource'] }
   projectName?: string
@@ -364,6 +365,8 @@ export function ThreadCardBody({
   lineShows?: ThreadLineShows
   /** A new chat not sent yet: titled by its draft, with the draft's mark in place of a status. */
   unsent?: boolean
+  /** Its project's folder is gone: a warning mark in place of the project's icon, as on the project's row. */
+  folderMissing?: boolean
 }) {
   const titlePending = !unsent && (isRegeneratingTitle || thread.titleSource === 'provisional')
   const shimmerAnimations = useAppStore((s) => s.shimmerAnimations)
@@ -372,14 +375,16 @@ export function ThreadCardBody({
     <>
       <span className="threads-sidebar-card-body">
         <span className="threads-sidebar-card-meta">
-          {projectName ? (
+          {projectName && folderMissing ? (
+            <span className="threads-sidebar-card-mark threads-sidebar-card-mark-missing" role="img" aria-label="Folder not found"><AlertTriangle size={14} strokeWidth={1.8} aria-hidden="true" /></span>
+          ) : projectName ? (
             <span className="threads-sidebar-card-mark" style={hue ? { color: projectHueColor(hue) } : undefined} aria-hidden="true"><ProjectIcon project={project} size={14} fallback={<Folder size={14} strokeWidth={1.8} />} /></span>
           ) : (
             <span className="threads-sidebar-card-mark threads-sidebar-card-mark-empty" aria-hidden="true">
               <Folder size={14} strokeWidth={1.8} />
             </span>
           )}
-          <span className="threads-sidebar-card-project">{projectName ?? 'No project'}</span>
+          <span className="threads-sidebar-card-project" data-folder-missing={(projectName && folderMissing) || undefined} title={projectName && folderMissing ? `Folder not found · ${projectName}` : undefined}>{projectName ?? 'No project'}</span>
           <ThreadAnsweredAsTag answeredAs={thread.answeredAs} />
           {thread.pinnedAt && <Pin size={11} strokeWidth={2} className="threads-sidebar-card-pin" aria-label="Pinned" />}
           {unsent ? (
@@ -662,6 +667,7 @@ const SidebarThreadRow = memo(function SidebarThreadRow({
           thread={thread}
           projectName={group?.project.name}
           project={group?.project}
+          folderMissing={groupFolderMissing(group)}
           hue={hue}
           threadId={thread.id}
           activity={activity}
@@ -2239,6 +2245,11 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
                 selfName,
                 home: homeFolder
               })
+              // No computer of the group has its folder any more (deleted, or on a drive that is not connected).
+              const folderMissing = groupFolderMissing(group)
+              const projectLabel = folderMissing
+                ? { text: `Folder not found · ${projectTitle.text}`, full: `Folder not found · ${projectTitle.full}` }
+                : projectTitle
               const menuKey = `project:${project.id}`
               const treeKey = `project:${project.id}`
               const childrenId = `${tabsId}-project-${project.id}`
@@ -2252,6 +2263,8 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
                   className={`threads-sidebar-project${rowDrop?.type === 'project' && rowDrop.id === project.id ? (rowDrop.after ? ' drop-after' : ' drop-before') : ''}`}
                   data-project-id={project.id}
                   data-active-project={activeGroupId === group.id || undefined}
+                  // Dims the group under its warning mark (threads-sidebar.css).
+                  data-folder-missing={folderMissing || undefined}
                   // The folder icon's color: the group's hue, as on its threads' cards (polish.css).
                   style={{ '--project-hue': projectHueColor(hueByGroup.get(group.id)) } as CSSProperties}
                   draggable={!isRenaming}
@@ -2302,9 +2315,9 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
 
                       data-tree-key={treeKey}
 
-                      title={isRenaming ? undefined : projectTitle.text}
+                      title={isRenaming ? undefined : projectLabel.text}
                       data-tooltip-one-line=""
-                      aria-description={isRenaming ? undefined : projectTitle.full}
+                      aria-description={isRenaming ? undefined : projectLabel.full}
 
                       onFocus={() => setTreeFocus(treeKey)}
 
@@ -2335,16 +2348,20 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
                       {/* Says the row opens: shown on hover and focus, turned down while open. */}
                       <ChevronRight size={12} strokeWidth={2} className="threads-sidebar-project-chevron" aria-hidden="true" />
 
-                      <ProjectIcon
-                        project={project}
-                        expanded={expanded}
-                        className="threads-sidebar-project-icon"
-                        fallback={expanded ? (
-                          <FolderOpen size={16} strokeWidth={1.8} className="threads-sidebar-project-icon" aria-hidden="true" />
-                        ) : (
-                          <Folder size={16} strokeWidth={1.8} className="threads-sidebar-project-icon" aria-hidden="true" />
-                        )}
-                      />
+                      {folderMissing ? (
+                        <AlertTriangle size={16} strokeWidth={1.8} className="threads-sidebar-project-icon threads-sidebar-project-missing" aria-hidden="true" />
+                      ) : (
+                        <ProjectIcon
+                          project={project}
+                          expanded={expanded}
+                          className="threads-sidebar-project-icon"
+                          fallback={expanded ? (
+                            <FolderOpen size={16} strokeWidth={1.8} className="threads-sidebar-project-icon" aria-hidden="true" />
+                          ) : (
+                            <Folder size={16} strokeWidth={1.8} className="threads-sidebar-project-icon" aria-hidden="true" />
+                          )}
+                        />
+                      )}
 
                       {project.pinnedAt && (
 

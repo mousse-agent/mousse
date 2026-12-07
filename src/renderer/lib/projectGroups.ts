@@ -41,6 +41,11 @@ export function groupProjects<P extends Groupable>(projects: readonly P[]): Proj
   return { groups, groupOf }
 }
 
+/** No computer of the group has its folder any more (deleted, or on a drive that is not connected). */
+export function groupFolderMissing(group: ProjectGroup | undefined): boolean {
+  return Boolean(group?.members.length) && group!.members.every((member) => member.folderMissing)
+}
+
 /** Use the checkout of the last chat started by the user, including archived chats. */
 export function newThreadCheckout(group: ProjectGroup, threads: readonly Thread[]): Project | undefined {
   const available = group.members.filter((project) => !project.offline && !project.notShared)

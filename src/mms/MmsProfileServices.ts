@@ -348,6 +348,8 @@ export class MmsProfileServices {
   readonly lifecycle: ResourceLifecycleCoordinator
   private readonly threadDeletes: ThreadDeleter
   readonly undoRetention: UndoRetentionSweeper
+  /** Stops looking at the projects' folders; set once the start looks. */
+  private stopProjectFolderWatch?: () => void
   /** Watches the pull requests of threads that opted in and tells them about checks and reviews. */
   readonly pullRequestWatch: PullRequestWatchService
   readonly storagePolicy: StoragePolicyStore
@@ -3055,6 +3057,7 @@ export class MmsProfileServices {
     void this.undoRetention.stop()
     void this.threadExpiry.stop()
     void this.pullRequestWatch.stop()
+    this.stopProjectFolderWatch?.()
     void this.storageCleanup.stop()
     void this.storageUsage.stop()
     void this.lifecycle.cleanup.stop()
@@ -3512,6 +3515,14 @@ export class MmsProfileServices {
     await startupPhase('start.workflowRecovery', () => this.platform.workflowRuns.startRecovery())
     startupPhase('start.undoRetention', () => this.undoRetention.start())
     startupPhase('start.pullRequestWatch', () => this.pullRequestWatch.start())
+    // A project whose folder is gone (deleted, or on a drive that is not connected) is marked in every window's list,
+    // and in the lists of the user's other computers, as the projects.updated of a request would be.
+    startupPhase('start.projectFolders', () => {
+      this.stopProjectFolderWatch ??= this.projects.watchFolders(() => this.events.emit({
+        channel: 'protocol:event',
+        data: { type: 'projects.updated', data: { projects: this.projects.listProjects() } }
+      }))
+    })
     // A profile with no storage policy gets one now: what it had before for a profile in use, the recommended rules for a new one.
     try { startupPhase('start.storagePolicy', () => this.storagePolicy.initialize(() => this.threads.lifecycleStore.list().length > 0 || this.threads.listAllThreads().length > 0)) }
     catch { /* The policy is read again by every run; one that cannot be written is reported there. */ }
@@ -3757,6 +3768,7 @@ export class MmsProfileServices {
       () => this.deferredStartupWork,
       () => this.undoRetention.stop(),
       () => this.pullRequestWatch.stop(),
+      () => this.stopProjectFolderWatch?.(),
       () => this.storageCleanup.stop(),
       () => this.storageUsage.stop(),
       () => this.lifecycle.cleanup.stop(),

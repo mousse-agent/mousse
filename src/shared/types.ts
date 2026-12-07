@@ -1580,6 +1580,11 @@ export interface Project {
   offline?: true
   /** Set while the computer that holds the project has stopped sharing its threads with this one (it blocked this computer or turned sharing off). */
   notShared?: true
+  /**
+   * Set while the project's folder is not there on the computer that holds it (deleted, moved, or on a drive that is
+   * not connected). That computer looks again every half minute; never saved.
+   */
+  folderMissing?: true
   /** The icon file the user chose: relative to `path` when inside the folder, else absolute. Overrides the found one. */
   iconPath?: string
   /** The user turned icons off for this project: it always shows the folder glyph. */
