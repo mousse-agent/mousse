@@ -1019,8 +1019,12 @@ export class ToolRegistry {
     let skipped = 0
     const calls = fanOutCalls(name, args, resolved).filter((call) => {
       if (!idle.has(call.target.threadId)) return true
-      rows.set(call.target.threadId, idleRow(call.target, visible(call.target.threadId)))
-      skipped += 1
+      // A thread the caller can no longer read gets the row any unreadable target gets: whether it was working stays hidden.
+      if (!visible(call.target.threadId)) rows.set(call.target.threadId, fanOutRow(call.target, OUT_OF_REACH, false))
+      else {
+        rows.set(call.target.threadId, idleRow(call.target, true))
+        skipped += 1
+      }
       return false
     })
     // Waits run side by side; a send or a Stop runs one target at a time, in the order the address recorded.

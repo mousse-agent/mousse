@@ -99,6 +99,10 @@ function keyConflict(earlier: ResolvedAddress): ToolOutcome {
   return refused('conflict', 'This clientRequestId was first used for other threads, so it can\'t name these. Use a new clientRequestId for a new call.', { data: { conflict: 'client_request_id_conflict' } })
 }
 
+function skippedConflict(): ToolOutcome {
+  return refused('conflict', 'This clientRequestId was first used for a send that skipped this thread, so nothing was sent to it. Use a new clientRequestId to send to it.', { data: { conflict: 'client_request_id_conflict' } })
+}
+
 /**
  * A thread agent's note to one of its subagents named by `subagent` (title, childThreadId or delegationId), as
  * `threadId`. Work in that form is `continue_subagent` (a variant of `thread_send`); a note has no variant, so without
@@ -164,7 +168,12 @@ export function addressedArgs(call: AddressedCall): AddressedArgs {
     if (!key) return { args: out }
     const named = olderForm(args, (ref) => addresses!.subagentOf?.(callerThreadId, ref))
     if (!named) return { args: out }
-    if (earlier) return sameTargets(earlier, named) ? { args: out } : { refused: keyConflict(earlier) }
+    if (earlier) {
+      if (!sameTargets(earlier, named)) return { refused: keyConflict(earlier) }
+      // A send to several that skipped this thread sent it nothing: a retry by id must not send it now.
+      if (earlier.idle?.length) return { refused: skippedConflict() }
+      return { args: out }
+    }
     if (record) addresses!.record(key, callerThreadId, named)
     return { args: out }
   }

@@ -176,6 +176,30 @@ describe('thread addresses', () => {
     expect(notes(reader)).toHaveLength(1)
   })
 
+  it('a send to children that skipped a thread never sends to it on a retry by id', async () => {
+    const { f, send, result, notes, reader, nested } = await family()
+    // Reader's only subagent has finished: its children name that one thread, and the send skips it.
+    f.engine.markTerminal(f.engine.listRuns(nested)[0].runId, 'completed')
+    expect((await result(send(reader, { thread: 'children', content: 'use v2', intent: 'note' }, 'mcp:one'))).results).toEqual([expect.objectContaining({ threadId: nested, status: 'skipped' })])
+    await f.runningRun(nested)
+    // The retry by threadId names the same set of threads: refused, not sent.
+    expect(await denied(send(reader, { threadId: nested, content: 'use v2', intent: 'note' }, 'mcp:one'))).toMatchObject({ code: 'conflict', message: expect.stringContaining('skipped this thread') })
+    expect(notes(nested)).toEqual([])
+  })
+
+  it('a skipped thread the caller can no longer read gets an out-of-reach row on the retry, not a skipped one', async () => {
+    const { f, runs, send, result, threads, reader, writer } = await family()
+    f.engine.markTerminal(runs[writer], 'completed')
+    await result(send('parent', { thread: 'children', content: 'use v2', intent: 'note' }, 'mcp:hide'))
+    threads.set(writer, { ...threads.get(writer)!, localOnly: true })
+    const retried = await result(send('parent', { thread: 'children', content: 'use v2', intent: 'note' }, 'mcp:hide'))
+    const rows = retried.results as Array<Record<string, unknown>>
+    expect(rows[0]).toMatchObject({ threadId: reader })
+    expect(rows[1]).toMatchObject({ refused: { code: 'scope_denied' } })
+    expect(rows[1].status).toBeUndefined()
+    expect(retried.note).toBeUndefined()
+  })
+
   it('bot: resolves only a bot the caller may reach', async () => {
     const { send, threads, reader } = await family()
     expect(await denied(send('parent', { thread: 'bot:Pip', content: 'hi', intent: 'note' }))).toMatchObject({ code: 'unknown_address', message: expect.stringContaining('you may reach none') })
