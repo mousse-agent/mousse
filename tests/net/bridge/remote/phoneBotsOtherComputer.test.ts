@@ -97,6 +97,9 @@ it('a phone already on the account with bot access on finds the other computer\'
   const keeper = await a.make('Server keeper')
   const writer = await a.make('Writer')
   const pocket = await a.phone('pocket')
+  const watch = await a.phone('watch')
+  // Before the laptop could tell it was a phone, the owner put the watch on Server keeper by hand, and not on Writer.
+  a.services.botDeviceAccess.set(keeper, { mode: 'chosen', nodes: [watch] })
   // Before the laptop knows to ask: the phone is on the account with bot access on, and finds no bot here (the bug).
   expect(a.laptop.recordedNodeKind(pocket)).toBeUndefined()
   expect(a.reaches(keeper, pocket)).toBe(false)
@@ -108,6 +111,8 @@ it('a phone already on the account with bot access on finds the other computer\'
   await vi.waitFor(() => expect([a.reaches(keeper, pocket), a.reaches(writer, pocket)]).toEqual([true, true]))
   // Stored in each bot's About → Devices.
   expect(a.stored().bots[keeper]?.nodes).toContain(pocket)
+  // The watch keeps the bots the owner chose for it; Writer, left off then, stays off.
+  expect([a.reaches(keeper, watch), a.reaches(writer, watch)]).toEqual([true, false])
 
   // A bot the owner turns off for it stays off when the authority's answer comes again.
   a.services.botDeviceAccess.set(writer, { mode: 'this_computer' })
@@ -164,16 +169,20 @@ it('with no kind recorded anywhere, Off to Use puts a device on the bots only wh
   const pocket = await a.phone('pocket')
   const db = a.laptop.runtime().db.database
   /** What the laptop remembers of a device's sessions here (`PeerPresence`). */
-  const seen = (node: NodeId, row: { version?: string; legacy?: 1 } | undefined) => {
+  const seen = (node: NodeId, row: { version?: string; legacy?: 1; route?: string } | undefined) => {
     db.prepare('DELETE FROM net_peer_presence WHERE node=?').run(node)
-    if (row) db.prepare('INSERT INTO net_peer_presence(node,version,legacy,route,direction,last_seen_at) VALUES(?,?,?,?,?,?)').run(node, row.version ?? null, row.legacy ?? 0, 'phone-webrtc', 'in', Date.now())
+    if (row) db.prepare('INSERT INTO net_peer_presence(node,version,legacy,route,direction,last_seen_at) VALUES(?,?,?,?,?,?)').run(node, row.version ?? null, row.legacy ?? 0, row.route ?? 'phone-webrtc', 'in', Date.now())
   }
   // The authority answers nothing (an earlier build, or out of reach): the laptop's asks stay held.
   for (const [name, row, kind] of [
     ['never connected here', undefined, undefined],
     ['answered net.info as a computer does', { version: '0.2.1' }, undefined],
     ['refused net.info as an older computer does', { legacy: 1 }, undefined],
-    ['connected, no grant, no net.info answer, no routes record', {}, 'phone']
+    // A computer may open a session with no routes record, and is not asked net.info then: only the phone app's link counts.
+    ['came over the relay, nothing else known', { route: 'plus-relay' }, undefined],
+    ['came over the LAN, nothing else known', { route: 'phone-lan' }, undefined],
+    ['came directly, nothing else known', { route: 'direct' }, undefined],
+    ['came over the phone app\'s WebRTC link, no grant, no net.info answer, no routes record', {}, 'phone']
   ] as const) {
     seen(pocket, row)
     expect(await a.laptop.deviceKind(pocket), name).toBe(kind)
@@ -186,4 +195,43 @@ it('with no kind recorded anywhere, Off to Use puts a device on the bots only wh
   await a.laptop.request('bridge.policy', { node: pocket, bots: 'off' })
   await a.laptop.request('bridge.policy', { node: pocket, bots: 'use' })
   await vi.waitFor(() => expect(a.reaches(keeper, pocket)).toBe(true), { timeout: 15_000 })
+}, 120_000)
+
+it('only the current authority\'s record counts: a former authority\'s own rows, and answers from an earlier authority, are not read', async () => {
+  const a = await account()
+  a.held.mockRestore()
+  const pocket = await a.phone('pocket')
+  await vi.waitFor(() => expect(a.laptop.recordedNodeKind(pocket)).toBe('phone'), { timeout: 15_000 })
+  const db = a.laptop.runtime().db.database
+  // A row the laptop would hold had it once kept the list itself: never read while another device keeps it.
+  db.prepare('INSERT INTO net_enrollment_kinds(invite,node,kind) VALUES(?,?,?)').run('set_' + a.keeper, a.keeper, 'phone')
+  expect(a.laptop.recordedNodeKind(a.keeper)).toBe('computer')
+  // An answer the laptop kept from a device that no longer keeps the list: not read.
+  db.prepare('UPDATE net_authority_node_kinds SET authority=?').run(newId('node'))
+  expect(a.laptop.recordedNodeKind(pocket)).toBeUndefined()
+  expect(await a.laptop.refreshNodeKinds()).toBe(true)
+  expect(a.laptop.recordedNodeKind(pocket)).toBe('phone')
+}, 120_000)
+
+it('a refresh asked for while one is under way asks the authority once more when it ends', async () => {
+  const a = await account()
+  a.held.mockRestore()
+  await a.phone('pocket')
+  await vi.waitFor(() => expect(a.laptop.runtime().nodeKinds.kind(a.keeper, a.keeper)).toBe('computer'), { timeout: 15_000 })
+  // The ask itself, held at its first call so a second refresh comes while it is under way (as a roster change would).
+  const laptop = a.laptop as unknown as { askNodeKinds(): Promise<boolean> }
+  const ask = laptop.askNodeKinds.bind(laptop)
+  let release!: () => void
+  const gate = new Promise<void>((resolve) => { release = resolve })
+  let asked = 0
+  vi.spyOn(laptop, 'askNodeKinds').mockImplementation(async () => {
+    asked += 1
+    if (asked === 1) await gate
+    return ask()
+  })
+  const first = a.laptop.refreshNodeKinds()
+  const second = a.laptop.refreshNodeKinds()
+  release()
+  expect(await Promise.all([first, second])).toEqual([true, true])
+  expect(asked).toBe(2)
 }, 120_000)
