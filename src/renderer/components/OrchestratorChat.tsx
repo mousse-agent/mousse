@@ -38,7 +38,7 @@ import { runSlashCommand, type SlashCommandEnv } from '../lib/slashCommands'
 import type { SkillDescriptor } from '../../shared/integrations'
 import { isThreadActivityActive, isTurnActivePhase, isTurnStoppable, type TurnPhase } from '../../shared/types'
 import { threadPaneStore } from '../stores/threadPaneStore'
-import { deletedThreadIds, useAppStore, type AppState } from '../stores/appStore'
+import { deletedThreadIds, useAppStore, withoutLandedCopies, type AppState } from '../stores/appStore'
 import { useCommand } from '../commands/commandRegistry'
 import {
   ChatComposer,
@@ -252,16 +252,36 @@ async function sendSignature(profileId: string, threadId: string | null, content
   return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('')
 }
 
-/**
- * The transcript shows a prompt with these words (as shown since the send: `sameSentMessage`) that was not there before
- * the send (`seenBefore`): its turn started.
- */
-function startedAsPrompt(messages: readonly ChatMessage[], seenBefore: ReadonlySet<string>, content: string): boolean {
+/** A saved prompt appeared for this send, beyond any that just replaced an earlier send's preview. */
+function startedAsPrompt(
+  messages: readonly ChatMessage[],
+  previous: readonly ChatMessage[],
+  seenBefore: ReadonlySet<string>,
+  content: string,
+  ownPreviewId?: string | null
+): boolean {
+  const arrived: ChatMessage[] = []
   // New rows come last: read back to the first one that was already there.
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index]!
-    if (seenBefore.has(message.id)) return false
-    if (message.role === 'user' && !message.id.startsWith('optimistic:') && sameSentMessage(content, message.content)) return true
+    if (seenBefore.has(message.id)) break
+    if (message.role === 'user' && !message.id.startsWith('optimistic:') &&
+      !previous.some((row) => row.id === message.id)) arrived.push(message)
+  }
+  if (!arrived.length) return false
+  arrived.reverse()
+  let earlierCopies = previous.filter((row) =>
+    row.id !== ownPreviewId && row.id.startsWith('optimistic:') && seenBefore.has(row.id) && !messages.some((message) => message.id === row.id)
+  )
+  for (const message of arrived) {
+    if (earlierCopies.length) {
+      const remaining = withoutLandedCopies(earlierCopies, [message])
+      if (remaining.length < earlierCopies.length) {
+        earlierCopies = remaining
+        continue
+      }
+    }
+    if (sameSentMessage(content, message.content)) return true
   }
   return false
 }
@@ -1393,7 +1413,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
       const stopWatchingStart = optimisticQueueId && targetThreadId
         ? pane.subscribe((state, previous) => {
           if (state.messages === previous.messages || state.activeThreadId !== targetThreadId) return
-          if (!startedAsPrompt(state.messages, seenBefore, shown)) return
+          if (!startedAsPrompt(state.messages, previous.messages, seenBefore, shown)) return
           stopWatchingStart?.()
           setOptimisticQueueItems((current) => current.filter((item) => item.id !== optimisticQueueId))
         })
@@ -1406,7 +1426,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
         options?.onAdmitted?.()
       }
       const stopWatchingAdmission = admitted ? undefined : pane.subscribe((state, previous) => {
-        if (state.messages !== previous.messages && startedAsPrompt(state.messages, seenBefore, shown)) admit()
+        if (state.messages !== previous.messages && startedAsPrompt(state.messages, previous.messages, seenBefore, shown, optimisticMessageId)) admit()
       })
       // Optimistically mark the selected thread busy; queue accepts keep loading true.
       setLoading(true)

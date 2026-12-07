@@ -2871,8 +2871,11 @@ const TurnRow = memo(function TurnRow({
           // the same elements in the same places, so when the first output arrives the live row stays the same
           // element and only rows above it are added.
           const liveBeforeOutput = isLastTurn && (showAwaitingReply || showPlanning);
-          const hasOutput = turn.assistantMsgs.length > 0 && !(isLastTurn && showPlanning);
-          if (!hasOutput) {
+          // Steer bubbles belong to the reply even before the model writes anything.
+          const replyMessages = isLastTurn && showPlanning
+            ? turn.assistantMsgs.filter(readSteerGroup)
+            : turn.assistantMsgs;
+          if (replyMessages.length === 0) {
             if (!liveBeforeOutput) return null;
             return (
               <div className="group/assistant-turn">
@@ -2928,8 +2931,8 @@ const TurnRow = memo(function TurnRow({
           // Subagent results whose subagents have a card in the thread show there, as the card's state: the
           // results add no line of their own. A thought with anything after it in the turn is done (the
           // provider closes it only later). Identical monitor and command rows collapse into one with a count.
-          const collapsedNotices = collapseMonitorRepeats(turn.assistantMsgs.map((msg) => readSubagentNotice(msg)));
-          const turnMsgs = settleEarlierThoughts(turn.assistantMsgs.flatMap((msg, msgIndex) => {
+          const collapsedNotices = collapseMonitorRepeats(replyMessages.map((msg) => readSubagentNotice(msg)));
+          const turnMsgs = settleEarlierThoughts(replyMessages.flatMap((msg, msgIndex) => {
             const background = readBackgroundNotice(msg);
             if (background) {
               const rest = background.filter((item) => !cardedSubagents.has(item.taskId));
@@ -3328,7 +3331,7 @@ const TurnRow = memo(function TurnRow({
                   <TurnProgressRow
                     messages={turn.assistantMsgs}
                     awaitingSubagents={isTurnStreaming && !isStreaming}
-                    standalone={!isTurnStreaming}
+                    standalone={liveBeforeOutput || !isTurnStreaming}
                     thought={runThought}
                     run={liveRun}
                   />

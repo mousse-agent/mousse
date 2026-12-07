@@ -3,19 +3,18 @@ import { act, createElement, Fragment } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { QueuedMessage } from '../../src/shared/types'
+import { setReplyPacing } from '../../src/renderer/lib/replyPacingSetting'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
-// The shell shows the queue and the composer; the transcript it is given is kept for the checks.
+// Keep the shell's transcript data for the placement checks, and render its real bubbles and progress.
 const transcript = vi.hoisted(() => ({ messages: [] as Array<{ id: string; role: string; parts?: Array<{ type: string; text?: string }>; metadata?: { steered?: boolean } }> }))
-vi.mock('../../src/renderer/chat/components/MousseAgentChatShell', async () => {
-  const { createElement: create, Fragment: Frag } = await import('react')
-  const { ComposerNoticeProvider } = await import('../../src/renderer/components/ComposerNotice')
-  const { QueuedMessages } = await import('../../src/renderer/components/QueuedMessages')
+vi.mock('../../src/renderer/chat/components/MousseAgentChatShell', async (importOriginal) => {
+  const { MousseAgentChatShell } = await importOriginal<typeof import('../../src/renderer/chat/components/MousseAgentChatShell')>()
   return {
-    MousseAgentChatShell: ({ composer, messages, queue }: { composer: never; messages: typeof transcript.messages; queue: never }) => {
-      transcript.messages = messages
-      return create(ComposerNoticeProvider, null, create(Frag, null, queue ? create(QueuedMessages, { queue }) : null, composer))
+    MousseAgentChatShell: (props: Parameters<typeof MousseAgentChatShell>[0]) => {
+      transcript.messages = props.messages
+      return createElement(MousseAgentChatShell, props)
     }
   }
 })
@@ -90,6 +89,7 @@ const earlier = (seconds: number) => new Date(Date.now() - seconds * 1000).toISO
 beforeAll(async () => { await import('../../src/renderer/components/OrchestratorChat') }, 120_000)
 
 beforeEach(async () => {
+  setReplyPacing(false)
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
   listeners = {}
   promoteToSteer = vi.fn(async () => ({ ok: true }))
@@ -120,6 +120,7 @@ afterEach(() => {
   act(() => root.unmount())
   host.remove()
   document.body.innerHTML = ''
+  setReplyPacing(true)
   vi.unstubAllGlobals()
 })
 
@@ -254,6 +255,58 @@ describe('a queued message sent now while the next turn is still being set up', 
     expect(shown()).toEqual(['Fix the bug', 'Fixed it.'])
     expect(queueRows().map((item) => item.dataset.queuedId)).toEqual(['q-7'])
     expect(row('q-7')!.textContent).toContain('Sends next')
+  })
+
+  it('keeps a composer steer visible as it moves from Sends next into the first reply before any output', async () => {
+    const useAppStore = await store()
+    const timestamp = earlier(3)
+    const prompt = { id: 'first-prompt', role: 'user' as const, content: 'Check the queue', timestamp, turnId: 'run-4' }
+    const content = 'Use the request id'
+    const sendToThread = vi.fn((_thread: string, _request: { requestId: string }) => new Promise(() => undefined))
+    orchestrator.sendToThread = sendToThread
+    await act(async () => {
+      useAppStore.setState({
+        messages: [{ ...prompt, id: 'optimistic:first', turnId: undefined }],
+        turnStates: { 'thread-a': { phase: 'queued', turnId: 'run-4', opensTurn: true } } as never
+      })
+    })
+
+    const input = host.querySelector<HTMLTextAreaElement>('.composer-input')!
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(input, content)
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await act(async () => { input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true })) })
+    await settle()
+    expect(queueRows()).toHaveLength(1)
+    expect(queueRows()[0]?.textContent).toContain(content)
+    expect(queueRows()[0]?.textContent).toContain('Sends next')
+
+    const requestId = sendToThread.mock.calls[0]![1].requestId
+    const item = queued('q-first', content, { sendsNext: true, clientRequestId: requestId })
+    await listQueue([item])
+    await act(async () => {
+      useAppStore.getState().applyThreadMessages({ threadId: 'thread-a', partial: true, messages: [prompt] }, 'prf_test')
+      useAppStore.setState({ turnStates: { 'thread-a': { phase: 'thinking', turnId: 'run-4', opensTurn: true } } as never })
+    })
+    await listQueue([{ ...item, state: 'steering', intent: 'steer', sendsNext: undefined }])
+
+    const steers = () => [...host.querySelectorAll('[data-steered-id]')].map((message) => message.querySelector('.chat-user-text')?.textContent)
+    expect(queueRows()).toHaveLength(0)
+    expect(steers()).toEqual([content])
+    expect(host.querySelector('[data-turn-progress]')?.textContent).toContain('Thinking')
+
+    await act(async () => {
+      const { addMessage } = useAppStore.getState()
+      addMessage({ id: 'saved-steer', role: 'user', content, timestamp: earlier(2), turnId: 'run-4', steered: true, steerItemId: item.id })
+    })
+    expect(steers()).toEqual([content])
+
+    await act(async () => {
+      useAppStore.getState().addMessage({ id: 'output', role: 'assistant', content: 'Checking the request id.', timestamp: earlier(1), turnId: 'run-4' })
+    })
+    expect(steers()).toEqual([content])
+    expect(host.textContent).toContain('Checking the request id.')
   })
 
   it('goes into a running reply from the click, as before', async () => {
