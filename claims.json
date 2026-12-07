@@ -40,19 +40,6 @@
       "expiresAt": "2026-12-06T12:17:25.034Z"
     },
     {
-      "task": "tts-short-word-and-sentence-drop-fix",
-      "session": "Aeonix-3070a0",
-      "machine": "Aeonix",
-      "branch": "mousse/tts-short-word-and-sentence-drop-fix",
-      "paths": [
-        "src/renderer/readAloud/timeStretch.ts",
-        "src/renderer/readAloud/nativeSlot.ts",
-        "src/renderer/readAloud/kokoroWorker.ts"
-      ],
-      "claimedAt": "2026-12-07T05:08:45.342Z",
-      "expiresAt": "2026-12-07T07:08:45.342Z"
-    },
-    {
       "task": "voice-mode-background-noise-filter",
       "session": "Aeonix-bab33e",
       "machine": "Aeonix",
