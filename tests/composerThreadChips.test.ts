@@ -33,6 +33,15 @@ function chip(text: string, within?: { start: number; end: number }) {
   return { ...result, registry, spans: findThreadChips(result.value, registry) }
 }
 
+/** `text` with its links as chips, registered in `registry`. */
+function chipThreadLinksInto(text: string, registry: ThreadChipRegistry): string {
+  return chipThreadLinks(text, (id) => listed[id] ?? null, (link, label) => {
+    const token = threadChipTokenFor(link, label, registry)
+    registry.set(token, link)
+    return token
+  }).value
+}
+
 describe('thread links in the composer', () => {
   it.each([
     ['a listed thread', 'see mousse://thread/thread-b now', ['thread-b']],
@@ -48,6 +57,17 @@ describe('thread links in the composer', () => {
     expect(new Set(spans.map((span) => span.token)).size).toBe(spans.length)
     // What is sent is the text as written.
     expect(expandThreadChips(value, registry)).toBe(text)
+  })
+
+  it.each([
+    ['a word', 'How do you fix this?', 'mousse://thread/thread-b How do you fix this?'],
+    ['a colon and a word', ':x', 'mousse://thread/thread-b :x'],
+    ['another chip', 'mousse://thread/thread-c', 'mousse://thread/thread-b mousse://thread/thread-c'],
+    ['punctuation', '? and more', 'mousse://thread/thread-b? and more']
+  ])('text typed right after a chip (%s) is sent apart from its link only when it would run into it', (_case, typed, sent) => {
+    const { value: first, registry } = chip('mousse://thread/thread-b')
+    const second = typed.startsWith('mousse://') ? chipThreadLinksInto(typed, registry) : typed
+    expect(expandThreadChips(first + second, registry)).toBe(sent)
   })
 
   it('a chip reads as the thread, with the computer for another computer’s thread, and its parts make the token', () => {
