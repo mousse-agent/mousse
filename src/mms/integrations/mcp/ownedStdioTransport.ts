@@ -15,6 +15,11 @@ export interface OwnedStdioServerParameters {
   cwd?: string
   signal?: AbortSignal
   closeTimeoutMs?: number
+  /**
+   * The desktop session's variables (`currentDesktopVariables`), read at start and set before `env`:
+   * a GUI server reaches the display the desktop has now, not none or the one Mousse started with.
+   */
+  desktop?: () => Promise<Record<string, string>>
 }
 
 const DEFAULT_CLOSE_TIMEOUT_MS = 15_000
@@ -64,6 +69,9 @@ export class OwnedStdioClientTransport implements Transport {
     }
     if (this.abort?.aborted) throw abortFrom(this.abort.reason)
     this.started = true
+    const desktop = this.server.desktop ? await this.server.desktop().catch(() => ({})) : {}
+    if (this.closed) throw new Error('Owned stdio MCP transport is closed')
+    if (this.abort?.aborted) throw abortFrom(this.abort.reason)
 
     await new Promise<void>((resolve, reject) => {
       let settled = false
@@ -77,6 +85,7 @@ export class OwnedStdioClientTransport implements Transport {
       const child = spawn(this.server.command, this.server.args ?? [], {
         env: {
           ...getDefaultEnvironment(),
+          ...desktop,
           ...this.server.env
         },
         stdio: ['pipe', 'pipe', 'pipe'],
