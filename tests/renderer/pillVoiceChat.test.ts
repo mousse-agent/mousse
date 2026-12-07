@@ -218,7 +218,8 @@ beforeEach(() => {
   mocks.openMicrophone.mockResolvedValue(mic)
   mocks.capturePcm.mockImplementation(async (_stream: MediaStream, _rate: number, onSamples: (samples: Float32Array) => void) => {
     receive = onSamples
-    return { close: vi.fn() }
+    // Playback start flushes the capture buffer (voiceInput); nothing is held back here.
+    return { flush: async () => {}, close: vi.fn() }
   })
   mocks.transcribeLocalSamples.mockResolvedValue('What is on tomorrow?')
   spoken = []
