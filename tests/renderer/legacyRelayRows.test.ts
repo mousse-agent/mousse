@@ -94,22 +94,24 @@ describe('a relay row switch', () => {
     })
   })
 
-  it('turns the relay for older devices on with its saved address', async () => {
-    await mount(legacyNet([{ id: 'relay', on: false, saved: { address: 'wss://relay.example/net' } }]))
+  it('turns the relay for older devices on with its saved address and priority', async () => {
+    await mount(legacyNet([{ id: 'relay', on: false, saved: { address: 'wss://relay.example/net', priority: 5 } }]))
     await flip('Relay for older devices')
     expect(refusals).toEqual([])
     expect(sent[0]!.params).toMatchObject({
       id: 'relay',
       enabled: true,
-      settings: { address: 'wss://relay.example/net' }
+      settings: { address: 'wss://relay.example/net', priority: 5 }
     })
   })
 
-  it.each(['plus-relay', 'relay'])('turns %s off', async (id) => {
-    await mount(legacyNet([{ id, on: true, saved: { address: HOSTED } }]))
+  // Off carries no settings: the daemon keeps the saved row (address and priority) as it is.
+  it.each(['plus-relay', 'relay'])('turns %s off leaving its saved settings to the daemon', async (id) => {
+    await mount(legacyNet([{ id, on: true, saved: { address: HOSTED, priority: 5 } }]))
     await flip(id === 'plus-relay' ? 'Mousse relay' : 'Relay for older devices')
     expect(refusals).toEqual([])
     expect(sent[0]!.params).toMatchObject({ id, enabled: false })
+    expect(sent[0]!.params).not.toHaveProperty('settings')
   })
 
   it('the daemon refuses an enable without settings, the request the switch used to send', async () => {
