@@ -38,18 +38,6 @@
       ],
       "claimedAt": "2026-12-06T10:17:25.034Z",
       "expiresAt": "2026-12-06T12:17:25.034Z"
-    },
-    {
-      "task": "voice-mode-background-noise-filter",
-      "session": "Aeonix-bab33e",
-      "machine": "Aeonix",
-      "branch": "mousse/voice-mode-background-noise-filter",
-      "paths": [
-        "src/renderer/voice/turnDetector.ts",
-        "src/renderer/voice/voiceInput.ts"
-      ],
-      "claimedAt": "2026-12-07T04:47:51.718Z",
-      "expiresAt": "2026-12-07T06:47:51.718Z"
     }
   ]
 }
