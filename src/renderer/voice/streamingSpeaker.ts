@@ -61,6 +61,14 @@ function confirmedTextEnd(markdown: string): number {
   return tail.includes('|') ? lineBreak + 1 : markdown.length
 }
 
+/**
+ * Whether the confirmed text after a block ends it for good: a blank line ends any block, and a line
+ * break ends a heading. Its last words are voiced then, even without a closing mark, instead of
+ * waiting for the next block's first word.
+ */
+function blockClosed(node: Paragraph | Heading, after: string): boolean {
+  return /\n[ \t>]*\n/.test(after) || (node.type === 'heading' && after.includes('\n'))
+}
 
 /** The opening words of a reply are voiced before their sentence ends once they make a clause of at least this many words... */
 const EARLY_CLAUSE_WORDS = 3
@@ -155,7 +163,7 @@ export function startStreamingSpeaker(key: string, threadId: string | null, life
       if (start === undefined || end === undefined || start >= safeEnd) continue
       const sliceEnd = Math.min(end, safeEnd)
       const raw = text.slice(start, sliceEnd)
-      const pending = !blockEnded && (end >= safeEnd || end >= contentEnd)
+      const pending = !blockEnded && (end >= safeEnd || end >= contentEnd) && !blockClosed(node, text.slice(end, safeEnd))
       if (pending && hasUnfinishedInline(node.children, text, sliceEnd)) continue
       // Markdown preparation trims whitespace. Keep the boundary that confirms a terminal mark.
       const prepared = markdownToSpeechText(raw) + (pending && /\s/.test(text[sliceEnd] ?? raw.at(-1) ?? '') ? ' ' : '')
