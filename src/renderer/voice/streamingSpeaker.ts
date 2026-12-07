@@ -192,6 +192,9 @@ export function startStreamingSpeaker(key: string, threadId: string | null, life
         spokenByBlock.clear()
         previousEnd = 0
         spokenAny = false
+        // Block offsets restart after a tool row. An opening whose block never finished (it became
+        // a table, say) must not trim the next stretch's first sentence.
+        early = null
         return
       }
       markdown += delta
