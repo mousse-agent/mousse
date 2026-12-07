@@ -1416,7 +1416,7 @@ export class PiRpcEngine implements ProviderAdapter {
 
   /**
    * Default deny: the turn's active tools, for its attempt, under the writer barrier. A read-only
-   * child's file tools, and a definition's, are checked on the path Pi would open (Pi's own
+   * child's built-ins, and a definition's, are checked on the path Pi would open (Pi's own
    * resolution: `@`, `~`, `file://`, Git Bash drive paths), and Pi is handed that checked absolute
    * path to run on. A definition run holds Pi's built-ins to its grants, policy and approvals (its
    * app tools are held by the Mousse MCP registry). An allowed call is then charged to the run's
@@ -1433,7 +1433,9 @@ export class PiRpcEngine implements ProviderAdapter {
     const refuse = (code: RefusalCode, reason: string): PiGateResponse => ({ allow: false, reason: builtin ? reason : refusalText(code, reason) })
     if (!turn.active.has(request.toolName)) return refuse('unavailable', `${GATE_REFUSALS.denied}: ${request.toolName} is not available in this turn`)
     const kind = turn.classes.get(request.toolName) ?? 'mutation'
-    const access = turn.input.child?.readOnly ? turn.host.tools.toolAccess : undefined
+    // A read-only child's built-ins are held to its workspace (`toolAccess`). Its Mousse and MCP tools are held by the
+    // registry's read-only rules, which list and run only what a read-only subagent may call, as on every other runtime.
+    const access = builtin && turn.input.child?.readOnly ? turn.host.tools.toolAccess : undefined
     const definition = turn.host.definition
     let input = request.input
     let rewritten: Record<string, unknown> | undefined
