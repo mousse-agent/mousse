@@ -112,11 +112,12 @@ describe('voice turns on 16 kHz audio', () => {
     expect(await detect(silence(1), keyboardNoise(), silence(1))).toEqual([])
   })
 
-  it('drops a squeak the model briefly takes for a voice', async () => {
+  it('never confirms a squeak the model briefly takes for a voice as the user talking', async () => {
     const clip = squeak(0.4)
-    // The model scores part of it as speech, which used to start a turn on its own.
+    // The model scores part of it as speech, which used to start a turn with all its effects.
     expect(Math.max(...await scores(clip))).toBeGreaterThanOrEqual(0.5)
-    expect((await detect(silence(0.5), clip, silence(1))).map((event) => event.type)).toEqual(['speech-started', 'noise-ended'])
+    // Two frames in a row could be a quick word, so speech-to-text gets to judge it.
+    expect(types(await detect(silence(0.5), clip, silence(1)))).toEqual(['speech-started', 'speech-ended'])
   })
 
   it.each([
@@ -147,10 +148,10 @@ describe('turn decisions on model scores', () => {
   // What a person might make near the microphone, and what the turn becomes.
   it.each([
     ['a single confident frame (a click or creak)', [0.9], ['speech-started', 'noise-ended']],
-    ['two middling frames (a squeak)', [0.59, 0.52, 0.24], ['speech-started', 'noise-ended']],
-    ['three frames that never reach a clear peak', [0.7, 0.7, 0.7], ['speech-started', 'noise-ended']],
+    ['separate clicks', [0.9, 0, 0, 0, 0.9, 0, 0, 0, 0.9], ['speech-started', 'noise-ended']],
     ['steady borderline sound (a fan)', repeat(40, [0.45]), []],
     ['one short word ("no")', [0.773, 0.856, 0.974, 0.364, 0.351], ['speech-started', 'speech-ended']],
+    ['one quick word ("no", said fast)', [0.544, 0.633, 0.2], ['speech-started', 'speech-ended']],
     ['160 ms of speech', confirm, ['speech-started', 'speech-confirmed', 'speech-ended']],
     ['speech with brief dips between syllables', [0.9, 0.9, 0.2, 0.9, 0.1, 0.1, 0.9, 0.9], ['speech-started', 'speech-confirmed', 'speech-ended']]
   ])('%s', (_case, probabilities, expected) => {
@@ -190,7 +191,7 @@ describe('turn decisions on model scores', () => {
   it('starts each turn afresh', () => {
     const detector = new TurnDetector()
     scripted(detector, [...confirm, ...quiet(25)])
-    expect(types(scripted(detector, [0.9, 0.9, ...quiet(25)]))).toEqual(['speech-started', 'noise-ended'])
+    expect(types(scripted(detector, [0.9, ...quiet(25)]))).toEqual(['speech-started', 'noise-ended'])
     expect(types(scripted(detector, confirm))).toEqual(['speech-started', 'speech-confirmed'])
   })
 })
