@@ -10,6 +10,7 @@ import { MousseMainService } from '../src/mms/MousseMainService'
 import { MmsProtocolServer } from '../src/mms/protocol/server'
 import { LocalMmsClient } from '../src/mms/protocol/client'
 import { releaseExecutionLeaseHandle, tryAcquireExecutionLease } from '../src/mms/queue/ThreadExecutionLease'
+import { getThreadLifecycleGate } from '../src/mms/queue/ThreadLifecycleAdmission'
 
 describe('ThreadRuntime over the protocol', () => {
   let home: string
@@ -198,6 +199,25 @@ describe('ThreadRuntime over the protocol', () => {
     releaseExecutionLeaseHandle(next!)
     await c.request('pty.kill', { ptyId: created.ptyId })
     await c.close()
+  })
+
+  it('a terminal on a chat with no project is refused when the thread is not admitted (trashed or deleted)', async () => {
+    const thread = mms.threads.createThread('NoProjectTrashed')
+    const directory = mms.threads.getThreadDir(thread.id)
+    const gate = getThreadLifecycleGate(directory)!
+    expect(gate).toBeTruthy()
+    const admit = gate.withPathAdmission.bind(gate)
+    // The lifecycle refuses this thread, as it does one being trashed or deleted.
+    const refused = vi.spyOn(gate, 'withPathAdmission').mockImplementation((path, kind, work) => {
+      if (kind === 'execution' && path === directory) throw new Error('thread is in the trash')
+      return admit(path, kind, work)
+    })
+    const c = await client()
+    try {
+      await expect(c.request('pty.create', { threadId: thread.id, agentId: '__project-shell__:tab-1' })).rejects.toThrow()
+      expect(mms.ptyManager.list(thread.id)).toEqual([])
+      expect(existsSync(join(directory, 'terminal-workspace'))).toBe(false)
+    } finally { refused.mockRestore(); await c.close() }
   })
 
   it('PTY output is replayable from the sequence and scrollback after client disconnect', async () => {
