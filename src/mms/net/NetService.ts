@@ -5311,16 +5311,19 @@ export class NetService {
     return this.recordedNodeKind(node) ?? this.seenAsPhone(node)
   }
   /**
-   * A device of the account with no recorded kind is taken as a phone here only on everything it showed this computer
-   * at once: it has connected here, it has no "Works on threads" grant, it never answered `net.info` (a computer does,
-   * or refuses it as an older build) and it never sent a signed routes record (every computer does). A computer whose
-   * grant was taken away still does both, so it is never taken for a phone.
+   * A device of the account with no recorded kind is taken as a phone here only on what it showed this computer: its
+   * last session here came over the phone app's own WebRTC link (`phone-webrtc`, which only the phone app opens: no
+   * computer asks for a WebRTC offer), and it has no "Works on threads" grant, never answered `net.info` (a computer
+   * does, or refuses it as an older build) and never sent a signed routes record. Only the first is evidence for a
+   * phone; the others rule out a computer that showed itself as one. Anything less, a phone seen only over the relay
+   * or the LAN included, is not a phone here: it gets the bots through each bot's About.
    */
   private seenAsPhone(node: NodeId): 'phone' | undefined {
     try {
       if (this.currentNode(node).caps.includes('settings') || this.publishesRoutes(node)) return undefined
       const seen = this.presences().get(node)
-      if (!seen?.lastSeenAt || seen.version || seen.legacy) return undefined
+      if (!seen?.lastSeenAt || seen.version || seen.legacy || seen.link?.transport !== PHONE_WEBRTC_TRANSPORT)
+        return undefined
       return 'phone'
     } catch {
       return undefined
