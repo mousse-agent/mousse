@@ -13,17 +13,25 @@ import { VAD_FRAME_SAMPLES, VAD_SAMPLE_RATE } from './vad'
 const FRAME_MS = 1000 * VAD_FRAME_SAMPLES / VAD_SAMPLE_RATE
 const PRE_ROLL_FRAMES = Math.ceil(300 / FRAME_MS)
 /**
- * Speech that interrupts playback: a quarter second of confident frames, counted from its first frame.
- * A borderline frame inside it neither counts nor breaks the run; a quiet one starts the count again.
+ * Speech that interrupts playback: a quarter second of confident frames in one turn, counted from its first
+ * frame. Up to two borderline frames in a row neither count nor break the run; anything else starts it again.
  */
 const INTERRUPT_FRAMES = Math.ceil(250 / FRAME_MS)
 const INTERRUPT_PROBABILITY = 0.5
-const INTERRUPT_BREAK_PROBABILITY = 0.35
+const INTERRUPT_BRIDGE_PROBABILITY = 0.35
+const INTERRUPT_BRIDGE_FRAMES = 2
 const MAX_WAITING_FRAMES = Math.ceil(10_000 / FRAME_MS)
 /** A provider model and another computer both take one recording per turn, up to the same size. */
 const MAX_RECORDING_FRAMES = Math.floor((Math.min(PROVIDER_STT_MAX_BYTES, PHONE_SPEECH_MAX_RECORDING_BYTES) - 44) / (2 * VAD_FRAME_SAMPLES))
 
-type SpeechEvent = 'started' | 'sustained' | 'ended'
+/**
+ * `began`: a sound that may be speech; capture started, nothing to show yet.
+ * `started`: the turn is confirmed as speech. `sustained`: long enough to interrupt playback.
+ * `ended`: a confirmed turn ended. `short`: a turn too short to confirm ended; it may hold one word.
+ * The session finishes `ended` and `short` turns with finishTurn, or rejects them with drop.
+ * `dropped`: a turn ended as noise and was dropped.
+ */
+export type SpeechEvent = 'began' | 'started' | 'sustained' | 'ended' | 'short' | 'dropped'
 
 interface VoiceInputOptions {
   /** A local model transcribes while the user speaks; a provider or another computer gets each turn's recording. */
@@ -41,6 +49,9 @@ export interface VoiceInput {
   setEnabled: (enabled: boolean) => void
   /** Whether audio that may be speech is being captured, including a turn not yet confirmed as speech. */
   capturing: () => boolean
+  /** Rejects the turn that just ended, keeping the audio already captured after it. */
+  drop: () => void
+  /** Discards everything captured so far, including audio on its way to the detector. */
   discard: () => void
   /** Completes a detected turn, or cuts it at the latest captured sample on Send now. */
   finishTurn: (sendNow?: boolean) => Promise<string>
@@ -62,6 +73,7 @@ export async function startVoiceInput(options: VoiceInputOptions): Promise<Voice
   /** The session was told about this turn: it was confirmed as speech, or ended as a short word. */
   let announced = false
   let consecutive = 0
+  let bridged = 0
   let sustained = false
   let partialFrame = new Float32Array(VAD_FRAME_SAMPLES)
   let filled = 0
@@ -84,13 +96,13 @@ export async function startVoiceInput(options: VoiceInputOptions): Promise<Voice
     onFrame: (probability, transition) => {
       const frame = pending.shift()
       if (!frame || signal.aborted || !enabled) return
-      if (probability >= INTERRUPT_PROBABILITY) consecutive++
-      else if (probability < INTERRUPT_BREAK_PROBABILITY) consecutive = 0
       // Capture starts at the first frame that may be speech, so a short word is never cut.
       if (transition?.type === 'speech-started') {
         hearing = true
         announced = false
         sustained = false
+        consecutive = 0
+        bridged = 0
         for (const lead of preRoll.splice(0)) append(lead)
       }
       if (!hearing) {
@@ -99,22 +111,37 @@ export async function startVoiceInput(options: VoiceInputOptions): Promise<Voice
         return
       }
       append(frame)
-      if (transition?.type === 'noise-ended') {
-        dropTurn()
-        return
+      if (probability >= INTERRUPT_PROBABILITY) {
+        consecutive++
+        bridged = 0
+      } else if (probability >= INTERRUPT_BRIDGE_PROBABILITY && bridged < INTERRUPT_BRIDGE_FRAMES) {
+        bridged++
+      } else {
+        consecutive = 0
+        bridged = 0
       }
+      const stillHearing = (): boolean => enabled && !signal.aborted && hearing
       // The session hears about a turn only once it is speech: noise never shows as hearing or stops a reply.
-      if (!announced && (transition?.type === 'speech-confirmed' || transition?.type === 'speech-ended')) {
-        announced = true
-        onSpeech('started')
-        if (!enabled || signal.aborted || !hearing) return
+      switch (transition?.type) {
+        case 'speech-started':
+          onSpeech('began')
+          return
+        case 'noise-ended':
+          dropTurn()
+          onSpeech('dropped')
+          return
+        case 'speech-ended':
+          onSpeech(announced ? 'ended' : 'short')
+          return
+        case 'speech-confirmed':
+          announced = true
+          onSpeech('started')
+          if (!stillHearing()) return
       }
       if (announced && !sustained && consecutive >= INTERRUPT_FRAMES) {
         sustained = true
         onSpeech('sustained')
-        if (!enabled || signal.aborted || !hearing) return
       }
-      if (transition?.type === 'speech-ended') onSpeech('ended')
     }
   })
 
@@ -126,6 +153,7 @@ export async function startVoiceInput(options: VoiceInputOptions): Promise<Voice
     hearing = false
     announced = false
     consecutive = 0
+    bridged = 0
     sustained = false
   }
 
@@ -185,6 +213,8 @@ export async function startVoiceInput(options: VoiceInputOptions): Promise<Voice
     hearing = false
     announced = false
     sustained = false
+    consecutive = 0
+    bridged = 0
     live?.discard()
     recording.length = 0
     recordingOverflow = false
@@ -197,6 +227,7 @@ export async function startVoiceInput(options: VoiceInputOptions): Promise<Voice
       discard()
     },
     capturing: () => hearing,
+    drop: dropTurn,
     discard,
     finishTurn: async (sendNow) => {
       if (!hearing) return ''
