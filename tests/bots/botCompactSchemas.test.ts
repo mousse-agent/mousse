@@ -8,7 +8,7 @@
  * Inputs: the profile (full, compact) × the bot's powers (starter; threads, questions, the run's waits and schedule)
  * × the call (an everyday form, an advanced form only the full schema names) × how it is called (directly, use_tool).
  */
-import { createHash } from 'node:crypto'
+import { platformNeutralDigest } from './platformNeutralDigest'
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -214,14 +214,14 @@ describe('advanced forms on a compact turn', () => {
 })
 
 describe('the full profile', () => {
-  // Computed on the default branch before the compact profile: the full profile declares exactly what it did.
+  // The default branch's at d65d3f656, platform-neutral (`platformNeutralDigest`): the full profile declares exactly what it did.
   const GOLDEN = {
-    starter: 'd8f96f14e77f43c33d09e40d3fa53a191b231bd6d5555762cd12374c9115b095',
-    wide: 'f80b83070c55f2adfae8995f86a372b6d8c2b14e46dedb3589082d4661cd4361'
+    starter: 'ab88288fd794ccb0ff938e7659ab4d6a4029d4d2ddbe5120de5c00d47e070d04',
+    wide: '264ede6096d1332fff4e013630d316005f63332cd044dd01843100aeb2aa5309'
   }
   it.each([false, true])('declares exactly what it did (wide powers: %s)', async (wide) => {
     const w = await world({ wide })
-    const digest = createHash('sha256').update(JSON.stringify([w.registry.listForTurn(THREAD, w.at.runId), w.thread()])).digest('hex')
+    const digest = platformNeutralDigest([w.registry.listForTurn(THREAD, w.at.runId), w.thread()])
     expect(digest).toBe(wide ? GOLDEN.wide : GOLDEN.starter)
   })
 })
