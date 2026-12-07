@@ -234,6 +234,42 @@ it('waits for the end of a short opening and of every later sentence', async () 
   await speaker.done
 })
 
+it.each([
+  ['a sentence at its line break', ['The build passed.', '\n'], 'The build passed.'],
+  ['a paragraph without a closing mark at its blank line', ['Let me check that', '\n', '\n'], 'Let me check that'],
+  ['a blank line holding only spaces', ['Almost done', '\n  ', '\n'], 'Almost done'],
+  ['a heading at its line break', ['## Results', '\n'], 'Results.'],
+  ['the last list item at its blank line', ['- Apples', '\n\n'], 'Apples']
+] as const)('voices %s without waiting for the next line, and only once', async (_case, deltas, expected) => {
+  const speaker = startStreamingSpeaker('reply', 'thread')!
+  for (const delta of deltas) speaker.append(delta)
+  await flush()
+  expect(voiced()).toEqual([expected])
+
+  speaker.append('Next part.')
+  speaker.finish()
+  played[0].onended?.()
+  await flush()
+  played[1]?.onended?.()
+  await speaker.done
+  expect(voiced()).toEqual([expected, 'Next part.'])
+})
+
+it('keeps a line with a pipe until the next line shows whether it heads a table', async () => {
+  const speaker = startStreamingSpeaker('reply', 'thread')!
+  speaker.append('Name | Role')
+  speaker.append('\n')
+  await flush()
+  expect(voiced()).toEqual([])
+
+  speaker.append('|---|---|\n| Ada | Lead |\n\nDone.')
+  speaker.finish()
+  await flush()
+  expect(voiced()).toEqual(['Done.'])
+  played[0].onended?.()
+  await speaker.done
+})
+
 it('reads a reply on the computer chosen for read aloud, with no model on this one, sending what arrives meanwhile as one part', async () => {
   store().setSelection(null)
   useSpeechPreferences.setState({
