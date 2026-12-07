@@ -27,6 +27,22 @@ const relaysOf = (net: LegacyNet) =>
 /** An old relay is on or set up: the Relay rows show. */
 export const legacyRelaysSet = (net: LegacyNet): boolean => relaysOf(net).length > 0
 
+/**
+ * What a relay row's switch asks for. Turning a relay on must carry its settings (the daemon refuses an enable
+ * without them as malformed); the Mousse relay keeps what is saved (its priority) with the address it showed.
+ * Turning one off leaves them out, so the daemon keeps the saved ones.
+ */
+export function relaySwitchParams(net: LegacyNet, id: string, enabled: boolean) {
+  if (!enabled) return { id, enabled }
+  const address = savedAddress(net, id)
+  const saved = net.saved[id]
+  const kept =
+    id === 'plus-relay' && saved && typeof saved === 'object' && !Array.isArray(saved)
+      ? (saved as Record<string, unknown>)
+      : {}
+  return { id, enabled, settings: { ...kept, address } }
+}
+
 /** A relay row for each old relay that is on or has an address saved: only where one was set up before. */
 export function LegacyRelayRows({ net, busy, run }: { net: LegacyNet; busy: boolean; run: Run }) {
   const relays = relaysOf(net)
@@ -50,13 +66,9 @@ export function LegacyRelayRows({ net, busy, run }: { net: LegacyNet; busy: bool
               <Switch
                 checked={on}
                 label={label}
-                disabled={busy || (!on && !plus && !address)}
+                disabled={busy || (!on && !address)}
                 onChange={(next) =>
-                  void run('net.transport.configure', {
-                    id: manifest.id,
-                    enabled: next,
-                    ...(plus ? {} : { settings: { address } })
-                  })
+                  void run('net.transport.configure', relaySwitchParams(net, manifest.id, next))
                 }
               />
             }
