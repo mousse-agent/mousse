@@ -419,6 +419,13 @@ describe('the settle notice: an agent that sends with notify is told when the wo
       await w.d.orch.send(GO, false, { threadId: w.parent.id, clientRequestId: 'go' })
       await waitFor(() => sent.length === 2, 'the sends')
       expect(sent[1]).toMatchObject({ runId: sent[0]!.runId, queued: true, joined: true, notify: { watchId: expect.any(String) } })
+      // Retrying the joined notify repeat with its original clientRequestId must replay the copy, not conflict on envelope digest.
+      const replay = await w.d.orch.sendToThreadAsAgent(w.other.id, { content: 'queued work' }, {
+        clientRequestId: `thread_send:${w.parent.id}:b`,
+        actor: { kind: 'agent', threadId: w.parent.id, runId: w.d.engine.listRuns(w.parent.id)[0]!.runId, toolCallId: 'retry-b' },
+        notify: { messageKey: `thread_send:${w.parent.id}:b` }
+      })
+      expect(replay).toMatchObject({ runId: sent[0]!.runId, joined: true })
       otherGate.resolve()
       await waitFor(() => w.noticeTurns(w.parent.id).length === 1, 'the notice turn', 30_000)
       expect(w.d.engine.listRuns(w.other.id)).toHaveLength(2)

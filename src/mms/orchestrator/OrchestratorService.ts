@@ -6413,8 +6413,10 @@ export class OrchestratorService extends EventEmitter {
     }
     if (hold?.status === 'stopped') throw new DomainRpcError('message_not_sent', 'The person chose Stop for this message, so it was not sent. Do not send it again unless the person asks.')
     if (hold?.status === 'failed') throw new DomainRpcError('message_not_sent', 'The person chose Continue for this message, but it could not be sent. Nothing more was sent.')
+    const earlier = this.earlierAgentSend(threadId, joined.joinedKey)
+    if (earlier) return { ...earlier, joined: true }
     try {
-      return { ...await this.sendToThreadAsAgent(threadId, input, { ...options, clientRequestId: joined.joinedKey }), joined: true }
+      return { ...await this.sendToThreadAsAgent(threadId, input, { ...options, clientRequestId: joined.joinedKey, notify: undefined }), joined: true }
     } catch (error) {
       if (error instanceof AgentMessageHeld) throw new AgentMessageHeld({ ...error.held, joined: true })
       throw error
