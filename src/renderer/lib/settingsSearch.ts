@@ -77,7 +77,7 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
   { title: 'Token usage', section: 'activity', anchor: 'account-token-usage', keywords: ['tokens'] },
 
   { title: 'Telemetry', section: 'providers', anchor: 'providers-telemetry', keywords: ['privacy', 'tracking'] },
-  { title: 'Keep prompt cache 1 hour', section: 'providers', anchor: 'providers-prompt-cache-hour', keywords: ['cache', 'cache time', 'ttl', 'one hour', '5 minutes', 'api key', 'claude code', 'when the cache expires', 'keep the prompt cache for 1 hour'] },
+  { title: 'Keep prompt cache 1 hour', section: 'providers', anchor: 'providers-prompt-cache-hour', keywords: ['cache', 'cache time', 'ttl', 'one hour', '5 minutes', 'api key', 'claude code', 'when the cache expires', 'keep the prompt cache for 1 hour'], needs: { anchor: 'providers-status', reason: 'Keep prompt cache 1 hour appears on a Claude Code provider that isn’t a confirmed subscription. A subscription always keeps the cache for 1 hour.' } },
   { title: 'Sign in', section: 'providers', anchor: 'providers-status', keywords: ['status', 'login', 'log in', 'account', 'sign out'] },
   { title: 'Update', section: 'providers', anchor: 'providers-update', keywords: ['cli update', 'upgrade', 'new version', 'update now'], needs: { anchor: 'providers-status', reason: 'Update appears when a newer version is available.' } },
   { title: 'Roll back', section: 'providers', anchor: 'providers-rollback', keywords: ['rollback', 'downgrade', 'previous version', 'older version', 'undo update'], needs: { anchor: 'providers-status', reason: 'Roll back appears after an update replaced a version.' } },

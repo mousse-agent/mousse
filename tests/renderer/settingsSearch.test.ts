@@ -74,6 +74,8 @@ describe('the settings search', () => {
     expect(searchSettings('minutes apart', PAGES)[0]).toMatchObject({ title: 'At least', section: 'guardrails', anchor: 'guardrails-automations-interval' })
     // The prompt cache time is a provider setting, so it is found under Providers only.
     expect(searchSettings('cache time', PAGES)[0]).toMatchObject({ section: 'providers', anchor: 'providers-prompt-cache-hour' })
+    // A confirmed subscription has no such row: the search lands on the provider's status and says why.
+    expect(SETTINGS_SEARCH_INDEX.find((entry) => entry.anchor === 'providers-prompt-cache-hour')?.needs?.anchor).toBe('providers-status')
     // Old titles still find the renamed rows.
     expect(searchSettings('own worktree', PAGES)[0]).toMatchObject({ title: 'Worktree per subagent' })
   })
