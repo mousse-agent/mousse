@@ -20,7 +20,9 @@ import type { PhoneBotOffers } from '../../bots/definitions/PhoneBotOffers'
  * when its bot access goes from Off to Use or Full. Only a phone the authority recorded as a phone counts
  * (`accountPhones`). On the owner's other computers that is what the authority last told them (`AuthorityNodeKinds`),
  * so a phone already on the account with bot access on, never seen as a phone here, is put on the bots once the
- * authority's answer arrives, as if it had just joined.
+ * authority's answer arrives, as if it had just joined, unless some bot here already lists it (`learned`): the owner
+ * chose its bots here by hand before, and a bot left off then may have been turned off on purpose, so it is only
+ * remembered (Off to Use still gives it every bot).
  *
  * Nothing happens until `ready` (the bots are open and their Devices lists are explicit), nor while the offers file
  * can't be read. Putting a phone on the bots writes their Devices lists, which every stream that lists bots hears at once.
@@ -38,6 +40,11 @@ export function offerBotsToPhones(options: {
    * the authority and then what it showed here (`NetService.deviceKind`). Undefined, or a failure, is "not a phone".
    */
   resolveKind?(node: string): Promise<'phone' | 'computer' | undefined>
+  /**
+   * Whether this computer knows its phones only from the authority's answers (it does not keep the list), so a phone
+   * one of its bots already lists was given bots here by hand, before this computer could tell it was a phone.
+   */
+  learned?(): boolean
   /** Its bot access as stored (Settings → Devices). */
   level(node: string): BotLevel
   blocked(node: string): boolean
@@ -92,7 +99,10 @@ export function offerBotsToPhones(options: {
       // First run on this profile (or a file that was not ours to read): a phone already on the account may have been
       // taken off its bots by the owner, which looks the same as never put on them, so it is only remembered.
       if (state.kind === 'new') continue
-      if (options.level(node) !== 'off') adding.push(node)
+      if (options.level(node) === 'off') continue
+      // Known only from the authority, and already on a bot here: its bots were chosen by hand, so they stay as chosen.
+      if (options.learned?.() && options.onAnyBot(node)) continue
+      adding.push(node)
     }
     // Remembered before it is put on the bots, so a write that half happened never puts it back on a bot the owner
     // turns off later. Written on the first run even with no phone, so a phone that joins later is a new one.
@@ -139,8 +149,15 @@ export function offerBotsToPhones(options: {
     }
     // Not known here as a phone (on a computer that is not the authority, before it heard what the device is): ask.
     if (!options.resolveKind) return
-    void options.resolveKind(node).then(
-      (kind) => {
+    // Every failure, of the lookup or of reading the owner's choice after it, is caught here: none escapes unhandled.
+    let lookup: Promise<'phone' | 'computer' | undefined>
+    try {
+      lookup = options.resolveKind(node)
+    } catch (error) {
+      return warn('a phone could not be put on the bots', error)
+    }
+    void lookup
+      .then((kind) => {
         if (closed || kind !== 'phone') return
         // Only while the owner's choice still stands: bot access still on, not blocked, still on the account.
         if (options.level(node) === 'off' || options.blocked(node)) return
@@ -150,9 +167,8 @@ export function offerBotsToPhones(options: {
         const state = options.offers.state()
         if (state.kind === 'listed' && state.nodes.has(node)) return
         if (canPut()) putOn(node)
-      },
-      (error) => warn('a phone could not be put on the bots', error)
-    )
+      })
+      .catch((error: unknown) => warn('a phone could not be put on the bots', error))
   })
   const guarded = (): void => {
     try {

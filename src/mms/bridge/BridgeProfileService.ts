@@ -238,6 +238,7 @@ export class BridgeProfileService {
             // A paired engine device answers its own bot access question; only the account's devices are looked up.
             resolveKind: async (node) =>
               services.netEngine?.phoneBotChoice(node as NodeId) !== undefined ? undefined : net.deviceKind(node as NodeId),
+            learned: () => net.learnsNodeKinds(),
             level: (node) => rt.policy.get(node as NodeId).bots,
             blocked: (node) => rt.policy.isBlocked(node as NodeId),
             onAnyBot: (node) => access.choices().bots.some((choice) => botDeviceAllowed(choice, node)),
