@@ -3,8 +3,11 @@ import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
+import { gzipSync } from 'node:zlib'
 import { afterEach, describe, expect, it } from 'vitest'
 import { LocalModelManager, defaultLocalModelsRoot } from '../src/main/localModels/LocalModelManager'
+import { SHUFFLE_BLOCK_BYTES } from '../src/main/localModels/packedFile'
+import { localModelFileUrl } from '../src/shared/localModels'
 import { localTtsFileUrl, type LocalTtsModel, type LocalTtsModelStatus } from '../src/shared/readAloud'
 
 const sha = (data: Uint8Array | string): string => createHash('sha256').update(data).digest('hex')
@@ -326,5 +329,84 @@ describe('LocalModelManager optional files', () => {
     const model = modelWithVoice()
     const manager = new LocalModelManager({ rootDir: tempRoot(), models: [model], fetchImpl: servedFetch(model, {}) })
     await expect(manager.readFile('kokoro-82m', 'config.json')).rejects.toThrow('Fake is not downloaded. Download it under Settings, Speech.')
+  })
+})
+
+/** Packs `data` as the repository does: each 1 MiB block split into its four byte planes, then gzip. */
+function bytePlanePack(data: Uint8Array): Uint8Array {
+  const out = new Uint8Array(data.length)
+  for (let start = 0; start < data.length; start += SHUFFLE_BLOCK_BYTES) {
+    const block = data.subarray(start, start + SHUFFLE_BLOCK_BYTES)
+    const plane = Math.floor(block.length / 4)
+    for (let index = 0; index < plane; index += 1) {
+      for (let byte = 0; byte < 4; byte += 1) out[start + byte * plane + index] = block[4 * index + byte]
+    }
+    out.set(block.subarray(4 * plane), start + 4 * plane)
+  }
+  return gzipSync(out)
+}
+
+describe('LocalModelManager packed files', () => {
+  // Two full blocks and a tail that is not a whole number of four-byte words.
+  const RESTORED = Uint8Array.from({ length: 2 * SHUFFLE_BLOCK_BYTES + 7 }, (_, index) => (index * 7 + (index >> 12)) % 256)
+  const PACKED = bytePlanePack(RESTORED)
+
+  function packedModel(overrides: { restoredSha?: string; restoredSize?: number; packedSha?: string } = {}): LocalTtsModel {
+    return {
+      ...fakeModel(),
+      files: [
+        { path: 'config.json', size: CONFIG.byteLength, sha256: sha(CONFIG) },
+        {
+          path: 'onnx/model.onnx.data',
+          size: overrides.restoredSize ?? RESTORED.byteLength,
+          sha256: overrides.restoredSha ?? sha(RESTORED),
+          packed: { path: 'onnx/model.onnx.data.bsgz', size: PACKED.byteLength, sha256: overrides.packedSha ?? sha(PACKED), encoding: 'byte-shuffle-gzip' }
+        }
+      ]
+    }
+  }
+
+  /** Serves the packed file at its own path; nothing is served at the restored path. */
+  function packedFetch(model: LocalTtsModel, packed: Uint8Array, requested: string[] = []): typeof fetch {
+    return (async (input: RequestInfo | URL) => {
+      const url = String(input)
+      requested.push(url)
+      if (url === localModelFileUrl(model, 'config.json')) return new Response(CONFIG)
+      if (url === localModelFileUrl(model, 'onnx/model.onnx.data.bsgz')) return new Response(packed)
+      return new Response('missing', { status: 404 })
+    }) as typeof fetch
+  }
+
+  it('downloads the packed file, stores the restored bytes and counts the packed size', async () => {
+    const model = packedModel()
+    const rootDir = tempRoot()
+    const events: LocalTtsModelStatus[] = []
+    const requested: string[] = []
+    const manager = new LocalModelManager({ rootDir, models: [model], fetchImpl: packedFetch(model, PACKED, requested), onStatus: (status) => events.push(status), progressIntervalMs: 0 })
+    expect((await manager.download('kokoro-82m')).state).toEqual({ status: 'downloaded' })
+    expect(requested).toEqual([localModelFileUrl(model, 'config.json'), localModelFileUrl(model, 'onnx/model.onnx.data.bsgz')])
+    expect(Buffer.from(await manager.readFile('kokoro-82m', 'onnx/model.onnx.data')).equals(Buffer.from(RESTORED))).toBe(true)
+    expect(events[0]!.state).toEqual({ status: 'downloading', receivedBytes: 0, totalBytes: CONFIG.byteLength + PACKED.byteLength })
+    const dir = join(rootDir, 'kokoro-82m', 'abc123')
+    expect(listFiles(dir).map((path) => path.slice(dir.length + 1)).sort()).toEqual(['.complete', 'config.json', 'onnx/model.onnx.data'])
+
+    // A later download keeps the restored file without fetching it again.
+    requested.length = 0
+    expect((await manager.download('kokoro-82m')).state).toEqual({ status: 'downloaded' })
+    expect(requested).toEqual([])
+  })
+
+  it.each([
+    ['the packed bytes fail their checksum', packedModel({ packedSha: sha('other') }), PACKED],
+    ['the restored bytes fail their checksum', packedModel({ restoredSha: sha('other') }), PACKED],
+    ['the file restores to more bytes than expected', packedModel({ restoredSize: RESTORED.byteLength - 1 }), PACKED],
+    ['the file is not gzip data', packedModel({ packedSha: sha(RESTORED.subarray(0, PACKED.byteLength)) }), RESTORED.subarray(0, PACKED.byteLength)]
+  ])('reports an error and keeps nothing of the file when %s', async (_case, model, served) => {
+    const rootDir = tempRoot()
+    const manager = new LocalModelManager({ rootDir, models: [model], fetchImpl: packedFetch(model, served) })
+    const result = await manager.download('kokoro-82m')
+    expect(result.state.status).toBe('error')
+    const dir = join(rootDir, 'kokoro-82m', 'abc123')
+    expect(listFiles(dir).map((path) => path.slice(dir.length + 1))).toEqual(['config.json'])
   })
 })

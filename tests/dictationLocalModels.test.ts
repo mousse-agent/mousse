@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  COHERE_TRANSCRIBE_2_NANO,
   LOCAL_STT_MODELS,
   MOONSHINE_BASE,
   MOONSHINE_TINY,
@@ -25,7 +26,8 @@ const ALL_IDS: LocalSttModelId[] = [
   'parakeet-tdt-0.6b-v3',
   'parakeet-unified-en-0.6b',
   'parakeet-tdt-0.6b-v2',
-  'whisper-small'
+  'whisper-small',
+  'cohere-transcribe-2-nano'
 ]
 
 describe('local dictation model list', () => {
@@ -79,7 +81,7 @@ describe('local dictation model list', () => {
 
   it('lists the files transformers.js reads for each Moonshine and Whisper model', () => {
     for (const model of LOCAL_STT_MODELS) {
-      if (model.runtime === 'nemo-transducer') continue
+      if (model.runtime !== 'moonshine' && model.runtime !== 'whisper') continue
       const paths = model.files.map((file) => file.path)
       for (const path of ['config.json', 'generation_config.json', 'preprocessor_config.json', 'tokenizer.json', 'tokenizer_config.json']) {
         expect(paths, `${model.id} ${path}`).toContain(path)
@@ -107,11 +109,32 @@ describe('local dictation model list', () => {
   })
 })
 
+describe('Cohere Transcribe 2 Nano', () => {
+  it('lists each graph with its weights, the feature tables and the tokenizer', () => {
+    const paths = COHERE_TRANSCRIBE_2_NANO.files.map((file) => file.path)
+    for (const graph of [COHERE_TRANSCRIBE_2_NANO.encoder, COHERE_TRANSCRIBE_2_NANO.cacheInit, COHERE_TRANSCRIBE_2_NANO.decoder]) {
+      expect(paths).toContain(graph)
+      expect(paths).toContain(`${graph}.data`)
+    }
+    expect(paths).toContain(COHERE_TRANSCRIBE_2_NANO.frontend)
+    expect(paths).toContain(COHERE_TRANSCRIBE_2_NANO.tokenizer)
+  })
+
+  it('shows the download size of the packed weights, not their size on disk', () => {
+    for (const file of COHERE_TRANSCRIBE_2_NANO.files.filter((entry) => entry.packed)) {
+      expect(file.packed!.sha256).toMatch(/^[0-9a-f]{64}$/)
+    }
+    // About 285 MB to download for about 481 MB on disk.
+    expect(localModelBytes(COHERE_TRANSCRIBE_2_NANO)).toBe(284767339)
+  })
+})
+
 describe('resolveWorkerModel', () => {
   it('returns the model of the requested runtime', () => {
     expect(resolveWorkerModel('whisper-base', ['whisper'])).toBe(WHISPER_BASE)
     expect(resolveWorkerModel('moonshine-tiny', ['moonshine'])).toBe(MOONSHINE_TINY)
     expect(resolveWorkerModel('parakeet-tdt-0.6b-v3', ['nemo-transducer'])).toBe(PARAKEET_TDT_06B_V3)
+    expect(resolveWorkerModel('cohere-transcribe-2-nano', ['cohere-asr'])).toBe(COHERE_TRANSCRIBE_2_NANO)
   })
 
   it('rejects unknown models and models of another runtime', () => {

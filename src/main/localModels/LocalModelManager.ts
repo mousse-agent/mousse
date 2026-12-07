@@ -5,12 +5,14 @@ import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import {
   localModelBytes,
+  localModelFileDownloadBytes,
   localModelFileUrl,
   type LocalModelFile,
   type LocalModelManifest,
   type LocalModelState,
   type LocalModelStatus
 } from '../../shared/localModels'
+import { restorePackedFile, type PackedFileRestorer } from './packedFile'
 
 const COMPLETE_MARKER = '.complete'
 const PROGRESS_INTERVAL_MS = 250
@@ -211,7 +213,7 @@ export class LocalModelManager<M extends LocalModelManifest> {
         throwIfAborted(signal)
         const finalPath = join(dir, file.path)
         if (await this.hasVerifiedFile(finalPath, file)) {
-          receivedBytes += file.size
+          receivedBytes += localModelFileDownloadBytes(file)
           progress()
           continue
         }
@@ -236,6 +238,7 @@ export class LocalModelManager<M extends LocalModelManifest> {
     return (await hashFile(path)) === file.sha256
   }
 
+  /** Downloads `file` to `finalPath`, restoring it first when the repository packs it. */
   private async downloadFile(
     model: M,
     file: LocalModelFile,
@@ -245,11 +248,13 @@ export class LocalModelManager<M extends LocalModelManifest> {
   ): Promise<void> {
     const partPath = `${finalPath}.part`
     await rm(partPath, { force: true })
-    const response = await this.fetchImpl(localModelFileUrl(model, file.path), { signal })
-    if (!response.ok || !response.body) throw new DownloadVerificationError(`Download of ${file.path} failed with HTTP ${response.status}`)
+    const source = file.packed ?? file
+    const response = await this.fetchImpl(localModelFileUrl(model, source.path), { signal })
+    if (!response.ok || !response.body) throw new DownloadVerificationError(`Download of ${source.path} failed with HTTP ${response.status}`)
     const reader = response.body.getReader()
     const hash = createHash('sha256')
     const output = await open(partPath, 'w', 0o600)
+    const restorer: PackedFileRestorer | null = file.packed ? restorePackedFile(output, file.size) : null
     let bytes = 0
     try {
       for (;;) {
@@ -257,18 +262,28 @@ export class LocalModelManager<M extends LocalModelManifest> {
         const part = await reader.read()
         if (part.done) break
         bytes += part.value.byteLength
-        if (bytes > file.size) throw new DownloadVerificationError(`${file.path} is larger than expected`)
+        if (bytes > source.size) throw new DownloadVerificationError(`${source.path} is larger than expected`)
         hash.update(part.value)
-        await output.writeFile(part.value)
+        if (restorer) await restorer.write(part.value)
+        else await output.writeFile(part.value)
         onBytes(part.value.byteLength)
+      }
+      if (bytes !== source.size) throw new DownloadVerificationError(`${source.path} is incomplete (${bytes} of ${source.size} bytes)`)
+      if (hash.digest('hex') !== source.sha256) throw new DownloadVerificationError(`${source.path} failed verification`)
+      if (restorer) {
+        const restored = await restorer.end().catch((error: unknown) => {
+          throw new DownloadVerificationError(`${source.path} could not be unpacked (${error instanceof Error ? error.message : String(error)})`)
+        })
+        if (restored.bytes !== file.size || restored.sha256 !== file.sha256) {
+          throw new DownloadVerificationError(`${file.path} failed verification after unpacking`)
+        }
       }
       await output.sync()
     } finally {
+      restorer?.abort()
       await reader.cancel().catch(() => undefined)
       await output.close()
     }
-    if (bytes !== file.size) throw new DownloadVerificationError(`${file.path} is incomplete (${bytes} of ${file.size} bytes)`)
-    if (hash.digest('hex') !== file.sha256) throw new DownloadVerificationError(`${file.path} failed verification`)
     await rename(partPath, finalPath)
   }
 
