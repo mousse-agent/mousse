@@ -783,7 +783,6 @@ describe('Let a device in', () => {
       )
       await mount()
       await click(button(/Let a device in/))
-      await pickAnotherWay()
       expect(document.body.textContent).toContain('Needs networking restarted')
       if (tailnet) expect(button('Turn on')).toBeFalsy()
       else {
@@ -798,13 +797,15 @@ describe('Let a device in', () => {
     }
   })
 
-  it('opens on a link for the nearest ready way, with Pick another way and nothing else around it', async () => {
+  it('makes a Same Wi-Fi link after it is chosen, with Pick another way and nothing else around it', async () => {
     const d = daemon({ features: ['route-readiness', 'invite-way'], sendLink: true }, { 'netEngine.routes.available': () => ways })
     await mount()
     await click(button(/Let a device in/))
     expect(document.querySelector('[role="dialog"] h3')?.textContent).toBe('Let a device in')
     // One way to share without Pair with IP: no tabs.
     expect(tabs()).toEqual([])
+    await click(radio('Same Wi-Fi'))
+    await click(button('Make link'))
     expect(d.called('netEngine.invite')).toEqual([{ way: 'lan' }])
     // The link to copy, its QR code only on request.
     expect(document.querySelector<HTMLInputElement>('input[aria-label="Link"]')?.value).toContain('mousse://pair')
@@ -819,24 +820,29 @@ describe('Let a device in', () => {
   })
 
   it('lists every way with readiness in plain words, turns one on, and goes back to the code', async () => {
+    let tailnet = ways.ways[1]
     const d = daemon(
       { features: ['route-readiness', 'invite-way'] },
-      { 'netEngine.routes.available': () => ways, 'netEngine.routes.config': () => ({}) }
+      {
+        'netEngine.routes.available': () => ({ ways: [ways.ways[0], tailnet, ways.ways[2]] }),
+        'netEngine.routes.config': () => {
+          tailnet = { way: 'tailnet', state: 'ready', reason: '', routes: ['tcp://100.84.12.7:47100'] }
+          return {}
+        }
+      }
     )
     await mount()
     await click(button(/Let a device in/))
-    await pickAnotherWay()
     expect(document.body.textContent).toContain('How will it connect?')
     const choice = (label: string) =>
       [...document.querySelectorAll<HTMLElement>('[role="radio"]')].find((row) => row.textContent?.startsWith(label))
-    // Nearest first; the ready one is picked, with a background, and the others say why.
+    // Nearest first, with readiness shown for each way.
     expect([...document.querySelectorAll<HTMLElement>('[role="radio"] .engine-choice-label')].map((item) => item.textContent)).toEqual([
       'Same Wi-Fi',
       'Tailscale',
       'Cloudflare Tunnel'
     ])
-    expect(choice('Same Wi-Fi')!.getAttribute('aria-checked')).toBe('true')
-    expect(choice('Same Wi-Fi')!.classList.contains('selected')).toBe(true)
+    expect(choice('Same Wi-Fi')!.getAttribute('aria-checked')).toBe('false')
     // Its name, and under it the success dot before its status.
     const ready = choice('Same Wi-Fi')!.querySelector('.engine-choice-hint')!
     expect(ready.textContent).toBe('Ready')
@@ -849,12 +855,10 @@ describe('Let a device in', () => {
     await click(button('Turn on'))
     expect(d.called('netEngine.routes.config')).toEqual([{ tailnet: true }])
 
-    // The link that showed stays open; Make link for the same way shows it again.
-    expect(d.called('netEngine.invite.cancel')).toEqual([])
-    expect(button('Make link')!.classList.contains('ui-btn-primary')).toBe(true)
+    expect(choice('Tailscale')?.getAttribute('aria-checked')).toBe('true')
     await click(button('Make link'))
-    expect(d.called('netEngine.invite')).toEqual([{ way: 'lan' }])
-    expect(document.querySelector('input[aria-label="Link"]')).toBeTruthy()
+    expect(d.called('netEngine.invite')).toEqual([{ way: 'tailnet' }])
+    expect(wayRow()?.textContent).toContain('Connects over Tailscale')
 
     // Back from the list returns to the link too.
     await pickAnotherWay()
@@ -874,16 +878,18 @@ describe('Let a device in', () => {
     expect(d.called('netEngine.invite')).toEqual([])
   })
 
-  it('makes a link for another way picked, and the one shown stays open', async () => {
+  it('makes a Tailscale link from the first selection, with no Same Wi-Fi invitation', async () => {
     const both = { ways: [ways.ways[2], { way: 'tailnet', state: 'ready', routes: ['tcp://100.84.12.7:47100'] }] }
     const d = daemon({ features: ['route-readiness', 'invite-way'] }, { 'netEngine.routes.available': () => both })
     await mount()
     await click(button(/Let a device in/))
-    await pickAnotherWay()
+    expect(d.called('netEngine.invite')).toEqual([])
+    expect(button('Make link')?.disabled).toBe(true)
     await click(radio('Tailscale'))
+    expect(radio('Tailscale')?.getAttribute('aria-checked')).toBe('true')
     await click(button('Make link'))
-    expect(d.called('netEngine.invite')).toEqual([{ way: 'lan' }, { way: 'tailnet' }])
-    expect(d.called('netEngine.invite.cancel')).toEqual([])
+    expect(d.called('netEngine.invite')).toEqual([{ way: 'tailnet' }])
+    expect(document.querySelector<HTMLInputElement>('input[aria-label="Link"]')?.value).toContain('mousse://pair')
     expect(wayRow()?.textContent).toContain('Connects over Tailscale')
   })
 
@@ -898,15 +904,16 @@ describe('Let a device in', () => {
     expect(button('Pick another way')).toBeUndefined()
   })
 
-  it('opened while networking starts, waits for the ways, then makes a code for the nearest ready one', async () => {
+  it('waits for networking to start, then asks how the device will connect', async () => {
     // A starting helper has not said what it offers yet.
     const d = daemon({ helper: { state: 'starting' } }, { 'netEngine.routes.available': () => ways })
     await mount()
     await click(button(/Let a device in/))
     expect(d.called('netEngine.invite')).toEqual([])
     await d.change({ helper: { state: 'running' }, features: ['route-readiness', 'invite-way'] })
-    expect(d.called('netEngine.invite')).toEqual([{ way: 'lan' }])
-    expect(wayRow()?.textContent).toContain('Same Wi-Fi')
+    expect(radio('Same Wi-Fi')).toBeTruthy()
+    expect(button('Make link')?.disabled).toBe(true)
+    expect(d.called('netEngine.invite')).toEqual([])
   })
 
   it('asks Allow with Work on threads picked, sends the level with Allow, and says it can use this computer', async () => {
@@ -1222,9 +1229,7 @@ describe('routes (1b §1.3, §1.5)', () => {
     )
     await mount()
     await click(button(/Let a device in/))
-    // It opens on a code for the same network; the tunnel is set up from the list of ways.
-    expect(d.called('netEngine.invite')).toEqual([{ way: 'lan' }])
-    await pickAnotherWay()
+    expect(d.called('netEngine.invite')).toEqual([])
     await click(radio('Cloudflare Tunnel')!.querySelector<HTMLButtonElement>('button')!)
     // The setup is a step of the dialog: the tunnel on the owner's own domain is picked.
     expect(document.querySelector('[role="dialog"]')?.textContent).toContain('Cloudflare Tunnel')
@@ -1244,8 +1249,7 @@ describe('routes (1b §1.3, §1.5)', () => {
         expect(button('Cancel')).toBeTruthy()
       }
     }
-    // Only the first link, still open after the dialog closed.
-    expect(d.called('netEngine.invite')).toEqual([{ way: 'lan' }])
+    expect(d.called('netEngine.invite')).toEqual([])
     expect(d.called('netEngine.invite.cancel')).toEqual([])
 
     // The tunnel is published: the helper reports the tunnel way ready.

@@ -186,12 +186,14 @@ const qr = () => document.querySelector('[aria-label="Pairing QR code"]')
 const linkCalls = (d: ReturnType<typeof daemon>) =>
   d.called('netEngine.invite').filter((params) => params?.kind !== 'direct')
 
-/** Let a device in, rendered again with the daemon's status each time it changes. */
+/** Make a Same Wi-Fi link, then render again with the daemon's status each time it changes. */
 async function letIn(d: ReturnType<typeof daemon>) {
   const render = () =>
     root.render(createElement(LetDeviceInDialog, { status: d.state.status, onClose: () => undefined, onSetUp: () => undefined }))
   await act(async () => render())
   await flush()
+  await click(radio('Same Wi-Fi'))
+  await click(button('Make link'))
   return async () => {
     await act(async () => render())
     await flush()
