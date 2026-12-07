@@ -301,21 +301,25 @@ export function useDictation({ disabled, onTranscript }: UseDictationOptions) {
       stopRequestedRef.current = performance.now()
       const ticket = captureTicket.current
       const microphone = captureMicrophone.current
-      const { captured, text } = live.finish()
+      // Audio still inside the microphone's processing comes out first, then the recording ends.
+      const finished = (microphone?.drain() ?? Promise.resolve()).then(() => live.finish())
       // The microphone stays open until the audio up to the stop has been captured.
-      void captured.finally(() => {
+      void finished.then(({ captured }) => captured).finally(() => {
         microphone?.stop()
         if (captureMicrophone.current === microphone) captureMicrophone.current = null
       })
       stopRecordingTimer()
       setIsRecording(false)
       setLevels(null)
-      void transcribe(() => text, ticket)
+      void transcribe(() => finished.then(({ text }) => text), ticket)
       return
     }
-    if (mediaRecorderRef.current?.state !== 'recording') return
+    const recorder = mediaRecorderRef.current
+    if (recorder?.state !== 'recording') return
     stopRequestedRef.current = performance.now()
-    mediaRecorderRef.current.stop()
+    void (captureMicrophone.current?.drain() ?? Promise.resolve()).then(() => {
+      if (recorder.state === 'recording') recorder.stop()
+    })
   }
 
   /** Ends the recording and throws it away: no text, no notice. */

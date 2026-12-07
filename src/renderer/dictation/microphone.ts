@@ -10,11 +10,20 @@ export interface Microphone {
   stream: MediaStream
   /** Loudness of the audio being recorded, for the sound wave. */
   levels: AudioLevels
+  /**
+   * Resolves once everything heard so far has come out of `stream`. The primary speaker gate runs 96 ms behind
+   * the microphone, so a recording cut without waiting would lose its last word.
+   */
+  drain: () => Promise<void>
+  /** Mutes or unmutes the device itself, so processing that learns from what it hears hears nothing while muted. */
+  setEnabled: (enabled: boolean) => void
   stop: () => void
 }
 
 /** RNNoise works on 48 kHz audio. */
 const RNNOISE_SAMPLE_RATE = 48_000
+/** A suspended audio context never answers a drain; the stop does not wait longer than this. */
+const DRAIN_TIMEOUT_MS = 500
 /** Registered by `primarySpeakerWorklet.ts`. */
 export const PRIMARY_SPEAKER_PROCESSOR = 'mousse-primary-speaker'
 
@@ -42,6 +51,7 @@ function loadRnnoiseBinary(): Promise<ArrayBuffer> {
 }
 
 const stopTracks = (stream: MediaStream): void => stream.getTracks().forEach((track) => track.stop())
+const enableTracks = (stream: MediaStream, enabled: boolean): void => stream.getTracks().forEach((track) => { track.enabled = enabled })
 
 /**
  * Opens the microphone with the browser's echo cancellation, noise suppression and gain control.
@@ -70,7 +80,7 @@ export async function openMicrophone({ reduceNoise, isolateVoice = false }: Micr
     const meter = createLevelMeter(context)
     let last: AudioNode = source
     if (denoise) last = last.connect(denoise)
-    if (gate) last = last.connect(gate)
+    if (gate) last = last.connect(gate.node)
     last.connect(output)
     last.connect(meter.analyser)
     // A suspended context would record silence, so it has to be running before the recorder starts.
@@ -80,13 +90,15 @@ export async function openMicrophone({ reduceNoise, isolateVoice = false }: Micr
     return {
       stream: output.stream,
       levels: meter.levels,
+      drain: () => gate?.drain() ?? Promise.resolve(),
+      setEnabled: (enabled) => {
+        enableTracks(input, enabled)
+        enableTracks(output.stream, enabled)
+      },
       stop: () => {
         source.disconnect()
         denoise?.destroy()
-        if (gate) {
-          gate.disconnect()
-          gate.port.onmessage = null
-        }
+        gate?.close()
         stopTracks(output.stream)
         stopTracks(input)
         void graph.close().catch(() => undefined)
@@ -109,7 +121,14 @@ async function startRnnoise(context: AudioContext): Promise<RnnoiseWorkletNode |
   }
 }
 
-async function startPrimarySpeakerGate(context: AudioContext): Promise<AudioWorkletNode | null> {
+interface PrimarySpeakerStage {
+  node: AudioWorkletNode
+  /** Resolves once the gate has let out everything it held when asked (it answers on the audio clock). */
+  drain: () => Promise<void>
+  close: () => void
+}
+
+async function startPrimarySpeakerGate(context: AudioContext): Promise<PrimarySpeakerStage | null> {
   try {
     await context.audioWorklet.addModule(primarySpeakerWorkletUrl)
     const node = new AudioWorkletNode(context, PRIMARY_SPEAKER_PROCESSOR, {
@@ -119,10 +138,33 @@ async function startPrimarySpeakerGate(context: AudioContext): Promise<AudioWork
       channelCount: 1,
       channelCountMode: 'explicit'
     })
+    const drains: Array<() => void> = []
+    let closed = false
     node.port.onmessage = (event: MessageEvent<{ type?: string }>) => {
-      if (event.data?.type === 'enrolled') console.info('[speech] Locked on to the primary speaker; other voices are turned down.')
+      if (event.data?.type === 'drained') drains.splice(0).forEach((done) => done())
+      else if (event.data?.type === 'enrolled') console.info('[speech] Locked on to the primary speaker; other voices are turned down.')
     }
-    return node
+    return {
+      node,
+      drain: () =>
+        closed
+          ? Promise.resolve()
+          : new Promise<void>((resolve) => {
+              const done = (): void => {
+                clearTimeout(timer)
+                resolve()
+              }
+              const timer = setTimeout(done, DRAIN_TIMEOUT_MS)
+              drains.push(done)
+              node.port.postMessage('drain')
+            }),
+      close: () => {
+        closed = true
+        node.disconnect()
+        node.port.onmessage = null
+        drains.splice(0).forEach((done) => done())
+      }
+    }
   } catch (error) {
     console.warn('Primary speaker isolation is unavailable; recording every voice.', error)
     return null
@@ -139,6 +181,8 @@ function plainMicrophone(input: MediaStream): Microphone {
   return {
     stream: input,
     levels: meter.levels,
+    drain: () => Promise.resolve(),
+    setEnabled: (enabled) => enableTracks(input, enabled),
     stop: () => {
       source.disconnect()
       stopTracks(input)

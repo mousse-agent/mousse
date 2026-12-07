@@ -16,7 +16,7 @@ class FakeNode {
 }
 
 class FakeWorkletNode extends FakeNode {
-  readonly port: { onmessage: ((event: MessageEvent) => void) | null } = { onmessage: null }
+  readonly port: { onmessage: ((event: MessageEvent) => void) | null; postMessage: ReturnType<typeof vi.fn> } = { onmessage: null, postMessage: vi.fn() }
   constructor(_context: unknown, readonly processor: string) {
     super(`worklet:${processor}`)
   }
@@ -66,7 +66,8 @@ class FakeContext {
 
 const { openMicrophone, PRIMARY_SPEAKER_PROCESSOR } = await import('../../src/renderer/dictation/microphone')
 
-const input = { id: 'raw', getTracks: () => [] }
+const rawTrack = { enabled: true, stop: vi.fn() }
+const input = { id: 'raw', getTracks: () => [rawTrack] }
 
 /** The chain of node kinds from the microphone to the recorded stream. */
 function chain(context: FakeContext): string[] {
@@ -80,6 +81,7 @@ function chain(context: FakeContext): string[] {
 }
 
 beforeEach(() => {
+  rawTrack.enabled = true
   audio.failModules = []
   audio.contexts = []
   vi.stubGlobal('AudioContext', FakeContext)
@@ -119,6 +121,41 @@ describe('the microphone graph', () => {
     expect(stage?.next.map((node) => node.kind)).toContain('meter')
   })
 
+  it('turns off the device itself when muted, so the gate does not learn from what it hears meanwhile', async () => {
+    const microphone = await openMicrophone({ reduceNoise: true, isolateVoice: true })
+    microphone.setEnabled(false)
+    expect(rawTrack.enabled).toBe(false)
+    microphone.setEnabled(true)
+    expect(rawTrack.enabled).toBe(true)
+  })
+
+  it('drains when the gate says it has let out what it held, or after a timeout', async () => {
+    const microphone = await openMicrophone({ reduceNoise: false, isolateVoice: true })
+    const context = audio.contexts.at(-1) as FakeContext
+    const node = context.source.next[0] as FakeWorkletNode
+    let drained = false
+    const draining = microphone.drain().then(() => { drained = true })
+    expect(node.port.postMessage).toHaveBeenCalledWith('drain')
+    await Promise.resolve()
+    expect(drained).toBe(false)
+    node.port.onmessage?.({ data: { type: 'drained' } } as MessageEvent)
+    await draining
+    expect(drained).toBe(true)
+
+    vi.useFakeTimers()
+    try {
+      let late = false
+      const waiting = microphone.drain().then(() => { late = true })
+      await vi.advanceTimersByTimeAsync(499)
+      expect(late).toBe(false)
+      await vi.advanceTimersByTimeAsync(1)
+      await waiting
+      expect(late).toBe(true)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('records every voice when the isolation worklet cannot load, keeping noise reduction', async () => {
     audio.failModules = ['primarySpeakerWorklet']
     const microphone = await openMicrophone({ reduceNoise: true, isolateVoice: true })
@@ -137,9 +174,13 @@ describe('the microphone graph', () => {
 
 describe('the isolation worklet', () => {
   it('registers the processor the microphone asks for, and gates audio with it', async () => {
-    let registered: { name: string; processor: new () => { process: (inputs: Float32Array[][], outputs: Float32Array[][]) => boolean } } | undefined
+    type Processor = {
+      process: (inputs: Float32Array[][], outputs: Float32Array[][]) => boolean
+      port: { postMessage: ReturnType<typeof vi.fn>; onmessage?: (event: { data: unknown }) => void }
+    }
+    let registered: { name: string; processor: new () => Processor } | undefined
     vi.stubGlobal('sampleRate', 48_000)
-    vi.stubGlobal('AudioWorkletProcessor', class { readonly port = { postMessage: vi.fn() } })
+    vi.stubGlobal('AudioWorkletProcessor', class { readonly port: Processor['port'] = { postMessage: vi.fn() } })
     vi.stubGlobal('registerProcessor', (name: string, processor: NonNullable<typeof registered>['processor']) => { registered = { name, processor } })
     await import('../../src/renderer/speech/primarySpeakerWorklet')
     expect(registered?.name).toBe(PRIMARY_SPEAKER_PROCESSOR)
@@ -157,5 +198,13 @@ describe('the isolation worklet', () => {
     // A missing input keeps the audio thread running and comes out as silence once the delay has passed.
     for (let block = 0; block < 100; block++) processor.process([], [[output]])
     expect(Math.max(...output.map(Math.abs))).toBe(0)
+
+    // A drain is answered once the 96 ms the gate holds (4608 samples at 48 kHz, 36 blocks) has come out.
+    const drained = () => processor.port.postMessage.mock.calls.filter(([message]) => message?.type === 'drained').length
+    processor.port.onmessage?.({ data: 'drain' })
+    for (let block = 0; block < 35; block++) processor.process([], [[output]])
+    expect(drained()).toBe(0)
+    processor.process([], [[output]])
+    expect(drained()).toBe(1)
   })
 })

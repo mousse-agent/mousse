@@ -17,6 +17,15 @@ class PrimarySpeakerProcessor extends AudioWorkletProcessor {
   private readonly gate = new PrimarySpeakerGate(sampleRate)
   private mono = new Float32Array(128)
   private enrolled = false
+  /** Samples still to process before everything held at the latest drain request has come out. */
+  private drainLeft = 0
+
+  constructor() {
+    super()
+    this.port.onmessage = (event: MessageEvent) => {
+      if (event.data === 'drain') this.drainLeft = this.gate.delaySamples
+    }
+  }
 
   process(inputs: Float32Array[][], outputs: Float32Array[][]): boolean {
     const output = outputs[0]?.[0]
@@ -30,6 +39,10 @@ class PrimarySpeakerProcessor extends AudioWorkletProcessor {
     }
     this.gate.process(this.mono, output)
     for (let c = 1; c < outputs[0].length; c++) outputs[0][c].set(output)
+    if (this.drainLeft > 0) {
+      this.drainLeft -= output.length
+      if (this.drainLeft <= 0) this.port.postMessage({ type: 'drained' })
+    }
     if (!this.enrolled && this.gate.status.enrolled) {
       this.enrolled = true
       this.port.postMessage({ type: 'enrolled' })

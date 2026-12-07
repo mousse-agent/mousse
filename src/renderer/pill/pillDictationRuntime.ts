@@ -83,14 +83,20 @@ export async function openDictationCapture(
         return null
       })
       if (live) {
+        const microphone = device
+        let cancelled = false
         return {
           levels,
-          finish: () => {
-            const { captured, text } = live.finish()
-            void captured.then(stop, stop)
-            return text
-          },
+          // Audio still inside the microphone's processing comes out first, then the recording ends.
+          finish: () =>
+            microphone.drain().then(() => {
+              if (cancelled) return ''
+              const { captured, text } = live.finish()
+              void captured.then(stop, stop)
+              return text
+            }),
           cancel: () => {
+            cancelled = true
             live.cancel()
             stop()
           }
@@ -127,8 +133,12 @@ export async function openDictationCapture(
           stop()
           reject(event)
         }
-        if (recorder.state === 'recording') recorder.stop()
-        else recorder.onstop(new Event('stop'))
+        // Audio still inside the microphone's processing comes out first. Cancel meanwhile leaves nothing to send.
+        void (device?.drain() ?? Promise.resolve()).then(() => {
+          if (recorder.state === 'recording') recorder.stop()
+          else if (recorder.onstop) recorder.onstop(new Event('stop'))
+          else resolve(new Blob())
+        })
       }).then((blob) => {
         if (blob.size === 0) return ''
         return selection.source === 'remote' ? transcribeOnRemoteComputer(selection.node, blob) : transcribeRecording(blob, selection)
