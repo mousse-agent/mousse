@@ -2,6 +2,7 @@ import { APPLET_GENERATION_GUIDANCE } from '../../appletGuidance'
 import { BROWSER_AUTOMATION_TOOLS } from '../../browser/automation'
 import { PROFILER_TOOL_NAMES } from '../../diagnostics/profiler'
 import { COMPUTER_TOOL_NAMES, COMPUTER_USE_REQUEST_TOOL } from '../../computerUse'
+import { isLocalInstanceId } from '../../localServers'
 import { BOT_LIST_TOOL } from './botMessages'
 import { BOT_OFFER_TOOL } from './offers'
 
@@ -49,6 +50,27 @@ export const BOT_CORE_TOOLS: readonly string[] = [
 ]
 
 const CORE: ReadonlySet<string> = new Set(BOT_CORE_TOOLS)
+
+/**
+ * How a bot's turn is prompted: `full` (as always), or `compact`, for local models with small contexts: its catalogue
+ * turn on Pi is sent slim declarations of its core tools (`run/mcp/appTools/botCompactSchemas.ts`), each tool's full
+ * declaration a `tool_catalogue {"tool": ...}` away.
+ */
+export type BotPromptProfile = 'full' | 'compact'
+
+/** Whether `auto` makes a local server's bots compact. Off until a measured run shows local models do as well with it. */
+export const BOT_COMPACT_AUTO_FOR_LOCAL = false
+
+/**
+ * A connection's bot prompt profile, from its tool catalogue switch (`ProviderInstanceConfig.config.toolCatalogue`):
+ * `on` is compact, `off` full, and `auto` (or unset) compact only on a local server once `BOT_COMPACT_AUTO_FOR_LOCAL` is on.
+ */
+export function botPromptProfile(config: Record<string, unknown> | undefined, instanceId: string): BotPromptProfile {
+  const value = config?.toolCatalogue
+  if (value === 'on') return 'compact'
+  if (value === 'off') return 'full'
+  return BOT_COMPACT_AUTO_FOR_LOCAL && isLocalInstanceId(instanceId) ? 'compact' : 'full'
+}
 
 /** Whether a catalogue turn lists `name` directly (the core set and the catalogue's own two tools). */
 export function botCoreTool(name: string): boolean {

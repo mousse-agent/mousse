@@ -68,6 +68,8 @@ export interface BotPermissions {
    * through `use_tool`. Absent: no catalogue (a consult, a subagent).
    */
   catalogue?: 'search' | 'use_tool'
+  /** How the main turn is prompted (`BotPromptProfile`): `compact` only; absent is `full`. */
+  promptProfile?: 'compact'
 }
 
 export interface CompileInput {
@@ -163,6 +165,8 @@ export interface CompileInput {
      * the runtime has no tool search of its own (Codex, Pi). Never a consult or a subagent.
      */
     catalogue?: 'search' | 'use_tool'
+    /** How the main turn is prompted (`BotPromptProfile`): `compact` only; absent is `full`. */
+    promptProfile?: 'compact'
     /**
      * This turn is one of a run's subagents: it holds what its work holds of the built-ins, files, MCP tools and skills,
      * and of the app tools what a thread's subagent may use (`subagentManifest`): the web, the browser, and, as `threads`,
@@ -347,6 +351,7 @@ export function compileBotThread(input: CompileInput): CompileResult {
       ...(secrets ? { secrets: true as const } : {}),
       ...(quickActions ? { quickActions: true as const } : {}),
       ...(own?.catalogue ? { catalogue: own.catalogue } : {}),
+      ...(own?.catalogue && own.promptProfile === 'compact' ? { promptProfile: 'compact' as const } : {}),
       workspace: files !== undefined ? { roots: [], access: 'read', writeRoots: [], scratch, files } : null
     }
   }

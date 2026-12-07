@@ -13,6 +13,7 @@ import { BOT_CHAT_ACTION_MS, BotActions, BotActionChanged, actionContinuation, r
 import { callForBot, type BotMcp } from '../mcp/BotMcp'
 import { BotTellings } from '../chat/BotTellings'
 import type { BotAttention } from '../../../shared/bots/personal/telling'
+import type { BotPromptProfile } from '../../../shared/bots/personal/catalogue'
 import type { SettingsStore } from '../../settings/SettingsStore'
 import { type TellMe } from '../../../shared/types'
 import { tellingClass } from '../chat/telling'
@@ -564,6 +565,11 @@ export interface BotEngineHost {
    * through `use_tool` (Codex, Pi). Absent: `search`, every tool listed as before.
    */
   toolCatalogue?(instanceId: string): 'search' | 'use_tool'
+  /**
+   * How a bot's main turn on the instance is prompted (`botPromptProfile`): `compact` sends a catalogue turn on Pi slim
+   * declarations of its core tools. Absent: `full`.
+   */
+  promptProfile?(instanceId: string): BotPromptProfile
   /**
    * The Mousse tools the runtime of the run `runId` on `threadId` is offered now: how many, and the characters of their
    * names, descriptions and schemas (`bot_turn_usage`). A measurement; undefined when unknown.
@@ -2210,6 +2216,15 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const compiled = this.compileNeutral(thread, grant, undefined, botId)
     if (!compiled.ok) return { ...base, ok: false, reason: compiled.error.reason ?? compiled.error.message }
     return { ...base, ok: true }
+  }
+
+  /** How a main turn on `instanceId` is prompted (`BotEngineHost.promptProfile`); `full` when the host cannot say. */
+  private promptProfileOf(instanceId: string): BotPromptProfile {
+    try {
+      return this.host.promptProfile?.(instanceId) ?? 'full'
+    } catch {
+      return 'full'
+    }
   }
 
   /** How a main turn on `instanceId` reaches the tool catalogue (`BotEngineHost.toolCatalogue`). */
@@ -3977,7 +3992,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       // needs a grant.
       // A run's main turn holds what its start allows (`BOT_TURN_KINDS`): reminders and background commands (detached),
       // asking, waiting and messaging other bots, each as its row says.
-      botTools: { workWaiting: row.lane === 'run' && rights.workWait, escalate: true, consult: definition.context.length > 0, memory: true, scheduled: row.lane === 'run' && row.trigger.kind === 'schedule', frontDesk: row.lane === 'chat', viewAttachments: row.lane === 'chat' && this.host.harness.catalog?.toolImages(selection.instanceId, selection.model), watcherStart: row.lane === 'chat' || rights.watchStart, timers: row.lane === 'run' && rights.remind, threads: 'all', profiler: true, themes: true, owner: true, images: this.imagePick(row.botId) !== null, applets: true, subagents: row.lane === 'run' && rights.subagents, workStart: row.lane === 'run' && rights.workStart && !this.webhookRooted(row), questions: row.lane === 'chat' || rights.asksOwner, cards: true, bots: row.lane === 'chat' || rights.botSend, catalogue: this.catalogueOf(selection.instanceId) }
+      botTools: { workWaiting: row.lane === 'run' && rights.workWait, escalate: true, consult: definition.context.length > 0, memory: true, scheduled: row.lane === 'run' && row.trigger.kind === 'schedule', frontDesk: row.lane === 'chat', viewAttachments: row.lane === 'chat' && this.host.harness.catalog?.toolImages(selection.instanceId, selection.model), watcherStart: row.lane === 'chat' || rights.watchStart, timers: row.lane === 'run' && rights.remind, threads: 'all', profiler: true, themes: true, owner: true, images: this.imagePick(row.botId) !== null, applets: true, subagents: row.lane === 'run' && rights.subagents, workStart: row.lane === 'run' && rights.workStart && !this.webhookRooted(row), questions: row.lane === 'chat' || rights.asksOwner, cards: true, bots: row.lane === 'chat' || rights.botSend, catalogue: this.catalogueOf(selection.instanceId), ...(this.promptProfileOf(selection.instanceId) === 'compact' ? { promptProfile: 'compact' as const } : {}) }
     })
     const compiled = compileWith(effective, grant.digest)
     if (!compiled.ok) return this.block(row, 'policy_unenforceable', compiled.error.reason ?? compiled.error.message)
