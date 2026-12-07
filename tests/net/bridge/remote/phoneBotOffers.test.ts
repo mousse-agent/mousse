@@ -495,6 +495,27 @@ describe('on a computer that is not the authority (it knows a phone only from th
     expect(unhandled).toEqual([])
   })
 
+  it('Off to Use for a phone with hand-chosen bots, whose lookup makes the sweep only remember it, still gives it every bot', async () => {
+    const phone = newId('node')
+    let c!: ReturnType<typeof computer>
+    c = computer({
+      unknown: [phone],
+      learned: true,
+      // As `NetService.deviceKind`: the authority's answer reaches the sweep before the lookup returns.
+      resolveKind: async () => {
+        c.learn(phone)
+        return 'phone'
+      }
+    })
+    c.start()
+    c.access.set(BOTS[0], { mode: 'chosen', nodes: [phone] })
+    c.setLevel(phone, 'off')
+    c.setLevel(phone, 'use')
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(c.finds(phone)).toEqual(BOTS)
+    expect(c.added).toEqual([phone])
+  })
+
   it('a device already known as a phone is put on the bots at once, with no lookup', () => {
     const phone = newId('node')
     const asked: string[] = []
