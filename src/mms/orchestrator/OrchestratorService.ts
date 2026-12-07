@@ -17465,7 +17465,9 @@ export class OrchestratorService extends EventEmitter {
             throw error
           }
           session.projectCwd = session.workspace.projectPath
-          this.clearSetupFailure(session.threadId, threadDir)
+          // A scheduled run that got set up leaves a person's message kept for Retry alone.
+          if (opts?.schedule) this.clearUnretryableSetupFailure(session.threadId)
+          else this.clearSetupFailure(session.threadId, threadDir)
         } else {
           session.workspace = null
           session.projectCwd = projectPath ? resolveProjectWorkingDirectory(projectPath) : this.automationManagerCwd(session.threadId)
@@ -21224,8 +21226,8 @@ export class OrchestratorService extends EventEmitter {
       return scratch
     }
     // A project folder that is gone (its drive unplugged, or moved) is said plainly before the agent starts, once its
-    // volume answers.
-    await waitForFolderAccess([projectPath], { signal: this.lifecycle.signal })
+    // volume answers. A Stop of the thread ends the wait, and the agent does not start.
+    if (await this.waitForThreadFolders(threadId, [projectPath]) !== 'ready') throw new Error('Stopped')
     await assertProjectFolderPresent(projectPath)
     if (this.threadStore?.getThread(threadId)?.workspaceBinding?.policy === 'primary') return resolveProjectWorkingDirectory(projectPath)
     const workspace = await new WorkspaceResolver(threadDir, threadId, projectPath, this.placementOf(threadId), this.restoreNotifier(threadId))

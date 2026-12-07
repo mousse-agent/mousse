@@ -442,6 +442,13 @@ describe('scheduled jobs run as turns', () => {
       expect(w.store.getThread(thread.id)?.setupFailure).toMatchObject({ retryable: true })
       expect(existsSync(join(threadDir, 'setup-retry.json'))).toBe(true)
       expect(pi.turns).toHaveLength(0)
+
+      // The folder is back and the job's next run succeeds: the person's message is still there for Retry.
+      await runNow(w, job)
+      expect(await finished(w, job.id)).toMatchObject({ status: 'ok' })
+      expect(pi.turns).toHaveLength(1)
+      expect(w.store.getThread(thread.id)?.setupFailure).toMatchObject({ retryable: true })
+      expect(existsSync(join(threadDir, 'setup-retry.json'))).toBe(true)
     })
 
     it('runs the next turn of a loaded run thread in the folder the project was moved to in Settings (#2847)', async () => {
