@@ -2,6 +2,22 @@
   "version": 1,
   "claims": [
     {
+      "task": "bot-access-device-kinds-from-authority",
+      "session": "Aeonix-11c3b6",
+      "machine": "Aeonix",
+      "branch": "bot-access-device-kinds-from-authority",
+      "paths": [
+        "src/mms/net/nodeKinds.ts",
+        "src/mms/net/NetService.ts",
+        "src/mms/net/store/database.ts",
+        "src/mms/bridge/BridgeProfileService.ts",
+        "src/mms/bridge/remote/phoneBotOffers.ts",
+        "src/mms/bridge/remote/botReach.ts"
+      ],
+      "claimedAt": "2026-12-07T11:30:28.804Z",
+      "expiresAt": "2026-12-07T13:30:28.804Z"
+    },
+    {
       "task": "pi-readonly-gate-builtins-only",
       "session": "Animatrix-b3b8cd",
       "machine": "Animatrix",
