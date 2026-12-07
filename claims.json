@@ -2,6 +2,20 @@
   "version": 1,
   "claims": [
     {
+      "task": "mousse/primary-speaker-isolation-voice-dictation",
+      "session": "Aeonix-779409",
+      "machine": "Aeonix",
+      "branch": "mousse/primary-speaker-isolation-voice-dictation",
+      "paths": [
+        "src/renderer/dictation/microphone.ts",
+        "src/renderer/speech",
+        "src/renderer/voice/VoiceSession.ts",
+        "src/renderer/pill/pillDictationRuntime.ts"
+      ],
+      "claimedAt": "2026-12-07T04:49:32.991Z",
+      "expiresAt": "2026-12-07T06:49:32.991Z"
+    },
+    {
       "task": "pi-readonly-gate-builtins-only",
       "session": "Animatrix-b3b8cd",
       "machine": "Animatrix",
