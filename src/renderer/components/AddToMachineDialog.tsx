@@ -146,6 +146,7 @@ export function AddToMachineDialog({ project, projects, devices, places, lists, 
       title={here === undefined ? `Add ${project.name} to another computer` : `Add ${project.name} to a computer`}
       // Settings' tokens and controls (spacing, rows, buttons), here and in the footer.
       className="settings-scope"
+      keepOnBackdrop
       onClose={onClose}
       closeDisabled={busy !== null}
       footer={

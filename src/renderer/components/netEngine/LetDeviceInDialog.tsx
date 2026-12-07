@@ -141,6 +141,7 @@ export function LetDeviceInDialog({
     <Modal
       open
       className="engine-pair-modal"
+      keepOnBackdrop
       title={view === 'tunnel' ? 'Cloudflare Tunnel' : 'Let a device in'}
       headerStart={back ? <BackButton onBack={back} /> : undefined}
       onClose={onClose}
