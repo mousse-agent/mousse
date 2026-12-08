@@ -23,7 +23,7 @@ import type { CdpCommandOptions, CdpTransport } from '../../../browser-worker/cd
 import { BrowserWorkerError, fail, isBrowserWorkerError } from '../../../browser-worker/errors'
 import { prepareActionableTarget, readControlValue, type ActionableTarget } from '../../../browser-worker/action/actionability'
 import { dispatchAction, waitForLoad } from '../../../browser-worker/action/dispatch'
-import { collectStructuredObservation, MAX_OBSERVATION_ELEMENTS, type ObservationCandidate } from '../../../browser-worker/observation/collect'
+import { collectStructuredObservation, MAX_OBSERVATION_ELEMENTS, readViewportScroll, type ObservationCandidate, type ViewportScroll } from '../../../browser-worker/observation/collect'
 import { NO_PROGRESS_MESSAGE, RepeatedActionTracker, sameDocumentUrl, unknownEffectCode } from '../../../browser-worker/session/progress'
 import { captureViewportScreenshot } from '../../../browser-worker/observation/screenshot'
 import { BrowserReferenceStore, type ObservedNode, type ReferenceIdentity } from '../../../browser-worker/observation/ReferenceStore'
@@ -196,6 +196,10 @@ function sameDocumentNavigation(sent: unknown): boolean {
   return !!sent && typeof sent === 'object' && typeof (sent as { frameId?: unknown }).frameId === 'string' && !(sent as { loaderId?: unknown }).loaderId
 }
 
+function sameScroll(a: ViewportScroll, b: ViewportScroll): boolean {
+  return Math.abs(a.scrollX - b.scrollX) <= 1 && Math.abs(a.scrollY - b.scrollY) <= 1
+}
+
 type Bounds = { x: number; y: number; width: number; height: number }
 function boundsOverlap(a: Bounds, b: Bounds): boolean {
   return a.x <= b.x + b.width && a.x + a.width >= b.x && a.y <= b.y + b.height && a.y + a.height >= b.y
@@ -235,6 +239,8 @@ export class AttachedPageSession {
     documentId: string
     viewport: BrowserObservation['viewport']
     screenshot?: BrowserObservation['screenshot']
+    /** Where the page was scrolled while its screenshot was taken (unset when it moved meanwhile): image points need it unchanged. */
+    captureScroll?: ViewportScroll
   }>()
   private readonly repeats = new RepeatedActionTracker()
   /** The turns that gave way to the person (`USER_CONFLICT_REPEAT_MESSAGE`). */
@@ -535,6 +541,7 @@ export class AttachedPageSession {
     const refs = this.refs.observe(identity, collected.nodes)
     const elements: BrowserElement[] = collected.elements.map((element, index) => ({ ...element, ref: refs[index] }))
     let screenshot: BrowserObservation['screenshot']
+    let captureScroll: ViewportScroll | undefined
     const hasChildFrames = collected.warnings.includes('unsupported-oopif') || collected.warnings.includes('iframe-observation-limited')
     const warnings = [...collected.warnings, ...(hasChildFrames ? ['oopif-unsupported'] : []), ...(scope && !scopeBox ? ['scope-not-laid-out'] : [])]
     if (includeScreenshot) {
@@ -543,14 +550,24 @@ export class AttachedPageSession {
       } else {
         const clip = params.clip && typeof params.clip === 'object' ? params.clip as { x: number; y: number; width: number; height: number } : undefined
         let captured
+        const cdp = this.requireCdp(tab)
+        // The scroll is read again as the picture is taken: a page that moved since it was read is pictured where it is now.
+        const before = await readViewportScroll(cdp, ATTACHED_CDP_SESSION).catch(() => undefined)
+        const viewport = before ? { ...collected.viewport, ...before } : collected.viewport
         try {
-          captured = await captureViewportScreenshot(this.requireCdp(tab), ATTACHED_CDP_SESSION, collected.viewport, clip, { timeoutMs: 8_000 })
+          captured = await captureViewportScreenshot(cdp, ATTACHED_CDP_SESSION, viewport, clip, { timeoutMs: 8_000 })
         } catch {
           try {
-            captured = await captureViewportScreenshot(this.requireCdp(tab), ATTACHED_CDP_SESSION, collected.viewport, clip, { fromSurface: false, timeoutMs: 8_000 })
+            captured = await captureViewportScreenshot(cdp, ATTACHED_CDP_SESSION, viewport, clip, { fromSurface: false, timeoutMs: 8_000 })
           } catch {
             warnings.push('screenshot-unavailable')
           }
+        }
+        if (captured) {
+          const after = await readViewportScroll(cdp, ATTACHED_CDP_SESSION).catch(() => undefined)
+          // Still moving as it was taken: where its points are is not known, and image points on it are refused.
+          if (before && after && sameScroll(before, after)) captureScroll = before
+          else warnings.push('viewport-moved-during-screenshot')
         }
         if (captured) {
           const written = await this.artifacts.write({
@@ -569,7 +586,8 @@ export class AttachedPageSession {
       generation: this.generation,
       documentId,
       viewport: collected.viewport,
-      ...(screenshot ? { screenshot } : {})
+      ...(screenshot ? { screenshot } : {}),
+      ...(captureScroll ? { captureScroll } : {})
     })
     this.touch()
     return {
@@ -864,9 +882,19 @@ export class AttachedPageSession {
         dispatched: false
       })
       if (abort.signal.aborted) fail('cancelled', 'Action cancelled before dispatch')
+      // A step with no element still belongs to the document it was observed on: the generation no longer moves on navigation.
+      if (!navigates && (request.action.type === 'key' || request.action.type === 'scroll' || request.action.type === 'dialog') && !('target' in request.action && request.action.target)) {
+        const seen = this.observations.get(request.observationId)
+        if (!seen || seen.tabId !== state.publicId || seen.generation !== this.generation || seen.documentId !== state.documentId) fail('stale_observation', 'Observation belongs to a previous document')
+      }
       const target = await this.resolveActionTarget(request, tab)
+      // Resolved while its observation is still held: the observation after the action may evict it.
+      const expectedNode = this.expectedNode(tab, request)
       if (abort.signal.aborted) fail('cancelled', 'Action cancelled before dispatch')
       if (!humanLease) await this.glideCursor(request, tab, target, abort.signal)
+      if (abort.signal.aborted) fail('cancelled', 'Action cancelled before dispatch')
+      // The page may have scrolled while the cursor glided: an image point is acted on only where it still lands.
+      await this.recheckImagePoints(request, tab)
       if (abort.signal.aborted) fail('cancelled', 'Action cancelled before dispatch')
       this.inFlight.dispatched = true
       dispatched = true
@@ -933,7 +961,7 @@ export class AttachedPageSession {
       }
       const observation = await this.observe({ tabId: state.publicId })
       if (this.repeats.record(request.action, observation) && !request.expected) fail('no_progress', NO_PROGRESS_MESSAGE)
-      if (request.expected && !(await this.matchWait(observation, request.expected, tab, this.expectedNode(tab, request)))) {
+      if (request.expected && !(await this.matchWait(observation, request.expected, tab, expectedNode))) {
         const result: BrowserActionResult = {
           requestId: request.requestId, outcome: 'unverified', dispatched: true, observation, artifactIds: [],
           code: 'timeout', message: 'Expected state was not observed'
@@ -1102,7 +1130,15 @@ export class AttachedPageSession {
     tab.stopNav = tab.guest.guest.onNavigated((url, inPage) => {
       tab.state.url = sanitizeUrl(url)
       // A hash or history change keeps the document, its refs, and the step running in it.
-      if (inPage) { this.touch(); this.emitControl(tab); return }
+      if (inPage) {
+        // Another view of the same document: refs stay, but an old screenshot's points may now land on other controls.
+        for (const entry of this.observations.values()) {
+          if (entry.tabId !== tab.state.publicId) continue
+          delete entry.screenshot
+          delete entry.captureScroll
+        }
+        this.touch(); this.emitControl(tab); return
+      }
       this.invalidateDocument(tab, 'guest')
     })
     const cdp = this.requireCdp(tab)
@@ -1132,6 +1168,7 @@ export class AttachedPageSession {
         fail('stale_observation', 'Image point geometry is stale')
       }
       if (!observation.screenshot) fail('stale_observation', 'Observation has no screenshot; take a screenshot before using image-point targeting')
+      await this.assertCaptureScroll(tab, observation.captureScroll)
       let mapped: { x: number; y: number }
       try { mapped = imagePointToViewport(target.point, observation.screenshot, observation.viewport) }
       catch { fail('invalid_geometry', 'Image point is outside the screenshot') }
@@ -1215,6 +1252,21 @@ export class AttachedPageSession {
       }
     }
     fail('stale_ref', 'Observed ref is not valid for this session')
+  }
+
+  /** An image point is where it was only while the page stays scrolled as it was when its screenshot was taken. */
+  private async assertCaptureScroll(tab: SessionTab, captureScroll: ViewportScroll | undefined): Promise<void> {
+    if (!captureScroll) fail('stale_observation', 'The page moved while that screenshot was taken; take a new screenshot')
+    const now = await readViewportScroll(this.requireCdp(tab), ATTACHED_CDP_SESSION, this.inFlight?.abort.signal)
+    if (!sameScroll(captureScroll, now)) fail('stale_observation', 'The page scrolled since that screenshot; take a new screenshot')
+  }
+
+  /** Checks again, just before input is sent, that the page has not scrolled under an action's image points. */
+  private async recheckImagePoints(request: BrowserActionRequest, tab: SessionTab): Promise<void> {
+    const action = request.action
+    const targets = action.type === 'drag' ? [action.from, action.to] : 'target' in action && action.target ? [action.target] : []
+    if (!targets.some((target) => target.kind === 'image-point')) return
+    await this.assertCaptureScroll(tab, this.observations.get(request.observationId)?.captureScroll)
   }
 
   /** The node of an `expected` element condition, when it names one. */

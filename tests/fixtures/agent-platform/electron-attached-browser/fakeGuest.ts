@@ -29,6 +29,8 @@ export interface FakePageState {
   extraNodes?: FakeNode[]
   /** Size of the PNG a screenshot returns (CSS 1280×720 at a pixel ratio of 1 by default). */
   screenshotSize?: { width: number; height: number }
+  /** Where the page is scrolled, in CSS pixels (0 by default). */
+  scrollY?: number
   /** `document.readyState` (`complete` by default). */
   readyState?: string
 }
@@ -143,8 +145,8 @@ export class FakeDebugger extends EventEmitter implements GuestDebuggerHandle {
         return {}
       case 'Page.getLayoutMetrics':
         return {
-          cssLayoutViewport: { clientWidth: 1280, clientHeight: 720, pageX: 0, pageY: 0 },
-          cssVisualViewport: { clientWidth: 1280, clientHeight: 720, pageX: 0, pageY: 0, scale: 1 }
+          cssLayoutViewport: { clientWidth: 1280, clientHeight: 720, pageX: 0, pageY: this.page.scrollY ?? 0 },
+          cssVisualViewport: { clientWidth: 1280, clientHeight: 720, pageX: 0, pageY: this.page.scrollY ?? 0, scale: 1 }
         }
       case 'Page.getFrameTree':
         return {

@@ -652,6 +652,50 @@ describe('attached session fencing and parity with the managed browser', () => {
     await backend.shutdown()
   })
 
+  it('refuses an image point after the page scrolled or changed route, while refs keep working', async () => {
+    const registry = new TrustedGuestRegistry({ ownerBinding: () => true })
+    const pair = registerPair(registry)
+    pair.page.screenshotSize = { width: 1280, height: 720 }
+    const backend = attachedBackend(registry, true)
+    const opened = await openSession(backend)
+    const point = { x: 50, y: 52 } // on Save
+    const shoot = async () => (await backend.call(req('observe', { sessionId: opened.session.id, includeScreenshot: true }))).result as BrowserObservation
+
+    const shot = await shoot()
+    pair.page.scrollY = 40
+    const scrolled = await backend.call(actReq(opened, shot, { type: 'click', target: { kind: 'image-point', point } }))
+    expect(scrolled.error?.code).toBe('stale_observation')
+    expect(pair.page.result).toBe('idle')
+    const byRef = await backend.call(actReq(opened, shot, { type: 'click', target: { kind: 'ref', ref: shot.elements.find((el) => el.name === 'Save')!.ref } }))
+    expect(byRef.ok, JSON.stringify(byRef.error)).toBe(true)
+
+    pair.page.result = 'idle'
+    const second = await shoot()
+    pair.page.url = 'http://127.0.0.1:1/page.html#other-view'
+    pair.guest.navigateInPage(pair.page.url)
+    const routed = await backend.call(actReq(opened, second, { type: 'click', target: { kind: 'image-point', point } }))
+    expect(routed.error?.code).toBe('stale_observation')
+    expect(pair.page.result).toBe('idle')
+    const refAfterRoute = await backend.call(actReq(opened, second, { type: 'click', target: { kind: 'ref', ref: second.elements.find((el) => el.name === 'Save')!.ref } }))
+    expect(refAfterRoute.ok, JSON.stringify(refAfterRoute.error)).toBe(true)
+    expect((refAfterRoute.result as BrowserActionResult).observation!.generation).toBe(opened.session.generation)
+    await backend.shutdown()
+  })
+
+  it('refuses a key press made for the previous document', async () => {
+    const registry = new TrustedGuestRegistry({ ownerBinding: () => true })
+    const pair = registerPair(registry)
+    const backend = attachedBackend(registry)
+    const opened = await openSession(backend)
+    pair.guest.navigate('http://127.0.0.1:1/next.html')
+    const stale = await backend.call(actReq(opened, opened.observation, { type: 'key', key: 'Enter' }))
+    expect(stale.error?.code).toBe('stale_observation')
+    const fresh = (await backend.call(req('observe', { sessionId: opened.session.id }))).result as BrowserObservation
+    const pressed = await backend.call(actReq(opened, fresh, { type: 'key', key: 'Enter' }))
+    expect(pressed.ok, JSON.stringify(pressed.error)).toBe(true)
+    await backend.shutdown()
+  })
+
   it('scopes observe, find and extract to the element a ref names and what it holds', async () => {
     const registry = new TrustedGuestRegistry({ ownerBinding: () => true })
     const pair = registerPair(registry)

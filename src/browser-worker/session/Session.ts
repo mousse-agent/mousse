@@ -1509,6 +1509,8 @@ export class ManagedSession {
       // The page may have moved while the cursor glided: an image point is acted on only where it still lands.
       await this.recheckImagePoints(request, tab, target, abort.signal)
       if (abort.signal.aborted) fail('cancelled', 'Action cancelled before dispatch')
+      // Resolved while its observation is still held: the observation after the action may evict it.
+      const expectedNode = this.expectedNode(tab, request)
       this.inFlight.dispatched = true
       dispatched = true
       effect = 'unknown'
@@ -1544,7 +1546,7 @@ export class ManagedSession {
       }
       const observation = await this.observe({ tabId: tab.publicId })
       if (this.repeats.record(request.action, observation) && !request.expected) fail('no_progress', NO_PROGRESS_MESSAGE)
-      if (request.expected && !this.matchWait(observation, request.expected, this.expectedNode(tab, request))) {
+      if (request.expected && !this.matchWait(observation, request.expected, expectedNode)) {
         const result: BrowserActionResult = {
           requestId: request.requestId, outcome: 'unverified', dispatched: true, observation, artifactIds: [],
           code: 'timeout', message: 'Expected state was not observed', ...(navigation ? { navigation } : {})
