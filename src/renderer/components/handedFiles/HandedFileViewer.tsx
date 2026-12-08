@@ -5,6 +5,7 @@ import type { FileAsset } from '../../../shared/types'
 import { VideoPlayerModal } from '../../chat/components/agent-elements/message-video'
 import { attachmentFailureText, attachmentPlaybackText, saveFailureText, threadComputerName } from '../../chat/components/agent-elements/remote-attachments'
 import { ipcErrorLine } from '../../lib/errorText'
+import { Download, Loader2 } from '../../lib/icons'
 import { isDocumentView, viewKindForPath } from '../../utils/fileEditor'
 import { DocumentViewer } from '../documents/DocumentViewer'
 import { DelayedLoader } from '../ui/DelayedLoader'
@@ -75,7 +76,12 @@ function SaveAs({ name, save, shown, failureText }: { name: string; save: SaveFi
       (error: unknown) => showToast({ key: 'handed-file-saved', tone: 'error', message: failureText?.(error) || ipcErrorLine(error) || `Couldn’t save ${name}.` })
     ).finally(() => setSaving(false))
   }
-  return <button type="button" className="settings-btn" disabled={saving} onClick={run}>Save as…</button>
+  return (
+    <button type="button" className="settings-btn handed-file-save" disabled={saving} aria-busy={saving} onClick={run}>
+      {saving ? <Loader2 size={14} className="spin" aria-hidden /> : <Download size={14} aria-hidden />}
+      Save as…
+    </button>
+  )
 }
 
 const codeOf = (error: unknown): unknown => (error && typeof error === 'object' ? (error as { code?: unknown }).code : undefined)
