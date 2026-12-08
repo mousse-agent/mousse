@@ -124,7 +124,9 @@ describe('editing a prompt through the daemon', { timeout: 60_000 }, () => {
     // An edit needs the thread's Git worktree; a folder without Git has none, so Edit stays hidden there (#2891).
     const plain = join(f.root, 'plain')
     mkdirSync(plain)
-    const { call } = await twoTurns(plain)
+    const { second, call } = await twoTurns(plain)
+    // Saving an edit there is refused, which is why none is offered.
+    await expect(call('actions.fork', { actionId: second.id, at: 'start', activate: true })).rejects.toThrow('Thread workspace is not ready')
     const whole = await call('actions.list') as PromptHistorySource
     expect(whole.editsUnavailable).toBe(true)
     expect(whole.actions.map((action) => action.turnId)).toEqual(['t1', 't2'])
