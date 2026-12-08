@@ -159,8 +159,10 @@ export function antigravityDriver(options: {
           if (problem) return { state: 'unknown', methodLabel: 'Google sign-in', message: problem }
           const signedIn = service.signedIn() || (force && await service.checkSignedIn())
           const shared = service.isolationProblem()
+          // The account's email shows hidden beside the status, so a second entry's account can be told apart.
+          const email = signedIn ? service.accountEmail() : undefined
           return signedIn
-            ? { state: 'signed_in', methodLabel: 'Google sign-in', subject }
+            ? { state: 'signed_in', methodLabel: 'Google sign-in', subject, ...(email ? { account: { label: email } } : {}) }
             : { state: 'signed_out', methodLabel: 'Google sign-in', ...(shared ? { message: shared } : {}) }
         },
         // Turn admission reads the recorded sign-in only: it never starts the agent.
