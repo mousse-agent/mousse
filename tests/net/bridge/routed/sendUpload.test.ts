@@ -28,6 +28,7 @@ import { ROUTED_STAGE_ITEM_BYTES, routedVersions, type RoutedReply } from '../..
 import { NetError, type NodeId } from '../../../../src/shared/net'
 import { cleanup } from '../hub/fixture'
 import { routedOwner } from './routedFixture'
+import { pngData } from '../../../support/imageData'
 
 afterEach(async () => {
   vi.restoreAllMocks()
@@ -255,7 +256,7 @@ async function routedPair(options: { versions?: Record<string, number>; bulk?: b
   return { ...owner, client, node, methods, bulk, hooks, cut, bringBack, waiters: () => waiters }
 }
 
-const IMAGES = [{ name: 'shot.png', mimeType: 'image/png', data: 'QUJD'.repeat(200_000) }]
+const IMAGES = [{ name: 'shot.png', mimeType: 'image/png', data: pngData(800_000) }]
 const IMAGES_BYTES = Buffer.byteLength(JSON.stringify(IMAGES))
 
 describe('a message with images to a thread on another computer', () => {

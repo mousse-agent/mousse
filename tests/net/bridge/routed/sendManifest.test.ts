@@ -30,6 +30,7 @@ import { routedOwner, testClock } from './routedFixture'
 import { remoteBotMethods } from '../../../../src/mms/bridge/remote/RemoteBots'
 import type { RpcContext } from '../../../../src/mms/net/contracts'
 import { createBot } from '../../../bots/botFixture'
+import { pngData } from '../../../support/imageData'
 
 afterEach(async () => {
   vi.restoreAllMocks()
@@ -101,7 +102,7 @@ describe('routed.send.open', () => {
     const send = vi
       .spyOn(f.mms.orchestrator, 'send')
       .mockResolvedValue({ message: '', actions: [], runId: 'run-1', accepted: true } as never)
-    const images = [{ name: 'shot.png', mimeType: 'image/png', data: 'QUJD'.repeat(40_000) }]
+    const images = [{ name: 'shot.png', mimeType: 'image/png', data: pngData(160_000) }]
     const text = 'a long message '.repeat(8000)
     const values = [json(text), json(images)]
     const id = sendId()

@@ -7,6 +7,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { parseQualifiedId } from '../../../../src/shared/threadRef'
 import { localOnlyRefusal } from '../../../../src/shared/bridge/computerErrors'
 import { cleanupAll, linked } from './routerFixture'
+import { TINY_PNG, pngData } from '../../../support/imageData'
 
 let t: Awaited<ReturnType<typeof linked>>
 beforeAll(async () => {
@@ -30,7 +31,7 @@ describe('what a window sends', () => {
     const send = vi
       .spyOn(t.owner.orchestrator, 'send')
       .mockResolvedValue({ message: '', actions: [], runId: 'run-1', accepted: true } as never)
-    const small = { name: 'a.png', mimeType: 'image/png', data: 'AAAA' }
+    const small = { name: 'a.png', mimeType: 'image/png', data: TINY_PNG }
     await t.dispatch('orchestrator.send', {
       threadId: t.qualified(thread.id),
       content: 'look',
@@ -44,7 +45,7 @@ describe('what a window sends', () => {
       sentFrom: { node: t.callerNode }
     })
     expect(send.mock.calls[0][0]).toBeDefined()
-    const big = { name: 'b.png', mimeType: 'image/png', data: 'B'.repeat(200 * 1024) }
+    const big = { name: 'b.png', mimeType: 'image/png', data: pngData(200 * 1024) }
     await t.dispatch('orchestrator.send', {
       threadId: t.qualified(thread.id),
       content: 'look again',
