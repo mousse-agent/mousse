@@ -67,3 +67,37 @@ it('gives up the Mousse MCP server, rather than the webhook port, when every bin
     rmSync(home, { recursive: true, force: true })
   }
 }, 20_000)
+
+it('keeps the Mousse MCP server off the port a saved net transport listens on', async () => {
+  const home = mkdtempSync(join(realpathSync(tmpdir()), 'mousse-mcp-net-port-'))
+  vi.stubEnv('MOUSSE_HOME', home)
+  vi.spyOn(ProviderAuthService.prototype, 'init').mockResolvedValue(undefined)
+  vi.spyOn(console, 'warn').mockImplementation(() => {})
+  let main: MousseMainService | undefined
+  try {
+    main = await MousseMainService.create({ homeDir: home, headless: true, ownerKind: 'test' })
+    await main.start()
+    await main.net.request('net.init', { name: 'net port', listen: true })
+    const [port] = main.net.localPorts()
+    await main.stop()
+
+    main = await MousseMainService.create({ homeDir: home, headless: true, ownerKind: 'test' })
+    // Read from the saved configuration before the net service starts.
+    expect(main.net.savedLocalPorts()).toEqual([port])
+    // Every bind of the MCP server lands on the transport's port.
+    ;(main.mcpServer as unknown as { options: { port?: number } }).options.port = port
+    const start = vi.spyOn(main.mcpServer, 'start')
+    await main.start()
+    expect(start).toHaveBeenCalledTimes(4)
+    expect(main.mcpServer.running).toBe(false)
+    // The net transport bound it.
+    await expect(new Promise((resolve, reject) => {
+      const probe = createServer().once('error', reject).listen(port, '127.0.0.1', () => probe.close(resolve))
+    })).rejects.toMatchObject({ code: 'EADDRINUSE' })
+  } finally {
+    await main?.stop()
+    vi.restoreAllMocks()
+    vi.unstubAllEnvs()
+    rmSync(home, { recursive: true, force: true })
+  }
+}, 30_000)

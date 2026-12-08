@@ -27,6 +27,7 @@ import { hostname, networkInterfaces } from 'node:os'
 import { ACCESS_PRESETS } from '../../shared/net/accessPresets'
 import { DEFAULT_NET_FEATURE_FLAGS, type NetFeatureFlags } from '../../shared/featureFlags'
 import { existsSync, renameSync } from 'node:fs'
+import { DatabaseSync } from 'node:sqlite'
 import { join } from 'node:path'
 import type { Duplex } from 'node:stream'
 import type {
@@ -403,6 +404,13 @@ const defaults = (): NetConfiguration => ({
 })
 
 /** One profile owns its keys, ledger, listeners and sessions. Local IPC never takes a profile path. */
+/** The loopback ports these transport rows listen on or forward to. */
+function transportPorts(rows: readonly Pick<TransportConfiguration, 'settings'>[]): number[] {
+  return rows
+    .map((row) => (row.settings as { port?: unknown } | undefined)?.port)
+    .filter((port): port is number => typeof port === 'number' && Number.isInteger(port) && port > 0)
+}
+
 export class NetService {
   private readonly clock: Clock
   private state?: NetRuntime
@@ -1587,11 +1595,30 @@ export class NetService {
    */
   localPorts(): number[] {
     if (!this.state) return []
-    return this.transportConfigurations()
-      .map((row) => (row.settings as { port?: unknown } | undefined)?.port)
-      .filter(
-        (port): port is number => typeof port === 'number' && Number.isInteger(port) && port > 0
-      )
+    return transportPorts(this.transportConfigurations())
+  }
+
+  /**
+   * `localPorts` before the service has started, read from the saved configuration, so a listener that starts first
+   * can keep off them. Empty when nothing is saved or it cannot be read.
+   */
+  savedLocalPorts(): number[] {
+    if (this.state) return this.localPorts()
+    const path = join(this.options.profileDir, 'net', 'net.db')
+    if (!existsSync(path)) return []
+    try {
+      const database = new DatabaseSync(path, { readOnly: true })
+      try {
+        const row = database.prepare('SELECT value FROM net_service_config WHERE singleton=1').get() as { value?: unknown } | undefined
+        if (!row) return []
+        const saved = parseProtocolJson(Buffer.from(String(row.value))) as Partial<NetConfiguration>
+        return transportPorts(saved.transports ?? (saved.direct ? [{ id: 'direct', enabled: saved.direct.enabled, settings: { port: saved.direct.port } }] : []))
+      } finally {
+        database.close()
+      }
+    } catch {
+      return []
+    }
   }
 
   private transportConfigurations(): TransportConfiguration[] {

@@ -3716,18 +3716,21 @@ export class MmsProfileServices {
   private async startMcpServer(): Promise<void> {
     try {
       await this.mcpServer.start()
-      // It starts before the webhook listener, on a port the system picks: one that is the webhooks' own is given back.
+      // It starts before the webhook listener and the net transports, on a port the system picks: one that is set for
+      // either is given back.
       const webhooks = this.config.getScheduledSection().webhooks
-      const webhookPort = webhooks?.enabled ? String(scheduledWebhookPort(webhooks.port)) : undefined
-      const onWebhookPort = () => webhookPort !== undefined && new URL(this.mcpServer.url).port === webhookPort
-      for (let tries = 0; onWebhookPort() && tries < 3; tries++) {
+      const reserved = new Set([...(webhooks?.enabled ? [scheduledWebhookPort(webhooks.port)] : []), ...this.net.savedLocalPorts()].map(String))
+      const onReservedPort = () => reserved.has(new URL(this.mcpServer.url).port)
+      for (let tries = 0; onReservedPort() && tries < 3; tries++) {
         await this.mcpServer.stop()
         await this.mcpServer.start()
       }
-      // Still on it: the webhooks keep their port, and turns run without Mousse tools, as when the server cannot bind.
-      if (onWebhookPort()) {
+      // Still on one: the webhooks or the net transport keep their port, and turns run without Mousse tools, as when
+      // the server cannot bind.
+      if (onReservedPort()) {
+        const port = new URL(this.mcpServer.url).port
         await this.mcpServer.stop()
-        throw new Error(`the system kept giving it the scheduled webhook port ${webhookPort}`)
+        throw new Error(`the system kept giving it port ${port}, which the webhooks or a net transport are set to use`)
       }
       this.orchestrator.setMcpAttachment(this.mcpServer)
     } catch (error) {
