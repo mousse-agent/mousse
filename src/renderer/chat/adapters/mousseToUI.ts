@@ -6,6 +6,7 @@ import type { UIMessage } from 'ai'
 import { isToolTimelineMessage, RESTART_INTERRUPTED_TEXT, TURN_STOPPED_TEXT } from '../../../shared/types'
 import { retriesOf, retriesPhrase } from '../../../shared/providerRetry'
 import { CHATGPT_USAGE_URL } from '../../../shared/providerAuth'
+import { VERIFICATION_REQUIRED_CODE } from '../../../shared/harness/verification'
 import {
   filterImageAttachmentNames,
   guessMimeTypeFromFilename,
@@ -805,6 +806,7 @@ const NOT_THE_VERSION = new Set([
   'provider_auth_invalid',
   'provider_cancelled',
   'provider_context_overflow',
+  VERIFICATION_REQUIRED_CODE,
 ])
 
 /** Whether a failed turn's error offers going back to the CLI version that last worked (when there is one). */

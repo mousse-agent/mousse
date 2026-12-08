@@ -8,6 +8,8 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { createBotContextProvider } from '../../src/mms/bots/memory/contextPack'
 import { BotMemoryStore } from '../../src/mms/bots/memory/BotMemoryStore'
 import { botFixture, chatOf, createBot, finish, flush, runDispatch, start, type BotFixture } from './botFixture'
+import { VERIFICATION_REQUIRED_CODE } from '../../src/shared/harness/verification'
+import { AGY_VERIFICATION_REPLY, VERIFICATION_MESSAGE } from '../fixtures/agyVerification'
 
 let f: BotFixture
 let botId: string
@@ -61,6 +63,20 @@ describe('a chat turn that ends without its reply', () => {
 
     const pack = await nextPack()
     expect(pack).toMatch(/\] Owner: What came in today\?\n\[j\d+ · [^\]]+\] Mousse: Your turn failed before it finished: \[provider_error\] 529 Overloaded/)
+  })
+
+  it("a turn Google refused until the account is verified shows what to do, never agy's notice as the reply", async () => {
+    const activation = await send('What came in today?', 'm1')
+    const { payload } = await start(f, activation)
+    // The run failed with the harness's verification error (`acpVerificationReply`), after agy streamed its notice.
+    await finish(f, payload, 'failed', { text: AGY_VERIFICATION_REPLY, outcome: { error: `[${VERIFICATION_REQUIRED_CODE}] ${VERIFICATION_MESSAGE}` } })
+
+    const chat = chatOf(f, botId)
+    expect(chat.some((message) => message.author === 'bot' && message.kind === 'text' && message.text.includes('Verification Required'))).toBe(false)
+    // Its own words, whole: not "the provider failed", and no action, so the line keeps Retry.
+    const shown = chat.at(-1)
+    expect(shown).toMatchObject({ kind: 'error', error: { text: VERIFICATION_MESSAGE } })
+    expect(shown!.error!.action).toBeUndefined()
   })
 
   it('an interrupted turn leaves one line saying so', async () => {

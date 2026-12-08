@@ -39,7 +39,7 @@ import {
 import type { AcpQuirks } from './quirks'
 import { answerBotPermission, checkBotFileRequest } from './botApprovals'
 import type { BotAuthority } from '../../../shared/bots/personal/authority'
-import { acpAgentError, acpQuotaReply, agentCancelledError, promptStopOutcome } from './stopReason'
+import { acpAgentError, acpQuotaReply, acpVerificationReply, agentCancelledError, mayBeNoticeReply, promptStopOutcome } from './stopReason'
 import { ONE_SHOT_INSTRUCTION } from '../oneShot/runner'
 
 /** A subagent's role from its launch arguments; empty when they name none. */
@@ -1798,10 +1798,55 @@ export class AcpSessions {
     let text = ''
     let thinking = ''
     // The blank line Mousse puts between prompts' replies is its own, not the agent's: a row it opens drops it.
-    const appendTextSeparator = (): void => {
-      if (!text) return
+    // agy writes its notice that Google asks to verify the account as a prompt's whole reply (`acpVerificationReply`):
+    // while the prompt's reply so far may still be the notice alone, it is held back, so it never shows or is kept as
+    // the answer. It is shown as soon as it is anything else, before the agent's next tool call or other work, and when
+    // the prompt ends any other way than with the verification error.
+    const holdsNotice = this.options.quirks.verificationNotice === true
+    let shownText = ''
+    // Once a prompt answered while a steer's prompt rides on, what the agent writes is the steer's prompt's: it waits for
+    // the separator (`appendTextSeparator`), which puts it after the earlier prompt's words.
+    let nextPromptFrom: number | undefined
+    /**
+     * Shows the reply so far: all of it (`all`), or what is safe to show, which leaves out the running prompt's reply
+     * while it may still be the notice alone (`release` shows it), and a steer's prompt's words until the separator.
+     */
+    const showText = (all = false, release = false): void => {
+      const upTo = nextPromptFrom ?? text.length
+      const visible = all || !holdsNotice ? text
+        : !release && mayBeNoticeReply(text.slice(promptTextStart, upTo)) ? text.slice(0, promptTextStart) : text.slice(0, upTo)
+      if (visible.length <= shownText.length) return
+      shownText = visible
+      input.onText(visible)
+    }
+    // Where the reply of the prompt now running starts in `text`: each prompt's reply is read on its own
+    // (`acpVerificationReply`), so a steer's prompt that answers with the notice alone is never an earlier answer's quote.
+    let promptTextStart = 0
+    /** The verification error a prompt's reply ended the turn with: the one end whose held words stay unshown. */
+    let verificationFailure: unknown
+    /**
+     * The blank line before the next prompt's reply. `answeredAt` is where `text` ended when the prompt before answered:
+     * the agent wrote what came after it once it had answered, so it is the next prompt's (a steer's prompt that writes
+     * at once), and it goes after the separator, as that prompt's reply. What came before is the earlier prompt's,
+     * shown whole now.
+     */
+    const appendTextSeparator = (answeredAt = text.length): void => {
+      nextPromptFrom = undefined
+      // Words of the next prompt already shown (nothing of them could be its notice) stay where they are; its reply is
+      // still read from where they start.
+      const movable = answeredAt >= shownText.length
+      const next = movable ? text.slice(answeredAt) : ''
+      if (movable) text = text.slice(0, answeredAt)
+      if (!text) {
+        text = next
+        promptTextStart = 0
+        return
+      }
+      showText(true)
       input.onTextSeparator?.(text.length, '\n\n')
       text += '\n\n'
+      promptTextStart = movable ? text.length : answeredAt
+      text += next
     }
     let turnUsage: AcpTurnUsage | undefined
     interface TrackedTool {
@@ -1908,12 +1953,14 @@ export class AcpSessions {
         worked = true
         readCarried()
       }
+      // Work the agent reports after words it wrote comes after them: words held as a possible notice are shown first.
+      if (holdsNotice && event.sessionUpdate && event.sessionUpdate !== 'agent_message_chunk' && PROMPT_WORK_UPDATES.has(event.sessionUpdate)) showText(false, true)
       if (event.sessionUpdate === 'agent_message_chunk' && textContent?.type === 'text') {
         const chunk = textContent.text ?? ''
         if (chunk) for (const sub of launchedSubagents.values()) sub.sawTextInStep = true
         if (chunk.length > 0) {
           text += chunk
-          input.onText(text)
+          showText()
         }
       }
       if (event.sessionUpdate === 'usage_update') {
@@ -2399,8 +2446,12 @@ export class AcpSessions {
         const request: Promise<unknown> = reply
         active.prompting ??= request.then(() => undefined, () => undefined)
         let outcome: unknown
+        // Where the reply ended when the agent answered: what it writes after that belongs to the next prompt.
+        let answeredAt = text.length
         try {
           outcome = await request
+          answeredAt = text.length
+          if (riding) nextPromptFrom = answeredAt
         } finally {
           // A steer's prompt that rides on is still the work a stop waits for.
           active.prompting = riding?.reply.then(() => undefined, () => undefined)
@@ -2415,13 +2466,19 @@ export class AcpSessions {
           // was already ending, and it runs next). The steer's prompt carries the turn on, and its end ends the turn,
           // so this answer's stop reason is not the turn's. Its steers are read once the agent works on them or answers.
           readCarried()
+          // This prompt's own reply, up to its answer, is read now: agy's notice as all of it fails the turn here, and
+          // anything else is its words, shown with it (`appendTextSeparator`).
+          if (holdsNotice && !cancelSent && !active.cancelRequested && !input.signal?.aborted) {
+            const verify = acpVerificationReply(text.slice(promptTextStart, answeredAt), label, this.options.usageLimitProvider)
+            if (verify) throw (verificationFailure = verify)
+          }
           const taken = riding
           riding = undefined
           carried.push(...taken.steers.splice(0))
           adopted = taken.reply
           active.prompting ??= adopted.then(() => undefined, () => undefined)
           input.onProviderTurn?.()
-          appendTextSeparator()
+          appendTextSeparator(answeredAt)
           watchSilence()
           continue
         }
@@ -2439,7 +2496,13 @@ export class AcpSessions {
           // agy ends a prompt normally whose reply is its quota notice: the turn failed, and the run pauses.
           const quota = this.options.usageLimitProvider ? acpQuotaReply(text, this.options.usageLimitProvider) : undefined
           if (quota) throw quota
+          // agy also ends a prompt normally whose reply is its notice that Google asks to verify the account: never an
+          // answer (a bot would post it as its reply), the verification error. This prompt's reply alone is read.
+          const verify = holdsNotice ? acpVerificationReply(text.slice(promptTextStart), label, this.options.usageLimitProvider) : undefined
+          if (verify) throw (verificationFailure = verify)
         }
+        // An answer: what was held back is its own words.
+        showText(true)
         input.signal?.throwIfAborted()
         if (steerFailure) throw steerFailure
         // The prompt is over and none of its tools runs: a held steer goes in as the next prompt, with no cancel
@@ -2524,8 +2587,12 @@ export class AcpSessions {
         this.syncBackgroundWork(active)
       }
       if (turnUsage) input.onUsage?.(turnUsage)
+      // The turn ended as an answer (a reactive continuation's words too): nothing of it is held back.
+      showText(true)
       return text
     } catch (error) {
+      // A prompt that ended any other way than with agy's notice keeps what it wrote: held words are its own.
+      if (error !== verificationFailure) showText(true)
       // An agent that reopens a saved session by `session/resume` keeps it after a failed or stopped prompt. The next
       // turn may resume it when the agent holds what Mousse's history then says: a prompt of this turn reached it, the
       // session already held the conversation before it (resumed or reused) or the agent worked on it (a new session's
@@ -2656,6 +2723,9 @@ export class AcpSessions {
       // a title, whichever agent sent it: the model's limit, until the reset it names.
       const quota = oneShotQuota(acpQuotaReply(text, this.options.usageLimitProvider), label)
       if (quota) throw quota
+      // Nor is agy's notice that Google asks to verify the account ("⚠ Verification Required").
+      const verify = quirks.verificationNotice ? acpVerificationReply(text, label, this.options.usageLimitProvider) : undefined
+      if (verify) throw verify
       return text
     } catch (error) {
       if (failed) throw failed

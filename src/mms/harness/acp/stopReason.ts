@@ -1,5 +1,6 @@
 import { AppError, knownAppError } from '../../../shared/errors'
 import { providerReportedError, usageLimitError } from '../../orchestrator/providerErrors'
+import { VERIFICATION_REQUIRED_CODE } from '../../../shared/harness/verification'
 
 /**
  * How a prompt that the agent answered counts for the turn (ACP `stopReason`). `end_turn`, an
@@ -96,4 +97,49 @@ function quotaLimit(text: string, provider: string | undefined, cause: unknown, 
     ...(resetIn !== undefined ? { resetsAt: new Date(nowMs + resetIn).toISOString() } : {}),
     estimated: resetIn === undefined
   }, cause, { status: 429 })
+}
+
+/**
+ * agy's notice when Google asks to verify the account (agy 1.5), as a prompt's whole reply once trimmed: the sign
+ * (either form), then "Verification Required".
+ */
+const VERIFICATION_NOTICE = /^\u26A0\uFE0F?[^\S\n]*Verification Required$/i
+
+/** The notice's start up to its words: the sign (either form), then whitespace (`VERIFICATION_NOTICE`). */
+const NOTICE_SIGN = /^\u26A0\uFE0F?[^\S\n]*/
+const NOTICE_WORDS = 'verification required'
+
+/**
+ * Whether a prompt's whole reply so far may still be agy's notice alone (`acpVerificationReply`): once trimmed, it is
+ * empty, or a start of a form the detector accepts, or one of those forms. Held while it streams, it never shows as an
+ * answer; a reply with any other words is an answer, never held.
+ */
+export function mayBeNoticeReply(reply: string): boolean {
+  const trimmed = reply.trim()
+  if (!trimmed) return true
+  // The sign's emoji form comes in two code units: its first alone may still become it.
+  const sign = NOTICE_SIGN.exec(trimmed)
+  if (!sign) return false
+  const rest = trimmed.slice(sign[0].length).toLowerCase()
+  return NOTICE_WORDS.startsWith(rest) || rest === NOTICE_WORDS
+}
+
+/**
+ * The error a turn ends with when Google asks to verify the account (403 `VALIDATION_REQUIRED`): never an answer, and
+ * not a sign-out, since signing in again does not clear it.
+ */
+export function verificationRequiredError(label: string, provider: string | undefined): AppError {
+  return knownAppError({
+    code: VERIFICATION_REQUIRED_CODE,
+    message: `Google asks you to verify the Google account ${label} uses. Open ${label} or sign in to that account in your browser, complete Google's check, then retry.`,
+    details: { ...(provider ? { provider } : {}), status: 403 }
+  }, { category: 'denied', retryable: false })
+}
+
+/**
+ * A prompt agy ended normally whose whole reply, trimmed, is its verification notice ("⚠ Verification Required"): never
+ * an answer, the verification error. A notice after other words is an answer that quotes it. Undefined for any other reply.
+ */
+export function acpVerificationReply(reply: string, label: string, provider: string | undefined): AppError | undefined {
+  return VERIFICATION_NOTICE.test(reply.trim()) ? verificationRequiredError(label, provider) : undefined
 }

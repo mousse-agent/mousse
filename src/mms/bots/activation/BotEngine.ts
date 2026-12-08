@@ -177,6 +177,7 @@ import { chipCallOf } from '../activity/BotActivitySink'
 import { botFilesFolder, botManifestDigest, compileBotThread, subagentManifest, type BotPermissions, type CompileInput } from '../grants/compile'
 import { shortModelName } from '../../../shared/modelNames'
 import { isCodexBotRefusal } from '../../../shared/harness/codexBotRefusals'
+import { VERIFICATION_REQUIRED_CODE } from '../../../shared/harness/verification'
 import { BOT_RUN_REPORT_LINE, usableToolsSignature } from '../memory/contextPack'
 import { BOT_CHAT_TURN_END_KEY, BOT_FOLD_LINE_PREFIX, BOT_FOLD_LINE_TEXT } from '../../../shared/bots/personal/memory'
 import { rollUpChips, type BotChipCall } from '../../../shared/bots/personal/chips'
@@ -17141,6 +17142,8 @@ export function failureText(reason: string): string {
   const code = coded?.[1]
   const said = coded ? coded[2]! : trimmed
   if (isCodexBotRefusal(said)) return said
+  // What to do is the whole line (verify the account, then retry): never "the provider failed".
+  if (code === VERIFICATION_REQUIRED_CODE) return failureWords(said)
   if (code?.startsWith('provider_')) return `The provider failed, so I stopped: ${failureWords(said)}`
   const key = code ?? said
   const line = Object.hasOwn(FAILURE_LINES, key) ? FAILURE_LINES[key] : undefined

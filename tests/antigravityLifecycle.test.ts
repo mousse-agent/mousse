@@ -13,6 +13,9 @@ import { pausedLine } from '../src/mms/run/pauseText'
 import { PROFILES_V1_CAPABILITY } from '../src/shared/profiles/types'
 import type { MmsProfileServices } from '../src/mms/MmsProfileServices'
 import type { NativeLlmContext } from '../src/shared/types'
+import type { AppError } from '../src/shared/errors'
+import { VERIFICATION_REQUIRED_CODE } from '../src/shared/harness/verification'
+import { AGY_VERIFICATION_REPLY, VERIFICATION_MESSAGE } from './fixtures/agyVerification'
 
 const homes: string[] = []
 const services: AntigravityProviderService[] = []
@@ -333,6 +336,36 @@ describe('Antigravity quota answers', () => {
   it('keeps a reply that only mentions the notice before going on', async () => {
     const reply = `The log said "Individual quota reached." earlier.\n\nThe build passes now.`
     expect(await replyOutcome(reply)).toEqual({ text: reply })
+  })
+})
+
+describe('Antigravity verification answers', () => {
+  // agy 1.5 ends a prompt Google refused with 403 VALIDATION_REQUIRED normally, with its notice as the whole reply.
+  const verifyOutcome = async (extra: Record<string, unknown>, reply = AGY_VERIFICATION_REPLY) => {
+    const { service, input } = fixture(undefined, false, undefined, 'native', reply)
+    ;(service as unknown as { settings: unknown }).settings = { nativeSignedIn: true, models: [{ id: 'account-model', label: 'Account Model' }] }
+    const shown: string[] = []
+    const outcome = await service.chat({ ...input, ...extra, onText: (text: string) => shown.push(text) }).then((text) => ({ text }), (caught: unknown) => ({ error: caught as AppError }))
+    return { outcome, service, shown }
+  }
+
+  it.each([
+    ['a thread turn', {}],
+    ['a bot chat turn', { bot: true, botAuthority: { check: vi.fn() } }]
+  ])('fails %s with what to do instead of answering with the notice', async (_, extra) => {
+    const { outcome, service, shown } = await verifyOutcome(extra)
+    expect(outcome).toMatchObject({ error: { code: VERIFICATION_REQUIRED_CODE, message: VERIFICATION_MESSAGE, details: { provider: 'antigravity' } } })
+    // The notice never streamed as the turn's text.
+    expect(shown.join('')).not.toContain('Verification Required')
+    // Signing in again does not clear it: the entry stays signed in.
+    expect((service as unknown as { settings: { nativeSignedIn?: boolean } }).settings.nativeSignedIn).toBe(true)
+  })
+
+  it('keeps an answer that quotes the notice after its own words', async () => {
+    const reply = `The page shows:\n${AGY_VERIFICATION_REPLY}`
+    const { outcome, shown } = await verifyOutcome({}, reply)
+    expect(outcome).toEqual({ text: reply })
+    expect(shown.at(-1)).toBe(reply)
   })
 })
 
