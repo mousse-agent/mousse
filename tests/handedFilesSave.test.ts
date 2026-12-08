@@ -75,9 +75,12 @@ describe('saving a handed file a piece at a time', () => {
     const bytes = Buffer.alloc(size)
     for (let i = 0; i < size; i += 4096) bytes[i] = i % 251
     const { request, asked } = remote(bytes)
-    expect(await saveHandedFileInPages(request, 'big.bin', null, folder, { size, mtimeMs: 2000 })).toBe(picked.path)
+    const progress: number[] = []
+    expect(await saveHandedFileInPages(request, 'big.bin', null, folder, { size, mtimeMs: 2000 }, (saved, total) => { expect(total).toBe(size); progress.push(saved) })).toBe(picked.path)
     expect(readFileSync(picked.path).equals(bytes)).toBe(true)
     expect(asked).toEqual(Array.from({ length: Math.max(1, Math.ceil(size / PIECE)) }, (_, index) => index * PIECE))
+    // The bytes written so far, after each piece, ending at the whole file.
+    expect(progress).toEqual(Array.from({ length: Math.max(1, Math.ceil(size / PIECE)) }, (_, index) => Math.min(size, (index + 1) * PIECE)))
     expect(leftovers()).toEqual([])
   })
 

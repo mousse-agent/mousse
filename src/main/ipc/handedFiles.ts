@@ -103,9 +103,10 @@ async function removeLeftParts(target: string): Promise<void> {
  * or is no longer the size and write time the window showed (`shown`), is said before anything is asked. When the
  * window showed the bytes themselves (`shown.hash`, a preview's copy), the copy must have the same bytes too. The copy
  * is written beside the picked path and put in its place only once whole; a file that changes on the way leaves
- * nothing. The path saved to, or null when the dialog was closed.
+ * nothing. `onProgress` hears the bytes written so far after each piece. The path saved to, or null when the dialog was
+ * closed.
  */
-export async function saveHandedFileInPages(request: (offset: number, length: number) => Promise<HandedFilePieceReply>, name: unknown, window: BrowserWindow | null, folder: string, shown?: unknown): Promise<string | null> {
+export async function saveHandedFileInPages(request: (offset: number, length: number) => Promise<HandedFilePieceReply>, name: unknown, window: BrowserWindow | null, folder: string, shown?: unknown, onProgress?: (saved: number, size: number) => void): Promise<string | null> {
   const first = await request(0, HANDED_FILE_SAVE_PIECE_BYTES)
   const { size, mtimeMs } = first
   if (!Number.isSafeInteger(size) || size < 0) throw new Error(`The other computer sent an unreadable ${saveName(name)}.`)
@@ -125,6 +126,7 @@ export async function saveHandedFileInPages(request: (offset: number, length: nu
   let done = false
   try {
     await writeAll(handle, head, 0)
+    onProgress?.(head.length, size)
     for (let offset = head.length; offset < size;) {
       const piece = await request(offset, HANDED_FILE_SAVE_PIECE_BYTES)
       const bytes = Buffer.from(piece.data, 'base64')
@@ -133,6 +135,7 @@ export async function saveHandedFileInPages(request: (offset: number, length: nu
       await writeAll(handle, bytes, offset)
       hash.update(bytes)
       offset += bytes.length
+      onProgress?.(offset, size)
     }
     // Only the bytes the preview showed: the same size and write time can still hold other bytes.
     if (seenHash !== undefined && hash.digest('hex') !== seenHash) throw changedSince(name)

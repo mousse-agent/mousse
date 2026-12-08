@@ -38,8 +38,8 @@ type ShownFile = Pick<HandedFile, 'name' | 'path'> & { type?: HandedFile['type']
 type ReadFile = () => Promise<FileAsset & { changed?: boolean; hash?: string }>
 /** The version of the file a preview showed: Save as… is refused once the file is no longer it. */
 type Shown = { size: number; mtimeMs?: number; hash?: string }
-/** Saves a copy where the person picks, refused when the file is no longer the version shown. */
-type SaveFile = (shown?: Shown) => Promise<string | null>
+/** Saves a copy where the person picks, refused when the file is no longer the version shown; `onProgress` hears the bytes written so far. */
+type SaveFile = (shown?: Shown, onProgress?: (saved: number, size: number) => void) => Promise<string | null>
 
 function Body({ file, read }: { file: ShownFile; read: Extract<Read, { state: 'ready' }> }) {
   // By the file's own path: its name may be a label the model gave, with no extension.
@@ -65,20 +65,37 @@ function Body({ file, read }: { file: ShownFile; read: Extract<Read, { state: 'r
   return <p className="handed-file-viewer-state">No preview for this file here. Save a copy to open it.</p>
 }
 
+/** A ring that fills with the share saved so far, in place of the spinner once there is a number. */
+function ProgressRing({ value, label }: { value: number; label: string }) {
+  const r = 5.5
+  const length = 2 * Math.PI * r
+  return (
+    <svg className="handed-file-save-ring" width={14} height={14} viewBox="0 0 14 14" role="progressbar" aria-label={label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(value * 100)}>
+      <circle cx={7} cy={7} r={r} fill="none" stroke="currentColor" strokeOpacity={0.25} strokeWidth={2} />
+      <circle cx={7} cy={7} r={r} fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeDasharray={length} strokeDashoffset={length * (1 - value)} transform="rotate(-90 7 7)" />
+    </svg>
+  )
+}
+
 /** Save as… under a viewer: says where it went, or why it couldn't. */
 function SaveAs({ name, save, shown, failureText }: { name: string; save: SaveFile; shown?: Shown; failureText?: (error: unknown) => string }) {
   const [saving, setSaving] = useState(false)
+  // The share written so far (0 to 1), once the person picked where; none while the dialog is open.
+  const [progress, setProgress] = useState<number>()
   const run = () => {
     setSaving(true)
+    setProgress(undefined)
     // The version shown goes with it: a file that changed since is not saved as if it were what the person saw.
-    save(shown).then(
+    save(shown, (saved, size) => setProgress(size > 0 ? Math.min(1, saved / size) : 1)).then(
       (path) => { if (path) showToast({ key: 'handed-file-saved', message: `Saved ${name}` }) },
       (error: unknown) => showToast({ key: 'handed-file-saved', tone: 'error', message: failureText?.(error) || ipcErrorLine(error) || `Couldn’t save ${name}.` })
-    ).finally(() => setSaving(false))
+    ).finally(() => { setSaving(false); setProgress(undefined) })
   }
   return (
     <button type="button" className="settings-btn handed-file-save" disabled={saving} aria-busy={saving} onClick={run}>
-      {saving ? <Loader2 size={14} className="spin" aria-hidden /> : <Download size={14} aria-hidden />}
+      {!saving ? <Download size={14} aria-hidden />
+        : progress === undefined ? <Loader2 size={14} className="spin" aria-hidden />
+        : <ProgressRing value={progress} label={`Saving ${name}`} />}
       Save as…
     </button>
   )
@@ -98,7 +115,7 @@ function handedFailureText(error: unknown, name: string, computer: string): stri
 
 export function HandedFileViewer({ threadId, messageId, file, onClose }: { threadId: string; messageId: string; file: HandedFile; onClose(): void }) {
   const computer = threadComputerName(threadId)
-  const save: SaveFile = (shown) => window.mousse.threads.saveHandedFile(threadId, messageId, file.id, file.name, shown)
+  const save: SaveFile = (shown, onProgress) => window.mousse.threads.saveHandedFile(threadId, messageId, file.id, file.name, shown, onProgress)
   const saveFailure = (error: unknown) => saveFailureText(error, file.name, computer)
   // A video plays in the chat's player, from its copy here.
   if (viewKindForPath(file.path) === 'video') {

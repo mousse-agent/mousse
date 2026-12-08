@@ -4171,10 +4171,12 @@ export function registerGuiIpc(
     streamCopy(event.sender, handedOf(threadId, messageId, fileId), typeof filePath === 'string' ? videoTypeOf(filePath) : undefined, false))
   // Save as… reads the file from its computer a piece at a time and writes each to disk, so it is not held to the
   // 25 MiB a preview is.
-  registerHandler('threads:saveHandedFile', async (event, threadId: string, messageId: string, fileId: string, name: unknown, shown?: unknown) =>
+  // `saveId`, when given, names the `threads:saveProgress` events sent to the window as each piece is written.
+  registerHandler('threads:saveHandedFile', async (event, threadId: string, messageId: string, fileId: string, name: unknown, shown?: unknown, saveId?: unknown) =>
     saveHandedFileInPages((offset, length) =>
       guiMms.request<HandedFilePieceReply>('thread.handedFile', withThreadId({ messageId, fileId, offset, length }, threadId)),
-    name, BrowserWindow.fromWebContents(event.sender), app.getPath('downloads'), shown))
+    name, BrowserWindow.fromWebContents(event.sender), app.getPath('downloads'), shown,
+    typeof saveId === 'string' ? (saved, size) => { if (!event.sender.isDestroyed()) event.sender.send('threads:saveProgress', { saveId, saved, size }) } : undefined))
   registerHandler(
     'fs:writeFile',
     async (

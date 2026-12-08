@@ -7241,3 +7241,5 @@ html[data-theme='high-contrast'] .composer-input::placeholder {
   max-width: 640px;
   box-shadow: var(--ui-dialog-edge);
 }
+.handed-file-save-ring circle:last-child { transition: stroke-dashoffset 150ms linear; }
+@media (prefers-reduced-motion: reduce) { .handed-file-save-ring circle:last-child { transition: none; } }
