@@ -2094,7 +2094,8 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
     const childrenId = `${tabsId}-other-threads`
     return (
       <div className="threads-sidebar-project threads-sidebar-other-threads" data-project-id={OTHER_THREADS_ID} data-active-project={activeGroupId === OTHER_THREADS_ID || undefined}>
-        <div className={`threads-sidebar-project-row${expanded ? ' expanded' : ''}`}>
+        {/* Its tooltips sit beside the sidebar like a project row's, never over the rows above. */}
+        <div className={`threads-sidebar-project-row${expanded ? ' expanded' : ''}`} data-tooltip-placement="outside-left">
           <button
             type="button"
             className="threads-sidebar-project-toggle"
