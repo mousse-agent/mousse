@@ -1,4 +1,6 @@
 import { createContext, memo, useContext, useState, type ReactNode } from 'react'
+import type { Image, Parent, Root, RootContent } from 'mdast'
+import { parseFragment, type DefaultTreeAdapterMap } from 'parse5'
 import ReactMarkdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { inlineImageUrl, safeWebUrl } from './pullRequestPanelLogic'
@@ -65,12 +67,33 @@ const components: Components = {
   img: ({ src, alt }) => <CommentImage src={src} alt={alt} />
 }
 
-const remarkPlugins = [remarkGfm]
+function htmlImages(node: DefaultTreeAdapterMap['node']): Image[] {
+  if ('tagName' in node && node.tagName === 'img') {
+    const url = safeWebUrl(node.attrs.find((attribute) => attribute.name === 'src')?.value)
+    const alt = node.attrs.find((attribute) => attribute.name === 'alt')?.value ?? ''
+    return url ? [{ type: 'image', url, alt }] : []
+  }
+  return 'childNodes' in node ? node.childNodes.flatMap(htmlImages) : []
+}
 
-/**
- * A remark's markdown as safe elements. Raw HTML in the text is dropped (`skipHtml`; nothing is injected),
- * links open in the user's browser, and images from GitHub show inline.
- */
+function replaceHtmlImages(parent: Parent): void {
+  parent.children = parent.children.flatMap((child): RootContent[] => {
+    if (child.type !== 'html' || !/<img\b/i.test(child.value)) {
+      if ('children' in child) replaceHtmlImages(child)
+      return [child]
+    }
+    // Only image nodes leave the inert fragment. ReactMarkdown still drops raw HTML.
+    const images = htmlImages(parseFragment(child.value))
+    if (images.length === 0) return [child]
+    if (parent.type === 'root' || parent.type === 'blockquote' || parent.type === 'listItem' || parent.type === 'footnoteDefinition') {
+      return [{ type: 'paragraph', children: images }]
+    }
+    return images
+  })
+}
+
+const remarkPlugins = [remarkGfm, () => (tree: Root) => replaceHtmlImages(tree)]
+
 export const PullRequestMarkdown = memo(function PullRequestMarkdown({ text }: { text: string }) {
   return (
     <div className="pr-panel-markdown">

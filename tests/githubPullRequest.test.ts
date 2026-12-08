@@ -1143,7 +1143,7 @@ describe('line comment reads for a watch', () => {
     const full = await host.getPullRequestDetail('/repo', 7)
     expect(full.comments).toHaveLength(3)
     expect(gh.prViews()).toBe(2)
-    expect(gh.linePages()).toHaveLength(1)
+    expect(gh.linePages()).toHaveLength(2)
   })
 
   it('does not cache: every read asks the host', async () => {

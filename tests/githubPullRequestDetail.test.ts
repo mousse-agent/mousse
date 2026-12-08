@@ -1,3 +1,4 @@
+import { execFileSync, spawnSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { describe, expect, it, vi } from 'vitest'
 import type { ExecutableRunner } from '../src/mms/git/ghRunner'
@@ -59,7 +60,7 @@ interface Setup {
   association?: () => Promise<{ stdout: string; stderr: string }>
   /** The REST issue-comments page requested for edited conversation comment timestamps (1-based). */
   conversationEdits?: (page: number, args: readonly string[]) => Promise<{ stdout: string; stderr: string }>
-  imagePage?: (endpoint: string) => Promise<{ stdout: string; stderr: string }>
+  imagePage?: (endpoint: string, args: readonly string[]) => Promise<{ stdout: string; stderr: string }>
 }
 
 const isImageRead = (args: readonly string[]) => args.includes('Accept: application/vnd.github.full+json')
@@ -81,7 +82,7 @@ const runner = (setup: Setup = {}) =>
     if (args[0] === 'api' && args.includes('user')) return (setup.viewer ?? (async () => ok('octocat\n')))()
     if (isImageRead(args)) {
       if (!setup.imagePage) throw failure('HTTP 415: Unsupported Media Type')
-      return setup.imagePage(args[3] ?? '')
+      return setup.imagePage(args[3] ?? '', args)
     }
     if (isAssociationRead(args)) return (setup.association ?? (async () => ok('MEMBER\n')))()
     if (isIssueCommentsRead(args)) return (setup.conversationEdits ?? (async () => ok('[]')))(commentPage(args), args)
@@ -219,20 +220,26 @@ describe('parsePullRequestDetail', () => {
 })
 
 describe('image proxies', () => {
-  it('reads camo image tags from all four REST responses through the Git policy', async () => {
-    // Rendered tags from Azure/kafka-sink-azure-kusto#211 and mousse-agent/mousse#2655.
-    const recorded = JSON.parse(fixture('pr-camo-body-html'))
+  const hasJq = spawnSync('jq', ['--version'], { stdio: 'ignore' }).status === 0
+
+  it.skipIf(!hasJq)('projects camo image tags from all four recorded REST responses through the Git policy', async () => {
+    // Response excerpts from Azure/kafka-sink-azure-kusto#211 and mousse-agent/mousse#2655.
+    const recorded = JSON.parse(fixture('pr-camo-rest'))
     const gif = '<img data-canonical-src="https://example.test/demo(1).gif?x=1&amp;y=2" src="https://camo.githubusercontent.com/gif/image">'
-    const rejected = '<img data-canonical-src="https://example.test/bad.gif" src="https://camo.githubusercontent.com.example.test/bad.gif">'
+    const rejected = '<img data-canonical-src="https://example.test/bad.gif" src="https://example.test/bad.gif?redirect=https://camo.githubusercontent.com/fake">'
     const replies = new Map([
-      ['repos/acme/app/pulls/7', { value: 'MEMBER', body_html: [...recorded.description, gif, rejected] }],
-      ['repos/acme/app/issues/7/comments?per_page=100', { body_html: recorded.conversation }],
-      ['repos/acme/app/pulls/7/reviews?per_page=100', { body_html: recorded.review }],
-      ['repos/acme/app/pulls/7/comments?sort=created&direction=desc&per_page=100&page=1', {
-        value: [projected(10, '2026-10-26T09:50:00Z')], body_html: recorded.line
-      }]
+      ['repos/acme/app/pulls/7', { ...recorded.description, body_html: recorded.description.body_html + gif + rejected }],
+      ['repos/acme/app/issues/7/comments?per_page=100', recorded.conversation],
+      ['repos/acme/app/pulls/7/reviews?per_page=100', recorded.review],
+      ['repos/acme/app/pulls/7/comments?sort=created&direction=desc&per_page=100&page=1', recorded.line]
     ])
-    const run = runner({ imagePage: async (endpoint) => ok(JSON.stringify(replies.get(endpoint))) })
+    const run = runner({
+      imagePage: async (endpoint, args) => {
+        const projection = args[args.indexOf('--jq') + 1]!
+        return ok(execFileSync('jq', ['-c', projection], { input: JSON.stringify(replies.get(endpoint)), encoding: 'utf8' }))
+      },
+      page: async () => ok(JSON.stringify([projected(10, '2026-10-26T09:50:00Z')]))
+    })
     const detail = await new GitHubCodeHost(run).getPullRequestDetail('/repo', 7)
     const images = Object.entries(detail.imageProxies ?? {})
     expect(images).toHaveLength(5)
@@ -243,7 +250,7 @@ describe('image proxies', () => {
     expect(detail.imageProxies?.['https://example.test/demo%281%29.gif?x=1&y=2']).toBe('https://camo.githubusercontent.com/gif/image')
     expect(detail.authorAssociation).toBe('MEMBER')
     expect(detail.comments.find((comment) => comment.id === '10')?.body).toBe('comment 10')
-    expect(callsTo(run, 'comments')).toHaveLength(0)
+    expect(callsTo(run, 'comments')).toHaveLength(1)
   })
 
   it.each([
@@ -264,6 +271,22 @@ describe('image proxies', () => {
     const run = runner()
     await new GitHubCodeHost(run).getPullRequestDetail('/repo', 7, { lineComments: false })
     expect(run.mock.calls.some(([, args]) => isImageRead(args))).toBe(false)
+  })
+
+  it('uses the last REST requests for the PR detail before trying previews', async () => {
+    let quota = 2
+    const read = runner({
+      view: fixture('pr-view-no-checks'),
+      page: async () => ok(JSON.stringify([projected(10, '2026-10-26T09:50:00Z')]))
+    })
+    const limited: ExecutableRunner = async (executable, args, options) => {
+      if (args[0] === 'api' && quota-- <= 0) throw failure('API rate limit exceeded for user ID 1.')
+      return read(executable, args, options)
+    }
+    const detail = await new GitHubCodeHost(limited).getPullRequestDetail('/repo', 7)
+    expect(detail.authorAssociation).toBe('MEMBER')
+    expect(detail.comments.find((comment) => comment.id === '10')?.body).toBe('comment 10')
+    expect(detail.imageProxies).toEqual({})
   })
 })
 

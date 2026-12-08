@@ -10,7 +10,6 @@ import {
   commentFileLink,
   commentFileTarget,
   groupPullRequestComments,
-  htmlImagesToMarkdown,
   inlineImageUrl,
   checkSummary,
   prepareCommentBody,
@@ -640,6 +639,16 @@ describe('comment text is rendered safely', () => {
     expect(html).toContain('href="https://example.test/other.gif"')
   })
 
+  it('draws a GIF inside a recorded HTML paragraph through camo', () => {
+    const { description } = JSON.parse(readFileSync(new URL('./fixtures/github/pr-camo-rest.json', import.meta.url), 'utf8'))
+    const original = /data-canonical-src="([^"]+)"/.exec(description.body_html)?.[1] ?? ''
+    const camo = / src="([^"]+)"/.exec(description.body_html)?.[1] ?? ''
+    const html = render(ready(detail({ body: description.body, imageProxies: { [original]: camo } })))
+    expect(count(html, '<img ')).toBe(1)
+    expect(html).toContain(`src="${camo}"`)
+    expect(html).not.toContain(`src="${original}"`)
+  })
+
   it.each([
     ['https://github.com/user-attachments/assets/abc', true],
     ['https://github.com/owner/repo/assets/12/abc', true],
@@ -653,13 +662,19 @@ describe('comment text is rendered safely', () => {
     expect(inlineImageUrl(url) !== null).toBe(inline)
   })
 
-  it('turns pasted HTML images into markdown images, whatever else the tag carries', () => {
-    expect(htmlImagesToMarkdown('<img width="300" alt="the [bug]" src="https://example.test/a(1).png" />'))
-      .toBe('![the bug](https://example.test/a%281%29.png)')
-    expect(htmlImagesToMarkdown("<img src='https://example.test/b.png'>")).toBe('![](https://example.test/b.png)')
-    expect(htmlImagesToMarkdown('<img src="javascript:alert(1)">x')).toBe('x')
-    expect(htmlImagesToMarkdown('<img src="file:///etc/passwd">')).toBe('')
-    expect(htmlImagesToMarkdown('no images')).toBe('no images')
+  it('reads only the image URL and alt text from pasted HTML', () => {
+    const html = renderToStaticMarkup(createElement(PullRequestMarkdown, {
+      text: [
+        '<p><img width="300" alt="the [bug]" src="https://raw.githubusercontent.com/o/r/main/a(1).png" srcset="https://example.test/large.png" onerror="x()" /></p>',
+        '<img src="javascript:alert(1)">',
+        '<script><img src="https://raw.githubusercontent.com/o/r/main/hidden.png"></script>',
+        '<!-- <img src="https://raw.githubusercontent.com/o/r/main/comment.png"> -->'
+      ].join('\n\n')
+    }))
+    expect(count(html, '<img ')).toBe(1)
+    expect(html).toContain('src="https://raw.githubusercontent.com/o/r/main/a%281%29.png"')
+    expect(html).toContain('alt="the [bug]"')
+    expect(html).not.toMatch(/width=|srcset=|onerror=|javascript:|hidden\.png|comment\.png/i)
   })
 
   it('removes HTML comments, but not inside code', () => {

@@ -137,6 +137,7 @@
     "micromark-util-types": "^2.0.3",
     "monaco-editor": "^0.52.2",
     "onnxruntime-web": "1.22.0-dev.20250409-89f8206ba4",
+    "parse5": "^7.3.0",
     "pdfjs-dist": "^6.5.438",
     "phonemizer": "1.2.1",
     "prettier": "3.9.9",

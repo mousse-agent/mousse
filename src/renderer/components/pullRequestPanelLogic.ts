@@ -6,7 +6,7 @@ import type {
   PullRequestReviewVerdict
 } from '../../shared/pullRequests'
 import { formatMousseFileLink } from '../../shared/chatReferences'
-import { GITHUB_CAMO_ORIGIN, htmlImageAttribute, safeWebUrl, stripHtmlComments } from '../../shared/pullRequestText'
+import { GITHUB_CAMO_ORIGIN, safeWebUrl, stripHtmlComments } from '../../shared/pullRequestText'
 import { isGitHubSignedOut } from '../lib/githubSignIn'
 import type { PullRequestCheckRowTone } from './sideCard/gitSectionLogic'
 
@@ -42,22 +42,6 @@ export function showFirst<T>(items: readonly T[], shown: number): { items: reado
 
 export { safeWebUrl, stripHtmlComments }
 
-const HTML_IMAGE = /<img\b[^>]*>/gi
-
-/**
- * Turns the `<img>` tags that pasted screenshots arrive as into markdown images, since raw HTML is never rendered.
- * A tag without a web address is dropped.
- */
-export function htmlImagesToMarkdown(text: string): string {
-  if (!/<img\b/i.test(text)) return text
-  return text.replace(HTML_IMAGE, (tag) => {
-    const url = safeWebUrl(htmlImageAttribute(tag, 'src'))
-    if (!url) return ''
-    const alt = (htmlImageAttribute(tag, 'alt') ?? '').replace(/[[\]\\`]/g, ' ').replace(/\s+/g, ' ').trim()
-    return `![${alt}](${url})`
-  })
-}
-
 /**
  * An image address the panel draws inline: GitHub's own attachment and image hosts over https only. An outside image
  * is drawn through GitHub's proxy copy of it when `proxies` (original address -> camo address, from the host) has one.
@@ -80,9 +64,8 @@ function githubImageUrl(safe: string): string | null {
   return host.endsWith('.githubusercontent.com') ? safe : null
 }
 
-/** What a remark's markdown is drawn from: no HTML comments, HTML images as markdown ones, and at most `bodyChars` characters. */
 export function prepareCommentBody(body: string, limit: number = PANEL_LIMITS.bodyChars): { text: string; clipped: boolean } {
-  const text = htmlImagesToMarkdown(stripHtmlComments(body)).trim()
+  const text = stripHtmlComments(body).trim()
   if (text.length <= limit) return { text, clipped: false }
   // Do not cut a surrogate pair in half.
   let end = limit
