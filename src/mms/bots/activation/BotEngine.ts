@@ -1,3 +1,4 @@
+import { ASK_COMPLETE_MARKER, readAskComplete } from '../askComplete'
 import { secretFetchAction } from '../actions/secretFetchAction'
 import { ChatQuickCalls, type ChatQuickCallsOptions } from './chatQuickCalls'
 import { BotAlone } from '../actions/BotAlone'
@@ -4151,7 +4152,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       ] : []),
       ...(workSource?.threadId ? [`Read the work thread ${workSource.threadId} for any findings that are missing.`] : []),
       'Lead with the answer in your own words. You own this reply, so speak as yourself and omit the work handoff and routine status.',
-      'If your reply fully resolves the owner request, end it with [ASK_COMPLETE] on its own line. Leave that line out if work remains or you need anything further from the owner.'
+      `If your reply fully resolves the owner request, end it with ${ASK_COMPLETE_MARKER} on its own line. Leave that line out if work remains or you need anything further from the owner.`
     ])}` : this.promptNow(row, dispatch)
     const prompt = input.startsWith('/') ? ` ${input}` : input
     // A compact chat's system text keeps one line on turns its owner did not start: such a turn (a wake-up, a notice,
@@ -8048,8 +8049,11 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       !this.store.messagesForAsk(ask.id).some((message) => message.activationId === row.id))
     // The runtime's placeholder never reaches the chat, whichever way the reply arrives (`withoutRuntimePlaceholder`).
     if (text) text = withoutRuntimePlaceholder(text).text
-    const completion = workReply && text?.match(/(?:^|\r?\n)\[ASK_COMPLETE\]\s*$/)
-    if (completion && text) text = text.slice(0, completion.index)
+    // The ask-complete marker never shows, on any turn: a model that saw it asked for once may write it on a wake-up or
+    // a notice too. Only the reply that carries work's report counts it as the owner's ask done (`readAskComplete`).
+    const askComplete = text ? readAskComplete(text) : undefined
+    if (askComplete) text = askComplete.text
+    const completion = Boolean(workReply && askComplete?.complete)
     // A chat turn that handed work off and says its one line twice (before the work_start call and after it) says it
     // once. Any other reply is posted as written.
     const handedOff = row.lane === 'chat' && chips.some((chip) => WORK_STARTED_CHIPS.has(chip.text))
@@ -8083,7 +8087,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     // written. A turn that handed work off, raised a card or asked a question already shows the owner something.
     const ownerStarted = !quietTurn && !scheduled && (row.lane === 'chat' ? ownerChatTurn(row) : report && this.ownerAskedWork(row))
     if (ownerStarted && read.marked && !read.text && !handedOff && !asks.length && !cards && !questions.length && !waiting) {
-      const held = [carried?.text, row.lane === 'chat' ? this.chatDraft(row)?.text : undefined].map((words) => readSilentReply(words ?? '')).find((words) => words.text.trim())
+      const held = [carried?.text, row.lane === 'chat' ? this.chatDraft(row)?.text : undefined].map((words) => readSilentReply(readAskComplete(words ?? '').text)).find((words) => words.text.trim())
       const posted = this.store.get("SELECT 1 FROM bot_messages WHERE activation_id = ? AND author = 'bot'", row.id)
       read = held ?? (posted ? read : readSilentReply(NO_ANSWER_REPLY))
     }
