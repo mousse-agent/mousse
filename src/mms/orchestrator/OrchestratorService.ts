@@ -43,6 +43,7 @@ import {
   normalizeAgentAccessSettings,
   normalizeBranchNamingSettings,
   normalizeContextSettings,
+  type ContextSettings,
   normalizeExperimentalSettings,
   normalizeGuardrailSettings,
   normalizeRunSettings,
@@ -490,6 +491,15 @@ interface TurnHandoff {
 }
 
 /** A context without what only the turn that made it says (`startNote`, `workspaceNote`). */
+/**
+ * What a turn's runtime is told of the Compact context setting: off, or the size it compacts at when the user chose
+ * one (absent for the model's maximum, where the runtime keeps its own default).
+ */
+function compactionHostContext(settings: ContextSettings): Pick<AdapterHost['context'], 'compactionTokens' | 'compactionOff'> {
+  if (!settings.compactionEnabled) return { compactionOff: true }
+  return typeof settings.compactionTokens === 'number' ? { compactionTokens: settings.compactionTokens } : {}
+}
+
 function withoutTurnNotes(context: WorkspaceExecutionContext): WorkspaceExecutionContext {
   const { startNote: _start, workspaceNote: _note, ...rest } = context
   return rest
@@ -2184,6 +2194,8 @@ export class OrchestratorService extends EventEmitter {
         context: {
           recoverOverflow: () => null,
           prepareNativeContext: () => null,
+          // The Compact context setting holds for a definition's turn too (Pi clears and compacts by it).
+          ...compactionHostContext(normalizeContextSettings(this.settingsStore.get().context)),
           nativeHistoryAfterTurn: () => preamble,
           nativeHistoryNow: () => preamble
         }
@@ -18690,8 +18702,7 @@ export class OrchestratorService extends EventEmitter {
             const recovered = compactTranscript() ? compactedContext() : null
             return recovered && handoffs?.replaceHistory ? { ...recovered, nativeHistory: '' } : recovered
           },
-          ...(contextSettings.compactionEnabled && typeof contextSettings.compactionTokens === 'number'
-            ? { compactionTokens: contextSettings.compactionTokens } : {}),
+          ...compactionHostContext(contextSettings),
           nativeHistoryAfterTurn: (text) => {
             commitPromptTurn(text)
             return nativeAgentHistory(this.nativeContext)
