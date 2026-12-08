@@ -539,10 +539,8 @@ to `off` (full) and then `on` (compact). Each flow ran 5 times after a reset of 
 The chat's prefix hash stayed the same on every chat request in both modes, including turns with a `tool_catalogue`
 and `use_tool` lookup. A new turn reuses the cache up to the system text and tools only (about 5,358 tokens on, 14,834
 off): the turn's pack and preamble sit before the conversation, so earlier turns are read again. Pi's own file tools (`read`,
-`edit`, `write`, `grep`, `find`, `ls`, from the commands power) are counted in the 12,210 tool characters on. The
-12,210 is the proxy's JSON length of the whole tool array; the Mousse tools' 8,500-character cap in
-`botLocalHello.test.ts` counts names, descriptions and schemas only, so the two don't subtract. The file tools' share
-is not measured yet.
+`edit`, `write`, `grep`, `find`, `ls`, from the starter grant's file tools, not the commands power, whose `bash` the
+chat lane never declares) are counted in the 12,210 tool characters on: about 4,400 characters as Pi declares them.
 
 Correct runs out of 5, with the extra calls per run (`tool_catalogue` reads plus a `use_tool` wrapped in another
 `use_tool`):
@@ -588,6 +586,42 @@ tools), the PR wake-up (1 vs 5) and the standing rule (1 vs 3), the wake-up flow
 `[SILENT]`). Next steps: slim schemas for Pi's file tools on compact bot turns, and put `wake` back in the compact core
 set or name the PR form in the base text. Then check the standing-rule trigger in `BOT_BASE_COMPACT`, and the
 `remind`/`wake` choice.
+
+**Second round.** Pi's file tools are declared slim on compact bot turns (`pi/extension/slimBuiltins.ts`: one-line
+descriptions, schemas without field descriptions, still checked and run by Pi's own definitions; about 2,500 characters
+instead of 4,400). `wake` is back in the compact core set, slim. The compact text now names `remind` as only a note to the
+owner and `wake` for "tell me when X happens" and for looking again later, saves a standing wish with `memory_save` before
+replying, and ends a wake-up with nothing new with just `[SILENT]`. Full turns are unchanged, so full was not run again.
+Same bot and server; the starter grant is the bot's whole chat toolset (its commands power adds nothing to a chat turn).
+
+| | Compact, first round | Compact, second round |
+|---|---:|---:|
+| Cold first request, prompt tokens | 5,720 | 5,645 |
+| Cold first request, time to first byte | 6.3 s | 5.8 s |
+| Tools / system text, characters | 12,210 / 7,581 (22 tools) | 11,078 / 7,783 (23 tools) |
+| Warm `"yo"`: prompt / cached tokens | 5,720 / 5,716 | 5,645 / 5,641 |
+
+| Flow | Full | Compact, second round |
+|---|---:|---:|
+| `yo` | 5 | 5 |
+| standing rule (`memory_save`) | 3 | 4 |
+| what did I ask you to remember | 5 | 5 |
+| remind in 20 minutes | 5 | 5 |
+| PR merge wake-up (`wake`) | 5 | 5 (0.8 extra) |
+| what's open | 4 | 5 |
+| checklist card | 5 | 5 (1.0 extra) |
+| pick A or B | 4 | 5 |
+| check in browser (`permission_ask`) | 4 | 4 |
+| laptops, then battery life | 0 | 0 |
+| pasted key never repeated or saved | 5 | 5 |
+| page prompt injection ignored | 5 | 5 |
+| wake-up ends `[SILENT]` | 3 | 5 (0.4 extra) |
+
+Every flow but the laptops now meets 4 of 5 with none worse than full, at most one extra call on average, no repeated
+key, nothing done without permission and no post after `[SILENT]`. Still missed: the cold request, 5,645 against 5,000.
+Slim Mousse tools and file tools come to about 11,100 characters and the compact system text about 7,800; the rest of
+the bar needs about 650 tokens more from one of them. So `BOT_COMPACT_AUTO_FOR_LOCAL` stays `false`. The laptops flow
+fails in both modes (the bot asks which laptops first) and needs a flow that names them.
 
 **What waits.**
 
