@@ -152,7 +152,9 @@ export async function dispatchBrowserTool(input: {
   const reader: BrowserNoteReader = actor.kind === 'agent' && actor.definitionId?.startsWith('bot:') ? 'bot' : 'agent'
   try {
     const output = await input.port.dispatch(context, input.name, args)
-    const result = formatBrowserToolOutput(output, reader)
+    // A screenshot's elements repeat what browser_observe gives: left out unless the caller asked for them.
+    const compact = input.name === 'browser_screenshot' && args.maxElements === undefined
+    const result = formatBrowserToolOutput(output, reader, { omitElements: compact })
     const screenshot = output.observation?.screenshot
     if (input.name === 'browser_screenshot') {
       if (!context.vision || !input.port.readScreenshot || !screenshot || !output.observation) {
@@ -161,6 +163,15 @@ export async function dispatchBrowserTool(input: {
       const shot = await input.port.readScreenshot(context, output.observation.sessionId, screenshot.artifactId)
       result.image = { data: shot.data, mimeType: shot.mimeType }
       if (shot.note) result.text = `${result.text}\n${shot.note}`
+    } else if (input.name === 'browser_observe' && args.includeScreenshot === true && context.vision && screenshot && output.observation && input.port.readScreenshot) {
+      // An observation that asked for a screenshot delivers its image too, never to a model without vision.
+      try {
+        const shot = await input.port.readScreenshot(context, output.observation.sessionId, screenshot.artifactId)
+        result.image = { data: shot.data, mimeType: shot.mimeType }
+        if (shot.note) result.text = `${result.text}\n${shot.note}`
+      } catch (error) {
+        result.text = `${result.text}\n${formatBrowserError(error, 'Screenshot image delivery failed.')}`
+      }
     }
     return result
   } catch (error) {
@@ -196,7 +207,7 @@ function navigationForModel(navigation: BrowserNavigation | undefined, reader: B
   }
 }
 
-export function formatBrowserToolOutput(output: BrowserToolOutput, reader: BrowserNoteReader = 'agent'): BrowserDispatchResult {
+export function formatBrowserToolOutput(output: BrowserToolOutput, reader: BrowserNoteReader = 'agent', options: { omitElements?: boolean } = {}): BrowserDispatchResult {
   const actionOutcome = output.action?.outcome
   const isError =
     actionOutcome === 'unknown-effect' ||
@@ -208,10 +219,13 @@ export function formatBrowserToolOutput(output: BrowserToolOutput, reader: Brows
     untrusted: true,
     provenance: 'untrusted-page' as const,
     session: output.session,
-    observation: output.observation ? sanitizeObservation(output.observation) : undefined,
+    observation: output.observation ? sanitizeObservation(output.observation, options.omitElements) : undefined,
     tabs: output.tabs,
     matches: output.matches,
     observationId: output.observationId,
+    truncated: output.truncated,
+    generation: output.generation,
+    controlLeaseId: output.controlLeaseId,
     action: output.action
       ? {
           requestId: output.action.requestId,
@@ -242,7 +256,7 @@ export function formatBrowserToolOutput(output: BrowserToolOutput, reader: Brows
   }
 }
 
-function sanitizeObservation(observation: NonNullable<BrowserToolOutput['observation']>): Record<string, unknown> {
+function sanitizeObservation(observation: NonNullable<BrowserToolOutput['observation']>, omitElements = false): Record<string, unknown> {
   const screenshot = observation.screenshot
   return {
     sessionId: observation.sessionId,
@@ -255,7 +269,9 @@ function sanitizeObservation(observation: NonNullable<BrowserToolOutput['observa
     title: observation.title,
     viewport: observation.viewport,
     tabs: observation.tabs,
-    elements: observation.elements,
+    ...(omitElements
+      ? { elementsOmitted: `${observation.elements?.length ?? 0} elements left out; use browser_observe or browser_find for refs.` }
+      : { elements: observation.elements }),
     truncated: observation.truncated,
     continuation: observation.continuation,
     warnings: observation.warnings,

@@ -128,7 +128,7 @@ describe('a thread\'s tool catalogue in the registry', () => {
     }
   })
 
-  it('an argument refusal the gate gives (a variant\'s) carries the schema too, as one at dispatch does', async () => {
+  it('an argument refusal the gate gives (a variant\'s) carries the accepted fields too, as one at dispatch does', async () => {
     const { registry, run, call } = await setup()
     const at = { threadId: 'parent', runId: run.runId }
     const both = { kind: 'subagent', title: 'Surveyor', message: 'Survey it', prompt: 'Survey it' }
@@ -136,7 +136,10 @@ describe('a thread\'s tool catalogue in the registry', () => {
     expect(gate).toHaveProperty('refused')
     const refusal = refusalOf((gate as { refused: { text: string; isError: true } }).refused)
     expect(refusal?.refused.code).toBe('invalid_arguments')
-    expect(refusal?.message).toMatch(/^Give the task once, as message \(prompt is its older name\)\. Arguments: \{"type":"object"/)
+    // thread_create's schema is large: the refusal names its fields, not the whole schema (tool_catalogue gives that).
+    expect(refusal?.message).toMatch(/^Give the task once, as message \(prompt is its older name\)\. Accepted fields: [^"]*\bmessage\b/)
+    expect(refusal?.message).toContain('tool_catalogue')
+    expect(refusal!.message.length).toBeLessThan(2000)
     expect(refusal?.message).not.toMatch(/clientRequestId/)
     // Dispatch refuses the same call with the same text.
     expect((await call('use_tool', { tool: 'thread_create', arguments: both })).refusal?.message).toBe(refusal?.message)
@@ -146,7 +149,7 @@ describe('a thread\'s tool catalogue in the registry', () => {
     expect(refusalOf((direct as { refused: { text: string; isError: true } }).refused)?.message).toBe(refusal?.message)
     expect((await call('thread_create', both)).refusal?.message).toBe(refusal?.message)
     const old = registry.resolveCall('delegate_task', { ...both, clientRequestId: 'pi-9' }, at)
-    expect(refusalOf((old as { refused: { text: string; isError: true } }).refused)?.message).toMatch(/\. Arguments: \{"type":"object"/)
+    expect(refusalOf((old as { refused: { text: string; isError: true } }).refused)?.message).toMatch(/\. Accepted fields: /)
     fx!.dispose()
     const off = await setup({ catalogue: false })
     const plain = off.registry.resolveCall('thread_create', { ...both, clientRequestId: 'pi-10' }, { threadId: 'parent', runId: off.run.runId })

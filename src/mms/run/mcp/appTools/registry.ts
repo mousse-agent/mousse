@@ -294,12 +294,31 @@ function withSchemaOnArgumentRefusal(outcome: ToolOutcome, schema: JsonSchema | 
   return schema && outcome.isError && readRefusal(outcome.text)?.code === 'invalid_arguments' ? withArguments(outcome, schema) : outcome
 }
 
+/** Above this, a refusal lists the accepted fields instead of the whole schema; tool_catalogue still gives it in full. */
+const REFUSAL_SCHEMA_MAX_CHARS = 2000
+
+/**
+ * The arguments line a refusal of a tool's arguments ends with: the whole schema while it is short, else a summary of
+ * its top-level fields (required ones marked) so a model is not sent kilobytes of schema on every miss.
+ */
+function refusalArgumentsLine(schema: JsonSchema): string {
+  const full = argumentsLine(schema)
+  if (full.length <= REFUSAL_SCHEMA_MAX_CHARS) return full
+  const properties = ((schema as { properties?: Record<string, unknown> }).properties ?? {}) as Record<string, { type?: unknown; enum?: unknown; anyOf?: unknown }>
+  const required = new Set(Array.isArray((schema as { required?: unknown }).required) ? ((schema as { required: string[] }).required) : [])
+  const kind = (field: { type?: unknown; enum?: unknown; anyOf?: unknown }): string =>
+    Array.isArray(field.enum) ? field.enum.map(String).join('|') : typeof field.type === 'string' ? field.type : Array.isArray(field.type) ? field.type.join('|') : field.anyOf ? 'one of several shapes' : 'any'
+  const fields = Object.entries(properties).map(([name, field]) => `${name}${required.has(name) ? ' (required)' : ''}: ${kind(field ?? {})}`)
+  const closed = (schema as { additionalProperties?: unknown }).additionalProperties === false ? ' No other fields.' : ''
+  return `Accepted fields: ${fields.join('; ') || 'none'}.${closed} Read the full schema with tool_catalogue {"tool": "<name>"}.`
+}
+
 /** A refusal's text with the tool's arguments added to its message, keeping its code and everything else. */
 function withArguments(outcome: ToolOutcome, schema: JsonSchema): ToolOutcome {
   try {
     const parsed = JSON.parse(outcome.text) as { refused?: { message?: string } }
     if (!parsed.refused || typeof parsed.refused.message !== 'string') return outcome
-    parsed.refused.message = `${parsed.refused.message} ${argumentsLine(schema)}`
+    parsed.refused.message = `${parsed.refused.message} ${refusalArgumentsLine(schema)}`
     return { ...outcome, text: JSON.stringify(parsed) }
   } catch {
     return outcome
@@ -886,12 +905,12 @@ export class ToolRegistry {
     if (!mcp && !held) return { ...base, args: canonical.args }
     const schema = held ? piFacingSchema(held.inputSchema) : userMcpSchema(mcp!)
     if ('invalid' in given)
-      return { refused: refused('invalid_arguments', `${given.invalid === 'json' ? `The arguments of ${calledAs} are not valid JSON.` : `The arguments of ${calledAs} must be an object.`} ${argumentsLine(schema)}`) }
+      return { refused: refused('invalid_arguments', `${given.invalid === 'json' ? `The arguments of ${calledAs} are not valid JSON.` : `The arguments of ${calledAs} must be an object.`} ${refusalArgumentsLine(schema)}`) }
     try {
       const checked = validateToolArguments({ name, description: '', parameters: schema as never }, { type: 'toolCall', id: 'use_tool', name, arguments: canonical.args as never }) as Record<string, unknown>
       return { ...base, args: checked, schema }
     } catch (error) {
-      return { refused: refused('invalid_arguments', `${error instanceof Error ? error.message : String(error)}\n${argumentsLine(schema)}`) }
+      return { refused: refused('invalid_arguments', `${error instanceof Error ? error.message : String(error)}\n${refusalArgumentsLine(schema)}`) }
     }
   }
 
@@ -940,7 +959,7 @@ export class ToolRegistry {
       const checked = validateToolArguments({ name: canonical.name, description: '', parameters: schema as never }, { type: 'toolCall', id: 'direct', name: canonical.name, arguments: canonical.args as never }) as Record<string, unknown>
       return { args: { ...checked, ...(clientRequestId !== undefined ? { clientRequestId } : {}) } }
     } catch (error) {
-      return { refused: refused('invalid_arguments', `${error instanceof Error ? error.message : String(error)}\n${argumentsLine(schema)}`) }
+      return { refused: refused('invalid_arguments', `${error instanceof Error ? error.message : String(error)}\n${refusalArgumentsLine(schema)}`) }
     }
   }
 
@@ -1013,17 +1032,17 @@ export class ToolRegistry {
     const mcp = offered ? undefined : this.offeredUserMcpOf(turn).find((tool) => tool.providerName === calledAs)
     if (!offered && !mcp) return { refused: refused('unknown_tool', unknownToolAnswer(calledAs, this.catalogueNames(turn))) }
     const name = offered ? canonical.name : calledAs
-    const schema = offered ? piFacingSchema(offered.inputSchema) : userMcpSchema(mcp!)
     const tool = offered ? this.tools.get(name) : undefined
+    const schema = offered ? piFacingSchema(this.shapedForTurn(offered, turn).inputSchema) : userMcpSchema(mcp!)
     // A tool the turn may not use now is refused with its reason when it runs, never with its schema, whatever its arguments.
     if (tool && !heldBeforeArguments(tool, turn, this.authorityInputs(turn))) return { name, calledAs, tool, args: canonical.args }
     if ('invalid' in given)
-      return { refused: refused('invalid_arguments', `${given.invalid === 'json' ? `The arguments of ${calledAs} are not valid JSON.` : `The arguments of ${calledAs} must be an object.`} ${argumentsLine(schema)}`) }
+      return { refused: refused('invalid_arguments', `${given.invalid === 'json' ? `The arguments of ${calledAs} are not valid JSON.` : `The arguments of ${calledAs} must be an object.`} ${refusalArgumentsLine(schema)}`) }
     try {
       const checked = validateToolArguments({ name, description: '', parameters: schema as never }, { type: 'toolCall', id: 'use_tool', name, arguments: canonical.args as never }) as Record<string, unknown>
       return { name, calledAs, tool, args: checked, schema }
     } catch (error) {
-      return { refused: refused('invalid_arguments', `${error instanceof Error ? error.message : String(error)}\n${argumentsLine(schema)}`) }
+      return { refused: refused('invalid_arguments', `${error instanceof Error ? error.message : String(error)}\n${refusalArgumentsLine(schema)}`) }
     }
   }
 
@@ -1044,7 +1063,16 @@ export class ToolRegistry {
     if (threadCoreTool(name)) return undefined
     const offered = this.listForThread(turn.threadId, turn.runId).find((tool) => tool.name === name && toolNeeds(tool).callable)
     const tool = offered ? this.tools.get(name) : undefined
-    return offered && tool && heldBeforeArguments(tool, turn, this.authorityInputs(turn)) ? piFacingSchema(offered.inputSchema) : undefined
+    return offered && tool && heldBeforeArguments(tool, turn, this.authorityInputs(turn)) ? piFacingSchema(this.shapedForTurn(offered, turn).inputSchema) : undefined
+  }
+
+  /**
+   * A tool's description and schema as `turn` is offered it (`definition`: the browser's follow the turn's binding, its
+   * vision and backend), else its stable listing. A thread catalogue turn shows and checks these, never the widest.
+   */
+  private shapedForTurn(tool: Pick<MousseTool, 'name' | 'description' | 'inputSchema'>, turn: AppToolTurn): { description: string; inputSchema: JsonSchema } {
+    const offered = this.tools.get(tool.name)?.definition?.(turn)
+    return offered ? { description: offered.description, inputSchema: plainSchema(offered) } : { description: tool.description, inputSchema: tool.inputSchema }
   }
 
   /** What the "usable now" checks read of a turn (`heldBeforeArguments`). */
@@ -1067,7 +1095,9 @@ export class ToolRegistry {
     const listed = new Map(this.listForThread(turn.threadId, turn.runId).map((tool) => [tool.name, tool]))
     const entryTool = (tool: MousseTool): EntryTool => {
       const why = this.notUsableNow(tool, turn, caller)
-      return why ? { name: tool.name, why } : { name: tool.name, description: piDescription(tool.description), inputSchema: piFacingSchema(tool.inputSchema) }
+      if (why) return { name: tool.name, why }
+      const shaped = this.shapedForTurn(tool, turn)
+      return { name: tool.name, description: piDescription(shaped.description), inputSchema: piFacingSchema(shaped.inputSchema) }
     }
     const one = typeof args.tool === 'string' ? args.tool.trim().replace(/^mcp__mousse__/, '') : ''
     if (one) {
@@ -1121,10 +1151,10 @@ export class ToolRegistry {
     const caller: McpCaller = { threadId: at.threadId, runId: at.runId, provider: '', accessLevel: 'manage' }
     if (tool) {
       const why = this.notUsableNow(tool, turn, caller)
-      return why ? `${name} is not usable now: ${why}` : `The arguments do not match ${name}'s schema. ${argumentsLine(piFacingSchema(tool.inputSchema))}`
+      return why ? `${name} is not usable now: ${why}` : `The arguments do not match ${name}'s schema. ${refusalArgumentsLine(piFacingSchema(tool.inputSchema))}`
     }
     const mcp = this.offeredUserMcpOf(turn).find((offered) => offered.providerName === name)
-    return mcp ? `The arguments do not match ${name}'s schema. ${argumentsLine(userMcpSchema(mcp))}` : undefined
+    return mcp ? `The arguments do not match ${name}'s schema. ${refusalArgumentsLine(userMcpSchema(mcp))}` : undefined
   }
 
   /**
@@ -1135,9 +1165,9 @@ export class ToolRegistry {
     if (kind === 'unknown') return this.botUnknownTool(name, turn)
     if (botCoreTool(name, turn.bot?.promptProfile) && !this.slimOnTurn(name, turn)) return undefined
     const tool = this.botHeld(turn).find((held) => held.name === name)
-    if (tool) return `The arguments do not match ${name}'s schema. ${argumentsLine(piFacingSchema(tool.inputSchema))}`
+    if (tool) return `The arguments do not match ${name}'s schema. ${refusalArgumentsLine(piFacingSchema(tool.inputSchema))}`
     const mcp = turn.bot?.mcpTools?.find((held) => held.providerName === name)
-    if (mcp) return `The arguments do not match ${name}'s schema. ${argumentsLine(userMcpSchema(mcp))}`
+    if (mcp) return `The arguments do not match ${name}'s schema. ${refusalArgumentsLine(userMcpSchema(mcp))}`
     return undefined
   }
 

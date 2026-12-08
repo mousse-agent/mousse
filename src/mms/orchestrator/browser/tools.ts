@@ -18,7 +18,7 @@ export const BROWSER_TOOL_DESCRIPTORS: readonly BrowserToolDescriptor[] = [
   {
     name: 'browser_open',
     description:
-      `Open a session on the host-selected in-app tab or managed browser and return its initial observation. The host selects the backend and tab; do not pass backend, uiTabId, profile, or execution fields. ${BROWSER_NAVIGATION_GUIDE}`,
+      `Open a session on the host-selected in-app tab or managed browser and return its initial observation. Without url it attaches to the tab the user already has open, without navigating away; pass url only to navigate. The host selects the backend and tab; do not pass backend, uiTabId, profile, or execution fields. ${BROWSER_NAVIGATION_GUIDE}`,
     capability: 'browser.session',
     vision: false,
     effect: 'external'
@@ -39,7 +39,7 @@ export const BROWSER_TOOL_DESCRIPTORS: readonly BrowserToolDescriptor[] = [
   },
   {
     name: 'browser_find',
-    description: 'Find observed elements by bounded text or role query.',
+    description: 'Find observed elements by text (query), ARIA role (role), or both; at least one is needed.',
     capability: 'browser.observe',
     vision: false,
     effect: 'read'
@@ -186,15 +186,15 @@ export function getBrowserToolDefinitions(options: { vision: boolean; backend?: 
       name: 'browser_open',
       description: `${BROWSER_TOOL_DESCRIPTORS[0]!.description} The host-selected ${capabilities.backend} backend supports tab operations: ${capabilities.tabs.join(', ')}. Uploads: ${capabilities.uploads ? 'supported' : 'unsupported'}. Downloads: ${capabilities.downloads ? 'supported' : 'unsupported'}. The result includes trusted capabilities.`,
       parameters: Type.Object({
-        url: Type.Optional(Type.String({ description: 'Optional http(s) URL to open on the host-selected target.' }))
+        url: Type.Optional(Type.String({ description: 'Pass only to navigate: an http(s) URL to open on the host-selected target. Leave out to attach to the page already open there without navigating away.' }))
       })
     },
     {
       name: 'browser_tabs',
       description: BROWSER_TOOL_DESCRIPTORS[1]!.description,
-      parameters: Type.Object({
+      parameters: strictObject({
         sessionId: Type.String(),
-        operation: Type.Optional(Type.Union(capabilities.tabs.map((operation) => Type.Literal(operation)))),
+        operation: Type.Optional(oneOf(capabilities.tabs, 'list (default), new, switch or close; the field is operation, not action.')),
         tabId: Type.Optional(Type.String()),
         url: Type.Optional(Type.String())
       })
@@ -207,7 +207,9 @@ export function getBrowserToolDefinitions(options: { vision: boolean; backend?: 
         tabId: Type.Optional(Type.String()),
         ref: Type.Optional(Type.String()),
         includeScreenshot: Type.Optional(Type.Boolean()),
-        maxElements: Type.Optional(Type.Number())
+        maxElements: Type.Optional(Type.Number()),
+        continuation: Type.Optional(Type.String({ description: 'The continuation of a truncated observation, to read its next elements.' })),
+        visibleOnly: Type.Optional(Type.Boolean({ description: 'false to include elements outside the viewport; default true.' }))
       })
     },
     {
@@ -216,8 +218,8 @@ export function getBrowserToolDefinitions(options: { vision: boolean; backend?: 
       parameters: Type.Object({
         sessionId: Type.String(),
         tabId: Type.String(),
-        query: Type.String(),
-        role: Type.Optional(Type.String()),
+        query: Type.Optional(Type.String({ description: 'Text to match; give query, role, or both.' })),
+        role: Type.Optional(Type.String({ description: 'An ARIA role such as button or link; give query, role, or both.' })),
         ref: Type.Optional(Type.String())
       })
     },
@@ -267,7 +269,7 @@ export function getBrowserToolDefinitions(options: { vision: boolean; backend?: 
     ...(capabilities.screenshots ? [{
       name: 'browser_screenshot',
       description: BROWSER_TOOL_DESCRIPTORS.find((item) => item.name === 'browser_screenshot')!.description,
-      parameters: strictObject({ sessionId: identifier(), tabId: Type.Optional(identifier()) })
+      parameters: strictObject({ sessionId: identifier(), tabId: Type.Optional(identifier()), maxElements: Type.Optional(Type.Number({ description: 'Include up to this many elements with the image; left out by default.' })) })
     }] : [])
   ]
 }

@@ -53,6 +53,8 @@ export interface BrowserSessionManagerOptions {
 
 interface StoredSession {
   record: BrowserSessionRecord
+  /** Whether the backend itself captures screenshots, before the turn's vision is applied (`liveRecord`). */
+  backendScreenshots?: boolean
   /** `keeper`: the name of the only keeper this session answers (`defineBrowserSessionKeeper`). */
   owner: { threadId?: string; runId?: string; keeper?: string }
 }
@@ -276,6 +278,7 @@ export class BrowserSessionManager {
     const session = { ...payload.session, capabilities }
     this.sessions.set(session.id, {
       record: session,
+      ...(target.backend === 'electron-attached' ? { backendScreenshots: payload.capabilities?.capabilities?.screenshots === true } : {}),
       owner: { threadId: execution.threadId, runId: execution.runId, ...(keeper ? { keeper: keeper.keeper.name } : {}) }
     })
     this.persist()
@@ -349,7 +352,7 @@ export class BrowserSessionManager {
     return { id: result.id, title: typeof result.title === 'string' ? result.title : '', url: typeof result.url === 'string' ? result.url : '' }
   }
 
-  async observe(context: BrowserToolContext, input: { sessionId: string; tabId?: string; ref?: string; includeScreenshot?: boolean; maxElements?: number }, tool: 'browser_observe' | 'browser_screenshot' = 'browser_observe'): Promise<BrowserToolOutput> {
+  async observe(context: BrowserToolContext, input: { sessionId: string; tabId?: string; ref?: string; includeScreenshot?: boolean; maxElements?: number; continuation?: string; visibleOnly?: boolean }, tool: 'browser_observe' | 'browser_screenshot' = 'browser_observe'): Promise<BrowserToolOutput> {
     this.authorize(context, tool, 'browser.observe', 'read', input)
     const entry = this.requireOwned(input.sessionId, context)
     const result = await this.call(context.execution.profileId, 'observe', {
@@ -357,17 +360,36 @@ export class BrowserSessionManager {
       ...(input.tabId ? { tabId: input.tabId } : {}),
       ...(input.ref ? { ref: input.ref } : {}),
       ...(input.includeScreenshot === undefined ? {} : { includeScreenshot: input.includeScreenshot }),
-      ...(input.maxElements === undefined ? {} : { maxElements: Math.min(1000, Math.max(1, Math.floor(input.maxElements))) })
+      ...(input.maxElements === undefined ? {} : { maxElements: Math.min(1000, Math.max(1, Math.floor(input.maxElements))) }),
+      ...(input.continuation === undefined ? {} : { continuation: input.continuation }),
+      ...(input.visibleOnly === undefined ? {} : { visibleOnly: input.visibleOnly })
     }, this.signal(context))
-    return { session: { ...entry.record }, observation: await this.observation(context, input.sessionId, result as BrowserObservation) }
+    // The observation first: it moves the session's generation, so both report the same one.
+    const observation = await this.observation(context, input.sessionId, result as BrowserObservation)
+    return { session: this.liveRecord(context, entry), observation }
   }
 
-  async find(context: BrowserToolContext, input: { sessionId: string; tabId: string; query: string; role?: string; ref?: string }): Promise<BrowserToolOutput> {
+  /** A session's record with its capabilities as this turn sees them: screenshots follow the turn's vision, not the opening turn's. */
+  private liveRecord(context: BrowserToolContext, entry: StoredSession): BrowserSessionRecord {
+    const record = entry.record
+    const backendScreenshots = entry.backendScreenshots ?? (record.backend === 'electron-attached' ? record.capabilities?.screenshots === true : undefined)
+    const capabilities = browserBackendCapabilities(record.backend, context.vision, backendScreenshots === undefined ? undefined : { screenshots: backendScreenshots })
+    return { ...record, capabilities }
+  }
+
+  async find(context: BrowserToolContext, input: { sessionId: string; tabId: string; query?: string; role?: string; ref?: string }): Promise<BrowserToolOutput> {
     this.authorize(context, 'browser_find', 'browser.observe', 'read', input)
     this.requireOwned(input.sessionId, context)
-    const result = await this.call(context.execution.profileId, 'find', { sessionId: input.sessionId, tabId: input.tabId, text: input.query, ...(input.role ? { role: input.role } : {}), ...(input.ref ? { ref: input.ref } : {}) }, this.signal(context))
-    const payload = result as { observationId?: string; elements?: unknown[] }
-    return { observationId: payload.observationId, matches: payload.elements ?? [] }
+    if (!input.query && !input.role) throw new BrowserAutomationError({ code: 'invalid_action', message: 'browser_find needs query or role (or both)' })
+    const result = await this.call(context.execution.profileId, 'find', { sessionId: input.sessionId, tabId: input.tabId, ...(input.query ? { text: input.query } : {}), ...(input.role ? { role: input.role } : {}), ...(input.ref ? { ref: input.ref } : {}) }, this.signal(context))
+    const payload = result as { observationId?: string; elements?: unknown[]; truncated?: boolean; generation?: number; controlLeaseId?: string }
+    return {
+      observationId: payload.observationId,
+      matches: payload.elements ?? [],
+      ...(typeof payload.truncated === 'boolean' ? { truncated: payload.truncated } : {}),
+      ...(typeof payload.generation === 'number' ? { generation: payload.generation } : {}),
+      ...(typeof payload.controlLeaseId === 'string' ? { controlLeaseId: payload.controlLeaseId } : {})
+    }
   }
 
   async act(context: BrowserToolContext, input: { sessionId: string; tabId: string; generation: number; observationId: string; controlLeaseId: string; action: BrowserAction; timeoutMs?: number; expected?: BrowserWaitCondition }): Promise<BrowserToolOutput> {
@@ -703,7 +725,7 @@ export class BrowserSessionManager {
     for (const item of raw) {
       if (!isStoredSession(item, this.options.profileId)) throw new Error(`Browser automation inventory is corrupt: ${stateFile}`)
       if (this.sessions.has(item.record.id)) throw new Error(`Browser automation inventory is corrupt: ${stateFile}`)
-      this.sessions.set(item.record.id, { record: { ...item.record, controlLeaseId: undefined, lifecycle: item.record.lifecycle === 'closed' ? 'closed' : 'disconnected' }, owner: { ...item.owner } })
+      this.sessions.set(item.record.id, { record: { ...item.record, controlLeaseId: undefined, lifecycle: item.record.lifecycle === 'closed' ? 'closed' : 'disconnected' }, owner: { ...item.owner }, ...(typeof item.backendScreenshots === 'boolean' ? { backendScreenshots: item.backendScreenshots } : {}) })
     }
   }
 

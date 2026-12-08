@@ -69,7 +69,7 @@ describe('browser tools over MCP', () => {
     fx = undefined
   })
 
-  const setup = async (input: { runtime?: boolean; vision?: boolean; bound?: boolean; settingsEnabled?: (name: string) => boolean } = {}) => {
+  const setup = async (input: { runtime?: boolean; vision?: boolean; bound?: boolean; settingsEnabled?: (name: string) => boolean; threadCatalogue?: boolean } = {}) => {
     fx = delegationFixture()
     const run = await fx.runningRun('thread-a')
     const browser = fakeBrowserPort()
@@ -79,7 +79,8 @@ describe('browser tools over MCP', () => {
       threadId: 'thread-a',
       runId: run.runId,
       ...(input.bound === false ? {} : { browser: browserBinding('thread-a', run.runId, input.vision ?? true) }),
-      ...(input.settingsEnabled ? { settingsEnabled: input.settingsEnabled } : {})
+      ...(input.settingsEnabled ? { settingsEnabled: input.settingsEnabled } : {}),
+      ...(input.threadCatalogue ? { threadCatalogue: true } : {})
     }))
     const ctx = (signal?: AbortSignal) => request({ threadId: 'thread-a', runId: run.runId, ...(signal ? { signal } : {}) })
     return { run, registry, ctx, ...browser }
@@ -101,6 +102,33 @@ describe('browser tools over MCP', () => {
     expect(result.error).toBeUndefined()
     expect(result.isError).toBeUndefined()
     expect(result.content).toEqual([{ type: 'text', text: expect.any(String) }, { type: 'image', data: PNG, mimeType: 'image/png' }])
+  })
+
+  it('browser_observe with includeScreenshot delivers the image to a vision turn', async () => {
+    const { registry, ctx, screenshots } = await setup({ vision: true })
+    const observed = await registry.call('browser_observe', { sessionId: 'session-1', includeScreenshot: true }, ctx())
+    expect(observed.isError).toBeFalsy()
+    expect(observed.images).toEqual([{ data: PNG, mimeType: 'image/png' }])
+    expect(screenshots).toEqual([{ sessionId: 'session-1', artifactId: 'shot-1' }])
+    // Without includeScreenshot nothing is read.
+    const plain = await registry.call('browser_observe', { sessionId: 'session-1' }, ctx())
+    expect(plain.images).toBeUndefined()
+    expect(screenshots).toHaveLength(1)
+  })
+
+  it('a non-vision catalogue turn is shown and held to its own browser schema, not the widest listing', async () => {
+    const { registry, ctx, dispatched } = await setup({ vision: false, threadCatalogue: true })
+    const entry = (await registry.call('tool_catalogue', { tool: 'browser_act' }, ctx())).text
+    expect(entry).toMatch(/^# browser_act/)
+    expect(entry).not.toContain('"image-point"')
+    const point = { sessionId: 'session-1', tabId: 'tab-1', generation: 1, observationId: 'o', controlLeaseId: 'l', action: { type: 'click', target: { kind: 'image-point', point: { x: 1, y: 2 } } } }
+    const refusedPoint = await registry.call('use_tool', { tool: 'browser_act', arguments: point }, ctx())
+    expect(refusalOf(refusedPoint)?.refused.code).toBe('invalid_arguments')
+    expect(dispatched).toEqual([])
+    // A vision turn's catalogue offers image-point targets.
+    fx!.dispose()
+    const seeing = await setup({ vision: true, threadCatalogue: true })
+    expect((await seeing.registry.call('tool_catalogue', { tool: 'browser_act' }, seeing.ctx())).text).toContain('"image-point"')
   })
 
   it('without vision no image comes back, and browser_screenshot is refused before it reaches the port', async () => {
