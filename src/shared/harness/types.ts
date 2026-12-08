@@ -53,10 +53,11 @@ export interface HarnessCaps {
    */
   childPolicy: 'enforced' | 'isolated_only'
   /**
-   * Context gauge source: `reported` when the runtime reports its context and window, `none` when
+   * Context gauge source: `reported` when the runtime reports its context and window, `window` when it
+   * reports only how full its window is while a turn runs (no breakdown of the request), `none` when
    * it publishes neither (the gauge is hidden rather than fabricated).
    */
-  contextUsage: 'reported' | 'none'
+  contextUsage: 'reported' | 'window' | 'none'
   /**
    * How far Mousse controls which tools the runtime runs: `exact` (Mousse runs the tools: an exact
    * allowlist holds), `approval_only` (the runtime asks Mousse before each tool, with its permission

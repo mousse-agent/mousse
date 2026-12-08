@@ -14307,13 +14307,11 @@ export class OrchestratorService extends EventEmitter {
       let caps: HarnessCaps | undefined
       let compactsNearWindow = false
       let instanceId: string | undefined
-      let isAntigravity = false
       try {
         const resolved = this.harness.resolveStored(selectedModel, { purpose: 'composer', allowDisabled: true })
         caps = resolved.caps
         compactsNearWindow = resolved.compactsNearWindow === true
         instanceId = resolved.instanceId
-        isAntigravity = resolved.driver === 'antigravity'
       } catch {
         caps = undefined
       }
@@ -14330,10 +14328,12 @@ export class OrchestratorService extends EventEmitter {
       // A copy read for the gauge brings its messages' estimates from the read worker instead of the messages.
       const estimates = this.session.gaugeEstimates
       const activeHistory = estimates ? { messageEstimates: estimates } : { messages: getActiveMessages(this.nativeContext) }
-      // Antigravity reports total occupancy. ACP agents and Cursor also use Mousse's history
-      // estimate with their prompt cache for the idle Compact suggestion.
-      if (isAntigravity || contextGauge(caps) !== 'reported') {
-        const report = isAntigravity ? this.providerContexts.get(this.session.threadId) : undefined
+      // A runtime that reports only its window's fill shows the current run's sample. It and the runtimes that report no
+      // context (an ACP agent, Cursor) also carry Mousse's history estimate with their prompt cache, for the idle
+      // Compact suggestion.
+      const gauge = contextGauge(caps)
+      if (gauge !== 'reported') {
+        const report = gauge === 'window' ? this.providerContexts.get(this.session.threadId) : undefined
         const usage: ContextUsageSnapshot = report && report.instanceId === instanceId && measured(report.model) &&
           report.turnId === this.turnStates.get(this.session.threadId)?.turnId
           ? {
@@ -17822,7 +17822,7 @@ export class OrchestratorService extends EventEmitter {
           catch (error) { logDebug('OrchestratorService', 'bot turn metrics could not be recorded', error, { threadId: session.threadId }) }
         },
         contextWindow: (sample) => {
-          if (binding.driver !== 'antigravity' || session.activeTurn !== turn || turn.abort.signal.aborted) return
+          if (contextGauge(instance.caps) !== 'window' || session.activeTurn !== turn || turn.abort.signal.aborted) return
           this.providerContexts.delete(session.threadId)
           if (!sample) return
           this.providerContexts.set(session.threadId, { ...sample, instanceId: binding.instanceId, model: selectedModel.model, turnId })

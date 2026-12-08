@@ -56,6 +56,8 @@ export interface AcpAdapterOptions {
   /** The agent's name in errors. */
   label: string
   capabilities: ProviderCapabilities
+  /** The driver's declared context gauge (`ModelInfo.contextUsage`); `none` when left out. */
+  contextUsage?: ModelInfo['contextUsage']
 }
 
 /**
@@ -77,8 +79,9 @@ export class AcpAdapter implements ProviderAdapter {
     this.capabilities = options.capabilities
   }
 
+  /** As the driver declares: an agent that reports its window's fill during a turn, or none. */
   describe(_model: string): ModelInfo {
-    return { contextUsage: this.driver === 'antigravity' ? 'reported' : 'none' }
+    return { contextUsage: this.options.contextUsage ?? 'none' }
   }
 
   configured(): boolean {
@@ -95,11 +98,17 @@ export class AcpAdapter implements ProviderAdapter {
     ctl: TurnControl,
     host: AdapterHost
   ): Promise<TurnResult> {
-    const reportsContext = this.driver === 'antigravity'
-    if (reportsContext) sink.contextWindow?.()
+    const reportsContext = this.options.contextUsage === 'window'
     const client = this.client()
     const cwd = input.cwd ?? client?.standaloneWorkspace?.(input.threadId)
     if (!client || !cwd) throw new Error(`${input.llmProvider || this.options.label} requires a project workspace`)
+    // An agent that reports its window's fill is measured, so Compact context applies to it as to the other measured
+    // runtimes: a compacted history no longer matches the saved session's, and the agent gets it in a new session.
+    // A turn that continues a failed one resumes that session as it is.
+    const history = reportsContext && !input.continuesFailedRequest
+      ? host.context.prepareNativeContext(input.llmProvider, input.model)?.nativeHistory ?? input.nativeHistory
+      : input.nativeHistory
+    if (reportsContext) sink.contextWindow?.()
     const startedAt = Date.now()
     // The output speed uses the monotonic clock: a turn shorter than a millisecond still has one.
     const startedTick = performance.now()
@@ -118,6 +127,8 @@ export class AcpAdapter implements ProviderAdapter {
     const toolCalls = new Map<string, 'running' | 'completed' | 'failed'>()
     let reportedUsage: AcpTurnUsage | undefined
     let acceptingContext = true
+    /** The last window sample of this turn: the turn's measurement of the agent's context. */
+    let lastWindow: { used: number; size: number } | undefined
     let text: string
     try {
       text = await client.chat({
@@ -132,7 +143,7 @@ export class AcpAdapter implements ProviderAdapter {
         images: input.images,
         signal: input.signal,
         turnPreamble: host.bridge?.turnPreamble || undefined,
-        history: input.nativeHistory,
+        history,
         // SPEC §15.2: the Mousse MCP server in the ACP session (HTTP, or the stdio bridge when the
         // agent does not advertise HTTP) and the session instructions in the session's first prompt.
         mcp: host.bridge?.mcp ?? null,
@@ -197,7 +208,9 @@ export class AcpAdapter implements ProviderAdapter {
         ...(client.interrupt ? { onSession: (sessionId: string) => sink.providerRef({ ...providerRef, sessionId }) } : {}),
         ...(reportsContext && sink.contextWindow ? {
           onContextWindow: (sample: { used: number; size: number }) => {
-            if (acceptingContext && !input.signal.aborted) sink.contextWindow?.(sample)
+            if (!acceptingContext || input.signal.aborted) return
+            lastWindow = sample
+            sink.contextWindow?.(sample)
           }
         } : {}),
         onUsage: (usage) => {
@@ -222,20 +235,24 @@ export class AcpAdapter implements ProviderAdapter {
       reportedUsage?.hasOutput && elapsedMs > 0
         ? Math.round((usage.output / elapsedMs) * 1000 * 10) / 10
         : undefined
-    if (reportedUsage) {
+    if (reportedUsage || lastWindow) {
       sink.providerMetrics({
         totalResponseTimeMs,
         totalTokensUsed,
         tokensPerSecond,
-        usage: {
-          ...usage,
-          ...(reportedUsage.reasoning !== undefined ? { reasoning: reportedUsage.reasoning } : {}),
-          totalTokens: reportedUsage.totalTokens,
-          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 }
-        }
+        ...(reportedUsage ? {
+          usage: {
+            ...usage,
+            ...(reportedUsage.reasoning !== undefined ? { reasoning: reportedUsage.reasoning } : {}),
+            totalTokens: reportedUsage.totalTokens,
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 }
+          }
+        } : {}),
+        // The window's fill as the turn left it: the size the next turn's Compact context check reads.
+        ...(lastWindow ? { context: { input: lastWindow.used, cacheRead: 0, cacheWrite: 0, contextWindow: lastWindow.size } } : {})
       })
-      sink.usage(usage)
     }
+    if (reportedUsage) sink.usage(usage)
     client.commitConversation(input.threadId, host.context.nativeHistoryAfterTurn(text))
     streams.thinking.complete()
     streams.text.complete(text)

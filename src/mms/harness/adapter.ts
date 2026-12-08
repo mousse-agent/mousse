@@ -536,11 +536,12 @@ export interface AdapterHost {
 /** Per-model facts the orchestrator needs outside a turn (SPEC §13.1 `describe`). */
 export interface ModelInfo {
   /**
-   * `reported`: the runtime reports its context size and window, so
-   * Mousse shows a measured context gauge. `none`: the runtime owns its context and publishes no
-   * window; Mousse shows no measurement rather than a fabricated one.
+   * `reported`: the runtime reports its context size and window (`ProviderMetrics.context`), so
+   * Mousse shows a measured context gauge. `window`: the runtime reports how full its window is
+   * while a turn runs (`TurnSink.contextWindow`), with no breakdown. `none`: the runtime owns its
+   * context and publishes no window; Mousse shows no measurement rather than a fabricated one.
    */
-  contextUsage: 'reported' | 'none'
+  contextUsage: 'reported' | 'window' | 'none'
 }
 
 export interface ProviderAdapter {

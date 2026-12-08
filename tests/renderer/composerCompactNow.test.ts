@@ -85,7 +85,7 @@ it('shows Antigravity’s measured context only for the selected run', async () 
   const { applySnapshotsEvent, DEVICE_SCOPE } = await import('../../src/renderer/lib/providerSnapshots')
   const antigravity = snapshot({
     instanceId: 'antigravity', driver: 'antigravity', displayName: 'Antigravity',
-    caps: { contextUsage: 'reported' }, models: { entries: [model('gemini')], source: 'live' }
+    caps: { contextUsage: 'window' }, models: { entries: [model('gemini')], source: 'live' }
   })
   const now = new Date().toISOString()
   const turn = { threadId: 'thread-a', turnId: 'agy-turn-1', phase: 'completed', updatedAt: now } as const

@@ -23,9 +23,10 @@ const ANTIGRAVITY_ROUTE: OneShotRouteDecision = Object.freeze({ route: Object.fr
  */
 const SIGN_IN_SUBJECT = 'mousse-google-sign-in'
 
+/** Antigravity reports how full its context window is while a turn runs (`usage_update`). */
 export const ANTIGRAVITY_CAPS: HarnessCaps = Object.freeze({
   ...ANTIGRAVITY_CAPABILITIES,
-  contextUsage: 'reported',
+  contextUsage: 'window',
   // The agent asks Mousse for every tool permission and file write.
   toolControl: 'approval_only',
   autoPermissionMode: false,
@@ -52,7 +53,7 @@ export function antigravityBotSandbox(platform: NodeJS.Platform = process.platfo
 
 /** The turn runtime of Antigravity: the ACP adapter with the preset's name and capabilities. */
 export function antigravityAdapter(client: () => AcpTurnClient | null): AcpAdapter {
-  return new AcpAdapter(client, { driver: 'antigravity', label: ANTIGRAVITY_LABEL, capabilities: ANTIGRAVITY_CAPABILITIES })
+  return new AcpAdapter(client, { driver: 'antigravity', label: ANTIGRAVITY_LABEL, capabilities: ANTIGRAVITY_CAPABILITIES, contextUsage: ANTIGRAVITY_CAPS.contextUsage })
 }
 
 /**
