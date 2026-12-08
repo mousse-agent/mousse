@@ -20,6 +20,7 @@ import {
 } from '../src/mms/protocol/types'
 import { IMAGE_MAX_DATA_CHARS, IMAGE_PREVIEW_DATA_CHARS, MESSAGE_IMAGES_MAX_DATA_CHARS, MESSAGE_MAX_IMAGES } from '../src/shared/imageLimits'
 import { scriptTurns } from './net/bridge/hub/fixture'
+import { pngData } from './support/imageData'
 
 /**
  * Requests larger than one frame (a message with large images) go from the client to the service in chunks, only
@@ -27,7 +28,7 @@ import { scriptTurns } from './net/bridge/hub/fixture'
  * message whose images are refused never reaches the thread's transcript.
  */
 
-const image = (name: string, chars: number, mimeType = 'image/png') => ({ name, mimeType, data: 'A'.repeat(chars) })
+const image = (name: string, chars: number, mimeType = 'image/png') => ({ name, mimeType, data: pngData(chars) })
 
 function pipePath(): string {
   return process.platform === 'win32' ? `\\\\.\\pipe\\mousse-inbound-${randomUUID()}` : join(tmpdir(), `mousse-inbound-${randomUUID()}.sock`)
@@ -65,9 +66,9 @@ describe('requestFrames', () => {
 describe('a message with the most images it may carry', () => {
   it('takes 80 MB of images (as base64) and refuses more, and fits in one chunked request', () => {
     // One shared string per image keeps the test's memory to one image.
-    const full = 'A'.repeat(IMAGE_MAX_DATA_CHARS)
+    const full = pngData(IMAGE_MAX_DATA_CHARS)
     const count = Math.floor(MESSAGE_IMAGES_MAX_DATA_CHARS / IMAGE_MAX_DATA_CHARS)
-    const rest = 'A'.repeat(MESSAGE_IMAGES_MAX_DATA_CHARS - count * IMAGE_MAX_DATA_CHARS)
+    const rest = pngData(MESSAGE_IMAGES_MAX_DATA_CHARS - count * IMAGE_MAX_DATA_CHARS)
     const most = [...Array.from({ length: count }, (_, index) => ({ name: `${index}.png`, mimeType: 'image/png', data: full })), { name: 'rest.png', mimeType: 'image/png', data: rest }]
     expect(most.length).toBeLessThanOrEqual(MESSAGE_MAX_IMAGES)
     expect(asChatImages(most)).toHaveLength(most.length)
@@ -183,13 +184,31 @@ describe('service taking requests in chunks', () => {
     await client.close()
   })
 
+  it('saves an image sent as a data: URL, as an older phone build sends it, as the image its bytes are, sent or queued', async () => {
+    const client = new LocalMmsClient({ homeDir: home, ownerToken, endpoint, clientType: 'test' })
+    await client.connect()
+    const thread = mms.threads.createThread('Phone images')
+    const jpeg = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(4000, 7)]).toString('base64')
+    // Named as a PNG: the type saved is the one the bytes have.
+    const sent = { name: '113035.jpg', mimeType: 'image/png', data: `data:image/jpeg;base64,${jpeg}` }
+    await client.request('orchestrator.send', { threadId: thread.id, content: 'sent', images: [sent] })
+    await client.request('queue.enqueue', { threadId: thread.id, content: 'queued', images: [sent] })
+    const saved = expect.objectContaining({ name: '113035.jpg', mimeType: 'image/jpeg', data: jpeg })
+    expect(mms.orchestrator.getMessages(thread.id).find((message) => message.role === 'user')?.images).toEqual([saved])
+    expect(mms.orchestrator.listQueue(thread.id).find((item) => item.content === 'queued')?.images).toEqual([saved])
+    await client.close()
+  })
+
   it('refuses images past the limits or of a type providers do not take, leaving no row in the transcript', async () => {
     const client = new LocalMmsClient({ homeDir: home, ownerToken, endpoint, clientType: 'test' })
     await client.connect()
     const thread = mms.threads.createThread('Refused images')
     const rows: Array<[string, unknown[], string]> = [
       ['one image past its size', [image('huge.png', IMAGE_MAX_DATA_CHARS + 4)], 'image_too_large'],
-      ['a type no provider takes', [image('photo.bmp', 64, 'image/bmp')], 'image_unsupported']
+      ['a type no provider takes', [{ name: 'photo.bmp', mimeType: 'image/bmp', data: Buffer.alloc(48).fill('BM', 0, 2).toString('base64') }], 'image_unsupported'],
+      ['an SVG named as a PNG', [{ name: 'logo.png', mimeType: 'image/png', data: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"/>').toString('base64') }], 'image_unsupported'],
+      ['text that is not base64', [{ name: 'a.png', mimeType: 'image/png', data: `${pngData(64)}\n` }], 'image_unreadable'],
+      ['a data: URL of a type no provider takes', [{ name: 'a.png', mimeType: 'image/png', data: `data:image/svg+xml;base64,${pngData(64)}` }], 'image_unreadable']
     ]
     for (const [label, sent, code] of rows) {
       await expect(client.request('orchestrator.send', { threadId: thread.id, content: label, images: sent }), label).rejects.toMatchObject({ code })

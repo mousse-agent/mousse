@@ -14,7 +14,8 @@ import { upgradeSelection } from '../../shared/modelSelection'
 import { GUARDRAIL_RANGES, MAX_USAGE_LIMIT_PAUSE_CAP } from '../../shared/settings'
 import { parsePillSettings } from '../../shared/pill'
 import { MAX_GOAL_TURN_LIMIT } from '../../shared/threadGoal'
-import { isInlineImageMimeType } from '../../shared/imageLimits'
+import { isCanonicalBase64, withoutImageDataUrl } from '../../shared/inlineImageData'
+import { sniffImage } from '../bridge/remote/botFiles'
 import { isPermissionMode, type PermissionMode } from '../../shared/permissionMode'
 import {
   RESERVED_AGENT_IDS,
@@ -463,7 +464,22 @@ export function asOptionalChatMode(v: unknown, name = 'mode'): ChatMode | undefi
   return asChatMode(v, name)
 }
 
-/** Validate images array shape and data size within frame constraints. */
+/** Base64 characters of an image's start that hold enough bytes for `sniffImage` (18 bytes; WebP needs 12). */
+const IMAGE_SNIFF_CHARS = 24
+
+/** An image whose data is not base64 of its bytes. */
+function unreadableImage(image: string) {
+  return knownAppError(
+    { code: 'image_unreadable', message: `${image} could not be read as an image. Attach it again.`, details: { image } },
+    { category: 'invalid', retryable: false }
+  )
+}
+
+/**
+ * Validate images: shape, size within frame constraints, and data that is canonical base64 of a PNG, JPEG, GIF or
+ * WebP (`shared/inlineImageData.ts`). A `data:` URL in place of the base64 is taken as the base64 after its comma, and
+ * each image's type is the one its bytes have.
+ */
 export function asChatImages(v: unknown, name = 'images'): ChatImageAttachment[] {
   if (!Array.isArray(v)) throw invalidParams(`${name} must be an array`)
   if (v.length > MMS_PROTOCOL_MAX_IMAGES) {
@@ -482,24 +498,29 @@ export function asChatImages(v: unknown, name = 'images'): ChatImageAttachment[]
       throw invalidParams(`${name}[${i}].mimeType must be a non-empty string`)
     }
     if (item.mimeType.length > 128) throw invalidParams(`${name}[${i}].mimeType too long`)
-    // Refused here, before the message is saved, rather than by the provider once its turn has started.
-    if (!isInlineImageMimeType(item.mimeType)) {
+    if (typeof item.data !== 'string' || !item.data) {
+      throw invalidParams(`${name}[${i}].data must be a non-empty string`)
+    }
+    // An older phone build sends the whole `data:` URL; only the base64 after its comma is the image.
+    const data = withoutImageDataUrl(item.data)
+    if (data.length > MMS_PROTOCOL_MAX_IMAGE_DATA_CHARS) {
+      throw imageTooLarge(`${item.name} is larger than one image may be.`, item.name)
+    }
+    total += data.length
+    if (total > MMS_PROTOCOL_MAX_MESSAGE_IMAGE_DATA_CHARS) {
+      throw imageTooLarge('These images are larger together than one message may carry.')
+    }
+    // Refused here, before the message is saved, rather than kept as text that never shows, or refused by the
+    // provider once its turn has started. The image's type is what its bytes say, never what the sender claimed.
+    if (!isCanonicalBase64(data)) throw unreadableImage(item.name)
+    const mimeType = sniffImage(Buffer.from(data.slice(0, IMAGE_SNIFF_CHARS), 'base64'))
+    if (!mimeType) {
       throw knownAppError(
         { code: 'image_unsupported', message: `${item.name} is not a JPEG, PNG, GIF or WebP image.`, details: { image: item.name } },
         { category: 'invalid', retryable: false }
       )
     }
-    if (typeof item.data !== 'string' || !item.data) {
-      throw invalidParams(`${name}[${i}].data must be a non-empty string`)
-    }
-    if (item.data.length > MMS_PROTOCOL_MAX_IMAGE_DATA_CHARS) {
-      throw imageTooLarge(`${item.name} is larger than one image may be.`, item.name)
-    }
-    total += item.data.length
-    if (total > MMS_PROTOCOL_MAX_MESSAGE_IMAGE_DATA_CHARS) {
-      throw imageTooLarge('These images are larger together than one message may carry.')
-    }
-    out.push({ name: item.name, mimeType: item.mimeType, data: item.data })
+    out.push({ name: item.name, mimeType, data })
   }
   return out
 }

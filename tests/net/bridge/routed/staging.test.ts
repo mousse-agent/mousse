@@ -17,6 +17,7 @@ import { translateNetError } from '../../../../src/mms/bridge/routed/computerErr
 import { queueFullError } from '../../../../src/mms/net/link/mux'
 import { cleanup } from '../hub/fixture'
 import { repo, routedOwner, testClock } from './routedFixture'
+import { pngData } from '../../../support/imageData'
 
 afterEach(async () => {
   vi.restoreAllMocks()
@@ -71,7 +72,7 @@ describe('routed.stage', () => {
     const send = vi
       .spyOn(f.mms.orchestrator, 'send')
       .mockResolvedValue({ message: '', actions: [], runId: 'run-1', accepted: true } as never)
-    const images = [{ name: 'shot.png', mimeType: 'image/png', data: 'QUJD'.repeat(40_000) }]
+    const images = [{ name: 'shot.png', mimeType: 'image/png', data: pngData(160_000) }]
     const text = 'a long message '.repeat(8000)
     const imagesId = stageId(await stage(images))
     const contentId = stageId(await stage(text))
@@ -347,7 +348,7 @@ describe('routed.stage.part', () => {
     const send = vi
       .spyOn(f.mms.orchestrator, 'send')
       .mockResolvedValue({ message: '', actions: [], runId: 'run-1', accepted: true } as never)
-    const images = [{ name: 'shot.png', mimeType: 'image/png', data: 'QUJD'.repeat(20_000) }]
+    const images = [{ name: 'shot.png', mimeType: 'image/png', data: pngData(80_000) }]
     const bytes = Buffer.from(JSON.stringify(images))
     let stage: string | undefined
     for (let offset = 0; offset < bytes.length; ) {

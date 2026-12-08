@@ -88,6 +88,18 @@ describe('thread blobs', () => {
     expect(new ThreadDbStore(client).load(dir).messages[0]!.images![0]!.data).toBe(data)
   })
 
+  it('reads an image an older phone sent as a data: URL back as its base64, and saves it as bytes from then on', () => {
+    const jpeg = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), randomBytes(3000)])
+    const base64 = jpeg.toString('base64')
+    // What an owner before the check saved: the whole URL, kept as text.
+    store.save(dir, { messages: [message('a', 'x', { images: [{ name: 'a.jpg', mimeType: 'image/jpeg', data: `data:image/jpeg;base64,${base64}` }] })] })
+    const loaded = new ThreadDbStore(client).load(dir).messages
+    expect(loaded[0]!.images![0]!.data).toBe(base64)
+    expect(blobFiles(dir).some((hash) => readFileSync(blobPath(dir, hash)).equals(jpeg))).toBe(false)
+    store.save(dir, { messages: loaded })
+    expect(blobFiles(dir).some((hash) => readFileSync(blobPath(dir, hash)).equals(jpeg))).toBe(true)
+  })
+
   it('never reads an ordinary value as a blob reference', () => {
     const looksLikeRef = { $mousseBlob: 'sha256:' + 'a'.repeat(64), bytes: 10 }
     const messages = [message('a', '', { toolCall: { details: [looksLikeRef], response: '' } })]

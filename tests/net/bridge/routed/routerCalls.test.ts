@@ -17,6 +17,7 @@ import type { GitStatusSnapshot } from '../../../../src/shared/types'
 import { BotEngineError } from '../../../../src/mms/bots/activation/BotEngine'
 import { MODEL_UNAVAILABLE_TEXT } from '../../../../src/mms/bots/setupRefusals'
 import { cleanupAll, linked } from './routerFixture'
+import { pngBuffer } from '../../../support/imageData'
 
 afterAll(cleanupAll)
 
@@ -314,7 +315,7 @@ describe('refusals', () => {
     )
     const requestId = t.owner.questions.listPendingForThread(thread.id)[0]!.requestId
     // Larger than a routed call carries inline, so it goes as a staged value.
-    const big = Buffer.alloc(96 * 1024, 7).toString('base64')
+    const big = pngBuffer(96 * 1024, 7).toString('base64')
     const reply = await t.dispatch('orchestrator.answerQuestions', {
       threadId: t.qualified(thread.id),
       requestId,
@@ -992,7 +993,7 @@ describe('a reply that is lost', () => {
 })
 
 describe('a large image sent with a message', () => {
-  const image = { name: 'shot.png', mimeType: 'image/png', data: Buffer.alloc(150 * 1024, 9).toString('base64') }
+  const image = { name: 'shot.png', mimeType: 'image/png', data: pngBuffer(150 * 1024, 9).toString('base64') }
 
   it('goes up a part at a time; a part refused on the way or whose reply is lost is sent again, and the message goes through', async () => {
     const thread = t.thread()

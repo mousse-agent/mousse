@@ -12,6 +12,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, statSync, writeSync } from 'node:fs'
 import { join } from 'node:path'
+import { repairedImageDataUrl } from '../../../shared/inlineImageData'
 import type { Skeleton } from './jsonSkeleton'
 
 /** A text value longer than this (in UTF-16 units) is stored as a blob. */
@@ -219,8 +220,10 @@ export function hydratePayload(dir: string, payload: string, blobPathsJson: stri
       }
       continue
     }
-    const data = readBlob(dir, ref)
-    if (data === undefined) missing.push(ref)
+    const read = readBlob(dir, ref)
+    if (read === undefined) missing.push(ref)
+    // An image an older phone build sent as a `data:` URL was kept as text; it reads back as the base64 it holds.
+    const data = read !== undefined && ref.kind === 'text' && ref.path[ref.path.length - 1] === 'data' ? repairedImageDataUrl(read) ?? read : read
     value = withValueAt(value, ref.path, data ?? missingPlaceholder(ref.kind, ref.sha256))
   }
   return { payload: JSON.stringify(value), missing }
