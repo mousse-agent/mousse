@@ -1,4 +1,4 @@
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -199,6 +199,42 @@ describe('usage history from the agents\' own logs', () => {
     const history = await codexHistory()
     expect(history.totals.output).toBe(335)
     expect(sourceOf(history, 'codex').readFiles).toBe(1)
+  })
+
+  it('counts a call once when Codex archived its log between the cached read and the upgrade', async () => {
+    // The cache from before the upgrade holds the call under its snapshot's key, read from the log Codex has since moved.
+    const [meta, context] = codexLines(8)
+    const legacyKey = `x:${Date.parse(at(6))}:100:25`
+    rmSync(codexLog())
+    write(cachePath, [JSON.stringify({ version: 2, files: {
+      [codexLog()]: {
+        agent: 'codex', size: 1, mtimeMs: NOW - 3_600_000, offset: 1, guard: '',
+        state: { session: 'cx1', model: 'gpt-5.3-codex', total: 125 },
+        models: ['gpt-5.3-codex'], sessions: ['cx1'], cwds: [],
+        recs: [[Date.parse(at(6)), 0, 0, 30, 60, 10, 25, legacyKey]]
+      }
+    } })])
+    write(join(home, '.codex', 'archived_sessions', 'r.jsonl'), [meta!, context!, codexRequest(6, 'archived-call', 25), codexSnapshot(6, 125, 25)])
+
+    expect((await codexHistory()).totals).toEqual({ input: 30, cacheRead: 60, cacheWrite: 10, output: 25 })
+  })
+
+  it('rereads a Codex log that a scanner without parser versions read on after the upgrade', async () => {
+    write(codexLog(), [...codexLines(8), codexRequest(7, 'response-one', 30)])
+    const first = await codexHistory()
+    expect(first.totals.output).toBe(330)
+    await expect.poll(() => existsSync(cachePath)).toBe(true)
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    // An older scanner resumed the entry: it kept the version stamp, moved the offset and added its own record.
+    const saved = JSON.parse(readFileSync(cachePath, 'utf8')) as { files: Record<string, { offset: number; recs: unknown[][] }> }
+    const entry = saved.files[codexLog()]!
+    entry.offset += 1
+    entry.recs.push([Date.parse(at(6)), 0, 0, 0, 0, 0, 1000, 'older-writer'])
+    writeFileSync(cachePath, JSON.stringify(saved))
+
+    const second = await codexHistory()
+    expect(second.totals.output).toBe(330)
+    expect(sourceOf(second, 'codex').readFiles).toBe(1)
   })
 
   // What can happen to a log between two reads, and what the history must then show.
