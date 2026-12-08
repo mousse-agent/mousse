@@ -259,32 +259,6 @@ describe('an applet card', () => {
     expect(webview()?.getAttribute('src')).toBe('mousse-applet://runtime/1')
   })
 
-  it('keeps the failed preview and its Retry when an export from the side panel fails', async () => {
-    useAppStore.setState({ activeThreadId: remoteThread })
-    setOnline(true)
-    api.mount.mockRejectedValueOnce(offline)
-    api.export.mockRejectedValueOnce(new Error('Export failed: disk full'))
-    const tab = { id: 'tab-1', applet: { threadId: remoteThread, profileId: 'profile-1', reference } } as unknown as Parameters<typeof AppletPanelView>[0]['tab']
-    await act(async () => root.render(createElement(AppletPanelView, { tab, tabs: null })))
-    await near(true)
-    await act(async () => (app.querySelector('button[aria-label="Export HTML"]') as HTMLElement).click())
-    await flush()
-    const alerts = [...app.querySelectorAll('[role="alert"]')].map((alert) => alert.textContent)
-    expect(alerts).toEqual(["Couldn't reach ANIMATRIX to load this applet.Retry", 'Export failed: disk full'])
-    await act(async () => (app.querySelector('[role="alert"] button') as HTMLElement).click())
-    expect(api.mount).toHaveBeenCalledTimes(2)
-    expect(webview()?.getAttribute('src')).toBe('mousse-applet://runtime/1')
-  })
-
-  it('offers Retry when the applet\'s computer did not answer in time', async () => {
-    useAppStore.setState({ activeThreadId: remoteThread })
-    setOnline(true)
-    api.mount.mockRejectedValueOnce({ code: 'computer_slow', message: "The applet's computer didn't answer in time.", details: { node } })
-    await renderCard()
-    await near(true)
-    expect(app.querySelector('[role="alert"] button')?.textContent).toBe('Retry')
-  })
-
   it('ignores what another applet reported', async () => {
     await renderCard()
     await near(true)

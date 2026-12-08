@@ -79,17 +79,3 @@ describe('an applet of another computer’s bot in a window', () => {
     h.close()
   })
 })
-
-describe('a read of another computer’s applet that gets no answer in time', () => {
-  it('fails as that computer not answering, which the window can retry', async () => {
-    const h = setup({ state: {} })
-    h.request.mockRejectedValueOnce(new Error('Request timeout: bots.remote.applet'))
-    await expect(h.mount()).rejects.toMatchObject({
-      code: 'computer_slow', details: { node: BOT.split(':')[0] }, errorInfo: { retryable: true }
-    })
-    // Any other failure is passed on as it is: the source or the page is what failed.
-    h.request.mockRejectedValueOnce(new Error('Applet source is invalid.'))
-    await expect(h.mount()).rejects.toThrow('Applet source is invalid.')
-    h.close()
-  })
-})

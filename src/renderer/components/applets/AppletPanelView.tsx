@@ -57,38 +57,33 @@ export function AppletPanelView({ tab, tabs, conversation }: { tab: AppletTab; t
     restart,
     bot: conversation?.bot
   })
-  const { ready, conversationInput, setConversationInput } = applet
+  const { setError, ready, conversationInput, setConversationInput } = applet
   // The preview's own failure, and its Retry, show only with the preview: Source closes the page, and opening the
   // preview again starts it anew.
-  const error = sourceOpen ? null : applet.error
-  // What the panel's own actions (reading the source, an export) failed with: apart from the preview's failure, so
-  // it never takes that failure's Retry away.
-  const [actionError, setActionError] = useState<string | null>(null)
+  const error = sourceOpen && applet.previewFailed ? null : applet.error
   // A remote applet whose computer is away, or shown from the copy here, can't be repaired from here.
   const away = Boolean(conversation?.bot?.offline || applet.readOnly)
 
   const toggleSource = async () => {
-    setActionError(null)
     setSourceOpen((value) => !value)
     if (bundle || !available) return
     try {
       const result = await window.mousse.applets.get({ threadId, appletId: reference.appletId, revisionId: reference.revisionId, ...appletBot(conversation) })
       if (useAppStore.getState().profileId === profileId) setBundle(result)
     } catch (cause) {
-      setActionError(errorMessage(cause) ?? 'Source unavailable.')
+      setError(errorMessage(cause) ?? 'Source unavailable.')
     }
   }
   const runExport = (format: 'html' | 'source' | 'png') => {
-    setActionError(null)
     void exportApplet(threadId, reference, format, applet.runtime.current, conversation).catch((cause) =>
-      setActionError(errorMessage(cause) ?? 'Export failed.'))
+      setError(errorMessage(cause) ?? 'Export failed.'))
   }
 
   return (
     <div className="document-panel">
       <div className="document-toolbar">
         {tabs}
-        <ToolbarButton label="Restart" disabled={!available} onClick={() => { setActionError(null); setRestart((value) => value + 1) }}>
+        <ToolbarButton label="Restart" disabled={!available} onClick={() => { setError(null); setRestart((value) => value + 1) }}>
           <RotateCcw size={14} aria-hidden="true" />
         </ToolbarButton>
         <ToolbarButton label={sourceOpen ? 'Preview' : 'Source'} pressed={sourceOpen} disabled={!available} onClick={() => void toggleSource()}>
@@ -122,7 +117,6 @@ export function AppletPanelView({ tab, tabs, conversation }: { tab: AppletTab; t
           onRepair={away ? undefined : () => requestAppletRepair(profileId, threadId, reference, error, conversation)}
         />
       )}
-      {available && actionError && <AppletError error={actionError} />}
       {sourceOpen ? (
         <div className="mousse-applet-source scrollbar-ultra-thin">
           {bundle ? (
