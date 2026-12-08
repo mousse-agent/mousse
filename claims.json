@@ -2,18 +2,6 @@
   "version": 1,
   "claims": [
     {
-      "task": "compaction-full-summary",
-      "session": "animatrix-k-8c2a03",
-      "machine": "animatrix-k",
-      "branch": "compaction-full-summary",
-      "paths": [
-        "src/mms/harness/pi/extension",
-        "src/mms/orchestrator/nativeContext.ts"
-      ],
-      "claimedAt": "2026-12-08T20:49:04.482Z",
-      "expiresAt": "2026-12-08T22:49:04.482Z"
-    },
-    {
       "task": "compaction-rehydrate",
       "session": "animatrix-k-e3cfc9",
       "machine": "animatrix-k",
