@@ -10,6 +10,9 @@ import { BotErrorLine } from '../../src/renderer/components/bots/BotChatView'
 import { botRetryOf } from '../../src/renderer/components/bots/botRetry'
 import { useBugReportStore } from '../../src/renderer/stores/bugReportStore'
 import type { BotChatMessage, BotError } from '../../src/shared/bots/personal/chat'
+import { failureText } from '../../src/mms/bots/activation/BotEngine'
+import { VERIFICATION_REQUIRED_CODE } from '../../src/shared/harness/verification'
+import { VERIFICATION_MESSAGE } from '../fixtures/agyVerification'
 
 vi.mock('../../src/renderer/dictation/microphone', () => ({}))
 
@@ -39,9 +42,10 @@ describe('Retry on a failed bot turn', () => {
     expect(botRetryOf([asked, failed(2, 'work')], failed(2, 'work'))).toBeNull()
   })
 
-  it("keeps Retry beside a line's link (Google's Verify account): the owner verifies, then sends the same words again", () => {
+  it('offers Retry on a turn Google refused until the account is verified: the owner verifies, then sends the same words again', () => {
     const asked = row(1, 'owner', { text: 'What came in today?', activationId: 'a1' })
-    const verify = failed(2, 'a1', { text: 'Google asks you to verify the Google account Antigravity uses. Verify it, then retry.', link: { label: 'Verify account', url: 'https://accounts.google.com/v3/signin/continue?plt=x' } })
+    const verify = failed(2, 'a1', { text: failureText(`[${VERIFICATION_REQUIRED_CODE}] ${VERIFICATION_MESSAGE}`) })
+    expect(verify.error!.text).toBe(VERIFICATION_MESSAGE)
     expect(botRetryOf([asked, verify], verify)).toEqual({ text: 'What came in today?', attachments: [] })
   })
 })

@@ -13,8 +13,6 @@ import { botFaceState, botsClient, useBotsStore } from '../../stores/botsStore'
 import { errorText } from '../../services/personalBotsClient'
 import { BotChatGrantButton, BotChatGrantNotice, useChatGrant } from './BotChatGrant'
 import { openProvider, openProvidersOf, openSettingsSection } from '../../lib/settingsNavigation'
-import { openExternalUrl } from '../PullRequestMarkdown'
-import { googleAccountsUrl } from '../../../shared/harness/verification'
 import { providerComputers } from '../../lib/netDevices'
 import { useComputersStore } from '../../lib/computers'
 import { showToast } from '../ui/Toast'
@@ -156,13 +154,9 @@ export function errorActionShown(bot: Pick<BotSummary, 'lives'>, action: BotErro
 }
 
 export function BotErrorLine({ error, onAction, settled, onRetry }: { error: BotError; onAction(action: NonNullable<BotError['action']>): void; settled?: boolean; onRetry?: () => void }) {
-  // A provider's page that fixes the failure (Google's account verification), opened only on Google's account pages.
-  const url = error.link ? googleAccountsUrl(error.link.url) : undefined
-  const link = url ? { label: error.link!.label, url } : undefined
   return <div className={settled ? 'bot-error is-settled' : 'bot-error'} role="status">
     <CircleAlert size={15} aria-hidden /><span>{error.text}</span>
     {error.action && !settled && <button type="button" onClick={() => onAction(error.action!)}>{error.action.label}</button>}
-    {link && !settled && <button type="button" onClick={() => openExternalUrl(link.url)}>{link.label}</button>}
     {onRetry && !settled && <button type="button" onClick={onRetry}>Retry</button>}
     {!settled && error.action?.kind !== 'resume' && <ReportButton error={{ title: 'Bot error', message: error.text, surface: 'bot chat' }} />}
   </div>

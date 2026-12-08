@@ -6,7 +6,7 @@ import type { UIMessage } from 'ai'
 import { isToolTimelineMessage, RESTART_INTERRUPTED_TEXT, TURN_STOPPED_TEXT } from '../../../shared/types'
 import { retriesOf, retriesPhrase } from '../../../shared/providerRetry'
 import { CHATGPT_USAGE_URL } from '../../../shared/providerAuth'
-import { googleAccountsUrl, VERIFICATION_REQUIRED_CODE } from '../../../shared/harness/verification'
+import { VERIFICATION_REQUIRED_CODE } from '../../../shared/harness/verification'
 import {
   filterImageAttachmentNames,
   guessMimeTypeFromFilename,
@@ -472,10 +472,7 @@ export function mousseToUIMessages(messages: ChatMessage[], senders?: TurnSender
     // A failed turn ends with Mousse's line carrying the error: it shows as the turn's error, where Retry is.
     if (msg.role === 'system' && msg.error) {
       base.role = 'assistant'
-      // Google's page that verifies the account is the error's Verify account (it is never in the error's words).
-      const verifyUrl = verifyUrlOf(msg.error)
-      const message = errorText(msg.error, msg.content)
-      base.parts = [{ type: 'error', title: errorTitle(msg.error), message, ...(typeof msg.error.code === 'string' ? { code: msg.error.code } : {}), ...(verifyUrl ? { verifyUrl } : {}) } as unknown as UIMessage['parts'][number]]
+      base.parts = [{ type: 'error', title: errorTitle(msg.error), message: errorText(msg.error, msg.content), ...(typeof msg.error.code === 'string' ? { code: msg.error.code } : {}) } as unknown as UIMessage['parts'][number]]
       out.push(base)
       lastAssistantText = null
       continue
@@ -790,24 +787,8 @@ export interface ErrorAction {
   url: string
 }
 
-/**
- * Google's page that verifies the account a turn was refused for (`provider_verification_required`), from the error's
- * details; only a link to Google's account pages. Undefined for any other error.
- */
-function verifyUrlOf(error: { code?: unknown; details?: unknown }): string | undefined {
-  if (error.code !== VERIFICATION_REQUIRED_CODE || !error.details || typeof error.details !== 'object') return undefined
-  return googleAccountsUrl((error.details as { verifyUrl?: unknown }).verifyUrl)
-}
-
-/**
- * The link for an error's code: ChatGPT's app limits for an app limit; Google's verify page (`verifyUrl`, the error's)
- * for an account Google asks to verify. None for anything else.
- */
-export function errorAction(code: unknown, verifyUrl?: string): ErrorAction | undefined {
-  if (code === VERIFICATION_REQUIRED_CODE) {
-    const url = googleAccountsUrl(verifyUrl)
-    return url ? { label: 'Verify account', title: "Open Google's page that verifies your account, then retry", url } : undefined
-  }
+/** The link for an error's code: ChatGPT's app limits for an app limit. None for anything else. */
+export function errorAction(code: unknown): ErrorAction | undefined {
   if (code !== 'provider_app_limit') return undefined
   return { label: 'App limits', title: 'Open ChatGPT → Settings → Usage → App limits, where ChatGPT sets how much of your plan Mousse may use', url: CHATGPT_USAGE_URL }
 }

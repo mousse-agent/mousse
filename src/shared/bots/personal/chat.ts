@@ -29,12 +29,6 @@ export interface BotError {
   lane?: BotLane
   /** `pick_model` opens About → Runs on (#673: a picked model that can't run). */
   action?: { kind: 'sign_in' | 'open_providers' | 'resume' | 'retry' | 'pick_model'; label: string; instanceId?: string }
-  /**
-   * A provider's page that fixes the failure, offered beside the line's Retry: Google's page that verifies the account
-   * (`provider_verification_required`), only ever on Google's account pages (`googleAccountsUrl`). Not an `action`: a
-   * window of an older build ignores it and shows the line without it, where it would take an unknown action for Resume.
-   */
-  link?: { label: string; url: string }
 }
 
 export type BotChipIcon = 'search' | 'web' | 'read' | 'edit' | 'schedule' | 'memory' | 'ask' | 'think' | 'name' | 'warning'
