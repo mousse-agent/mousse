@@ -6,6 +6,7 @@
 import { describe, expect, it } from 'vitest'
 import { BotBrowsers, type BotBrowserService } from '../../src/mms/bots/browser/BotBrowsers'
 import { dispatchBrowserTool } from '../../src/mms/orchestrator/browser/dispatch'
+import { knownAppError } from '../../src/shared/errors'
 import type { BrowserSetupStatus } from '../../src/shared/browser/setup'
 import type { BrowserSessionRecord } from '../../src/shared/browser/types'
 
@@ -76,5 +77,24 @@ describe('a bot browser on a computer without the managed browser', () => {
     expect(result.isError).toBe(true)
     expect(result.text).toContain('The browser can\'t run on this computer: This platform has no managed Chrome.')
     expect(opened).toEqual([])
+  })
+})
+
+describe('a refused browser call', () => {
+  it('names its error code once', async () => {
+    const { service } = fakeService()
+    const invoke = service.tools.invoke
+    service.tools.invoke = (async (name: string, args: Record<string, unknown>) => {
+      if (name === 'browser_wait') throw knownAppError({ code: 'invalid_action', message: 'invalid_action: present must be true or false' }, { category: 'invalid', retryable: false })
+      return invoke(name, args)
+    }) as typeof invoke
+    const bots = new BotBrowsers({ profileId, browser: () => service, homeThread: () => 'home' })
+    bots.setSetup({ status: async () => status('ready'), install: async () => ({ status: status('ready') }) })
+    const turn = bots.turn({ botId: 'bot-cccccccccccc', activationId: 'act', lane: 'chat', homeThreadId: 'home', runId: 'run1', signal: new AbortController().signal })!
+    const opened = await dispatchBrowserTool({ port: turn.runtime, binding: turn.binding, name: 'browser_open', args: { url: 'https://example.com/' } })
+    expect(opened.isError, opened.text).toBe(false)
+    const result = await dispatchBrowserTool({ port: turn.runtime, binding: turn.binding, name: 'browser_wait', args: { sessionId: 'sess_1', condition: { type: 'text', text: 'Saved', present: 'yes' } } })
+    expect(result.isError).toBe(true)
+    expect(result.text).toBe('invalid_action: present must be true or false')
   })
 })

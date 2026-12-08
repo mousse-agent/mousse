@@ -67,7 +67,9 @@ export function validateBrowserAction(value: unknown): BrowserAction {
     case 'fill': case 'type': { const p = object(value, ['type', 'target', 'text']); return { type, target: target(p.target), text: string(p.text, 64_000, true, 'text') } }
     case 'key': {
       const p = object(value, ['type', 'key', 'target'])
-      return { type, key: string(p.key, 64, false, 'key'), ...(p.target === undefined ? {} : { target: target(p.target) }) }
+      // The space bar's key is a space.
+      const key = p.key === ' ' ? ' ' : string(p.key, 64, false, 'key')
+      return { type, key, ...(p.target === undefined ? {} : { target: target(p.target) }) }
     }
     case 'select': { const p = object(value, ['type', 'target', 'values']); return { type, target: target(p.target), values: strings(p.values, 100, 4096, 'values') } }
     case 'check': { const p = object(value, ['type', 'target', 'checked']); return { type, target: target(p.target), checked: boolean(p.checked, 'checked') } }
@@ -103,7 +105,7 @@ export function validateBrowserWait(value: unknown): BrowserWaitCondition {
       if ((p.equals === undefined) === (p.includes === undefined)) throw invalidAction('invalid_action: a url condition takes exactly one of equals or includes')
       return p.equals === undefined ? { type, includes: string(p.includes, 8192, false, 'includes') } : { type, equals: browserNavigationUrl(p.equals, 'equals') }
     }
-    case 'text': { const p = object(value, ['type', 'text', 'present']); return { type, text: string(p.text, 8192, false, 'text'), present: boolean(p.present, 'present') } }
+    case 'text': { const p = object(value, ['type', 'text', 'present']); return { type, text: string(p.text, 8192, false, 'text'), present: p.present === undefined ? true : boolean(p.present, 'present') } }
     case 'element': {
       const p = object(value, ['type', 'ref', 'state'])
       if (!['visible', 'hidden', 'enabled', 'disabled'].includes(p.state as string)) throw invalidAction('invalid_action: state must be visible, hidden, enabled or disabled')
