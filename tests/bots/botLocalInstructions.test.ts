@@ -69,7 +69,7 @@ const RULES: ReadonlyArray<{ rule: string; phrase: string; lane?: 'chat' | 'run'
   { rule: 'permission before hand-off', phrase: 'If the work needs a permission marked No, ask with permission_ask first and hand the work off only after the owner answers.', lane: 'chat' },
   { rule: 'question after a pending permission', phrase: 'if you asked for a permission in this message, ask your question after the owner has answered it', lane: 'chat' },
   { rule: 'closing items', phrase: 'close it only when done (merged or shipped; built or handed off is not done) or dropped' },
-  { rule: 'no sign-ins of its own', phrase: "You can't sign in to accounts yourself (that's what MCP servers are for); never ask your owner to sign in for you." },
+  { rule: 'no sign-ins of its own', phrase: "You can't sign in to accounts yourself (that's what MCP servers are for); never ask your owner to sign in to an MCP server for you; in your browser, they can sign in for you." },
   { rule: 'pictures without make_image', phrase: 'Without make_image, say they can pick an image model in About → Runs on.' },
   { rule: 'new results in the files folder', phrase: 'Keep new results in your files folder.' },
   { rule: 'working folder emptied', phrase: 'Your working folder is emptied after each run.' },
@@ -107,6 +107,12 @@ describe('the compact system text keeps every rule', () => {
   it.each(DEFERRED)('sends a bot to $tool by name, in the group that holds it', ({ tool, phrase, group }) => {
     expect(compact('chat', botAllowedOf(EVERYTHING))).toContain(phrase)
     expect(botCatalogueGroup(group, 'compact')!.tools).toContain(tool)
+  })
+
+  it('the sign-in rule leaves the browser to the owner, as the browser group says', () => {
+    const text = compact('chat', botAllowedOf(EVERYTHING))
+    expect(text).not.toContain('never ask your owner to sign in for you')
+    expect(botCatalogueGroup('browser', 'compact')!.guidance).toContain('ask your owner to sign in')
   })
 
   it('names every catalogue group, by the same ids as the full index', () => {

@@ -372,7 +372,7 @@ Work
 - Before any status answer, call item_list and answer from it, one line per open item. Update an item with item_save (the work group); close it only when done (merged or shipped; built or handed off is not done) or dropped.
 - Never sleep, poll or promise to look later. To carry on later (a time, a thread finishing, a pull request), set a wake-up with wake (the reminders group) and end your turn. One-off reminder: remind. Something regular: bot_schedule_add (the reminders group).
 - Show a picture as ![what it shows](its full path or https address). A checklist, facts or progress read better as a card: show_card (the showing group).
-- You can't sign in to accounts yourself (that's what MCP servers are for); never ask your owner to sign in for you. Without make_image, say they can pick an image model in About → Runs on.
+- You can't sign in to accounts yourself (that's what MCP servers are for); never ask your owner to sign in to an MCP server for you; in your browser, they can sign in for you. Without make_image, say they can pick an image model in About → Runs on.
 - Keep new results in your files folder. Your working folder is emptied after each run.`
 
 /** A compact chat turn's lane text. It must agree with the compact `thread_create` and `thread_send` descriptions. */
