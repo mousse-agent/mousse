@@ -19,7 +19,9 @@ import { BOT_LOCAL_MEMORY_PROTOCOL, BOT_MEMORY_PROTOCOL, BOT_MEMORY_WRAPPER_OPEN
 import { createBotJournal } from '../../src/mms/bots/memory/capture'
 import { HOUR, disposeFixtures, later, memoryFixture } from './memory/memoryFixture'
 import { chatEpochEnd, contextBudget, type BotChatEpoch } from '../../src/mms/bots/memory/contextBudget'
-import { botFixture, createBot, finish, flush, start, type BotFixture } from './botFixture'
+import { botFixture, createBot, finish, flush, payloadOf, runDispatch, start, type BotFixture } from './botFixture'
+import { BotMemoryStore } from '../../src/mms/bots/memory/BotMemoryStore'
+import { appToolRegistry, appTurn, fakeAppToolHost } from '../run/appToolsFixture'
 
 const MIN = 60_000
 
@@ -269,6 +271,42 @@ describe('on the engine', () => {
     const { botId } = await createBot(f, { name: 'Pip', reply: 'Hello.' })
     return { botId, packs }
   }
+
+  it('one dispatch keeps one profile: a connection switched after its pack was built still gets compact instructions and tools', async () => {
+    const { botId, packs } = await setUp('compact')
+    const fx = f!
+    await fx.bots.service.chatSend({ botId, text: 'Hi', clientRequestId: 'p1' })
+    const payload = payloadOf(fx, fx.store.laneActivations(botId, 'chat', ['running'])[0]!.id)
+    await fx.bots.refresh(payload)
+    expect(packs.at(-1)).toEqual({ compact: true })
+    // The owner switches the connection to full between the pack and the send.
+    fx.host.promptProfile = () => 'full'
+    const prepared = fx.bots.prepare(payload)
+    if ('refused' in prepared) throw new Error(prepared.refused)
+    expect(prepared.instructions!.startsWith(BOT_BASE_COMPACT)).toBe(true)
+    expect(prepared.authority.promptProfile).toBe('compact')
+  })
+
+  it('a turn that hands work\'s findings back (reply="required") gets no if-needed note on a compact turn', async () => {
+    const { botId } = await setUp('compact')
+    const fx = f!
+    const memory = new BotMemoryStore({ db: fx.store.db, clock: () => fx.clock.now })
+    fx.host.ownerAskMemory = memory
+    const { message } = await fx.bots.service.chatSend({ botId, text: 'Compare vacuums.', clientRequestId: 'w1' })
+    memory.append({ botId, activationId: message.activationId!, kind: 'owner_msg', lane: 'chat', who: 'owner', sourceKey: 'bm:' + message.id, text: message.text })
+    const [saved] = fx.bots.tools.ownerAsks!.save(botId, message.activationId!, ['Compare three vacuums.'], memory)
+    const turn = await start(fx, message.activationId!)
+    const app = appToolRegistry(fx.runs, fakeAppToolHost({ botRole: () => 'home' }).host, { bots: () => ({ host: fx.bots.tools }) })
+    app.turns.register(appTurn({ threadId: turn.payload.threadId, runId: turn.payload.runId, bot: turn.prepared.authority }))
+    const started = await app.registry.call('work_start', { ask: saved!.ask, title: 'Compare vacuums', brief: 'Compare three vacuums.' }, app.request({ threadId: turn.payload.threadId, runId: turn.payload.runId, toolCallId: 'mcp:w' }))
+    const work = JSON.parse(started.text) as { runId: string }
+    await runDispatch(fx, work.runId, 1, { text: 'Vacuum A wins.' })
+    await finish(fx, turn.payload, 'completed', { text: 'On it.' })
+    const reply = fx.store.laneActivations(botId, 'chat', ['running']).find((row) => row.trigger.kind === 'manual' && row.trigger.workReply?.workId === work.runId)!
+    const answered = await start(fx, reply.id)
+    expect(answered.prepared.prompt).toContain('reply="required"')
+    expect(answered.prepared.preamble ?? '').not.toContain(BOT_IF_NEEDED_RULE)
+  })
 
   // An owner's edit of the chat text stands as they wrote it: no Mousse rule is added to its preamble either.
   it.each(['compact', 'full', 'compact, edited'] as const)('on the %s profile, a wake-up\'s turn gets the whole if-needed rule in its preamble only when compact and not edited; an owner\'s turn never', async (kind) => {
