@@ -59,6 +59,18 @@
       "expiresAt": "2026-12-08T21:49:13.259Z"
     },
     {
+      "task": "fix/browser-action-keys-and-validation",
+      "session": "animatrix-k-08434d",
+      "machine": "animatrix-k",
+      "branch": "fix/browser-action-keys-and-validation",
+      "paths": [
+        "src/shared/browser/validation.ts",
+        "src/browser-worker/action/dispatch.ts"
+      ],
+      "claimedAt": "2026-12-08T21:16:31.811Z",
+      "expiresAt": "2026-12-08T23:16:31.811Z"
+    },
+    {
       "task": "fix/verify-inline-images",
       "session": "animatrix-k-45928e",
       "machine": "animatrix-k",
