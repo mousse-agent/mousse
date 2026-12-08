@@ -1491,6 +1491,8 @@ export interface ContextUsageSnapshot {
   modelName: string | null
   source: 'measured' | 'estimated' | 'legacy-estimated'
   categories: ContextUsageCategory[]
+  /** A provider's own total context occupancy, tied to the instance and turn that reported it. */
+  providerContext?: { instanceId: string; turnId: string }
   /**
    * A measured snapshot's last request, split by the provider's prompt cache: `cached` read from it, `uncached`
    * sent anew (written to the cache or not cached at all). Absent for an estimate.
@@ -1508,9 +1510,8 @@ export interface ContextUsageSnapshot {
    */
   promptCache?: ContextPromptCache
   /**
-   * A runtime that reports no context (an ACP agent, Cursor): Mousse's estimate of the history the next send
-   * carries, sent with `promptCache` so the composer can still suggest compacting once it goes cold. The gauge
-   * itself stays empty.
+   * Mousse's estimate of the history the next send carries, when the runtime reports no breakdown.
+   * Sent with `promptCache` so the composer can suggest compacting once it goes cold.
    */
   historyEstimate?: number
 }

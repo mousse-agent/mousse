@@ -10,7 +10,7 @@ import { CursorAdapter, type CursorTurnClient } from '../../src/mms/harness/driv
 import { UserQuestionService } from '../../src/mms/orchestrator/UserQuestionService'
 import type { ClaudeSubscriptionChatInput } from '../../src/mms/harness/vendors/claude/ClaudeSubscriptionProviderService'
 import { antigravityAdapter } from '../../src/mms/harness/drivers/antigravity'
-import type { AcpTurnClient as AntigravityClient } from '../../src/mms/harness/drivers/acp/adapter'
+import { AcpAdapter, type AcpTurnClient as AntigravityClient } from '../../src/mms/harness/drivers/acp/adapter'
 import {
   ClaudeSubscriptionAdapter,
   type ClaudeSubscriptionClient
@@ -495,12 +495,14 @@ describe('AntigravityAdapter', () => {
     return { chat: vi.fn(chat), commitConversation: vi.fn(), configured: () => true } satisfies AntigravityClient
   }
 
-  it('declares sparse events, publishes no context and refuses a missing workspace', async () => {
+  it('declares sparse events, reports its window\'s fill and refuses a missing workspace', async () => {
     const service = client(async () => 'never')
     const adapter = antigravityAdapter(() => service)
     expect(adapter.driver).toBe('antigravity')
     expect(adapter.capabilities).toMatchObject({ steer: 'interrupt_restart', interrupt: true, events: 'sparse', historyInjection: 'prompt' })
-    expect(adapter.describe('m')).toEqual({ contextUsage: 'none' })
+    expect(adapter.describe('m')).toEqual({ contextUsage: 'window' })
+    // An ACP agent whose driver declares no context gauge publishes none.
+    expect(new AcpAdapter(() => service, { driver: 'acp', label: 'Agent', capabilities: adapter.capabilities }).describe('m')).toEqual({ contextUsage: 'none' })
     expect(adapter.configured()).toBe(true)
     const turn = { instanceId: 'antigravity', llmProvider: 'antigravity', model: 'm' }
     await expect(adapter.startTurn(input({ ...turn, cwd: null }), recordingSink(), control(), host())).rejects.toThrow(
