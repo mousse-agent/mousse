@@ -48,7 +48,7 @@ import { ScopedActionJournal } from '../action/journal'
 import { CdpDisconnectedError, isCdpTargetGoneError } from '../cdp/connection'
 import { boundText, nowIso, optionalBoolean, optionalString, requiredId, sanitizeUrl, sleep, workerWarning } from '../util'
 import { BrowserWorkerError, isBrowserWorkerError } from '../errors'
-import { NO_PROGRESS_MESSAGE, RepeatedActionTracker } from './progress'
+import { NO_PROGRESS_MESSAGE, RepeatedActionTracker, sameDocumentUrl } from './progress'
 import { browserWindowDisplay, type BrowserWindowDisplay, type BrowserWindowEnd, type BrowserWindowState } from '../../shared/browser/window'
 import { WATCHED_BROWSER_PAGE, WATCHED_BROWSER_PANE, sameWatchedBrowserPageSize, watchedBrowserPageSize, type WatchedBrowserPageSize } from '../../shared/browser/watched'
 
@@ -76,6 +76,8 @@ interface TabState {
    * `documentId` each time): a person's input on a picture is checked against it.
    */
   page: string
+  /** Counts same-document route changes: a screenshot taken before one has no known geometry. */
+  routeSeq: number
 }
 
 interface AttachedFrameState {
@@ -243,7 +245,7 @@ export class ManagedSession {
   private readonly frameEnables = new Map<string, Promise<void>>()
   private userDataDir = ''
   /** Observations still held, by id; `captureScroll` is where the page was scrolled as its screenshot was taken (unset when it moved meanwhile). */
-  private observations = new Map<string, { tabId: string; generation: number; documentId: string; viewport: BrowserObservation['viewport']; sizeSeq: number; screenshot?: BrowserObservation['screenshot']; captureScroll?: ViewportScroll }>()
+  private observations = new Map<string, { tabId: string; generation: number; documentId: string; viewport: BrowserObservation['viewport']; sizeSeq: number; routeSeq: number; screenshot?: BrowserObservation['screenshot']; captureScroll?: ViewportScroll }>()
   private readonly repeats = new RepeatedActionTracker()
   private downloadDir = ''
   private downloadNames = new Map<string, string>()
@@ -397,7 +399,8 @@ export class ManagedSession {
       page: 'doc_' + randomUUID(),
       documentId: 'doc_' + randomUUID(),
       loaderId: '',
-      frameId: ''
+      frameId: '',
+      routeSeq: 0
     }
     await this.enableTab(tab, signal)
     this.throwIfUnavailable(signal)
@@ -549,7 +552,10 @@ export class ManagedSession {
       if (!live() || !sessionId) return
       if (this.windowed) this.windowShotSoon()
       const tab = [...this.tabs.values()].find((entry) => entry.cdpSessionId === sessionId)
-      if (tab && (params as { frameId?: string } | undefined)?.frameId === tab.targetId) this.recheckPage(tab)
+      if (tab && (params as { frameId?: string } | undefined)?.frameId === tab.targetId) {
+        tab.routeSeq += 1
+        this.recheckPage(tab)
+      }
     })
     // What a person watching sees of a tab: its title as the page sets it (kept apart from what agents are told), and its size.
     cdp.on('Target.targetInfoChanged', (params: unknown) => {
@@ -884,7 +890,7 @@ export class ManagedSession {
         if (!tab) continue
         const url = tab.url
         const page = await this.openPage(signal)
-        Object.assign(tab, { targetId: page.targetId, cdpSessionId: page.sessionId, page: 'doc_' + randomUUID(), documentId: 'doc_' + randomUUID(), loaderId: '', frameId: '' })
+        Object.assign(tab, { targetId: page.targetId, cdpSessionId: page.sessionId, page: 'doc_' + randomUUID(), documentId: 'doc_' + randomUUID(), loaderId: '', frameId: '', routeSeq: 0 })
         await this.enableTab(tab, signal)
         if (url && url !== 'about:blank') loads.push(this.navigateTabOf(tab, url, { signal, untilCommit: true }).catch(() => undefined))
       }
@@ -1104,7 +1110,8 @@ export class ManagedSession {
         page: 'doc_' + randomUUID(),
         documentId: 'doc_' + randomUUID(),
         loaderId: '',
-        frameId: ''
+        frameId: '',
+        routeSeq: 0
       }
       await this.enableTab(tab, opSignal)
       this.throwIfUnavailable(opSignal)
@@ -1146,7 +1153,8 @@ export class ManagedSession {
       page: 'doc_' + randomUUID(),
       documentId: 'doc_' + randomUUID(),
       loaderId: '',
-      frameId: ''
+      frameId: '',
+      routeSeq: 0
     }
     try {
       await this.enableTab(tab, opSignal)
@@ -1254,6 +1262,7 @@ export class ManagedSession {
       maxElements: requestedMax,
       include: inScope(tab.cdpSessionId)
     })
+    const previousUrl = tab.url
     tab.url = collected.url
     tab.title = collected.title
     // Reading the page again is not a new document: its id (and the refs and pictures of it) stay until it changes.
@@ -1261,6 +1270,8 @@ export class ManagedSession {
       tab.documentId = collected.documentId
       tab.loaderId = collected.loaderId
       tab.frameId = collected.frameId
+    } else if (previousUrl && previousUrl !== collected.url) {
+      tab.routeSeq += 1
     }
     const documentId = tab.documentId
     // Only this tab's frames: every page attaches its own, and one tab never reads another's. Narrowed
@@ -1333,6 +1344,7 @@ export class ManagedSession {
     let screenshot: BrowserObservation['screenshot']
     let captureScroll: ViewportScroll | undefined
     const captureWarnings: string[] = []
+    const routeAtCapture = tab.routeSeq
     if (includeScreenshot) {
       const cdp = this.requireChrome().cdp
       const clip = params.clip && typeof params.clip === 'object' ? params.clip as { x: number; y: number; width: number; height: number } : undefined
@@ -1346,10 +1358,14 @@ export class ManagedSession {
       if (sameScroll(before, after)) captureScroll = before
       else captureWarnings.push('viewport-moved-during-screenshot')
       if (!sameScroll(before, collected.viewport)) captureWarnings.push('viewport-moved-during-observe')
+      if (tab.routeSeq !== routeAtCapture) {
+        captureScroll = undefined
+        captureWarnings.push('route-changed-during-screenshot')
+      }
       const written = this.artifacts.write(this.profileId, this.id, captured.bytes, 'image/png', 'png')
       screenshot = { artifactId: written.artifactId, ...captured.screenshot }
     }
-    this.observations.set(observationId, { tabId: tab.publicId, generation: this.generation, documentId, viewport: collected.viewport, sizeSeq: this.sizeSeq, ...(screenshot ? { screenshot } : {}), ...(captureScroll ? { captureScroll } : {}) })
+    this.observations.set(observationId, { tabId: tab.publicId, generation: this.generation, documentId, viewport: collected.viewport, sizeSeq: this.sizeSeq, routeSeq: routeAtCapture, ...(screenshot ? { screenshot } : {}), ...(captureScroll ? { captureScroll } : {}) })
     this.touch()
     return {
       sessionId: this.id,
@@ -1526,6 +1542,8 @@ export class ManagedSession {
       this.viewers?.acted(tab.publicId)
       // A navigation is done once its page committed and is ready; later loading is reported, not waited for.
       const ceilingMs = Math.min(request.timeoutMs, navigationPace.ceilingMs())
+      // A hash change keeps its document: its refs stay (its screenshots' points are fenced by `routeSeq`).
+      const sameDocument = request.action.type === 'navigate' && sameDocumentUrl(tab.url, request.action.url)
       let navigation: BrowserNavigation | undefined
       if (request.action.type === 'navigate') navigation = await this.navigateTabOf(tab, request.action.url, { signal: abort.signal, ceilingMs })
       else if (request.action.type === 'reload' || request.action.type === 'back' || request.action.type === 'forward')
@@ -1533,7 +1551,7 @@ export class ManagedSession {
       else await dispatchAction(this.requireChrome().cdp, actionSessionId, request.action, target, abort.signal)
       effect = 'applied'
       const downloads = await this.publishCompletedDownloads(request.timeoutMs, abort.signal)
-      if (navigation) this.refs.invalidateTab(tab.publicId)
+      if (navigation && !sameDocument) this.refs.invalidateTab(tab.publicId)
       else this.recheckPage(tab)
       if (request.action.type === 'drag') {
         await new Promise((resolve) => setTimeout(resolve, 100))
@@ -1675,7 +1693,8 @@ export class ManagedSession {
       page: 'doc_' + randomUUID(),
       documentId: 'doc_' + randomUUID(),
       loaderId: '',
-      frameId: ''
+      frameId: '',
+      routeSeq: 0
     }
     try {
       await this.enableTab(tab, this.sessionAbort.signal)
@@ -2899,7 +2918,7 @@ export class ManagedSession {
   /** Where a point on an observation's screenshot is in the tab's viewport now; refused when that geometry is gone. */
   private imagePointInViewport(request: BrowserActionRequest, tab: TabState, point: BrowserPoint): BrowserPoint {
     const observation = this.observations.get(request.observationId)
-    if (!observation || observation.tabId !== tab.publicId || observation.generation !== this.generation || observation.documentId !== tab.documentId || observation.sizeSeq !== this.sizeSeq) fail('stale_observation', 'Image point geometry is stale')
+    if (!observation || observation.tabId !== tab.publicId || observation.generation !== this.generation || observation.documentId !== tab.documentId || observation.sizeSeq !== this.sizeSeq || observation.routeSeq !== tab.routeSeq) fail('stale_observation', 'Image point geometry is stale')
     if (!observation.screenshot) fail('stale_observation', 'Observation has no screenshot; take a screenshot before using image-point targeting')
     return mapImagePoint({ sessionId: this.id, tabId: tab.publicId, generation: this.generation, observationId: request.observationId, documentId: tab.documentId, capturedAt: '', url: tab.url, title: tab.title, viewport: observation.viewport, tabs: [], elements: [], screenshot: observation.screenshot, truncated: false, warnings: [], provenance: 'untrusted-page' }, point)
   }

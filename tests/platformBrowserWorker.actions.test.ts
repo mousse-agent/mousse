@@ -194,6 +194,17 @@ describe.skipIf(!chrome.ok)('atomic action execution', () => {
     expect(byPoint.ok, JSON.stringify(byPoint.error)).toBe(true)
     const byRef = await broker.call(workerRequest('profile_keep', 'act', actParams(payload.session, payload.observation, { type: 'click', target: { kind: 'ref', ref: named(payload.observation, 'Point target').ref } }, 'keep_ref')))
     expect(byRef.ok, JSON.stringify(byRef.error)).toBe(true)
+    // A same-document route change keeps documentId and refs, while invalidating the earlier screenshot's geometry.
+    const hashed = await broker.call(workerRequest('profile_keep', 'act', actParams(payload.session, again, { type: 'navigate', url: `${origin}/coordinate.html#other-view` }, 'keep_hash')))
+    expect(hashed.ok, JSON.stringify(hashed.error)).toBe(true)
+    const afterHash = (await broker.call(workerRequest('profile_keep', 'observe', { sessionId: payload.session.id }))).result as BrowserObservation
+    expect(afterHash.documentId).toBe(screenshot.documentId)
+    const stalePoint = await broker.call(workerRequest('profile_keep', 'act', actParams(payload.session, screenshot, { type: 'click', target: { kind: 'image-point', point } }, 'keep_stale_point')))
+    expect(stalePoint.ok).toBe(false)
+    expect(stalePoint.error?.code).toBe('stale_observation')
+    // `again` was read before the hash change (the session's first observation is no longer held by now).
+    const refAfterHash = await broker.call(workerRequest('profile_keep', 'act', actParams(payload.session, again, { type: 'click', target: { kind: 'ref', ref: named(again, 'Point target').ref } }, 'keep_ref_after_hash')))
+    expect(refAfterHash.ok, JSON.stringify(refAfterHash.error)).toBe(true)
     await broker.close()
   }, 120_000)
 
