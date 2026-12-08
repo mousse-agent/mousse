@@ -99,24 +99,37 @@ async function main(env) {
     throw new Error('GITHUB_REPOSITORY and PR_NUMBER are required.');
   }
   const pullPath = `/repos/${repo}/pulls/${number}`;
-  const pull = await api('GET', pullPath);
-  if (pull.state !== 'open') return;
-  const base = pull.base.sha;
-  if (!/^[0-9a-f]{40}$/.test(base)) {
-    throw new Error('Invalid PR base SHA.');
-  }
-  const headRef = `refs/remotes/pr-size/${number}`;
-  git(['fetch', '--no-tags', '--quiet', 'origin', base, `+refs/pull/${number}/head:${headRef}`]);
-  const head = git(['rev-parse', headRef]).trim();
+  let pull = await api('GET', pullPath);
+  let current;
+  let wanted;
+  // The size is published only for the base and head it was measured against. A base that moved meanwhile is measured
+  // again, a few times at most.
+  for (let attempt = 0; ; attempt++) {
+    if (pull.state !== 'open') return;
+    const base = pull.base.sha;
+    if (!/^[0-9a-f]{40}$/.test(base)) {
+      throw new Error('Invalid PR base SHA.');
+    }
+    const headRef = `refs/remotes/pr-size/${number}`;
+    git(['fetch', '--no-tags', '--quiet', 'origin', base, `+refs/pull/${number}/head:${headRef}`]);
+    const head = git(['rev-parse', headRef]).trim();
 
-  const size = measure(base, head);
-  const wanted = sizeLabelFor(size.lines);
-  console.log(`PR #${number} ${base.slice(0, 9)}...${head.slice(0, 9)}: ${size.total} lines, ${size.tests} in tests; sized by ${size.lines} -> ${wanted}`);
+    const size = measure(base, head);
+    wanted = sizeLabelFor(size.lines);
+    console.log(`PR #${number} ${base.slice(0, 9)}...${head.slice(0, 9)}: ${size.total} lines, ${size.tests} in tests; sized by ${size.lines} -> ${wanted}`);
 
-  const current = await api('GET', pullPath);
-  if (current.state !== 'open' || current.base.ref !== pull.base.ref || current.head.sha !== head) {
-    console.log('PR changed during size calculation.');
-    return;
+    current = await api('GET', pullPath);
+    if (current.state !== 'open' || current.base.ref !== pull.base.ref || current.head.sha !== head) {
+      console.log('PR changed during size calculation.');
+      return;
+    }
+    if (current.base.sha === base) break;
+    if (attempt >= 2) {
+      console.log('PR base kept moving during size calculation.');
+      return;
+    }
+    console.log('PR base moved during size calculation; measuring again.');
+    pull = current;
   }
   const changes = labelChanges(current.labels.map((label) => label.name), wanted);
   if (changes.add) {

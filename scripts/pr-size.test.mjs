@@ -107,3 +107,55 @@ test('sizes the PR diff from the merge base and updates only size labels', async
   assert.deepEqual(labels, new Set(['ready', 'bug', 'size:XS']));
   assert.equal(git(['rev-parse', 'HEAD']).trim(), base);
 });
+
+test('measures again when the base moves during the size calculation', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'mousse-pr-size-base-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const git = (args) => execFileSync('git', args, { cwd: root, encoding: 'utf8' });
+  const commit = (path, content) => {
+    writeFileSync(join(root, path), content);
+    git(['add', '.']);
+    git(['-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-qm', 'fixture']);
+    return git(['rev-parse', 'HEAD']).trim();
+  };
+  git(['init', '-q']);
+  const oldBase = commit('code.ts', 'let x = 1;\n');
+  // The base gains 50 lines the head already has: against the old base they would count.
+  const newBase = commit('merged.ts', 'line\n'.repeat(50));
+  const head = commit('code.ts', 'let x = 2;\n');
+  git(['update-ref', 'refs/pull/7/head', head]);
+  git(['remote', 'add', 'origin', root]);
+  git(['checkout', '--quiet', '--detach', oldBase]);
+
+  const labels = new Set(['ready']);
+  let reads = 0;
+  const server = createServer(async (request, response) => {
+    const route = `${request.method} ${decodeURIComponent(request.url)}`;
+    const send = (status, body) => response.writeHead(status).end(body && JSON.stringify(body));
+    if (route === 'GET /repos/test/repo/pulls/7') {
+      // The base moves after the first read.
+      const base = reads++ === 0 ? oldBase : newBase;
+      return send(200, { state: 'open', base: { sha: base, ref: 'master' }, head: { sha: head }, labels: [...labels].map((name) => ({ name })) });
+    }
+    if (route === 'POST /repos/test/repo/labels') return send(201);
+    if (route === 'POST /repos/test/repo/issues/7/labels') {
+      const body = await Array.fromAsync(request);
+      for (const name of JSON.parse(Buffer.concat(body).toString()).labels) labels.add(name);
+      return send(200);
+    }
+    return send(404);
+  });
+  t.after(() => server.close());
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  await promisify(execFile)(process.execPath, [fileURLToPath(new URL('./pr-size.mjs', import.meta.url))], {
+    cwd: root,
+    timeout: 10_000,
+    env: {
+      ...process.env, GITHUB_API_URL: `http://127.0.0.1:${server.address().port}`,
+      GITHUB_REPOSITORY: 'test/repo', GITHUB_TOKEN: 'test-token', PR_NUMBER: '7'
+    }
+  });
+  assert.equal(reads, 3);
+  assert.deepEqual(labels, new Set(['ready', 'size:XS']));
+});
