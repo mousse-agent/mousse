@@ -129,6 +129,10 @@ export interface BrowserToolOutput {
   readonly tab?: BrowserTab
   readonly matches?: unknown[]
   readonly observationId?: string
+  /** `browser_find`: whether more elements matched than it returned, and the session state it read them in. */
+  readonly truncated?: boolean
+  readonly generation?: number
+  readonly controlLeaseId?: string
   readonly action?: BrowserActionResult
   readonly extraction?: unknown
   readonly artifacts?: ArtifactReference[]

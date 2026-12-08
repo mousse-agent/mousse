@@ -43,42 +43,47 @@ export class BrowserToolDispatcher {
       if (name === 'browser_open') {
         const input = object(args, ['url', 'persistent', 'workspaceId'])
         if (input.url !== undefined) browserNavigationUrl(input.url)
-        return { ok: true, value: await this.options.sessions.open(context, { url: optionalString(input.url), persistent: optionalBoolean(input.persistent), workspaceId: optionalString(input.workspaceId) }) }
+        return { ok: true, value: await this.options.sessions.open(context, { url: optionalString(input.url, 4096, 'url'), persistent: optionalBoolean(input.persistent, 'persistent'), workspaceId: optionalString(input.workspaceId, 4096, 'workspaceId') }) }
       }
       if (name === 'browser_tabs') {
-        const input = object(args)
-        return { ok: true, value: await this.options.sessions.tabs(context, requiredString(input.sessionId), { operation: optionalEnum(input.operation, ['list', 'new', 'switch', 'close']), tabId: optionalString(input.tabId), url: optionalString(input.url) }) }
+        if (args && typeof args === 'object' && !Array.isArray(args) && 'action' in args) throw new BrowserAutomationError({ code: 'invalid_action', message: 'browser_tabs takes operation (list, new, switch or close), not action' })
+        const input = object(args, ['sessionId', 'operation', 'tabId', 'url'])
+        return { ok: true, value: await this.options.sessions.tabs(context, requiredString(input.sessionId, 160, 'sessionId'), { operation: optionalEnum(input.operation, ['list', 'new', 'switch', 'close'], 'operation'), tabId: optionalString(input.tabId, 4096, 'tabId'), url: optionalString(input.url, 4096, 'url') }) }
       }
       if (name === 'browser_observe') {
         const input = object(args)
         if (input.includeScreenshot === true && !context.vision) return { ok: false, error: { code: 'unsupported', message: 'Screenshots require an explicitly vision-capable browser adapter' } }
-        return { ok: true, value: await this.options.sessions.observe(context, { sessionId: requiredString(input.sessionId), tabId: optionalString(input.tabId), ref: optionalString(input.ref), includeScreenshot: optionalBoolean(input.includeScreenshot), maxElements: optionalNumber(input.maxElements) }) }
+        return { ok: true, value: await this.options.sessions.observe(context, { sessionId: requiredString(input.sessionId, 160, 'sessionId'), tabId: optionalString(input.tabId, 4096, 'tabId'), ref: optionalString(input.ref, 4096, 'ref'), includeScreenshot: optionalBoolean(input.includeScreenshot, 'includeScreenshot'), maxElements: optionalNumber(input.maxElements, 'maxElements'), continuation: optionalString(input.continuation, 4096, 'continuation'), visibleOnly: optionalBoolean(input.visibleOnly, 'visibleOnly') }) }
       }
       if (name === 'browser_screenshot') {
         if (!context.vision) return { ok: false, error: { code: 'unsupported', message: 'Browser screenshots require a model with image input support. Use browser_observe or browser_find instead.' } }
-        const input = object(args, ['sessionId', 'tabId'])
-        return { ok: true, value: await this.options.sessions.observe(context, { sessionId: requiredString(input.sessionId), tabId: optionalString(input.tabId), includeScreenshot: true }, 'browser_screenshot') }
+        const input = object(args, ['sessionId', 'tabId', 'maxElements'])
+        const maxElements = optionalNumber(input.maxElements, 'maxElements')
+        return { ok: true, value: await this.options.sessions.observe(context, { sessionId: requiredString(input.sessionId, 160, 'sessionId'), tabId: optionalString(input.tabId, 4096, 'tabId'), includeScreenshot: true, ...(maxElements === undefined ? {} : { maxElements }) }, 'browser_screenshot') }
       }
       if (name === 'browser_find') {
         const input = object(args)
-        return { ok: true, value: await this.options.sessions.find(context, { sessionId: requiredString(input.sessionId), tabId: requiredString(input.tabId), query: requiredString(input.query, 240), role: optionalString(input.role), ref: optionalString(input.ref) }) }
+        const query = optionalString(input.query, 240, 'query')
+        const role = optionalString(input.role, 4096, 'role')
+        if (query === undefined && role === undefined) throw new BrowserAutomationError({ code: 'invalid_action', message: 'browser_find needs query or role (or both)' })
+        return { ok: true, value: await this.options.sessions.find(context, { sessionId: requiredString(input.sessionId, 160, 'sessionId'), tabId: requiredString(input.tabId, 160, 'tabId'), ...(query === undefined ? {} : { query }), ...(role === undefined ? {} : { role }), ref: optionalString(input.ref, 4096, 'ref') }) }
       }
       if (name === 'browser_act') {
         const input = object(args)
         const action = validateBrowserAction(input.action)
-        return { ok: true, value: await this.options.sessions.act(context, { sessionId: requiredString(input.sessionId), tabId: requiredString(input.tabId), generation: requiredInteger(input.generation), observationId: requiredString(input.observationId), controlLeaseId: requiredString(input.controlLeaseId), action, timeoutMs: optionalNumber(input.timeoutMs), expected: input.expected === undefined ? undefined : validateBrowserWait(input.expected) }) }
+        return { ok: true, value: await this.options.sessions.act(context, { sessionId: requiredString(input.sessionId, 160, 'sessionId'), tabId: requiredString(input.tabId, 160, 'tabId'), generation: requiredInteger(input.generation, 'generation'), observationId: requiredString(input.observationId, 160, 'observationId'), controlLeaseId: requiredString(input.controlLeaseId, 160, 'controlLeaseId'), action, timeoutMs: optionalNumber(input.timeoutMs, 'timeoutMs'), expected: input.expected === undefined ? undefined : validateBrowserWait(input.expected) }) }
       }
       if (name === 'browser_wait') {
         const input = object(args)
-        return { ok: true, value: await this.options.sessions.wait(context, { sessionId: requiredString(input.sessionId), tabId: requiredString(input.tabId), condition: validateBrowserWait(input.condition), timeoutMs: optionalNumber(input.timeoutMs) }) }
+        return { ok: true, value: await this.options.sessions.wait(context, { sessionId: requiredString(input.sessionId, 160, 'sessionId'), tabId: requiredString(input.tabId, 160, 'tabId'), condition: validateBrowserWait(input.condition), timeoutMs: optionalNumber(input.timeoutMs, 'timeoutMs') }) }
       }
       if (name === 'browser_extract') {
         const input = object(args)
-        return { ok: true, value: await this.options.sessions.extract(context, { sessionId: requiredString(input.sessionId), tabId: requiredString(input.tabId), ref: optionalString(input.ref), schema: input.schema }) }
+        return { ok: true, value: await this.options.sessions.extract(context, { sessionId: requiredString(input.sessionId, 160, 'sessionId'), tabId: requiredString(input.tabId, 160, 'tabId'), ref: optionalString(input.ref, 4096, 'ref'), schema: input.schema }) }
       }
       const input = object(args) as unknown as BrowserRequestHumanArgs
       if (!this.options.requestHuman) return { ok: false, error: { code: 'approval_required', message: 'Human browser handoff is not configured by the host' } }
-      const request = { sessionId: requiredString(input.sessionId), reason: requiredString(input.reason, 4096), operation: optionalString(input.operation) }
+      const request = { sessionId: requiredString(input.sessionId, 160, 'sessionId'), reason: requiredString(input.reason, 4096, 'reason'), operation: optionalString(input.operation, 4096, 'operation') }
       this.options.sessions.assertHumanHandoffOwned(context, request)
       return { ok: true, value: { handoff: await this.options.requestHuman({ context, request }) } }
     } catch (error) {
@@ -89,18 +94,19 @@ export class BrowserToolDispatcher {
 
 function object(value: unknown, allowedKeys?: readonly string[]): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new BrowserAutomationError({ code: 'invalid_action', message: 'Browser tool arguments must be an object' })
-  if (allowedKeys && Object.keys(value).some((key) => !allowedKeys.includes(key))) throw new BrowserAutomationError({ code: 'invalid_action', message: 'Unexpected browser tool argument; the host selects the browser target' })
+  const unexpected = allowedKeys ? Object.keys(value).filter((key) => !allowedKeys.includes(key)) : []
+  if (unexpected.length) throw new BrowserAutomationError({ code: 'invalid_action', message: `Unexpected browser tool argument ${unexpected.join(', ')}; the host selects the browser target` })
   return value as Record<string, unknown>
 }
-function requiredString(value: unknown, max = 160): string {
-  if (typeof value !== 'string' || !value.trim() || value.length > max) throw new BrowserAutomationError({ code: 'invalid_action', message: 'Invalid browser tool string argument' })
+function requiredString(value: unknown, max = 160, name = 'string argument'): string {
+  if (typeof value !== 'string' || !value.trim() || value.length > max) throw new BrowserAutomationError({ code: 'invalid_action', message: `Invalid browser tool argument ${name}: expected a non-empty string of at most ${max} characters` })
   return value
 }
-function optionalString(value: unknown, max = 4096): string | undefined { return value === undefined ? undefined : requiredString(value, max) }
-function optionalBoolean(value: unknown): boolean | undefined { if (value === undefined) return undefined; if (typeof value !== 'boolean') throw new BrowserAutomationError({ code: 'invalid_action', message: 'Invalid browser boolean argument' }); return value }
-function optionalNumber(value: unknown): number | undefined { if (value === undefined) return undefined; if (typeof value !== 'number' || !Number.isFinite(value)) throw new BrowserAutomationError({ code: 'invalid_action', message: 'Invalid browser numeric argument' }); return value }
-function requiredInteger(value: unknown): number { const n = optionalNumber(value); if (n === undefined || !Number.isSafeInteger(n) || n < 1) throw new BrowserAutomationError({ code: 'invalid_action', message: 'Invalid browser generation argument' }); return n }
-function optionalEnum<T extends string>(value: unknown, values: readonly T[]): T | undefined { if (value === undefined) return undefined; if (typeof value !== 'string' || !values.includes(value as T)) throw new BrowserAutomationError({ code: 'invalid_action', message: 'Invalid browser operation' }); return value as T }
+function optionalString(value: unknown, max = 4096, name?: string): string | undefined { return value === undefined ? undefined : requiredString(value, max, name) }
+function optionalBoolean(value: unknown, name = 'boolean argument'): boolean | undefined { if (value === undefined) return undefined; if (typeof value !== 'boolean') throw new BrowserAutomationError({ code: 'invalid_action', message: `Invalid browser tool argument ${name}: expected a boolean` }); return value }
+function optionalNumber(value: unknown, name = 'numeric argument'): number | undefined { if (value === undefined) return undefined; if (typeof value !== 'number' || !Number.isFinite(value)) throw new BrowserAutomationError({ code: 'invalid_action', message: `Invalid browser tool argument ${name}: expected a finite number` }); return value }
+function requiredInteger(value: unknown, name = 'generation'): number { const n = optionalNumber(value, name); if (n === undefined || !Number.isSafeInteger(n) || n < 1) throw new BrowserAutomationError({ code: 'invalid_action', message: `Invalid browser tool argument ${name}: expected a positive integer` }); return n }
+function optionalEnum<T extends string>(value: unknown, values: readonly T[], name = 'operation'): T | undefined { if (value === undefined) return undefined; if (typeof value !== 'string' || !values.includes(value as T)) throw new BrowserAutomationError({ code: 'invalid_action', message: `Invalid browser tool argument ${name}: expected one of ${values.join(', ')}` }); return value as T }
 function containsImagePoint(value: unknown): boolean {
   if (!value || typeof value !== 'object') return false
   if (Array.isArray(value)) return value.some(containsImagePoint)
