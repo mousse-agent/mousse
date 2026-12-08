@@ -2,17 +2,6 @@
   "version": 1,
   "claims": [
     {
-      "task": "bot-reply-channel-across-computers",
-      "session": "animatrix-k-522fff",
-      "machine": "animatrix-k",
-      "branch": "bot-reply-channel-across-computers",
-      "paths": [
-        "src/mms/bots"
-      ],
-      "claimedAt": "2026-12-08T18:54:59.093Z",
-      "expiresAt": "2026-12-08T21:15:38.805Z"
-    },
-    {
       "task": "fix-main-window-focus-steal",
       "session": "Aeonix-573879",
       "machine": "Aeonix",
