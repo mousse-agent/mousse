@@ -243,7 +243,6 @@ html:not([data-acrylic='true']):not([data-wallpaper]) .bot-conversation .chat-in
 .bot-steps li { display: flex; align-items: center; gap: 8px; }
 .bot-step-commands { min-width: 0; margin: 8px 0 4px; color: var(--text-secondary); font-size: var(--bot-meta); }
 .bot-step-commands p { margin: 0 0 3px; }
-.bot-step-commands details { border-top: 1px solid var(--ui-line); }
 .bot-step-commands summary { padding: 4px 2px; cursor: pointer; overflow-wrap: anywhere; }
 .bot-step-command-status { float: inline-end; margin-inline-start: 8px; font-size: 11px; }
 .bot-step-commands pre { margin: 2px 0 4px; padding: 5px 8px; border-radius: 6px; background: var(--bg-secondary); color: var(--text-primary); font: 11.5px/1.5 var(--font-mono, monospace); white-space: pre-wrap; overflow-wrap: anywhere; }
