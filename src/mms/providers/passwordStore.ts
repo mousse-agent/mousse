@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 /**
@@ -62,20 +62,36 @@ export function usePasswordStore(
 /**
  * A vault operation just worked through `backend` (Linux): it is recorded for the next starts. A decryption proves
  * the saved secrets read through it, so it replaces another record; an encryption only fills in a missing one, since
- * secrets saved before may have gone through the recorded keyring. Failing to write changes nothing now.
+ * secrets saved before may have gone through the recorded keyring. Answers whether the record now stands as it should
+ * (written, or nothing to write); false when writing failed, so a later operation tries again.
  */
-export function rememberPasswordStore(backend: string, userData: string | undefined, proven: 'decrypted' | 'encrypted'): void {
+export function rememberPasswordStore(backend: string, userData: string | undefined, proven: 'decrypted' | 'encrypted'): boolean {
   const store = passwordStoreOf(backend)
-  if (!store || !userData) return
+  if (!store || !userData) return true
   const recorded = readPasswordStore(userData)
-  if (recorded === store || (recorded && proven === 'encrypted')) return
+  if (recorded === store || (recorded && proven === 'encrypted')) return true
   const file = join(userData, PASSWORD_STORE_FILE)
-  const temporary = `${file}.${process.pid}.tmp`
+  const text = `${JSON.stringify({ store })}\n`
   try {
     mkdirSync(userData, { recursive: true })
-    writeFileSync(temporary, `${JSON.stringify({ store })}\n`, { mode: 0o600 })
-    renameSync(temporary, file)
   } catch {
-    // Recorded by a later operation.
+    return false
+  }
+  if (proven === 'encrypted' && !existsSync(file)) {
+    // Only when there is none, in one step: a record another process made meanwhile stands.
+    try {
+      writeFileSync(file, text, { mode: 0o600, flag: 'wx' })
+      return true
+    } catch (error) {
+      return (error as NodeJS.ErrnoException)?.code === 'EEXIST'
+    }
+  }
+  const temporary = `${file}.${process.pid}.tmp`
+  try {
+    writeFileSync(temporary, text, { mode: 0o600 })
+    renameSync(temporary, file)
+    return true
+  } catch {
+    return false
   }
 }

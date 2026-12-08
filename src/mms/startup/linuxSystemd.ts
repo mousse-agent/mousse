@@ -182,13 +182,15 @@ function unquoteSystemdWord(value: string): string | undefined {
 /**
  * Starts the user unit, as the desktop app does when no service runs and the unit runs its home: the service then
  * starts the way it always does (the unit's environment, its restarts), and never as a second copy of the app's own
- * beside the unit's. A unit that stopped after failing too often is let start again first. False when `systemctl`
+ * beside the unit's. The unit is read again first, and one that stopped after failing too often is let start again. False when `systemctl`
  * refused or is missing.
  */
 export async function startLinuxSystemdService(
   run: typeof runCommand = runCommand
 ): Promise<{ ok: boolean; detail?: string }> {
   try {
+    // An update may have pointed the unit at another program: systemd starts what it last loaded until a reload.
+    await run('systemctl', buildSystemctlDaemonReloadArgs()).catch(() => undefined)
     await run('systemctl', ['--user', 'reset-failed', SYSTEMD_SERVICE_NAME]).catch(() => undefined)
     const result = await run('systemctl', ['--user', 'start', SYSTEMD_SERVICE_NAME])
     return result.code === 0 ? { ok: true } : { ok: false, detail: result.stderr.trim() || `exit ${result.code}` }

@@ -138,6 +138,24 @@ describe('the vault codec records the keyring that worked', () => {
     }
   })
 
+  it('tries again on the next operation when the record could not be written', () => {
+    const codec = safeStorageCodec(fakeSafeStorage('kwallet6', true), false, 'linux')
+    const saved = process.env.MOUSSE_ELECTRON_USER_DATA
+    // A file where the vault's folder should be: the record cannot be written there.
+    const blocked = join(userData, 'blocked')
+    writeFileSync(blocked, '')
+    process.env.MOUSSE_ELECTRON_USER_DATA = blocked
+    try {
+      expect(codec.decrypt(Buffer.from('v11a'))).toBe('a')
+      process.env.MOUSSE_ELECTRON_USER_DATA = userData
+      expect(codec.decrypt(Buffer.from('v11b'))).toBe('b')
+      expect(readPasswordStore(userData)).toBe('kwallet6')
+    } finally {
+      if (saved === undefined) delete process.env.MOUSSE_ELECTRON_USER_DATA
+      else process.env.MOUSSE_ELECTRON_USER_DATA = saved
+    }
+  })
+
   it('never after a failed decryption, nor off Linux', () => {
     const saved = process.env.MOUSSE_ELECTRON_USER_DATA
     process.env.MOUSSE_ELECTRON_USER_DATA = userData

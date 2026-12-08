@@ -472,7 +472,13 @@ export class NetEngineService implements EngineDirectoryPort {
    * start (it reads the startup entry), so the reply carries it.
    */
   async switchOn(): Promise<void> {
-    await this.enable()
+    try {
+      await this.enable()
+    } catch (error) {
+      // A locked key is shown and tried again, as when the daemon starts networking.
+      if (error instanceof NetError && error.code === 'keystore_locked') this.startFailed(error)
+      throw error
+    }
     const question = this.options.loginStart?.turnedOn().catch(() => false)
     try {
       await this.startHelper()
@@ -2189,9 +2195,9 @@ export class NetEngineService implements EngineDirectoryPort {
       console.warn(`network engine limit: ${problem}`)
     const { net } = this.options
     const rt = typeof net.ensureEngineRuntime === 'function' ? await net.ensureEngineRuntime() : net.runtime()
-    if (!rt.identity.self()) await rt.identity.bootstrapAuthority(this.selfName())
     // A key saved through the system keyring is read again: the keyring may have opened since this runtime began.
     if (rt.keys.state() === 'locked' && !rt.keys.protectedByPassphrase()) await rt.keys.unlock('').catch(() => undefined)
+    if (!rt.identity.self()) await rt.identity.bootstrapAuthority(this.selfName())
     if (rt.identity.isKeeper()) this.renewOwn(rt)
     // The key can't be read here (the keyring is locked or out of reach): whose network this is is unknown, so the
     // engine waits for the key rather than calling the profile another computer's (`keyRetry`).
@@ -2541,9 +2547,7 @@ export class NetEngineService implements EngineDirectoryPort {
     try {
       await this.start()
     } catch (error) {
-      const locked = error instanceof NetError && error.code === 'keystore_locked'
-      this.problem = locked ? KEY_LOCKED_MESSAGE : "Couldn't start"
-      if (locked) this.retryForKey()
+      this.startFailed(error)
       throw error
     }
     if (!this.started) return
@@ -2568,6 +2572,16 @@ export class NetEngineService implements EngineDirectoryPort {
     })
     this.supervisor.onStatus(() => this.changed())
     this.supervisor.start()
+  }
+
+  /** A start failed (from the switch or `startHelper`): what the switch shows, and a later try when the key was locked. */
+  private startFailed(error: unknown): void {
+    const locked = error instanceof NetError && error.code === 'keystore_locked'
+    this.problem = locked ? KEY_LOCKED_MESSAGE : "Couldn't start"
+    if (locked) {
+      this.clearKeyRetry()
+      this.retryForKey()
+    }
   }
 
   /** The next try of a start that could not open the network key, while one waits. */

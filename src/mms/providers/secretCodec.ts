@@ -120,11 +120,12 @@ export function noteKeyringWorked(
   userData: string | undefined = process.env.MOUSSE_ELECTRON_USER_DATA
 ): void {
   if (keyringRecorded.has(proof) || keyringRecorded.has('decrypted')) return
-  keyringRecorded.add(proof)
   try {
-    rememberPasswordStore(safeStorage.getSelectedStorageBackend?.() ?? 'unknown', userData, proof)
+    // A record that could not be written is tried again by the next operation.
+    if (rememberPasswordStore(safeStorage.getSelectedStorageBackend?.() ?? 'unknown', userData, proof))
+      keyringRecorded.add(proof)
   } catch {
-    // Recorded by a later process.
+    // Tried again by the next operation.
   }
 }
 

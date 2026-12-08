@@ -74,6 +74,16 @@ describe('networking whose network key cannot be opened', () => {
     await mms.netEngine.stop()
   }, 60_000)
 
+  it('turned on in a window while the key is locked: says so, and starts once the key opens', async () => {
+    const { mms, keyring } = await keeperProfile()
+    await mms.netEngine.disable()
+    await expect(mms.netEngine.switchOn()).rejects.toMatchObject({ code: 'keystore_locked', message: KEY_LOCKED_MESSAGE })
+    expect(mms.netEngine.status()).toMatchObject({ enabled: true, helper: { state: 'failed', text: KEY_LOCKED_MESSAGE } })
+    keyring.open = true
+    await vi.waitFor(() => expect(mms.netEngine.on()).toBe(true), { timeout: 10_000 })
+    await mms.netEngine.stop()
+  }, 60_000)
+
   it('stops trying once the switch is turned off', async () => {
     const { mms, keyring } = await keeperProfile()
     await expect(mms.netEngine.startHelper()).rejects.toMatchObject({ code: 'keystore_locked' })

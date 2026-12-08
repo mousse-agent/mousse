@@ -189,7 +189,7 @@ describe('whether the installed unit runs a home', () => {
     expect(systemdUnitRunsHome('/home/a/.mousse', userHome)).toBe(false)
   })
 
-  it('starting the unit first lets one that failed too often start again', async () => {
+  it('starting the unit reads it again and lets one that failed too often start again', async () => {
     const calls: string[][] = []
     const run = async (_command: string, args: string[]) => {
       calls.push(args)
@@ -197,6 +197,7 @@ describe('whether the installed unit runs a home', () => {
     }
     expect(await startLinuxSystemdService(run)).toEqual({ ok: false, detail: 'Job failed.' })
     expect(calls).toEqual([
+      ['--user', 'daemon-reload'],
       ['--user', 'reset-failed', SYSTEMD_SERVICE_NAME],
       ['--user', 'start', SYSTEMD_SERVICE_NAME]
     ])
