@@ -388,10 +388,18 @@ describe('a connection the site dropped before answering is tried once more', ()
 describe('waiting for a page to load after an action', () => {
   it('ends at once when the navigation stays in the same document (a hash change), not at the ceiling', async () => {
     const cdp = new NavigationTransport()
+    const send = cdp.send.bind(cdp)
+    cdp.send = (async <T>(method: string) => method === 'Page.getFrameTree' ? { frameTree: { frame: { id: 'main', url: 'https://fixture.test/' } } } as T : send<T>(method)) as typeof cdp.send
     const started = Date.now()
     const waited = waitForLoad(cdp, 'tab', 30_000)
+    let done = false
+    void waited.then(() => { done = true })
     await new Promise((resolve) => setTimeout(resolve, 20))
+    // Another tab's, or a child frame's, hash change leaves it waiting.
     cdp.emit('Page.navigatedWithinDocument', { frameId: 'main', url: 'https://fixture.test/#b' }, 'other')
+    cdp.emit('Page.navigatedWithinDocument', { frameId: 'child', url: 'https://ads.test/#x' }, 'tab')
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(done).toBe(false)
     cdp.emit('Page.navigatedWithinDocument', { frameId: 'main', url: 'https://fixture.test/#b' }, 'tab')
     await waited
     expect(Date.now() - started).toBeLessThan(1_000)

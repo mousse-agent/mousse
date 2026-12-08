@@ -118,7 +118,7 @@ export async function dispatchAction(
     }
     case 'key': {
       if (target && !('from' in target)) await focus(cdp, cdpSessionId, target.backendNodeId, signal)
-      const known = ACTION_KEYS[action.key]
+      const known = ACTION_KEYS[action.key] ?? asciiKey(action.key)
       const key = known?.key ?? action.key
       const text = known ? known.text : action.key.length === 1 ? action.key : undefined
       const codes = known ? { code: known.code, windowsVirtualKeyCode: known.keyCode } : {}
@@ -232,6 +232,13 @@ const ACTION_KEYS: typeof HUMAN_KEYS = {
   ...HUMAN_KEYS,
   ' ': { code: 'Space', keyCode: 32, text: ' ' },
   Space: { key: ' ', code: 'Space', keyCode: 32, text: ' ' }
+}
+
+/** A single ASCII letter or digit, with the code and Windows key code a page's shortcuts read. */
+function asciiKey(key: string): { code: string; keyCode: number; text: string } | undefined {
+  if (/^[a-zA-Z]$/.test(key)) return { code: `Key${key.toUpperCase()}`, keyCode: key.toUpperCase().charCodeAt(0), text: key }
+  if (/^[0-9]$/.test(key)) return { code: `Digit${key}`, keyCode: key.charCodeAt(0), text: key }
+  return undefined
 }
 
 /** The input `dispatchHumanInput` sends itself: pointer, wheel, keys and text (the session answers the rest). */
@@ -840,6 +847,8 @@ const PAGE_SIGNS_FUNCTION = `function (...shadowFrames) {
 
 export async function waitForLoad(cdp: CdpTransport, cdpSessionId: string, timeoutMs: number, signal?: AbortSignal): Promise<void> {
   await cdp.send('Page.setLifecycleEventsEnabled', { enabled: true }, { sessionId: cdpSessionId })
+  // Unknown (a transport with no frame tree): any same-document navigation of this session counts.
+  const mainFrameId = await mainFrame(cdp, cdpSessionId).then((frame) => frame.id, () => undefined)
   await new Promise<void>((resolve, reject) => {
     const timer = setTimeout(() => {
       cleanup()
@@ -858,8 +867,11 @@ export async function waitForLoad(cdp: CdpTransport, cdpSessionId: string, timeo
       reject(Object.assign(new Error('cancelled'), { code: 'cancelled' }))
     }
     // A same-document navigation (a hash change) fires no load events: it is done when it is reported.
-    const onSameDocument = (_params: unknown, sessionId?: string) => {
+    const onSameDocument = (params: unknown, sessionId?: string) => {
       if (sessionId && sessionId !== cdpSessionId) return
+      // A child frame's hash change is not this page's.
+      const frameId = (params as { frameId?: string } | undefined)?.frameId
+      if (mainFrameId && frameId && frameId !== mainFrameId) return
       cleanup()
       resolve()
     }

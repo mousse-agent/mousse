@@ -64,6 +64,17 @@ describe("the agent's key presses act as the real key", () => {
     ])
   })
 
+  it('gives a letter or digit its code and key code, so a page shortcut (Gmail\'s "e") fires', async () => {
+    expect(await keys('e')).toEqual([
+      { type: 'keyDown', key: 'e', code: 'KeyE', windowsVirtualKeyCode: 69, text: 'e' },
+      { type: 'keyUp', key: 'e', code: 'KeyE', windowsVirtualKeyCode: 69 }
+    ])
+    expect(await keys('5')).toEqual([
+      { type: 'keyDown', key: '5', code: 'Digit5', windowsVirtualKeyCode: 53, text: '5' },
+      { type: 'keyUp', key: '5', code: 'Digit5', windowsVirtualKeyCode: 53 }
+    ])
+  })
+
   it('sends a key that types nothing as a raw key with its code', async () => {
     expect(await keys('Tab')).toEqual([
       { type: 'rawKeyDown', key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9 },
