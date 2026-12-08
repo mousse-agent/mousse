@@ -23,8 +23,7 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
-      issues: write # create a missing size:* label
-      pull-requests: write # add and remove size:* labels on the PR
+      pull-requests: write # create a missing size:* label, and add and remove size:* labels on the PR
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
