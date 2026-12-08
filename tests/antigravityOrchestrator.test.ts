@@ -361,6 +361,10 @@ it('shows Antigravity’s live context window and ignores samples from other ses
     d.orch.setThreadModelOverride(thread.id, { instanceId: 'antigravity', llmProvider: 'antigravity', model: 'other-model' })
     expect(await usage()).toMatchObject({ used: 0, limit: 0, modelName: 'other-model' })
     d.orch.setThreadModelOverride(thread.id, undefined)
+    expect(await usage()).toMatchObject({ used: 10_406, limit: 1_048_576 })
+    // Undo changes the history the reading measured: it is no longer shown.
+    d.orch.restoreConversationBoundary(thread.id, d.orch.getMessages(thread.id).length, { messageIndex: 0, activeStartIndex: 0 } as never)
+    expect(await usage()).toMatchObject({ used: 0, limit: 0 })
 
     const next = send('Again')
     await Promise.race([nextPromptStarted.promise, next])

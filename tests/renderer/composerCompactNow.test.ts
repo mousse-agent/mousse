@@ -106,6 +106,8 @@ it('shows Antigravity’s measured context only for the selected run', async () 
   applySnapshotsEvent({ scope: DEVICE_SCOPE, snapshots: [antigravity] })
   const { OrchestratorChat } = await import('../../src/renderer/components/OrchestratorChat')
   await act(async () => root.render(createElement(OrchestratorChat)))
+  // The first measurement is read after the render's timer.
+  await settle()
   const ring = () => host.querySelector<HTMLButtonElement>('button[aria-label^="Context usage:"]')
   expect(ring()?.getAttribute('aria-label')).toBe('Context usage: 20% · 40K of 200K tokens')
   await act(async () => ring()!.click())

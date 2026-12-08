@@ -20763,6 +20763,8 @@ export class OrchestratorService extends EventEmitter {
         acceptedSteerItemIds: structuredClone(boundary.acceptedSteerItemIds ?? []),
         lastTurnUsage: undefined
       }
+      // The window the runtime reported was of the history before this.
+      this.providerContexts.delete(threadId)
       this.persist(true)
       this.emitThreadMessages(threadId, session.messages, true)
       this.recordLastReply(threadId, true)
@@ -20805,6 +20807,8 @@ export class OrchestratorService extends EventEmitter {
         acceptedSteerItemIds: structuredClone(boundary.acceptedSteerItemIds ?? []),
         lastTurnUsage: undefined
       }
+      // The window the runtime reported was of the history before this.
+      this.providerContexts.delete(threadId)
       this.persist(true)
       this.emitThreadMessages(threadId, session.messages, true)
       this.recordLastReply(threadId, true)
@@ -21071,6 +21075,7 @@ export class OrchestratorService extends EventEmitter {
       // Another history: the prompt cache recorded with it (a snapshot saved before it was dropped there) is cold.
       const { promptCache: _cold, ...context } = nativeContext
       session.nativeContext = normalizeNativeContext(context)
+      this.providerContexts.delete(threadId)
       this.persist(true)
       this.emitThreadMessages(threadId, session.messages, true)
     })
