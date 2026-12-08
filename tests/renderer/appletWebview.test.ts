@@ -3,6 +3,7 @@ import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AppletCard } from '../../src/renderer/components/applets/AppletCard'
+import { AppletPanelView } from '../../src/renderer/components/applets/AppletPanelView'
 import { useComputersStore } from '../../src/renderer/lib/computers'
 import { useAppStore } from '../../src/renderer/stores/appStore'
 import type { AppletReference } from '../../src/shared/applets'
@@ -206,6 +207,36 @@ describe('an applet card', () => {
     expect(webview()).not.toBeNull()
     expect(app.querySelector('[role="alert"]')).toBeNull()
     expect(api.mount).toHaveBeenCalledTimes(2)
+  })
+
+  it('recovers if the computer drops and reconnects while the load that then fails is in flight', async () => {
+    useAppStore.setState({ activeThreadId: remoteThread })
+    setOnline(true)
+    const pending = Promise.withResolvers<never>()
+    api.mount.mockReturnValueOnce(pending.promise)
+    await renderCard()
+    await near(true)
+    await act(async () => setOnline(false))
+    await act(async () => setOnline(true))
+    await act(async () => pending.reject(offline))
+    expect(webview()).not.toBeNull()
+    expect(app.querySelector('[role="alert"]')).toBeNull()
+    expect(api.mount).toHaveBeenCalledTimes(2)
+  })
+
+  it('offers Retry for a failed remote load in the side panel', async () => {
+    useAppStore.setState({ activeThreadId: remoteThread })
+    setOnline(true)
+    api.mount.mockRejectedValueOnce(offline)
+    const tab = { id: 'tab-1', applet: { threadId: remoteThread, profileId: 'profile-1', reference } } as unknown as Parameters<typeof AppletPanelView>[0]['tab']
+    await act(async () => root.render(createElement(AppletPanelView, { tab, tabs: null })))
+    await near(true)
+    const retry = app.querySelector('[role="alert"] button')
+    expect(retry?.textContent).toBe('Retry')
+    await act(async () => (retry as HTMLElement).click())
+    expect(api.mount).toHaveBeenCalledTimes(2)
+    expect(app.querySelector('[role="alert"]')).toBeNull()
+    expect(webview()?.getAttribute('src')).toBe('mousse-applet://runtime/1')
   })
 
   it('ignores what another applet reported', async () => {

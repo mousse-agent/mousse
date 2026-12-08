@@ -83,6 +83,8 @@ export function useAppletRuntime(preview: RefObject<HTMLDivElement | null>, opti
     let mounting = false
     let failed = false
     let canRetryLoad = false
+    // The thread's computer came back while a mount was in flight: a retryable failure of that mount retries at once.
+    let reconnectedWhileMounting = false
     let intersecting = false
     // On screen, not just near it: only a card out of sight may lose its page to a newer applet.
     let onScreen = false
@@ -123,12 +125,11 @@ export function useAppletRuntime(preview: RefObject<HTMLDivElement | null>, opti
       setFailure(null)
       void start()
     }
-    const computerOnline = () => !!threadNode && useComputersStore.getState().byNode[threadNode]?.online === true
     const start = async () => {
       if (disposed || failed || mounting || runtime.current || !intersecting) return
       mounting = true
       slotWaiters.delete(retry)
-      const wasOnline = computerOnline()
+      reconnectedWhileMounting = false
       let busy = false
       try {
         const result = await api.mount({
@@ -173,12 +174,17 @@ export function useAppletRuntime(preview: RefObject<HTMLDivElement | null>, opti
         mounting = false
       }
       // The connection may have come back while the failed request was still in flight.
-      if (!wasOnline && computerOnline()) retryLoad()
+      if (reconnectedWhileMounting) {
+        reconnectedWhileMounting = false
+        retryLoad()
+      }
       // The card may have come back while a released page was still being replaced.
       if (!busy && !disposed && !runtime.current && intersecting) void start()
     }
     const unsubscribeComputer = threadNode ? useComputersStore.subscribe((state, previous) => {
-      if (state.byNode[threadNode]?.online && !previous.byNode[threadNode]?.online) retryLoad()
+      if (!state.byNode[threadNode]?.online || previous.byNode[threadNode]?.online) return
+      if (mounting) reconnectedWhileMounting = true
+      else retryLoad()
     }) : undefined
     const intersection = new IntersectionObserver(
       (entries) => {
