@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { connectAcpProcess } from '../../src/mms/harness/acp/connection'
 import { NO_QUIRKS, type AcpQuirks } from '../../src/mms/harness/acp/quirks'
 import { AcpSessions } from '../../src/mms/harness/acp/session'
-import { acpVerificationReply, noticeTailStart } from '../../src/mms/harness/acp/stopReason'
+import { acpVerificationReply, mayBeNoticeReply } from '../../src/mms/harness/acp/stopReason'
 import { UserQuestionService } from '../../src/mms/orchestrator/UserQuestionService'
 import { inProcessAgent } from '../../src/mms/run/testkit/acpAgent'
 import { VERIFICATION_REQUIRED_CODE } from '../../src/shared/harness/verification'
@@ -61,32 +61,26 @@ describe("agy's verification notice sent as its answer", () => {
 })
 
 describe('what a streaming reply shows before it ends', () => {
-  // The reply so far, and how much of it is safe to show: a last line that may still become the notice waits.
+  // A prompt's whole reply so far, and whether it is held: only while it may still be the notice alone.
   it.each([
-    ['', 0],
-    ['Done.', 5],
-    ['Done.\n', 6],
-    ['Done.\n   ', 6],
-    ['Done.\n\u26A0', 6],
-    ['Done.\n\u26A0 Verif', 6],
-    ['Done.\n  \u26A0  Verification Required  ', 6],
-    ['Done.\n\u26A0\uFE0F Verification', 6],
-    ['\u26A0 Verification Required', 0],
-    // Every form the detector reads as the notice is held, with what agy may write after it.
-    ['\u26A0 Verification Required\n', 0],
-    ['\u26A0 Verification Required\n\n  ', 0],
-    ['\u26A0Verification Required', 0],
-    ['\u26A0Verif', 0],
-    ['Done.\n\u26A0Verification Required\n', 6],
-    ['Done.\n\u26A0 VERIFICATION REQUIRED', 6],
-    // Whitespace after the last line break may be followed by the notice; trailing spaces on an answer's line wait too.
-    ['Done.\n\n', 'all'],
-    ['Done.  ', 5],
-    ['Done.\n\u26A0 Verification Required, as agy says', 'all'],
-    ['Done.\n\u26A0 Warning: disk full', 'all'],
-    ['A \u26A0 Verification Required', 'all']
-  ])('%j shows its first %s characters', (text, shown) => {
-    expect(noticeTailStart(text)).toBe(shown === 'all' ? text.length : shown)
+    ['', true],
+    ['\n  ', true],
+    ['\u26A0', true],
+    ['\u26A0\uFE0F', true],
+    ['\u26A0 Verif', true],
+    ['\u26A0Verif', true],
+    ['  \u26A0 Verification Required\n\n', true],
+    ['\u26A0\uFE0F Verification', true],
+    ['\u26A0 VERIFICATION REQUIRED', true],
+    // Any other words make it an answer: shown as it streams, whatever its last line is.
+    ['Done.', false],
+    ['The icon is:\n\u26A0', false],
+    ['Done.\n\u26A0 Verification Required', false],
+    ['\u26A0 Verification Required, as agy says', false],
+    ['\u26A0 Warning: disk full', false],
+    ['\u26A0 Verification  Required', false]
+  ])('%j is held: %s', (reply, held) => {
+    expect(mayBeNoticeReply(reply)).toBe(held)
   })
 })
 
@@ -98,15 +92,15 @@ describe('a reply streamed through the ACP sessions', () => {
   // Antigravity's quirk alone (its other quirks need its model options); its service is tested in antigravityLifecycle.
   const AGY = { ...NO_QUIRKS, verificationNotice: true }
 
-  /** An agent that writes `chunks` and ends the prompt normally. */
-  async function turn(quirks: AcpQuirks, chunks: string[]) {
+  /** An agent that writes `updates` (text, or a raw `session/update`) and ends the prompt with `stopReason`. */
+  async function turn(quirks: AcpQuirks, updates: Array<string | Record<string, unknown>>, stopReason: 'end_turn' | 'max_tokens' = 'end_turn') {
     const agent = inProcessAgent((app) => {
       app
         .onRequest(methods.agent.initialize, () => ({ protocolVersion: PROTOCOL_VERSION, agentCapabilities: {}, authMethods: [] }))
         .onRequest(methods.agent.session.new, () => ({ sessionId: SESSION }) as never)
         .onRequest(methods.agent.session.prompt, async (c) => {
-          for (const text of chunks) await c.client.notify(methods.client.session.update, { sessionId: SESSION, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } } })
-          return { stopReason: 'end_turn' as const }
+          for (const update of updates) await c.client.notify(methods.client.session.update, { sessionId: SESSION, update: typeof update === 'string' ? { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: update } } : update } as never)
+          return { stopReason }
         })
     })
     const sessions = new AcpSessions({
@@ -118,10 +112,34 @@ describe('a reply streamed through the ACP sessions', () => {
     })
     opened.push(sessions)
     const shown: string[] = []
-    const outcome = await sessions.chat({ threadId: 't', instanceId: 'acp:fake', cwd: process.cwd(), model: 'default', prompt: 'hello', onText: (value) => shown.push(value) })
-      .then((text) => ({ text }), (error: unknown) => ({ error: error as { code?: string } }))
-    return { outcome, shown }
+    // What the transcript showed of the reply when each tool started.
+    const atTools: string[] = []
+    const outcome = await sessions.chat({
+      threadId: 't', instanceId: 'acp:fake', cwd: process.cwd(), model: 'default', prompt: 'hello', onText: (value) => shown.push(value),
+      onTool: (event) => { if (event.phase === 'start') atTools.push(shown.at(-1) ?? '') }
+    }).then((text) => ({ text }), (error: unknown) => ({ error: error as { code?: string } }))
+    return { outcome, shown, atTools }
   }
+
+  const toolStart = { sessionUpdate: 'tool_call', toolCallId: 'read-1', title: 'Read file', kind: 'read', status: 'in_progress', rawInput: { path: 'a.txt' } }
+
+  it.each([
+    ['the words before it', ['The icon is:\n', '\u26A0'], 'The icon is:\n\u26A0'],
+    ['a start of the notice alone', ['\u26A0'], '\u26A0']
+  ])('keeps %s when the prompt stops at its token limit', async (_, chunks, kept) => {
+    const { outcome, shown } = await turn(AGY, chunks, 'max_tokens')
+    expect(outcome).toMatchObject({ error: { code: 'acp_incomplete_reply' } })
+    expect(shown.at(-1)).toBe(kept)
+  })
+
+  it.each([
+    ['after words', ['The icon is:\n', '\u26A0'], 'The icon is:\n\u26A0'],
+    ['as all the reply so far', ['\u26A0'], '\u26A0']
+  ])('shows what it wrote before a tool starts, %s', async (_, chunks, before) => {
+    const { outcome, atTools } = await turn(AGY, [...chunks, toolStart, 'Done.'])
+    expect(outcome).toMatchObject({ text: `${before}Done.` })
+    expect(atTools).toEqual([before])
+  })
 
   it.each([
     ['the whole reply, in pieces', ['\u26A0 Verif', 'ication Required']],
