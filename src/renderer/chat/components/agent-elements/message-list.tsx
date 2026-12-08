@@ -3625,7 +3625,7 @@ const AssistantParts = memo(function AssistantParts({
             key={`${msg.id}-error-${i}`}
             title={part.title}
             message={part.message}
-            action={errorAction(part.code)}
+            action={errorAction(part.code, part.verifyUrl)}
             rollback={rollback && offersRollback(part.code) ? rollback : undefined}
             onRetry={
               retry && retryPromptId && retryTitle !== null

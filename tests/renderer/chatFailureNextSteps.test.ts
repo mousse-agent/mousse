@@ -16,6 +16,8 @@ import { useBugReportStore } from '../../src/renderer/stores/bugReportStore'
 import type { TimelineStep } from '../../src/renderer/chat/components/agent-elements/types/timeline'
 import { providerRollbackAction } from '../../src/renderer/lib/providerRollback'
 import type { InstanceSnapshot, RollbackOffer } from '../../src/shared/harness/status'
+import { VERIFICATION_REQUIRED_CODE } from '../../src/shared/harness/verification'
+import { VERIFY_URL } from '../fixtures/agyVerification'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -242,6 +244,35 @@ describe('a failed turn', () => {
     expect(appLimits.title).toMatch(/App limits/)
     act(() => appLimits.click())
     expect(open).toHaveBeenCalledWith('https://chatgpt.com/settings/usage', '_blank', 'noopener,noreferrer')
+  })
+
+  it("an account Google asks to verify offers Google's verify page before Retry, with the link out of the words", () => {
+    const open = vi.fn()
+    vi.stubGlobal('open', open)
+    const words = 'Google asks you to verify your Antigravity account. Open the link to verify, then retry'
+    const refused: ChatMessage[] = [
+      failedThread[0],
+      {
+        id: 's1', role: 'system', timestamp: '2026-12-08T20:02:59.000Z',
+        content: `[${VERIFICATION_REQUIRED_CODE}] ${words}: ${VERIFY_URL}`,
+        error: { code: VERIFICATION_REQUIRED_CODE, message: `${words}: ${VERIFY_URL}`, details: { provider: 'antigravity', status: 403, verifyUrl: VERIFY_URL } }
+      }
+    ]
+    render(shown(refused, vi.fn()))
+    expect(text()).not.toContain('accounts.google.com')
+    expect(host.querySelector('.an-error-text')!.textContent).toBe(`${words}.` + 'Verify account' + 'Retry' + 'Report')
+    const verify = [...host.querySelectorAll('button')].find((each) => each.textContent === 'Verify account')!
+    act(() => verify.click())
+    expect(open).toHaveBeenCalledWith(VERIFY_URL, '_blank', 'noopener,noreferrer')
+  })
+
+  it('offers no Verify account for a link that is not on Google account pages', () => {
+    const refused: ChatMessage[] = [
+      failedThread[0],
+      { id: 's1', role: 'system', timestamp: '2026-12-08T20:02:59.000Z', content: 'x', error: { code: VERIFICATION_REQUIRED_CODE, message: 'Google asks you to verify your Antigravity account. Open the link to verify, then retry: https://evil.example/verify', details: { verifyUrl: 'https://evil.example/verify' } } }
+    ]
+    render(shown(refused, vi.fn()))
+    expect([...host.querySelectorAll('button')].some((each) => each.textContent === 'Verify account')).toBe(false)
   })
 
   it('titles a failure by what refused it', () => {
