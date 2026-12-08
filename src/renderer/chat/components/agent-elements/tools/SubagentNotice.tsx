@@ -3,7 +3,7 @@ import type { MonitorKind } from "../../../../../shared/backgroundWork";
 import type { BackgroundTaskNoticeItem, SubagentNoticeItem } from "../../../../../shared/subagents";
 import type { SettleNoticeItem } from "../../../../../shared/settleNotice";
 import { settleNoticeName, settleNoticeOutcome } from "../../../adapters/settleNotice";
-import { backgroundNoticeName } from "../../../adapters/nativeSubagents";
+import { backgroundNoticeName, type ShownBackgroundItem } from "../../../adapters/nativeSubagents";
 import { monitorNoticeLine, noteNoticeName, noticeItemName, noticeOutcome, wakeNoticeLine, type ShownNoticeItem } from "../../../adapters/subagentNotice";
 import { openSubagentThread } from "../../../../lib/sideThreadActions";
 import { ThreadChip } from "../../../../components/ThreadChip";
@@ -147,7 +147,7 @@ export function SubagentNotice({ items }: { items: readonly SubagentNoticeItem[]
  * agent's own turn reads now. Drawn from the structured payload on the message that opens that turn; a task
  * whose subagent card is in the thread shows there instead.
  */
-export function BackgroundNotice({ items }: { items: readonly BackgroundTaskNoticeItem[] }) {
+export function BackgroundNotice({ items }: { items: readonly ShownBackgroundItem[] }) {
   const shown = items.slice(0, SUBAGENT_NOTICE_ROWS);
   const hidden = items.length - shown.length;
   return (
@@ -157,6 +157,9 @@ export function BackgroundNotice({ items }: { items: readonly BackgroundTaskNoti
           <NoticeMark icon={Terminal} tone="done" />
           <span className="subagent-notice-name">{backgroundNoticeName(item)}</span>
           <span className="subagent-notice-detail">finished</span>
+          {item.repeats != null && item.repeats > 1 && (
+            <span className="subagent-notice-detail" aria-label={`${item.repeats} times`}>{`×${item.repeats}`}</span>
+          )}
         </span>
       ))}
       {hidden > 0 && <span className="subagent-notice-row">and {hidden} more</span>}

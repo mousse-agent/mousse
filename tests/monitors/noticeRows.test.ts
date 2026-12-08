@@ -8,7 +8,8 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import type { UIMessage } from 'ai'
 import { MessageList } from '../../src/renderer/chat/components/agent-elements/message-list'
-import { OpenableNoticeRow } from '../../src/renderer/chat/components/agent-elements/tools/SubagentNotice'
+import { BackgroundNotice, OpenableNoticeRow } from '../../src/renderer/chat/components/agent-elements/tools/SubagentNotice'
+import { collapseBackgroundRepeats } from '../../src/renderer/chat/adapters/nativeSubagents'
 import { SubagentCardsContext } from '../../src/renderer/chat/components/agent-elements/tools/subagent-cards-context'
 import { collapseMonitorRepeats, isMonitorOnlyNotice, monitorNoticeLine } from '../../src/renderer/chat/adapters/subagentNotice'
 import { planWakeNotice } from '../../src/mms/run/delegation/notice'
@@ -157,5 +158,42 @@ describe('commands in a finished turn', () => {
     expect(row).toContain('finished')
     expect(row).toContain('×10')
     expect(row).toContain('aria-label="10 times"')
+  })
+})
+
+describe("the provider's own background commands", () => {
+  const message = (id: string, role: 'user' | 'assistant', parts: unknown[], metadata?: unknown): UIMessage =>
+    ({ id, role, parts, createdAt: '2026-11-20T12:00:00.000Z', metadata }) as unknown as UIMessage
+  const render = (messages: UIMessage[]) =>
+    renderToStaticMarkup(createElement(SubagentCardsContext.Provider, { value: new Map() }, createElement(MessageList, { messages, status: 'ready' })))
+  const watch = (n: number) => ({ taskId: `task-${n}`, description: 'node watch-run.mjs 48122175338' })
+
+  it('identical rows collapse into the last one with a count; different ones stay', () => {
+    const build = { taskId: 'build', description: 'npm run build' }
+    const collapsed = collapseBackgroundRepeats([[watch(1)], null, [watch(2), build], [watch(3)]])
+    expect(collapsed[0]).toEqual([])
+    expect(collapsed[1]).toBeNull()
+    expect(collapsed[2]).toEqual([build])
+    expect(collapsed[3]).toEqual([{ ...watch(3), repeats: 3 }])
+  })
+
+  it('fold behind "Worked for" instead of piling up above the answer', () => {
+    const html = render([
+      message('u1', 'user', [{ type: 'text', text: 'Ship it' }]),
+      message('a1', 'assistant', [{ type: 'tool-Bash', toolCallId: 'c1', state: 'output-available', input: { command: 'node watch-run.mjs' }, output: 'ok' }], { endedAt: Date.parse('2026-11-20T12:10:00.000Z') }),
+      ...[1, 2, 3].map((n) => message(`b${n}`, 'assistant', [], { backgroundNotice: [watch(n)] })),
+      message('a2', 'assistant', [{ type: 'text', text: 'Nightly is green.' }], { endedAt: Date.parse('2026-11-20T12:20:00.000Z') })
+    ])
+    expect(html).toContain('Nightly is green.')
+    expect(html).toContain('Worked for')
+    expect(html).not.toContain('node watch-run.mjs 48122175338')
+  })
+
+  it('opened, the commands read as one row with a count', () => {
+    const row = renderToStaticMarkup(createElement(BackgroundNotice, { items: [{ ...watch(3), repeats: 12 }] }))
+    expect(row).toContain('node watch-run.mjs 48122175338')
+    expect(row).toContain('finished')
+    expect(row).toContain('×12')
+    expect(row).toContain('aria-label="12 times"')
   })
 })

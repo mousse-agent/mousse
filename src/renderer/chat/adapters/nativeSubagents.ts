@@ -168,6 +168,36 @@ export function readBackgroundNotice(message: Pick<UIMessage, 'metadata'> | unde
   return items.length > 0 ? items : null
 }
 
+/** A background task as a row draws it: `repeats` counts identical rows it stands for (`collapseBackgroundRepeats`). */
+export type ShownBackgroundItem = BackgroundTaskNoticeItem & { repeats?: number }
+
+/**
+ * Collapse identical background task rows across a turn's notices (the same command, run and finished ten times) into
+ * one: the last of them, carrying the count. Returns, per notice, the items it still draws (empty: nothing).
+ */
+export function collapseBackgroundRepeats(notices: ReadonlyArray<readonly BackgroundTaskNoticeItem[] | null>): Array<ShownBackgroundItem[] | null> {
+  const counts = new Map<string, number>()
+  const last = new Map<string, string>()
+  notices.forEach((items, index) => {
+    items?.forEach((item, at) => {
+      const name = backgroundNoticeName(item)
+      counts.set(name, (counts.get(name) ?? 0) + 1)
+      last.set(name, `${index}:${at}`)
+    })
+  })
+  return notices.map((items, index) => {
+    if (!items) return null
+    const kept: ShownBackgroundItem[] = []
+    items.forEach((item, at) => {
+      const name = backgroundNoticeName(item)
+      if (last.get(name) !== `${index}:${at}`) return
+      const repeats = counts.get(name) ?? 1
+      kept.push(repeats > 1 ? { ...item, repeats } : item)
+    })
+    return kept
+  })
+}
+
 /** One line for a background task the notice reports: its name, or what it was. */
 export function backgroundNoticeName(item: BackgroundTaskNoticeItem): string {
   return item.description?.replace(/\s+/g, ' ').trim() || 'Background task'
