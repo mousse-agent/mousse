@@ -3,7 +3,7 @@
  * text. The claim: a compact turn declares only `BOT_COMPACT_CORE_TOOLS`, slim, in under 8,500 characters on each lane,
  * and the same bytes whatever the bot's grant (a starter bot, or one holding every power), so a grant change never
  * changes its declared tools; every tool a bot can hold is still a declared tool or in a catalogue group, on either
- * profile; its system text stays under 7,400 characters, and with the tools and the memory protocol under 15,500 in the
+ * profile; its system text stays under 7,450 characters, and with the tools and the memory protocol under 15,500 in the
  * chat and 16,500 in a run; two bots on one model share their tools and the static start of their system text.
  *
  * Inputs: the lane (chat, run) × the grant (starter, every power) × the profile (full, compact) × the bot (its name,
@@ -25,8 +25,8 @@ const THREAD = 'bot-local'
 const CEILING = 8_500
 /** The compact system text's ceiling, and a turn's first request's: system text, declared tools and memory protocol. */
 // The plan's 6,500 was met first; restoring rules a safety review found missing (project threads, permission before
-// hand-off, sign-ins, closing items, files, manual runs) brought the chat lane to about 7,345. Rules are not dropped to fit.
-const SYSTEM_CEILING = 7_400
+// hand-off, sign-ins, closing items, files, manual runs) brought the chat lane to about 7,345, and the MCP-only sign-in rule to about 7,405. Rules are not dropped to fit.
+const SYSTEM_CEILING = 7_450
 const TURN_ONE_CEILING = { chat: 15_500, run: 16_500 } as const
 
 const fixtures: DelegationFixture[] = []
