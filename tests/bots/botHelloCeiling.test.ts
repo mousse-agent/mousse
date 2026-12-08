@@ -6,7 +6,7 @@
  * demand by its tool search. Also: every tool a bot can be listed is core or in exactly one catalogue group, so a bot
  * on Codex or Pi reaches everything a bot on Claude Code does.
  */
-import { createHash } from 'node:crypto'
+import { platformNeutralDigest } from './platformNeutralDigest'
 import { afterEach, describe, expect, it } from 'vitest'
 import { compileBotThread } from '../../src/mms/bots/grants/compile'
 import { botAllowedOf, botInstructions } from '../../src/mms/bots/instructions'
@@ -112,12 +112,12 @@ describe('a bot\'s hello', () => {
   })
 
   // The full prompt profile (every connection's until the compact one is switched on) says hello exactly as before it:
-  // these digests were taken on the default branch before the compact profile existed.
+  // these digests are the default branch's at d65d3f656, platform-neutral (`platformNeutralDigest`).
   it.each([
-    ['chat', '80df09915a30976644a5b904b513c923ec8febc4ec9df03384f7f346aed82e8e'],
-    ['run', '5e9f03f6c27a587f5b2ddfff98e0bb1aadad853426c36584406172fb5acd0806']
+    ['chat', 'ac892a565a75586e843e554aa6537428a57ee4e790cd8fb2adbba476d858b91c'],
+    ['run', 'eb13155db43fae58e65434760ca16414865de2b379450e2f043a3bc4f375293e']
   ] as const)('with the full prompt profile, the %s lane on Codex and Pi says exactly what it did', (lane, digest) => {
     const { listed, system } = hello(lane, 'use_tool')
-    expect(createHash('sha256').update(JSON.stringify([system, listed])).digest('hex')).toBe(digest)
+    expect(platformNeutralDigest([system, listed])).toBe(digest)
   })
 })

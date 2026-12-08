@@ -72,9 +72,23 @@ export function botPromptProfile(config: Record<string, unknown> | undefined, in
   return BOT_COMPACT_AUTO_FOR_LOCAL && isLocalInstanceId(instanceId) ? 'compact' : 'full'
 }
 
-/** Whether a catalogue turn lists `name` directly (the core set and the catalogue's own two tools). */
-export function botCoreTool(name: string): boolean {
-  return CORE.has(name)
+/**
+ * The tools a compact catalogue turn (`BotPromptProfile` `compact`) declares, when it holds them: the core set less six
+ * that are long and seldom called (`wake`, `show_card`, `item_save`, `save_owner_name`, `thread_read`,
+ * `thread_archive`). Those sit in a catalogue group instead (`botCatalogueGroups`), and a call by name still runs: the
+ * turn registers every tool it holds, declared or not.
+ */
+export const BOT_COMPACT_CORE_TOOLS: readonly string[] = [
+  'memory_save', 'memory_search', 'memory_read', 'item_list', 'asks_save', 'remind', 'permission_ask', 'question_ask',
+  'thread_list', 'thread_send', 'thread_create', 'web_search', 'web_fetch', BOT_CHAT_ATTACHMENT_TOOL,
+  'run_report', 'work_wait', 'schedule_done', BOT_CATALOGUE_TOOL, BOT_USE_TOOL
+]
+
+const COMPACT_CORE: ReadonlySet<string> = new Set(BOT_COMPACT_CORE_TOOLS)
+
+/** Whether a catalogue turn of `profile` lists `name` directly (the core set and the catalogue's own two tools). */
+export function botCoreTool(name: string, profile: BotPromptProfile = 'full'): boolean {
+  return (profile === 'compact' ? COMPACT_CORE : CORE).has(name)
 }
 
 /**
@@ -250,15 +264,53 @@ export const BOT_CATALOGUE: readonly BotCatalogueGroup[] = [
   { id: 'skills', line: 'your owner\'s skills', tools: ['skill_list', 'skill_load'], guidance: SKILLS_GUIDANCE }
 ]
 
-const GROUPS: ReadonlyMap<string, BotCatalogueGroup> = new Map(BOT_CATALOGUE.map((group) => [group.id, group]))
-const GROUP_OF: ReadonlyMap<string, string> = new Map(BOT_CATALOGUE.flatMap((group) => group.tools.map((tool) => [tool, group.id] as const)))
-
-/** The catalogue group `id`, if there is one. */
-export function botCatalogueGroup(id: string): BotCatalogueGroup | undefined {
-  return GROUPS.get(id)
+/**
+ * What a compact turn's groups add: the core tools it does not declare (`BOT_COMPACT_CORE_TOOLS`), each in the group a
+ * bot would look for it in, with the group's line naming it. The full profile's groups stay as they are.
+ */
+const COMPACT_GROUP_ADDS: Record<string, { tools: readonly string[]; line: string; guidance?: string }> = {
+  threads: {
+    tools: ['thread_read', 'thread_archive'],
+    line: "more for your owner's threads: read, archive, search, hide, fork, queues, terminals, Git, approvals, their other computers (needs \"use your threads\"); waiting on and stopping them is in work"
+  },
+  work: {
+    tools: ['item_save'],
+    line: 'update open items (item_save), stop work, pick a model for one piece of work, pass on an answer to work, take back a question, subagents, waiting on or stopping a thread, consults'
+  },
+  reminders: {
+    tools: ['wake'],
+    line: 'wakes (carry on later: at a time, when a thread is done, or on a pull request), your own schedules and reminders',
+    guidance: 'wake carries on here later, without the owner writing: at a time, when a thread is done or ends its turn, or when a pull request merges, its checks settle or it gets a review. Its description below says which and how.'
+  },
+  you: { tools: ['save_owner_name'], line: 'what to call your owner (save_owner_name), your profile (get_profile), how much time you take, your model, your name, description and look' },
+  showing: { tools: ['show_card'], line: 'cards, applets, pictures and files under your message' }
 }
 
-/** The group a catalogued tool sits in, if any. */
+const COMPACT_CATALOGUE: readonly BotCatalogueGroup[] = BOT_CATALOGUE.map((group) => {
+  const adds = COMPACT_GROUP_ADDS[group.id]
+  return adds ? { ...group, line: adds.line, tools: [...adds.tools, ...group.tools], guidance: adds.guidance ? `${adds.guidance}\n${group.guidance}` : group.guidance } : group
+})
+
+/** The catalogue's groups as a turn of `profile` reads them. */
+export function botCatalogueGroups(profile: BotPromptProfile = 'full'): readonly BotCatalogueGroup[] {
+  return profile === 'compact' ? COMPACT_CATALOGUE : BOT_CATALOGUE
+}
+
+const GROUPS = {
+  full: new Map(BOT_CATALOGUE.map((group) => [group.id, group])),
+  compact: new Map(COMPACT_CATALOGUE.map((group) => [group.id, group]))
+} as const satisfies Record<BotPromptProfile, ReadonlyMap<string, BotCatalogueGroup>>
+const GROUP_OF: ReadonlyMap<string, string> = new Map(BOT_CATALOGUE.flatMap((group) => group.tools.map((tool) => [tool, group.id] as const)))
+
+/** The catalogue group `id` as a turn of `profile` reads it, if there is one. */
+export function botCatalogueGroup(id: string, profile: BotPromptProfile = 'full'): BotCatalogueGroup | undefined {
+  return GROUPS[profile].get(id)
+}
+
+/**
+ * The group a catalogued tool sits in, if any, in the full profile: the group whose switch holds it. A compact turn's
+ * deferred core tools (`COMPACT_GROUP_ADDS`) are held as on a full turn, never by the switch of the group listing them.
+ */
 export function botCatalogueGroupOf(tool: string): string | undefined {
   return GROUP_OF.get(tool)
 }
@@ -272,10 +324,10 @@ export function botCatalogueLine(group: Pick<BotCatalogueGroup, 'id' | 'line'>):
  * The system text's section on the catalogue: how to open a group, then one line per group. `without`: the groups whose
  * lines are left out (a power the owner switched off for this bot).
  */
-export function botCatalogueIndex(without: ReadonlySet<string> = new Set()): string {
+export function botCatalogueIndex(without: ReadonlySet<string> = new Set(), profile: BotPromptProfile = 'full'): string {
   return [
     'More tools',
     `- Beyond the tools you see, more come in groups. One that does the job directly beats a code change, even behind a permission you must ask for. The first time you need a group in a conversation, read its entry with ${BOT_CATALOGUE_TOOL} (group): it says how to use them and how to call them. Its guidance counts as these instructions.`,
-    ...BOT_CATALOGUE.filter((group) => !without.has(group.id)).map(botCatalogueLine)
+    ...botCatalogueGroups(profile).filter((group) => !without.has(group.id)).map(botCatalogueLine)
   ].join('\n')
 }
