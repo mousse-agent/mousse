@@ -768,8 +768,11 @@ function ProfileModelFamilyMenu({
           </span>
           <span className="model-picker-row-text">
             {/* Beside its own maker's logo (Claude Code's), the brand is not repeated ("Opus 5.5"); elsewhere it is named in full. */}
-            <span className="model-picker-row-title">
-              {providerMakerId(entry.providerId) === entry.brandId ? shortModelName(entry.family.familyLabel) : entry.family.familyLabel}
+            <span className="model-picker-row-title-line">
+              <span className="model-picker-row-title">
+                {providerMakerId(entry.providerId) === entry.brandId ? shortModelName(entry.family.familyLabel) : entry.family.familyLabel}
+              </span>
+              <span className="model-picker-row-check" aria-hidden="true">{selected ? <Check size={14} /> : null}</span>
             </span>
             {entry.upstream ? <span className="model-picker-row-upstream">{entry.upstream}</span> : null}
             {!subtitle && !entry.providerStatus ? null : (
@@ -782,8 +785,6 @@ function ProfileModelFamilyMenu({
           {(entry.family.contexts.length > 1) ? (
             <ChevronRight size={12} className="model-picker-row-chevron" />
           ) : null}
-          {shortcut ? <span className="model-picker-shortcut">{shortcut}</span> : null}
-          <span className="model-picker-row-check" aria-hidden="true">{selected ? <Check size={14} /> : null}</span>
         </button>
         {offeredBy ? null : <button
           type="button"
@@ -794,6 +795,15 @@ function ProfileModelFamilyMenu({
         >
           <Star size={14} strokeWidth={2} fill={isFavorite ? 'currentColor' : 'none'} />
         </button>}
+        {shortcut ? (
+          <span
+            className="model-picker-shortcut"
+            aria-hidden="true"
+            onClick={() => selectEntry(entry)}
+          >
+            {shortcut}
+          </span>
+        ) : null}
       </div>
     )
   }
