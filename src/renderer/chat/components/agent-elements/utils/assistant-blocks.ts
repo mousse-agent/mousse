@@ -558,6 +558,25 @@ export function foldTurnWork(rows: FoldRow[]): boolean[] {
   return folded;
 }
 
+/**
+ * The runs of a turn's wake-up notice rows that read as next to each other: nothing in view between them, only rows
+ * that draw nothing or that a closed fold hides (the work each wake-up started). Each run lists its row indices in
+ * order; a wake-up with nothing to join is a run of one.
+ */
+export function wakeNoticeRuns(isWake: readonly boolean[], hidden: readonly boolean[]): number[][] {
+  const runs: number[][] = [];
+  let current: number[] | null = null;
+  isWake.forEach((wake, index) => {
+    if (wake) {
+      if (current) current.push(index);
+      else runs.push((current = [index]));
+    } else if (!hidden[index]) {
+      current = null;
+    }
+  });
+  return runs;
+}
+
 /** Time the agent waited on the person (an approval, a question, a secret); `to` is null while it still waits. */
 export type WaitSpan = { from: number; to: number | null };
 
