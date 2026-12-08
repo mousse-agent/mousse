@@ -25,11 +25,13 @@ export function agyLastError(appData: string, sessionId: string): string | undef
   try {
     database = new DatabaseSync(join(appData, 'conversations', `${sessionId}.db`), { readOnly: true })
     database.exec('PRAGMA busy_timeout = 100')
-    // The last step's type and size first; its payload is loaded only for an error step of a bounded size.
-    const last = database.prepare('SELECT idx, step_type AS type, length(step_payload) AS size FROM steps ORDER BY idx DESC LIMIT 1').get() as { idx?: unknown; type?: unknown; size?: unknown } | undefined
-    if (last?.type !== ERROR_STEP_TYPE || typeof last.size !== 'number' || last.size > MAX_PAYLOAD_BYTES) return undefined
-    const row = database.prepare('SELECT step_payload AS payload FROM steps WHERE idx = ?').get(last.idx as number) as { payload?: unknown } | undefined
-    return row?.payload instanceof Uint8Array ? Buffer.from(row.payload).toString('utf8') : undefined
+    // One statement, so the step whose size is checked is the one read: its payload is loaded only for an error step of
+    // a bounded size, whatever agy writes meanwhile.
+    const row = database.prepare(`SELECT step_type AS type,
+      CASE WHEN step_type = ? AND length(step_payload) <= ? THEN step_payload END AS payload
+      FROM steps ORDER BY idx DESC LIMIT 1`).get(ERROR_STEP_TYPE, MAX_PAYLOAD_BYTES) as { type?: unknown; payload?: unknown } | undefined
+    if (row?.type !== ERROR_STEP_TYPE || !(row.payload instanceof Uint8Array)) return undefined
+    return Buffer.from(row.payload).toString('utf8')
   } catch {
     return undefined
   } finally {
