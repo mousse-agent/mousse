@@ -9,6 +9,7 @@ import { parseQualifiedId } from '../../shared/threadRef'
 import { validateAppletAppearance } from '../../shared/appletAppearance'
 import { AppletRuntimeManager, AppletSlotsBusyError } from './AppletRuntimeManager'
 import { logWarn } from '../../mms/log/diag'
+import { knownAppError } from '../../shared/errors'
 
 type Register = (channel:string, handler:(event:IpcMainInvokeEvent, input:unknown)=>unknown)=>void
 /** A running applet: what it is, and `readOnly` when its state is not saved (another computer's bot, shown from the copy). */
@@ -61,6 +62,19 @@ export function registerAppletIpc(register:Register, gui:GuiMmsController, allow
     if(opened?.bundle?.appletId!==id.appletId||opened.bundle.revisionId!==id.revisionId)throw new Error('Applet unavailable.')
     return{bundle:opened.bundle,state:opened.state,...(opened.readOnly?{readOnly:true as const}:{})}
   }
+  /**
+   * A read for an applet of another computer (its thread's, or its bot's) that got no answer in time fails as that
+   * computer not answering (`computer_slow`), which the card can retry; any other failure is passed on as it is.
+   */
+  const remoteRead=async<T,>(id:AppletIdentity,read:()=>Promise<T>):Promise<T>=>{
+    try{return await read()}
+    catch(error){
+      const node=parseQualifiedId(id.bot?id.bot.botId:id.threadId)?.node
+      if(node&&error instanceof Error&&error.message.startsWith('Request timeout: '))
+        throw knownAppError({code:'computer_slow',message:"The applet's computer didn't answer in time.",details:{node}},{category:'timeout',retryable:true})
+      throw error
+    }
+  }
   const threadParams=(id:AppletIdentity)=>({threadId:id.threadId,appletId:id.appletId,revisionId:id.revisionId})
   function owner(event:IpcMainInvokeEvent):Owner {
     const win=allowedWindows().find(candidate=>candidate&&!candidate.isDestroyed()&&candidate.webContents===event.sender)
@@ -107,13 +121,13 @@ export function registerAppletIpc(register:Register, gui:GuiMmsController, allow
     return value
   }
   const ownProfile = (own:Owner) => own.profileId
-  register('applets:get',async(event,input)=>{const own=owner(event);const{bundle}=await load(own,identity(object(input)));if(owners.get(event.sender.id)!==own)throw new Error('Profile changed.');return bundle})
+  register('applets:get',async(event,input)=>{const own=owner(event),id=identity(object(input));const{bundle}=await remoteRead(id,()=>load(own,id));if(owners.get(event.sender.id)!==own)throw new Error('Profile changed.');return bundle})
   register('applets:mount',async(event,input)=>{
     const own=owner(event),raw=object(input),id=identity(raw),appearance=raw.appearance===undefined?undefined:validateAppletAppearance(raw.appearance)
-    const loaded=await load(own,id)
+    const loaded=await remoteRead(id,()=>load(own,id))
     if(loaded.bundle.sourceHash!==raw.sourceHash)throw new Error('Applet source changed. Reload the thread.')
     // Another computer's bot's applet came with its state; a thread's is read here.
-    const state=id.bot?loaded.state:(await gui.request<{state:unknown}>('applets.state.get',{...threadParams(id),profileId:own.profileId})).state
+    const state=id.bot?loaded.state:(await remoteRead(id,()=>gui.request<{state:unknown}>('applets.state.get',{...threadParams(id),profileId:own.profileId}))).state
     if(owners.get(event.sender.id)!==own||gui.getWindowBindingForSender(event.sender.id)?.profileId!==own.profileId||gui.getWindowBindingForSender(event.sender.id)?.epoch!==own.epoch)throw new Error('Profile changed while opening applet.')
     const runtimeId=randomUUID();own.entries.set(runtimeId,{...id,...(loaded.readOnly?{readOnly:true as const}:{})})
     const host=raw.host==='panel'?'panel':'transcript'

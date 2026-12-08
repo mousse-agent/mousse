@@ -58,8 +58,8 @@ export function useAppletRuntime(preview: RefObject<HTMLDivElement | null>, opti
   const runtime = useRef<string | null>(null)
   const webview = useRef<HTMLWebViewElement | null>(null)
   const [src, setSrc] = useState<string | null>(null)
-  // `preview`: the page itself failed to load or stopped, as opposed to an error the host set (`setError`).
-  const [failure, setFailure] = useState<{ message: string; retry?: () => void; preview?: true } | null>(null)
+  // The page failed to load or stopped, and how to load it again when that can help.
+  const [failure, setFailure] = useState<{ message: string; retry?: () => void } | null>(null)
   const [ready, setReady] = useState(false)
   // Shown from the copy kept here while the bot's computer is away: what changes in it is not saved.
   const [readOnly, setReadOnly] = useState(false)
@@ -169,7 +169,7 @@ export function useAppletRuntime(preview: RefObject<HTMLDivElement | null>, opti
               ? `Couldn't reach ${name} to load this applet.`
               : "Couldn't reach the applet's computer."
           }
-          setFailure({ message, preview: true, ...(canRetryLoad ? { retry: retryLoad } : {}) })
+          setFailure({ message, ...(canRetryLoad ? { retry: retryLoad } : {}) })
         }
       } finally {
         mounting = false
@@ -219,7 +219,7 @@ export function useAppletRuntime(preview: RefObject<HTMLDivElement | null>, opti
       }
       if (event.type === 'error') {
         failed = true
-        setFailure({ message: event.message || 'Applet stopped.', preview: true })
+        setFailure({ message: event.message || 'Applet stopped.' })
         remove()
         return
       }
@@ -278,10 +278,8 @@ export function useAppletRuntime(preview: RefObject<HTMLDivElement | null>, opti
 
   return {
     runtime, webview, src, ready, height, conversationInput, setConversationInput, readOnly,
+    /** The page's own failure: it goes when the page starts again. */
     error: failure?.message ?? null,
-    retryLoad: failure?.retry,
-    /** The error is the page's own: it belongs with the preview, and goes when the preview starts again. */
-    previewFailed: failure?.preview === true,
-    setError: (message: string | null) => setFailure(message ? { message } : null)
+    retryLoad: failure?.retry
   }
 }
