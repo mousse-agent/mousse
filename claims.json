@@ -91,19 +91,6 @@
       "expiresAt": "2026-12-08T23:16:38.430Z"
     },
     {
-      "task": "fix/verify-inline-images",
-      "session": "animatrix-k-45928e",
-      "machine": "animatrix-k",
-      "branch": "fix/verify-inline-images",
-      "paths": [
-        "src/renderer/lib/imageFit.ts",
-        "src/renderer/lib/imageFitWorker.ts",
-        "src/renderer/lib/imageIntegrity.ts"
-      ],
-      "claimedAt": "2026-12-08T20:57:51.787Z",
-      "expiresAt": "2026-12-08T22:57:51.787Z"
-    },
-    {
       "task": "pr-camo-images",
       "session": "animatrix-k-8ff453",
       "machine": "animatrix-k",
