@@ -14,17 +14,6 @@
       "expiresAt": "2026-12-08T23:16:31.811Z"
     },
     {
-      "task": "fix/browser-observation-collect-and-find",
-      "session": "animatrix-k-08434d",
-      "machine": "animatrix-k",
-      "branch": "fix/browser-observation-collect-and-find",
-      "paths": [
-        "src/browser-worker/observation/collect.ts"
-      ],
-      "claimedAt": "2026-12-08T21:16:35.250Z",
-      "expiresAt": "2026-12-08T23:16:35.250Z"
-    },
-    {
       "task": "fix/browser-session-fencing-and-parity",
       "session": "animatrix-k-08434d",
       "machine": "animatrix-k",
