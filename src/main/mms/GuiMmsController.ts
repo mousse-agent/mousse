@@ -202,7 +202,8 @@ export interface GuiMmsControllerOptions {
 
 /** The systemd user unit, as the app sees it when no service runs (`startup/linuxSystemd.ts`). */
 export interface SystemdService {
-  runsHome(homeDir: string): Promise<boolean>
+  /** Read at once (a small file), so a start with no unit goes on to its own service without waiting. */
+  runsHome(homeDir: string): boolean
   start(): Promise<{ ok: boolean; detail?: string }>
 }
 
@@ -1579,8 +1580,11 @@ export class GuiMmsController extends EventEmitter {
 
     this.assertMayConnect()
     this.setState('starting_daemon')
-    const viaUnit = await this.startThroughSystemd()
-    if (viaUnit) return viaUnit
+    const unit = this.unitForHome()
+    if (unit) {
+      const viaUnit = await this.startThroughSystemd(unit)
+      if (viaUnit) return viaUnit
+    }
     const child = await this.spawnDaemon()
     const record = await this.waitForSpawnedDaemon(child)
     if (!record) {
@@ -1592,16 +1596,23 @@ export class GuiMmsController extends EventEmitter {
     return record
   }
 
+  /** The systemd user unit, when it runs this home's service (Linux). */
+  private unitForHome(): SystemdService | undefined {
+    const unit = this.systemdService
+    try {
+      return unit?.runsHome(this.homeDir) ? unit : undefined
+    } catch {
+      return undefined
+    }
+  }
+
   /**
    * Linux: when the systemd user unit runs this home, the service starts through it. Started by this app instead, it
    * would run with this app's environment (an app relaunched by an update may have lost some of the desktop's
    * variables, and with them the keyring that opens the network key) while the unit, which systemd starts too, fails
    * on the home being taken. Undefined when there is no such unit, or `systemctl` refused: this app starts it.
    */
-  private async startThroughSystemd(): Promise<MmsRuntimeRecord | undefined> {
-    const unit = this.systemdService
-    if (!unit || !(await unit.runsHome(this.homeDir).catch(() => false))) return undefined
-    this.assertMayConnect()
+  private async startThroughSystemd(unit: SystemdService): Promise<MmsRuntimeRecord | undefined> {
     const started = await unit.start()
     this.log('service.systemd-start', { ok: started.ok, ...(started.detail ? { detail: started.detail } : {}) })
     if (!started.ok) return undefined

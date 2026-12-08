@@ -178,15 +178,15 @@ describe('whether the installed unit runs a home', () => {
     { row: 'the same home written another way', installed: '/home/a/.mousse/', asked: '/home/a/./.mousse', runs: true },
     { row: 'a home with a space (quoted in the unit)', installed: '/home/a/My Mousse', asked: '/home/a/My Mousse', runs: true },
     { row: 'another home', installed: '/home/a/.mousse', asked: '/tmp/mousse-test-home', runs: false }
-  ])('$row → $runs', async ({ installed, asked, runs }) => {
+  ])('$row → $runs', ({ installed, asked, runs }) => {
     install(buildSystemdUnitContent('/home/a/.local/bin/mousse-cli', installed))
-    expect(await systemdUnitRunsHome(asked, userHome)).toBe(runs)
+    expect(systemdUnitRunsHome(asked, userHome)).toBe(runs)
   })
 
-  it('no unit, or one without MOUSSE_HOME, runs no home', async () => {
-    expect(await systemdUnitRunsHome('/home/a/.mousse', userHome)).toBe(false)
+  it('no unit, or one without MOUSSE_HOME, runs no home', () => {
+    expect(systemdUnitRunsHome('/home/a/.mousse', userHome)).toBe(false)
     install('[Service]\nExecStart=/usr/bin/true\n')
-    expect(await systemdUnitRunsHome('/home/a/.mousse', userHome)).toBe(false)
+    expect(systemdUnitRunsHome('/home/a/.mousse', userHome)).toBe(false)
   })
 
   it('starting the unit first lets one that failed too often start again', async () => {

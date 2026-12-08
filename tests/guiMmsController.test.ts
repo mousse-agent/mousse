@@ -248,7 +248,7 @@ describe('GuiMmsController lifecycle', () => {
       const cold = mkdtempSync(join(tmpdir(), 'mousse-gui-unit-'))
       const unitService: Array<{ mms: MousseMainService; server: MmsProtocolServer }> = []
       const unit = {
-        runsHome: vi.fn(async () => true),
+        runsHome: vi.fn(() => true),
         // As systemd does: the unit's own service starts for that home and publishes its readiness.
         start: vi.fn(async () => {
           const service = await MousseMainService.create({ homeDir: cold, headless: true, ownerKind: 'daemon' })
@@ -284,7 +284,7 @@ describe('GuiMmsController lifecycle', () => {
       { row: 'systemctl refuses', runs: true, ok: false, started: 1 }
     ])('$row: the app starts its own service', async ({ runs, ok, started }) => {
       const cold = mkdtempSync(join(tmpdir(), 'mousse-gui-unit-'))
-      const unit = { runsHome: vi.fn(async () => runs), start: vi.fn(async () => ({ ok, detail: 'Unit mousse-mms.service not found.' })) }
+      const unit = { runsHome: vi.fn(() => runs), start: vi.fn(async () => ({ ok, detail: 'Unit mousse-mms.service not found.' })) }
       const gui = new GuiMmsController({ homeDir: cold, systemdService: unit, maxReconnectAttempts: 0, requestTimeoutMs: 5_000 })
       const spawn = vi.spyOn(gui as unknown as Internals, 'spawnDaemon').mockRejectedValue(new Error('spawned'))
       try {

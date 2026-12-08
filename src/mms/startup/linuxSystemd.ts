@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -155,10 +156,10 @@ export async function installLinuxSystemdStartup(
  * Whether the installed user unit runs the service of `homeDir`: its `Environment=` names that home, as
  * `buildSystemdUnitContent` writes it. `userHome` is where `systemctl --user` reads the unit from.
  */
-export async function systemdUnitRunsHome(homeDir: string, userHome: string = os.homedir()): Promise<boolean> {
+export function systemdUnitRunsHome(homeDir: string, userHome: string = os.homedir()): boolean {
   let text: string
   try {
-    text = await fs.readFile(getSystemdUnitPath(userHome), 'utf8')
+    text = readFileSync(getSystemdUnitPath(userHome), 'utf8')
   } catch {
     return false
   }
