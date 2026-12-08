@@ -1803,8 +1803,11 @@ export class AcpSessions {
     // It is shown once the prompt ends as an answer, or as soon as the line becomes anything else.
     const holdsNotice = this.options.quirks.verificationNotice === true
     let shownText = ''
+    // Where each chunk of the reply's last line started: a steer's prompt may write its notice straight after the
+    // earlier prompt's words, on their line (`noticeTailStart`).
+    let chunkStarts: number[] = []
     const showText = (all = false): void => {
-      const visible = all || !holdsNotice ? text : text.slice(0, noticeTailStart(text))
+      const visible = all || !holdsNotice ? text : text.slice(0, noticeTailStart(text, chunkStarts))
       if (visible.length <= shownText.length) return
       shownText = visible
       input.onText(visible)
@@ -1814,10 +1817,17 @@ export class AcpSessions {
     let promptTextStart = 0
     const appendTextSeparator = (): void => {
       if (!text) return
+      // A held tail no one has seen may already be the next prompt's words: a steer's prompt can write before Mousse
+      // learns the earlier prompt answered. It goes after the separator, as the next prompt's reply, never shown here.
+      const held = holdsNotice ? noticeTailStart(text, chunkStarts) : text.length
+      const tail = held >= shownText.length && text.slice(held).trim() ? text.slice(held) : ''
+      if (tail) text = text.slice(0, held)
       showText(true)
       input.onTextSeparator?.(text.length, '\n\n')
       text += '\n\n'
       promptTextStart = text.length
+      chunkStarts = tail ? [text.length] : []
+      text += tail
     }
     let turnUsage: AcpTurnUsage | undefined
     interface TrackedTool {
@@ -1928,6 +1938,12 @@ export class AcpSessions {
         const chunk = textContent.text ?? ''
         if (chunk) for (const sub of launchedSubagents.values()) sub.sawTextInStep = true
         if (chunk.length > 0) {
+          if (holdsNotice) {
+            chunkStarts.push(text.length)
+            // Only the starts on the reply's last line with words can begin its notice.
+            const lineStart = text.lastIndexOf('\n', text.trimEnd().length - 1) + 1
+            chunkStarts = chunkStarts.filter((at) => at >= lineStart)
+          }
           text += chunk
           showText()
         }
