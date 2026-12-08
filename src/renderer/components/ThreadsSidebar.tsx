@@ -1134,6 +1134,9 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
   const groupByStatus = feedByStatus && !filterArchived
   // A thread being renamed stays in the section it was in, so its row (and the text typed into it) is not remounted.
   const heldRenameId = renaming?.type === 'thread' && !renaming.inNeedsMe ? renaming.id : null
+  // The open thread stays in its section too: a send from it does not fold it away into a closed Working section.
+  // It moves once another thread is opened.
+  const heldOpenId = openSubagentParentId ?? activeThreadId
   const lastWorkingIds = useRef<ReadonlySet<string>>(new Set())
   const { feedRows, workingRows } = useMemo(() => {
     const waiting = new Set(showNeedsMe ? needsMe.map((thread) => thread.id) : [])
@@ -1152,11 +1155,12 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
     for (const thread of listed) {
       const activity = rolledUp[thread.id] ?? threadActivity[thread.id]
       const shown = activity === 'awaiting_input' && supervisedWaits.has(thread.id) ? 'processing' : activity
-      const atWork = thread.id === heldRenameId ? lastWorkingIds.current.has(thread.id) : threadAttention(shown) === 'working'
+      const held = thread.id === heldRenameId || thread.id === heldOpenId
+      const atWork = held ? lastWorkingIds.current.has(thread.id) : threadAttention(shown) === 'working'
       ;(atWork ? working : idle).push(thread)
     }
     return { feedRows: withUnsentChats(idle, unsentChats), workingRows: working }
-  }, [feedThreads, needsMe, showNeedsMe, filterArchived, unsentChats, groupByStatus, rolledUpActivity, threadActivity, supervisedWaits, threads, heldRenameId])
+  }, [feedThreads, needsMe, showNeedsMe, filterArchived, unsentChats, groupByStatus, rolledUpActivity, threadActivity, supervisedWaits, threads, heldRenameId, heldOpenId])
   useEffect(() => {
     lastWorkingIds.current = new Set(workingRows.map((thread) => thread.id))
   }, [workingRows])

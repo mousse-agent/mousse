@@ -172,6 +172,17 @@ describe('Group by status', () => {
     expect(input()?.value).toBe('Build the installer')
   })
 
+  it('keeps the open thread in the list while it starts work, and folds it away once another thread is opened', async () => {
+    await show({ byStatus: true })
+    act(() => useAppStore.setState({ activeThreadId: 'fix' }))
+    act(() => useAppStore.setState({ threadActivity: { ...activity, fix: 'processing' } }))
+    expect(titles(feedList())).toEqual(['Fix', 'Docs'])
+    expect(workingToggle().textContent).toBe('Working · 3')
+    act(() => useAppStore.setState({ activeThreadId: 'docs' }))
+    expect(titles(feedList())).toEqual(['Docs'])
+    expect(workingToggle().textContent).toBe('Working · 4')
+  })
+
   it('shows no Working section when nothing works, and lists every thread as before while it is off', async () => {
     await show({ byStatus: true, activity: { fix: 'completed' } })
     expect(working()).toBeNull()
