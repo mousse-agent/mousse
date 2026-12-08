@@ -307,6 +307,49 @@ describe('the shared agy sign-in', () => {
     expect(requests).toEqual([methods.agent.initialize, methods.agent.session.new])
   })
 
+  // agy 1.5.26 writes `id_token_email` beside the token of a home that keeps its sign-in in a file; the values here are made up.
+  const tokenFile = (appData: string, email: unknown) => {
+    mkdirSync(appData, { recursive: true })
+    writeFileSync(join(appData, 'antigravity-oauth-token'), JSON.stringify({ token: { access_token: 'ya29.fake', refresh_token: 'fake' }, auth_method: 'oauth', id_token_email: email }))
+  }
+
+  it.each([
+    ['its email', 'second@example.test', { state: 'signed_in', account: { label: 'second@example.test' } }],
+    ['something other than an email', 'not an email', { state: 'signed_in' }],
+    ['no email at all', undefined, { state: 'signed_in' }]
+  ])("shows an added entry's account from the sign-in file in its home: %s", async (_name, email, reading) => {
+    const dir = mkdtempSync(join(tmpdir(), 'mousse-agy-email-'))
+    homes.push(dir)
+    const agy = join(dir, 'agy.exe')
+    writeFileSync(agy, 'agy')
+    const stateDir = join(dir, 'harness', 'antigravity_antigravity-2')
+    const home = join(stateDir, 'home')
+    mkdirSync(stateDir, { recursive: true })
+    writeFileSync(join(stateDir, 'settings.json'), JSON.stringify({ nativeSignedIn: true, homeSignIn: true, models: [{ id: 'account-model', label: 'Account Model' }] }))
+    tokenFile(join(home, 'gemini-home', 'antigravity-acp'), email)
+    const driver = antigravityDriver({ builtIn: () => { throw new Error('an added entry never runs on the first entry\'s service') } })
+    const config = { home: 'private' as const, binaryPath: agy }
+    const runtime = driver.create({
+      instanceId: 'antigravity:antigravity-2', builtIn: false, stateDir, profileHome: dir, installationHome: dir,
+      config, env: { home }, questions: new UserQuestionService(),
+      findBinary: () => agy, changed: () => {}, signedOut: () => false, saveLaunch: async () => {}
+    } as unknown as DriverContext)
+    const auth = await runtime.auth({ force: false })
+    expect(auth).toEqual(expect.objectContaining(reading))
+    if (!('account' in reading)) expect(auth.account).toBeUndefined()
+    // Nothing of the token is passed on.
+    expect(JSON.stringify(auth)).not.toContain('ya29')
+    await runtime.stop()
+  })
+
+  it('shows no email for the first entry, whose sign-in is in the keyring, even with an older sign-in file in its home', async () => {
+    const { driver, home, paths } = setup({ manual: 'agy', settings: { nativeSignedIn: true, models: [{ id: 'account-model', label: 'Account Model' }] } })
+    tokenFile(join(home, 'providers', 'antigravity', 'gemini-home', 'antigravity-acp'), 'older@example.test')
+    const auth = await runtimeOf(driver, () => paths.manualAgy).auth({ force: false })
+    expect(auth.state).toBe('signed_in')
+    expect(auth.account).toBeUndefined()
+  })
+
   it('stays signed out when agy asks for a sign-in, and starts no Google flow', async () => {
     const { driver, requests, paths } = setup({ userAgy: '1.5.13', signedOut: true })
     const runtime = runtimeOf(driver, () => paths.userAgy)
