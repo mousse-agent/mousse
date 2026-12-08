@@ -201,6 +201,23 @@ export function parseBlobPaths(value: string | null | undefined): BlobPath[] {
 }
 
 /**
+ * The image whose `data` at `path` holds `text`, repaired (`repairedImageDataUrl`): only image data, an object with a
+ * string `mimeType` beside it, as `encodeRow` tells image data apart. Undefined when it is not such an image.
+ */
+function repairedImageAt(root: Skeleton, path: BlobKey[], text: string): Skeleton | undefined {
+  if (path[path.length - 1] !== 'data') return undefined
+  let parent: Skeleton | undefined = root
+  for (const key of path.slice(0, -1)) {
+    if (Array.isArray(parent)) parent = parent[key as number]
+    else if (isObject(parent)) parent = parent[key as string]
+    else return undefined
+  }
+  if (!isObject(parent) || typeof parent.mimeType !== 'string') return undefined
+  const repaired = repairedImageDataUrl(text)
+  return repaired ? { ...parent, data: repaired.data, mimeType: repaired.mimeType } : undefined
+}
+
+/**
  * A row's payload with its blobs put back. A blob that is missing or damaged becomes its placeholder
  * (`missingPlaceholder`) and is reported, so the thread still opens.
  *
@@ -220,11 +237,13 @@ export function hydratePayload(dir: string, payload: string, blobPathsJson: stri
       }
       continue
     }
-    const read = readBlob(dir, ref)
-    if (read === undefined) missing.push(ref)
-    // An image an older phone build sent as a `data:` URL was kept as text; it reads back as the base64 it holds.
-    const data = read !== undefined && ref.kind === 'text' && ref.path[ref.path.length - 1] === 'data' ? repairedImageDataUrl(read) ?? read : read
-    value = withValueAt(value, ref.path, data ?? missingPlaceholder(ref.kind, ref.sha256))
+    const data = readBlob(dir, ref)
+    if (data === undefined) missing.push(ref)
+    // An image an older phone build sent as a `data:` URL was kept as text: it reads back as the base64 it holds,
+    // with the type its bytes have.
+    const image = data !== undefined && ref.kind === 'text' ? repairedImageAt(value, ref.path, data) : undefined
+    if (image) value = withValueAt(value, ref.path.slice(0, -1), image)
+    else value = withValueAt(value, ref.path, data ?? missingPlaceholder(ref.kind, ref.sha256))
   }
   return { payload: JSON.stringify(value), missing }
 }

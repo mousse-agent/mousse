@@ -91,10 +91,14 @@ describe('thread blobs', () => {
   it('reads an image an older phone sent as a data: URL back as its base64, and saves it as bytes from then on', () => {
     const jpeg = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), randomBytes(3000)])
     const base64 = jpeg.toString('base64')
-    // What an owner before the check saved: the whole URL, kept as text.
-    store.save(dir, { messages: [message('a', 'x', { images: [{ name: 'a.jpg', mimeType: 'image/jpeg', data: `data:image/jpeg;base64,${base64}` }] })] })
+    // What an owner before the check saved: the whole URL, kept as text, under the type the sender claimed. A long
+    // `data:` URL under a `data` key that is not an image's (a tool call's details) stays as it was.
+    const url = `data:image/jpeg;base64,${base64}`
+    const details = `data:image/png;base64,${'A'.repeat(BLOB_TEXT_THRESHOLD)}`
+    store.save(dir, { messages: [message('a', 'x', { images: [{ name: 'a.jpg', mimeType: 'image/png', data: url }], toolCall: { details: { data: details } } })] })
     const loaded = new ThreadDbStore(client).load(dir).messages
-    expect(loaded[0]!.images![0]!.data).toBe(base64)
+    expect(loaded[0]!.images).toEqual([{ name: 'a.jpg', mimeType: 'image/jpeg', data: base64 }])
+    expect((loaded[0] as unknown as { toolCall: { details: { data: string } } }).toolCall.details.data).toBe(details)
     expect(blobFiles(dir).some((hash) => readFileSync(blobPath(dir, hash)).equals(jpeg))).toBe(false)
     store.save(dir, { messages: loaded })
     expect(blobFiles(dir).some((hash) => readFileSync(blobPath(dir, hash)).equals(jpeg))).toBe(true)

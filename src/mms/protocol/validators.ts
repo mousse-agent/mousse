@@ -14,8 +14,7 @@ import { upgradeSelection } from '../../shared/modelSelection'
 import { GUARDRAIL_RANGES, MAX_USAGE_LIMIT_PAUSE_CAP } from '../../shared/settings'
 import { parsePillSettings } from '../../shared/pill'
 import { MAX_GOAL_TURN_LIMIT } from '../../shared/threadGoal'
-import { isCanonicalBase64, withoutImageDataUrl } from '../../shared/inlineImageData'
-import { sniffImage } from '../bridge/remote/botFiles'
+import { imageTypeOfBase64, isCanonicalBase64, withoutImageDataUrl } from '../../shared/inlineImageData'
 import { isPermissionMode, type PermissionMode } from '../../shared/permissionMode'
 import {
   RESERVED_AGENT_IDS,
@@ -464,9 +463,6 @@ export function asOptionalChatMode(v: unknown, name = 'mode'): ChatMode | undefi
   return asChatMode(v, name)
 }
 
-/** Base64 characters of an image's start that hold enough bytes for `sniffImage` (18 bytes; WebP needs 12). */
-const IMAGE_SNIFF_CHARS = 24
-
 /** An image whose data is not base64 of its bytes. */
 function unreadableImage(image: string) {
   return knownAppError(
@@ -512,8 +508,8 @@ export function asChatImages(v: unknown, name = 'images'): ChatImageAttachment[]
     }
     // Refused here, before the message is saved, rather than kept as text that never shows, or refused by the
     // provider once its turn has started. The image's type is what its bytes say, never what the sender claimed.
-    if (!isCanonicalBase64(data)) throw unreadableImage(item.name)
-    const mimeType = sniffImage(Buffer.from(data.slice(0, IMAGE_SNIFF_CHARS), 'base64'))
+    if (!data || !isCanonicalBase64(data)) throw unreadableImage(item.name)
+    const mimeType = imageTypeOfBase64(data)
     if (!mimeType) {
       throw knownAppError(
         { code: 'image_unsupported', message: `${item.name} is not a JPEG, PNG, GIF or WebP image.`, details: { image: item.name } },

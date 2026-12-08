@@ -208,7 +208,8 @@ describe('service taking requests in chunks', () => {
       ['a type no provider takes', [{ name: 'photo.bmp', mimeType: 'image/bmp', data: Buffer.alloc(48).fill('BM', 0, 2).toString('base64') }], 'image_unsupported'],
       ['an SVG named as a PNG', [{ name: 'logo.png', mimeType: 'image/png', data: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"/>').toString('base64') }], 'image_unsupported'],
       ['text that is not base64', [{ name: 'a.png', mimeType: 'image/png', data: `${pngData(64)}\n` }], 'image_unreadable'],
-      ['a data: URL of a type no provider takes', [{ name: 'a.png', mimeType: 'image/png', data: `data:image/svg+xml;base64,${pngData(64)}` }], 'image_unreadable']
+      ['a data: URL of a type no provider takes', [{ name: 'a.png', mimeType: 'image/png', data: `data:image/svg+xml;base64,${pngData(64)}` }], 'image_unreadable'],
+      ['a data: URL with nothing after its comma', [{ name: 'a.png', mimeType: 'image/png', data: 'data:image/png;base64,' }], 'image_unreadable']
     ]
     for (const [label, sent, code] of rows) {
       await expect(client.request('orchestrator.send', { threadId: thread.id, content: label, images: sent }), label).rejects.toMatchObject({ code })
