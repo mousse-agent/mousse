@@ -14,6 +14,17 @@
       "expiresAt": "2026-12-08T22:49:04.482Z"
     },
     {
+      "task": "compaction-rehydrate",
+      "session": "animatrix-k-e3cfc9",
+      "machine": "animatrix-k",
+      "branch": "compaction-rehydrate",
+      "paths": [
+        "src/mms/harness/pi/extension"
+      ],
+      "claimedAt": "2026-12-08T21:14:24.733Z",
+      "expiresAt": "2026-12-08T23:14:24.733Z"
+    },
+    {
       "task": "compaction-tool-output-clearing",
       "session": "animatrix-k-51f92e",
       "machine": "animatrix-k",
