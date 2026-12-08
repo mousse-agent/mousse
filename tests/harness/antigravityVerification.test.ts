@@ -48,7 +48,11 @@ describe("agy's verification notice sent as its answer", () => {
   it.each([
     ['the words alone, outside an error body', 'Verification Required: VALIDATION_REQUIRED was mentioned in a log line'],
     ['another reason, with the words elsewhere', AGY_VERIFICATION_ERROR_TEXT.replaceAll('"reason": "VALIDATION_REQUIRED"', '"reason": "ACCESS_DENIED"').replace('"validation_error_message"', '"note": "VALIDATION_REQUIRED", "validation_error_message"')],
-    ['the reason on a detail of another type', AGY_VERIFICATION_ERROR_TEXT.replace('type.googleapis.com/google.rpc.ErrorInfo', 'type.googleapis.com/google.rpc.DebugInfo')]
+    ['the reason on a detail of another type', AGY_VERIFICATION_ERROR_TEXT.replace('type.googleapis.com/google.rpc.ErrorInfo', 'type.googleapis.com/google.rpc.DebugInfo')],
+    ['the reason on a detail with no type', AGY_VERIFICATION_ERROR_TEXT.replace('"@type": "type.googleapis.com/google.rpc.ErrorInfo",', '')],
+    ['a 400 body with an untyped detail of that reason', AGY_VERIFICATION_ERROR_TEXT.replaceAll('"code": 403', '"code": 400').replace('"@type": "type.googleapis.com/google.rpc.ErrorInfo",', '')],
+    ['a 400 body with a typed ErrorInfo of that reason', AGY_VERIFICATION_ERROR_TEXT.replaceAll('"code": 403', '"code": 400')],
+    ['a 403 of another status', AGY_VERIFICATION_ERROR_TEXT.replace('"status": "PERMISSION_DENIED"', '"status": "INVALID_ARGUMENT"')]
   ])("does not take %s in agy's record as Google's refusal", (_, record) => {
     expect(acpVerificationReply(`Reading the repository.\n\n${AGY_VERIFICATION_REPLY}`, 'Antigravity', 'antigravity', () => record)).toBeUndefined()
   })
@@ -115,6 +119,19 @@ describe('what a streaming reply shows before it ends', () => {
   ])('%j shows its first %s characters', (text, shown) => {
     expect(noticeTailStart(text)).toBe(shown === 'all' ? text.length : shown)
   })
+
+  // A steer's prompt may write its notice straight after the earlier prompt's words, on their line: where its chunk
+  // started is where the hold starts.
+  it.each([
+    ['Answer one.\u26A0 Verification Required', [0, 11], 11],
+    ['Answer one.\u26A0 Verif', [0, 11], 11],
+    ['Answer one.\u26A0Verification Required\n', [0, 11], 11],
+    ['Answer one. \u26A0 Verification Required', [0, 11], 11],
+    ['Answer one.\u26A0 Warning', [0, 11], 'all'],
+    ['Note: \u26A0 Verification Required', [0], 'all']
+  ])('%j with chunks starting at %j shows its first %s characters', (text, starts, shown) => {
+    expect(noticeTailStart(text, starts)).toBe(shown === 'all' ? text.length : shown)
+  })
 })
 
 describe('a reply streamed through the ACP sessions', () => {
@@ -163,7 +180,13 @@ describe('a reply streamed through the ACP sessions', () => {
     if (record) expect((outcome as { error: { details?: { verifyUrl?: string } } }).error.details?.verifyUrl).toBe(VERIFY_URL)
   })
 
-  it("fails a steer's prompt that answers with the notice alone, though an earlier prompt answered and agy's record is unreadable", async () => {
+  // When the steer's prompt writes: after Mousse learned the first prompt answered, at once (before that answer is read),
+  // or on the next turn of the event loop (while Mousse waits for the first prompt's last updates).
+  it.each([
+    ['later', () => new Promise((resolve) => setTimeout(resolve, 50))],
+    ['at once', () => Promise.resolve()],
+    ['on the next turn of the event loop', () => new Promise((resolve) => setImmediate(resolve))]
+  ])("fails a steer's prompt that answers with the notice alone, written %s, though an earlier prompt answered and agy's record is unreadable", async (_, wait) => {
     // agy 1.5 takes a steer as a second prompt: the first answers at once and the steer's prompt carries the turn on.
     const second = Promise.withResolvers<void>()
     let prompts = 0
@@ -180,8 +203,7 @@ describe('a reply streamed through the ACP sessions', () => {
             await second.promise
           } else {
             second.resolve()
-            // Its words come after the first prompt's answer, as agy's do.
-            await new Promise((resolve) => setTimeout(resolve, 50))
+            await wait()
             await say(AGY_VERIFICATION_REPLY)
           }
           return { stopReason: 'end_turn' as const }
@@ -204,7 +226,7 @@ describe('a reply streamed through the ACP sessions', () => {
     expect(prompts).toBe(2)
     expect(outcome).toMatchObject({ error: { code: VERIFICATION_REQUIRED_CODE } })
     expect(shown.some((text) => text.includes('Verification Required'))).toBe(false)
-    expect(shown.at(-1)).toBe('Answer one.\n\n')
+    expect(shown.at(-1)?.trimEnd()).toBe('Answer one.')
   })
 
   it("shows an Antigravity answer whose last line quotes the notice, when agy's record does not back it", async () => {
