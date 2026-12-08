@@ -114,16 +114,19 @@ function bare(node: unknown): unknown {
 
 describe('the switch', () => {
   it.each([
-    ['on', 'pi-local:x', 'compact'],
-    ['off', 'pi-local:x', 'full'],
-    [undefined, 'pi-local:x', BOT_COMPACT_AUTO_FOR_LOCAL ? 'compact' : 'full'],
-    ['auto', 'codex', 'full']
+    ['on', 'pi:local-x', 'compact'],
+    ['off', 'pi:local-x', 'full'],
+    [undefined, 'pi:local-x', 'compact'],
+    ['auto', 'pi:local-x', 'compact'],
+    ['auto', 'codex', 'full'],
+    [undefined, 'claude', 'full'],
+    [undefined, 'pi:openrouter', 'full']
   ] as const)('toolCatalogue %s on %s is %s', (value, instanceId, profile) => {
     expect(botPromptProfile(value ? { toolCatalogue: value } : {}, instanceId)).toBe(profile)
   })
 
-  it('stays off by default for local servers', () => {
-    expect(BOT_COMPACT_AUTO_FOR_LOCAL).toBe(false)
+  it('is on by default for local servers', () => {
+    expect(BOT_COMPACT_AUTO_FOR_LOCAL).toBe(true)
   })
 })
 
@@ -290,6 +293,12 @@ describe('slim descriptions keep their variant\'s rules', () => {
     const text = await slimCreate({ chat: true })
     expect(text).toContain('End your turn after starting it')
     expect(text).not.toContain('Before you report')
+  })
+
+  it('the chat\'s wake says a checks wake-up reports only what reported, never all passed, required checks unknown', async () => {
+    const text = (await world({ chat: true, compact: true })).declared().find((tool) => tool.name === 'wake')!.description
+    expect(text).toContain("On a checks wake-up, report only the checks that reported and their commit; GitHub's rollup can miss required checks, so never call checks complete or all passed (required ones: status unknown).")
+    expect(text).not.toContain('read the head commit')
   })
 
   // That its declaration is the same with or without the owner's threads is botLocalHello.test.ts's.

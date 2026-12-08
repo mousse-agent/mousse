@@ -17,6 +17,7 @@ import {
   registerBuiltInApiProviders
 } from '@earendil-works/pi-ai/compat'
 import { builtinProviders } from '@earendil-works/pi-ai/providers/all'
+import { builtinDefinition, builtinOptionsOf, isSlimBuiltin } from './slimBuiltins'
 import { createBashToolDefinition, createLocalBashOperations, type ExtensionAPI, type ExtensionContext } from '@earendil-works/pi-coding-agent'
 import { guardProvider, guardStreams, isGuarded, type GuardObserver, type RequestGate } from './guard'
 import { BUDGET_EXHAUSTED, GATE_REFUSALS, GATE_UNAVAILABLE, REQUEST_REFUSED } from './messages'
@@ -460,6 +461,18 @@ export default async function mousseExtension(pi: ExtensionAPI): Promise<void> {
     })
   }
 
+  // Pi's file tools on a compact bot turn: registered again slim, run by Pi's own definitions (`slimBuiltins.ts`). Pi's
+  // own declarations stay until a compact turn first needs one; a later turn that is not compact registers Pi's again.
+  const slimmed = new Map<string, boolean>()
+  const registerBuiltins = (slim: boolean, active: readonly string[]): void => {
+    for (const name of slim ? active : [...slimmed.keys()]) {
+      if (!isSlimBuiltin(name) || (slimmed.get(name) ?? false) === slim) continue
+      slimmed.set(name, slim)
+      // Built as Pi builds its own (`images.autoResize` for `read`), so a full turn after a compact one runs the same.
+      pi.registerTool(builtinDefinition(name, process.cwd(), slim, builtinOptionsOf(pi.getSettings())) as never)
+    }
+  }
+
   pi.on('before_agent_start', async (event) => {
     turn = await call<PiTurnResponse>('turn', {})
     if (turn.catalogRevision !== catalog.catalogRevision) {
@@ -474,6 +487,7 @@ export default async function mousseExtension(pi: ExtensionAPI): Promise<void> {
     // Read by `use_tool`'s `prepareLoadout` when the active tools are set below.
     hidden = new Set(catalogue ? turn.tools.filter((tool) => tool.hidden).map((tool) => tool.name) : [])
     for (const tool of turn.tools) registerTool(tool, catalogue)
+    registerBuiltins(turn.slimBuiltins === true, turn.activeBuiltins)
     pi.setActiveTools(active)
     // An agent definition's turn runs on its own system prompt, never on Pi's.
     if (turn.systemPrompt !== undefined) return { systemPrompt: turn.systemPrompt }

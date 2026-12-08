@@ -1,6 +1,7 @@
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { mkdirSync } from 'node:fs'
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { AdapterHost } from '../../src/mms/harness/adapter'
@@ -19,6 +20,8 @@ import { RunCounters } from '../../src/mms/harness/budget'
 import { appToolRegistry, appTurn, fakeAppToolHost } from '../run/appToolsFixture'
 import { delegationFixture, type DelegationFixture } from '../run/delegationFixture'
 import { harness, script, setup, type Step } from './piRpcEngineFixture'
+import { createReadToolDefinition } from '@earendil-works/pi-coding-agent'
+import { SLIM_BUILTIN_DESCRIPTIONS } from '../../src/mms/harness/pi/extension/slimBuiltins'
 import type { RecordedRequest } from './piRpcFixture'
 
 // A personal bot's tool catalogue on the real pinned Pi child (docs/plans/bot-context.md §15): the tools it holds beyond
@@ -47,7 +50,7 @@ const toolNames = (request: RecordedRequest) => (body(request).tools ?? []).map(
 const toolResults = (request: RecordedRequest) => body(request).messages.filter((message) => message.role === 'tool').map((message) => String(message.content))
 
 /** compact: the chat lane (wake is the chat's) on the compact prompt profile. */
-async function world(opts: { compact?: boolean } = {}) {
+async function world(opts: { compact?: boolean; shell?: boolean; files?: string } = {}) {
   fx = delegationFixture()
   const runId = (await fx.runningRun(THREAD)).runId
   const fake = fakeAppToolHost({ botRole: () => 'activation' } as Partial<AppToolHost>)
@@ -64,14 +67,17 @@ async function world(opts: { compact?: boolean } = {}) {
   })
   const botScratch = join(scratch, 'bot-scratch')
   mkdirSync(botScratch, { recursive: true })
-  const starter = botStarterManifest()
+  const base = botStarterManifest()
+  const starter = opts.shell ? { ...base, tools: [...base.tools, 'shell'] } : base
   const compiled = compileBotThread({
     grant: starter, digest: botManifestDigest(starter), thread: {}, scratch: botScratch, profileHome: scratch,
     nativeNames: (tools) => ({ ok: true, names: [...tools] }), remaining: { deadlineMs: 600_000 }, botTools: { ...JOB, ...(opts.compact ? { frontDesk: true, subagents: false, promptProfile: 'compact' as const } : {}) }
   })
   if (!compiled.ok) throw new Error(compiled.error.message)
+  // A files folder the bot's file tools may use (`BotAuthority.piFileCall`).
+  const permissions = opts.files ? { ...compiled.permissions, workspace: { ...(compiled.permissions.workspace ?? { roots: [], access: 'read' as const, scratch: botScratch }), files: opts.files } } : compiled.permissions
   const authority = createBotAuthority({
-    files: NO_FILE_SCOPE, activationId: 'act-1', role: 'activation', permissions: compiled.permissions, waiting: () => false,
+    files: NO_FILE_SCOPE, activationId: 'act-1', role: 'activation', permissions, waiting: () => false,
     counters: new RunCounters(), time: { deadline: () => Number.MAX_SAFE_INTEGER, signal: new AbortController().signal }, spend: null,
     catalogueOff: () => new Set(['automation'])
   })
@@ -92,6 +98,7 @@ async function world(opts: { compact?: boolean } = {}) {
   cleanups.push(() => new Promise<void>((done) => server.close(() => done())))
   const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/mcp`
 
+  const ledger: string[] = []
   const turn = async (steps: Step[]) => {
     turns.dropRun(runId)
     turns.register(appTurn({ threadId: THREAD, runId, turnToken: 'tt-bot', projectPath: project, bot: authority, approvals: 'never', piTools: true }))
@@ -103,13 +110,15 @@ async function world(opts: { compact?: boolean } = {}) {
       bot: authority,
       tools: {
         resolveAppCall: (name, args) => registry.resolveCall(name, args, { threadId: THREAD, runId }),
-        catalogueAnswer: (name, kind) => registry.catalogueAnswer(name, kind, { threadId: THREAD, runId })
+        catalogueAnswer: (name, kind) => registry.catalogueAnswer(name, kind, { threadId: THREAD, runId }),
+        // The run's tool ledger a bot's built-in call is recorded in before it runs.
+        toolLedger: { start: (call: { id: string }) => `row-${call.id}`, commit: (row: string) => ledger.push(`commit ${row}`), failed: (row: string) => ledger.push(`failed ${row}`) } as never
       }
     })
     const outcome = await engine.startTurn(h.input, h.sink, h.ctl, h.host).then((result) => ({ result }), (error: unknown) => ({ error }))
     return { ...outcome, requests: recorder.requests.slice(before), events: h.events }
   }
-  return { turn, registry, runId, wakes }
+  return { turn, registry, runId, wakes, ledger }
 }
 
 describe("a bot's tool catalogue on Pi (real pinned Pi child)", () => {
@@ -147,9 +156,9 @@ describe("a bot's tool catalogue on Pi (real pinned Pi child)", () => {
     expect(titles).not.toContain('Tool use_tool')
   }, 120_000)
 
-  // The compact profile (`BotPromptProfile`) declares a smaller core set: wake is not declared, yet the bot still reaches
-  // it both ways, and nothing it looks up or calls changes what a request declares or its instructions.
-  it('on a compact turn, wake is undeclared yet runs directly and through tool_catalogue then use_tool, with every request the same', async () => {
+  // The compact profile (`BotPromptProfile`) declares a smaller core set; wake stays in it, slim. The bot reaches it
+  // directly and through its group, and nothing it looks up or calls changes what a request declares or its instructions.
+  it('on a compact turn, wake is declared slim and runs directly and through tool_catalogue then use_tool, with every request the same', async () => {
     const { turn, wakes } = await world({ compact: true })
     const { result, requests } = await turn([
       { tool: { name: 'wake', args: { inMinutes: 30, brief: 'Check the build.' } } },
@@ -159,7 +168,7 @@ describe("a bot's tool catalogue on Pi (real pinned Pi child)", () => {
     ] as Step[])
     expect(result).toMatchObject({ text: 'done' })
     expect(requests).toHaveLength(4)
-    expect(toolNames(requests[0]!)).not.toContain('wake')
+    expect(toolNames(requests[0]!)).toContain('wake')
     const ran = (request: RecordedRequest) => toolResults(request).at(-1)!
     // The direct call ran: neither Pi nor the gate refused it.
     expect(ran(requests[1]!)).not.toMatch(/no tool named|not found|invalid_arguments|isError/i)
@@ -174,5 +183,42 @@ describe("a bot's tool catalogue on Pi (real pinned Pi child)", () => {
       expect(system(request)).toBe(system(requests[0]!))
     }
   }, 120_000)
-})
 
+  // Pi's file tools (the commands power) are declared slim on a compact turn and as Pi declares them on a full one; Pi
+  // still checks and runs a call with its own definition.
+  it("declares Pi's file tools slim on a compact turn only, and Pi still checks their calls", async () => {
+    const declared = (request: RecordedRequest) => Object.fromEntries(((body(request).tools ?? []) as Array<{ function: { name: string; description: string; parameters: unknown } }>).map((tool) => [tool.function.name, tool.function]))
+    const full = await world({ shell: true })
+    const fullTurn = await full.turn([{ text: 'done' }] as Step[])
+    const fullRead = declared(fullTurn.requests[0]!).read!
+    expect(fullRead.description).toBe(createReadToolDefinition(process.cwd()).description)
+    for (const cleanup of cleanups.splice(0).reverse()) await cleanup()
+    fx?.dispose()
+    const filesFolder = join(tmpdir(), `mousse-slim-files-${process.pid}-${Date.now()}`)
+    mkdirSync(filesFolder, { recursive: true })
+    cleanups.push(() => rmSync(filesFolder, { recursive: true, force: true }))
+    const note = join(filesFolder, 'note.md')
+    writeFileSync(note, 'slim read works\n')
+    const { turn, ledger } = await world({ compact: true, shell: true, files: filesFolder })
+    const { result, requests } = await turn([
+      { tool: { name: 'read', args: { path: note } } },
+      { tool: { name: 'read', args: {} } },
+      { text: 'done' }
+    ] as Step[])
+    expect(result).toMatchObject({ text: 'done' })
+    const tools = declared(requests[0]!)
+    for (const name of ['read', 'edit', 'write', 'grep', 'find', 'ls']) {
+      if (!tools[name]) continue
+      expect(tools[name]!.description, name).toBe(SLIM_BUILTIN_DESCRIPTIONS[name as keyof typeof SLIM_BUILTIN_DESCRIPTIONS])
+      expect(JSON.stringify(tools[name]!.parameters), name).not.toContain('"description"')
+    }
+    expect(tools.read).toBeDefined()
+    expect(JSON.stringify(tools.read!.parameters).length).toBeLessThan(JSON.stringify(fullRead.parameters).length)
+    const ran = (request: RecordedRequest) => toolResults(request).at(-1)!
+    // The slim registration read the authorized file; a call without path failed Pi's own check.
+    expect(ran(requests[1]!)).toContain('slim read works')
+    expect(ledger).toEqual([expect.stringMatching(/^commit row-/)])
+    expect(ran(requests[2]!)).toMatch(/^Validation failed for tool "read"/)
+    for (const request of requests.slice(1)) expect(JSON.stringify(body(request).tools)).toBe(JSON.stringify(body(requests[0]!).tools))
+  }, 180_000)
+})

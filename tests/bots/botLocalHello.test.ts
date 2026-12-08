@@ -14,7 +14,7 @@ import { createBotAuthority } from '../../src/mms/bots/authority/botAuthority'
 import { botManifestDigest, compileBotThread, type CompileInput } from '../../src/mms/bots/grants/compile'
 import { NO_FILE_SCOPE } from '../../src/mms/bots/files/BotFileAccess'
 import { createAppToolRegistry, AppToolTurns, type AppToolHost, type AppToolTurn, type BotAppToolDeps } from '../../src/mms/run/mcp/appTools'
-import { BOT_COMPACT_CORE_TOOLS, botCatalogueGroups, botCoreTool, type BotPromptProfile } from '../../src/shared/bots/personal/catalogue'
+import { BOT_COMPACT_CORE_TOOLS, botCatalogueGroups, botCoreTool, botPromptProfile, type BotPromptProfile } from '../../src/shared/bots/personal/catalogue'
 import { BOT_BASE_COMPACT, botAllowedOf, botInstructions } from '../../src/mms/bots/instructions'
 import { BOT_LOCAL_MEMORY_PROTOCOL } from '../../src/mms/bots/memory/contextPack'
 import { botStarterManifest } from '../../src/shared/bots/personal/manifest'
@@ -26,7 +26,8 @@ const CEILING = 8_500
 /** The compact system text's ceiling, and a turn's first request's: system text, declared tools and memory protocol. */
 // The plan's 6,500 was met first; restoring rules a safety review found missing (project threads, permission before
 // hand-off, sign-ins, closing items, files, manual runs) brought the chat lane to about 7,345, and the MCP-only sign-in rule to about 7,405. Rules are not dropped to fit.
-const SYSTEM_CEILING = 7_450
+// The live check's fixes (standing wishes saved first, remind against wake, a silent wake-up) brought it to about 7,610.
+const SYSTEM_CEILING = 7_650
 const TURN_ONE_CEILING = { chat: 15_500, run: 16_500 } as const
 
 const fixtures: DelegationFixture[] = []
@@ -127,9 +128,12 @@ describe('a bot\'s hello on a local model (compact profile)', () => {
     }
   })
 
-  it('the six tools the compact profile defers are each in a group, and still held as hidden tools', async () => {
+  it('the five tools the compact profile defers are each in a group, and still held as hidden tools', async () => {
     const { all } = await turnTools('chat', EVERYTHING, 'compact')
-    for (const name of ['wake', 'show_card', 'item_save', 'save_owner_name', 'thread_read', 'thread_archive']) {
+    // wake is declared, slim: "tell me when it merges" is everyday chat.
+    expect(botCoreTool('wake', 'compact')).toBe(true)
+    expect(all.find((tool) => tool.name === 'wake')).not.toMatchObject({ hidden: true })
+    for (const name of ['show_card', 'item_save', 'save_owner_name', 'thread_read', 'thread_archive']) {
       expect(botCoreTool(name, 'compact'), name).toBe(false)
       expect(botCatalogueGroups('compact').some((group) => group.tools.includes(name)), name).toBe(true)
       expect(all.find((tool) => tool.name === name), name).toMatchObject({ hidden: true })
@@ -140,5 +144,15 @@ describe('a bot\'s hello on a local model (compact profile)', () => {
     const compact = await turnTools('chat', EVERYTHING, 'compact')
     expect(compact.usable.filter((name) => !BOT_COMPACT_CORE_TOOLS.includes(name))).toEqual([])
     expect((await turnTools('chat', EVERYTHING, 'full')).usable).toEqual(expect.arrayContaining(['wake', 'thread_read', 'save_owner_name']))
+  })
+})
+
+describe('the default profile', () => {
+  it('is compact on a local server unless its switch is off, and full anywhere else', () => {
+    expect(botPromptProfile(undefined, 'pi:local-llamacpp')).toBe('compact')
+    expect(botPromptProfile({ toolCatalogue: 'off' }, 'pi:local-llamacpp')).toBe('full')
+    expect(botPromptProfile(undefined, 'codex')).toBe('full')
+    expect(botPromptProfile(undefined, 'claude')).toBe('full')
+    expect(botPromptProfile(undefined, 'pi:openrouter')).toBe('full')
   })
 })
