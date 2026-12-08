@@ -1,5 +1,9 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { Thread } from '../src/shared/types'
+
+// What the person is told, as the toast would show it.
+const toasts = vi.hoisted(() => [] as Array<{ message?: string; tone?: string }>)
+vi.mock('../src/renderer/components/ui/Toast', () => ({ showToast: (input: { message?: string; tone?: string }) => toasts.push(input) }))
 import { composerCreatesThread, createComposerThread, prepareComposerThread } from '../src/renderer/lib/createComposerThread'
 import { isNewEmptyThread } from '../src/renderer/lib/newThread'
 
@@ -90,6 +94,16 @@ describe('blank composer workspace selection', () => {
     expect(isNewEmptyThread(made.id, made, 0)).toBe(false)
     expect(made.permissionMode).toBe('ask')
     expect(made.modelOverride ?? (made as unknown as { model: unknown }).model).toEqual(shown.model)
+  })
+
+  it('applies settings picked before the draft had a thread id', async () => {
+    const existing = setup({ id: 'draft', projectId: 'project-a', worktreeEnabled: true, permissionMode: 'ask' } as Thread)
+    const shown = { permissionMode: 'accept_edits' as const }
+    const workspace = { ...existing.workspace, ...shown }
+    expect(await prepareComposerThread({ ...existing, workspace, shown, picked: ['permissionMode'], started: true })).toBe('created')
+    expect(existing.create).toHaveBeenCalledExactlyOnceWith('project-a', {
+      worktreeEnabled: true, started: true, permissionMode: 'accept_edits', picked: ['permissionMode']
+    })
   })
 
   it('creates the thread started only when a message is being sent with it', async () => {
@@ -234,6 +248,52 @@ describe('blank composer thread on another computer', () => {
     expect(deps.setWorktreeEnabled).not.toHaveBeenCalled()
   })
 
+  it.each([
+    ['is offline', Object.assign(new Error('Studio is offline.'), { code: 'computer_offline' }), 'Studio is offline.'],
+    ['runs an older Mousse', Object.assign(new Error('Update Mousse on Studio to use threads.setExpiry.'), { code: 'computer_outdated' }), 'Update Mousse on Studio'],
+    ['refuses the expiry', Object.assign(new Error('expiresAt must be in the future'), { code: 'invalid_params' }), 'expiresAt must be in the future']
+  ])('says the new chat will not archive itself when that computer %s, and still sends to it', async (_label, error, reason) => {
+    toasts.length = 0
+    const setExpiry = vi.fn(async () => { throw error })
+    const deps = { ...setup(undefined, { projectId: remoteProject, worktreeEnabled: true, node, expiryMs: 60_000 } as never), setExpiry }
+    expect(await prepareComposerThread(deps)).toBe(`${node}:created`)
+    expect(setExpiry).toHaveBeenCalledWith(`${node}:created`, expect.any(String), false)
+    expect(deps.select).toHaveBeenCalledWith(`${node}:created`)
+    expect(toasts).toEqual([expect.objectContaining({ tone: 'error', message: expect.stringContaining('This chat won’t archive itself.') })])
+    expect(toasts[0]!.message).toContain(reason)
+  })
+
+  it.each([
+    ['its reply was lost', 'outcome_uncertain'],
+    ['it did not answer in time', 'computer_slow']
+  ])('says the expiry may have been set, and where to check, when %s', async (_label, code) => {
+    toasts.length = 0
+    const setExpiry = vi.fn(async () => { throw Object.assign(new Error('Studio did not confirm this. It may have happened.'), { code }) })
+    const deps = { ...setup(undefined, { projectId: remoteProject, worktreeEnabled: true, node, expiryMs: 60_000 } as never), setExpiry }
+    expect(await prepareComposerThread(deps)).toBe(`${node}:created`)
+    expect(toasts).toHaveLength(1)
+    expect(toasts[0]!.message).toMatch(/didn’t confirm when this chat archives itself\. The bar above the chat shows it if it was set\./)
+    expect(toasts[0]!.message).not.toContain('won’t archive itself')
+  })
+
+  it('says an empty chat used again keeps its earlier expiry when that computer refuses the new one', async () => {
+    toasts.length = 0
+    const earlier = new Date(Date.now() + 3_600_000).toISOString()
+    const draft = { id: `${node}:draft`, node, projectId: remoteProject, worktreeEnabled: true, expiresAt: earlier } as Thread
+    const setExpiry = vi.fn(async () => { throw Object.assign(new Error('Studio is offline.'), { code: 'computer_offline' }) })
+    const deps = { ...setup(draft, { projectId: remoteProject, worktreeEnabled: true, node, expiryMs: 60_000 } as never), setExpiry }
+    expect(await prepareComposerThread(deps)).toBe(`${node}:draft`)
+    expect(setExpiry).toHaveBeenCalledWith(`${node}:draft`, expect.any(String), false)
+    expect(toasts).toEqual([expect.objectContaining({ tone: 'error', message: 'This chat still archives at its earlier time. Studio is offline.' })])
+  })
+
+  it('tells nothing when that computer sets the expiry', async () => {
+    toasts.length = 0
+    const deps = { ...setup(undefined, { projectId: remoteProject, worktreeEnabled: true, node, expiryMs: 60_000 } as never), setExpiry: vi.fn(async (id: string) => ({ id, node } as Thread)) }
+    await prepareComposerThread(deps)
+    expect(toasts).toEqual([])
+  })
+
   it('keeps the old chat when the computer refuses the new one', async () => {
     const deps = setup({ id: 'local-draft' } as Thread)
     deps.create.mockRejectedValue(Object.assign(new Error('Studio is offline.'), { code: 'computer_offline' }))
@@ -278,6 +338,40 @@ describe('a new chat that deletes itself (issue #672)', () => {
     await prepareComposerThread({ ...deps, thread: { id: 'draft', worktreeEnabled: false } as Thread, workspace: { worktreeEnabled: false, expiryMs: 3_600_000 } })
     expect(setExpiry).toHaveBeenCalledWith('draft', '2026-11-06T13:00:00.000Z', false)
   })
+
+  it('on another computer, sets the expiry there right after creating the chat, which then opens with it', async () => {
+    const node = 'nod_studio000000000000000000' as never
+    const created = { id: `${node}:timed`, node } as Thread
+    const create = vi.fn(async () => created)
+    const setExpiry = vi.fn(async (id: string, expiresAt: string, stopsRun: boolean) => ({ ...created, id, expiresAt, ...(stopsRun ? { expiryStopsRun: true } : {}) }) as Thread)
+    const activate = vi.fn()
+    const now = () => Date.parse('2026-11-06T12:00:00.000Z')
+    const deps = { setWorktreeEnabled: vi.fn(), update: vi.fn(), stillVisible: () => true, activate, select: vi.fn(async () => {}), create, setExpiry, now }
+    await prepareComposerThread({ ...deps, workspace: { worktreeEnabled: false, node, expiryMs: 3_600_000, expiryStopsRun: true } })
+    // That computer's `threads.create` takes no expiry; `threads.setExpiry` does, with the new chat's id.
+    expect(create).toHaveBeenCalledWith(undefined, { worktreeEnabled: false, node })
+    expect(setExpiry).toHaveBeenCalledWith(created.id, '2026-11-06T13:00:00.000Z', true)
+    expect(activate).toHaveBeenCalledWith(expect.objectContaining({ id: created.id, expiresAt: '2026-11-06T13:00:00.000Z', expiryStopsRun: true }))
+
+    // It fails there: the chat is still made and opened, so its message is sent, without the expiry.
+    setExpiry.mockRejectedValueOnce(new Error('peer_offline'))
+    vi.spyOn(console, 'warn').mockImplementationOnce(() => undefined)
+    await expect(prepareComposerThread({ ...deps, workspace: { worktreeEnabled: false, node, expiryMs: 3_600_000 } })).resolves.toBe(created.id)
+    expect(activate).toHaveBeenLastCalledWith(created)
+  })
+
+  it('on another computer, still sends to an empty chat used again when its expiry is refused there', async () => {
+    const node = 'nod_studio000000000000000000' as never
+    const draft = { id: `${node}:draft`, node, worktreeEnabled: false } as Thread
+    const setExpiry = vi.fn(async () => { throw new Error('Update Mousse on Studio to do this.') })
+    const update = vi.fn()
+    const deps = { setWorktreeEnabled: vi.fn(), update, stillVisible: () => true, activate: vi.fn(), select: vi.fn(async () => {}), create: vi.fn(), setExpiry }
+    vi.spyOn(console, 'warn').mockImplementationOnce(() => undefined)
+    await expect(prepareComposerThread({ ...deps, thread: draft, workspace: { worktreeEnabled: false, node, expiryMs: 3_600_000 } })).resolves.toBe(draft.id)
+    expect(setExpiry).toHaveBeenCalledWith(draft.id, expect.any(String), false)
+    expect(deps.create).not.toHaveBeenCalled()
+    expect(update).not.toHaveBeenCalled()
+  })
 })
 
 describe('a new worktree from another branch', () => {
@@ -292,12 +386,17 @@ describe('a new worktree from another branch', () => {
     expect(create).toHaveBeenCalledWith('p1', { worktreeEnabled: true, baseBranch: 'feat/x' })
   })
 
-  it('sends no branch for the current checkout or another computer, so an older daemon behaves the same', async () => {
+  it('sends no branch for the current checkout, so an older daemon behaves the same', async () => {
     const create = vi.fn(async () => ({ id: 'fresh' }) as Thread)
     await prepareComposerThread({ ...deps(create), workspace: { projectId: 'p1', worktreeEnabled: false, baseBranch: 'feat/x' } })
     expect(create).toHaveBeenLastCalledWith('p1', { worktreeEnabled: false })
-    await prepareComposerThread({ ...deps(create), workspace: { projectId: 'p1', worktreeEnabled: true, node: 'nod_mac' as never, baseBranch: 'feat/x' } })
-    expect(create).toHaveBeenLastCalledWith('p1', { worktreeEnabled: true, node: 'nod_mac' })
+  })
+
+  it('carries the branch to another computer, which makes the new thread there', async () => {
+    const create = vi.fn(async () => ({ id: 'fresh' }) as Thread)
+    const draft = { id: 'draft', projectId: 'p1', worktreeEnabled: true, node: 'nod_mac' } as Thread
+    await prepareComposerThread({ ...deps(create), thread: draft, workspace: { projectId: 'p1', worktreeEnabled: true, node: 'nod_mac' as never, baseBranch: 'feat/x' } })
+    expect(create).toHaveBeenLastCalledWith('p1', { worktreeEnabled: true, node: 'nod_mac', baseBranch: 'feat/x' })
   })
 })
 
@@ -310,7 +409,8 @@ describe('whether a send makes a new thread', () => {
     expect(composerCreatesThread(empty, { projectId: 'p', localOnly: true })).toBe(true)
     // Another base branch: only a new thread can carry it (the composer shows that thread's choices).
     expect(composerCreatesThread(empty, { projectId: 'p', worktreeEnabled: true, baseBranch: 'feature' })).toBe(true)
-    // A base branch counts only for a new worktree on this computer.
+    // A base branch counts only for a new worktree, on this computer or another.
     expect(composerCreatesThread(empty, { projectId: 'p', worktreeEnabled: false, baseBranch: 'feature' })).toBe(false)
+    expect(composerCreatesThread({ ...empty, node: 'nod_mac' }, { projectId: 'p', worktreeEnabled: true, node: 'nod_mac' as never, baseBranch: 'feature' })).toBe(true)
   })
 })

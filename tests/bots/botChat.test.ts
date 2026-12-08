@@ -7,8 +7,12 @@
  */
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { BotEngine } from '../../src/mms/bots/activation/BotEngine'
+import { registerPersonalBotMethods } from '../../src/mms/bots/registerMethods'
+import { DomainHandlerRegistry } from '../../src/mms/protocol/domainRegistry'
+import type { HandlerContext } from '../../src/mms/protocol/handlers'
+import type { BotsPersonalV2Result } from '../../src/shared/bots/personal/methods'
 import type { ChatMessage } from '../../src/shared/types'
 import { botFixture, chatOf, createBot, finish, flush, payloadOf, runDispatch, start, type BotFixture } from './botFixture'
 
@@ -37,6 +41,35 @@ async function send(text: string, clientRequestId: string) {
 }
 
 describe('bots.chat.send', () => {
+  it('asks for a short reply on the spoken chat turn and stores the same chat text', async () => {
+    const domains = new DomainHandlerRegistry()
+    registerPersonalBotMethods(domains, () => f.bots.service)
+    const context = { connection: { id: 'c', binding: { profileId: 'p1', epoch: 1 }, capabilities: new Set() } } as unknown as HandlerContext
+    const text = 'What came in today?'
+    const spokenPreamble = /brief and easy to read aloud/
+
+    const sendChat = async (clientRequestId: string, spoken?: true) => {
+      const { message } = await domains.dispatch(context, 'bots.chat.send', {
+        botId, text, clientRequestId, ...(spoken ? { spoken } : {})
+      }) as BotsPersonalV2Result<'bots.chat.send'>
+      const activationId = message.activationId!
+      await vi.waitFor(() => expect(f.store.dispatch(activationId, 1)?.runId).toBeTruthy())
+      return start(f, activationId)
+    }
+    const spoken = await sendChat('voice', true)
+    expect(spoken.prepared.prompt).toBe(text)
+    expect(spoken.prepared.preamble).toMatch(spokenPreamble)
+    await finish(f, spoken.payload, 'completed', { text: 'Two invoices.' })
+
+    const typed = await sendChat('typed')
+    expect(typed.prepared.preamble).not.toMatch(spokenPreamble)
+    await finish(f, typed.payload, 'completed', { text: 'Two invoices.' })
+
+    const stored = f.store.messages(botId, { limit: 100 }).filter((row) => row.author === 'owner')
+    expect(stored.map((row) => row.text)).toEqual([text, text])
+    for (const row of stored) expect(row).not.toHaveProperty('spoken')
+  })
+
   it('runs on the home thread; each chat activation starts from a cleared context with the chat pack', async () => {
     f.cleared.length = 0
     const message = await send('What came in today?', 'm1')
@@ -241,6 +274,57 @@ describe('bots.chat.send', () => {
     expect(chatOf(f, botId).find((message) => message.author === 'owner')?.clientRequestId).toBe('same')
     expect(chatOf(f, botId).filter((message) => message.author === 'owner')).toHaveLength(1)
     expect(f.store.listActivations(botId).filter((row) => row.idempotencyKey === 'chat:same')).toHaveLength(1)
+  })
+})
+
+describe('bots.chat.send answers once the message is saved', () => {
+  /** Holds every chat start until `release`, as a slow internet check or provider start would. */
+  function holdStarts() {
+    const real = f.bots.startQueuedChat.bind(f.bots)
+    let release!: () => void
+    const released = new Promise<void>((resolve) => { release = resolve })
+    let calls = 0
+    f.bots.startQueuedChat = async (...args) => { calls += 1; await released; return real(...args) }
+    return { release, calls: () => calls }
+  }
+
+  it('answers before the turn starts, and the turn then starts with the message', async () => {
+    const held = holdStarts()
+    const { message } = await f.bots.service.chatAccept({ botId, text: 'What came in today?', clientRequestId: 'a1' })
+    expect(message).toMatchObject({ author: 'owner', text: 'What came in today?', clientRequestId: 'a1' })
+    expect(held.calls()).toBe(1)
+    expect(chatActivation(['queued'])).toMatchObject({ trigger: { input: 'What came in today?' } })
+    held.release()
+    await flush()
+    expect(chatActivation()).toMatchObject({ status: 'running', trigger: { input: 'What came in today?' } })
+  })
+
+  it('a second message while the first turn is still starting joins it; the same request again adds nothing', async () => {
+    const held = holdStarts()
+    await f.bots.service.chatAccept({ botId, text: 'First', clientRequestId: 'a1' })
+    await f.bots.service.chatAccept({ botId, text: 'Second', clientRequestId: 'a2' })
+    const again = await f.bots.service.chatAccept({ botId, text: 'Second', clientRequestId: 'a2' })
+    expect(chatOf(f, botId).filter((row) => row.author === 'owner').map((row) => row.text)).toEqual(['First', 'Second'])
+    expect(again.message.clientRequestId).toBe('a2')
+    held.release()
+    await flush()
+    const turns = f.store.listActivations(botId).filter((row) => row.lane === 'chat' && row.status !== 'done')
+    expect(turns).toHaveLength(1)
+    expect(turns[0]).toMatchObject({ status: 'running', trigger: { input: 'First' } })
+    expect(chatOf(f, botId).filter((row) => row.author === 'owner').every((row) => row.activationId === turns[0]!.id)).toBe(true)
+  })
+
+  it('a start that fails after the answer says so in the chat; the message is kept', async () => {
+    f.bots.startQueuedChat = async () => { throw new Error('the provider would not start') }
+    const { message } = await f.bots.service.chatAccept({ botId, text: 'Hello', clientRequestId: 'a1' })
+    await flush()
+    expect(chatOf(f, botId).find((row) => row.id === message.id)).toMatchObject({ author: 'owner', text: 'Hello' })
+    expect(message.activationId).toBeTruthy()
+    const error = f.bots.service.chatList(botId).messages.at(-1)
+    expect(error).toMatchObject({
+      author: 'bot', kind: 'error', activationId: message.activationId,
+      error: { lane: 'chat', text: expect.stringContaining('the provider would not start') }
+    })
   })
 })
 

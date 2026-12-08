@@ -157,6 +157,9 @@ export function editorConnectionHelp({ failure, computer, platform, message, com
     case 'protocol':
     case 'closed':
     case 'cancelled':
+    // A browser tab's loopback refusals: an editor connection never meets them.
+    case 'terminal_off':
+    case 'no_server':
       return { message: `Connection to ${computer} ended`, actions: [retry] }
   }
 }

@@ -1,12 +1,16 @@
+import { notice, quoted, type NoticePart } from '../../shared/mousseContext'
 import { clipBytes, flatten, QUOTE_MARK } from '../../shared/pullRequestSeed'
-import type {
-  LineCommentRead,
-  PullRequestCheck,
-  PullRequestComment,
-  PullRequestDetail,
-  PullRequestReview,
-  PullRequestReviewDecision,
-  PullRequestWatchEnd
+import {
+  isReviewAcknowledgement,
+  remarkEditedAfter,
+  type LineCommentRead,
+  type PullRequestCheck,
+  type PullRequestComment,
+  type PullRequestDetail,
+  type PullRequestIdentity,
+  type PullRequestReview,
+  type PullRequestReviewDecision,
+  type PullRequestWatchEnd
 } from '../../shared/pullRequests'
 
 /**
@@ -37,6 +41,12 @@ export interface PendingDelivery {
   /** The remarks this delivery reports; they count as delivered from the moment it is prepared. */
   ids: string[]
   preparedAt: string
+  /** `wake` posts into the thread's inbox (`thread_wake`); absent or `notify` writes a passive system line. */
+  delivery?: 'notify' | 'wake'
+  /** Short quiet label shown for a `wake` delivery. */
+  label?: string
+  /** If set, ending the watch with this reason happens immediately once this delivery completes (survives retry/restart). */
+  endAfter?: PullRequestWatchEnd
 }
 
 export interface WatchState {
@@ -46,6 +56,8 @@ export interface WatchState {
   outcome: CheckOutcome
   /** Names of the checks that failed on `headSha` as last seen. */
   failedChecks: string[]
+  /** Whether `headSha` was already reported as having merge conflicts. */
+  conflicting?: boolean
   reviewDecision: PullRequestReviewDecision | null
   state: 'open' | 'closed' | 'merged' | null
   /** Only remarks created at or after this are ever reported. */
@@ -67,8 +79,9 @@ export interface WatchState {
 export type PullRequestChange =
   | { kind: 'checks_failed'; checks: PullRequestCheck[] }
   | { kind: 'checks_passed' }
-  | { kind: 'review'; id: string; review: PullRequestReview }
-  | { kind: 'comment'; id: string; comment: PullRequestComment }
+  | { kind: 'conflicting' }
+  | { kind: 'review'; id: string; review: PullRequestReview; edited?: boolean }
+  | { kind: 'comment'; id: string; comment: PullRequestComment; edited?: boolean }
 
 const SECOND = 1000
 
@@ -115,35 +128,67 @@ export function checkOutcome(detail: Pick<PullRequestDetail, 'checkRuns'>): Chec
 
 interface Remark {
   id: string
+  edited: boolean
   at: number
   author: string
   change: PullRequestChange | null
 }
 
-/** Reviews and comments as remarks; a draft or dismissed review, and a review that only carries line comments, are seen but never reported. */
+/** Reviews and comments as remarks; drafts, dismissed reviews, empty line-only reviews, and bot review-triggered acks are seen but never reported. */
 function remarksOf(detail: PullRequestDetail, lineComments: readonly PullRequestComment[]): Remark[] {
   const remarks = new Map<string, Remark>()
   for (const review of detail.reviews) {
     if (!review.submittedAt) continue
+    const editedAt = remarkEditedAfter(review.submittedAt, review.editedAt)
+    const activeIso = editedAt ?? review.submittedAt
+    const key = editedAt ? `${review.id}@${editedAt}` : review.id
     const reportable = review.state !== 'pending' && review.state !== 'dismissed' && (review.state !== 'commented' || review.body.trim() !== '')
-    remarks.set(review.id, { id: review.id, at: Date.parse(review.submittedAt), author: review.author, change: reportable ? { kind: 'review', id: review.id, review } : null })
+    remarks.set(`review:${review.id}`, {
+      id: key,
+      edited: Boolean(editedAt),
+      at: Date.parse(activeIso),
+      author: review.author,
+      change: reportable ? { kind: 'review', id: key, review, ...(editedAt ? { edited: true } : {}) } : null
+    })
   }
   // Line comments come only from the reads: the detail holds just the newest few hundred, and the reads, not that
-  // snapshot, are what the cursors and the creation-ordered pass keep complete.
+  // snapshot, are what the cursors and the creation-ordered pass keep complete. Deduplicate by comment id, keeping the
+  // newest edit timestamp when incremental and reconcile reads return the same comment in one tick.
+  const commentsById = new Map<string, PullRequestComment>()
   for (const comment of [...detail.comments.filter((candidate) => candidate.path === null), ...lineComments]) {
-    if (remarks.has(comment.id)) continue
-    remarks.set(comment.id, { id: comment.id, at: Date.parse(comment.createdAt), author: comment.author, change: { kind: 'comment', id: comment.id, comment } })
+    const existing = commentsById.get(comment.id)
+    if (!existing) {
+      commentsById.set(comment.id, comment)
+      continue
+    }
+    const existingEdit = remarkEditedAfter(existing.createdAt, existing.editedAt)
+    const nextEdit = remarkEditedAfter(comment.createdAt, comment.editedAt)
+    if (nextEdit && (!existingEdit || Date.parse(nextEdit) > Date.parse(existingEdit))) commentsById.set(comment.id, comment)
+  }
+  for (const comment of commentsById.values()) {
+    const editedAt = remarkEditedAfter(comment.createdAt, comment.editedAt)
+    const activeIso = editedAt ?? comment.createdAt
+    const key = editedAt ? `${comment.id}@${editedAt}` : comment.id
+    const reportable = !isReviewAcknowledgement(comment)
+    remarks.set(`comment:${comment.id}`, {
+      id: key,
+      edited: Boolean(editedAt),
+      at: Date.parse(activeIso),
+      author: comment.author,
+      change: reportable ? { kind: 'comment', id: key, comment, ...(editedAt ? { edited: true } : {}) } : null
+    })
   }
   return [...remarks.values()]
 }
 
 /**
  * Compares what the host says now with the watch's memory. The first evaluation records the checks and what was posted up
- * to the second the watch began, and reports no check; a remark posted after that second is reported even then, since the
- * first read can come late (a rate limit, a sign-out). After it: failed checks not
- * already failed on this head, a head whose checks all passed, and every new remark by someone other than `viewer`.
- * A remark is new exactly when it was created at or after the cutoff and its id is not remembered; an edit changes
- * neither, so an old remark that comes back edited, and a new one that comes back edited, both report nothing.
+ * to the second the watch began, and reports no check; a remark posted or edited after that second is reported even then,
+ * since the first read can come late (a rate limit, a sign-out). After it: failed checks not already failed on this head,
+ * a head whose checks all passed, and every new or edited remark by someone other than `viewer`.
+ * A remark is new when its activity time (`editedAt ?? createdAt`) is at or after the cutoff and its delivery key
+ * (`id`, or `id@editedAt` when edited after creation) is not remembered; an edit with a newer `editedAt` produces a new
+ * key and reports once, while an unchanged remark or a legacy `edited: true` with no `editedAt` reports nothing again.
  * `lineComments` is the union of what the reads of this tick returned.
  */
 export function evaluatePullRequestWatch(
@@ -151,18 +196,23 @@ export function evaluatePullRequestWatch(
   detail: PullRequestDetail,
   lineComments: readonly PullRequestComment[],
   viewer: string | null,
-  now: number
 ): { changes: PullRequestChange[]; next: WatchState; ended: PullRequestWatchEnd | null } {
-  void now
   const head = detail.headSha || null
+  const headMoved = state.headSha !== null && state.headSha !== head
   const outcome = checkOutcome(detail)
   const failedNow = detail.checkRuns.filter((check) => check.state === 'failing')
+  const earlierConflicting = headMoved ? false : state.conflicting === true
+  // `unknown` means GitHub is still computing mergeability after a push; keep the prior state until settled.
+  const conflictingNow = detail.mergeState === undefined || detail.mergeState === 'unknown'
+    ? earlierConflicting
+    : detail.mergeState === 'conflicting'
   const base: WatchState = {
     ...state,
     baseline: false,
     headSha: head,
     outcome,
     failedChecks: failedNow.map((check) => check.name),
+    conflicting: conflictingNow,
     reviewDecision: detail.reviewDecision,
     state: detail.state
   }
@@ -170,12 +220,18 @@ export function evaluatePullRequestWatch(
 
   const remembered = new Set<string>(state.deliveredIds)
   for (const delivery of state.pending) for (const id of delivery.ids) remembered.add(id)
+  // If an edited version (`id@editedAt`) was already remembered, a later fallback read without `editedAt` (bare `id`) is not new.
+  const rememberedEditedBaseIds = new Set<string>()
+  for (const key of remembered) {
+    const sep = key.indexOf('@')
+    if (sep > 0) rememberedEditedBaseIds.add(key.slice(0, sep))
+  }
   const cutoff = cutoffMs(state.watchStartedAt)
   const seen = new Set<string>()
   const remarkChanges: Array<{ at: number; change: PullRequestChange }> = []
   const viewerName = viewer?.toLowerCase() ?? null
   for (const remark of remarksOf(detail, lineComments)) {
-    if (Number.isNaN(remark.at) || remark.at < cutoff || remembered.has(remark.id)) continue
+    if (Number.isNaN(remark.at) || remark.at < cutoff || remembered.has(remark.id) || (!remark.edited && rememberedEditedBaseIds.has(remark.id))) continue
     // Seen from now on: what was there when the watch began (the host's times have no fraction, so the whole second counts),
     // and what is skipped, so a later edit is not looked at again.
     const own = viewerName !== null && remark.author.toLowerCase() === viewerName
@@ -190,18 +246,19 @@ export function evaluatePullRequestWatch(
   if (deliveredIds.length + remarkChanges.length > WATCH_ID_CAP) return { changes: [], next, ended: 'id_cap' }
 
   const changes: PullRequestChange[] = []
-  const headMoved = state.headSha !== null && state.headSha !== head
   const earlierOutcome: CheckOutcome = headMoved ? 'none' : state.outcome
   const earlierFailed = headMoved ? [] : state.failedChecks
   const newlyFailed = failedNow.filter((check) => !earlierFailed.includes(check.name))
-  // The first evaluation only records the checks as they are.
+  // The first evaluation only records the checks and mergeability as they are.
   if (!state.baseline) {
     if (newlyFailed.length) changes.push({ kind: 'checks_failed', checks: newlyFailed })
     // Never while a maintainer's approval is awaited: only `passed` counts, which has no waiting check in it.
     if (outcome === 'passed' && earlierOutcome !== 'passed') changes.push({ kind: 'checks_passed' })
+    if (detail.mergeState === 'conflicting' && !earlierConflicting) changes.push({ kind: 'conflicting' })
   }
   remarkChanges.sort((a, b) => a.at - b.at)
   for (const item of remarkChanges) changes.push(item.change)
+
   return { changes, next, ended: null }
 }
 
@@ -263,7 +320,7 @@ export function changeKinds(changes: readonly PullRequestChange[]): string[] {
 /** Step 1 of a delivery: one record per notice, written with the advanced read state before the thread is written to. */
 export function prepareDeliveries(
   state: WatchState,
-  deliveries: ReadonlyArray<{ idPrefix: string; text: string; ids: string[] }>,
+  deliveries: ReadonlyArray<{ idPrefix: string; text: string; ids: string[]; delivery?: 'notify' | 'wake'; label?: string; endAfter?: PullRequestWatchEnd }>,
   now: number
 ): { next: WatchState; deliveries: PendingDelivery[] } {
   let seq = state.seq
@@ -271,7 +328,10 @@ export function prepareDeliveries(
     deliveryId: `${delivery.idPrefix}:${seq++}`,
     text: delivery.text,
     ids: delivery.ids,
-    preparedAt: new Date(now).toISOString()
+    preparedAt: new Date(now).toISOString(),
+    ...(delivery.delivery ? { delivery: delivery.delivery } : {}),
+    ...(delivery.label ? { label: delivery.label } : {}),
+    ...(delivery.endAfter ? { endAfter: delivery.endAfter } : {})
   }))
   return { next: { ...state, seq, pending: [...state.pending, ...prepared] }, deliveries: prepared }
 }
@@ -306,15 +366,17 @@ function checkLine(check: PullRequestCheck): string {
   return `${flatten(check.name, 120)}${url ? ` (${url})` : ''}`
 }
 
-function reviewLine(review: PullRequestReview): string {
+function reviewLine(review: PullRequestReview, edited?: boolean): string {
   const verdict = review.state === 'changes_requested' ? 'requested changes' : review.state === 'approved' ? 'approved' : 'commented'
+  const suffix = edited ? ' (edited)' : ''
   const snippet = flatten(review.body, NOTICE_SNIPPET_CHARS)
-  return `@${flatten(review.author, 80)} ${verdict}${snippet ? `: ${snippet}` : ''}`
+  return `@${flatten(review.author, 80)} ${verdict}${suffix}${snippet ? `: ${snippet}` : ''}`
 }
 
-function commentLine(comment: PullRequestComment): string {
+function commentLine(comment: PullRequestComment, edited?: boolean): string {
   const where = comment.path ? ` on ${flatten(comment.path, 300)}${comment.line !== null ? `:${comment.line}` : ''}` : ''
-  return `@${flatten(comment.author, 80)}${where} — ${flatten(comment.body, NOTICE_SNIPPET_CHARS)}`
+  const suffix = edited ? ' (edited)' : ''
+  return `@${flatten(comment.author, 80)}${where}${suffix} — ${flatten(comment.body, NOTICE_SNIPPET_CHARS)}`
 }
 
 /**
@@ -334,10 +396,11 @@ export function formatPullRequestNotice(
   const failed = changes.flatMap((change) => (change.kind === 'checks_failed' ? change.checks : []))
   if (failed.length) sections.push({ title: 'Checks failed', lines: failed.map(checkLine), quote: true })
   if (changes.some((change) => change.kind === 'checks_passed')) sections.push({ title: 'Checks', lines: ['All checks passed for this commit.'], quote: false })
-  const reviews = changes.flatMap((change) => (change.kind === 'review' ? [change.review] : []))
-  if (reviews.length) sections.push({ title: 'Reviews', lines: reviews.map(reviewLine), quote: true })
-  const comments = changes.flatMap((change) => (change.kind === 'comment' ? [change.comment] : []))
-  if (comments.length) sections.push({ title: 'Comments', lines: comments.map(commentLine), quote: true })
+  if (changes.some((change) => change.kind === 'conflicting')) sections.push({ title: 'Merge conflict', lines: ['This pull request has merge conflicts with its base branch.'], quote: false })
+  const reviews = changes.flatMap((change) => (change.kind === 'review' ? [change] : []))
+  if (reviews.length) sections.push({ title: 'Reviews', lines: reviews.map((change) => reviewLine(change.review, change.edited)), quote: true })
+  const comments = changes.flatMap((change) => (change.kind === 'comment' ? [change] : []))
+  if (comments.length) sections.push({ title: 'Comments', lines: comments.map((change) => commentLine(change.comment, change.edited)), quote: true })
 
   const bytes = (lines: readonly string[]): number => new TextEncoder().encode(lines.join('\n')).length + 1
   let used = bytes(head)
@@ -368,12 +431,84 @@ export function formatPullRequestNotice(
   return new TextEncoder().encode(text).length <= NOTICE_PR_BYTES ? text : `${clipBytes(text, NOTICE_PR_BYTES - 1).trimEnd()}…`
 }
 
+/** Short label for the wake row when an agent PR watch wakes the thread. */
+export function formatPullRequestWakeLabel(
+  changes: readonly PullRequestChange[],
+  pr: Pick<PullRequestIdentity, 'nameWithOwner' | 'number'>,
+  ended?: 'merged' | 'closed'
+): string {
+  const ref = `${pr.nameWithOwner}#${pr.number}`
+  if (ended === 'merged' || ended === 'closed') return `Following up · ${ref} · ${ended}`
+  const summary: string[] = []
+  if (changes.some((change) => change.kind === 'checks_failed')) summary.push('checks failed')
+  if (changes.some((change) => change.kind === 'checks_passed')) summary.push('checks passed')
+  if (changes.some((change) => change.kind === 'conflicting')) summary.push('merge conflict')
+  if (changes.some((change) => change.kind === 'review')) summary.push('review')
+  if (changes.some((change) => change.kind === 'comment')) summary.push('comment')
+  return `Following up · ${ref}${summary.length ? ` · ${summary.join(', ')}` : ''}`
+}
+
+const WAKE_CLOSING =
+  'Look into each item and act on it as your task requires. This pull request stays watched, so do not call watch_pull_request again. End your turn when done and Mousse wakes you on the next change. Call unwatch_pull_request when handing the work back to the user.'
+
+/** Framed `thread_wake` notice delivered to a thread's inbox when its agent PR watch sees changes. */
+export function formatPullRequestWakeNotice(
+  changes: readonly PullRequestChange[],
+  detail: Pick<PullRequestDetail, 'number' | 'title' | 'url' | 'headSha' | 'identity'>,
+  options: { wakeId: string }
+): string {
+  const url = plainUrl(detail.url)
+  const parts: NoticePart[] = [
+    `Pull request ${detail.identity.nameWithOwner}#${detail.number}${url ? ` (${url})` : ''} updated at ${shortSha(detail.headSha)}.`,
+    quoted('pull request title', flatten(detail.title, 300))
+  ]
+  const failed = changes.flatMap((change) => (change.kind === 'checks_failed' ? change.checks : []))
+  if (failed.length) {
+    const lines = failed.slice(0, NOTICE_SECTION_ITEMS).map(checkLine)
+    if (failed.length > NOTICE_SECTION_ITEMS) lines.push(`… ${failed.length - NOTICE_SECTION_ITEMS} more on GitHub`)
+    parts.push(quoted('failed checks', lines.join('\n')))
+  }
+  if (changes.some((change) => change.kind === 'checks_passed')) parts.push('All checks passed for this commit.')
+  if (changes.some((change) => change.kind === 'conflicting')) parts.push('This pull request now has merge conflicts with its base branch.')
+  const reviews = changes.flatMap((change) => (change.kind === 'review' ? [change] : []))
+  if (reviews.length) {
+    const lines = reviews.slice(0, NOTICE_SECTION_ITEMS).map((change) => reviewLine(change.review, change.edited))
+    if (reviews.length > NOTICE_SECTION_ITEMS) lines.push(`… ${reviews.length - NOTICE_SECTION_ITEMS} more on GitHub`)
+    parts.push(quoted('reviews', lines.join('\n')))
+  }
+  const comments = changes.flatMap((change) => (change.kind === 'comment' ? [change] : []))
+  if (comments.length) {
+    const lines = comments.slice(0, NOTICE_SECTION_ITEMS).map((change) => commentLine(change.comment, change.edited))
+    if (comments.length > NOTICE_SECTION_ITEMS) lines.push(`… ${comments.length - NOTICE_SECTION_ITEMS} more on GitHub`)
+    parts.push(quoted('comments', lines.join('\n')))
+  }
+  parts.push(WAKE_CLOSING)
+  return notice({ kind: 'thread_wake', ref: options.wakeId }, parts)
+}
+
+/** Framed `thread_wake` notice delivered once when a watched pull request merges or closes. */
+export function formatPullRequestWakeEndNotice(
+  reason: 'merged' | 'closed',
+  detail: Pick<PullRequestDetail, 'number' | 'title' | 'url' | 'identity'>,
+  wakeId: string
+): string {
+  const url = plainUrl(detail.url)
+  const how = reason === 'merged' ? 'was merged' : 'was closed without merging'
+  const parts: NoticePart[] = [
+    `Pull request ${detail.identity.nameWithOwner}#${detail.number}${url ? ` (${url})` : ''} ${how}, so Mousse stopped watching it.`,
+    quoted('pull request title', flatten(detail.title, 300)),
+    ...(reason === 'closed' ? ['If it is reopened, call watch_pull_request to watch it again.'] : [])
+  ]
+  return notice({ kind: 'thread_wake', ref: wakeId }, parts)
+}
+
 /** The line a thread gets when its watch ends, with how to turn it on again. */
 export function watchEndedLine(reason: PullRequestWatchEnd, number: number): string {
   const again = 'Turn the watch on again from the side card to keep watching.'
   const why: Record<PullRequestWatchEnd, string> = {
     merged: `Pull request #${number} was merged.`,
     closed: `Pull request #${number} was closed.`,
+    wake_limit: `Pull request #${number} reached an older comment and review wake limit.`,
     id_cap: `Pull request #${number} has more than ${WATCH_ID_CAP.toLocaleString('en-US')} comments since the watch began.`,
     read_failures: `Pull request #${number} could not be read 8 times in a row.`,
     not_found: `Pull request #${number} was not found 3 times in a row.`,
@@ -381,9 +516,9 @@ export function watchEndedLine(reason: PullRequestWatchEnd, number: number): str
     stopped: `The thread was stopped, so the watch on pull request #${number} ended.`,
     project_missing: `The project of this thread is not available, so the watch on pull request #${number} ended.`,
     unlinked: `The thread's link to pull request #${number} was removed, so the watch ended.`,
-    settled: `The thread was archived, so the watch on pull request #${number} ended.`,
+    archived: `The thread was archived, so the watch on pull request #${number} ended.`,
     trashed: `The thread was deleted, so the watch on pull request #${number} ended.`
   }
-  const advice = reason === 'merged' || reason === 'closed' || reason === 'unlinked' || reason === 'settled' || reason === 'trashed' ? '' : ` ${again}`
+  const advice = reason === 'merged' || reason === 'closed' || reason === 'wake_limit' || reason === 'unlinked' || reason === 'archived' || reason === 'trashed' ? '' : ` ${again}`
   return `Watch ended: ${why[reason]}${advice}`
 }

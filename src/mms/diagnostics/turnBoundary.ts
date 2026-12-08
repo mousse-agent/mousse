@@ -1,9 +1,13 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import type { ChildProcess } from 'node:child_process'
+import { logMeasurement } from '../log/diag'
 
 /**
  * Where every thread's turn boundaries spend their time: the turn's start, from `executeTurn` to its provider call, and
- * its end, from the provider's reply to the turn's settle. Each is logged once, as one line in the service log:
+ * its end, from the provider's reply to the turn's settle. Each is logged once, as one line in the daemon log
+ * (`logs/daemon.log` in Mousse's home) and on the service's standard output. A provider that says when its prompt went
+ * out (`turnBoundaryPromptSent`, Claude) logs a third line, `provider`, from its call to then: its sign-in check, its
+ * process start, its tools and its prompt.
  *
  * `[turn-boundary] {"threadId":…,"runId":…,"edge":"start","ms":…,"waitedMs":…,"phases":{"folders":{"ms":…},"lease":{"ms":…,"git":4,…},…}}`
  *
@@ -29,7 +33,7 @@ interface Counts {
 }
 
 interface Boundary {
-  edge: 'start' | 'end'
+  edge: 'start' | 'provider' | 'end'
   start: number
   last: number
   current: Counts
@@ -50,7 +54,7 @@ const scope = new AsyncLocalStorage<TurnScope>()
 /** Phases past this many are folded into the last one: a boundary's line stays bounded whatever marks it meets. */
 const MAX_PHASES = 24
 
-const defaultLog = (line: string): void => console.info(line)
+const defaultLog = (line: string): void => logMeasurement(line)
 
 /**
  * Runs one turn under its boundary scope. Its start boundary begins now. Whichever boundary is still open when `work`
@@ -67,6 +71,7 @@ export async function inTurnBoundary<T>(
   try {
     return await scope.run(state, work)
   } finally {
+    if (state.boundary?.edge === 'provider') state.boundary = undefined
     if (state.boundary) close(state, state.boundary.edge === 'start' ? 'beforeProvider' : 'settled')
   }
 }
@@ -85,10 +90,19 @@ export function turnBoundaryStep(label: string): void {
   if (boundary) mark(boundary, label)
 }
 
-/** The turn's provider is called: its start boundary is logged, with `label` as its last phase. */
+/** The turn's provider is called: its start boundary is logged, with `label` as its last phase, and its provider's begins. */
 export function turnBoundaryStarted(threadId: string, label: string): void {
   const state = scope.getStore()
   if (state?.boundary?.edge !== 'start' || state.threadId !== threadId) return
+  mark(state.boundary, label)
+  close(state)
+  open(state, 'provider')
+}
+
+/** The provider's prompt went out (handed to its process): the provider boundary is logged, with `label` as its last phase. */
+export function turnBoundaryPromptSent(threadId: string, label: string): void {
+  const state = scope.getStore()
+  if (state?.boundary?.edge !== 'provider' || state.threadId !== threadId) return
   mark(state.boundary, label)
   close(state)
 }
@@ -97,6 +111,8 @@ export function turnBoundaryStarted(threadId: string, label: string): void {
 export function turnBoundaryReplyDone(threadId: string): void {
   const state = scope.getStore()
   if (!state || state.threadId !== threadId) return
+  // A provider that never said its prompt went out logs no provider line.
+  if (state.boundary?.edge === 'provider') state.boundary = undefined
   if (state.boundary) close(state, 'beforeProvider')
   open(state, 'end')
 }

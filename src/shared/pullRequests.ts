@@ -35,6 +35,8 @@ export interface PullRequestCheck {
   state: PullRequestCheckState | 'skipped' | 'waiting'
   url: string | null
   workflowName?: string
+  /** When a check run finished, by the host's clock; absent for a status and for one still running. */
+  completedAt?: string
 }
 
 /** The branches a pull request can target, the repository's default branch first. */
@@ -101,6 +103,14 @@ export interface PullRequestIdentity extends RepositoryIdentity {
   number: number
 }
 
+/**
+ * A pull request opened from a chat link. `threadId` is set when the link is in a thread of another computer (its
+ * qualified id): the pull request is read there, with that computer's GitHub login, and here when that fails.
+ */
+export interface ViewedPullRequest extends PullRequestIdentity {
+  threadId?: string
+}
+
 /** The key shared reads of one pull request use, whichever folder asked. */
 export function pullRequestIdentityKey(identity: PullRequestIdentity): string {
   return `${identity.host.toLowerCase()}\u0000${identity.nameWithOwner.toLowerCase()}\u0000${identity.number}`
@@ -122,6 +132,8 @@ export interface PullRequestReview {
   submittedAt: string | null
   /** The author changed the review after posting it. */
   edited: boolean
+  /** When the review body was last edited, by the host's clock; absent when never edited or unknown. */
+  editedAt?: string | null
   url: string
 }
 
@@ -135,6 +147,8 @@ export interface PullRequestComment {
   bodyTruncated: boolean
   createdAt: string
   edited: boolean
+  /** When the comment body was last edited, by the host's clock; absent when never edited or unknown. */
+  editedAt?: string | null
   url: string
   path: string | null
   /** Null for a conversation comment, and for a line comment whose line is no longer in the diff. */
@@ -328,12 +342,14 @@ export interface PullRequestPushTarget {
   reason: string | null
 }
 
-/** What a watch does when its pull request changes: nothing, or tell the thread with a line in it. It never wakes the agent. */
 /**
- * `notify`: the thread gets a notice for each change. `event`: an automation wakes on the changes and the thread gets no
- * notice (set by the daemon only, for a thread-event automation; `notify` serves it too).
+ * What a watch does when its pull request changes:
+ * - `notify`: the thread gets a passive notice line (never wakes the agent).
+ * - `event`: an automation wakes on the changes and the thread gets no notice (`notify` and `wake` serve it too).
+ * - `wake`: started by the thread's agent (`watch_pull_request`); wakes the thread via its inbox (`thread_wake`) on
+ *   checks, new or edited reviews/comments, merge conflicts, and merge/close, with a consecutive remark-only cap.
  */
-export type PullRequestWatchMode = 'off' | 'notify' | 'event'
+export type PullRequestWatchMode = 'off' | 'notify' | 'event' | 'wake'
 
 /** One page-bounded read of line comments: `drained` says the read reached the end; otherwise it continues at `nextPage`. */
 export interface LineCommentRead {
@@ -350,6 +366,7 @@ export interface LineCommentRead {
 export type PullRequestWatchEnd =
   | 'merged'
   | 'closed'
+  | 'wake_limit'
   | 'id_cap'
   | 'read_failures'
   | 'not_found'
@@ -357,7 +374,8 @@ export type PullRequestWatchEnd =
   | 'stopped'
   | 'unlinked'
   | 'project_missing'
-  | 'settled'
+  /** The thread was archived. A watch saved by an older Mousse says `settled`; it is read as this. */
+  | 'archived'
   | 'trashed'
 
 /** What a thread's watch is doing now, for the side card. */
@@ -464,4 +482,36 @@ export function threadPullRequestsOf(thread: { pullRequest?: ThreadPullRequestLi
   const link = thread.pullRequest
   if (!link || list.some((entry) => sameUrl(entry.url, link.url))) return list
   return [...list, summaryOfLink(link)]
+}
+
+/**
+ * Returns `editedAt` when it is a valid timestamp strictly after `createdOrSubmittedAt` (or when the base timestamp is
+ * missing/invalid); null otherwise.
+ */
+export function remarkEditedAfter(createdOrSubmittedAt: string | null | undefined, editedAt?: string | null): string | null {
+  if (!editedAt) return null
+  const editMs = Date.parse(editedAt)
+  if (!Number.isFinite(editMs)) return null
+  const baseMs = createdOrSubmittedAt ? Date.parse(createdOrSubmittedAt) : Number.NaN
+  return !Number.isFinite(baseMs) || editMs > baseMs ? editedAt : null
+}
+
+/** The timestamp of a remark's latest activity: its edit time when edited after creation/submission, else its creation/submission time. */
+export function remarkActivityTime(createdOrSubmittedAt: string | null | undefined, editedAt?: string | null): string | null {
+  const edited = remarkEditedAfter(createdOrSubmittedAt, editedAt)
+  if (edited) return edited
+  return createdOrSubmittedAt && Number.isFinite(Date.parse(createdOrSubmittedAt)) ? createdOrSubmittedAt : null
+}
+
+/**
+ * True for a review bot's auto-generated "review triggered" acknowledgement comment (such as CodeRabbit's placeholder
+ * reply before the actual review finishes), so watches and review wake-ups wait for the real review instead of waking early.
+ */
+export function isReviewAcknowledgement(comment: { author: string; body: string }): boolean {
+  return (
+    comment.author.toLowerCase().replace(/\[bot\]$/, '') === 'coderabbitai' &&
+    /<!-- This is an auto-generated reply by CodeRabbit -->[\s\S]*?<summary>[^\p{L}<]*Actions? performed<\/summary>\s*(?:<dl>\s*<dd>\s*<br>\s*)?(?:Full review|Review) triggered\./u.test(
+      comment.body.slice(0, 1_000)
+    )
+  )
 }

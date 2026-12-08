@@ -1,0 +1,451 @@
+/* Shared calm viewer chrome for PDF, Word, Excel and PowerPoint previews in FilesPanel and BotFilePane.
+   Kept small on purpose: electron-vite merges all renderer CSS into the startup sheet (`cssCodeSplit: false`). */
+
+.doc-viewer {
+  position: relative;
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  width: 100%;
+  height: 100%;
+  background: var(--terminal-bg, var(--bg-primary));
+  color: var(--text-primary);
+}
+
+.doc-viewer:focus {
+  outline: none;
+}
+
+.doc-viewer-bar {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-height: 34px;
+  padding: 4px 10px;
+  border-bottom: 1px solid var(--ui-line, rgba(var(--accent-pale-rgb), 0.1));
+  background: color-mix(in srgb, var(--surface-soft, var(--bg-secondary)) 72%, transparent);
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.doc-viewer.is-compact .doc-viewer-bar {
+  padding: 3px 8px;
+  gap: 4px;
+}
+
+.doc-viewer-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+}
+
+.doc-viewer-spacer {
+  flex: 1 1 auto;
+}
+
+.doc-viewer-btn {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  min-width: 26px;
+  height: 26px;
+  padding: 0 5px;
+  border: 0;
+  border-radius: 6px;
+  color: var(--text-secondary);
+  background: transparent;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  transition: background var(--ui-dur-fast, 120ms) ease, color var(--ui-dur-fast, 120ms) ease;
+}
+
+.doc-viewer-btn:hover:not(:disabled) {
+  color: var(--text-primary);
+  background: var(--ui-hover, rgba(var(--accent-rgb), 0.12));
+}
+
+.doc-viewer-btn:focus-visible {
+  outline: none;
+  color: var(--text-primary);
+  background: var(--ui-hover, rgba(var(--accent-rgb), 0.12));
+}
+
+.doc-viewer-btn[aria-pressed='true'] {
+  color: var(--text-primary);
+  background: color-mix(in srgb, var(--text-primary) 10%, transparent);
+}
+
+.doc-viewer-btn:disabled {
+  opacity: 0.38;
+  cursor: default;
+}
+
+.doc-viewer-meta {
+  padding: 0 4px;
+  white-space: nowrap;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-secondary);
+}
+
+.doc-viewer-page-input {
+  width: 3.2em;
+  height: 24px;
+  padding: 0 4px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--text-primary) 6%, transparent);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+
+.doc-viewer-page-input:focus {
+  outline: none;
+  border-color: rgba(var(--accent-rgb), 0.45);
+}
+
+.doc-viewer-find {
+  display: flex;
+  flex: 1 1 180px;
+  align-items: center;
+  gap: 4px;
+  min-width: 140px;
+  max-width: 280px;
+  height: 26px;
+  padding: 0 4px 0 8px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--text-primary) 7%, transparent);
+}
+
+.doc-viewer-find-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 12px;
+}
+
+.doc-viewer-find-input::placeholder {
+  color: var(--text-secondary);
+  opacity: 0.75;
+}
+
+.doc-viewer-find-count {
+  flex: none;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.doc-viewer-viewport {
+  position: relative;
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+}
+
+.doc-viewer-pages {
+  position: relative;
+  margin: 0 auto;
+  padding: 16px 14px 28px;
+  box-sizing: border-box;
+}
+
+.doc-viewer.is-compact .doc-viewer-pages {
+  padding: 12px 10px 22px;
+}
+
+.doc-viewer-page {
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  background: #ffffff;
+  border-radius: 4px;
+  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.24), 0 0 0 1px rgba(0, 0, 0, 0.08);
+  overflow: hidden;
+}
+
+.doc-viewer-page canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+/* PDF.js 6.5.x text-layer geometry & rotation rules so selection and find marks align with the painted canvas
+   without importing the 169 KB pdf_viewer.css into the startup stylesheet. */
+.doc-viewer-text-layer {
+  --scale-round-x: 1px;
+  --scale-round-y: 1px;
+  --min-font-size: 1;
+  --text-scale-factor: calc(var(--total-scale-factor, 1) * var(--min-font-size));
+  --min-font-size-inv: calc(1 / var(--min-font-size));
+  color-scheme: only light;
+  position: absolute;
+  text-align: initial;
+  inset: 0;
+  overflow: clip;
+  opacity: 1;
+  line-height: 1;
+  letter-spacing: normal;
+  word-spacing: normal;
+  text-size-adjust: none;
+  forced-color-adjust: none;
+  transform-origin: 0 0;
+  user-select: text;
+  z-index: 0;
+}
+
+.doc-viewer-text-layer[data-main-rotation='90'] {
+  transform: rotate(90deg) translateY(-100%);
+}
+
+.doc-viewer-text-layer[data-main-rotation='180'] {
+  transform: rotate(180deg) translate(-100%, -100%);
+}
+
+.doc-viewer-text-layer[data-main-rotation='270'] {
+  transform: rotate(270deg) translateX(-100%);
+}
+
+.doc-viewer-text-layer :is(span, br) {
+  color: transparent;
+  position: absolute;
+  white-space: pre;
+  cursor: text;
+  transform-origin: 0% 0%;
+  user-select: text;
+}
+
+.doc-viewer-text-layer > :not(.markedContent),
+.doc-viewer-text-layer .markedContent span:not(.markedContent) {
+  z-index: 1;
+  --font-height: 0;
+  font-size: calc(var(--text-scale-factor) * var(--font-height));
+  --scale-x: 1;
+  --rotate: 0deg;
+  transform: rotate(var(--rotate)) scaleX(var(--scale-x)) scale(var(--min-font-size-inv));
+}
+
+.doc-viewer-text-layer .markedContent {
+  display: contents;
+}
+
+.doc-viewer-text-layer ::selection {
+  background: rgba(88, 148, 255, 0.35);
+}
+
+.doc-viewer-text-layer mark.doc-viewer-hit {
+  color: transparent;
+  background: rgba(255, 210, 64, 0.42);
+  border-radius: 2px;
+}
+
+.doc-viewer-text-layer mark.doc-viewer-hit.is-current {
+  background: rgba(255, 140, 48, 0.58);
+}
+
+.doc-viewer-page-error {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  text-align: center;
+  font-size: 12.5px;
+  color: var(--danger);
+  background: rgba(255, 255, 255, 0.94);
+  z-index: 2;
+}
+
+.doc-viewer-note {
+  padding: 0 4px;
+  font-size: 11px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.doc-sheet-notice {
+  flex: none;
+  padding: 4px 10px;
+  border-top: 1px solid var(--ui-line, rgba(var(--accent-pale-rgb), 0.1));
+  background: color-mix(in srgb, var(--danger) 10%, var(--surface-soft, var(--bg-secondary)));
+  font-size: 12px;
+  color: var(--danger);
+}
+
+.doc-viewer-links {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.doc-viewer-link {
+  position: absolute;
+  display: block;
+  pointer-events: auto;
+  cursor: pointer;
+  border-radius: 2px;
+}
+
+.doc-viewer-link:hover {
+  background: rgba(var(--accent-rgb), 0.14);
+}
+
+.doc-viewer-state {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 24px 18px;
+  text-align: center;
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+.doc-viewer-state p {
+  margin: 0;
+  max-width: 320px;
+  line-height: 1.5;
+}
+
+.doc-viewer-password {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+  width: min(280px, 100%);
+}
+
+.doc-viewer-password input {
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid var(--ui-line-strong, rgba(var(--accent-pale-rgb), 0.18));
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--text-primary) 6%, transparent);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 13px;
+}
+
+.doc-viewer-password input:focus {
+  outline: none;
+  border-color: rgba(var(--accent-rgb), 0.55);
+}
+
+.doc-viewer-password-error {
+  font-size: 12px;
+  color: var(--danger);
+}
+
+/* Spreadsheets: sticky canvas viewport + sheet tabs at the bottom. */
+.doc-sheet-viewport {
+  position: relative;
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  background: #ffffff;
+}
+
+.doc-sheet-spacer {
+  position: relative;
+}
+
+.doc-sheet-canvas {
+  position: sticky;
+  top: 0;
+  left: 0;
+  display: block;
+}
+
+.doc-sheet-tabs {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+  padding: 4px 8px;
+  overflow-x: auto;
+  border-top: 1px solid var(--ui-line, rgba(var(--accent-pale-rgb), 0.1));
+  background: color-mix(in srgb, var(--surface-soft, var(--bg-secondary)) 72%, transparent);
+}
+
+.doc-sheet-tab {
+  flex: none;
+  height: 26px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.doc-sheet-tab:hover {
+  color: var(--text-primary);
+  background: var(--ui-hover, rgba(var(--accent-rgb), 0.1));
+}
+
+.doc-sheet-tab[aria-selected='true'] {
+  color: var(--text-primary);
+  font-weight: 500;
+  background: color-mix(in srgb, var(--text-primary) 10%, transparent);
+}
+
+/* Slides: centred stage with optional speaker notes bar below. */
+.doc-slide-stage {
+  display: grid;
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+  place-items: safe center;
+  overflow: auto;
+  padding: 16px;
+}
+
+.doc-slide-frame {
+  background: #ffffff;
+  border-radius: 4px;
+  box-shadow: 0 3px 16px rgba(0, 0, 0, 0.26), 0 0 0 1px rgba(0, 0, 0, 0.08);
+  overflow: hidden;
+}
+
+.doc-slide-frame canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.doc-slide-notes {
+  flex: none;
+  max-height: 112px;
+  overflow: auto;
+  padding: 8px 14px;
+  border-top: 1px solid var(--ui-line, rgba(var(--accent-pale-rgb), 0.1));
+  background: color-mix(in srgb, var(--surface-soft, var(--bg-secondary)) 68%, transparent);
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+  white-space: pre-wrap;
+}

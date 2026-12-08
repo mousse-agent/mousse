@@ -14,7 +14,8 @@ export const PERMISSION_KEYS = {
   piEdit: 'pi:edit',
   mousseIntegrate: 'mousse:integrate',
   mousseMergeBack: 'mousse:merge_back',
-  mousseAppearance: 'mousse:appearance'
+  mousseAppearance: 'mousse:appearance',
+  mousseQuickAction: 'mousse:quick_action'
 } as const
 
 /** The option an approval card adds so a user can allow the same request again in this thread. */
@@ -70,6 +71,7 @@ export function actionOf(key: string): PermissionAction {
     case PERMISSION_KEYS.mousseIntegrate:
     case PERMISSION_KEYS.mousseMergeBack:
     case PERMISSION_KEYS.mousseAppearance:
+    case PERMISSION_KEYS.mousseQuickAction:
       return 'edit'
   }
   if (key.startsWith('acp:')) {

@@ -68,9 +68,83 @@ describe('profile activation with saved workspaces', () => {
   })
 })
 
+describe("each thread's side panel", () => {
+  beforeEach(() => {
+    useAppStore.setState({ activeThreadId: 'A', mainAreaOpen: true, mainView: 'git', panelByThread: {} })
+  })
+  const panel = () => {
+    const { mainAreaOpen, mainView } = useAppStore.getState()
+    return { open: mainAreaOpen, view: mainView }
+  }
+
+  it('comes back open or closed, on the tab it showed, when its thread is opened again', () => {
+    const { setActiveThreadId, setMainAreaOpen, setMainView } = useAppStore.getState()
+    // A thread never opened before starts with a closed panel.
+    setActiveThreadId('B')
+    expect(panel().open).toBe(false)
+    setActiveThreadId('C')
+    setMainView('terminal')
+
+    setActiveThreadId('A')
+    expect(panel()).toEqual({ open: true, view: 'git' })
+    setActiveThreadId('B')
+    expect(panel().open).toBe(false)
+    setActiveThreadId('C')
+    expect(panel()).toEqual({ open: false, view: 'terminal' })
+    // A blank composer and the thread it creates start with the panel closed.
+    setActiveThreadId('A')
+    expect(panel().open).toBe(true)
+    setActiveThreadId(null)
+    expect(panel().open).toBe(false)
+    setActiveThreadId('new')
+    expect(panel().open).toBe(false)
+    setActiveThreadId('C')
+    expect(panel()).toEqual({ open: false, view: 'terminal' })
+  })
+
+  it('lets an update that opens a thread straight into a tab win over what the thread had', () => {
+    useAppStore.getState().setActiveThreadId('B')
+    useAppStore.getState().setMainAreaOpen(false)
+    useAppStore.getState().setActiveThreadId('A')
+    useAppStore.setState({ activeThreadId: 'B', mainAreaOpen: true, mainView: 'documents' })
+    expect(panel()).toEqual({ open: true, view: 'documents' })
+  })
+
+  it('leaves a restored workspace as it was saved', () => {
+    useAppStore.setState({ activeThreadId: 'B', mainAreaOpen: false, panelByThread: { B: { open: true, view: 'files' } } })
+    expect(panel()).toEqual({ open: false, view: 'git' })
+  })
+
+  it('loads the saved tabs only for their owning thread after a profile reload', () => {
+    const saved = new Map<string, string>()
+    vi.stubGlobal('window', { localStorage: { getItem: (key: string) => saved.get(key) ?? null, setItem: (key: string, value: string) => { saved.set(key, value) } } })
+    const { activateProfile, setActiveThreadId, openSurfaceKind } = useAppStore.getState()
+    try {
+      activateProfile('with-panels')
+      setActiveThreadId('A')
+      openSurfaceKind('files')
+      setActiveThreadId('B')
+      openSurfaceKind('pullRequest')
+      const viewedPullRequest = { host: 'github.com', nameWithOwner: 'a/b', number: 7 }
+      useAppStore.setState({ viewedPullRequest })
+
+      activateProfile('other-profile')
+      activateProfile('with-panels')
+      setActiveThreadId('C')
+      expect(useAppStore.getState()).toMatchObject({ mainAreaOpen: false, openedSurfaceKinds: [], viewedPullRequest: null })
+      setActiveThreadId('B')
+      expect(useAppStore.getState()).toMatchObject({ mainAreaOpen: true, openedSurfaceKinds: ['pullRequest'], viewedPullRequest })
+      setActiveThreadId('A')
+      expect(useAppStore.getState()).toMatchObject({ mainAreaOpen: true, openedSurfaceKinds: ['files'], viewedPullRequest: null })
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+})
+
 describe('view fallbacks when a surface or document closes', () => {
   beforeEach(() => {
-    useAppStore.setState({ agents: [], mainView: 'browser', openedSurfaceKinds: [], documentTabs: [], activeDocumentTabId: null, documentsTabVisible: false })
+    useAppStore.setState({ agents: [], mainView: 'browser', openedSurfaceKinds: [], activeThreadId: null, documentTabs: [], activeDocumentTabByThread: {} })
   })
 
   it('moves to the first remaining open surface, ignoring any running agents', () => {
@@ -99,7 +173,7 @@ describe('view fallbacks when a surface or document closes', () => {
     const id = useAppStore.getState().openDocument('Notes', '# notes')
     expect(useAppStore.getState().mainView).toBe('documents')
     useAppStore.getState().closeDocumentTab(id)
-    expect(useAppStore.getState()).toMatchObject({ mainView: expected, documentsTabVisible: false })
+    expect(useAppStore.getState()).toMatchObject({ mainView: expected, documentTabs: [] })
   })
 
   it('stays on documents while another document remains', () => {
@@ -119,10 +193,10 @@ describe('old agent references', () => {
     useAppStore.setState({ activeThreadId: 'current', mainView: 'files', mainAreaOpen: false, openedSurfaceKinds: ['files'] })
   })
 
-  it('opens the thread that owns the agent and leaves the main area alone', () => {
+  it('opens the thread that owns the agent with that thread’s own panel', () => {
     openChatReference(agentRef({ threadId: 'owner' }))
     expect(select).toHaveBeenCalledWith('owner')
-    expect(useAppStore.getState()).toMatchObject({ activeThreadId: 'owner', mainView: 'files', mainAreaOpen: false, openedSurfaceKinds: ['files'] })
+    expect(useAppStore.getState()).toMatchObject({ activeThreadId: 'owner', mainAreaOpen: false, openedSurfaceKinds: [] })
   })
 
   it('does nothing more when that thread is already open', () => {

@@ -76,15 +76,16 @@ describe('thread switching terminal lifecycle', () => {
   it('does not kill all PTYs when the active thread project changes', () => {
     expect(panelSource).not.toMatch(/clearProjectTerminalTabs/)
     expect(panelSource).not.toMatch(/prevCwd/)
-    expect(panelSource).toMatch(/let cwd = tab\?\.cwd \|\| terminalCwd/)
+    // A tab on another computer names no folder; any other tab starts in its own folder, else the thread's.
+    expect(panelSource).toMatch(/let cwd = remoteTab\s+\? undefined\s+: localInRemote \? [^:]+: tab\?\.cwd \|\| terminalCwd/)
   })
 
   it('keeps the terminal and browser panel mounted while collapsed', () => {
     expect(appSource).toMatch(/Keep terminal PTYs and browser guests mounted/)
     const mainPane = appSource.match(/<KeepMounted as="main"[\s\S]*?<\/KeepMounted>/)?.[0]
     expect(mainPane).toBeDefined()
-    // Active while the panel is open in the projects layout, and while it slides out after closing.
-    expect(appSource).toMatch(/const panelOpen = mainAreaOpen && layoutMode === 'projects'/)
+    // Active while the panel is open, and while it slides out after closing.
+    expect(appSource).toMatch(/const panelOpen = mainAreaOpen && panelAvailable/)
     expect(appSource).toMatch(/const panelShown = panelOpen \|\| panelClosing/)
     expect(mainPane).toMatch(/active=\{panelShown\}[^>]*\bpreserveLayout\b/)
     expect(mainPane).toMatch(/<MainViewPanel\b[^>]*\/>/)
@@ -146,7 +147,8 @@ describe('terminals on another computer', () => {
   it('passes the terminal’s thread for every call that reaches a terminal, so a thread on another computer is found', () => {
     expect(panelSource).toMatch(/pty\.write\(ptyId, data, threadId\)/)
     expect(panelSource).toMatch(/pty\.resize\(ptyId, dims\.cols, dims\.rows, inst\.threadId\)/)
-    expect(panelSource).toMatch(/pty\.kill\(tab\.ptyId, tab\.ownerThreadId \?\? undefined\)/)
+    // Its thread, or none for a shell of this computer shown in that thread (`terminalRoute`).
+    expect(panelSource).toMatch(/pty\.kill\(tab\.ptyId, terminalRoute\(tab\)\)/)
   })
 
   it('shows the owner who holds a terminal on the thread, with Stop, and a desktop notification for a first one', () => {

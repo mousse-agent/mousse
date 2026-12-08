@@ -4,6 +4,8 @@ import { useAppStore } from '../stores/appStore'
 import { ipcErrorMessage } from '../utils/voiceErrors'
 import type { AudioLevels } from '../speech/audioLevels'
 import { currentSpeechPreferences, voiceFor } from '../speech/speechPreferences'
+import { speakOnRemoteComputer } from '../speech/remoteSpeechClient'
+import { speechRoute, type ReadAloudRoute } from '../speech/speechRoute'
 import { disposeLocalEngine, speakWithLocalModel } from './localEngine'
 import { PauseGate, type SpeakOptions } from './playback'
 import { speakWithProvider } from './providerEngine'
@@ -16,11 +18,28 @@ interface PendingRead {
   key: string
   text: string
   threadId: string | null
+  botId: string | null
 }
 
 export interface ReadAloudOptions {
   /** False for audio that belongs to no thread, like the sample in Settings. Defaults to true. */
   inThread?: boolean
+  /**
+   * Explicit computer to synthesize on (`null` forces this computer; a node id routes to that
+   * computer). When omitted, uses the saved `readAloudNode` preference.
+   */
+  node?: string | null
+  /**
+   * The bot whose chat the text is in. Its reading shows beside that bot in the Chats sidebar, and beside no thread:
+   * a bot's chat leaves the thread chosen last selected.
+   */
+  botId?: string
+}
+
+export interface StreamingReadOptions {
+  botId?: string
+  onPlaying?: () => void
+  onError?: (message: string) => void
 }
 
 interface ReadAloudState {
@@ -28,6 +47,8 @@ interface ReadAloudState {
   activeKey: string | null
   /** Thread the speaking message belongs to, for the indicator in the threads sidebar. */
   threadId: string | null
+  /** Bot whose chat the speaking message is in, for the same indicator in the Chats sidebar. */
+  botId: string | null
   status: ReadAloudStatus
   /** Loudness of the audio that is playing, for the sound wave. */
   levels: AudioLevels | null
@@ -39,6 +60,12 @@ interface ReadAloudState {
   pending: PendingRead | null
   syncProfile: (profileId: string) => void
   toggle: (key: string, markdown: string, options?: ReadAloudOptions) => void
+  startStreaming: (
+    key: string,
+    threadId: string | null,
+    speak: (route: ReadAloudRoute, options: SpeakOptions) => Promise<void>,
+    lifecycle?: StreamingReadOptions
+  ) => StreamingRead | null
   stop: () => void
   /** Pauses or resumes the message that is playing. */
   togglePause: () => void
@@ -47,6 +74,12 @@ interface ReadAloudState {
   confirmPicker: (selection: ReadAloudSelection) => void
   setSelection: (selection: ReadAloudSelection | null) => void
   deleteLocalModel: (modelId: LocalTtsModelId) => Promise<LocalTtsModelStatus>
+}
+
+interface StreamingRead {
+  signal: AbortSignal
+  abort: () => void
+  done: Promise<void>
 }
 
 const ERROR_VISIBLE_MS = 6000
@@ -68,30 +101,31 @@ export const useReadAloudStore = create<ReadAloudState>((set, get) => {
   const endSession = (): void => {
     session?.controller.abort()
     session = null
-    set({ activeKey: null, threadId: null, status: 'idle', levels: null })
+    set({ activeKey: null, threadId: null, botId: null, status: 'idle', levels: null })
   }
 
-  const start = ({ key, text, threadId }: PendingRead, selection: ReadAloudSelection): void => {
+  const start = ({ key, text, threadId, botId }: PendingRead, selection: ReadAloudSelection | null, remoteNode?: string | null): void => {
     endSession()
     const mine = { id: ++lastSessionId, controller: new AbortController(), pause: new PauseGate() }
     session = mine
-    set({ activeKey: key, threadId, status: 'loading', error: null })
+    set({ activeKey: key, threadId, botId, status: 'loading', error: null })
     const options: SpeakOptions = {
       signal: mine.controller.signal,
       onPlaying: () => {
         if (session === mine) set({ status: mine.pause.paused ? 'paused' : 'playing' })
       },
-      voice: voiceFor(currentSpeechPreferences(), selection),
+      voice: selection ? voiceFor(currentSpeechPreferences(), selection) : undefined,
       speed: () => currentSpeechPreferences().speed,
       pause: mine.pause,
       onLevels: (levels) => {
         if (session === mine) set({ levels })
       }
     }
-    const run =
-      selection.source === 'local'
-        ? speakWithLocalModel(selection.modelId, text, options)
-        : speakWithProvider(selection.providerId, selection.modelId, text, options)
+    const run = remoteNode
+      ? speakOnRemoteComputer(remoteNode, text, options)
+      : selection!.source === 'local'
+        ? speakWithLocalModel(selection!.modelId, text, options)
+        : speakWithProvider(selection!.providerId, selection!.modelId, text, options)
     run
       .catch((error: unknown) => {
         if (session === mine) showError(key, ipcErrorMessage(error) || 'Read aloud failed')
@@ -99,13 +133,14 @@ export const useReadAloudStore = create<ReadAloudState>((set, get) => {
       .finally(() => {
         if (session !== mine) return
         session = null
-        set({ activeKey: null, threadId: null, status: 'idle', levels: null })
+        set({ activeKey: null, threadId: null, botId: null, status: 'idle', levels: null })
       })
   }
 
   return {
     activeKey: null,
     threadId: null,
+    botId: null,
     status: 'idle',
     levels: null,
     error: null,
@@ -133,7 +168,13 @@ export const useReadAloudStore = create<ReadAloudState>((set, get) => {
         showError(key, 'There is nothing to read aloud in this message')
         return
       }
-      const read: PendingRead = { key, text, threadId: options?.inThread === false ? null : useAppStore.getState().activeThreadId }
+      const botId = options?.botId ?? null
+      const read: PendingRead = { key, text, threadId: botId || options?.inThread === false ? null : useAppStore.getState().activeThreadId, botId }
+      const targetNode = options?.node !== undefined ? options.node : currentSpeechPreferences().readAloudNode
+      if (targetNode) {
+        start({ ...read, text: markdown }, null, targetNode)
+        return
+      }
       const { selection } = get()
       if (!selection) {
         endSession()
@@ -141,6 +182,54 @@ export const useReadAloudStore = create<ReadAloudState>((set, get) => {
         return
       }
       start(read, selection)
+    },
+
+    startStreaming: (key, threadId, speak, lifecycle) => {
+      get().syncProfile(useAppStore.getState().profileId)
+      endSession()
+      // A computer chosen to read aloud needs no model here.
+      const route = speechRoute(currentSpeechPreferences().readAloudNode, get().selection)
+      if (!route) {
+        get().openPicker()
+        return null
+      }
+
+      const mine = { id: ++lastSessionId, controller: new AbortController(), pause: new PauseGate() }
+      const signal = mine.controller.signal
+      const abort = (): void => {
+        if (session === mine) endSession()
+      }
+      session = mine
+      set({ activeKey: key, threadId, botId: lifecycle?.botId ?? null, status: 'loading', error: null })
+      const options: SpeakOptions = {
+        signal,
+        // The other computer reads with the voice chosen there.
+        voice: route.source === 'remote' ? undefined : voiceFor(currentSpeechPreferences(), route),
+        speed: () => currentSpeechPreferences().speed,
+        pause: mine.pause,
+        onPlaying: () => {
+          if (session === mine) {
+            set({ status: mine.pause.paused ? 'paused' : 'playing' })
+            lifecycle?.onPlaying?.()
+          }
+        },
+        onLevels: (levels) => {
+          if (session === mine) set({ levels })
+        }
+      }
+      const done = Promise.resolve()
+        .then(() => {
+          if (!signal.aborted) return speak(route, options)
+        })
+        .catch((error: unknown) => {
+          if (session === mine) {
+            const message = ipcErrorMessage(error) || 'Read aloud failed'
+            if (lifecycle?.onError) lifecycle.onError(message)
+            else showError(key, message)
+          }
+        })
+        .finally(abort)
+      return { signal, abort, done }
     },
 
     stop: endSession,
@@ -175,12 +264,14 @@ export const useReadAloudStore = create<ReadAloudState>((set, get) => {
 
     deleteLocalModel: async (modelId) => {
       const { selection } = get()
+      const profileId = useAppStore.getState().profileId
       const usesModel = selection?.source === 'local' && selection.modelId === modelId
       // Playback may be reading from the files that are about to disappear.
       if (usesModel || get().status !== 'idle') endSession()
       disposeLocalEngine()
       const status = await window.mousse.readAloud.deleteLocalModel(modelId)
-      if (usesModel) get().setSelection(null)
+      // Another profile's choice is its own: clear only the profile the deletion started in.
+      if (usesModel && useAppStore.getState().profileId === profileId) get().setSelection(null)
       return status
     }
   }

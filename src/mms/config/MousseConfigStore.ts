@@ -95,10 +95,12 @@ function splitSettings(full: MousseSettings): {
       appearance: full.appearance,
       notifications: full.notifications,
       shortcuts: full.shortcuts,
+      ...(full.pill ? { pill: full.pill } : {}),
       permissions: full.permissions,
       context: full.context,
       agentAccess: full.agentAccess,
       runs: full.runs,
+      guardrails: full.guardrails,
       experimental: full.experimental,
       storage: full.storage,
       branches: full.branches,
@@ -137,11 +139,14 @@ function jobToDefinition(job: ScheduledJob): ScheduledJobDefinition {
     selection: job.selection,
     ...(job.agent?.definitionId ? { agent: { definitionId: job.agent.definitionId } } : {}),
     // An automation's model by hand keeps its entry beside its name (#673); a build that writes only the name drops it.
-    ...(job.bot ? { bot: { botId: job.bot.botId, scheduleId: job.bot.scheduleId, createdBy: job.bot.createdBy, ...(job.bot.ownerAsked !== undefined ? { ownerAsked: job.bot.ownerAsked } : {}), ...(job.bot.say !== undefined ? { say: job.bot.say } : {}), ...(job.bot.model ? { model: job.bot.model } : {}), ...(job.bot.model && job.bot.pick ? { pick: job.bot.pick } : {}) } } : {}),
-    mode: job.mode,
+    // One added for another device keeps that device (`ScheduledJobBot.device`): its runs are held to it.
+    ...(job.bot ? { bot: { botId: job.bot.botId, scheduleId: job.bot.scheduleId, createdBy: job.bot.createdBy, ...(job.bot.ownerAsked !== undefined ? { ownerAsked: job.bot.ownerAsked } : {}), ...(job.bot.say !== undefined ? { say: job.bot.say } : {}), ...(job.bot.model ? { model: job.bot.model } : {}), ...(job.bot.model && job.bot.pick ? { pick: job.bot.pick } : {}), ...(job.bot.device ? { device: { ...job.bot.device } } : {}) } } : {}),
+    // A job's `mode` is retired (Plan mode is gone): one saved with it runs as an agent's, and the field is dropped here.
     workspace: job.workspace,
     permissionMode: job.permissionMode,
     permissionCeiling: job.permissionCeiling,
+    // Made by a bot in a turn held to another device: its runs stay held to that device (`ScheduledJobHeldTo`).
+    ...(job.heldTo ? { heldTo: { ...job.heldTo } } : {}),
     createdBy: job.createdBy,
     accessCap: job.accessCap,
     expiresAt: job.expiresAt,
@@ -332,7 +337,6 @@ export class MousseConfigStore {
           return level ? { ...rest, tellMe: level } : rest
         }),
         ...(raw.scheduled?.webhooks ? { webhooks: raw.scheduled.webhooks } : {}),
-        ...(typeof raw.scheduled?.agentJobs === 'boolean' ? { agentJobs: raw.scheduled.agentJobs } : {}),
         ...savedAgentJobLimits(raw.scheduled)
       },
       mms: { ...base.mms, ...(raw.mms ?? {}) },
@@ -428,11 +432,15 @@ export class MousseConfigStore {
   }
 
   persist(): void {
+    this.write(this.conf)
+  }
+
+  private write(conf: MousseConf): void {
     // Mirrors must never write: their in-memory conf is loaded once and can go
     // stale relative to daemon-owned sections (e.g. scheduled). A whole-file write
     // from a stale mirror silently reverts those sections on disk.
     if (!this.autoPersist) return
-    const payload = { ...this.conf } as Record<string, unknown>
+    const payload = { ...conf } as Record<string, unknown>
     if (this.scope === 'installation') {
       for (const key of MOUSSE_CONF_PROFILE_KEYS) delete payload[key]
     } else if (this.scope === 'profile') {
@@ -441,6 +449,19 @@ export class MousseConfigStore {
       delete payload.bots
     }
     atomicWriteJson(this.confPath, payload)
+  }
+
+  /**
+   * Replaces one key under `settings.profile` whole (a merge could not remove a field of it): the file is written first,
+   * and only then the live copy changes, so a failed write throws and leaves both as they were.
+   */
+  replaceProfileKey(key: string, value: unknown): void {
+    this.assertPersonalMutation('settings')
+    if (['__proto__', 'prototype', 'constructor'].includes(key)) throw new Error('Unsafe config key path')
+    const profile = { ...(this.conf.settings?.profile ?? {}), [key]: structuredClone(value) }
+    const next: MousseConf = { ...this.conf, settings: { ...this.conf.settings, profile: profile as MousseSettingsSection['profile'] } }
+    this.write(next)
+    this.conf = next
   }
 
   /** Writes one key under `settings.runs` and keeps the others. */
@@ -553,9 +574,6 @@ export class MousseConfigStore {
     if (partial.webhooks !== undefined) {
       this.conf.scheduled.webhooks = { ...partial.webhooks }
     }
-    if (partial.agentJobs !== undefined) {
-      this.conf.scheduled.agentJobs = partial.agentJobs === true
-    }
     // Checked before anything is written, so a refused value leaves every setting as it was.
     for (const key of Object.keys(AGENT_JOB_LIMIT_SETTINGS) as AgentJobLimitKey[]) {
       const value = partial[AGENT_JOB_LIMIT_SETTINGS[key]]
@@ -568,21 +586,13 @@ export class MousseConfigStore {
     this.persist()
   }
 
-  /** Whether agents may use the scheduled-job tools (`scheduled.agentJobs`, off by default). Cheap: read at every tool call. */
-  agentJobsEnabled(): boolean {
-    return this.conf.scheduled.agentJobs === true
-  }
-
   /**
-   * The limits on jobs agents create as they are now (`scheduled.agentJobMaxActive` and its siblings), each at its
-   * default when unset or not a whole number in range. Cheap: read at every use, so a change needs no restart.
+   * The minimum cadence for agent-made jobs. Reading it at each call applies settings changes without a restart.
    */
   agentJobLimits(): AgentJobLimits {
     const section = this.conf.scheduled
     return {
-      maxActive: agentJobLimitOrDefault('maxActive', section.agentJobMaxActive),
       minIntervalMinutes: agentJobLimitOrDefault('minIntervalMinutes', section.agentJobMinIntervalMinutes),
-      lifetimeDays: agentJobLimitOrDefault('lifetimeDays', section.agentJobLifetimeDays)
     }
   }
 
@@ -597,20 +607,27 @@ export class MousseConfigStore {
 
   /** Apply a MousseSettingsUpdate-shaped patch across settings/providers/agents sections. */
   applySettingsPatch(partial: Partial<MousseSettings>): void {
-    if (partial.shortcuts) {
+    const pillShortcuts = partial.pill?.shortcuts
+    if (partial.shortcuts || pillShortcuts) {
       // Replaced, not merged: a merge cannot remove a key, and resetting a shortcut removes its entry.
       this.assertPersonalMutation('settings')
-      this.conf.settings = { ...this.conf.settings, shortcuts: structuredClone(partial.shortcuts) }
+      this.conf.settings = {
+        ...this.conf.settings,
+        ...(partial.shortcuts ? { shortcuts: structuredClone(partial.shortcuts) } : {}),
+        ...(pillShortcuts ? { pill: { ...this.conf.settings.pill, shortcuts: structuredClone(pillShortcuts) } } : {})
+      }
     }
     if (
       partial.profile ||
       partial.appearance ||
       partial.notifications ||
       partial.shortcuts ||
+      partial.pill ||
       partial.permissions ||
       partial.context ||
       partial.agentAccess ||
       partial.runs ||
+      partial.guardrails ||
       partial.experimental ||
       partial.storage ||
       partial.branches ||
@@ -620,9 +637,11 @@ export class MousseConfigStore {
       partial.botModel
     ) {
       this.updateSettingsSection({
+        ...(partial.pill ? { pill: partial.pill } : {}),
         ...(partial.context ? { context: partial.context as MousseSettingsSection['context'] } : {}),
         ...(partial.agentAccess ? { agentAccess: partial.agentAccess as MousseSettingsSection['agentAccess'] } : {}),
         ...(partial.runs ? { runs: partial.runs as MousseSettingsSection['runs'] } : {}),
+        ...(partial.guardrails ? { guardrails: partial.guardrails as MousseSettingsSection['guardrails'] } : {}),
         ...(partial.experimental ? { experimental: partial.experimental as MousseSettingsSection['experimental'] } : {}),
         ...(partial.storage ? { storage: partial.storage as MousseSettingsSection['storage'] } : {}),
         ...(partial.branches ? { branches: partial.branches as MousseSettingsSection['branches'] } : {}),

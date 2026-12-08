@@ -38,7 +38,7 @@ describe('a bot\'s permission switches', () => {
     }
     f.host.browser = browser
     await f.bots.reconcileOnStartup()
-    botId = (await createBot(f, { name: 'Pip', description: 'Look things up for me.', reply: 'Hello.' })).botId
+    botId = (await createBot(f, { name: 'Pip', description: 'Look things up for me.', reply: 'Hello.', commands: false })).botId
   })
   afterEach(() => f.close())
 
@@ -63,6 +63,22 @@ describe('a bot\'s permission switches', () => {
     for (const ask of f.store.openAsks(botId)) await f.bots.service.answer(botId, ask.id, 'allow')
     expect(f.bots.service.get(botId).permissions.filter((item) => !item.builtIn).map((item) => item.title).sort()).toEqual(['run commands', 'use the browser'])
   }
+
+  it('Full commands switched off stops work that started with them; work without them runs on, and commands stay', async () => {
+    await allowAll()
+    const grant = await run('grant-full')
+    grant.prepared.authority.escalate!({ permission: { tool: 'shell_full' }, reason: 'To clean up.' })
+    await finish(f, grant.payload, 'completed', { text: 'Asked.' })
+    for (const ask of f.store.openAsks(botId)) await f.bots.service.answer(botId, ask.id, 'allow')
+    const full = await run('full-work')
+    expect(full.prepared.authority.check(command('rm -rf /owner/site')).ok).toBe(true)
+    f.bots.service.setPermission(botId, permissionId('run full commands'), false)
+    expect(full.prepared.authority.time.signal.aborted).toBe(true)
+    // Run commands stays: the next work runs ordinary commands and asks for a destructive one.
+    const next = await run('after')
+    expect(next.prepared.authority.check(command('ls')).ok).toBe(true)
+    expect(next.prepared.authority.check(command('rm -rf /owner/site'))).toMatchObject({ ok: false })
+  })
 
   it('a bot switch stops commands, continues without them, and restores without a card; old builds see no power', async () => {
     await allowAll()
@@ -198,33 +214,33 @@ describe('a bot\'s permission switches', () => {
       turns.register(appTurn({ threadId: 'bot-skill', runId: running.runId, bot: work.prepared.authority, enabledSkills: [descriptor] }))
       const call = (name: string, args = {}) => registry.call(name, args, request({ threadId: 'bot-skill', runId: running.runId }))
       expect(f.store.activeGrant(botId)!.manifest.skills).toEqual([])
-      expect(await call('load_skill', { skill: 'Review changes' })).toMatchObject({ text: 'Review instructions' })
+      expect(await call('skill_load', { skill: 'Review changes' })).toMatchObject({ text: 'Review instructions' })
       const reading = Promise.withResolvers<void>()
       const release = Promise.withResolvers<typeof result>()
       readSkillForModel.mockImplementationOnce(() => {
         reading.resolve()
         return release.promise
       })
-      const inFlight = call('load_skill', { skill: 'Review changes' })
+      const inFlight = call('skill_load', { skill: 'Review changes' })
       await reading.promise
       f.bots.service.setPermission(botId, BOT_SKILLS_SWITCH, false)
       release.resolve(result)
       expect(await inFlight).toMatchObject({ isError: true })
-      expect(await call('list_skills')).toMatchObject({ text: '[]' })
-      expect(await call('load_skill', { skill: 'Review changes' })).toMatchObject({ isError: true })
+      expect(await call('skill_list')).toMatchObject({ text: '[]' })
+      expect(await call('skill_load', { skill: 'Review changes' })).toMatchObject({ isError: true })
       expect(readSkillForModel).toHaveBeenCalledTimes(2)
       expect(f.store.openAsks(botId)).toHaveLength(0)
     } finally { fx.dispose() }
     await finish(f, work.payload, 'completed', { text: 'Skipped the skill.' })
     const off = await run('skill-off')
-    expect(off.prepared.policy.tools!.allow).not.toContain('load_skill')
+    expect(off.prepared.policy.tools!.allow).not.toContain('skill_load')
     expect(off.prepared.authority.check({ kind: 'skill', skill: 'review' }).ok).toBe(false)
     expect(off.prepared.authority.escalate!({ permission: { skill: 'review' }, reason: 'Review' })).toMatch(SWITCHED_OFF)
     expect(line(off.prepared.instructions, 'Skills')).toMatch(SWITCHED_OFF)
     await finish(f, off.payload, 'completed', { text: 'Skipped.' })
     f.bots.service.setPermission(botId, BOT_SKILLS_SWITCH, true)
     const again = await run('skill-restored')
-    expect(again.prepared.policy.tools!.allow).toContain('load_skill')
+    expect(again.prepared.policy.tools!.allow).toContain('skill_load')
     expect(again.prepared.authority.check({ kind: 'skill', skill: 'review' }).ok).toBe(true)
     expect(f.store.openAsks(botId)).toHaveLength(0)
     await finish(f, again.payload, 'completed', { text: 'Reviewed.' })
@@ -353,10 +369,9 @@ describe('a bot\'s permission switches', () => {
     expect(line(text, 'Use the browser')).toMatch(/switched off by your owner/)
     // What is on is still offered.
     expect(text).toContain('You can ask for "run commands"')
-    // An ask written wrongly is answered with what can be asked for, which is never file access.
+    // An ask written wrongly is answered with what can be asked for: a tool, a folder (its file access here), a limit.
     const answer = turn.prepared.authority.escalate!({ permission: { nonsense: true } as never, reason: 'x' })
-    expect(answer).toMatch(/Ask for a tool, a limit/)
-    expect(answer).not.toMatch(/file access|folder path/)
+    expect(answer).toMatch(/Ask for a tool, a folder \(\{files: \{folder, access\}\}\), a limit/)
     await finish(f, turn.payload, 'completed', { text: 'Hi.' })
     // The control: with the browser on again, it is offered.
     f.bots.service.setPermission(botId, id, true)

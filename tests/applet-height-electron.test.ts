@@ -9,7 +9,8 @@ import { expect, it } from 'vitest'
 /**
  * An applet's frame follows its content in real layout: short pages shrink below the old 320 px start, tall ones grow
  * to the cap and scroll inside above it, and pages sized to the frame (published before the publish check) settle
- * instead of growing their frame without end.
+ * instead of growing their frame without end. A page that fits its content to its width keeps one width in a frame of
+ * fixed height: the root scrollbar never flickers on and off.
  */
 it('reports each applet page at its own content height, bounded, never follows its own frame, and leaves the page unpainted', async () => {
   const directory = mkdtempSync(join(realpathSync(tmpdir()), 'mousse-applet-height-'))
@@ -25,7 +26,7 @@ it('reports each applet page at its own content height, bounded, never follows i
     child.stderr!.on('data', (bytes) => { output = (output + bytes.toString()).slice(-32768) })
     exited = new Promise<number | null>((done, reject) => { child!.once('error', reject); child!.once('exit', done) })
     expect(await exited, output).toBe(0)
-    const { reports, errors, backdrop } = JSON.parse(readFileSync(join(directory, 'evidence.json'), 'utf8')) as { reports: Record<string, number[]>; errors: string[]; backdrop: Record<string, number[]> }
+    const { reports, errors, backdrop, widths } = JSON.parse(readFileSync(join(directory, 'evidence.json'), 'utf8')) as { reports: Record<string, number[]>; errors: string[]; backdrop: Record<string, number[]>; widths: { fitted: number[] | null } }
     expect(errors).toEqual([])
     const last = (name: string) => reports[name].at(-1)
 
@@ -50,6 +51,10 @@ it('reports each applet page at its own content height, bounded, never follows i
       expect(reports[name].length, `${name}: ${reports[name].join(', ')}`).toBeLessThanOrEqual(2)
       expect(last(name)!, name).toBeLessThan(400)
     }
+
+    // Fitted to its width in a frame of fixed height, just around the frame's height: the root scrollbar does not come
+    // and go, so the page's width (and with it everything laid out to it) holds still.
+    expect(widths.fitted, `fitted widths: ${JSON.stringify(widths.fitted)}`).toHaveLength(1)
   } finally {
     if (child?.pid && child.exitCode === null && child.signalCode === null) {
       child.kill('SIGTERM')

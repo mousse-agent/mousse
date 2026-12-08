@@ -21,6 +21,7 @@ const { ThreadsSidebar } = await import('../../src/renderer/components/ThreadsSi
 const { useAppStore } = await import('../../src/renderer/stores/appStore')
 const { useBotsStore } = await import('../../src/renderer/stores/botsStore')
 const { useThreadFilterStore } = await import('../../src/renderer/stores/threadFilterStore')
+const { NO_COMPUTERS, useComputersStore } = await import('../../src/renderer/lib/computers')
 const { showBotThreads } = await import('../../src/renderer/lib/showBotThreads')
 
 const at = '2026-11-18T10:00:00.000Z'
@@ -35,10 +36,10 @@ const byBot = (id: string, name: string, over: Partial<Thread> = {}) =>
 const threads = [
   thread('t1', 'Fix steer after the answer'),
   thread('t2', 'Appointment reminders', { projectId: 'p2' }),
-  thread('t3', 'Old export', { projectId: 'p2', settledAt: at }),
+  thread('t3', 'Old export', { projectId: 'p2', archivedAt: at }),
   byBot('a1', 'Nightly build triage'),
   byBot('a2', 'Bump Expo SDK', { projectId: 'p2' }),
-  byBot('a3', 'Notarize the nightly DMG', { settledAt: at })
+  byBot('a3', 'Notarize the nightly DMG', { archivedAt: at })
 ]
 
 function preload(): unknown {
@@ -69,10 +70,11 @@ afterEach(() => {
   useAppStore.setState(appOriginal)
   useBotsStore.setState(botsOriginal)
   useThreadFilterStore.setState(filterOriginal, true)
+  useComputersStore.setState(NO_COMPUTERS, true)
 })
 
-function show(view: 'projects' | 'threads' = 'threads') {
-  useAppStore.setState({ projects, threads, threadActivity: {}, activeThreadId: null, threadsSidebarView: view, sidebarMode: view === 'threads' ? 'threads' : 'projects' })
+function show(view: 'projects' | 'threads' = 'threads', customThreads: Thread[] = threads, customProjects: Project[] = projects) {
+  useAppStore.setState({ projects: customProjects, threads: customThreads, threadActivity: {}, activeThreadId: null, threadsSidebarView: view, sidebarMode: view === 'threads' ? 'threads' : 'projects' })
   act(() => root.render(createElement(ThreadsSidebar)))
 }
 
@@ -91,8 +93,23 @@ const click = (element: Element | null | undefined) => act(() => { (element as H
 const openMenu = () => click(host.querySelector('button[aria-label="Filter threads"]'))
 const item = (label: string) => [...document.querySelectorAll<HTMLElement>('[role^="menuitem"]')].find((entry) => entry.textContent?.includes(label))
 const ticked = (label: string) => item(label)?.getAttribute('aria-checked')
+const subItem = (label: string) => [...document.querySelectorAll<HTMLElement>('[data-submenu] [role^="menuitem"]')].find((entry) => entry.textContent?.includes(label))
+const subTicked = (label: string) => subItem(label)?.getAttribute('aria-checked')
 
 describe('the sidebar filter', () => {
+  it('keeps the selected project visible when its checkout joins another project row', () => {
+    const here = projects[0]!
+    const there = { ...here, id: 'nod_mac:there', node: 'nod_mac', name: 'mousse on Mac' }
+    const remote = thread('nod_mac:t9', 'Remote work', { node: there.node, projectId: there.id })
+    show('threads', [threads[0]!, remote], [here, there])
+    act(() => useThreadFilterStore.getState().setProject(there.id))
+    expect(listed()).toEqual([remote.id])
+
+    act(() => useAppStore.setState({ projects: [here, { ...there, sameAs: here.id }] }))
+    expect(listed()).toEqual(expect.arrayContaining([threads[0]!.id, remote.id]))
+    expect(chips()).toEqual([here.name])
+  })
+
   it('typing narrows by title, project or bot; a suggested project becomes a chip below the field', () => {
     show()
     expect(listed()).toEqual(['t1', 't2'])
@@ -113,22 +130,27 @@ describe('the sidebar filter', () => {
     expect(listed()).toEqual(['t1', 't2'])
   })
 
-  it('typing also lists the threads whose messages hold it, as the service finds them', async () => {
-    const search = vi.fn(async (query: string) => ({
-      results: query === 'flaky retry'
-        ? [{ threadId: 't2', threadName: 'Appointment reminders', matchType: 'message', messageId: 'm1', snippet: 'a flaky retry' }]
-        : []
-    }))
+  it('typing also lists the threads whose messages hold it, on this computer and the others', async () => {
+    const remote = thread('mac:r1', 'Deploy notes', { node: 'mac' })
+    const hit = (threadId: string) => ({ threadId, threadName: '', matchType: 'message', messageId: 'm1', snippet: 'a flaky retry' })
+    // The other computers answer later than this one.
+    let answerOthers: (() => void) | undefined
+    const search = vi.fn(async (query: string, _limit: number, options: { others?: boolean }) => {
+      if (query !== 'flaky retry') return { results: [] }
+      if (options.others) await new Promise<void>((done) => { answerOthers = done })
+      return { results: [hit(options.others ? 'mac:r1' : 't2')] }
+    })
     ;(window as unknown as { mousse: { threads: Record<string, unknown> } }).mousse.threads = { search }
-    show()
+    show('threads', [...threads, remote])
     type('flaky retry')
-    // Nothing has the words in its title; the message match arrives once typing pauses.
+    // Nothing has the words in its title; this computer's match arrives once typing pauses, without waiting for the others.
     expect(listed()).toEqual([])
     await act(async () => { await new Promise((done) => setTimeout(done, 400)) })
-    expect(search).toHaveBeenLastCalledWith('flaky retry', expect.any(Number), { perThread: true })
     expect(listed()).toEqual(['t2'])
+    await act(async () => { answerOthers?.() })
+    expect(listed().sort()).toEqual(['mac:r1', 't2'])
     type('')
-    expect(listed()).toEqual(['t1', 't2'])
+    expect(listed().sort()).toEqual(['mac:r1', 't1', 't2'])
   })
 
   it('Show lists bot threads, hidden ones too, and its chip puts My threads back', async () => {
@@ -157,7 +179,7 @@ describe('the sidebar filter', () => {
     expect(chips()).toEqual(['alpha'])
     expect(host.querySelector('[aria-label="Filters"] .bot-face')).not.toBeNull()
     expect(listed().sort()).toEqual(['a1', 'a2'])
-    expect(host.querySelector('.threads-sidebar-settled-count')?.textContent).toBe('1')
+    expect(host.querySelector('.threads-sidebar-archived-count')?.textContent).toBe('1')
   })
 
   it('Archived lists the archived threads in place of the others, and the Archived footer goes', () => {
@@ -186,13 +208,136 @@ describe('the sidebar filter', () => {
     expect(groups()).toEqual(['mousse', 'smiletrack', 'No project'])
   })
 
+  it('in the Projects tab more than five projects move into Projects ›, a list of checkboxes that stays open', () => {
+    const many: Project[] = ['a', 'b', 'c', 'd', 'e', 'f'].map((id) => ({ ...projects[0], id, name: `proj-${id}` }))
+    show('projects', [], many)
+    openMenu()
+    expect(item('proj-a')).toBeUndefined()
+    const trigger = () => document.querySelector('[data-sub="shown"]')
+    expect(trigger()?.textContent).toContain('All')
+    click(trigger())
+    expect(subTicked('All projects')).toBe('true')
+    expect(subItem('proj-b')?.getAttribute('role')).toBe('menuitemcheckbox')
+    click(subItem('proj-b'))
+    expect(subTicked('proj-b')).toBe('false')
+    expect(subTicked('All projects')).toBe('false')
+    expect(chips()).toEqual(['1 hidden'])
+    expect(trigger()?.textContent).toContain('5 of 6')
+    click(subItem('All projects'))
+    expect(chips()).toEqual([])
+    expect(subTicked('proj-b')).toBe('true')
+  })
+
   it('a bot\'s See all opens the Threads tab on its threads; Archived opened there keeps the filter', async () => {
     show('projects')
-    await act(async () => { await showBotThreads('b1') })
+    useThreadFilterStore.getState().toggleComputer('mac')
+    act(() => { showBotThreads('b1') })
     expect(useAppStore.getState().threadsSidebarView).toBe('threads')
     expect(chips()).toEqual(['alpha'])
     expect(listed().sort()).toEqual(['a1', 'a2'])
     click(host.querySelector('section[aria-label="Archived"] .threads-sidebar-heading-toggle'))
     expect(archivedListed()).toEqual(['a3'])
+  })
+
+  it('Computer › is hidden when only this computer is in use', () => {
+    show()
+    openMenu()
+    expect(document.querySelector('[data-sub="computer"]')).toBeNull()
+  })
+
+  it('Computer › toggles multiple computers like checkboxes, keeps the list open to pick more, and clears individually or all at once', () => {
+    useComputersStore.setState({
+      loaded: true,
+      routed: true,
+      byNode: {
+        mac: { node: 'mac', name: "Avarnic's Mac mini", online: true },
+        linux: { node: 'linux', name: 'Work Linux', online: true }
+      },
+      devices: []
+    })
+    const remoteProjects: Project[] = [
+      ...projects,
+      { id: 'mac:p1', name: 'mousse', path: '/Users/avarnic/mousse', createdAt: at, order: 2, node: 'mac', sameAs: 'p1' },
+      { id: 'linux:p3', name: 'infra', path: '/srv/infra', createdAt: at, order: 3, node: 'linux' }
+    ]
+    const mixedThreads = [
+      ...threads,
+      thread('r1', 'Sidebar screenshot taker', { projectId: 'mac:p1', node: 'mac' }),
+      thread('r2', 'Old Mac check', { projectId: 'mac:p1', node: 'mac', archivedAt: at }),
+      thread('r3', 'Deploy worker', { projectId: 'linux:p3', node: 'linux' })
+    ]
+    show('threads', mixedThreads, remoteProjects)
+    expect(listed().sort()).toEqual(['r1', 'r3', 't1', 't2'])
+
+    openMenu()
+    click(document.querySelector('[data-sub="computer"]'))
+    const search = document.querySelector<HTMLInputElement>('input[aria-label="Search computers"]')!
+    expect(document.activeElement).toBe(search)
+    expect(subTicked('All computers')).toBe('true')
+    expect(subItem("Avarnic's Mac mini")?.getAttribute('role')).toBe('menuitemcheckbox')
+    expect(subTicked("Avarnic's Mac mini")).toBe('false')
+
+    // Click one computer: selects it and keeps the submenu open so another can be ticked.
+    click(subItem("Avarnic's Mac mini"))
+    expect(document.querySelector('[role="menu"]')).not.toBeNull()
+    expect(subTicked("Avarnic's Mac mini")).toBe('true')
+    expect(subTicked('All computers')).toBe('false')
+    expect(chips()).toEqual(["Avarnic's Mac mini"])
+    expect(listed()).toEqual(['r1'])
+    expect(host.querySelector('.threads-sidebar-archived-count')?.textContent).toBe('1')
+
+    // Click a second computer in the same open list: both stay checked and threads from both show.
+    click(subItem('This computer'))
+    expect(subTicked("Avarnic's Mac mini")).toBe('true')
+    expect(subTicked('This computer')).toBe('true')
+    expect(subTicked('Work Linux')).toBe('false')
+    expect(document.querySelector('[data-sub="computer"] .thread-filter-menu-value')?.textContent).toBe('2 selected')
+    expect(chips()).toEqual(["Avarnic's Mac mini", 'This computer'])
+    expect(listed().sort()).toEqual(['r1', 't1', 't2'])
+
+    // Click the first computer again: unselects it while keeping the second.
+    click(subItem("Avarnic's Mac mini"))
+    expect(subTicked("Avarnic's Mac mini")).toBe('false')
+    expect(subTicked('This computer')).toBe('true')
+    expect(chips()).toEqual(['This computer'])
+    expect(listed().sort()).toEqual(['t1', 't2'])
+
+    // Click the last selected computer again: unselects it and returns to All computers.
+    click(subItem('This computer'))
+    expect(subTicked('This computer')).toBe('false')
+    expect(subTicked('All computers')).toBe('true')
+    expect(chips()).toEqual([])
+    expect(listed().sort()).toEqual(['r1', 'r3', 't1', 't2'])
+
+    // Select two computers, then check Projects view keeps projects of both selected computers.
+    click(subItem("Avarnic's Mac mini"))
+    click(subItem('Work Linux'))
+    key(document.querySelector('[data-submenu]')!, 'Escape')
+    key(document.querySelector('.thread-filter-menu')!, 'Escape')
+    expect(document.querySelector('[role="menu"]')).toBeNull()
+    act(() => useAppStore.setState({ threadsSidebarView: 'projects', sidebarMode: 'projects' }))
+    expect([...panel().querySelectorAll('.threads-sidebar-project-name')].map((name) => name.textContent).sort()).toEqual(['infra', 'mousse'])
+    expect(listed().sort()).toEqual(['r1', 'r3'])
+
+    // Clearing one chip removes only that computer; typing adds another without replacing the remaining one.
+    click(host.querySelector('button[aria-label="Clear computer filter: Work Linux"]'))
+    expect(chips()).toEqual(["Avarnic's Mac mini"])
+    expect(listed()).toEqual(['r1'])
+
+    act(() => useAppStore.setState({ threadsSidebarView: 'threads', sidebarMode: 'threads' }))
+    type('work linux')
+    expect([...host.querySelectorAll('[role="option"]')].map((option) => option.textContent)).toEqual(['Computer:Work Linux↵'])
+    key(field(), 'Enter')
+    expect(field().value).toBe('')
+    expect(chips()).toEqual(["Avarnic's Mac mini", 'Work Linux'])
+    expect(listed().sort()).toEqual(['r1', 'r3'])
+
+    // All computers in the submenu clears every selected computer at once.
+    openMenu()
+    click(document.querySelector('[data-sub="computer"]'))
+    click(subItem('All computers'))
+    expect(subTicked('All computers')).toBe('true')
+    expect(chips()).toEqual([])
+    expect(listed().sort()).toEqual(['r1', 'r3', 't1', 't2'])
   })
 })

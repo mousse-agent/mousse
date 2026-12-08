@@ -79,9 +79,10 @@ function workerEnabled(): boolean {
 /**
  * Starts `file` (the Git program, from `gitFile()`) with `args`, on the current lane's helper. Returns at once; the
  * process starts on the helper. Commands with a final `beforeStart` check run directly to keep that check adjacent
- * to process creation.
+ * to process creation. On Windows Git never opens a console window unless `windowsHide: false` asks for one.
  */
-export function spawnGit<I extends Pipe = 'pipe', O extends Pipe = 'pipe', E extends Pipe = 'pipe'>(file: string, args: readonly string[], options: GitSpawnOptions & { stdio?: [I, O, E] } = {}): GitChild<I, O, E> {
+export function spawnGit<I extends Pipe = 'pipe', O extends Pipe = 'pipe', E extends Pipe = 'pipe'>(file: string, args: readonly string[], given: GitSpawnOptions & { stdio?: [I, O, E] } = {}): GitChild<I, O, E> {
+  const options = { ...given, windowsHide: given.windowsHide ?? true }
   if (draining) throw workerError('The daemon is shutting down')
   if (options.beforeStart || !workerEnabled()) return spawnHere(file, args, options) as GitChild<I, O, E>
   return lane(lanes.getStore() ?? 'interactive').start(file, args, options) as unknown as GitChild<I, O, E>
@@ -97,6 +98,7 @@ function spawnHere(file: string, args: readonly string[], options: GitSpawnOptio
   if (process.platform === 'win32') child = spawnWindowsHere(file, args, { ...spawnOptions, beforeStart }, signal, killSignal)
   else {
     beforeStart?.()
+    // eslint-disable-next-line mousse/no-console-window -- POSIX only: Windows takes the branch above.
     child = spawn(file, [...args], { ...spawnOptions, detached: true, signal, killSignal })
     let ending: Promise<void> | undefined
     const stop = () => ending ??= reapPosixGroup(child.pid)
@@ -180,6 +182,9 @@ async function reapPosixGroup(pgid: number | undefined): Promise<void> {
   }
 }
 
+/** How long a Windows Git job is looked at on each turn of the event loop before the timer (`WindowsGitJob.reap`). */
+const REAP_TURNS_MS = 20
+
 /** The daemon keeps the handle across helper loss. Reap only after this job cannot admit another root. */
 class WindowsGitJob {
   private readonly runtime = windowsRuntime()
@@ -199,14 +204,29 @@ class WindowsGitJob {
     return this.ending ??= this.reap()
   }
 
+  /**
+   * Settles once the job is empty, or after `REAP_TURNS_MS` while something Git started still runs; ends nothing. Git's
+   * 'exit' is passed on after it, on the helper and on the calling thread: Windows ends the console it made for a Git
+   * command a millisecond or two after Git, and a Stop after 'exit' must find the job empty and leave Git's own result,
+   * as it did when the end was found on a 16 ms timer.
+   */
+  async quiet(): Promise<void> {
+    const from = Date.now()
+    while (!this.empty() && Date.now() - from < REAP_TURNS_MS) await new Promise<void>((done) => setImmediate(done))
+  }
+
   private async reap(): Promise<void> {
     let terminated = false
+    const from = Date.now()
     for (;;) {
       try {
         if (this.runtime.active(this.job.owned) === 0) break
         if (!terminated) { this.runtime.terminate(this.job.owned); terminated = true }
       } catch { /* A failed query cannot let a mutation release the repository. Retry until the job is empty. */ }
-      await delay(10)
+      // What is left in the job when Git has ended (the console Windows made for it) goes a millisecond or two later.
+      // Each turn of the event loop looks for that for `REAP_TURNS_MS`, then the timer: its 10 ms is about 16 ms on
+      // Windows, a third of a short Git command.
+      await (Date.now() - from < REAP_TURNS_MS ? new Promise<void>((done) => setImmediate(done)) : delay(10))
     }
     this.closed = true
     this.runtime.close(this.job.owned)
@@ -246,9 +266,14 @@ function spawnWindowsHere(file: string, args: readonly string[], options: GitSpa
   let closed = false
   trackDirect(child, () => job.finish())
   const emit = child.emit.bind(child)
+  let exited: Promise<void> = Promise.resolve()
   child.emit = (event: string | symbol, ...values: unknown[]) => {
+    if (event === 'exit') {
+      exited = job.quiet().then(() => { emit(event, ...values) })
+      return true
+    }
     if (event !== 'close') return emit(event, ...values)
-    void job.finish().then(() => {
+    void Promise.all([job.finish(), exited]).then(() => {
       closed = true
       if (abortError) emit('error', abortError)
       emit(event, ...values)
@@ -293,7 +318,10 @@ const { spawn } = require('node:child_process')
 const { accessSync, constants, createReadStream, statSync } = require('node:fs')
 const { constants: { errno } } = require('node:os')
 const { resolve } = require('node:path')
-const windows = process.platform === 'win32' ? (${windowsGitRuntime.toString()})(require, process.argv[1]) : undefined
+const windows = process.platform === 'win32' ? (${windowsGitRuntime.toString()})(require, process.argv[1], true) : undefined
+// Git runs on this helper's console (windowsGitRuntime). A Ctrl event something sends to that console reaches the
+// helper too; it is not the helper's to stop on.
+if (windows) for (const signal of ['SIGINT', 'SIGBREAK']) process.on(signal, () => {})
 const children = new Map()
 const gates = new Map()
 const executable = ({ file, args, options }) => {
@@ -747,6 +775,8 @@ class WorkerGitChild extends EventEmitter {
   private referenced = true
   private done = false
   private exited = false
+  /** Settles once 'exit' was emitted (Windows: after the job emptied, see `WindowsGitJob.quiet`). */
+  private exitShown: Promise<void> = Promise.resolve()
   /** The worker was asked to start it; until then what is sent to it waits here. */
   isLaunched = false
   worker: ChildProcess | undefined
@@ -886,7 +916,12 @@ class WorkerGitChild extends EventEmitter {
         this.exited = true
         if (message.signal) this.signalCode = message.signal
         else this.exitCode = message.code
-        this.emit('exit', this.exitCode, this.signalCode)
+        {
+          // Windows: passed on once the job is empty (WindowsGitJob.quiet).
+          const job = childJobs.get(this)
+          if (!job) this.emit('exit', this.exitCode, this.signalCode)
+          else this.exitShown = job.quiet().then(() => { this.asyncScope.runInAsyncScope(() => this.emit('exit', this.exitCode, this.signalCode)) })
+        }
         return
       case 'stdinError':
         this.stdin?.destroy(revive(message.error))
@@ -920,7 +955,7 @@ class WorkerGitChild extends EventEmitter {
     if (this.done || this.finishing) return
     this.finishing = true
     const job = childJobs.get(this)
-    if (job) await job.finish()
+    if (job) await Promise.all([job.finish(), this.exitShown])
     else await reapPosixGroup(this.posixGroup)
     this.asyncScope.runInAsyncScope(() => {
       const failure = error ?? this.abortError

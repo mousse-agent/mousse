@@ -1,6 +1,7 @@
 import type { PermissionMode } from '../../shared/permissionMode'
 import { isThreadActivityActive, isTurnActivePhase, type Thread, type ThreadActivityState, type TurnPhase } from '../../shared/types'
 import type { ModelOverride } from '../../shared/providerInstances'
+import { ROUTED_FILES_KEY } from '../../shared/bridge/threadFiles'
 
 /**
  * What a new chat's thread still has to be given after it was made, in the same send: the model and permission mode
@@ -15,6 +16,15 @@ export interface ThreadSetup {
 
 export function needsSetup(setup: ThreadSetup): boolean {
   return Boolean(setup.model || setup.permissionMode)
+}
+
+/** The thread's model is exactly the wanted one: the same account, model and reasoning level. */
+export function sameModel(has: ModelOverride | undefined, wanted: ModelOverride): boolean {
+  return !!has &&
+    (has.instanceId ?? '') === (wanted.instanceId ?? '') &&
+    has.llmProvider === wanted.llmProvider &&
+    has.model === wanted.model &&
+    (has.effort ?? '') === (wanted.effort ?? '')
 }
 
 /** The code of a refusal as the window gets it (a serialized app error or an `Error` with `code`). */
@@ -35,7 +45,10 @@ export function boundSendRefusal(error: unknown, bound = false): string | undefi
   if (code === 'first_send_unbound') return 'Not sent: this chat changed. Check and send again.'
   if (code === 'thread_busy' && bound) return 'Not sent: this chat is busy. Send again when it is free.'
   if (code === 'computer_outdated') {
-    const details = (error as { details?: { name?: unknown } }).details
+    const details = (error as { details?: { name?: unknown; key?: unknown } }).details
+    // Files on the message are what that computer can't take: its own words say so ("…to send it files.").
+    const message = (error as { message?: unknown }).message
+    if (details?.key === ROUTED_FILES_KEY && typeof message === 'string' && message) return message
     return typeof details?.name === 'string' ? setupRefusalLine(code, details.name) : 'Update Mousse on that computer to send from here.'
   }
   return undefined
@@ -55,6 +68,11 @@ export function sendIsFirst(
 }
 
 /** The line a send shows when its thread's settings could not be applied on `computer`; nothing was sent. */
+/** The refusal `setupRefusalLine` words, as the failure it stands for: an "update needed" one names its computer. */
+export function setupRefusalCause(code: string, computer: string): { code: string; details: { name: string } } {
+  return { code, details: { name: computer } }
+}
+
 export function setupRefusalLine(code: string, computer: string): string {
   return code === 'computer_outdated'
     ? `Update Mousse on ${computer} to send from here.`

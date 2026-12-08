@@ -213,4 +213,76 @@ describe('ACP agent sign-in', () => {
     const select = events.find((event) => event.type === 'select') as Extract<ProviderLoginEvent, { type: 'select' }>
     expect(select.options.map((option) => option.id)).toEqual(['browser', 'device'])
   })
+
+  describe('started from another computer', () => {
+    const remoteSession = () => {
+      const session = new LoginSession('op', { remote: true })
+      const events: ProviderLoginEvent[] = []
+      session.on('event', (event: ProviderLoginEvent) => events.push(event))
+      return { session, events }
+    }
+    const terminal = () => {
+      const state = { written: [] as string[], kills: 0, output: undefined as ((data: string) => void) | undefined, exit: undefined as ((code: number) => void) | undefined }
+      const spawn: PtySpawn = () => ({
+        pid: 0,
+        onData: (listener) => { state.output = listener; return { dispose: () => {} } },
+        onExit: (listener) => { state.exit = (code) => listener({ exitCode: code }); return { dispose: () => {} } },
+        kill: () => { state.kills += 1; queueMicrotask(() => state.exit?.(1)) },
+        write: (data: string) => void state.written.push(data)
+      })
+      return { state, spawn }
+    }
+
+    it('never hands out a link that returns to the computer the agent runs on, and says which sign-in to choose instead', async () => {
+      const { spawn } = terminal()
+      const { runtime } = setup({
+        authMethods: [{ id: 'browser', name: 'Browser' }, { id: 'login', name: 'Terminal sign-in', type: 'terminal' }],
+        signedIn: () => false,
+        onAuthenticate: async (_id, client) => {
+          await client.request('elicitation/create', { mode: 'url', elicitationId: 'e1', url: 'https://accounts.example/auth?redirect_uri=http%3A%2F%2F127.0.0.1%3A8085%2Fcallback&state=s', message: 'Open', sessionId: 'x' })
+        }
+      }, { available: () => true, spawn })
+      const { session, events } = remoteSession()
+      const result = await runtime.signIn!(session, process.cwd(), 'browser')
+      expect(result).toMatchObject({ success: false, error: expect.stringMatching(/returns to the computer it runs on.*“Terminal sign-in”/) })
+      expect(events.some((event) => event.type === 'auth_url')).toBe(false)
+    })
+
+    it("offers the agent's terminal sign-in first, shows its link, and types nothing into it, whatever is answered", async () => {
+      const methods = [{ id: 'browser', name: 'Browser' }, { id: 'login', name: 'Terminal sign-in', type: 'terminal' }]
+      const run = terminal()
+      const { runtime } = setup({ authMethods: methods, signedIn: () => true }, { available: () => true, spawn: run.spawn })
+      const { session, events } = remoteSession()
+      session.on('event', (event: ProviderLoginEvent) => {
+        if (event.type === 'select') queueMicrotask(() => session.respond({ sessionId: 'op', kind: 'select', value: 'login' }))
+      })
+      const result = runtime.signIn!(session, process.cwd())
+      await vi.waitFor(() => expect(run.state.output).toBeDefined())
+      expect((events.find((event) => event.type === 'select') as Extract<ProviderLoginEvent, { type: 'select' }>).options.map((option) => option.id)).toEqual(['login', 'browser'])
+      run.state.output!('Open this link in a browser: https://agent.example/oauth?redirect_uri=https%3A%2F%2Fagent.example%2Fcode\r\nThen paste the code:\r\n')
+      await vi.waitFor(() => expect(events.some((event) => event.type === 'auth_url')).toBe(true))
+      expect(events.find((event) => event.type === 'auth_url')).toMatchObject({ usesCallbackServer: false })
+      // No paste field is offered, and an answer sent anyway (control characters included) reaches no terminal.
+      expect(events.some((event) => event.type === 'manual_code' || event.type === 'prompt')).toBe(false)
+      for (const kind of ['manual_code', 'prompt'] as const) session.respond({ sessionId: 'op', kind, value: 'code\r\u0003rm -rf ~\n' })
+      run.state.exit!(0)
+      expect(await result).toEqual({ success: true, sessionId: 'op' })
+      expect(run.state.written).toEqual([])
+    })
+
+    it.each([
+      ['a sign-in link', 'Open https://accounts.example/auth?redirect_uri=http%3A%2F%2Flocalhost%3A1455%2Fcallback&state=s\r\n'],
+      ['a device page', 'Open https://accounts.example/device?redirect_uri=http%3A%2F%2F127.0.0.1%3A1455%2F and enter code ABCD-EFGH\r\n']
+    ])("refuses the terminal sign-in's %s when it returns to this computer, before it is shown", async (_name, printed) => {
+      const run = terminal()
+      const { runtime } = setup({ authMethods: [{ id: 'login', name: 'Terminal sign-in', type: 'terminal' }], signedIn: () => true }, { available: () => true, spawn: run.spawn })
+      const { session, events } = remoteSession()
+      const refused = runtime.signIn!(session, process.cwd())
+      await vi.waitFor(() => expect(run.state.output).toBeDefined())
+      run.state.output!(printed)
+      expect(await refused).toMatchObject({ success: false, error: expect.stringMatching(/returns to the computer it runs on.*Sign in on that computer/) })
+      expect(run.state.kills).toBeGreaterThan(0)
+      expect(events.some((event) => event.type === 'auth_url' || event.type === 'device_code')).toBe(false)
+    })
+  })
 })

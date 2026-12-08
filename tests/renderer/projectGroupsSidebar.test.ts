@@ -8,7 +8,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ThreadsContextMenu } from '../../src/renderer/components/ThreadsContextMenu'
 import { ThreadsSidebar } from '../../src/renderer/components/ThreadsSidebar'
 import { useComputersStore } from '../../src/renderer/lib/computers'
+import { setThreadProjectColors } from '../../src/renderer/lib/threadProjectColorsSetting'
 import { useAppStore } from '../../src/renderer/stores/appStore'
+import { useInboxStore } from '../../src/renderer/components/automations/inbox/inboxStore'
+import type { InboxCounts } from '../../src/shared/automationInbox'
 import type { Project, Thread } from '../../src/shared/types'
 
 // Server rendering has no document to portal into, so the menu renders in place.
@@ -41,7 +44,15 @@ function setStores(app: AppPatch, computers: { online: boolean } | null = { onli
   useComputersStore.setState(next)
   Object.assign(computersInitial, next)
 }
+const inboxInitial = useInboxStore.getInitialState()
+/** The project dots' counts, as the daemon gives a window: another computer's by qualified project id. */
+function setCounts(counts: InboxCounts | null) {
+  useInboxStore.setState({ counts })
+  Object.assign(inboxInitial, { counts })
+}
 afterEach(() => {
+  setCounts(null)
+  setThreadProjectColors('off')
   useAppStore.setState(appOriginal)
   Object.assign(appInitial, appOriginal)
   const none = { loaded: false, routed: false, byNode: {}, devices: [] }
@@ -73,11 +84,18 @@ describe('the Projects view with a project on several computers', () => {
     expect(html).not.toContain('mousse-on-studio')
   })
 
+  it('lights a group’s Needs you dot for runs on the other computer’s projects too', () => {
+    setStores({ projects, threads, threadsSidebarView: 'projects' })
+    setCounts({ byProject: { p1: 1, [`${B}:b1`]: 1, [`${B}:b2`]: 2 }, total: 4, remote: true })
+    const dots = [...render().matchAll(/data-testid="inbox-project-dot"[^>]*aria-label="([^"]*)"/g)].map((match) => match[1])
+    expect(dots).toEqual(['Mousse: 2 runs need you', 'Studio only: 2 runs need you'])
+  })
+
   it('marks the group by the other computers that hold it, and a project only they have by name', () => {
     setStores({ projects, threads, threadsSidebarView: 'projects' })
     const html = render()
     // The group of this computer's project: an icon that says where else it is.
-    expect(html).toContain('title="Also on Studio"')
+    expect(html).toContain('title="Also on\n• Studio"')
     // A project that only the other computer has says it is on it.
     expect(html).toContain('title="On Studio"')
     expect(html).toContain('computer-badge-name">Studio<')
@@ -87,8 +105,19 @@ describe('the Projects view with a project on several computers', () => {
     setStores({ projects: projects.map((entry) => (entry.node ? { ...entry, offline: true as const } : entry)), threads, threadsSidebarView: 'projects' }, { online: false })
     const html = render()
     expect(groups(html)).toBe(3)
-    expect(html).toContain('title="Also on Studio · Offline"')
+    // The local checkout is still online; the project only on Studio has no online checkout.
+    expect(html).toContain('data-state="online" title="Also on\n• Studio · Offline"')
     expect(html).toContain('title="On Studio · Offline"')
+    expect(html).toMatch(/data-state="offline"[^>]* title="On Studio · Offline"/)
+  })
+
+  it('clears the offline badge when the only computer reconnects before its project list refreshes', () => {
+    setStores({
+      projects: [project(`${B}:b2`, 'Studio only', { node: B, offline: true })],
+      threads: [],
+      threadsSidebarView: 'projects'
+    })
+    expect(render()).toMatch(/data-state="online"[^>]* title="On Studio"/)
   })
 
   it('does not group by a weak match, and says nothing of one', () => {
@@ -107,6 +136,8 @@ describe('the Projects view with a project on several computers', () => {
   })
 
   it('tints each thread card in the Threads view by its project group, and leaves a standalone thread untinted', () => {
+    // Project colors on threads are off by default; turned on here.
+    setThreadProjectColors('fill')
     const standalone = thread('t3', 'Standalone thread')
     setStores({ projects, threads: [...threads, thread('t2', 'Notes thread', { projectId: 'p2' }), standalone], threadsSidebarView: 'threads' })
     const html = render()

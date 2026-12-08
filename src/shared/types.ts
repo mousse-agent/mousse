@@ -3,10 +3,11 @@ import type { AppletReference } from './applets'
 import type { ModelOverride } from './providerInstances'
 import type { ThreadPullRequestLink } from './pullRequests'
 import type { PermissionMode } from './permissionMode'
+import type { BotLook } from './bots/personal/look'
 import type { ProviderRetryState } from './providerRetry'
 export type { PermissionMode } from './permissionMode'
 export type { GitPullRequestInfo, GitPullRequestLookup, PullRequestCheckState } from './pullRequests'
-export type MainView = 'browser' | 'terminal' | 'files' | 'git' | 'pullRequest' | 'sideChats' | 'documents'
+export type MainView = 'browser' | 'terminal' | 'files' | 'git' | 'pullRequest' | 'sideChats' | 'documents' | 'subagent'
 
 export type ScheduledJobState = 'scheduled' | 'running' | 'paused' | 'completed' | 'error'
 
@@ -66,7 +67,6 @@ export interface ScheduledJobRunRecord {
   queueItemId?: string
   /** The model the run actually used (the run's binding), not the job's field. */
   selection?: ModelOverride
-  mode?: 'agent' | 'plan'
   /** The permission mode the run's binding enforced (the stricter of the job, its ceiling and the thread). */
   permissionMode?: PermissionMode
   workspace?: ScheduledJobWorkspace
@@ -125,6 +125,26 @@ export interface ScheduledJobBot {
    * runs run there or not at all. Absent on one saved by name only, which is matched by name as before.
    */
   pick?: { instanceId: string; model: string; effort?: string; credential?: 'subscription' | 'api_key' | 'ambient'; account?: string }
+  /**
+   * The other device it was added for: from that device (`bots.schedules.add`), or by the bot in a turn held to that
+   * device's limit (`bot_schedule_add`). Its runs act on the owner's threads no wider than `limit` and that device's
+   * limit at each run, and only read them once the device no longer reaches the bot. `node` is absent when the device
+   * was not named. Absent: added on this computer, and its runs are held to no device. One that is there but can't be
+   * read (`readOnly`, or no known limit) only reads them.
+   */
+  device?: { node?: string; limit: PermissionMode; readOnly?: true }
+}
+
+/**
+ * The bot and other device a job an agent made was held to (`schedule_create` in a bot's turn held to that device's
+ * limit). Each run is held to the narrower of `limit` and that device's limit then, and runs at Ask once the device no
+ * longer reaches the bot or can't be read (`readOnly`).
+ */
+export interface ScheduledJobHeldTo {
+  botId: string
+  node?: string
+  limit: PermissionMode
+  readOnly?: true
 }
 
 /** The saved agent a job's runs use (`ScheduledJob.agent`): its latest published revision at each run. */
@@ -283,7 +303,7 @@ export interface ScheduledJob {
   lastError?: string
   pausedAt?: string
   pausedReason?: string
-  /** A pause with an end: the scheduler resumes the job at this time. Absent: paused until a person resumes it. */
+  /** A pause with an end: the scheduler resumes the job at this time. Absent: paused until resumed. */
   resumeAt?: string
   threadId?: string
   projectId?: string
@@ -303,7 +323,6 @@ export interface ScheduledJob {
   bot?: ScheduledJobBot
   /** A bot's occurrence that did not start, and why (the bot was paused, or its last run still waited). Cleared when one starts. */
   botSkip?: { at: string; reason: string }
-  mode?: 'agent' | 'plan'
   workspace?: ScheduledJobWorkspace
   /** How much the job's runs may do without asking; never wider than `permissionCeiling`. Absent = the thread's mode. */
   permissionMode?: PermissionMode
@@ -312,11 +331,14 @@ export interface ScheduledJob {
    * sets it; no protocol request can. A run is the stricter of this, `permissionMode` and the thread's mode.
    */
   permissionCeiling?: PermissionMode
+  /** Daemon-only: made by a bot in a turn held to another device, whose limit then holds each run too. */
+  heldTo?: ScheduledJobHeldTo
   /**
    * The thread and run of the agent that created the job; absent for jobs people create. `requestId` is the
-   * creating call's key, so a retried call finds the job it already made.
+   * creating call's key, so a retried call finds the job it already made. `node`: an agent on another of the user's
+   * computers made it (that computer's node); `threadId` is then its thread there, qualified with that node.
    */
-  createdBy?: { threadId: string; runId?: string; requestId?: string }
+  createdBy?: { threadId: string; runId?: string; requestId?: string; node?: string }
   /** An agent access cap older versions stored on agent-made jobs (SPEC §15.1). Ignored and no longer written. */
   accessCap?: import('./settings').AgentAccessLevel
   /** When the job ends: set on jobs agents create (7 days); only a person extends it. Absent: no end. */
@@ -373,18 +395,17 @@ export interface AutomationDraftState {
   ask?: { question: string; options: string[]; at: string }
   /** Turn on gives it one reusable thread for every run (Result: reuse). */
   reuseThread?: true
+  /**
+   * A signed request starts it (an `http` trigger). Its URL and secret are set up by the person (`scheduled.webhook.enable`),
+   * which a draft may have before Turn on; until then it shows as On request and cannot be turned on.
+   */
+  request?: true
 }
 
 /** Profile settings of the scheduler that people choose on the Scheduled page. */
 export interface ScheduledSettings {
-  /** Agents may list, create, change, pause and run jobs through the Mousse tools. Off by default. */
-  agentJobs: boolean
-  /** Active jobs agents may have in the profile at once (1 to 100; 10 unless a person changes it). */
-  agentJobMaxActive: number
-  /** The fewest minutes between runs of a job an agent creates or changes (1 to 1440; 15 unless changed). */
+  /** The fewest minutes between runs of a job an agent creates or changes (1 to 1440; 1 unless changed). */
   agentJobMinIntervalMinutes: number
-  /** Days a job an agent creates lasts unless a person extends it (1 to 365; 7 unless changed). */
-  agentJobLifetimeDays: number
 }
 
 /** A change to the scheduler's settings: only the named ones change. */
@@ -411,12 +432,13 @@ export interface CreateScheduledJobInput {
   createThread?: boolean
   selection?: ModelOverride
   agent?: ScheduledJobAgent
-  mode?: 'agent' | 'plan'
   workspace?: ScheduledJobWorkspace
   permissionMode?: PermissionMode
   tellMe?: TellMe
   /** Daemon-only: the protocol refuses it, and the daemon sets it from the creator's mode. */
   permissionCeiling?: PermissionMode
+  /** Daemon-only, like `permissionCeiling`: the device a bot's turn that made it was held to. */
+  heldTo?: ScheduledJobHeldTo
   createdBy?: ScheduledJob['createdBy']
   accessCap?: import('./settings').AgentAccessLevel
   /** Daemon-only, like `accessCap`: the protocol refuses it. */
@@ -445,7 +467,6 @@ export interface ScheduledJobPatch {
   selection?: ModelOverride | null
   /** `null` clears it: a model (the selection, else the default agent) does the work again. */
   agent?: ScheduledJobAgent | null
-  mode?: 'agent' | 'plan' | null
   /** `null` clears it: the run follows its thread's mode again. The job's ceiling is not part of a patch. */
   permissionMode?: PermissionMode | null
   workspace?: ScheduledJobWorkspace | null
@@ -484,6 +505,8 @@ export interface ThreadSearchResult {
   messageId?: string
   /** On a result from another of the user's computers: the computer that runs the thread. */
   node?: string
+  /** The thread is archived. */
+  archived?: true
 }
 
 /** A computer that a search did not cover, and why. */
@@ -521,6 +544,8 @@ export interface ChatImageAttachment {
 }
 
 export interface OrchestratorSendRequest {
+  /** Ask for a reply suitable for reading aloud on the turn this message starts. */
+  spoken?: true
   content: string
   /**
    * SPEC §16.4: the run a restart cut off that this message continues. The send's `clientRequestId` is
@@ -531,6 +556,12 @@ export interface OrchestratorSendRequest {
   acknowledgeUncertain?: boolean
   mode?: ChatMode
   images?: ChatImageAttachment[]
+  /**
+   * Files sent with a message to a thread on another computer, their bytes as base64 (`bridge/threadFiles.ts`): that
+   * computer keeps them with the thread and names them in the message by its own paths. A thread here gets its files as
+   * paths in `content` instead, so this is dropped for one.
+   */
+  files?: Array<{ name: string; data: string }>
   /** Caller-owned logical send identity, retained after an uncertain response. */
   requestId?: string
   /** MMS-only receipt reference. Public ingress never accepts this field. */
@@ -669,7 +700,7 @@ export interface PendingUserQuestions {
    */
   helper?: { agentId: string }
   /**
-   * `false`: the agent asked without waiting (`ask_user` with `wait: false`) and keeps working. The question stays
+   * `false`: the agent asked without waiting (`question_ask` with `wait: false`) and keeps working. The question stays
    * open until it is answered, dismissed or withdrawn; a new message does not close it.
    */
   wait?: false
@@ -712,6 +743,7 @@ export interface DocumentTab {
   id: string
   title: string
   markdown: string
+  ownerThreadId?: string | null
   /** Set when the tab shows an applet from a thread rather than Markdown. */
   applet?: { threadId: string; profileId: string | null; reference: AppletReference }
   /**
@@ -882,6 +914,10 @@ export interface ThreadMessagesSnapshot {
   threadId: string
   messages: ChatMessage[]
   replace?: boolean
+  /** The rows a turn changed, to merge into what the window holds; not the whole transcript. */
+  partial?: boolean
+  /** With `replace`: a long thread was sent as its newest part; the rest loads from `before`. */
+  earlier?: { before: string; count: number }
 }
 
 /** A model as a message records it: the provider, the model as listed, its level and its name. */
@@ -898,7 +934,14 @@ export interface MessageModelSelection {
  * `uncertain` run may have run without a recorded result.
  */
 export interface TurnEnd {
-  cause: 'user' | 'agent' | 'daemon_restart' | 'crash'
+  /** `launcher`: the Stop of the thread that launched this one reached it; nobody stopped this thread itself. */
+  /** `daemon_restart`: a restart someone asked for (or one whose cause is unknown); `crash`: Mousse went down unexpectedly. */
+  cause: 'user' | 'agent' | 'launcher' | 'daemon_restart' | 'crash'
+  /**
+   * With `crash`: what brought Mousse down, when known (`disk_full`: the disk was full). A separate field, so a viewer
+   * that predates it still reads the cut-off as a crash.
+   */
+  reason?: 'disk_full'
   tools?: string[]
 }
 
@@ -910,6 +953,8 @@ export const RESTART_INTERRUPTED_TEXT = 'Turn interrupted by a Mousse restart.'
 export interface ChatMessage {
   /** Durable completed-response applets; generated code never executes in the shell. */
   presentationParts?: import('./applets').AppletPresentationPart[]
+  /** Files the turn's model handed the person (`files_attach`), on the turn's last reply (docs/plans/handed-files.md). */
+  handedFiles?: import('./handedFiles').HandedFile[]
   id: string
   role: 'user' | 'assistant' | 'system'
   content: string
@@ -975,6 +1020,17 @@ export interface ChatMessage {
    * (`thread_read`); the chat does not show it, as the agent's reply names the thread.
    */
   launchedThread?: { threadId: string; summary?: string }
+  /**
+   * Set on the row Mousse writes when the person shared secrets with `/secform`: the form, and the names it kept them
+   * under. The chat shows it as a chip with the form's state now (`secrets.shares.list`) and Revoke; never a value.
+   */
+  secretShare?: { shareId: string; names: string[] }
+  /**
+   * Set on the row Mousse writes when a bot relayed its owner's answer to a question of this thread
+   * (docs/plans/owner-answer-relay.md): the owner's words live here, never in `content`, so Forget blanks them and
+   * handoffs and search never carry them.
+   */
+  ownerRelay?: import('./ownerRelay').OwnerRelayRow
   /**
    * A user message added to a turn that was already running (a steer), so it does not start a turn.
    * Older transcripts do not carry it.
@@ -1144,6 +1200,8 @@ export interface OrchestratorResponse {
   partial?: string
   /** On a bot's turn: a steer cut it and the model wrote nothing after it (`TurnResult.steerUnanswered`). */
   steerUnanswered?: boolean
+  /** On a bot's turn that ended well: the id of the thread's message holding `message`, its final row. */
+  messageId?: string
   actions: OrchestratorAction[]
   /**
    * When true, the send was accepted onto the thread queue instead of starting a turn.
@@ -1155,6 +1213,13 @@ export interface OrchestratorResponse {
   heldByPause?: boolean
   /** With `queued`: the send's Steer (`OrchestratorSendRequest.steer`) was applied to the queued message by the service. */
   steerApplied?: boolean
+  /**
+   * With `queued`, from a computer whose Mousse takes no Steer with a send: the message went without it, and Send now on
+   * it was refused, for this reason. It waits in the queue.
+   */
+  steerRefused?: string
+  /** As `steerRefused`, but Send now got no answer: the message may have been sent now, or may still wait in the queue. */
+  steerUncertain?: true
   workflowRun?: import('./workflowChat').WorkflowChatRun
   /** Run Engine run created for this send (docs/run-engine/SPEC.md §6). */
   runId?: string
@@ -1168,6 +1233,17 @@ export interface OrchestratorResponse {
    */
   accepted?: boolean
 }
+
+/**
+ * Outcome of a composer steer (`orchestrator:steer`): `true` joined the running turn, `'queued'` waits at the end,
+ * `false` means no turn took it, `'uncertain'` means the reply was lost so it may have arrived, and `{ refused: true }`
+ * was refused before it ran.
+ */
+export type OrchestratorSteerResult =
+  | boolean
+  | 'queued'
+  | 'uncertain'
+  | { refused: true; code?: string; message: string }
 
 /** Intent of a durable thread message queue entry. */
 export type QueuedMessageIntent = 'normal' | 'steer'
@@ -1201,6 +1277,8 @@ export interface QueuedMessageClaim {
  * Claimed normal items stay at their original order until acknowledged or released.
  */
 export interface QueuedMessage {
+  /** Kept with the pending send until it can start a turn. */
+  spoken?: true
   id: string
   threadId: string
   content: string
@@ -1236,9 +1314,11 @@ export interface QueuedMessage {
   settleNotice?: import('./settleNotice').SettleNoticeItem[]
   /** With `settleNotice`: the count of agent messages in a row of the runs the notices are about; the turn carries it. */
   settleHops?: number
+  /** With `settleNotice`: the chain of the messages the notices are about (issue #1442); the turn stays in it. */
+  settleChain?: string
   /**
-   * A settle notice that must not start a turn by itself (its thread is a subagent, the person stopped it, it is kept in
-   * Plan, or the notice says Mousse stopped watching): it waits until a person sends it (Send now), a notice that may
+   * A settle notice that must not start a turn by itself (its thread is a subagent, the person stopped it, or the notice
+   * says Mousse stopped watching): it waits until a person sends it (Send now), a notice that may
    * start a turn joins it, or a person's turn of the thread starts and it runs after that turn.
    */
   heldNotice?: true
@@ -1272,6 +1352,8 @@ export interface QueuedMessage {
   permissionMode?: PermissionMode
   /** The other computer of the user this message was sent or last edited from (a routed call); absent for this computer's own. */
   sentFrom?: ThreadSentFrom
+  /** The daemon received this message from its own GUI or CLI. */
+  localSender?: true
   /**
    * The run a promoted item (`steering`) was promoted into. Only that run's steer drain takes the text, and
    * only when the run's mode is no stricter than the item's own; any other run that meets the item reverts it
@@ -1341,6 +1423,8 @@ export interface AgentOrigin {
    * plus one). A message that would pass the limit is refused, so a chain of agents cannot run unwatched.
    */
   hops?: number
+  /** The chain of agent messages it belongs to, so a queued message keeps it until it runs. */
+  chain?: string
   /**
    * Where the sending agent's own words sit in the stored text: after the header Mousse wrote and before its closing
    * line (`agentMessageWords`). Lengths, not positions: text another computer reads is re-encoded inside the words,
@@ -1350,17 +1434,29 @@ export interface AgentOrigin {
   /** The sending thread's title when it sent, shown for a sender that was deleted since. */
   title?: string
   /**
-   * The owner's bot that sent it ("use your threads"), whose chat thread is `threadId`: its id, and its name when it sent,
-   * shown for a bot this window does not list (deleted, or on another computer). Absent on an agent's message, and on a
-   * bot's stored before it was kept.
+   * The owner's bot that sent it ("use your threads"), whose chat thread is `threadId`: its id on the computer it lives
+   * on (that of `threadId`, or `from.node`), and its name when it sent, shown for a bot this window does not list
+   * (deleted, or on a computer this one does not reach). Absent on an agent's message, and on a bot's stored before it
+   * was kept.
    */
   bot?: AgentOriginBot
+  /**
+   * A personal bot's message to a thread it started, or that works for a saved ask of its owner: it steers the running
+   * turn as the owner's Steer does (it may cut in at the turn's next step), not as another agent's message, which waits.
+   */
+  asOwner?: true
 }
 
 /** The bot behind a message (`AgentOrigin.bot`). */
 export interface AgentOriginBot {
   id: string
   name: string
+  /**
+   * Its face when it sent, of known values only (`normalizeBotLook`): shown where no record of the bot is listed (a bot
+   * of another computer, `ROUTED_AGENT_BOT_KEY`, or one this window cannot reach or that was deleted). A window that
+   * lists the bot shows its face now instead. Absent on a message stored before it was kept.
+   */
+  look?: BotLook
 }
 
 /** The length of the header before an agent's words (`head`) and of the closing line after them (`tail`). */
@@ -1471,7 +1567,9 @@ export interface Project {
   pinnedAt?: string
   /** Set on a project of another of the user's computers: the computer that holds it. Absent on this computer's own. */
   node?: string
-  /** On a project of another computer: the project of this computer with the same Git history, when there is one. */
+  /** Fingerprint of the checkout's primary Git remote. Null means it has no usable origin. Absent means unknown. */
+  repositoryOrigin?: string | null
+  /** On a project of another computer: a checkout of the same repository here, when there is one. */
   sameAs?: string
   /**
    * A weaker match than `sameAs`: a project of this computer that shares its root commit, where one side has no
@@ -1482,6 +1580,11 @@ export interface Project {
   offline?: true
   /** Set while the computer that holds the project has stopped sharing its threads with this one (it blocked this computer or turned sharing off). */
   notShared?: true
+  /**
+   * Set while the project's folder is not there on the computer that holds it (deleted, moved, or on a drive that is
+   * not connected). That computer looks again every half minute; never saved.
+   */
+  folderMissing?: true
   /** The icon file the user chose: relative to `path` when inside the folder, else absolute. Overrides the found one. */
   iconPath?: string
   /** The user turned icons off for this project: it always shows the folder glyph. */
@@ -1494,6 +1597,13 @@ export interface Project {
   iconDetector?: number
   /** What a new thread here starts with, as last picked in one of its threads; absent until a pick. */
   newThread?: NewThreadChoice
+  /** Defaults set explicitly in Project Settings. A one-off thread choice never changes them. */
+  threadDefaults?: import('./projectThreadDefaults').ProjectThreadDefaults
+  quickActionsVersion?: number
+  /** GitHub repositories associated with this project. Absent until configured. */
+  repositories?: string[]
+  /** The original project this folder was added as a checkout of. */
+  checkoutOf?: string
 }
 
 /**
@@ -1582,8 +1692,15 @@ export interface ThreadStartedFrom {
    * thread there (its id on that device, never rewritten), its title then, and the mode the thread was held to when it
    * was made. A marked `threads.setPermissionMode` never goes above that mode. `createdByThreadId` stays unset: a foreign
    * id there would be rewritten to a thread of this computer that does not exist.
+   *
+   * `subagent` is set when that agent started the thread as its subagent (`delegate_task` with `computer`), not as a
+   * thread of its own (`thread_create`): only such a thread shows below the agent's thread in the title bar's path. A
+   * computer from before it sends none.
+   *
+   * `hidden` is set when that agent's create asked to hide the thread here. It shows all the same: only a personal bot's
+   * is hidden, once its first message names the bot (#2004, #2003).
    */
-  agent?: { thread: string; title: string; mode: PermissionMode }
+  agent?: { thread: string; title: string; mode: PermissionMode; subagent?: true; hidden?: true }
 }
 
 /** The computer a thread's latest routed message came from. */
@@ -1637,6 +1754,14 @@ export interface ThreadRowPayload {
 }
 
 /**
+ * Whether a thread of another computer shows a copy that may be out of date (`threads:freshness`). `since` is when the
+ * copy was last known current (ms), never the time it was shown; `refreshing` while this computer reads it again.
+ */
+export type ThreadFreshness =
+  | { threadId: string; cached: true; since?: number; refreshing: boolean }
+  | { threadId: string; cached: false }
+
+/**
  * What a window does with a row of list version `row` while it holds a list of version `held`: `apply` it to that
  * list; `drop` it, since the list already has it (taken at or after the row); or `refresh`, reading the whole list
  * again, when there is no versioned list to put it in or it comes from another store (a restarted service).
@@ -1646,6 +1771,11 @@ export function threadRowAction(row: ThreadListVersion, held: ThreadListVersion 
   if (isOlderThreadList(row, held)) return 'drop'
   if (row.epoch !== held.epoch) return 'refresh'
   return row.seq <= held.seq ? 'drop' : 'apply'
+}
+
+export interface ThreadAnsweredAsInput {
+  botId: string
+  kind: 'quick_chat' | 'meeting_notes'
 }
 
 export interface Thread {
@@ -1675,14 +1805,24 @@ export interface Thread {
    * Set on a thread one of the owner's bots started ("use your threads"): the bot and its name then, so the thread still
    * says who started it after the bot is renamed or deleted ("Started by Alpha (deleted)"). `createdByThreadId` is the
    * bot's chat thread.
+   *
+   * `node` is set when the bot is one of another computer's (`startedFrom.node`): it started this thread there with
+   * `computer`, and its first message named it (`ROUTED_AGENT_BOT_KEY`). Display only: no bot here has that id, so
+   * nothing that decides what a thread may do reads such a bot (`ownBotOf`).
    */
-  startedByBot?: { botId: string; name: string }
+  startedByBot?: { botId: string; name: string; node?: string }
+  /** The bot's name when this No project thread was created. */
+  answeredAs?: ThreadAnsweredAsInput & { name: string }
+  /** Local record of the first provider turn, independent of the bot's journal retention. */
+  answeredAsJournaled?: true
   /**
-   * Set on a thread kept out of the owner's sidebar: a personal bot started it hidden, or hid it later (a short background
-   * job). It is not in the thread lists of this computer or the owner's other devices; the bot's chat lists it, it opens
-   * like any thread, and Show in sidebar (`threads.setHidden`) clears the mark. Search and links still reach it. Until it is
-   * shown, it and its subagents notify nothing (no banner, sound, toast, Needs me or app badge) unless the person turned
-   * on `notifications.botThreads`.
+   * Set on a thread kept out of the owner's sidebar: an agent started it (`thread_create`, here or from another computer)
+   * and did not start it as independent, or a personal bot started it hidden or hid it later (a short background job).
+   * It is not in the sidebar's My threads on this computer or the owner's other devices; All lists it, so does the bot's
+   * chat or the side panel of the thread that started it, it opens like any thread, and Show in sidebar
+   * (`threads.setHidden`) or a message the person writes in it clears the mark. Search and links still reach it. Until it
+   * is shown, a bot's hidden thread and its subagents notify nothing (no banner, sound, toast, Needs me or app badge)
+   * unless the person turned on `notifications.botThreads`; an agent's notifies like any thread.
    */
   hidden?: true
   /** Set on a thread another of the user's devices created through Bridge. */
@@ -1773,6 +1913,12 @@ export interface Thread {
    * say why; Retry sends that message again on this thread, once. Cleared when a turn sets the worktree up, or on Retry.
    */
   setupFailure?: ThreadSetupFailure
+  /**
+   * Its agent asked to archive it when its turn ended, and it stayed open: archiving would have stopped what it still
+   * runs (`OrchestratorService.archiveBlockers`). The composer and the sidebar row say what; Stop and archive archives it
+   * anyway. Cleared when the thread is archived, when a new turn starts in it, or when the person dismisses the notice.
+   */
+  archiveKept?: import('./archiveBlockers').ThreadArchiveKept
   /** The pull request this thread created, started from, or watches; set by the daemon, never inferred from a branch name. */
   pullRequest?: ThreadPullRequestLink
   /**
@@ -1797,7 +1943,7 @@ export interface Thread {
   order: number
   pinnedAt?: string
   /** Set while the thread is archived and unavailable for selection. */
-  settledAt?: string
+  archivedAt?: string
   /**
    * Set once the user commits the first message (send/enqueue), so the thread
    * stays in the sidebar even before title generation finishes.
@@ -1859,6 +2005,11 @@ export interface TurnState {
   /** What an active turn is doing that its phase does not say, for the live line under Working. Any phase change drops it. */
   step?: TurnStep
   /**
+   * This run's user message opens a new turn in the transcript (not a subagent wake, continuation or restart re-run),
+   * so while its prompt is still being set up and saved the previous turn stays finished instead of reopening.
+   */
+  opensTurn?: true
+  /**
    * Set only while `phase` is `stopped` after a restart cut off an `uncertain` run (SPEC §12.5, §16.4): the tools
    * that may have run without a recorded result. Continue then asks first, and continues the run acknowledged.
    */
@@ -1868,6 +2019,28 @@ export interface TurnState {
    * In memory, like `step`; set only while the turn is active.
    */
   heldSteer?: HeldSteer
+  /**
+   * A chain of agent messages that started in this thread reached its budget, and its messages wait for the person's
+   * Continue or Stop (issue #1443). Shown through every phase of the thread's own turns, and after a restart, until it
+   * is decided; one chain at a time, the one held longest.
+   */
+  chainHold?: ChainHoldView
+}
+
+/** What the card of a held chain of agent messages shows (`TurnState.chainHold`). */
+export interface ChainHoldView {
+  chainId: string
+  /**
+   * The batch the card answers: its oldest held message. The answer names it, so one that comes after this batch was
+   * settled (a late click, another computer's) is refused (`hold_settled`) and never acts on what the chain held later.
+   */
+  holdId: string
+  /** Messages the agents sent each other since the chain's budget began. */
+  used: number
+  /** Messages waiting for the decision. */
+  held: number
+  /** The threads of the held messages, senders and receivers, with their titles: who is talking. */
+  between: Array<{ threadId: string; title: string | null }>
 }
 
 /** What a held steer waits for (`TurnState.heldSteer`). */
@@ -2208,6 +2381,17 @@ export interface FileAsset {
   canonicalPath?: string
 }
 
+export interface FileMediaSource {
+  url: string
+  mimeType: string
+  size: number
+  /** When the file was last written, as read; absent from an older daemon. */
+  mtimeMs?: number
+  /** A file a reply of another computer's thread hands over: it is no longer as it was handed. */
+  changed?: boolean
+  canonicalPath?: string
+}
+
 export type GitChangeStatus =
   | 'modified'
   | 'added'
@@ -2249,6 +2433,11 @@ export interface GitStatusSnapshot {
   missing?: boolean
   /** How long a Discard here keeps a copy of what it removes: its owner's Undo window. Set by the daemon. */
   discardKeptForMs?: number
+  /**
+   * Where the folder sits in its repository, with forward slashes ('' at its top): change paths are relative to the
+   * repository's top, so a change in this folder starts with it. Absent from an older computer's answer.
+   */
+  folder?: string
 }
 
 /**
@@ -2639,6 +2828,11 @@ export interface BrowserTabState {
   zoomFactor: number
   deviceToolbarOpen: boolean
   devicePreset: string
+  /**
+   * Opened as this computer's tab in a thread of another computer ("Local browser"): it browses here, with this
+   * window's sign-ins, and is private to this window. No agent is offered it, here or on the thread's computer.
+   */
+  local?: true
 }
 
 export interface BrowserState {
@@ -2665,5 +2859,15 @@ export interface ProjectTerminalTab {
   exited: boolean
   /** The quick action that opened this terminal: its shell is started with it as its label (`PtyCreateRequest.label`). */
   quickAction?: string
+  /**
+   * A shell on this computer shown in a thread of another computer ("Local terminal"): it starts in this computer's
+   * checkout of the thread's repository, or the home folder, and belongs to no thread.
+   */
+  local?: true
+  /**
+   * A terminal that was already running on the thread's computer when this window found it (`pty.list`). This window
+   * shows it but did not start it: closing the tab here leaves it running there.
+   */
+  attached?: true
 }
 export type { PlatformRequestApi, PlatformRequestErrorShape, PlatformRequestMethod, PlatformResponse } from './platform'

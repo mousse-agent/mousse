@@ -4,7 +4,7 @@
  * never runs in the project's own folder instead. Once the worktree is made, the failure goes.
  */
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -98,6 +98,52 @@ describe("a thread whose worktree can't be made", () => {
     // A second Retry finds nothing to send.
     await expect(d.orch.retrySetup(thread.id)).rejects.toMatchObject({ code: 'nothing_to_retry' })
     expect(pi.turns).toHaveLength(1)
+  }, 90_000)
+})
+
+describe('a thread whose project folder is gone (#2847)', () => {
+  let home: string | undefined
+  let previousHome: string | undefined
+  let daemon: Phase6Daemon | undefined
+
+  afterEach(async () => {
+    await daemon?.stop().catch(() => undefined)
+    daemon = undefined
+    if (previousHome === undefined) delete process.env.MOUSSE_HOME
+    else process.env.MOUSSE_HOME = previousHome
+    if (home) rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
+    home = undefined
+  })
+
+  it('says the folder is missing and what to do, starts no agent, and Retry runs once the folder is back', async () => {
+    home = mkdtempSync(join(tmpdir(), 'mousse-project-missing-'))
+    previousHome = process.env.MOUSSE_HOME
+    process.env.MOUSSE_HOME = home
+    const projectDir = join(home, 'project'); mkdirSync(projectDir)
+    git(projectDir, 'init', '-q'); git(projectDir, 'config', 'user.name', 'Test'); git(projectDir, 'config', 'user.email', 'test@example.test')
+    writeFileSync(join(projectDir, 'README'), 'base\n'); git(projectDir, 'add', '.'); git(projectDir, 'commit', '-qm', 'base')
+    const pi = piAdapter((input) => `reply to ${input.prompt.split('\n').at(-1)}`)
+    const d = (daemon = phase6Daemon(home, [pi]))
+    const project = d.projects.openProject(projectDir)
+    const thread = d.store.createThread('New Chat', project.id)
+    d.orch.setThreadModelOverride(thread.id, PI)
+    // Its drive was unplugged.
+    const away = join(home, 'unplugged')
+    renameSync(projectDir, away)
+
+    await d.orch.send({ content: 'First', mode: 'agent' }, false, { threadId: thread.id, clientRequestId: 'first' }).catch(() => undefined)
+    await waitFor(() => Boolean(d.store.getThread(thread.id)?.setupFailure), 'the failure is recorded', 20_000)
+    const failure = d.store.getThread(thread.id)!.setupFailure!
+    expect(failure.reason).toBe(`This project's folder can't be found: ${project.path}. If it's on a drive, connect the drive. If the project moved, choose its new folder in Settings → Projects → Change folder. Then send the message again.`)
+    expect(failure.retryable).toBe(true)
+    expect(pi.turns).toHaveLength(0)
+
+    // The drive is back: Retry sends the message once.
+    renameSync(away, projectDir)
+    const retried = await d.orch.retrySetup(thread.id)
+    await waitFor(() => d.engine.getRun(retried.runId!)?.status === 'completed', 'the retried run ends', 45_000)
+    expect(pi.turns).toHaveLength(1)
+    expect(d.store.getThread(thread.id)?.setupFailure).toBeUndefined()
   }, 90_000)
 })
 

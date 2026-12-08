@@ -55,7 +55,8 @@ describe('holding the end while something near it is replaced', () => {
 function transcript(options: { content: number; mode?: FollowMode; scrollTop?: number }) {
   const clientHeight = 800
   // `queue`: where the queued messages start, in scroll space; null when nothing is queued.
-  const state = { content: options.content, mode: (options.mode ?? 'following-end') as FollowMode, scrollTop: 0, writes: 0, queue: null as number | null }
+  // `row`: where the last turn's row starts, in scroll space; null when the list draws none.
+  const state = { content: options.content, mode: (options.mode ?? 'following-end') as FollowMode, scrollTop: 0, writes: 0, queue: null as number | null, row: null as number | null, promptEnd: null as number | null }
   const reserveEl = document.createElement('div')
   const reserve = () => Number.parseFloat(reserveEl.style.height || '0')
   const scrollHeight = () => Math.max(clientHeight, state.content + reserve())
@@ -73,9 +74,12 @@ function transcript(options: { content: number; mode?: FollowMode; scrollTop?: n
     get childElementCount() { return state.queue === null ? 0 : 1 },
     getBoundingClientRect: () => ({ top: (state.queue ?? state.content) - container.scrollTop })
   } as unknown as HTMLElement
+  const lastRow = { getBoundingClientRect: () => ({ top: (state.row ?? 0) - container.scrollTop }) } as unknown as Element
+  const lastPrompt = { getBoundingClientRect: () => ({ bottom: (state.promptEnd ?? 0) - container.scrollTop }) } as unknown as Element
   const follower = createEndFollower({
     container: () => container,
     after: () => after,
+    tailAnchor: () => state.row !== null ? { row: lastRow, prompt: state.promptEnd !== null ? lastPrompt : null } : null,
     mode: () => state.mode,
     onProgrammaticScroll: () => { state.writes += 1 }
   })
@@ -167,6 +171,60 @@ describe('the transcript while a reply streams', () => {
     t.follower.follow()
     expect(t.reserve()).toBe(0)
     expect(t.container.scrollTop).toBe(at + 10)
+    expect(t.follower.holding()).toBe(false)
+  })
+
+  it.each(['row', 'promptEnd'] as const)('lands on the new end when content above the %s shrinks and still holds what leaves below it', (anchor) => {
+    const t = transcript({ content: 3000 })
+    t.state.row = 3000
+    t.state[anchor] = 3000
+    send(t)
+    t.state.content += 1200
+    t.follower.follow()
+    t.state.content -= 1000
+    t.state[anchor] -= 1000
+    t.follower.follow()
+    expect(t.reserve()).toBe(0)
+    expect(t.follower.holding()).toBe(false)
+    expect(t.container.scrollTop).toBe(t.end())
+    t.state.content -= 400 + 60
+    t.state[anchor] -= 400
+    t.follower.follow()
+    expect(t.reserve()).toBe(60)
+    expect(t.container.scrollTop).toBe(t.end())
+  })
+
+  it('keeps the reply at the end when its prompt loads while content above the turn shrinks', () => {
+    const t = transcript({ content: 3000 })
+    t.state.row = 2700
+    t.follower.setLive(true)
+    t.follower.follow()
+    t.state.row -= 1000
+    t.state.promptEnd = t.state.row + 100
+    t.state.content += 100 - 1000
+    t.follower.follow()
+    expect(t.reserve()).toBe(0)
+    expect(t.container.scrollTop).toBe(t.end())
+  })
+
+  it('keeps a held space the same size when content above the last turn leaves while it is held', () => {
+    const t = transcript({ content: 3000 })
+    t.state.row = 3000
+    send(t)
+    t.state.content += 1200
+    t.follower.follow()
+    t.state.content -= 60
+    t.follower.follow()
+    expect(t.reserve()).toBe(60)
+    t.state.content -= 900
+    t.state.row -= 900
+    t.follower.follow()
+    // The end moves up with the rows: the reply stays where it was above the held space.
+    expect(t.reserve()).toBe(60)
+    expect(t.container.scrollTop).toBe(t.end())
+    t.state.content += 70
+    t.follower.follow()
+    expect(t.reserve()).toBe(0)
     expect(t.follower.holding()).toBe(false)
   })
 

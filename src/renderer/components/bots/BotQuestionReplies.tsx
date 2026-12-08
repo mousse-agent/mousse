@@ -43,7 +43,13 @@ export function BotQuestionReplies({ question, onAnswer, onOther }: {
   }
   const detailed = question.choices.some((choice) => choice.detail)
   const goesAt = question.status === 'open' && question.default && question.defaultAt ? botGroupTime(question.defaultAt) : ''
+  const thread = question.thread
   return <div className={`bot-ask-replies bot-question-replies${detailed ? ' has-details' : ''}`} data-status={question.status}>
+    {/* The thread's options that can't be buttons, each label exactly as written: plain text, never Markdown, every
+        space and line break kept. */}
+    {thread?.options && <ol className="bot-question-options" aria-label="Options">
+      {thread.options.map((label, index) => <li key={index} style={{ whiteSpace: 'pre-wrap' }}>{label}</li>)}
+    </ol>}
     {defaulted && <p className="bot-question-settled">{`No answer · ${went}`}</p>}
     <div className="bot-ask-buttons" role="group" aria-label="Answers">
       {question.choices.map((choice) => (
@@ -53,7 +59,7 @@ export function BotQuestionReplies({ question, onAnswer, onOther }: {
           {choice.detail && <span className="bot-question-detail">{choice.detail}</span>}
         </button>
       ))}
-      {question.other && <button type="button" className="bot-question-other" disabled={sending !== undefined} onClick={onOther}>Other…</button>}
+      {question.other && <button type="button" className="bot-question-other" disabled={sending !== undefined} onClick={onOther}>{question.choices.length ? 'Other…' : 'Reply…'}</button>}
     </div>
     {goesAt && <p className="bot-question-settled">{`Goes with ${question.default} at ${goesAt} if you don't answer`}</p>}
   </div>

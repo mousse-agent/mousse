@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type RefObject } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ComponentType, type CSSProperties, type PointerEvent as ReactPointerEvent, type RefObject } from 'react'
 import { create } from 'zustand'
-import { Check, Copy, X } from '../../lib/icons'
+import { Activity, Bot, Check, Clock, Copy, MessageQuestion, Terminal, X } from '../../lib/icons'
 import { FloatingPortal } from '../../lib/floatingLayer'
 import { splitErrorReference } from '../../lib/errorText'
 import { reportError, useBugReportStore } from '../../stores/bugReportStore'
@@ -24,7 +24,7 @@ const HEAD_HEIGHT = 20
 const HEAD_GAP = 6
 /** The stack's distance from the window's bottom and right edges, and its width at most (toast.css). */
 const EDGE = 12
-const TOASTER_WIDTH = 272
+const TOASTER_WIDTH = 336
 /** Space between the stack and bottom UI it stays above. */
 const OBSTRUCTION_GAP = 8
 
@@ -98,12 +98,36 @@ export interface ToastAction {
   ariaLabel?: string
   /** For tests and styling hooks: `undo`, `retry`, `dismiss`. */
   dataAction?: string
+  /** Primary action gets the subtle neutral button treatment on the right of the footer. */
+  primary?: boolean
   disabled?: boolean
+}
+
+/** What a line of a toast's list is, shown by its icon. */
+export type ToastItemIcon = 'command' | 'wake' | 'turn' | 'subagent' | 'question'
+
+/** One line of a toast's list: what still runs, say. */
+export interface ToastItem {
+  icon?: ToastItemIcon
+  text: string
+}
+
+/** The most lines a toast's list shows; the rest are counted ("+2 more"). */
+export const TOAST_ITEMS_SHOWN = 3
+
+const ITEM_ICONS: Record<ToastItemIcon, ComponentType<{ size?: number; strokeWidth?: number; 'aria-hidden'?: boolean | 'true' }>> = {
+  command: Terminal,
+  wake: Clock,
+  turn: Activity,
+  subagent: Bot,
+  question: MessageQuestion
 }
 
 interface ToastCardProps {
   title?: string
   message: string
+  /** A list under the title (one line each, at most `TOAST_ITEMS_SHOWN`), with the actions on a row of their own. */
+  items?: readonly ToastItem[]
   actions?: readonly ToastAction[]
   tone?: ToastTone
   /** Clicking the toast's text opens what it is about. */
@@ -163,9 +187,97 @@ function useToastExpansion(text: HTMLElement | null, content: string, onPinnedCh
   return { overflows, expanded, setHovered, toggle }
 }
 
+/** The close button and the time, in the toast's corner. */
+function ToastCorner({ onDismiss, time }: Pick<ToastCardProps, 'onDismiss' | 'time'>) {
+  if (!onDismiss && !time) return null
+  return (
+    <span className={`ui-toast-corner${time ? ' has-time' : ''}`}>
+      {time && <span className="ui-toast-time">{time}</span>}
+      {onDismiss && (
+        <button type="button" className="ui-toast-close" data-action="dismiss" aria-label="Dismiss" title="Dismiss" onClick={onDismiss}>
+          <X size={13} strokeWidth={2} aria-hidden="true" />
+        </button>
+      )}
+    </span>
+  )
+}
+
+/** A toast's actions, as neutral buttons. */
+function ToastActions({ actions }: { actions: readonly ToastAction[] }) {
+  if (actions.length === 0) return null
+  return (
+    <span className="ui-toast-actions">
+      {actions.map((action) => {
+        const primary = action.primary ?? (action.dataAction !== 'report' && action.dataAction !== 'dismiss')
+        return (
+          <button
+            key={action.label}
+            type="button"
+            className={`ui-toast-action${primary ? ' ui-toast-action-primary' : ''}`}
+            data-action={action.dataAction}
+            aria-label={action.ariaLabel}
+            disabled={action.disabled}
+            onClick={action.onClick}
+          >{action.label}</button>
+        )
+      })}
+    </span>
+  )
+}
+
+/**
+ * A toast with a list: its title with the time in the corner, one line per item (an icon, then the text), "+N more"
+ * past `TOAST_ITEMS_SHOWN`, then its actions on a row of their own, at the right. Every line shows, so it never opens.
+ */
+function ToastListCard({ title, message, items, actions = [], tone = 'neutral', onDismiss, time, className, ghost, detail }: ToastCardProps & { items: readonly ToastItem[] }) {
+  const shown = items.slice(0, TOAST_ITEMS_SHOWN)
+  const more = items.length - shown.length
+  const spoken = ghost ? undefined : TONE_SPOKEN[tone]
+  return (
+    <div
+      className={`ui-toast-card${ghost ? '' : ' ui-toast'} ui-toast-${tone} ui-toast-listed${className ? ` ${className}` : ''}`}
+      role={ghost ? undefined : tone === 'error' ? 'alert' : 'status'}
+      onKeyDown={(event) => {
+        if (event.key === 'Escape' && onDismiss) {
+          event.stopPropagation()
+          onDismiss()
+        }
+      }}
+    >
+      <span className="ui-toast-head" title={detail}>
+        {spoken && <span className="sr-only">{spoken} </span>}
+        <span className="ui-toast-title">{title}</span>
+        <ToastCorner onDismiss={onDismiss} time={time} />
+      </span>
+      {message && <span className="ui-toast-message">{message}</span>}
+      <ul className="ui-toast-items">
+        {shown.map((item, index) => {
+          const Icon = item.icon ? ITEM_ICONS[item.icon] : undefined
+          return (
+            <li key={index} className="ui-toast-list-item" data-icon={item.icon}>
+              {Icon && <Icon size={12} strokeWidth={2} aria-hidden="true" />}
+              <span className="ui-toast-list-text">{item.text}</span>
+            </li>
+          )
+        })}
+        {more > 0 && <li className="ui-toast-list-item ui-toast-list-more">+{more} more</li>}
+      </ul>
+      <ToastActions actions={actions} />
+    </div>
+  )
+}
+
 /** One toast, tinted by its tone: its line or two of text, up to two text actions and a close button. */
-function ToastCard({ title, message, actions = [], tone = 'neutral', onOpen, openLabel, onDismiss, time, className, ghost, detail, onPinnedChange }: ToastCardProps & {
+function ToastCard(props: ToastCardProps & {
   /** The toast was clicked open (true) or closed again (false). */
+  onPinnedChange?: (pinned: boolean) => void
+}) {
+  if (props.items?.length) return <ToastListCard {...props} items={props.items} />
+  return <ToastTextCard {...props} />
+}
+
+/** A toast of a line or two of text, which opens to show all of it when it is cut off. */
+function ToastTextCard({ title, message, actions = [], tone = 'neutral', onOpen, openLabel, onDismiss, time, className, ghost, detail, onPinnedChange }: ToastCardProps & {
   onPinnedChange?: (pinned: boolean) => void
 }) {
   const [textElement, setTextElement] = useState<HTMLElement | null>(null)
@@ -189,6 +301,9 @@ function ToastCard({ title, message, actions = [], tone = 'neutral', onOpen, ope
       <span className="ui-toast-message">{reference ? shownMessage : message}</span>
     </>
   )
+  const showTools = expanded || Boolean(reference)
+  const inlineActions = !showTools && !title && actions.length === 1
+  const showFooter = showTools || (!inlineActions && actions.length > 0)
   return (
     <div
       className={`ui-toast-card${ghost ? '' : ' ui-toast'} ui-toast-${tone}${title ? ' ui-toast-two-line' : ''}${onOpen ? ' ui-toast-openable' : ''}${overflows ? ' ui-toast-expandable' : ''}${expanded ? ' is-open' : ''}${className ? ` ${className}` : ''}`}
@@ -202,65 +317,51 @@ function ToastCard({ title, message, actions = [], tone = 'neutral', onOpen, ope
         }
       }}
     >
-      <span className="ui-toast-body">
-        {onOpen ? (
-          <button ref={setTextElement} type="button" className="ui-toast-text ui-toast-open" aria-label={openLabel} title={tooltip} onClick={onOpen}>{text}</button>
-        ) : (
-          <span
-            ref={setTextElement}
-            className="ui-toast-text"
-            title={tooltip}
-            role={expandable ? 'button' : undefined}
-            tabIndex={expandable ? 0 : undefined}
-            aria-expanded={expandable ? expanded : undefined}
-            onClick={expandable ? toggle : undefined}
-            onKeyDown={expandable ? (event) => {
-              if (event.key !== 'Enter' && event.key !== ' ') return
-              event.preventDefault()
-              toggle()
-            } : undefined}
-          >{text}</span>
-        )}
-        {(expanded || reference) && (
-          <span className="ui-toast-tools">
-            <button
-              type="button"
-              className="ui-toast-copy"
-              data-action="copy"
-              aria-label={tone === 'error' ? 'Copy error' : 'Copy text'}
-              title={tone === 'error' ? 'Copy error' : 'Copy text'}
-              onClick={() => void navigator.clipboard?.writeText(fullText).then(() => setCopied(true), () => {})}
-            >
-              {copied ? <Check size={12} strokeWidth={2} aria-hidden="true" /> : <Copy size={12} strokeWidth={2} aria-hidden="true" />}
-            </button>
-            {copied && <span className="ui-toast-copied" role="status">Copied</span>}
-          </span>
-        )}
-      </span>
-      {actions.length > 0 && (
-        <span className="ui-toast-actions">
-          {actions.map((action) => (
-            <button
-              key={action.label}
-              type="button"
-              className="ui-toast-action"
-              data-action={action.dataAction}
-              aria-label={action.ariaLabel}
-              disabled={action.disabled}
-              onClick={action.onClick}
-            >{action.label}</button>
-          ))}
-        </span>
-      )}
-      {(onDismiss || time) && (
-        <span className={`ui-toast-corner${time ? ' has-time' : ''}`}>
-          {time && <span className="ui-toast-time">{time}</span>}
-          {onDismiss && (
-            <button type="button" className="ui-toast-close" data-action="dismiss" aria-label="Dismiss" title="Dismiss" onClick={onDismiss}>
-              <X size={13} strokeWidth={2} aria-hidden="true" />
-            </button>
+      <div className="ui-toast-top">
+        <span className="ui-toast-body">
+          {onOpen ? (
+            <button ref={setTextElement} type="button" className="ui-toast-text ui-toast-open" aria-label={openLabel} title={tooltip} onClick={onOpen}>{text}</button>
+          ) : (
+            <span
+              ref={setTextElement}
+              className="ui-toast-text"
+              title={tooltip}
+              role={expandable ? 'button' : undefined}
+              tabIndex={expandable ? 0 : undefined}
+              aria-expanded={expandable ? expanded : undefined}
+              onClick={expandable ? toggle : undefined}
+              onKeyDown={expandable ? (event) => {
+                if (event.key !== 'Enter' && event.key !== ' ') return
+                event.preventDefault()
+                toggle()
+              } : undefined}
+            >{text}</span>
           )}
         </span>
+        {inlineActions && <ToastActions actions={actions} />}
+        <ToastCorner onDismiss={onDismiss} time={time} />
+      </div>
+      {showFooter && (
+        <div className="ui-toast-footer">
+          <div className="ui-toast-footer-left">
+            {showTools && (
+              <span className="ui-toast-tools">
+                <button
+                  type="button"
+                  className="ui-toast-copy"
+                  data-action="copy"
+                  aria-label={tone === 'error' ? 'Copy error' : 'Copy text'}
+                  title={tone === 'error' ? 'Copy error' : 'Copy text'}
+                  onClick={() => void navigator.clipboard?.writeText(fullText).then(() => setCopied(true), () => {})}
+                >
+                  {copied ? <Check size={12} strokeWidth={2} aria-hidden="true" /> : <Copy size={12} strokeWidth={2} aria-hidden="true" />}
+                </button>
+                {copied && <span className="ui-toast-copied" role="status">Copied</span>}
+              </span>
+            )}
+          </div>
+          {!inlineActions && <ToastActions actions={actions} />}
+        </div>
       )}
     </div>
   )
@@ -310,9 +411,12 @@ export function ToastView({
 }
 
 export interface ToastInput {
-  message: string
+  /** The line of text; a toast with `items` may leave it out. */
+  message?: string
   /** A first line in stronger type, such as the thread's name. */
   title?: string
+  /** One line each under the title (what still runs, say), at most `TOAST_ITEMS_SHOWN`, then "+N more". */
+  items?: readonly ToastItem[]
   /** One action, such as Undo or Retry. Running it closes the toast. */
   action?: { label: string; run: () => void }
   tone?: ToastTone
@@ -345,6 +449,11 @@ export function showToast(input: ToastInput): number {
 /** Closes the toast `id`, or every toast when no id is given. */
 export function dismissToast(id?: number): void {
   useToastStore.setState(({ toasts }) => ({ toasts: id === undefined ? [] : toasts.filter((toast) => toast.id !== id) }))
+}
+
+/** Whether a toast shown with `key` is on screen. */
+export function isToastShown(key: string): boolean {
+  return useToastStore.getState().toasts.some((toast) => toast.key === key)
 }
 
 /** Closes the toast shown with `key`, if there is one, such as when its thread is opened another way. */
@@ -515,7 +624,7 @@ export function ToastHost() {
         <ol className="ui-toaster-list">
           {ghosts.map(({ entry, style }) => (
             <li key={`ghost-${entry.id}`} className="ui-toast-item ui-toast-ghost" style={style} aria-hidden="true" inert>
-              <ToastCard title={entry.title} message={entry.message} tone={entry.tone} ghost />
+              <ToastCard title={entry.title} message={entry.message ?? ''} items={entry.items} tone={entry.tone} ghost />
             </li>
           ))}
           {toasts.map((toast, index) => (
@@ -588,13 +697,13 @@ function StackedToast({
   // An error toast offers Report (Settings → General → Report button), which opens the report dialog with its draft.
   const reportable = useBugReportStore((state) => state.settings.enabled) && toast.tone === 'error'
   const actions: ToastAction[] = [
-    ...(action ? [{ label: action.label, dataAction: action.label.toLowerCase(), onClick: () => { dismissToast(toast.id); action.run() } }] : []),
     ...(reportable ? [{
       label: 'Report',
       dataAction: 'report',
       ariaLabel: 'Report this error',
-      onClick: () => { dismissToast(toast.id); reportError({ title: toast.title ?? '', message: toast.detail ? `${toast.message}\n${toast.detail}` : toast.message, surface: 'toast' }) }
-    }] : [])
+      onClick: () => { dismissToast(toast.id); reportError({ title: toast.title ?? '', message: toast.detail ? `${toast.message ?? ''}\n${toast.detail}` : toast.message ?? '', surface: 'toast' }) }
+    }] : []),
+    ...(action ? [{ label: action.label, dataAction: action.label.toLowerCase(), primary: true, onClick: () => { dismissToast(toast.id); action.run() } }] : [])
   ]
   return (
     <li
@@ -614,7 +723,8 @@ function StackedToast({
       >
         <ToastCard
           title={toast.title}
-          message={toast.message}
+          message={toast.message ?? ''}
+          items={toast.items}
           tone={toast.tone}
           openLabel={toast.openLabel}
           detail={toast.detail}

@@ -75,7 +75,6 @@ function setup() {
   harness.setMcpAttachment(mcp.provider)
   const app = (overrides: Partial<TurnAppContext> = {}): TurnAppContext => ({
     turnToken: 'turn-token',
-    modeCeiling: 'default',
     mcpEligible: true,
     instructions: (attached) => ({ sessionInstructions: attached ? 'SESSION+MCP' : 'SESSION', turnPreamble: 'PREAMBLE' }),
     ...overrides
@@ -102,7 +101,7 @@ describe('TurnBridge (PR 2 §2)', () => {
     await s.turn('claude')
     await s.turn('codex', { runId: 'run-2' })
     expect(s.mcp.bearers).toEqual([
-      expect.objectContaining({ threadId: 'thread-1', instanceId: 'claude', runId: 'run-1', modeCeiling: 'default', binding: 'per_call', generation: 'claude|default|0|0' }),
+      expect.objectContaining({ threadId: 'thread-1', instanceId: 'claude', runId: 'run-1', binding: 'per_call', generation: 'claude|default|0|0' }),
       expect.objectContaining({ instanceId: 'codex', runId: 'run-2', binding: 'drained_turn', generation: 'codex|default|0|0' })
     ])
     expect(s.claude.hosts[0].bridge).toMatchObject({
@@ -162,7 +161,7 @@ describe('TurnBridge (PR 2 §2)', () => {
     const result = s.turn('codex', { runId: 'run-stop' })
     const failed = result.then(() => undefined, (error: { code?: string }) => error.code)
     await vi.waitFor(() => expect(s.codex.hosts).toHaveLength(1))
-    await s.harness.instances.setEnabled('codex', { kind: 'device' }, false)
+    await s.harness.instances.setEnabled('codex', false)
     expect(await failed).toBe('instance_disabled')
     expect(s.mcp.ends.filter((end) => end.runId === 'run-stop')).toEqual([expect.objectContaining({ settlement: { status: 'aborted' } })])
   })
@@ -186,6 +185,24 @@ describe('TurnBridge (PR 2 §2)', () => {
     expect(s.claude.hosts[0].bridge).toMatchObject({ mcp: null, sessionInstructions: 'SESSION' })
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('could not be minted'), expect.anything())
     warn.mockRestore()
+  })
+
+  it('a catalogue turn carries its texts with the catalogue off beside its own, for a runtime that finds it has no tool', async () => {
+    const s = setup()
+    const instructions = (attached: boolean, _relay?: boolean, catalogue = true) => ({
+      sessionInstructions: `${attached ? 'SESSION+MCP' : 'SESSION'}${catalogue ? '+CATALOGUE' : ''}`,
+      turnPreamble: catalogue ? 'PREAMBLE+GROUPS' : 'PREAMBLE'
+    })
+    await s.turn('claude', { app: s.app({ threadCatalogue: true, instructions }) })
+    expect(s.claude.hosts[0].bridge).toMatchObject({
+      sessionInstructions: 'SESSION+MCP+CATALOGUE',
+      turnPreamble: 'PREAMBLE+GROUPS',
+      threadCatalogue: true,
+      catalogueOff: { sessionInstructions: 'SESSION+MCP', turnPreamble: 'PREAMBLE' }
+    })
+    // Off a catalogue turn there is nothing beside them.
+    await s.turn('claude', { app: s.app({ instructions }), runId: 'run-2' })
+    expect(s.claude.hosts[1].bridge).not.toHaveProperty('catalogueOff')
   })
 
   it('no server attached: no bearer', async () => {

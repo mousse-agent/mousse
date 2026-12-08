@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { ProviderIcon } from '../lib/providerIcons'
 import { selectThread } from '../lib/threadActions'
 import {
@@ -12,35 +12,12 @@ import { machineStatusLabel } from '../lib/storageUsage'
 import { mergeHistories, parseUsageHistory, UsageHistoryReplyError } from '../lib/usageHistoryDevices'
 import { Segmented, type SegmentedOption } from './settings/SettingsRow'
 import { DelayedLoader } from './ui/DelayedLoader'
-import { Select, type SelectOption } from './ui/Select'
 
-const RANGE_OPTIONS: ReadonlyArray<SegmentedOption<UsageHistoryRange>> = [
-  { value: '24h', label: '24h', title: 'Last 24 hours' },
-  { value: '7d', label: '7d', title: 'Last 7 days' },
-  { value: '30d', label: '30d', title: 'Last 30 days' },
-  { value: '90d', label: '90d', title: 'Last 90 days' }
-]
 const BREAKDOWN_OPTIONS: ReadonlyArray<SegmentedOption<'model' | 'day'>> = [
   { value: 'model', label: 'Model' },
   { value: 'day', label: 'Day' }
 ]
-const STORE_KEY = 'mousse.usageHistory.view'
 const SHORT_LIST = 8
-
-interface View { range: UsageHistoryRange; agent: UsageAgentId | null; hidden: UsageAgentId[] }
-
-function readView(): View {
-  try {
-    const stored = JSON.parse(localStorage.getItem(STORE_KEY) ?? '{}') as Partial<View>
-    return {
-      range: RANGE_OPTIONS.some((option) => option.value === stored.range) ? stored.range! : '30d',
-      agent: typeof stored.agent === 'string' && Object.hasOwn(USAGE_AGENT_LABELS, stored.agent) ? stored.agent : null,
-      hidden: Array.isArray(stored.hidden) ? stored.hidden : []
-    }
-  } catch {
-    return { range: '30d', agent: null, hidden: [] }
-  }
-}
 
 /** An agent the page has no colour or icon for yet still draws, in a spare hue and its own icon id. */
 const SPARE_HUES = ['var(--hue-3)', 'var(--hue-6)', 'color-mix(in srgb, var(--hue-5) 50%, var(--hue-2))', 'color-mix(in srgb, var(--hue-1) 50%, var(--hue-6))']
@@ -356,69 +333,35 @@ export interface UsageHistoryViewProps {
   /** The one agent shown, or every agent. */
   agent: UsageAgentId | null
   hidden: readonly UsageAgentId[]
-  /** The computer picker, only when the person has other computers. */
-  devices?: UsageDevices
-  device?: string
-  onDevice?: (device: string) => void
+  /** The provider is available in Limits, but History has no reader for it. */
+  unsupportedProvider?: string
   /** Whose projects and priciest sessions show: they never leave their own computer. */
   localScope?: UsageLocalScope
   /** How many computers the history adds up, which ones are still reading, and which ones couldn't send it. */
   deviceCount?: number
   waiting?: readonly string[]
   gaps?: readonly UsageDeviceGap[]
-  onRange: (range: UsageHistoryRange) => void
-  onAgent: (agent: UsageAgentId | null) => void
   onToggle: (agent: UsageAgentId) => void
 }
 
-const ALL_AGENTS = 'all'
-
-export function UsageHistoryView({ history, loading, failed, range, agent, hidden, devices, device, onDevice, localScope = 'self', deviceCount = 1, waiting = [], gaps = [], onRange, onAgent, onToggle }: UsageHistoryViewProps) {
+function UsageHistoryView({ history, loading, failed, range, agent, hidden, unsupportedProvider, localScope = 'self', deviceCount = 1, waiting = [], gaps = [], onToggle }: UsageHistoryViewProps) {
   const shown = useMemo(() => (history?.agents ?? []).map((row) => row.id).filter((id) => !hidden.includes(id)), [history, hidden])
   const total = history ? tokenSum(history.totals) : 0
-  const agentIds = [...new Set([...(history?.agentIds ?? []), ...(agent ? [agent] : [])])]
-  const agentOptions: ReadonlyArray<SelectOption<string>> = [
-    { value: ALL_AGENTS, label: 'All providers' },
-    ...agentIds.map((id) => ({ value: id, textValue: USAGE_AGENT_LABELS[id], label: <span className="usage-history-option"><ProviderIcon providerId={iconOf(id)} size={13} />{USAGE_AGENT_LABELS[id]}</span> }))
-  ]
-  return <section className="settings-group usage-history" aria-labelledby="usage-history-title" data-testid="usage-history">
-    <div className="settings-group-head">
-      <h2 id="usage-history-title" className="settings-group-title">History</h2>
-      <div className="settings-group-action">
-        {devices && <Select
-          className="usage-history-filter"
-          variant="menu"
-          size="small"
-          ariaLabel="Computer"
-          data-testid="usage-history-device"
-          value={device ?? ALL_COMPUTERS}
-          onChange={(value) => onDevice?.(value)}
-          options={[
-            { value: ALL_COMPUTERS, label: 'All devices' },
-            { value: THIS_COMPUTER, label: `${devices.selfName} · this device` },
-            ...devices.others.map((other) => ({ value: other.id, label: other.name }))
-          ]}
-        />}
-        <Select
-          className="usage-history-filter"
-          variant="menu"
-          size="small"
-          ariaLabel="Provider"
-          data-testid="usage-history-agent"
-          value={agent ?? ALL_AGENTS}
-          onChange={(value) => onAgent(value === ALL_AGENTS ? null : value as UsageAgentId)}
-          options={agentOptions}
-        />
-        <Segmented value={range} options={RANGE_OPTIONS} onChange={onRange} ariaLabel="Range" />
-      </div>
+  const chartHistory = history?.agents.length ? history : null
+  return <section className="usage-history" aria-label="Usage history" data-testid="usage-history">
+    <div className={`usage-history-card${chartHistory ? '' : ' usage-chart-empty'}`}>
+      {chartHistory
+        ? <HistoryChart history={chartHistory} shown={shown} />
+        : unsupportedProvider
+          ? <p className="settings-muted">No usage history for {unsupportedProvider}</p>
+          : loading
+            ? <DelayedLoader label="Reading agent logs" />
+            : failed
+              ? <p className="settings-status-bad" role="alert">
+                  Couldn&apos;t read usage history.{gaps.map((gap) => <span key={gap.name} className="settings-muted"> {gap.name}: {gap.reason.toLowerCase()}.</span>)}
+                </p>
+              : <p className="settings-muted">No {agent ? USAGE_AGENT_LABELS[agent] : 'agent'} usage in the {RANGE_WORDS[range]}.</p>}
     </div>
-    {!history && loading && <div className="usage-history-loading">
-      <DelayedLoader label="Reading agent logs" className="usage-loader" />
-      <p className="settings-muted">Reading the coding agents&apos; logs. The first read takes longest.</p>
-    </div>}
-    {!history && !loading && failed && <p className="usage-history-note settings-status-bad">
-      Couldn&apos;t read usage history.{gaps.map((gap) => <span key={gap.name} className="settings-muted"> {gap.name}: {gap.reason.toLowerCase()}.</span>)}
-    </p>}
     {history && <div className={`usage-history-body${loading ? ' is-refreshing' : ''}`}>
       <div className="usage-history-headline">
         <span className="usage-history-figure">
@@ -433,29 +376,22 @@ export function UsageHistoryView({ history, loading, failed, range, agent, hidde
           {history.sessions.toLocaleString('en-US')} sessions · {RANGE_WORDS[history.range]}
         </span>
       </div>
-      {history.agents.length === 0
-        ? <p className="usage-history-note settings-muted">No {agent ? USAGE_AGENT_LABELS[agent] : 'agent'} usage in the {RANGE_WORDS[history.range]}.</p>
-        : <>
-            <div className="usage-history-top">
-              <div className="usage-history-card">
-                <HistoryChart history={history} shown={shown} />
-              </div>
-              <div className="usage-agent-tiles" role="group" aria-label="Agents in the chart">
-                {history.agents.map((row, index) => <AgentTile key={row.id} agent={row} index={index} total={total} hidden={hidden.includes(row.id)} onToggle={() => onToggle(row.id)} />)}
-              </div>
-            </div>
-            <section className="usage-history-block usage-history-kinds-block" aria-label="Tokens and cost by kind and speed">
-              <div className="usage-history-splits">
-                {splits(history).map((split) => <SplitBar key={split.id} {...split} />)}
-              </div>
-              {history.cacheSavingsUsd > 0 && <p className="usage-history-note settings-muted">
-                Reusing cached input saved about {money(history.cacheSavingsUsd)} against paying full input prices.
-              </p>}
-            </section>
-            <Breakdown history={history} />
-            <ProjectsList history={history} scope={localScope} />
-            <PriciestSessions history={history} scope={localScope} />
-          </>}
+      {chartHistory && <>
+        <div className="usage-agent-tiles" role="group" aria-label="Agents in the chart">
+          {history.agents.map((row, index) => <AgentTile key={row.id} agent={row} index={index} total={total} hidden={hidden.includes(row.id)} onToggle={() => onToggle(row.id)} />)}
+        </div>
+        <section className="usage-history-block usage-history-kinds-block" aria-label="Tokens and cost by kind and speed">
+          <div className="usage-history-splits">
+            {splits(history).map((split) => <SplitBar key={split.id} {...split} />)}
+          </div>
+          {history.cacheSavingsUsd > 0 && <p className="usage-history-note settings-muted">
+            Reusing cached input saved about {money(history.cacheSavingsUsd)} against paying full input prices.
+          </p>}
+        </section>
+        <Breakdown history={history} />
+        <ProjectsList history={history} scope={localScope} />
+        <PriciestSessions history={history} scope={localScope} />
+      </>}
       <SourcesLine history={history} devices={deviceCount} gaps={gaps} waiting={waiting} />
     </div>}
   </section>
@@ -474,35 +410,30 @@ async function readDevice(name: string, read: () => Promise<unknown>, local: boo
 }
 
 export interface UsageHistorySectionProps {
-  /** The person's other computers, when there are any, and the one picked (All devices by default). */
   devices?: UsageDevices
   device?: string
-  onDevice?: (device: string) => void
+  range: UsageHistoryRange
+  agent: UsageAgentId | null
+  hidden: readonly UsageAgentId[]
+  unsupportedProvider?: string
+  onProviders: (providers: readonly UsageAgentId[]) => void
+  onToggle: (agent: UsageAgentId) => void
 }
 
-/**
- * Reads the history for the picked range, provider and computer, and keeps the page's choices between visits.
- * Each computer reads its own logs and sends only the totals; with All devices they are added up as they arrive.
- */
-export function UsageHistorySection({ devices, device = ALL_COMPUTERS, onDevice }: UsageHistorySectionProps) {
-  const [view, setView] = useState<View>(readView)
+/** Reads each computer's history and adds up the totals as they arrive. */
+export function UsageHistorySection({ devices, device = ALL_COMPUTERS, range, agent, hidden, unsupportedProvider, onProviders, onToggle }: UsageHistorySectionProps) {
   const [reads, setReads] = useState<DeviceRead[]>([])
-  const [waiting, setWaiting] = useState<string[]>([])
+  const [waiting, setWaiting] = useState<string[]>(() => unsupportedProvider ? [] : [devices?.selfName ?? 'This computer'])
   const generation = useRef(0)
-  const update = useCallback((change: Partial<View>) => {
-    setView((current) => {
-      const next = { ...current, ...change }
-      try { localStorage.setItem(STORE_KEY, JSON.stringify(next)) } catch { /* private storage off */ }
-      return next
-    })
-  }, [])
   const picked = devices ? device : THIS_COMPUTER
   const selfName = devices?.selfName ?? 'This computer'
   const othersKey = JSON.stringify(devices?.others ?? [])
   useEffect(() => {
     const run = ++generation.current
+    setReads([])
+    if (unsupportedProvider) { setWaiting([]); return }
     const others = JSON.parse(othersKey) as UsageDevices['others']
-    const request: UsageHistoryRequest = { range: view.range, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, ...(view.agent ? { agent: view.agent } : {}) }
+    const request: UsageHistoryRequest = { range, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, ...(agent ? { agent } : {}) }
     const targets: Array<{ name: string; read: () => Promise<unknown>; local?: boolean }> = []
     if (picked === ALL_COMPUTERS || picked === THIS_COMPUTER) targets.push({ name: selfName, read: () => window.mousse.providers.usageHistory(request), local: true })
     for (const other of others) {
@@ -522,27 +453,27 @@ export function UsageHistorySection({ devices, device = ALL_COMPUTERS, onDevice 
         setWaiting(targets.flatMap((entry, at) => (arrived.has(at) ? [] : [entry.name])))
       })
     })
-  }, [view.range, view.agent, picked, othersKey, selfName])
+    return () => { generation.current++ }
+  }, [range, agent, picked, othersKey, selfName, unsupportedProvider])
   const history = useMemo(() => {
     const histories = reads.flatMap((read) => read.history ?? [])
     return histories.length ? mergeHistories(histories) : null
   }, [reads])
+  useEffect(() => { if (history) onProviders(history.agentIds) }, [history, onProviders])
   const gaps = reads.flatMap((read) => (read.reason ? [{ name: read.name, reason: read.reason }] : []))
   const answered = reads.length - gaps.length
   return <UsageHistoryView
     history={history}
     loading={waiting.length > 0}
     failed={waiting.length === 0 && !history}
-    range={view.range}
-    agent={view.agent}
-    hidden={view.hidden}
-    {...(devices ? { devices, device: picked, ...(onDevice ? { onDevice } : {}) } : {})}
+    range={range}
+    agent={agent}
+    hidden={hidden}
+    {...(unsupportedProvider ? { unsupportedProvider } : {})}
     localScope={picked === THIS_COMPUTER ? 'self' : picked === ALL_COMPUTERS ? (devices?.others.length ? 'mixed' : 'self') : 'other'}
     deviceCount={answered}
     waiting={history ? waiting : []}
     gaps={devices ? gaps : []}
-    onRange={(range) => update({ range })}
-    onAgent={(agent) => update({ agent })}
-    onToggle={(agent) => update({ hidden: view.hidden.includes(agent) ? view.hidden.filter((id) => id !== agent) : [...view.hidden, agent] })}
+    onToggle={onToggle}
   />
 }

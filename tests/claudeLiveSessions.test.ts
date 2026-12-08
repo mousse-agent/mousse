@@ -10,14 +10,17 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { UserQuestionService } from '../src/mms/orchestrator/UserQuestionService'
 import {
+  authCheckFailure,
+  CLAUDE_AUTH_STATUS_RETRY_MS,
   ClaudeSubscriptionProviderService,
+  runClaudeAuthCommand,
   type ClaudeLiveHost,
   type ClaudeSubscriptionChatInput
 } from '../src/mms/harness/vendors/claude/ClaudeSubscriptionProviderService'
 import { BackgroundObligations, LIVE_IDLE_CLOSE_MS, LiveSession, UNSURE_MEMORY_MS, type LiveTimings } from '../src/mms/harness/vendors/claude/liveSession'
 import { claudeAccountSubject } from '../src/mms/harness/vendors/claude/accountSubject'
 import { STOP_GRACE_MS } from '../src/mms/harness/stopProcesses'
-import { FakeClaudeCli, lifecycle, messageStart, notification, resultFrame, roster, SESSION, taskStarted, textDelta, toolResult, toolStart } from './run/fakeClaudeCli'
+import { FakeClaudeCli, lifecycle, messageStart, notification, resultFrame, roster, SESSION, taskStarted, textDelta, toolResult, toolStart, toolUse } from './run/fakeClaudeCli'
 
 const later = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 const homes: string[] = []
@@ -56,7 +59,7 @@ function fixture(
     runAuth: vi.fn(async () => JSON.stringify({ loggedIn: true, authMethod: 'claude.ai' })),
     ...extra
   })
-  const host = { backgroundWork: vi.fn<(threadId: string, active: boolean) => void>(), continuationStarted: vi.fn<NonNullable<ClaudeLiveHost['continuationStarted']>>(), notice: vi.fn<NonNullable<ClaudeLiveHost['notice']>>() }
+  const host = { backgroundWork: vi.fn<(threadId: string, active: boolean) => void>(), backgroundTasks: vi.fn<NonNullable<ClaudeLiveHost['backgroundTasks']>>(), continuationStarted: vi.fn<NonNullable<ClaudeLiveHost['continuationStarted']>>(), notice: vi.fn<NonNullable<ClaudeLiveHost['notice']>>() }
   service.setLiveHost(host)
   const chat = (extra: Partial<ClaudeSubscriptionChatInput> = {}) =>
     service.chat({ threadId: 'thread', cwd: home, model: 'sonnet', prompt: 'hello', permissionMode: 'full', onText: vi.fn(), ...extra })
@@ -759,25 +762,6 @@ describe('a live Claude query', () => {
     session.close()
   })
 
-  it('switches the permission mode for each turn: a read-only plan turn, then bypass on the same process', async () => {
-    const { cli, turn } = fixture()
-    await turn({ mode: 'plan' })
-    const process = cli.last
-    // A plan turn is read-only by Mousse's hook and allowlist, in Claude Code's default mode (not its plan mode).
-    expect(process.options.permissionMode).toBe('default')
-    // A live query that may switch to bypass later is created with the flag even for a plan turn.
-    expect(process.options.allowDangerouslySkipPermissions).toBe(true)
-    const hook = (name: string) => process.options.hooks!.PreToolUse![0].hooks[0](
-      { hook_event_name: 'PreToolUse', tool_use_id: 't', tool_name: name, tool_input: {} } as never, 't', { signal: new AbortController().signal }
-    )
-    expect(await hook('Read')).toMatchObject({ hookSpecificOutput: { permissionDecision: 'ask' } })
-    await turn({ mode: 'default' })
-    expect(cli.processes).toHaveLength(1)
-    expect(process.permissionModes).toEqual(['bypassPermissions'])
-    // The hook reads the turn that is running, not the one that created the query.
-    expect(await hook('Read')).toEqual({})
-  })
-
   it('follows a change of the thread\'s permission mode from the next turn, on the same process', async () => {
     const { cli, turn } = fixture()
     await turn({ permissionMode: 'ask' })
@@ -860,6 +844,176 @@ describe('background work', () => {
     expect(f.host.backgroundWork.mock.calls).toEqual([['thread', true], ['thread', false]])
   })
 
+  it('names each background task from the roster, and reports none once they are done', async () => {
+    const f = fixture()
+    f.cli.reply = (message, process) => {
+      process.emit(roster({ id: 'bash-1' }, { id: 'agent-1', type: 'local_agent' }, { id: 'watch-1', type: 'local_bash', ambient: true }))
+      process.answer(String(message.uuid), 'started them')
+    }
+    await f.turn()
+    // The ambient watcher is not work; the rest are named as Claude described them.
+    expect(f.host.backgroundTasks).toHaveBeenLastCalledWith('thread', [
+      { id: 'bash-1', kind: 'shell', description: 'task bash-1', stoppable: true },
+      { id: 'agent-1', kind: 'agent', description: 'task agent-1', stoppable: true }
+    ])
+    f.cli.reply = (message, process) => {
+      process.emit(notification('bash-1'), notification('agent-1'))
+      process.answer(String(message.uuid), 'read them')
+    }
+    await f.turn()
+    await vi.waitFor(() => expect(f.host.backgroundTasks).toHaveBeenLastCalledWith('thread', []))
+  })
+  it('a task carries the command of the call that started it, and when that call came', async () => {
+    const f = fixture()
+    const before = Date.now()
+    const long = `echo ${'x'.repeat(8_000)}`
+    // The order Claude Code 0.2.111 writes them in: the call, the roster that lists its task, then the task's start.
+    f.cli.reply = (message, process) => {
+      process.emit(
+        toolUse('call-1', 'Bash', { command: 'npm test -- --watch=false', run_in_background: true }),
+        toolUse('call-2', 'Monitor', { command: 'tail -f build.log | grep --line-buffered ERROR' }),
+        toolUse('call-3', 'Agent', { prompt: 'look into it', run_in_background: true }),
+        toolUse('call-4', 'Bash', { command: long, run_in_background: true }),
+        // A foreground command: not listed yet, but Claude may move it to the background later.
+        toolUse('call-5', 'Bash', { command: 'sleep 600' }),
+        roster({ id: 'bash-1' }, { id: 'watch-1' }, { id: 'agent-1', type: 'local_agent' }, { id: 'bash-4' }),
+        taskStarted('call-1', 'bash-1'), taskStarted('call-2', 'watch-1'), taskStarted('call-3', 'agent-1'), taskStarted('call-4', 'bash-4'),
+        taskStarted('call-5', 'bash-5', { is_backgrounded: false })
+      )
+      process.answer(String(message.uuid), 'started them')
+    }
+    await f.turn()
+    const listed = () => new Map((f.host.backgroundTasks.mock.lastCall?.[1] ?? []).map((task) => [task.id, task]))
+    await vi.waitFor(() => expect(listed().get('agent-1')?.startedAt).toBeDefined())
+    expect(listed().get('bash-1')?.command).toBe('npm test -- --watch=false')
+    expect(listed().get('watch-1')?.command).toBe('tail -f build.log | grep --line-buffered ERROR')
+    // An agent has no command; one too long to carry whole carries none, rather than a cut one.
+    expect(listed().get('agent-1')?.command).toBeUndefined()
+    expect(listed().get('bash-4')).toMatchObject({ id: 'bash-4', stoppable: true })
+    expect(listed().get('bash-4')?.command).toBeUndefined()
+    for (const task of listed().values()) {
+      const at = Date.parse(task.startedAt ?? '')
+      expect(at).toBeGreaterThanOrEqual(before)
+      expect(at).toBeLessThanOrEqual(Date.now())
+    }
+
+    // The foreground command moves to the background: its line has its command too.
+    f.cli.last.emit(roster({ id: 'bash-1' }, { id: 'watch-1' }, { id: 'agent-1', type: 'local_agent' }, { id: 'bash-4' }, { id: 'bash-5' }))
+    await vi.waitFor(() => expect(listed().get('bash-5')?.command).toBe('sleep 600'))
+  })
+
+  it('a task\'s start is when Claude asked for its call, not when Claude said the task started', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-12-07T10:00:00.000Z'))
+    const f = fixture()
+    f.cli.reply = (message, process) => {
+      process.emit(toolUse('call-1', 'Bash', { command: 'npm run build' }))
+      process.answer(String(message.uuid), 'building')
+    }
+    await f.turn()
+    // Claude Code says a task started some seconds into its command, and lists it then.
+    vi.setSystemTime(new Date('2026-12-07T10:00:05.000Z'))
+    f.cli.last.emit(roster({ id: 'bash-1' }), taskStarted('call-1', 'bash-1'))
+    await vi.waitFor(() => expect(f.host.backgroundTasks.mock.lastCall?.[1][0]).toMatchObject({ command: 'npm run build', startedAt: '2026-12-07T10:00:00.000Z' }))
+  })
+
+  it('a listed task keeps its command however many other tasks start after it', async () => {
+    const f = fixture()
+    f.cli.reply = (message, process) => {
+      process.emit(toolUse('call-bg', 'Bash', { command: 'sleep 999', run_in_background: true }), roster({ id: 'bash-bg' }), taskStarted('call-bg', 'bash-bg'))
+      process.answer(String(message.uuid), 'started it')
+    }
+    await f.turn()
+    // More foreground commands than the session remembers, each with a task of its own.
+    const many = Array.from({ length: 70 }, (_, n) => [toolUse(`call-${n}`, 'Bash', { command: `echo ${n}` }), taskStarted(`call-${n}`, `fg-${n}`, { is_backgrounded: false })]).flat()
+    f.cli.last.emit(...many, roster({ id: 'bash-bg' }, { id: 'fg-69' }))
+    await vi.waitFor(() => expect(f.host.backgroundTasks.mock.lastCall?.[1].map((task) => task.id)).toEqual(['bash-bg', 'fg-69']))
+    expect(f.host.backgroundTasks.mock.lastCall?.[1].map((task) => task.command)).toEqual(['sleep 999', 'echo 69'])
+  })
+
+  it('reports no background task once the process ends with tasks still listed', async () => {
+    const f = fixture()
+    await withHelper(f)
+    expect(f.host.backgroundTasks).toHaveBeenLastCalledWith('thread', [{ id: 'bash-1', kind: 'shell', description: 'task bash-1', stoppable: true }])
+    expect(f.service.stopThread('thread')).toBe('stopped')
+    await vi.waitFor(() => expect(f.host.backgroundTasks).toHaveBeenLastCalledWith('thread', []))
+  })
+
+  it('a task Claude no longer lists, or that reported, shows as finished until its result is read, with no Stop', async () => {
+    const f = fixture()
+    f.cli.reply = (message, process) => {
+      process.emit(roster({ id: 'bash-1' }, { id: 'bash-2' }))
+      process.answer(String(message.uuid), 'started them')
+    }
+    await f.turn()
+    // bash-1 left the roster: it finished, and its notification is still on its way.
+    f.cli.last.emit(roster({ id: 'bash-2' }))
+    await vi.waitFor(() => expect(f.host.backgroundTasks).toHaveBeenLastCalledWith('thread', [
+      { id: 'bash-1', kind: 'shell', description: 'task bash-1', ended: true },
+      { id: 'bash-2', kind: 'shell', description: 'task bash-2', stoppable: true }
+    ]))
+    // bash-2 reported before any roster said so: finished too.
+    f.cli.last.emit(notification('bash-2'))
+    await vi.waitFor(() => expect(f.host.backgroundTasks.mock.lastCall?.[1].find((task) => task.id === 'bash-2')).toMatchObject({ ended: true }))
+    expect(f.host.backgroundTasks.mock.lastCall?.[1].every((task) => !task.stoppable)).toBe(true)
+    expect(f.service.hasBackgroundWork('thread')).toBe(true)
+  })
+
+  it('a task Claude took the stop of but never reports ended is offered a Stop again after a while', async () => {
+    const f = fixture({ interruptTimeoutMs: 20 })
+    await withHelper(f)
+    f.cli.last.stopTaskReports = false
+    expect(await f.service.stopBackgroundTask('thread', 'bash-1')).toBe('stopped')
+    expect(f.host.backgroundTasks).toHaveBeenLastCalledWith('thread', [{ id: 'bash-1', kind: 'shell', description: 'task bash-1', stopping: true }])
+    await vi.waitFor(() => expect(f.host.backgroundTasks).toHaveBeenLastCalledWith('thread', [{ id: 'bash-1', kind: 'shell', description: 'task bash-1', stoppable: true }]))
+    expect(f.service.hasLiveProcess('thread')).toBe(true)
+  })
+
+  it('a stop Claude refuses, or does not answer in time, fails and leaves the task as it was', async () => {
+    const f = fixture({ interruptTimeoutMs: 30 })
+    await withHelper(f)
+    const process = f.cli.last
+    process.stopTaskFails = true
+    await expect(f.service.stopBackgroundTask('thread', 'bash-1')).rejects.toThrow(/no task bash-1/)
+    expect(f.host.backgroundTasks).toHaveBeenLastCalledWith('thread', [{ id: 'bash-1', kind: 'shell', description: 'task bash-1', stoppable: true }])
+    // Claude never answers: the stop gives up at the deadline, and the process and its task go on.
+    process.stopTaskFails = false
+    process.stopTaskGate = new Promise(() => undefined)
+    await expect(f.service.stopBackgroundTask('thread', 'bash-1')).rejects.toThrow(/did not answer the stop in time/)
+    expect(f.host.backgroundTasks).toHaveBeenLastCalledWith('thread', [{ id: 'bash-1', kind: 'shell', description: 'task bash-1', stoppable: true }])
+    expect(f.service.hasLiveProcess('thread')).toBe(true)
+  })
+
+  it('stops one background task by Claude\'s own stop, leaving the process and the other task running', async () => {
+    const f = fixture()
+    f.cli.reply = (message, process) => {
+      process.emit(roster({ id: 'bash-1' }, { id: 'bash-2' }))
+      process.answer(String(message.uuid), 'started them')
+    }
+    await f.turn()
+    const process = f.cli.last
+    let answer!: () => void
+    process.stopTaskGate = new Promise((resolve) => { answer = resolve })
+    const stopped = f.service.stopBackgroundTask('thread', 'bash-1')
+    // While the stop is on its way, it shows as stopping and is not offered again: a second click sends nothing.
+    await vi.waitFor(() => expect(f.host.backgroundTasks.mock.lastCall?.[1]).toEqual([
+      { id: 'bash-1', kind: 'shell', description: 'task bash-1', stopping: true },
+      { id: 'bash-2', kind: 'shell', description: 'task bash-2', stoppable: true }
+    ]))
+    expect(await f.service.stopBackgroundTask('thread', 'bash-1')).toBe('not_active')
+    answer()
+    expect(await stopped).toBe('stopped')
+    expect(process.stoppedTasks).toEqual(['bash-1'])
+    // Claude reports it stopped: it is no longer owed; the other task and the process go on.
+    await vi.waitFor(() => expect(f.host.backgroundTasks).toHaveBeenLastCalledWith('thread', [{ id: 'bash-2', kind: 'shell', description: 'task bash-2', stoppable: true }]))
+    expect(f.service.hasLiveProcess('thread')).toBe(true)
+    expect(f.cli.processes).toHaveLength(1)
+    // A task it does not run, or one already gone, is not stopped.
+    expect(await f.service.stopBackgroundTask('thread', 'bash-1')).toBe('not_active')
+    expect(await f.service.stopBackgroundTask('thread', 'nope')).toBe('not_active')
+    expect(await f.service.stopBackgroundTask('other-thread', 'bash-2')).toBe('not_active')
+    expect(process.stoppedTasks).toEqual(['bash-1'])
+  })
   it('an empty roster before the notification does not end the obligation', async () => {
     const f = fixture()
     await withHelper(f)
@@ -1073,6 +1227,24 @@ describe('Stop and process lifetime', () => {
     // The next turn starts a new process.
     await f.turn()
     expect(f.cli.processes).toHaveLength(2)
+  })
+
+  it.each(['ended', 'survived'] as const)('confirms a model-switch shutdown only after reaping says %s', async (outcome) => {
+    const cli = new FakeClaudeCli()
+    let finishReaping!: (outcome: 'ended' | 'survived') => void
+    const reaping = new Promise<'ended' | 'survived'>((resolve) => { finishReaping = resolve })
+    const query = (input: Parameters<FakeClaudeCli['query']>[0]) => Object.assign(cli.query(input), { transport: { process: { pid: 4242 } } })
+    const f = fixture({}, cli, undefined, { query, reap: () => reaping })
+    await f.turn()
+    const settled = vi.fn()
+    const stopping = f.service.stopThreadAndWait('thread')
+    void stopping.then(settled, settled)
+    expect(f.cli.last.closed).toBe(true)
+    await Promise.resolve()
+    expect(settled).not.toHaveBeenCalled()
+    finishReaping(outcome)
+    if (outcome === 'ended') await expect(stopping).resolves.toBe('stopped')
+    else await expect(stopping).rejects.toThrow('process exit could not be confirmed')
   })
 
   describe.skipIf(process.platform === 'win32')('a Claude Code process that does not exit after Stop (issue #417)', () => {
@@ -1559,6 +1731,33 @@ describe('idle release and the cap on live processes', () => {
     busy.answer(busy.uuid(0), 'busy done')
     expect(await running).toBe('busy done')
   })
+
+  it('evicts idle delegated children before older interactive threads and closes idle delegates after the shorter grace (unless background work is pending)', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    const f = fixture({ idleCloseMs: 15 * 60_000, delegateIdleCloseMs: 2 * 60_000, idleReleaseMs: 30 * 60_000, maxIdleSessions: 2 })
+    await f.turn({ threadId: 'interactive-old' })
+    vi.advanceTimersByTime(1000)
+    await f.turn({ threadId: 'child-evict', child: { readOnly: false } })
+    vi.advanceTimersByTime(1000)
+    await f.turn({ threadId: 'interactive-new' })
+    await Promise.resolve()
+    // Cap is 2: the newer delegated child is evicted before the older interactive thread.
+    expect(f.service.liveThreadIds().sort()).toEqual(['interactive-new', 'interactive-old'])
+
+    // A delegated child with no background work closes after delegateIdleCloseMs, while interactive stays warm;
+    // a delegated child holding background work is NOT closed early.
+    const g = fixture({ idleCloseMs: 15 * 60_000, delegateIdleCloseMs: 2 * 60_000, idleReleaseMs: 30 * 60_000, maxIdleSessions: 4 })
+    await g.turn({ threadId: 'interactive' })
+    await g.turn({ threadId: 'child-idle', child: { readOnly: false } })
+    g.cli.reply = (message, process) => {
+      process.emit(roster({ id: 'bash-1' }))
+      process.answer(String(message.uuid), 'running bg')
+    }
+    await g.turn({ threadId: 'child-bg', child: { readOnly: false } })
+
+    await vi.advanceTimersByTimeAsync(2 * 60_000 + 1)
+    expect(g.service.liveThreadIds().sort()).toEqual(['child-bg', 'interactive'])
+  })
 })
 
 describe('result routing and steering edge cases', () => {
@@ -1683,14 +1882,14 @@ describe('result routing and steering edge cases', () => {
 
   it('a steer collected while the process is still being set up is delivered after the turn is pushed', async () => {
     const f = fixture()
-    await f.turn({ mode: 'plan', history: 'h' }, 'h')
+    await f.turn({ permissionMode: 'ask', history: 'h' }, 'h')
     const process = f.cli.last
     // The turn switches the permission mode before it pushes its prompt; that takes a while.
     process.permissionGate = later(250)
     silent(f.cli)
     const drainSteer = vi.fn<() => string | undefined>().mockReturnValueOnce('early steer').mockReturnValue(undefined)
     const onSteer = vi.fn()
-    const turn = f.chat({ mode: 'default', history: 'h', drainSteer, onSteer })
+    const turn = f.chat({ history: 'h', drainSteer, onSteer })
     await later(150)
     // Nothing was collected, or dropped, while the prompt was not pushed yet.
     expect(drainSteer).not.toHaveBeenCalled()
@@ -2654,8 +2853,9 @@ describe('result routing and steering edge cases', () => {
       process.emit(resultFrame({ uuids: [String(message.uuid)], error: 'rate limit' }))
     f.cli.reply = failing as never
     await expect(f.chat({ history: 'h' })).rejects.toThrow('rate limit')
-    // The adapter reports what the failed turn left: the history with its request in it.
-    f.service.commitFailed('thread', 'h + failed request')
+    // The adapter reports what the failed turn left: the history with its request in it. The process holds it, so a
+    // turn that continues the failed one may go on there.
+    expect(f.service.commitFailed('thread', 'h + failed request')).toBe(true)
     f.cli.reply = (message, process) => process.answer(String(message.uuid), 'again')
     // The conversation was undone back to before the failed request: the process still holds it.
     await expect(f.chat({ history: 'h' })).rejects.toMatchObject({ message: expect.stringContaining('conversation changed') })
@@ -2669,11 +2869,11 @@ describe('result routing and steering edge cases', () => {
   it('the idle release cannot close the process between acquiring it and pushing the turn', async () => {
     vi.useFakeTimers()
     const f = fixture({ idleCloseMs: 1000 })
-    await f.turn({ mode: 'plan', history: 'h' }, 'h')
+    await f.turn({ permissionMode: 'ask', history: 'h' }, 'h')
     const process = f.cli.last
     process.permissionGate = new Promise((resolve) => setTimeout(resolve, 5000))
     f.cli.reply = (message, self) => self.answer(String(message.uuid), 'ok')
-    const turn = f.chat({ mode: 'default', history: 'h' })
+    const turn = f.chat({ history: 'h' })
     await vi.advanceTimersByTimeAsync(2500)
     expect(process.closed).toBe(false)
     await vi.advanceTimersByTimeAsync(4000)
@@ -3974,5 +4174,341 @@ describe('a steer Claude Code has not read when the turn ends', () => {
     expect(returnSteer).toHaveBeenCalledExactlyOnceWith('B', 'drain-1')
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('may run twice'), expect.anything())
     warn.mockRestore()
+  })
+})
+
+/**
+ * `claude auth status` as each check finds it: signed in, signed out, or a real Node process the real runner
+ * (`runClaudeAuthCommand`) ends at a shortened timeout. A function answers one check itself.
+ */
+type AuthAnswer = 'ok' | 'out' | 'hang' | ((env: NodeJS.ProcessEnv, signal?: AbortSignal) => Promise<string>)
+function authScript() {
+  const script = {
+    next: [] as AuthAnswer[],
+    otherwise: 'ok' as AuthAnswer,
+    runAuth: vi.fn(async (_binary: string, _args: string[], env: NodeJS.ProcessEnv, signal?: AbortSignal): Promise<string> => {
+      const answer = script.next.shift() ?? script.otherwise
+      if (typeof answer === 'function') return answer(env, signal)
+      if (answer === 'hang') return hangs(env, signal)
+      return JSON.stringify({ loggedIn: answer === 'ok', authMethod: 'claude.ai' })
+    })
+  }
+  return script
+}
+const hangs = (env: NodeJS.ProcessEnv, signal?: AbortSignal) =>
+  runClaudeAuthCommand(process.execPath, ['-e', 'setTimeout(() => {}, 10000)'], env, signal, 100)
+const writeAccount = (oauthAccount?: object) =>
+  writeFileSync(join(process.env.CLAUDE_CONFIG_DIR!, '.claude.json'), JSON.stringify(oauthAccount ? { oauthAccount } : {}))
+
+describe('a Claude sign-in check that gives no answer', () => {
+  it('keeps the same account\'s processes and its running turn, says what happened, and a new message waits for a check that answers', async () => {
+    const auth = authScript()
+    const f = fixture({}, undefined, undefined, { runAuth: auth.runAuth })
+    await f.turn({ threadId: 'idle' })
+    silent(f.cli)
+    const running = f.chat({ threadId: 'busy', prompt: 'long', history: '' })
+    await vi.waitFor(() => expect(f.cli.processes).toHaveLength(2))
+    const [idle, busy] = f.cli.processes
+    await vi.waitFor(() => expect(busy.inputs).toHaveLength(1))
+
+    auth.otherwise = 'hang'
+    const status = await f.service.status({ force: true })
+    expect(status.state).toBe('error')
+    expect(status.message).toMatch(/did not answer its sign-in check/)
+    expect(status.message).toMatch(/keep going/)
+    // No timer checks again: the message names what does.
+    expect(status.message).toMatch(/A new message checks the sign-in again before it is sent; Check again checks now/)
+    expect([idle.closed, busy.closed]).toEqual([false, false])
+    // A title or branch name is refused as before, saying the check gave no answer rather than that the user signed out.
+    const queries = f.cli.processes.length
+    await expect(f.service.oneShotTransport({ model: 'sonnet', task: 'title' }).send({ model: 'sonnet', system: 's', prompt: 'p' }, { activity: () => {}, text: () => {}, tool: () => {}, launching: () => {}, sending: () => {} }, new AbortController().signal))
+      .rejects.toMatchObject({ code: 'service_unavailable', message: expect.stringMatching(/did not answer its sign-in check.*not sent/) })
+    expect(f.cli.processes).toHaveLength(queries)
+    busy.answer(busy.uuid(0), 'done')
+    await expect(running).resolves.toBe('done')
+
+    // A new message runs its own check, tried once more, and is refused before anything reaches Claude Code.
+    const checks = auth.runAuth.mock.calls.length
+    const sent = idle.inputs.length
+    await expect(f.chat({ threadId: 'idle', prompt: 'next', history: '' })).rejects.toThrow(/did not answer its sign-in check.*nothing was sent/)
+    expect(auth.runAuth.mock.calls.length - checks).toBe(2)
+    expect(idle.inputs).toHaveLength(sent)
+    expect(idle.closed).toBe(false)
+
+    // The first check that answers lets the next message through, on the same process.
+    auth.otherwise = 'ok'
+    f.cli.reply = (message, self) => self.answer(String(message.uuid), 'back')
+    await expect(f.chat({ threadId: 'idle', prompt: 'again', history: '' })).resolves.toBe('back')
+    expect(f.cli.processes).toHaveLength(2)
+    await expect(f.service.status()).resolves.toMatchObject({ state: 'connected' })
+  })
+
+  it('a new message whose check times out once is sent once the retry answers', async () => {
+    const auth = authScript()
+    const f = fixture({}, undefined, undefined, { runAuth: auth.runAuth })
+    await f.turn()
+    const checks = auth.runAuth.mock.calls.length
+    auth.next.push('hang')
+    await expect(f.turn({ prompt: 'second' })).resolves.toMatch(/^reply to/)
+    expect(auth.runAuth.mock.calls.length - checks).toBe(2)
+    expect(f.cli.processes).toHaveLength(1)
+  })
+
+  // Only an unanswered check with the account proven the same keeps processes; every other case closes them as before.
+  it.each<[string, () => AuthAnswer]>([
+    ['the account changed before the check', () => { writeAccount({ accountUuid: 'other' }); return 'hang' }],
+    ['the account changed while the check ran', () => async (env, signal) => { writeAccount({ accountUuid: 'other' }); return hangs(env, signal) }],
+    ['the account can no longer be named', () => { writeAccount(); return 'hang' }],
+    ['the check read a sign-out', () => 'out']
+  ])('closes every process when %s', async (_case, answer) => {
+    const auth = authScript()
+    const f = fixture({}, undefined, undefined, { runAuth: auth.runAuth })
+    await f.turn({ threadId: 'a' })
+    await f.turn({ threadId: 'b' })
+    auth.next.push(answer())
+    const status = await f.service.status({ force: true })
+    expect(status.state).not.toBe('connected')
+    expect(status.message).not.toMatch(/keep going/)
+    expect(f.cli.processes.map((process) => process.closed)).toEqual([true, true])
+  })
+
+  it.each<[string, AuthAnswer, boolean]>([
+    ['an unanswered check never replaces the newer reading', 'hang', false],
+    ['a sign-out still closes everything', 'out', true]
+  ])('a check that started first and ended last: %s', async (_case, late, closes) => {
+    const auth = authScript()
+    const f = fixture({}, undefined, undefined, { runAuth: auth.runAuth })
+    await f.turn()
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => { release = resolve })
+    auth.next.push(async (env, signal) => {
+      await gate
+      return late === 'hang' ? hangs(env, signal) : JSON.stringify({ loggedIn: false })
+    }, 'ok')
+    const older = f.service.authState()
+    await expect(f.service.authState()).resolves.toBe('signed_in')
+    release()
+    await expect(older).resolves.toBe(late === 'hang' ? 'unknown' : 'signed_out')
+    expect(f.cli.last.closed).toBe(closes)
+    expect(f.service.configured()).toBe(!closes)
+  })
+
+  it('a failed check is tried again after half a minute, not after the five minutes a result stands', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    const auth = authScript()
+    const f = fixture({}, undefined, undefined, { runAuth: auth.runAuth })
+    await expect(f.service.status()).resolves.toMatchObject({ state: 'connected' })
+    auth.otherwise = 'hang'
+    await expect(f.service.status({ force: true })).resolves.toMatchObject({ state: 'error' })
+    const checks = auth.runAuth.mock.calls.length
+    vi.setSystemTime(Date.now() + CLAUDE_AUTH_STATUS_RETRY_MS - 1_000)
+    await expect(f.service.status()).resolves.toMatchObject({ state: 'error' })
+    expect(auth.runAuth.mock.calls.length).toBe(checks)
+    auth.otherwise = 'ok'
+    vi.setSystemTime(Date.now() + 2_000)
+    await expect(f.service.status()).resolves.toMatchObject({ state: 'connected' })
+    expect(auth.runAuth.mock.calls.length).toBe(checks + 1)
+  })
+
+  it('names how the command failed from its exit alone, never from what it printed', async () => {
+    const failure = (binary: string, args: string[]) =>
+      runClaudeAuthCommand(binary, args, process.env, undefined, 200).then(() => { throw new Error('expected a failure') }, authCheckFailure)
+    const printsSecret = 'process.stderr.write("secret-token"); '
+    const exited = await failure(process.execPath, ['-e', `${printsSecret}process.exit(3)`])
+    expect(exited).toMatchObject({ failure: 'exit', message: expect.stringMatching(/exited with code 3/) })
+    expect(exited.message).not.toMatch(/secret-token/)
+    await expect(failure(process.execPath, ['-e', `${printsSecret}setTimeout(() => {}, 10000)`])).resolves.toMatchObject({ failure: 'timeout', message: expect.stringMatching(/within 15 seconds/) })
+    await expect(failure(join(tmpdir(), 'no-claude-here', 'claude'), [])).resolves.toMatchObject({ failure: 'spawn', message: expect.stringMatching(/\(ENOENT\)/) })
+  })
+})
+
+/** `claude auth status` as a real Node process that prints `stdout` and then exits with `exit`, or hangs until the runner ends it. */
+const printsThen = (stdout: object, exit: number | 'hang') => (env: NodeJS.ProcessEnv, signal?: AbortSignal) =>
+  runClaudeAuthCommand(process.execPath, ['-e', `process.stdout.write(${JSON.stringify(JSON.stringify(stdout))}); ${exit === 'hang' ? 'setTimeout(() => {}, 10000)' : `process.exitCode = ${exit}`}`], env, signal, 1_000)
+const SIGNED_IN = { loggedIn: true, authMethod: 'claude.ai' }
+
+describe('what a Claude sign-in check proves', () => {
+  it('a command that printed signed in and then hung past its timeout is no proof: no Claude Code starts and no prompt is sent', async () => {
+    // The real runner hands back what the command printed before it was ended.
+    const ended = await printsThen(SIGNED_IN, 'hang')(process.env).catch((error: unknown) => error as { stdout?: string; exit?: { killed?: boolean } })
+    expect(ended).toMatchObject({ stdout: JSON.stringify(SIGNED_IN), exit: { killed: true } })
+    const auth = authScript()
+    auth.otherwise = printsThen(SIGNED_IN, 'hang')
+    const f = fixture({}, undefined, undefined, { runAuth: auth.runAuth })
+    await expect(f.chat({ prompt: 'hello' })).rejects.toThrow(/did not answer its sign-in check.*nothing was sent/)
+    expect(f.cli.processes).toHaveLength(0)
+    await expect(f.service.status()).resolves.toMatchObject({ state: 'error' })
+  })
+
+  it.each<[string, object, number | 'hang', string]>([
+    ['printed signed in and exited 0 reads as connected', SIGNED_IN, 0, 'connected'],
+    ['printed signed out and exited 1 (how Claude Code reports a sign-out) reads as signed out', { loggedIn: false }, 1, 'signed_out'],
+    ['printed signed in and exited 1 reads as an error', SIGNED_IN, 1, 'error'],
+    ['printed signed in and was ended at its timeout reads as an error', SIGNED_IN, 'hang', 'error']
+  ])('a command that %s', async (_case, stdout, exit, state) => {
+    const auth = authScript()
+    auth.otherwise = printsThen(stdout, exit)
+    const f = fixture({}, undefined, undefined, { runAuth: auth.runAuth })
+    await expect(f.service.status({ force: true })).resolves.toMatchObject({ state })
+  })
+
+  /** A fixture whose launch settings (the executable) the test changes; both executables exist. */
+  function launchFixture(auth: ReturnType<typeof authScript>) {
+    const other = mkdtempSync(join(tmpdir(), 'claude-launch-test-'))
+    homes.push(other)
+    const first = join(other, 'claude')
+    writeFileSync(first, 'fixture')
+    chmodSync(first, 0o755)
+    let binaryPath = first
+    let args: string[] = []
+    const f = fixture({}, undefined, undefined, { runAuth: auth.runAuth, launchConfig: () => ({ binaryPath, args }) })
+    return { ...f, changeLaunch: () => { binaryPath = join(f.home, 'claude') }, changeArgs: (next: string[]) => { args = next } }
+  }
+  const gated = () => {
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => { release = resolve })
+    return { release, answer: (async () => { await gate; return JSON.stringify(SIGNED_IN) }) as AuthAnswer }
+  }
+
+  it.each<[string, (f: ReturnType<typeof launchFixture>) => void]>([
+    ['executable', (f) => f.changeLaunch()],
+    // Stored arguments every turn adds: another settings file can bring another sign-in, which the turn's credential
+    // key cannot name (it is unknown with `--settings`).
+    ['stored arguments', (f) => f.changeArgs(['--settings', join(f.home, 'chosen-settings.json')])]
+  ])('a new message whose check started before its %s changed is refused before anything is sent', async (_case, change) => {
+    const auth = authScript()
+    const f = launchFixture(auth)
+    await f.turn()
+    const sent = f.cli.last.inputs.length
+    const check = gated()
+    auth.next.push(check.answer)
+    const checks = auth.runAuth.mock.calls.length
+    const sending = f.chat({ prompt: 'next', history: '' })
+    await vi.waitFor(() => expect(auth.runAuth.mock.calls.length).toBe(checks + 1))
+    change(f)
+    check.release()
+    await expect(sending).rejects.toThrow(/launch settings changed during its sign-in check/)
+    expect(f.cli.last.inputs).toHaveLength(sent)
+    expect(f.cli.processes).toHaveLength(1)
+  })
+
+  it.each([
+    ['taken as is when nothing changed', false, 1],
+    ['read again when the launch settings changed since', true, 2]
+  ])('the reading a turn\'s setup took is %s', async (_case, change, checks) => {
+    const auth = authScript()
+    const f = launchFixture(auth)
+    f.service.warm('thread')
+    await f.service.status()
+    expect(auth.runAuth).toHaveBeenCalledTimes(1)
+    if (change) f.changeLaunch()
+    await expect(f.chat({ prompt: 'hello' })).resolves.toMatch(/^reply to/)
+    expect(auth.runAuth).toHaveBeenCalledTimes(checks)
+  })
+
+  it('a check that gives no answer after the launch settings changed keeps nothing', async () => {
+    const auth = authScript()
+    const f = launchFixture(auth)
+    await f.turn({ threadId: 'a' })
+    f.changeLaunch()
+    auth.next.push('hang')
+    const status = await f.service.status({ force: true })
+    expect(status.message).not.toMatch(/keep going/)
+    expect(f.cli.last.closed).toBe(true)
+  })
+})
+
+describe('a message refused because its sign-in check gave no answer, as the adapter reports it', () => {
+  /**
+   * The thread as Mousse runs it: a turn that leaves a background task running commits the history after it (`H1`); the
+   * next message carries `incoming` and both its checks give no answer, so it is refused; the adapter keeps the refused
+   * message in the transcript and reports that boundary (`commitFailed`, `H2`).
+   */
+  async function refusedAfterBackgroundWork(incoming: string) {
+    const auth = authScript()
+    const f = fixture({}, undefined, undefined, { runAuth: auth.runAuth })
+    f.cli.reply = (message, self) => {
+      self.emit(roster({ id: 'bash-1' }))
+      self.answer(String(message.uuid), 'started')
+    }
+    await f.chat({ prompt: 'start the build', history: '' })
+    f.service.commitConversation('thread', 'H1')
+    const process = f.cli.last
+    const sent = process.inputs.length
+    auth.otherwise = 'hang'
+    await expect(f.chat({ prompt: 'and then?', history: incoming })).rejects.toThrow(/nothing was sent/)
+    expect(process.inputs).toHaveLength(sent)
+    f.service.commitFailed('thread', `${incoming} + refused`)
+    auth.otherwise = 'ok'
+    f.cli.reply = (message, self) => self.answer(String(message.uuid), 'continued')
+    return { f, process, sent }
+  }
+
+  it('the next message, which carries the refused one, continues the process that still runs the background task', async () => {
+    const { f, process, sent } = await refusedAfterBackgroundWork('H1')
+    await expect(f.chat({ prompt: 'and then?', history: 'H1 + refused' })).resolves.toBe('continued')
+    expect(f.cli.processes).toEqual([process])
+    expect(process.inputs).toHaveLength(sent + 1)
+    expect(process.closed).toBe(false)
+  })
+
+  it.each([
+    ['the next message carries another history (an undo or an edit after the refusal)', 'H1', 'H1 edited'],
+    ['the refused message itself carried a history the process does not hold', 'H0 undone', 'H0 undone + refused']
+  ])('nothing reuses the process when %s: the change stays refused while the task runs', async (_case, incoming, next) => {
+    const { f, process, sent } = await refusedAfterBackgroundWork(incoming)
+    await expect(f.chat({ prompt: 'and then?', history: next })).rejects.toMatchObject({ code: 'claude_background_work_blocks_change' })
+    expect(f.cli.processes).toEqual([process])
+    expect(process.inputs).toHaveLength(sent)
+    expect(process.closed).toBe(false)
+  })
+})
+
+describe('a message stopped while its sign-in check was retried after no answer, as the adapter reports it', () => {
+  /**
+   * A turn that leaves a background task running commits `H1`; the next message carries `incoming`, its own check gives
+   * no answer (the real runner ends it at its timeout), and the run is stopped while the retry runs. The adapter keeps
+   * the stopped message and reports that boundary (`commitInterrupted`).
+   */
+  async function stoppedDuringRetry(incoming: string) {
+    const auth = authScript()
+    const f = fixture({}, undefined, undefined, { runAuth: auth.runAuth })
+    f.cli.reply = (message, self) => {
+      self.emit(roster({ id: 'bash-1' }))
+      self.answer(String(message.uuid), 'started')
+    }
+    await f.chat({ prompt: 'start the build', history: '' })
+    f.service.commitConversation('thread', 'H1')
+    const process = f.cli.last
+    const sent = process.inputs.length
+    const stop = new AbortController()
+    let retried = false
+    auth.next.push('hang', (env, signal) => {
+      retried = true
+      stop.abort()
+      return hangs(env, signal)
+    })
+    await expect(f.chat({ prompt: 'and then?', history: incoming, signal: stop.signal })).rejects.toThrow()
+    expect(retried).toBe(true)
+    expect(process.inputs).toHaveLength(sent)
+    f.service.commitInterrupted('thread', `${incoming} + stopped`)
+    f.cli.reply = (message, self) => self.answer(String(message.uuid), 'continued')
+    return { f, process, sent }
+  }
+
+  it('the next message, once checks answer, continues the process that still runs the background task', async () => {
+    const { f, process, sent } = await stoppedDuringRetry('H1')
+    await expect(f.chat({ prompt: 'and then?', history: 'H1 + stopped' })).resolves.toBe('continued')
+    expect(f.cli.processes).toEqual([process])
+    expect(process.inputs).toHaveLength(sent + 1)
+    expect(process.closed).toBe(false)
+  })
+
+  it('a stopped message that carried a history the process does not hold leaves nothing to continue: the change stays refused', async () => {
+    const { f, process, sent } = await stoppedDuringRetry('H0 undone')
+    await expect(f.chat({ prompt: 'and then?', history: 'H0 undone + stopped' })).rejects.toMatchObject({ code: 'claude_background_work_blocks_change' })
+    expect(f.cli.processes).toEqual([process])
+    expect(process.inputs).toHaveLength(sent)
+    expect(process.closed).toBe(false)
   })
 })

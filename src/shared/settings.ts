@@ -1,15 +1,17 @@
 import { normalizeErrorReportSettings, type ErrorReportSettings } from './bugReports'
 import { normalizeProfilerSettings, type ProfilerSettings } from './diagnostics/profiler'
 import { normalizeDriverPath } from './computerUse'
+import type { PillSettings } from './pill'
 import type { MousseIntegrationsSettings, SkillModelSettings } from './integrations'
 import { isExpiryPreset, type ExpiryPreset } from './threadExpiry'
+import type { LocalModelFacts } from './localServers'
 import { normalizeGoalTurnLimit } from './threadGoal'
 import { MOUSSE_BUILTIN_TOOL_IDS } from './integrations'
 import type { ChatMode } from './types'
 import type { ModelOverride } from './providerInstances'
 import { getSkillIdFromMode } from './chatMode'
 import { DEFAULT_PERMISSION_MODE, normalizePermissionMode, type PermissionMode } from './permissionMode'
-import { generateRandomUsername } from './randomUsername'
+import type { OwnerAddressRecord } from './ownerAddress'
 import { normalizeBranchPrefix, type BranchNamingMode } from './mousseBranches'
 import type { ShortcutOverrides } from './commands'
 import { DEFAULT_FONT_CHOICE, normalizeFontChoice, type FontChoice } from './fontSettings'
@@ -92,6 +94,10 @@ export interface AppearanceSettings {
   frostedComposerSaturation: number
   /** The composer shows the context ring (how full the model's context is). Off by default. */
   contextRingInComposer: boolean
+  /** Opening a thread from a personal bot's chat shows it in the side panel beside the chat. On by default. */
+  openBotThreadsInSidePanel: boolean
+  /** Opening a subagent from its parent agent thread shows it in the side panel beside the thread. On by default. */
+  openSubagentsInSidePanel: boolean
 }
 
 export type AnimationSpeed = 'off' | 'fast' | 'normal' | 'slow'
@@ -323,19 +329,6 @@ export function settingCompactionPoint(
 export type AgentAccessLevel = 'lineage' | 'read' | 'manage'
 
 export interface AgentAccessSettings {
-  /** An agent may answer a pending approval on another thread. */
-  answerApprovals: boolean
-  /**
-   * "Let agents work on your other devices" (named "Subagents on other devices" before). Off, the default, refuses every remote subagent
-   * whatever `computers` lists; the list is kept, so turning it back on restores the same computers.
-   */
-  remoteSubagents: boolean
-  /**
-   * With `remoteSubagents` on, the user's other computers an agent may start subagents on (their Net node
-   * ids). Empty means none: a remote subagent runs under that computer's provider accounts, so each one is
-   * chosen here.
-   */
-  computers: string[]
   /**
    * Computer use (Settings → Computer use): threads' agents may see and operate apps on this computer through Cua
    * Driver. On unless turned off; a bot still needs "use the computer" (`src/shared/computerUse.ts`).
@@ -362,17 +355,13 @@ export function narrowAgentAccess(...levels: Array<AgentAccessLevel | null | und
 }
 
 /**
- * The setting as the daemon reads it. The removed `level`, `projectIds` and `projectsUnreadable` of older profiles
- * are dropped: they no longer limit anything.
+ * The setting as the daemon reads it. The removed `level`, `projectIds`, `projectsUnreadable` and `answerApprovals` of
+ * older profiles are dropped: they no longer limit anything. So are the removed switches for the user's other computers
+ * (`remoteSubagents`, `computers`, `fromOtherDevices`): the receiving computer's access level for this one and its
+ * agent reach decide what this computer's agents may do there.
  */
 export function normalizeAgentAccessSettings(raw?: Partial<AgentAccessSettings> | null): AgentAccessSettings {
-  // A computer list that cannot be read allows none, whatever else the setting says.
-  const nodes: unknown = raw?.computers
-  const computers = Array.isArray(nodes) && nodes.every((node) => typeof node === 'string' && node.length > 0) ? [...new Set(nodes as string[])] : []
   return {
-    answerApprovals: raw?.answerApprovals === true,
-    remoteSubagents: raw?.remoteSubagents === true,
-    computers,
     computerUse: raw?.computerUse !== false,
     ...((driver) => (driver ? { computerDriver: driver } : {}))(normalizeDriverPath(raw?.computerDriver))
   }
@@ -436,6 +425,54 @@ export function normalizeRunSettings(raw?: Partial<RunSettings> | null): RunSett
     goalTurnLimit: normalizeGoalTurnLimit(raw?.goalTurnLimit),
     keepAwake: raw?.keepAwake !== false
   }
+}
+
+/**
+ * Settings → Agents → Guardrails: the limits that keep agents and bots from running away, generous by default so they
+ * never get in the way of real work. A `0` means off (no limit), except `botMessageMaxChars`, which always has one.
+ *
+ * - `chainNudgeAt`: after this many agent messages in one chain without a person (and each time as many again), the
+ *   sender is reminded to check that it is not looping. Nothing waits.
+ * - `chainPauseAt`: at this many, the chain's next message waits for the person's Continue or Stop.
+ * - `botExchangeLimit`: messages in one unbroken exchange between bots before what they send waits for the owner.
+ * - `botMessageMaxChars`: the longest message an agent or a bot sends a bot, or a subagent its parent.
+ * - `commandMaxHours`: the longest a background command or a bot's watcher may run.
+ */
+export interface GuardrailSettings {
+  chainNudgeAt: number
+  chainPauseAt: number
+  botExchangeLimit: number
+  botMessageMaxChars: number
+  commandMaxHours: number
+}
+
+/** Each guardrail's default and range (`min`..`max`; where `min` is 0, 0 is off). */
+export const GUARDRAIL_RANGES: { readonly [K in keyof GuardrailSettings]: { readonly default: number; readonly min: number; readonly max: number } } = {
+  chainNudgeAt: { default: 50, min: 0, max: 10_000 },
+  chainPauseAt: { default: 0, min: 0, max: 10_000 },
+  botExchangeLimit: { default: 100, min: 0, max: 10_000 },
+  botMessageMaxChars: { default: 16_000, min: 1_000, max: 64_000 },
+  commandMaxHours: { default: 168, min: 0, max: 8_760 }
+}
+
+export function normalizeGuardrailSettings(raw?: Partial<GuardrailSettings> | null): GuardrailSettings {
+  const pick = (key: keyof GuardrailSettings): number => {
+    const value = raw?.[key]
+    const range = GUARDRAIL_RANGES[key]
+    return typeof value === 'number' && Number.isInteger(value) && value >= range.min && value <= range.max ? value : range.default
+  }
+  return {
+    chainNudgeAt: pick('chainNudgeAt'),
+    chainPauseAt: pick('chainPauseAt'),
+    botExchangeLimit: pick('botExchangeLimit'),
+    botMessageMaxChars: pick('botMessageMaxChars'),
+    commandMaxHours: pick('commandMaxHours')
+  }
+}
+
+/** The longest a background command or a bot's watcher may run, in minutes: unbounded when `commandMaxHours` is 0. */
+export function commandMaxMinutes(guardrails: Pick<GuardrailSettings, 'commandMaxHours'>): number {
+  return guardrails.commandMaxHours > 0 ? guardrails.commandMaxHours * 60 : Number.POSITIVE_INFINITY
 }
 
 /**
@@ -542,16 +579,24 @@ export function normalizeBranchNamingSettings(raw?: Partial<BranchNamingSettings
 
 export interface MousseSettings {
   profile: {
-    username: string
+    /**
+     * What bots call the owner (docs/plans/what-bots-call-you.md). Absent until this profile's first start on a build
+     * that has it; only the profile service's `OwnerAddress` writes it, never a settings update.
+     */
+    ownerAddress?: OwnerAddressRecord
   }
   appearance: AppearanceSettings
   notifications: NotificationSettings
   /** Keyboard shortcut overrides by command id; only changes are stored, `null` unbinds. */
   shortcuts: ShortcutOverrides
+  /** Absent until set. The pill's defaults live in DEFAULT_PILL_SETTINGS. */
+  pill?: PillSettings
   permissions: PermissionSettings
   context: ContextSettings
   agentAccess: AgentAccessSettings
   runs: RunSettings
+  /** Settings → Agents → Guardrails. */
+  guardrails: GuardrailSettings
   experimental: ExperimentalSettings
   storage: StorageSettings
   /** Settings → Storage → Branches: how thread worktree branches are named. */
@@ -573,7 +618,10 @@ export interface MousseSettings {
     /** Provider instances (`providers.instances` in the profile config); owned by the daemon. */
     instances?: Record<string, unknown>
   }
-  /** Lightweight model used to name chats. Blank values use the best connected default. */
+  /**
+   * The model that names threads and their worktree branches. Blank values are Automatic: a fast connected model Mousse
+   * picks (`TitleModelIndex`), unless `mode` is `off`.
+   */
   title: {
     llmProvider: LlmProviderId
     model: string
@@ -582,6 +630,11 @@ export interface MousseSettings {
     instanceId?: string
     /** The person's own instructions for the title model (`titleSystemPrompt`); absent or blank for none. */
     prompt?: string
+    /**
+     * With no model chosen: `off` ("First line only") names threads from their first line and never calls a model;
+     * absent or `auto` is Automatic. Ignored while a model is chosen.
+     */
+    mode?: 'auto' | 'off'
   }
   /**
    * The model bots run on when a bot's own choice is automatic (Bot Phase 1 §5.6). Blank values are
@@ -646,6 +699,13 @@ export interface LlmModelOption {
   speeds?: Array<'fast' | 'slow'>
   /** `false`: this model cannot run a single request (chat titles) even though its provider can. */
   oneShot?: false
+  /** Whether and how it can name threads (`HarnessGateway.titleListing`); set on device listings. */
+  title?: TitleModelListing
+  /**
+   * The model an alias runs, when it differs from `id` (Claude Code's `haiku` → `claude-haiku-5-5`): what Mousse's
+   * model catalog knows it by, for Automatic naming's ranking.
+   */
+  resolvedId?: string
   /** The model takes images, when its catalogue says so. */
   images?: true
   /** Context window in tokens, when its catalogue says so. */
@@ -655,6 +715,8 @@ export interface LlmModelOption {
    * it and a check showed it runs. The picker folds it behind "Show more".
    */
   older?: true
+  /** A model of a local server (Add provider → Local models): its window, tools, images and whether it runs elsewhere. */
+  local?: LocalModelFacts
 }
 
 export interface LlmProviderOption {
@@ -663,19 +725,50 @@ export interface LlmProviderOption {
   instanceId?: string
   label: string
   models: LlmModelOption[]
-  /**
-   * The instance runs a single request with no tools (chat titles, pull request drafts, commit
-   * messages). Set by the gateway on every listing; runtimes that only run turns are `false`.
-   */
-  oneShot?: boolean
 }
 
-/** The title model choices: instances that run one-shots, without the models that cannot. */
-export function oneShotProviderOptions(providers: readonly LlmProviderOption[]): LlmProviderOption[] {
-  return providers
-    .filter((provider) => provider.oneShot === true)
-    .map((provider) => ({ ...provider, models: provider.models.filter((model) => model.oneShot !== false) }))
-    .filter((provider) => provider.models.length > 0)
+/**
+ * One model in thread titles' listing (`HarnessGateway.titleListing`): admitted (`held` or `best_effort`) or
+ * `unavailable` with its reason.
+ */
+export interface TitleModelListing {
+  state: 'held' | 'best_effort' | 'unavailable'
+  /** Why it cannot name threads now (`unavailable`). */
+  reason?: string
+  /** The route it runs on, when admitted (`pi:direct`, `acp:generic`). */
+  route?: string
+  /** What a best-effort route does not hold, in words for its tooltip. */
+  facts?: string[]
+  /** The model it sends in place of this one, when the route resolves one (an agent's default that stands for a named model). */
+  runsAs?: string
+}
+
+export interface TitleListingEntry {
+  instanceId: string
+  driver: string
+  label: string
+  models: Array<{ id: string; label: string } & TitleModelListing>
+  /** Why none of its models can name threads, when it lists none (turned off, signed out, no route). */
+  reason?: string
+}
+
+/** The saved title choice, shown as a row of its own with its exact reason, even when nothing live matches it. */
+export interface TitleListingSaved extends TitleModelListing {
+  instanceId: string
+  model: string
+  label: string
+}
+
+/** Thread titles' listing: every entry, from cached state only. */
+export interface TitleListing {
+  entries: TitleListingEntry[]
+  saved?: TitleListingSaved
+}
+
+/** What Settings → Agents → Thread titles reads (`settings.titleOptions`): the cached listings, never a check. */
+export interface TitleOptions {
+  llmProviders: LlmProviderOption[]
+  titleListing?: TitleListing
 }
 
 export interface AgentTypeOption {
@@ -941,9 +1034,7 @@ function roundAlpha(n: number): number {
 
 export function getDefaultSettings(): MousseSettings {
   return {
-    profile: {
-      username: generateRandomUsername()
-    },
+    profile: {},
     appearance: {
       theme: 'blacksphere-plus',
       userThemes: [],
@@ -955,7 +1046,7 @@ export function getDefaultSettings(): MousseSettings {
       replyPacing: true,
       interfaceFont: { ...DEFAULT_FONT_CHOICE },
       codeFont: { ...DEFAULT_FONT_CHOICE },
-      threadProjectColors: 'fill',
+      threadProjectColors: 'off',
       replyPreviews: false,
       threadPathInTitleBar: true,
       animationSpeed: 'normal',
@@ -965,7 +1056,9 @@ export function getDefaultSettings(): MousseSettings {
       frostedComposerOpacity: FROSTED_COMPOSER_RANGES.frostedComposerOpacity.default,
       frostedComposerBlur: FROSTED_COMPOSER_RANGES.frostedComposerBlur.default,
       frostedComposerSaturation: FROSTED_COMPOSER_RANGES.frostedComposerSaturation.default,
-      contextRingInComposer: false
+      contextRingInComposer: false,
+      openBotThreadsInSidePanel: true,
+      openSubagentsInSidePanel: true
     },
     notifications: {
       threadCompletionSound: true,
@@ -976,6 +1069,7 @@ export function getDefaultSettings(): MousseSettings {
     context: normalizeContextSettings(),
     agentAccess: normalizeAgentAccessSettings(),
     runs: normalizeRunSettings(),
+    guardrails: normalizeGuardrailSettings(),
     experimental: normalizeExperimentalSettings(),
     storage: normalizeStorageSettings(),
     branches: normalizeBranchNamingSettings(),
@@ -1114,7 +1208,11 @@ export function normalizeAppearance(
     frostedComposerBlur: clampFrostedComposer('frostedComposerBlur', raw.frostedComposerBlur),
     frostedComposerSaturation: clampFrostedComposer('frostedComposerSaturation', raw.frostedComposerSaturation),
     contextRingInComposer:
-      typeof raw.contextRingInComposer === 'boolean' ? raw.contextRingInComposer : defaults.contextRingInComposer
+      typeof raw.contextRingInComposer === 'boolean' ? raw.contextRingInComposer : defaults.contextRingInComposer,
+    openBotThreadsInSidePanel:
+      typeof raw.openBotThreadsInSidePanel === 'boolean' ? raw.openBotThreadsInSidePanel : defaults.openBotThreadsInSidePanel,
+    openSubagentsInSidePanel:
+      typeof raw.openSubagentsInSidePanel === 'boolean' ? raw.openSubagentsInSidePanel : defaults.openSubagentsInSidePanel
   }
 }
 

@@ -80,7 +80,6 @@ function setup() {
   harness.setMcpAttachment(provider)
   const app = (overrides: Partial<TurnAppContext> = {}): TurnAppContext => ({
     turnToken: 'turn-token',
-    modeCeiling: 'default',
     mcpEligible: true,
     instructions: (mcp, relay) => ({ sessionInstructions: `mcp=${mcp} relay=${relay === true}`, turnPreamble: '' }),
     ...overrides
@@ -159,6 +158,17 @@ describe('MCP relay at turn start', () => {
     expect(new Set(tokens).size).toBe(1)
     expect(s.claude.hosts.map((host) => host.bridge?.mcp?.relay?.revision ?? null)).toEqual([null, 'rev-1', 'rev-2', null])
     expect(s.credentials.resolve(tokens[0])).not.toHaveProperty('relay')
+  })
+
+  it('tells threads to load listed Mousse tools on demand and names the tools for common requests', () => {
+    const instructions = sessionInstructions({ mcp: true })
+    expect(instructions).toMatch(/listed Mousse tool.*load its schema.*ToolSearch.*use it/i)
+    expect(instructions).toMatch(/track.*thread.*task_list.*task_create.*task_update/i)
+    expect(instructions).toMatch(/recurring.*schedule_create/i)
+    expect(instructions).toMatch(/one-shot.*wake/i)
+    expect(instructions).toMatch(/watch.*monitor_start/i)
+    expect(instructions).toMatch(/notify applies only to threads.*bots.*done notice/i)
+    expect(instructions).toMatch(/owner's bots.*thread_send.*bot:<name>.*tagged in this thread or not/i)
   })
 
   it('the session text gains one sentence for the relay, and stays the same without it', () => {

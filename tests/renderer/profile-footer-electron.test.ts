@@ -11,7 +11,7 @@ it('renders the bound profile footer and its two-column popover: stale replies, 
   const directory = realpathSync(mkdtempSync(join(temporaryRoot, 'mousse-profile-footer-')))
   let child: ChildProcess | undefined, exited: Promise<number | null> | undefined
   try {
-    await build({ entryPoints: [resolve('tests/fixtures/profile-footer/entry.tsx')], outfile: join(directory, 'entry.js'), bundle: true, platform: 'browser', format: 'iife', jsx: 'automatic', loader: { '.svg': 'dataurl', '.woff2': 'file' }, define: { 'process.env.NODE_ENV': '"development"' } })
+    await build({ entryPoints: [resolve('tests/fixtures/profile-footer/entry.tsx')], outfile: join(directory, 'entry.js'), bundle: true, platform: 'browser', format: 'iife', jsx: 'automatic', loader: { '.svg': 'dataurl', '.png': 'dataurl', '.jpg': 'dataurl', '.webp': 'dataurl', '.woff2': 'file' }, define: { 'process.env.NODE_ENV': '"development"' } })
     await build({ entryPoints: [resolve('tests/fixtures/profile-footer/main.ts')], outfile: join(directory, 'main.mjs'), bundle: true, platform: 'node', format: 'esm', external: ['electron'] })
     writeFileSync(join(directory, 'index.html'), '<!doctype html><meta charset="utf-8"><style>:root{--text-primary:#eee;--text-secondary:#aaa;--accent:#a99;--border:#333;--bg-secondary:#222;--titlebar-height:40px}body{margin:0;background:#111}#root{width:260px}.app{width:260px;height:600px}</style><link rel="stylesheet" href="entry.css"><div id="root"></div><script src="entry.js"></script>')
     const env = { ...process.env, MOUSSE_PROFILE_FOOTER_DIRECTORY: directory }; delete env.ELECTRON_RUN_AS_NODE
@@ -73,14 +73,14 @@ it('renders the bound profile footer and its two-column popover: stale replies, 
     expect(report.keyboard.afterSecondEscape).toEqual({ menuOpen: false, trigger: true })
     expect(report.keyboard.kebabTabbable).toBe(true)
 
-    // Row menu actions: Colour, validation, Archive (with confirmation), New profile, archiving the current profile.
+    // Row menu actions: Colour, validation, Archive (in one click), New profile, archiving the current profile.
     const actions = report.actions
     expect(actions.studioActions).toEqual(['Rename', 'Colour', 'Archive'])
     expect(actions.colourDialog).toMatchObject({ value: 'Studio', swatches: 8, selected: 'Violet', focus: 'Violet', archive: true, submitDisabled: true })
     expect(actions.colourUpdates).toEqual([{ id: 'prf_beta', displayName: 'Studio', color: '#2f7a6a' }])
     expect(actions.recoloured).toEqual(['rgb(77, 96, 136)', 'rgb(47, 122, 106)', 'rgb(47, 122, 106)'])
-    expect(actions.afterDialogArchive).toEqual({ archives: ['prf_gamma'], confirms: ['Archive Design?'] })
-    expect(actions.afterRowArchive).toMatchObject({ archives: ['prf_gamma', 'prf_beta'], confirms: ['Archive Design?', 'Archive Studio?'], rows: ['Adithya'] })
+    expect(actions.afterDialogArchive).toEqual({ archives: ['prf_gamma'] })
+    expect(actions.afterRowArchive).toMatchObject({ archives: ['prf_gamma', 'prf_beta'], rows: ['Adithya'] })
     expect(actions.createDialog).toMatchObject({ title: 'New profile', value: '', submit: 'Create profile', submitDisabled: true, archive: false, selected: 'Violet' })
     expect(actions.created).toEqual({ creates: [{ displayName: 'Docs', color: '#604880' }], binds: ['prf_new1'] })
     expect(actions.docsActions).toEqual(['Rename', 'Colour', 'Archive'])

@@ -14,12 +14,9 @@ import {
   MONITOR_BATCH_MAX_MS,
   MONITOR_BATCH_MS,
   MONITOR_CHANGE_THROTTLE_MS,
-  MONITOR_CHATTY_EVENTS_PER_MINUTE,
-  MONITOR_CHATTY_NOTICES_PER_MINUTE,
   MONITOR_DEFAULT_MINUTES,
   MONITOR_EVENT_CHARS,
   MONITOR_KILL_GRACE_MS,
-  MONITOR_MAX_MINUTES,
   MONITOR_NOTICE_CHARS,
   MonitorInputError,
   ThreadMonitors,
@@ -58,9 +55,12 @@ function setup(extra: Partial<ThreadMonitorsDeps> = {}) {
   const children: FakeChild[] = []
   const sockets: FakeSocket[] = []
   const killed: string[] = []
+  /** Whether a process is still in the script's process group: on until a row says it emptied. */
+  const group = { alive: true }
   const working: Array<[string, boolean]> = []
   const spawned: Array<{ command: string; cwd: unknown }> = []
   const monitors = new ThreadMonitors({
+    env: () => ({ PATH: '/usr/bin' }),
     post: (threadId, payload, key) => { posted.push({ threadId, payload: structuredClone(payload), key }) },
     working: (threadId, active) => { working.push([threadId, active]) },
     spawn: (command, options) => {
@@ -75,10 +75,11 @@ function setup(extra: Partial<ThreadMonitorsDeps> = {}) {
       return socket
     },
     kill: (pid, signal) => { killed.push(`${pid} ${signal}`) },
+    groupAlive: () => group.alive,
     platform: 'linux',
     ...extra
   })
-  return { monitors, posted, children, sockets, killed, working, spawned }
+  return { monitors, posted, children, sockets, killed, group, working, spawned }
 }
 
 const command = (threadId = 't1', extra: Record<string, unknown> = {}) => ({ threadId, description: 'CI for PR 12', command: 'gh pr checks 12 --watch', cwd: '/repo', ...extra })
@@ -173,7 +174,7 @@ describe('thread monitors', () => {
     if (kind === 'background') s.children[0]!.print('compiling\nall tests passed\n')
     end(s, view.id)
     // Anything else that might still fire.
-    vi.advanceTimersByTime(MONITOR_MAX_MINUTES * 60_000 * 20)
+    vi.advanceTimersByTime(24 * 60 * 60_000)
     s.children[0]?.exit(0)
     s.sockets[0]?.emit('close', 1000, Buffer.from(''))
     const ends = s.posted.filter((entry) => entry.payload.end)
@@ -205,7 +206,7 @@ describe('thread monitors', () => {
     s.children[1]!.print('compiling\n')
     expect(s.monitors.stop('t1', monitor.id)).toMatchObject({ id: monitor.id, unreported: ['unsent line'] })
     expect(s.monitors.stop('t1', background.id)).toMatchObject({ id: background.id, tail: 'compiling\n' })
-    vi.advanceTimersByTime(MONITOR_MAX_MINUTES * 60_000)
+    vi.advanceTimersByTime(24 * 60 * 60_000)
     expect(s.posted).toEqual([])
   })
 
@@ -214,10 +215,28 @@ describe('thread monitors', () => {
       const s = setup()
       const view = s.monitors.startMonitor(command())
       s.monitors.stop('t1', view.id)
-      // The shell leader ended on SIGTERM; what it left in its group may not have.
+      // The shell leader ended on SIGTERM; what it left in its group had not.
       s.children[0]!.signalCode = 'SIGTERM'
       vi.advanceTimersByTime(MONITOR_KILL_GRACE_MS)
       expect(s.killed).toEqual(['4242 SIGTERM', '4242 SIGKILL'])
+    })
+
+    it('on macOS and Linux no SIGKILL follows once the script is reaped and its group is empty: its id may be another process\'s by then', () => {
+      const s = setup()
+      const view = s.monitors.startMonitor(command())
+      s.monitors.stop('t1', view.id)
+      s.children[0]!.signalCode = 'SIGTERM'
+      s.group.alive = false
+      vi.advanceTimersByTime(MONITOR_KILL_GRACE_MS)
+      expect(s.killed).toEqual(['4242 SIGTERM'])
+
+      // Exited and reaped, with nothing left in its group: not signalled at all.
+      const gone = setup()
+      gone.group.alive = false
+      gone.monitors.startMonitor(command())
+      gone.children[0]!.exit(0)
+      vi.advanceTimersByTime(MONITOR_KILL_GRACE_MS)
+      expect(gone.killed).toEqual([])
     })
 
     it('on macOS and Linux a script that exits on its own takes what it left in its group with it', () => {
@@ -253,41 +272,74 @@ describe('thread monitors', () => {
     expect(s.posted.map((entry) => entry.payload.end)).toEqual([{ reason: 'exit', code: 3 }, { reason: 'closed', code: 1011, detail: 'server going away' }])
   })
 
-  it('stops a monitor that prints too many events in a minute, and says why', () => {
+  it('keeps a burst of more than 600 events running and accounts for the full batch', () => {
     const s = setup()
-    s.monitors.startMonitor(command())
-    s.children[0]!.print(Array.from({ length: MONITOR_CHATTY_EVENTS_PER_MINUTE + 5 }, (_, index) => `line ${index}`).join('\n') + '\n')
-    const end = s.posted.find((entry) => entry.payload.end)!
-    expect(end.payload.end).toMatchObject({ reason: 'chatty' })
-    expect(s.killed[0]).toBe('4242 SIGTERM')
-    expect(s.monitors.list()).toEqual([])
+    const view = s.monitors.startMonitor(command())
+    const lines = Array.from({ length: 650 }, (_, index) => `line ${index}`)
+    s.children[0]!.print(lines.join('\n') + '\n')
+    vi.advanceTimersByTime(MONITOR_BATCH_MS)
+    expect(s.posted).toHaveLength(1)
+    const batch = s.posted[0]!.payload
+    expect(batch.end).toBeUndefined()
+    expect(batch.events.length + batch.droppedEvents!).toBe(lines.length)
+    expect(batch.events.join('\n').length).toBeLessThanOrEqual(MONITOR_NOTICE_CHARS)
+    expect(s.monitors.list('t1')).toEqual([expect.objectContaining({ id: view.id, events: lines.length })])
+    expect(s.killed).toEqual([])
   })
 
-  it('stops a monitor that sends too many notices in a minute', () => {
+  it('coalesces notices past 30 per minute, then flushes without needing another event', () => {
     const s = setup()
     s.monitors.startMonitor(command())
-    for (let index = 0; index <= MONITOR_CHATTY_NOTICES_PER_MINUTE; index++) {
-      s.children[0]!.print(`tick ${index}\n`)
+    const child = s.children[0]!
+    for (let index = 0; index < 36; index++) {
+      child.print(`tick ${index}\n`)
       vi.advanceTimersByTime(MONITOR_BATCH_MS + 10)
     }
-    expect(s.posted.filter((entry) => !entry.payload.end)).toHaveLength(MONITOR_CHATTY_NOTICES_PER_MINUTE)
-    expect(s.posted.at(-1)!.payload.end).toMatchObject({ reason: 'chatty' })
+    expect(s.posted).toHaveLength(30)
+    expect(s.monitors.has('t1')).toBe(true)
+    vi.advanceTimersByTime(60_000)
+    expect(s.posted).toHaveLength(31)
+    expect(s.posted.at(-1)!.payload.events).toEqual(['tick 30', 'tick 31', 'tick 32', 'tick 33', 'tick 34', 'tick 35'])
+    child.exit(0)
+    expect(s.posted.at(-1)!.payload.end).toEqual({ reason: 'exit', code: 0 })
   })
 
-  it('a quiet monitor is not chatty: the same events spread over minutes run on', () => {
+  it('runs a background command for seven days and clamps a longer duration', () => {
     const s = setup()
-    s.monitors.startMonitor(command('t1', { timeoutMinutes: 30 }))
-    for (let index = 0; index < MONITOR_CHATTY_NOTICES_PER_MINUTE * 3; index++) {
-      s.children[0]!.print(`tick ${index}\n`)
-      vi.advanceTimersByTime(5_000)
-    }
-    expect(s.posted.some((entry) => entry.payload.end)).toBe(false)
+    const max = 7 * 24 * 60
+    const args = { threadId: 't1', description: 'build', command: 'make', cwd: '/repo' }
+    s.monitors.startBackground({ ...args, timeoutMinutes: max })
+    const clamped = s.monitors.startBackground({ ...args, threadId: 't2', timeoutMinutes: max + 1 })
+    expect(Date.parse(clamped.until) - Date.parse(clamped.startedAt)).toBe(max * 60_000)
+    vi.advanceTimersByTime((max - 1) * 60_000)
+    expect(s.monitors.has('t1')).toBe(true)
+    vi.advanceTimersByTime(60_000)
+    expect(s.posted.at(-1)!.payload.end).toEqual({ reason: 'timeout', minutes: max })
   })
 
-  it('clamps the time limit, and a retry with the same request key starts nothing new', () => {
+  it('clamps a background command to the person\'s longest command time, read at each start; with none it runs as long as asked', () => {
+    let limit = 60
+    const s = setup({ backgroundMaxMinutes: () => limit })
+    const args = { description: 'build', command: 'make', cwd: '/repo' }
+    const clamped = s.monitors.startBackground({ ...args, threadId: 't1', timeoutMinutes: 600 })
+    expect(Date.parse(clamped.until) - Date.parse(clamped.startedAt)).toBe(60 * 60_000)
+    limit = Number.POSITIVE_INFINITY
+    const long = s.monitors.startBackground({ ...args, threadId: 't2', timeoutMinutes: 30 * 24 * 60 })
+    expect(Date.parse(long.until) - Date.parse(long.startedAt)).toBe(30 * 24 * 60 * 60_000)
+  })
+
+  it('runs for the time limit the agent sets, however long, and a retry with the same request key starts nothing new', () => {
     const s = setup()
     const first = s.monitors.startMonitor(command('t1', { timeoutMinutes: 500, requestKey: 'k1' }))
-    expect(Date.parse(first.until) - Date.parse(first.startedAt)).toBe(MONITOR_MAX_MINUTES * 60_000)
+    expect(Date.parse(first.until) - Date.parse(first.startedAt)).toBe(500 * 60_000)
+    // A hold set past one timer's longest delay (about 24.8 days) waits its whole time, then ends once.
+    const days = 40
+    s.monitors.keepWorking({ threadId: 't2', reason: 'waiting for a long review', minutes: days * 24 * 60 })
+    vi.advanceTimersByTime((days - 1) * 24 * 60 * 60_000)
+    expect(s.monitors.list('t2')).toHaveLength(1)
+    vi.advanceTimersByTime(24 * 60 * 60_000)
+    expect(s.monitors.list('t2')).toEqual([])
+    expect(s.posted.filter((entry) => entry.threadId === 't2' && entry.payload.end)).toHaveLength(1)
     const again = s.monitors.startMonitor(command('t1', { requestKey: 'k1' }))
     expect(again).toMatchObject({ id: first.id, replayed: true })
     expect(s.children).toHaveLength(1)

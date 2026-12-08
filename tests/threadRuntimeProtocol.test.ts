@@ -9,6 +9,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MousseMainService } from '../src/mms/MousseMainService'
 import { MmsProtocolServer } from '../src/mms/protocol/server'
 import { LocalMmsClient } from '../src/mms/protocol/client'
+import { releaseExecutionLeaseHandle, tryAcquireExecutionLease } from '../src/mms/queue/ThreadExecutionLease'
+import { getThreadLifecycleGate } from '../src/mms/queue/ThreadLifecycleAdmission'
 
 describe('ThreadRuntime over the protocol', () => {
   let home: string
@@ -153,13 +155,9 @@ describe('ThreadRuntime over the protocol', () => {
     const second = await c.request<{ ptyId: string }>('pty.create', { threadId: thread.id, agentId: '__project-shell__:tab-2', command })
     expect(mms.ptyManager.isAlive(first.ptyId)).toBe(true)
     expect(mms.ptyManager.isAlive(second.ptyId)).toBe(true)
-    const lease = join(mms.threads.getThreadDir(thread.id), 'execution.lease')
-    const owner = readFileSync(lease, 'utf8')
 
     await c.request('pty.kill', { ptyId: second.ptyId })
     expect(mms.ptyManager.isAlive(second.ptyId)).toBe(false)
-    // The first terminal keeps the thread's lease and still takes input past its ownership check.
-    expect(JSON.parse(readFileSync(lease, 'utf8')).token).toBe(JSON.parse(owner).token)
     await c.request('pty.write', { ptyId: first.ptyId, data: 'still-here\r' })
     await vi.waitFor(async () => {
       const { scrollback } = await c.request<{ scrollback: string }>('pty.scrollback', { ptyId: first.ptyId })
@@ -168,8 +166,58 @@ describe('ThreadRuntime over the protocol', () => {
     expect(mms.ptyManager.isAlive(first.ptyId)).toBe(true)
 
     await c.request('pty.kill', { ptyId: first.ptyId })
-    expect(existsSync(lease)).toBe(false)
     await c.close()
+  })
+
+  it('a terminal on a chat with no project opens while a turn runs and leaves the turn its lease', async () => {
+    const thread = mms.threads.createThread('NoProjectTurn')
+    const directory = mms.threads.getThreadDir(thread.id)
+    const lease = join(directory, 'execution.lease')
+    // A running turn holds the thread's writer lease.
+    const turn = tryAcquireExecutionLease(directory, { source: 'orchestrator' })!
+    expect(turn).toBeTruthy()
+    const c = await client()
+    const script = join(home, 'echo.cjs')
+    writeFileSync(script, 'process.stdin.on("data",(d)=>process.stdout.write("echo:"+d));setInterval(()=>{},1000)')
+    const quote = (value: string) => process.platform === 'win32' ? `'${value.replace(/'/g, "''")}'` : `'${value.replace(/'/g, `'"'"'`)}'`
+    const created = await c.request<{ ptyId: string }>('pty.create', {
+      threadId: thread.id, agentId: '__project-shell__:tab-1', command: `${process.platform === 'win32' ? '& ' : ''}${quote(process.execPath)} ${quote(script)}`
+    })
+    expect(mms.ptyManager.isAlive(created.ptyId)).toBe(true)
+    await c.request('pty.write', { ptyId: created.ptyId, data: 'typed\r' })
+    await vi.waitFor(async () => {
+      const { scrollback } = await c.request<{ scrollback: string }>('pty.scrollback', { ptyId: created.ptyId })
+      expect(scrollback).toContain('echo:typed')
+    }, { timeout: 10_000 })
+    // The lease is still the turn's.
+    expect(JSON.parse(readFileSync(lease, 'utf8')).token).toBe(turn.owner.token)
+    releaseExecutionLeaseHandle(turn)
+
+    // With the turn over and the terminal still open, the next turn takes the lease at once.
+    const next = tryAcquireExecutionLease(directory, { source: 'orchestrator' })
+    expect(next).toBeTruthy()
+    releaseExecutionLeaseHandle(next!)
+    await c.request('pty.kill', { ptyId: created.ptyId })
+    await c.close()
+  })
+
+  it('a terminal on a chat with no project is refused when the thread is not admitted (trashed or deleted)', async () => {
+    const thread = mms.threads.createThread('NoProjectTrashed')
+    const directory = mms.threads.getThreadDir(thread.id)
+    const gate = getThreadLifecycleGate(directory)!
+    expect(gate).toBeTruthy()
+    const admit = gate.withPathAdmission.bind(gate)
+    // The lifecycle refuses this thread, as it does one being trashed or deleted.
+    const refused = vi.spyOn(gate, 'withPathAdmission').mockImplementation((path, kind, work) => {
+      if (kind === 'execution' && path === directory) throw new Error('thread is in the trash')
+      return admit(path, kind, work)
+    })
+    const c = await client()
+    try {
+      await expect(c.request('pty.create', { threadId: thread.id, agentId: '__project-shell__:tab-1' })).rejects.toThrow()
+      expect(mms.ptyManager.list(thread.id)).toEqual([])
+      expect(existsSync(join(directory, 'terminal-workspace'))).toBe(false)
+    } finally { refused.mockRestore(); await c.close() }
   })
 
   it('PTY output is replayable from the sequence and scrollback after client disconnect', async () => {
@@ -185,9 +233,11 @@ describe('ThreadRuntime over the protocol', () => {
       command: `${process.platform === 'win32' ? '& ' : ''}${quote(process.execPath)} ${quote(script)}`
     })
     let since = { sequence: 0, chunks: [] as unknown[] }
+    // Until the marker is out: on Windows the terminal's first output is ConPTY's mode switches, before Node prints.
     await vi.waitFor(async () => {
       since = await c.request<typeof since>('pty.outputSince', { ptyId: created.ptyId, afterSequence: 0 })
       expect(since.sequence).toBeGreaterThan(0)
+      expect(JSON.stringify(since.chunks)).toContain('replay-marker-1')
     }, { timeout: 10_000 })
     expect(since.chunks.length).toBeGreaterThan(0)
     await c.close()

@@ -17,7 +17,6 @@ vi.mock('../../src/renderer/components/chats/ChatResourcesPanel', () => ({ ChatR
 vi.mock('../../src/renderer/components/chats/NetworkTranscript', () => ({ NetworkTranscript: () => null }))
 vi.mock('../../src/renderer/components/chats/NetworkChatActions', () => ({ NetworkChatActions: () => null }))
 vi.mock('../../src/renderer/components/chats/NetworkTaskPicker', () => ({ NetworkTaskPicker: () => null }))
-vi.mock('../../src/renderer/components/chats/ChatBrowserAccess', () => ({ ChatBrowserAccess: () => null }))
 vi.mock('../../src/renderer/components/ComposerQuestionModal', () => ({ ComposerQuestionModal: () => null }))
 vi.mock('../../src/renderer/dictation/microphone', () => ({}))
 
@@ -177,30 +176,49 @@ describe('an automation the bot created', () => {
   })
 })
 
-describe('a background command the bot started', () => {
-  const WATCHER: BotChatCard = { type: 'watcher', watcherId: 'rem_w1', title: 'Nightly build', command: 'gh run watch 123' }
-  const card = () => bubbleOf('c1').querySelector<HTMLElement>('[data-testid="bot-watcher-card"]')!
+describe('background commands in bot chat', () => {
+  const command = { type: 'watcher', watcherId: 'rem_w1', title: 'Nightly build', command: 'gh run watch 123' } as const
 
-  it('shows as a row that says it runs, with Stop and the command on hover; Stop stops it', async () => {
-    fake.bots = [shop]
-    shop.watchers = [{ id: 'rem_w1', title: 'Nightly build', command: 'gh run watch 123', startedAt: new Date(Date.now() - 4 * 60_000).toISOString(), until: new Date(Date.now() + 56 * 60_000).toISOString() }]
+  it('keeps running command cards out of the transcript and shows the result in the reply fold', async () => {
+    shop.watchers = [{ id: command.watcherId, title: command.title, command: command.command, startedAt: new Date().toISOString(), until: new Date().toISOString() }]
     try {
-      await open([carded(1, "I'll tell you when it's done.", [WATCHER])])
-      expect(card().dataset.state).toBe('running')
-      expect(card().textContent).toContain('Nightly build')
-      expect(card().textContent).toContain('Running · 4m')
-      expect(card().querySelector('[title="gh run watch 123"]')).not.toBeNull()
-      await act(async () => { card().querySelector<HTMLButtonElement>('button[aria-label="Stop Nightly build"]')!.click() })
-      expect(fake.calls).toContainEqual(['stopWork', 'shop', 'rem_w1'])
+      const prompt = message(1, { id: 'prompt', author: 'owner', text: 'Check the build.', at: '2026-12-02T10:00:00Z' })
+      await open([prompt, carded(2, '', [{ ...command, started: true }])])
+      expect(transcript().querySelector('[data-message-id="c2"]')).toBeNull()
+      expect(host.querySelector('[aria-label="Background work"]')?.textContent).toContain('1 command running')
+
+      fake.bots = [{ ...shop, watchers: undefined }]
+      const answer = carded(3, 'The build passed.', [{ ...command, result: { status: 'Done', tail: 'All checks passed' } }], {
+        at: '2026-12-02T10:01:00Z', replyTo: { id: prompt.id, author: 'owner', text: prompt.text }
+      })
+      fake.chats.shop.push(answer)
+      await act(async () => { await useBotsStore.getState().refresh(); await useBotsStore.getState().loadChat(shop.id) })
+      expect(host.querySelector('[aria-label="Background work"]')).toBeNull()
+      expect(transcript().querySelector('[data-message-id="c2"]')).toBeNull()
+      const reply = bubbleOf('c3')
+      expect(reply.textContent).toContain('The build passed.')
+      expect(reply.textContent).not.toContain(command.command)
+      const steps = [...reply.querySelectorAll('button')].find((item) => item.textContent?.startsWith('Worked for'))!
+      await act(async () => { steps.click() })
+      const details = reply.querySelector('details')!
+      expect(details.querySelector('summary')?.textContent).toContain(command.title)
+      expect(details.querySelector('summary')?.textContent).toContain('Done')
+      expect(details.open).toBe(false)
+      await act(async () => { details.querySelector('summary')!.click() })
+      expect(details.open).toBe(true)
+      expect(details.querySelector('code')?.textContent).toBe(command.command)
+      expect(details.querySelector('[aria-label="Last output"]')?.textContent).toBe('All checks passed')
     } finally {
       delete shop.watchers
     }
   })
 
-  it('once it no longer runs, says Ended, with nothing to press', async () => {
-    await open([carded(1, "I'll tell you when it's done.", [WATCHER])])
-    expect(card().dataset.state).toBe('ended')
-    expect(card().textContent).toContain('Ended')
-    expect(card().querySelector('button')).toBeNull()
+  it('keeps an older finished command accessible in Steps', async () => {
+    await open([carded(1, "I'll tell you when it's done.", [command])])
+    const steps = [...bubbleOf('c1').querySelectorAll('button')].find((item) => item.textContent === 'Steps')!
+    await act(async () => { steps.click() })
+    const details = bubbleOf('c1').querySelector('details')!
+    expect(details.querySelector('summary')?.textContent).toContain('Ended')
+    expect(details.querySelector('code')?.textContent).toBe(command.command)
   })
 })

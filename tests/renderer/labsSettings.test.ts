@@ -9,7 +9,6 @@ import { LabsSettings } from '../../src/renderer/components/settings/LabsSetting
 import { readWindowCounters, registerWindowCache } from '../../src/renderer/lib/windowCounters'
 import { MousseConfigStore } from '../../src/mms/config/MousseConfigStore'
 import { SettingsStore } from '../../src/mms/settings/SettingsStore'
-import { PROFILER_TOOL_LABELS, PROFILER_TOOL_NAMES } from '../../src/shared/diagnostics/profiler'
 import { SETTINGS_SEARCH_INDEX } from '../../src/renderer/lib/settingsSearch'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -62,45 +61,31 @@ describe('Settings → Labs', () => {
     expect(host.textContent).not.toContain('About')
   })
 
-  it('keeps the memory table in view and folds notices, heap snapshot and agent access under Advanced; the tools only under agent access', () => {
+  it('keeps the memory table in view and folds notices and the heap snapshot under Advanced; no switch decides what agents read', () => {
     show()
     act(() => toggle('Profiler')!.click())
     expect(store.get().experimental.profiler.enabled).toBe(true)
-    expect(titles()).toEqual([...LABS_TOP, 'Memory', 'Memory notices', 'Heap snapshot', 'Agents can read the profiler'])
+    expect(titles()).toEqual([...LABS_TOP, 'Memory', 'Memory notices', 'Heap snapshot'])
     expect(memoryStatus).toHaveBeenCalled()
     // Memory sits under the switch; the rest is in a closed Advanced disclosure.
     expect(host.querySelector('[data-settings-anchor="labs-profiler-memory"]')!.closest('details')).toBeNull()
     const advanced = host.querySelector<HTMLDetailsElement>('details.settings-advanced')!
     expect(advanced.open).toBe(false)
     expect(advanced.querySelector('summary')!.textContent).toBe('Advanced')
-    for (const anchor of ['labs-memory-notices', 'labs-heap-snapshot', 'labs-profiler-agents']) {
+    for (const anchor of ['labs-memory-notices', 'labs-heap-snapshot']) {
       expect(advanced.querySelector(`[data-settings-anchor="${anchor}"]`)).not.toBeNull()
     }
     expect(host.querySelector('[data-settings-anchor="labs-heap-snapshot"]')!.textContent).toMatch(/thread text, prompts, paths and tokens/)
-    expect(toggle('Agents can read the profiler')!.getAttribute('aria-checked')).toBe('false')
-
-    act(() => toggle('Agents can read the profiler')!.click())
-    expect(store.get().experimental.profiler.agentAccess).toBe(true)
-    const tools = PROFILER_TOOL_NAMES.map((name) => PROFILER_TOOL_LABELS[name].label)
-    expect(titles()).toEqual([...LABS_TOP, 'Memory', 'Memory notices', 'Heap snapshot', 'Agents can read the profiler', ...tools])
-    for (const name of PROFILER_TOOL_NAMES) {
-      expect(toggle(PROFILER_TOOL_LABELS[name].label)!.getAttribute('aria-checked')).toBe(name === 'profiler_heap_summary' ? 'false' : 'true')
-      // What a tool is for is in its tooltip.
-      expect(host.querySelector(`[title="${PROFILER_TOOL_LABELS[name].detail}"]`)).not.toBeNull()
-    }
-    act(() => toggle(PROFILER_TOOL_LABELS.profiler_watch.label)!.click())
-    expect(store.get().experimental.profiler.tools.profiler_watch).toBe(false)
-    expect(store.get().experimental.profiler.tools.profiler_overview).toBe(true)
 
     // Notices keep their switch where earlier builds kept it.
     act(() => toggle('Memory notices')!.click())
     expect(store.get().notifications.memoryNotices).toBe(false)
 
-    // Off hides everything again and keeps the choices below it.
+    // Off hides everything again.
     act(() => toggle('Profiler')!.click())
     expect(titles()).toEqual(LABS_TOP)
     expect(host.querySelector('details.settings-advanced')).toBeNull()
-    expect(store.get().experimental.profiler).toMatchObject({ enabled: false, agentAccess: true, tools: { profiler_watch: false } })
+    expect(store.get().experimental.profiler).toEqual({ enabled: false })
   })
 
   it('Performance is off at first, says what it does, and stores the 2D hybrid bot faces choice', () => {
@@ -146,23 +131,20 @@ describe('Settings → Labs', () => {
     expect(store.get().experimental.plusLegacy).toBe(true)
   })
 
-  it('asks before writing a heap snapshot', async () => {
+  it('writes a heap snapshot in one click', async () => {
     store.set({ experimental: { ...store.get().experimental, profiler: { ...store.get().experimental.profiler, enabled: true } } })
     show()
     const heapSnapshot = (window as unknown as { mousse: { diagnostics: { heapSnapshot: ReturnType<typeof vi.fn> } } }).mousse.diagnostics.heapSnapshot
     heapSnapshot.mockResolvedValue({ file: 'diagnostics/heap-snapshots/heap-1.heapsnapshot', mb: 70 })
     const row = () => host.querySelector('[data-settings-anchor="labs-heap-snapshot"]')!
     const button = (text: string) => Array.from(row().querySelectorAll('button')).find((b) => b.textContent === text)
-    act(() => button('Write…')!.click())
-    expect(heapSnapshot).not.toHaveBeenCalled()
-    expect(button('Write anyway')).toBeDefined()
-    await act(async () => { button('Write anyway')!.click() })
+    await act(async () => { button('Write')!.click() })
     expect(heapSnapshot).toHaveBeenCalledTimes(1)
   })
 
   it('the settings search finds Mousse ID (legacy) and the profiler on Labs, and the rows under the profiler once it is on', () => {
     const labs = SETTINGS_SEARCH_INDEX.filter((entry) => entry.section === 'labs')
-    expect(labs.map((entry) => entry.anchor)).toEqual(['labs-plus-legacy', 'labs-hybrid-bot-faces', 'labs-sidebar-animations', 'labs-new-chat-animations', 'labs-shimmer-animations', 'labs-profiler', 'labs-profiler-memory', 'labs-memory-notices', 'labs-heap-snapshot', 'labs-profiler-agents'])
+    expect(labs.map((entry) => entry.anchor)).toEqual(['labs-plus-legacy', 'labs-hybrid-bot-faces', 'labs-sidebar-animations', 'labs-new-chat-animations', 'labs-shimmer-animations', 'labs-profiler', 'labs-profiler-memory', 'labs-memory-notices', 'labs-heap-snapshot'])
     for (const entry of labs.slice(0, 6)) expect(entry.needs).toBeUndefined()
     for (const entry of labs.slice(6)) expect(entry.needs?.anchor).toBe('labs-profiler')
     expect(SETTINGS_SEARCH_INDEX.some((entry) => entry.anchor.startsWith('general-memory'))).toBe(false)

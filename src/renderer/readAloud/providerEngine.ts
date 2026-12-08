@@ -1,8 +1,8 @@
 import { PROVIDER_TTS_MAX_CHARS, type ProviderSpeechResult } from '../../shared/readAloud'
-import type { SpeakOptions } from './playback'
+import { playClipStream, type SpeakOptions } from './playback'
 import { createLevelMeter } from '../speech/audioLevels'
 import { spokenShortFormsIfEnglish } from './shortForms'
-import { splitSpeechChunks } from './speechText'
+import { splitSpeechChunks, type SpeechPiece } from './speechText'
 
 export type { SpeakOptions } from './playback'
 
@@ -24,7 +24,8 @@ function playAudio(
     audio.preservesPitch = true
     audio.playbackRate = speed()
     // The element plays through the level meter, so the wave follows what is heard.
-    output.context.createMediaElementSource(audio).connect(output.node)
+    const source = output.context.createMediaElementSource(audio)
+    source.connect(output.node)
     let unsubscribe = (): void => undefined
     const finish = (error?: Error): void => {
       unsubscribe()
@@ -35,6 +36,7 @@ function playAudio(
       audio.removeAttribute('src')
       audio.load()
       URL.revokeObjectURL(url)
+      source.disconnect()
       if (error) reject(error)
       else resolve()
     }
@@ -112,13 +114,29 @@ export function speakWithProvider(
 ): Promise<void> {
   return playChunks(
     splitSpeechChunks(spokenShortFormsIfEnglish(text), PROVIDER_TTS_MAX_CHARS),
-    (chunk) =>
-      window.mousse.readAloud.synthesizeWithProvider({
-        providerId,
-        modelId,
-        text: chunk,
-        voice: options.voice
-      }),
+    providerVoice(providerId, modelId, options.voice),
     options
   )
+}
+
+function providerVoice(providerId: string, modelId: string, voice: string | undefined): Synthesize {
+  return (text) => window.mousse.readAloud.synthesizeWithProvider({ providerId, modelId, text, voice })
+}
+
+export function speakWithProviderStream(
+  providerId: string,
+  modelId: string,
+  pieces: AsyncIterable<SpeechPiece>,
+  options: SpeakOptions
+): Promise<void> {
+  const synthesize = providerVoice(providerId, modelId, options.voice)
+  return playClipStream(options, async (queueClip, signal) => {
+    for await (const { text } of pieces) {
+      for (const chunk of splitSpeechChunks(spokenShortFormsIfEnglish(text), PROVIDER_TTS_MAX_CHARS)) {
+        if (signal.aborted) return
+        const clip = await synthesize(chunk)
+        await queueClip((output) => playAudio(clip, { ...options, signal }, output, output.onStart))
+      }
+    }
+  })
 }

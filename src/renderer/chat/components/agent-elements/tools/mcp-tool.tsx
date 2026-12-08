@@ -4,7 +4,7 @@ import { getToolStatus, areToolPropsEqual } from "../utils/format-tool";
 import type { McpToolInfo } from "./tool-registry";
 import { Wrench } from "../../../../lib/icons";
 import { ToolRowBase } from "./tool-row-base";
-import { mousseToolLabels, mousseToolOf } from "./mousse-tools";
+import { cuaPresentation, mousseToolLabels, mousseToolOf, mousseToolSubject, webSearchSites } from "./mousse-tools";
 import { MousseToolIcon } from "./mousse-tool-icon";
 import { codeHighlighter } from "../code-highlighter";
 import { codeOnlyComponents } from "../code-block";
@@ -159,6 +159,14 @@ export function unwrapMcpOutput(output: any): any {
   return output;
 }
 
+/** Text as a fenced code block (JSON when it reads as JSON), or null when there is nothing to show. */
+function fenced(text: string | null): string | null {
+  const trimmed = text?.trim();
+  if (!text || !trimmed) return null;
+  const language = trimmed.startsWith("{") || trimmed.startsWith("[") ? "json" : "text";
+  return `\`\`\`${language}\n${text}\n\`\`\``;
+}
+
 function formatOutputForDisplay(output: any): string {
   const unwrapped = unwrapMcpOutput(output);
   if (typeof unwrapped === "string") {
@@ -179,11 +187,19 @@ export const McpTool = memo(function McpTool({
   const { isPending, isInterrupted, isError } = getToolStatus(part, chatStatus);
   const failed = isError && !isPending;
 
+  // A computer use call, whatever runtime made it: what it did in words, one detail, and only what its allowlist keeps
+  // of its arguments and result (a row saved before that existed included).
+  const cua = useMemo(
+    () => cuaPresentation(part),
+    [part.type, part.input, part.output, part.state, part.useToolTarget],
+  );
+
   // Mousse's own tools: its logo and what the call does, in words ("Creating a thread in Mousse").
+  const mousseTool = mousseToolOf(part.type);
   const mousse = useMemo(() => {
-    const tool = mousseToolOf(part.type);
-    return tool ? mousseToolLabels(tool) : null;
-  }, [part.type]);
+    if (cua) return cua.labels;
+    return mousseTool ? mousseToolLabels(mousseTool, part.input) : null;
+  }, [cua, mousseTool, part.input]);
 
   const title = useMemo(() => {
     if (mousse) return isPending ? mousse.running : failed ? mousse.failed : mousse.done;
@@ -195,25 +211,31 @@ export const McpTool = memo(function McpTool({
   }, [mousse, part.state, isPending, failed, mcpInfo]);
 
   const subtitle = useMemo(() => {
+    if (cua) return cua.detail ?? "";
     if (part.state === "input-streaming") return "";
-    return formatMcpArgs(part.input);
-  }, [part.input, part.state]);
+    // A Mousse tool names what it works on (a query, a URL, a title), not its arguments' keys; one whose arguments
+    // name nothing readable (only an id) shows them as any tool's.
+    return (mousseTool ? mousseToolSubject(mousseTool, part.input) : undefined) ?? formatMcpArgs(part.input);
+  }, [cua, mousseTool, part.input, part.state]);
+
+  // A web search lists the sites it found, not the text it returned.
+  const sites = useMemo(
+    () => (mousseTool === "web_search" && !isError ? webSearchSites(part.output) : []),
+    [mousseTool, isError, part.output],
+  );
 
   const displayOutput = useMemo(() => {
-    if (!part.output) return null;
-    return formatOutputForDisplay(part.output);
-  }, [part.output]);
+    const output = cua ? cua.output : part.output;
+    if (!output || sites.length > 0) return null;
+    return formatOutputForDisplay(output);
+  }, [cua, part.output, sites]);
 
-  const codeBlock = useMemo(() => {
-    if (!displayOutput) return null;
-    const trimmed = displayOutput.trim();
-    if (!trimmed) return null;
-    const language =
-      trimmed.startsWith("{") || trimmed.startsWith("[") ? "json" : "text";
-    return `\`\`\`${language}\n${displayOutput}\n\`\`\``;
-  }, [displayOutput]);
+  const codeBlock = useMemo(() => fenced(displayOutput), [displayOutput]);
 
-  const hasExpandableContent = !!codeBlock && !isPending;
+  // A computer use row shows what it ran as well as what came of it.
+  const inputBlock = useMemo(() => (cua?.input ? fenced(JSON.stringify(cua.input, null, 2)) : null), [cua]);
+
+  const hasExpandableContent = (!!codeBlock || !!inputBlock || sites.length > 0) && !isPending;
 
   if (isInterrupted) {
     return (
@@ -236,9 +258,27 @@ export const McpTool = memo(function McpTool({
         expandable={hasExpandableContent}
         defaultOpen={defaultOpen}
       >
+        {inputBlock && (
+          <div className="an-markdown an-tool-quiet-output text-[14px]" aria-label="Input">
+            <Streamdown plugins={{ code: codeHighlighter }} controls={{ code: false }} components={codeOnlyComponents}>
+              {inputBlock}
+            </Streamdown>
+          </div>
+        )}
+        {sites.length > 0 && (
+          // The same plain list a code search's results use: each site's title, and where it is.
+          <ul className="an-search-results flex flex-col gap-1 p-1 rounded-md bg-an-tool-background max-h-[200px] overflow-y-auto" aria-label="Sites">
+            {sites.map((site) => (
+              <li key={site.url} className="flex items-center gap-2 px-2 py-1 min-w-0" title={site.url}>
+                <span className="text-base text-foreground/90 truncate flex-1 min-w-0">{site.title}</span>
+                <span className="text-sm text-muted-foreground shrink-0 whitespace-nowrap">{site.host}</span>
+              </li>
+            ))}
+          </ul>
+        )}
         {codeBlock && (
           // The output in the same plain block as a command's: no header bar, no border.
-          <div className="an-markdown an-tool-quiet-output text-[14px]">
+          <div className="an-markdown an-tool-quiet-output text-[14px]" aria-label={inputBlock ? "Output" : undefined}>
             <Streamdown plugins={{ code: codeHighlighter }} controls={{ code: false }} components={codeOnlyComponents}>
               {codeBlock}
             </Streamdown>

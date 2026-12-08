@@ -12,8 +12,10 @@
   max-width: 480px;
   min-height: 0;
   --threads-sidebar-row-height: 32px;
-  /* The extra height of a Projects tree thread row for its branch line under the title. */
+  /* The lower line and its gap also set the title-aligned gutter and actions. */
   --threads-sidebar-sub-line: 14px;
+  --threads-sidebar-line-gap: 0px;
+  --threads-sidebar-title-offset: calc((var(--threads-sidebar-sub-line) + var(--threads-sidebar-line-gap)) / 2);
   /* Extra space between the last pinned thread and the first regular thread. */
   --threads-sidebar-pinned-gap: 8px;
   container-type: inline-size;
@@ -186,7 +188,7 @@
   flex-grow: 1;
 }
 
-.threads-sidebar-section-settled.collapsed {
+.threads-sidebar-section-archived.collapsed {
   margin-bottom: 4px;
 }
 
@@ -244,7 +246,7 @@
   color: var(--text-primary);
 }
 
-.threads-sidebar-section-settled {
+.threads-sidebar-section-archived {
   margin-top: 12px;
 }
 
@@ -331,7 +333,7 @@
 }
 
 .threads-sidebar-project-icon,
-.threads-sidebar-settled-icon {
+.threads-sidebar-archived-icon {
   flex-shrink: 0;
   color: var(--text-secondary);
 }
@@ -345,19 +347,26 @@
   white-space: nowrap;
 }
 
-/* A title taken from the first message while the title model works: dimmed until the model's title
-   replaces it, which then fades in to full strength. */
 .threads-sidebar-thread-name {
+  font-size: 13px;
+}
+
+/* A title taken from the first message while the title model works: softly swept by the shared Soft Tide
+   shimmer (.an-text-shimmer) until the model's title replaces it, or dimmed when shimmer motion is off. */
+.threads-sidebar-thread-name,
+.threads-sidebar-card-title-text {
   transition: opacity 0.25s ease;
 }
 
-.threads-sidebar-thread-name.provisional {
+:is(.threads-sidebar-thread-name, .threads-sidebar-card-title-text).provisional:not(.an-text-shimmer--active) {
   opacity: 0.5;
 }
 
 /* No bottom margin: it sits inside the Collapse, so it would add to the project's own 8px instead of
    merging with it (polish.css and compact-shell.css follow the same rule). */
 .threads-sidebar-children {
+  /* How far a project's threads are indented: their rows reach back across it (the gap holds each row's status). */
+  --threads-sidebar-tree-indent: 24px;
   margin: 2px 0 0 17px;
   padding-left: 7px;
 }
@@ -386,9 +395,11 @@
   height: var(--threads-sidebar-row-height);
 }
 
-/* A tree row has two lines: the title across the row's full width, and the thread's branch under it, compact. */
+/* A tree row has two lines: the title across the row's full width, and the thread's branch under it, compact. One
+   with nothing of its own for the second line has one (below). */
 .threads-sidebar-thread:not(.threads-sidebar-card) {
-  height: calc(var(--threads-sidebar-row-height) + var(--threads-sidebar-sub-line));
+  /* Leave 4px more breathing room above and below the two lines. */
+  height: calc(var(--threads-sidebar-row-height) + var(--threads-sidebar-sub-line) + var(--threads-sidebar-line-gap) + 7px);
 }
 
 .threads-sidebar-thread-container {
@@ -397,17 +408,26 @@
   --thread-actions-room: 76px;
 }
 
-/* A tree row is a two-line grid: the title, then its status or age; under them the branch line across the row's full
-   width. The title's wrapper lends its two lines to the grid. At rest the title runs up to the status; on hover the
-   actions take the status's place and its column widens to their width, so the title ends before them. A card keeps
-   its actions over the age line, clear of the title. */
+/* A tree row reaches back across its group's indent: its status (or draft) sits in that gap, under the project's icon
+   and inside the row's highlight, so the title has the row's whole first line. */
+.threads-sidebar-children > .threads-sidebar-thread-list {
+  margin-left: calc(-1 * var(--threads-sidebar-tree-indent));
+}
+
+/* A tree row is a grid: the title across the first line, and under it the computer, branch, pull requests, time and
+   model (ThreadBranchLine). A thread with none of the first three (no Git, no other computer, no pull request) is one
+   line: its time and model end the title's line. On hover the actions sit at the end of the title's line, so the
+   title ends before them; on a one-line row the time and model give way to them. A card keeps its actions over its
+   top line, clear of the title. */
 .threads-sidebar-thread-container > .threads-sidebar-thread:not(.threads-sidebar-card) {
+  --thread-actions-clear: calc(var(--thread-actions-room) - var(--ui-row-x, 9px) - 6px);
   position: relative;
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
-  grid-template-rows: 18px 14px;
+  grid-template-rows: 18px var(--threads-sidebar-sub-line);
   align-content: center;
-  gap: 1px 6px;
+  gap: var(--threads-sidebar-line-gap) 6px;
+  padding-left: calc(var(--ui-row-x, 9px) + var(--threads-sidebar-tree-indent, 0px));
   padding-right: var(--ui-row-x, 9px);
 }
 
@@ -416,40 +436,83 @@
 }
 
 .threads-sidebar-thread:not(.threads-sidebar-card) .threads-sidebar-thread-line {
-  grid-area: 1 / 1;
+  grid-area: 1 / 1 / 2 / -1;
 }
 
 .threads-sidebar-thread:not(.threads-sidebar-card) .threads-sidebar-thread-sub {
   grid-area: 2 / 1 / 3 / -1;
 }
 
-.threads-sidebar-thread-container > .threads-sidebar-thread:not(.threads-sidebar-card) > .threads-sidebar-thread-trailing {
+.threads-sidebar-thread-container > .threads-sidebar-thread:not(.threads-sidebar-card):has(> .threads-sidebar-thread-text > .threads-sidebar-thread-sub[data-single]) {
+  height: var(--threads-sidebar-row-height);
+  grid-template-rows: 18px;
+}
+
+.threads-sidebar-thread:not(.threads-sidebar-card) .threads-sidebar-thread-line:has(+ .threads-sidebar-thread-sub[data-single]) {
+  grid-area: 1 / 1;
+}
+
+.threads-sidebar-thread:not(.threads-sidebar-card) .threads-sidebar-thread-sub[data-single] {
   grid-area: 1 / 2;
   justify-content: flex-end;
-  margin-left: 0;
   transition: opacity 0.15s;
 }
 
-.threads-sidebar:not(.menu-open) .threads-sidebar-thread-container:has(> .threads-sidebar-thread-actions):is(:hover, :has(:focus-visible)) > .threads-sidebar-thread:not(.threads-sidebar-card) > .threads-sidebar-thread-trailing,
-.threads-sidebar-thread-container:has(> .threads-sidebar-thread-actions [aria-expanded='true']) > .threads-sidebar-thread:not(.threads-sidebar-card) > .threads-sidebar-thread-trailing {
-  min-width: calc(var(--thread-actions-room) - var(--ui-row-x, 9px) - 6px);
+/* The gap's mark, centred on the title's line and under the project's 16px folder icon (which starts at the row inset). */
+.threads-sidebar-thread-gutter {
+  position: absolute;
+  top: calc(50% - var(--threads-sidebar-title-offset) - 9px);
+  left: calc(var(--ui-row-x, 9px) + 8px - var(--threads-sidebar-tree-indent, 24px) / 2);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--threads-sidebar-tree-indent, 24px);
+  height: 18px;
+  pointer-events: none;
 }
 
-.threads-sidebar-thread-trailing :is(.threads-sidebar-card-status, .threads-sidebar-card-age) {
-  font-size: 11px;
+.threads-sidebar-thread:has(> .threads-sidebar-thread-text > .threads-sidebar-thread-sub[data-single]) > .threads-sidebar-thread-gutter {
+  top: calc(50% - 9px);
+}
+
+.threads-sidebar-thread-gutter:empty {
+  display: none;
+}
+
+.threads-sidebar-thread-gutter :is(.threads-sidebar-status-icon, .threads-sidebar-status-spinner) {
+  margin: 0;
+}
+
+/* On hover the title's line gives its end to the actions: the second column widens to them and the title keeps to the
+   first. A one-line row's time and model, in that column, give way to them. */
+.threads-sidebar:not(.menu-open) .threads-sidebar-thread-container:has(> .threads-sidebar-thread-actions):is(:hover, :has(:focus-visible)) > .threads-sidebar-thread:not(.threads-sidebar-card),
+.threads-sidebar-thread-container:has(> .threads-sidebar-thread-actions [aria-expanded='true']) > .threads-sidebar-thread:not(.threads-sidebar-card) {
+  grid-template-columns: minmax(0, 1fr) var(--thread-actions-clear);
+}
+
+.threads-sidebar:not(.menu-open) .threads-sidebar-thread-container:has(> .threads-sidebar-thread-actions):is(:hover, :has(:focus-visible)) > .threads-sidebar-thread:not(.threads-sidebar-card) > .threads-sidebar-thread-text > .threads-sidebar-thread-line,
+.threads-sidebar-thread-container:has(> .threads-sidebar-thread-actions [aria-expanded='true']) > .threads-sidebar-thread:not(.threads-sidebar-card) > .threads-sidebar-thread-text > .threads-sidebar-thread-line {
+  grid-column: 1;
+}
+
+.threads-sidebar:not(.menu-open) .threads-sidebar-thread-container:has(> .threads-sidebar-thread-actions):is(:hover, :has(:focus-visible)) > .threads-sidebar-thread:not(.threads-sidebar-card) > .threads-sidebar-thread-text > .threads-sidebar-thread-sub[data-single],
+.threads-sidebar-thread-container:has(> .threads-sidebar-thread-actions [aria-expanded='true']) > .threads-sidebar-thread:not(.threads-sidebar-card) > .threads-sidebar-thread-text > .threads-sidebar-thread-sub[data-single] {
+  opacity: 0;
+}
+
+.threads-sidebar-thread-sub :is(.threads-sidebar-card-status, .threads-sidebar-card-age) {
+  margin-left: 0;
+  font-size: 10.5px;
   line-height: 14px;
 }
 
-/* The actions sit on the title line: the middle of the row's upper half. */
+/* The actions sit on the title line: the middle of a two-line row's upper half, the middle of a one-line row. */
 .threads-sidebar-thread-container:not(:has(> .threads-sidebar-card)) > .threads-sidebar-thread-actions {
-  top: calc(50% - 7.5px);
+  top: calc(50% - var(--threads-sidebar-title-offset));
 }
 
-/* The marks give way to the hover actions. A row without actions (a chat not sent yet, a send the service has not
-   made yet) keeps them. */
-.threads-sidebar:not(.menu-open) .threads-sidebar-thread-container:has(> .threads-sidebar-thread-actions):is(:hover, :has(:focus-visible)) > .threads-sidebar-thread > .threads-sidebar-thread-trailing,
-.threads-sidebar-thread-container:has(> .threads-sidebar-thread-actions [aria-expanded='true']) > .threads-sidebar-thread > .threads-sidebar-thread-trailing {
-  opacity: 0;
+.threads-sidebar-thread-container:has(> .threads-sidebar-thread > .threads-sidebar-thread-text > .threads-sidebar-thread-sub[data-single]) > .threads-sidebar-thread-actions {
+  top: 50%;
 }
 
 .threads-sidebar-thread-actions {
@@ -500,14 +563,21 @@
   color: var(--text-primary);
 }
 
+/* A group shows its first 5 threads; the rest fold away until Show more. Rows differ in height (one line or two), so
+   each folded row shrinks to nothing itself rather than the list being cut at a height. */
 .threads-sidebar-thread-list {
-  max-height: calc((var(--threads-sidebar-row-height) + var(--threads-sidebar-sub-line)) * 5 + var(--threads-sidebar-pinned-gap) * var(--project-pinned-gap-shown, 0));
-  overflow: hidden;
-  transition: max-height calc(350ms * var(--ui-motion-scale)) cubic-bezier(0.22, 1, 0.36, 1);
+  interpolate-size: allow-keywords;
 }
 
-.threads-sidebar-thread-list.expanded {
-  max-height: calc((var(--threads-sidebar-row-height) + var(--threads-sidebar-sub-line)) * var(--project-thread-count, 5) + var(--threads-sidebar-pinned-gap) * var(--project-pinned-gap, 0));
+.threads-sidebar-thread-list > .threads-sidebar-thread-container[data-clipped] {
+  transition: height calc(350ms * var(--ui-motion-scale)) cubic-bezier(0.22, 1, 0.36, 1), opacity calc(200ms * var(--ui-motion-scale)) ease;
+}
+
+.threads-sidebar-thread-list:not(.expanded) > .threads-sidebar-thread-container[data-clipped] {
+  height: 0;
+  margin-top: 0;
+  overflow: hidden;
+  opacity: 0;
 }
 
 .threads-sidebar-thread-root {
@@ -530,7 +600,7 @@
   align-items: start;
   height: auto;
   min-height: 0;
-  padding: 8px 8px 9px;
+  padding: 6px 8px 7px;
   gap: 8px;
   border-radius: 10px;
 }
@@ -593,6 +663,10 @@ html[data-theme='high-contrast'] .threads-sidebar-thread.threads-sidebar-card.pr
   color: var(--text-secondary);
 }
 
+/* Its project's folder is gone: the warning mark, and the project's name dimmed, as on the project's row. */
+.threads-sidebar-card-mark.threads-sidebar-card-mark-missing { color: var(--warning); }
+.threads-sidebar-card-project[data-folder-missing] { opacity: 0.55; }
+
 .threads-sidebar-card-body {
   display: flex;
   flex-direction: column;
@@ -607,8 +681,12 @@ html[data-theme='high-contrast'] .threads-sidebar-thread.threads-sidebar-card.pr
   gap: 6px;
   min-width: 0;
   color: var(--text-secondary);
-  font-size: 11px;
+  font-size: 10.5px;
   line-height: 1.3;
+}
+
+.threads-sidebar-card-sub {
+  font-size: 11.5px;
 }
 
 /* The first line is a little taller than the text, so the project's icon fits. */
@@ -639,22 +717,43 @@ html[data-theme='high-contrast'] .threads-sidebar-thread.threads-sidebar-card.pr
   color: var(--text-secondary);
 }
 
-/* A project row's state: the worst of its threads above finished as a dot, and while it is closed how many need
-   the person. */
-.threads-sidebar-project-status {
+/* A closed project row's state, the worst of its threads above finished, in the chevron's slot (centred where the
+   chevron sits): a spinner, how many need the person, or a pause mark. The chevron takes the slot back whenever it
+   shows. */
+.threads-sidebar-project-mark {
+  position: absolute;
+  top: 50%;
+  left: 0;
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  flex-shrink: 0;
+  justify-content: center;
+  min-width: 12px;
   font-size: 11.5px;
-  font-weight: 600;
+  font-weight: 650;
   font-variant-numeric: tabular-nums;
   line-height: 1;
+  pointer-events: none;
+  transform: translate(-50%, -50%);
+}
+
+.threads-sidebar-project-row:hover .threads-sidebar-project-mark,
+.threads-sidebar-project-toggle:focus-visible .threads-sidebar-project-mark {
+  visibility: hidden;
+}
+
+.threads-sidebar.menu-open .threads-sidebar-project-row:not([data-menu-open]) .threads-sidebar-project-mark {
+  visibility: visible;
 }
 
 .threads-sidebar-project-status--needs-me { color: var(--status-input); }
 .threads-sidebar-project-status--working { color: var(--status-running); }
 .threads-sidebar-project-status--paused { color: var(--warning); }
+
+/* A project whose folder is gone: a warning mark in place of its icon, its name, computer and threads dimmed. */
+.app .threads-sidebar-project[data-folder-missing] .threads-sidebar-project-icon.threads-sidebar-project-missing { color: var(--warning); }
+.threads-sidebar-project[data-folder-missing] .threads-sidebar-project-name,
+.threads-sidebar-project[data-folder-missing] .threads-sidebar-project-computer,
+.threads-sidebar-project[data-folder-missing] > .threads-sidebar-children { opacity: 0.55; }
 
 .threads-sidebar-status-dot {
   width: 7px;
@@ -663,21 +762,56 @@ html[data-theme='high-contrast'] .threads-sidebar-thread.threads-sidebar-card.pr
   background: currentColor;
 }
 
-.threads-sidebar-project-status--working .threads-sidebar-status-dot {
-  animation: threads-sidebar-dot-pulse 1.6s steps(12, jump-none) infinite;
-}
-
-@keyframes threads-sidebar-dot-pulse {
-  50% { opacity: 0.35; }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .threads-sidebar-project-status--working .threads-sidebar-status-dot { animation: none; }
-}
-
 /* Threads that wait for the person, from every project, above the list. */
 .threads-sidebar-needs-me {
   margin-bottom: 8px;
+}
+
+/* "Group by status": the threads at work, folded under the list. Its heading reads like "Needs me", and its chevron
+   turns down while it is open, like Archived's. It sits outside the list's scroll, pinned above Archived: its auto
+   top margin keeps it at the bottom of the pane when the list is short, and the list above gives up the room when
+   it is long. Open, it takes up to 35vh and only its rows scroll, so its heading stays in view. */
+.threads-sidebar-working {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  max-height: 35vh;
+  margin-top: auto;
+  padding-top: 4px;
+}
+
+.threads-sidebar-working + .threads-sidebar-footer {
+  margin-top: 0;
+}
+
+.threads-sidebar-working-scroll {
+  flex: 0 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.threads-sidebar-working-scroll:has(> .ui-collapse[data-motion]) {
+  overflow-y: hidden;
+}
+
+.threads-sidebar-working .threads-sidebar-heading-toggle {
+  flex: 1;
+  min-width: 0;
+}
+
+.threads-sidebar-working-chevron {
+  flex-shrink: 0;
+  margin-left: auto;
+  transition: transform 0.15s;
+}
+
+.threads-sidebar-working.expanded .threads-sidebar-working-chevron {
+  transform: rotate(90deg);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .threads-sidebar-working-chevron { transition: none; }
 }
 
 .threads-sidebar-card-status,
@@ -696,6 +830,23 @@ html[data-theme='high-contrast'] .threads-sidebar-thread.threads-sidebar-card.pr
 .threads-sidebar-card-status-paused { color: var(--warning); }
 .threads-sidebar-card-status-failed { color: var(--danger); }
 
+/* Not archived · npm test running: its agent's archive was kept. A long command is cut, never the row. */
+.threads-sidebar-card-status-kept {
+  flex-shrink: 1;
+  min-width: 0;
+  color: var(--warning);
+}
+
+.threads-sidebar-card-status-kept > svg {
+  flex-shrink: 0;
+}
+
+.threads-sidebar-card-status-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .threads-sidebar-card-title {
   display: block;
   overflow: hidden;
@@ -706,6 +857,10 @@ html[data-theme='high-contrast'] .threads-sidebar-thread.threads-sidebar-card.pr
   line-height: 1.35;
   white-space: nowrap;
   text-overflow: ellipsis;
+}
+
+.threads-sidebar-card .threads-sidebar-card-title {
+  font-size: 13px;
 }
 
 /* Pinned: a glyph after the project name, so a pinned card is as tall as any other. */
@@ -720,15 +875,16 @@ html[data-theme='high-contrast'] .threads-sidebar-thread.threads-sidebar-card.pr
   transform: none;
 }
 
-/* On a card the actions take the status's place: the status (and age) fades out as they fade in, over the same
+/* On a card the actions take the status and model logo's place: they fade out as the actions fade in, over the same
    150ms, and back when the pointer leaves. Archived cards too, which light their status on hover. */
 .threads-sidebar-card-status,
-.threads-sidebar-card-age {
+.threads-sidebar-card-age,
+.threads-sidebar-card-meta > .threads-sidebar-model-icon {
   transition: opacity 150ms ease;
 }
 
-.app .threads-sidebar:not(.menu-open) .threads-sidebar-thread-container:has(> .threads-sidebar-thread-actions):is(:hover, :has(:focus-visible)) > .threads-sidebar-thread.threads-sidebar-card :is(.threads-sidebar-card-status, .threads-sidebar-card-age),
-.app .threads-sidebar-thread-container:has(> .threads-sidebar-thread-actions [aria-expanded='true']) > .threads-sidebar-thread.threads-sidebar-card :is(.threads-sidebar-card-status, .threads-sidebar-card-age) {
+.app .threads-sidebar:not(.menu-open) .threads-sidebar-thread-container:has(> .threads-sidebar-thread-actions):is(:hover, :has(:focus-visible)) > .threads-sidebar-thread.threads-sidebar-card :is(.threads-sidebar-card-status, .threads-sidebar-card-age, .threads-sidebar-model-icon),
+.app .threads-sidebar-thread-container:has(> .threads-sidebar-thread-actions [aria-expanded='true']) > .threads-sidebar-thread.threads-sidebar-card :is(.threads-sidebar-card-status, .threads-sidebar-card-age, .threads-sidebar-model-icon) {
   opacity: 0;
 }
 
@@ -774,20 +930,21 @@ html[data-theme='high-contrast'] .threads-sidebar-thread.threads-sidebar-card.pr
   margin-top: var(--threads-sidebar-pinned-gap);
 }
 
-.threads-sidebar-settled-count {
+.threads-sidebar-archived-count {
   opacity: 0.7;
 }
 
-.threads-sidebar-settled-list {
+.threads-sidebar-archived-list {
   min-height: 0;
 }
 
 /* Archived rows sit back: their content is faded and grey, the project wash is off, and the row's background
    (hover, selected) is untouched. A row lights up in full colour while it is hovered, has keyboard focus or has
    its menu open. A status that needs the person (input, approval) keeps its colour. */
-.threads-sidebar-settled-list .threads-sidebar-thread.settled :is(
+.threads-sidebar-archived-list .threads-sidebar-thread.archived :is(
   .threads-sidebar-card-mark,
   .threads-sidebar-card-project,
+  .threads-sidebar-answered-tag,
   .threads-sidebar-card-pin,
   .threads-sidebar-card-status:not(.threads-sidebar-card-status-input),
   .threads-sidebar-card-age,
@@ -800,39 +957,41 @@ html[data-theme='high-contrast'] .threads-sidebar-thread.threads-sidebar-card.pr
   transition: opacity var(--ui-dur-fast, 120ms) ease-out, filter var(--ui-dur-fast, 120ms) ease-out;
 }
 
-.threads-sidebar-settled-list .threads-sidebar-thread.settled.project-tinted::after {
+.threads-sidebar-archived-list .threads-sidebar-thread.archived.project-tinted::after {
   opacity: 0;
   transition: opacity var(--ui-dur-fast, 120ms) ease-out;
 }
 
-.threads-sidebar:not(.menu-open) .threads-sidebar-settled-list .threads-sidebar-thread-container:hover > .threads-sidebar-thread.settled :is(
+.threads-sidebar:not(.menu-open) .threads-sidebar-archived-list .threads-sidebar-thread-container:hover > .threads-sidebar-thread.archived :is(
   .threads-sidebar-card-mark,
   .threads-sidebar-card-project,
+  .threads-sidebar-answered-tag,
   .threads-sidebar-card-status,
   .threads-sidebar-card-age,
   .threads-sidebar-card-title,
   .threads-sidebar-card-sub,
   .threads-sidebar-skeleton
 ),
-.threads-sidebar-settled-list .threads-sidebar-thread-container:is(:has(:focus-visible), [data-menu-open]) > .threads-sidebar-thread.settled :is(
+.threads-sidebar-archived-list .threads-sidebar-thread-container:is(:has(:focus-visible), [data-menu-open]) > .threads-sidebar-thread.archived :is(
   .threads-sidebar-card-mark,
   .threads-sidebar-card-project,
+  .threads-sidebar-answered-tag,
   .threads-sidebar-card-status,
   .threads-sidebar-card-age,
   .threads-sidebar-card-title,
   .threads-sidebar-card-sub,
   .threads-sidebar-skeleton
 ),
-.threads-sidebar:not(.menu-open) .threads-sidebar-settled-list .threads-sidebar-thread-container:hover > .threads-sidebar-thread.settled.project-tinted::after,
-.threads-sidebar-settled-list .threads-sidebar-thread-container:is(:has(:focus-visible), [data-menu-open]) > .threads-sidebar-thread.settled.project-tinted::after {
+.threads-sidebar:not(.menu-open) .threads-sidebar-archived-list .threads-sidebar-thread-container:hover > .threads-sidebar-thread.archived.project-tinted::after,
+.threads-sidebar-archived-list .threads-sidebar-thread-container:is(:has(:focus-visible), [data-menu-open]) > .threads-sidebar-thread.archived.project-tinted::after {
   opacity: 1;
   filter: none;
 }
 
 /* The pin glyph rests a little fainter than the text around it, lit or not. */
-.threads-sidebar-settled-list .threads-sidebar-thread.settled .threads-sidebar-card-meta > .threads-sidebar-card-pin { opacity: 0.47; }
-.threads-sidebar:not(.menu-open) .threads-sidebar-settled-list .threads-sidebar-thread-container:hover > .threads-sidebar-thread.settled .threads-sidebar-card-pin,
-.threads-sidebar-settled-list .threads-sidebar-thread-container:is(:has(:focus-visible), [data-menu-open]) > .threads-sidebar-thread.settled .threads-sidebar-card-pin {
+.threads-sidebar-archived-list .threads-sidebar-thread.archived .threads-sidebar-card-meta > .threads-sidebar-card-pin { opacity: 0.47; }
+.threads-sidebar:not(.menu-open) .threads-sidebar-archived-list .threads-sidebar-thread-container:hover > .threads-sidebar-thread.archived .threads-sidebar-card-pin,
+.threads-sidebar-archived-list .threads-sidebar-thread-container:is(:has(:focus-visible), [data-menu-open]) > .threads-sidebar-thread.archived .threads-sidebar-card-pin {
   opacity: 0.85;
   filter: none;
 }
@@ -878,21 +1037,13 @@ html[data-theme='high-contrast'] .threads-sidebar-thread.threads-sidebar-card.pr
   color: var(--danger);
 }
 
-.threads-sidebar-thread-trailing {
+/* A thread its agent asked to archive that stayed open: it still runs something. */
+.threads-sidebar-status-icon--kept {
   display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  flex-shrink: 0;
-  margin-left: auto;
+  color: var(--warning);
 }
 
-.threads-sidebar-thread-trailing .threads-sidebar-status-spinner,
-.threads-sidebar-thread-trailing .threads-sidebar-status-icon {
-  margin-left: 0;
-}
-
-/* A thread whose composer holds unsent text: a small pencil among the row's marks, in a muted accent. Like the
-   other marks it gives way to the hover actions. */
+/* A thread whose composer holds unsent text: a small pencil in the gap before its title, in a muted accent. */
 .threads-sidebar-draft-icon {
   display: inline-flex;
   flex-shrink: 0;
@@ -922,7 +1073,8 @@ html[data-theme='high-contrast'] .threads-sidebar-thread.threads-sidebar-card.pr
   white-space: nowrap;
 }
 
-/* A project's "New thread" is always there, faint at rest; its "…" shows on hover or focus. */
+/* A project's "New thread" is always there, faint at rest. Its "…" takes no room until hover or focus, so the row
+   leaves no empty gap for it; it then shows left of the computer badges, and they and New thread stay put. */
 .threads-sidebar-project-new-chat,
 .threads-sidebar-project-more {
   flex-shrink: 0;
@@ -933,15 +1085,14 @@ html[data-theme='high-contrast'] .threads-sidebar-thread.threads-sidebar-card.pr
   opacity: 0.55;
 }
 
-.threads-sidebar-project-more {
-  opacity: 0;
+.threads-sidebar-project-row:hover .threads-sidebar-project-new-chat,
+.threads-sidebar-project-row:focus-within .threads-sidebar-project-new-chat,
+.threads-sidebar-project-row.expanded.empty .threads-sidebar-project-new-chat {
+  opacity: 1;
 }
 
-.threads-sidebar-project-row:hover :is(.threads-sidebar-project-new-chat, .threads-sidebar-project-more),
-.threads-sidebar-project-row:focus-within :is(.threads-sidebar-project-new-chat, .threads-sidebar-project-more),
-.threads-sidebar-project-row.expanded.empty .threads-sidebar-project-new-chat,
-.threads-sidebar-project-more[aria-expanded="true"] {
-  opacity: 1;
+.threads-sidebar-project-row:not(:hover, :focus-within) > .threads-sidebar-project-more:not([aria-expanded="true"]) {
+  display: none;
 }
 
 /* While a menu is open, project rows under the pointer go back to rest, except the one whose "…" opened it. */
@@ -949,8 +1100,26 @@ html[data-theme='high-contrast'] .threads-sidebar-thread.threads-sidebar-card.pr
   opacity: 0.55;
 }
 
-.threads-sidebar.menu-open .threads-sidebar-project-row:not(:has([aria-expanded="true"])) :is(.threads-sidebar-project-more, .threads-sidebar-project-chevron) {
+.threads-sidebar.menu-open .threads-sidebar-project-row:not(:has([aria-expanded="true"])) > .threads-sidebar-project-more {
+  display: none;
+}
+
+.threads-sidebar.menu-open .threads-sidebar-project-row:not(:has([aria-expanded="true"])) .threads-sidebar-project-chevron {
   opacity: 0;
+}
+
+/* The computers that hold a project, between its "…" and New thread. */
+.threads-sidebar-project-computers {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 45%;
+  margin: 0 2px;
+}
+
+.threads-sidebar-project-computers:empty {
+  display: none;
 }
 
 .threads-sidebar-empty {
@@ -1021,6 +1190,12 @@ html[data-theme='high-contrast'] .threads-sidebar-thread.threads-sidebar-card.pr
   color: var(--text-secondary);
 }
 
+.threads-context-menu-separator {
+  height: 1px;
+  margin: 4px var(--ui-menu-row-x);
+  background: var(--ui-line);
+}
+
 .threads-context-menu-item {
   display: flex;
   align-items: center;
@@ -1045,6 +1220,16 @@ html[data-theme='high-contrast'] .threads-sidebar-thread.threads-sidebar-card.pr
 .threads-context-menu-item:focus-visible {
   outline: none;
   background: var(--ui-hover);
+}
+
+/* Greyed out, yet still reached by the arrow keys so its tooltip can say why. */
+html .threads-context-menu-item[aria-disabled='true'] {
+  opacity: 0.5;
+  cursor: default;
+}
+
+html .threads-context-menu-item[aria-disabled='true']:hover:not(:focus-visible) {
+  background: transparent;
 }
 
 /* "Git ›": its menu opens beside the row, or on the left when the window has no room on the right. */
@@ -1112,6 +1297,31 @@ html[data-theme='high-contrast'] .threads-sidebar-thread.threads-sidebar-card.pr
   flex-shrink: 0;
   color: var(--text-secondary);
   opacity: 0.75;
+}
+
+/* A thread answered as a bot: a quiet tag after its title, or after "No project" on a card. It takes at most half the
+   line, shortened past that, so a narrow row keeps some of its title. A translucent fill, so it reads on a hovered
+   or selected row too. */
+.threads-sidebar-answered-tag {
+  display: inline-block;
+  flex: none;
+  max-width: 50%;
+  height: 16px;
+  padding: 0 5px;
+  border-radius: 8px;
+  overflow: hidden;
+  font-size: 11px;
+  font-weight: 400;
+  line-height: 16px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-secondary);
+  background: color-mix(in srgb, var(--text-secondary) 12%, transparent);
+}
+
+/* The title stops at its text when a tag follows it, so the tag sits beside it rather than at the line's end. */
+.threads-sidebar-thread-name:has(+ .threads-sidebar-answered-tag) {
+  flex: 0 1 auto;
 }
 
 .threads-sidebar-skeleton {
@@ -1210,29 +1420,29 @@ html[data-theme='high-contrast'] .threads-sidebar-thread.threads-sidebar-card.pr
   margin-top: auto;
 }
 
-.threads-sidebar-footer > .threads-sidebar-section.threads-sidebar-section-settled {
+.threads-sidebar-footer > .threads-sidebar-section.threads-sidebar-section-archived {
   display: flex;
   flex-direction: column;
   flex: 0 1 auto;
   min-height: 0;
 }
 
-.threads-sidebar-settled-scroll {
+.threads-sidebar-archived-scroll {
   flex: 0 1 auto;
   min-height: 0;
   overflow-y: auto;
 }
 
 /* Archived opens and closes with the shared Collapse, like a project. While it moves, its rows are capped at the
-   room the footer shows under the heading (45vh less `--threads-sidebar-settled-head`, measured on each toggle), so
+   room the footer shows under the heading (45vh less `--threads-sidebar-archived-head`, measured on each toggle), so
    a long list's height and fade play over what is on screen instead of filling the footer in one frame. At rest
    nothing is capped and the list scrolls as above. */
-.threads-sidebar-settled-scroll:has(> .ui-collapse[data-motion]) {
+.threads-sidebar-archived-scroll:has(> .ui-collapse[data-motion]) {
   overflow-y: hidden;
 }
 
-.threads-sidebar-settled-scroll > .ui-collapse[data-motion] > .ui-collapse-clip > * {
-  max-height: calc(45vh - var(--threads-sidebar-settled-head, 48px));
+.threads-sidebar-archived-scroll > .ui-collapse[data-motion] > .ui-collapse-clip > * {
+  max-height: calc(45vh - var(--threads-sidebar-archived-head, 48px));
   overflow: hidden;
 }
 
@@ -1242,43 +1452,43 @@ html[data-theme='high-contrast'] .threads-sidebar-thread.threads-sidebar-card.pr
    them, not the clip inside it: mid-motion the grid row is only part of the box (an auto-height grid sizes
    itself by the fr fraction and the row by its square), so the row sits at the bottom of the box and the rows
    overflow it upward, right up to the heading. */
-.threads-sidebar-settled-scroll > .ui-collapse {
+.threads-sidebar-archived-scroll > .ui-collapse {
   align-content: end;
 }
 
-.threads-sidebar-settled-scroll > .ui-collapse > .ui-collapse-clip {
+.threads-sidebar-archived-scroll > .ui-collapse > .ui-collapse-clip {
   display: flex;
   flex-direction: column;
   justify-content: flex-end;
 }
 
-.threads-sidebar-settled-scroll > .ui-collapse > .ui-collapse-clip > * {
+.threads-sidebar-archived-scroll > .ui-collapse > .ui-collapse-clip > * {
   flex: none;
 }
 
-.threads-sidebar-settled-scroll > .ui-collapse[data-motion] {
+.threads-sidebar-archived-scroll > .ui-collapse[data-motion] {
   overflow: hidden;
 }
 
-.threads-sidebar-settled-scroll > .ui-collapse[data-motion] > .ui-collapse-clip {
+.threads-sidebar-archived-scroll > .ui-collapse[data-motion] > .ui-collapse-clip {
   overflow: visible;
 }
 
-.threads-sidebar-settled-scroll > .ui-collapse[data-motion='exit'] {
+.threads-sidebar-archived-scroll > .ui-collapse[data-motion='exit'] {
   mask-image: linear-gradient(to top, #000 calc(100% - 20px), transparent calc(100% - 4px));
 }
 
-.threads-sidebar-settled-scroll > .ui-collapse[data-motion='exit'] > .ui-collapse-clip {
+.threads-sidebar-archived-scroll > .ui-collapse[data-motion='exit'] > .ui-collapse-clip {
   mask-image: none;
 }
 
 /* The Archived heading is low emphasis: regular weight, secondary colour, icon and word centred on each other. */
-.app .threads-sidebar-section-settled .threads-sidebar-heading {
+.app .threads-sidebar-section-archived .threads-sidebar-heading {
   font-weight: 400;
   color: var(--text-secondary);
 }
 
-.app .threads-sidebar-section-settled .threads-sidebar-heading-toggle {
+.app .threads-sidebar-section-archived .threads-sidebar-heading-toggle {
   flex: 1;
   min-width: 0;
   align-items: center;
@@ -1286,31 +1496,31 @@ html[data-theme='high-contrast'] .threads-sidebar-thread.threads-sidebar-card.pr
 }
 
 /* The count and the chevron sit at the row's end; the chevron turns down while Archived is open, like a project's. */
-.threads-sidebar-settled-count {
+.threads-sidebar-archived-count {
   margin-left: auto;
   font-variant-numeric: tabular-nums;
 }
 
-.threads-sidebar-settled-chevron {
+.threads-sidebar-archived-chevron {
   flex-shrink: 0;
   margin-left: auto;
   color: var(--text-secondary);
   transition: transform 0.15s;
 }
 
-.threads-sidebar-settled-count + .threads-sidebar-settled-chevron {
+.threads-sidebar-archived-count + .threads-sidebar-archived-chevron {
   margin-left: 0;
 }
 
-.threads-sidebar-section-settled.expanded .threads-sidebar-settled-chevron {
+.threads-sidebar-section-archived.expanded .threads-sidebar-archived-chevron {
   transform: rotate(90deg);
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .threads-sidebar-settled-chevron { transition: none; }
+  .threads-sidebar-archived-chevron { transition: none; }
 }
 
-.app .threads-sidebar-section-settled .threads-sidebar-heading-toggle > svg {
+.app .threads-sidebar-section-archived .threads-sidebar-heading-toggle > svg {
   display: block;
 }
 
@@ -1382,22 +1592,14 @@ html[data-theme='high-contrast'] .threads-sidebar-thread.threads-sidebar-card.pr
   overflow-wrap: anywhere;
 }
 
-.archived-delete-error {
-  margin: 8px 0 0;
-  color: var(--danger);
-  font-size: 12px;
-  line-height: 1.4;
-  overflow-wrap: anywhere;
+/* Where a dragged project or thread will land. */
+.threads-sidebar-project.drop-before,
+.threads-sidebar-project.drop-after {
+  position: relative;
 }
 
-/* The "Remove project" confirmation: one line. */
-.threads-sidebar-remove-project {
-  margin: 0;
-  font-size: 13px;
-  color: var(--text-primary);
-}
-
-/* Where a row dragged in the Threads tab will land. */
+.threads-sidebar-project.drop-before::before,
+.threads-sidebar-project.drop-after::before,
 .threads-sidebar-thread-container.drop-before::before,
 .threads-sidebar-thread-container.drop-after::before {
   content: "";
@@ -1411,10 +1613,12 @@ html[data-theme='high-contrast'] .threads-sidebar-thread.threads-sidebar-card.pr
   z-index: 1;
 }
 
+.threads-sidebar-project.drop-before::before,
 .threads-sidebar-thread-container.drop-before::before {
   top: -2px;
 }
 
+.threads-sidebar-project.drop-after::before,
 .threads-sidebar-thread-container.drop-after::before {
   bottom: -2px;
 }
@@ -1463,9 +1667,19 @@ html[data-theme='high-contrast'] .threads-sidebar-thread.threads-sidebar-card.pr
 /* One opacity on the row's content; the selected and hover backgrounds of the row itself are untouched. A collapsed
    project's icon divides its own fade by the row's (project-icons.css), so the two do not stack. */
 :where(.threads-sidebar-tree[role='tree'], .threads-sidebar-feed-list) .threads-sidebar-thread-container:not(:has(:is(.threads-sidebar-status-icon--question, .threads-sidebar-card-status-input))) > .threads-sidebar-thread,
-:where(.threads-sidebar-tree[role='tree']) .threads-sidebar-project-row:not(:has(.threads-sidebar-project-status--needs-me)) > .threads-sidebar-project-toggle {
+:where(.threads-sidebar-tree[role='tree']) .threads-sidebar-project-row:not(:has(.threads-sidebar-project-status--needs-me, .threads-sidebar-project-status--working)) > .threads-sidebar-project-toggle {
   opacity: var(--sidebar-row-dim);
   --sidebar-icon-fade: var(--sidebar-row-dim);
+}
+
+:where(.threads-sidebar-tree[role='tree']) .threads-sidebar-project-row > .threads-sidebar-project-computers {
+  opacity: var(--sidebar-row-dim);
+}
+
+/* A closed project whose spinner turns fades its parts, as a turning thread row does (below), and the spinner
+   takes the fade as its own opacity. */
+:where(.threads-sidebar-tree[role='tree']) .threads-sidebar-project-status--working > * {
+  opacity: var(--sidebar-row-dim);
 }
 
 /* A row whose spinner turns (Turning, lib/turning.tsx) fades its parts instead of itself. An opacity on the row
@@ -1473,11 +1687,11 @@ html[data-theme='high-contrast'] .threads-sidebar-thread.threads-sidebar-card.pr
    frame of the turn: about four times the GPU work of the turn itself (measured on an M4). The parts do not overlap,
    so it looks the same; filter: opacity() keeps each part's own opacity, and the spinner takes the fade as its own
    opacity, which needs no offscreen pass. */
-:where(.threads-sidebar-tree[role='tree'], .threads-sidebar-feed-list) .threads-sidebar-thread-container:not(:has(:is(.threads-sidebar-status-icon--question, .threads-sidebar-card-status-input))) > .threads-sidebar-thread:has(> .threads-sidebar-thread-trailing > .turning) {
+:where(.threads-sidebar-tree[role='tree'], .threads-sidebar-feed-list) .threads-sidebar-thread-container:not(:has(:is(.threads-sidebar-status-icon--question, .threads-sidebar-card-status-input))) > .threads-sidebar-thread:has(> .threads-sidebar-thread-gutter > .turning) {
   opacity: 1;
 }
 
-:where(.threads-sidebar-tree[role='tree'], .threads-sidebar-feed-list) .threads-sidebar-thread-container > .threads-sidebar-thread:has(> .threads-sidebar-thread-trailing > .turning) > .threads-sidebar-thread-trailing > .turning {
+:where(.threads-sidebar-tree[role='tree'], .threads-sidebar-feed-list) .threads-sidebar-thread-container > .threads-sidebar-thread:has(> .threads-sidebar-thread-gutter > .turning) > .threads-sidebar-thread-gutter > .turning {
   opacity: var(--sidebar-row-dim);
 }
 
@@ -1485,33 +1699,33 @@ html[data-theme='high-contrast'] .threads-sidebar-thread.threads-sidebar-card.pr
    The row decides: a :has() on the row itself sets the fade, and the parts read it. A :has() on an ancestor whose
    subject is any child (`.row:has(…) > :not(…)`) makes Chromium restyle the whole window each time an element is
    added anywhere, which made opening a long thread restyle its transcript about six times. */
-:where(.threads-sidebar-tree[role='tree'], .threads-sidebar-feed-list) .threads-sidebar-thread-container > .threads-sidebar-thread:has(> .threads-sidebar-thread-trailing > .turning) {
+:where(.threads-sidebar-tree[role='tree'], .threads-sidebar-feed-list) .threads-sidebar-thread-container > .threads-sidebar-thread:has(> .threads-sidebar-thread-gutter > .turning) {
   --sidebar-turning-fade: opacity(var(--sidebar-row-dim));
 }
 
 :where(.threads-sidebar-tree[role='tree'], .threads-sidebar-feed-list) .threads-sidebar-thread-container:has(:is(.threads-sidebar-status-icon--question, .threads-sidebar-card-status-input)),
-:where(.threads-sidebar-tree[role='tree']) .threads-sidebar-project-row:has(.threads-sidebar-project-status--needs-me) {
+:where(.threads-sidebar-tree[role='tree']) .threads-sidebar-project-row:has(.threads-sidebar-project-status--needs-me, .threads-sidebar-project-status--working) {
   --sidebar-needs-fade: opacity(var(--sidebar-row-dim));
 }
 
 /* Faded when the row turns or needs the person. */
-:where(.threads-sidebar-tree[role='tree'], .threads-sidebar-feed-list) .threads-sidebar-thread-container > .threads-sidebar-thread:not(.threads-sidebar-card) > :not(.threads-sidebar-thread-trailing, .threads-sidebar-thread-text),
+:where(.threads-sidebar-tree[role='tree'], .threads-sidebar-feed-list) .threads-sidebar-thread-container > .threads-sidebar-thread:not(.threads-sidebar-card) > :not(.threads-sidebar-thread-gutter, .threads-sidebar-thread-text),
 :where(.threads-sidebar-tree[role='tree'], .threads-sidebar-feed-list) .threads-sidebar-thread-container > .threads-sidebar-thread:not(.threads-sidebar-card) > .threads-sidebar-thread-text > *,
-:where(.threads-sidebar-tree[role='tree'], .threads-sidebar-feed-list) .threads-sidebar-thread-container > .threads-sidebar-thread > .threads-sidebar-thread-trailing > :not(.turning, .threads-sidebar-status-icon--question) {
+:where(.threads-sidebar-tree[role='tree'], .threads-sidebar-feed-list) .threads-sidebar-thread-container > .threads-sidebar-thread > .threads-sidebar-thread-gutter > :not(.turning, .threads-sidebar-status-icon--question) {
   filter: var(--sidebar-turning-fade, var(--sidebar-needs-fade, none));
 }
 
 /* Faded only when the row turns. */
-:where(.threads-sidebar-tree[role='tree'], .threads-sidebar-feed-list) .threads-sidebar-thread-container > .threads-sidebar-thread > .threads-sidebar-thread-trailing > .threads-sidebar-status-icon--question {
+:where(.threads-sidebar-tree[role='tree'], .threads-sidebar-feed-list) .threads-sidebar-thread-container > .threads-sidebar-thread > .threads-sidebar-thread-gutter > .threads-sidebar-status-icon--question {
   filter: var(--sidebar-turning-fade, none);
 }
 
 /* Faded only when the row or project needs the person. */
-:where(.threads-sidebar-tree[role='tree'], .threads-sidebar-feed-list) .threads-sidebar-thread-container > .threads-sidebar-thread > .threads-sidebar-thread-trailing > .turning,
+:where(.threads-sidebar-tree[role='tree'], .threads-sidebar-feed-list) .threads-sidebar-thread-container > .threads-sidebar-thread > .threads-sidebar-thread-gutter > .turning,
 :where(.threads-sidebar-tree[role='tree'], .threads-sidebar-feed-list) .threads-sidebar-thread-container .threads-sidebar-card > :not(.threads-sidebar-card-body),
 :where(.threads-sidebar-tree[role='tree'], .threads-sidebar-feed-list) .threads-sidebar-thread-container .threads-sidebar-card-body > :not(.threads-sidebar-card-meta),
 :where(.threads-sidebar-tree[role='tree'], .threads-sidebar-feed-list) .threads-sidebar-thread-container .threads-sidebar-card-meta > :not(.threads-sidebar-card-status-input),
-:where(.threads-sidebar-tree[role='tree']) .threads-sidebar-project-row > .threads-sidebar-project-toggle > :not(.threads-sidebar-project-status--needs-me, .project-icon) {
+:where(.threads-sidebar-tree[role='tree']) .threads-sidebar-project-row > .threads-sidebar-project-toggle > :not(.threads-sidebar-project-status--needs-me, .threads-sidebar-project-status--working, .project-icon) {
   filter: var(--sidebar-needs-fade, none);
 }
 
@@ -1538,12 +1752,11 @@ html[data-theme='high-contrast'] .threads-sidebar-thread.threads-sidebar-card.pr
   gap: 6px;
   min-width: 0;
   color: var(--text-secondary);
-  font-size: 11px;
+  font-size: 11.5px;
   line-height: 14px;
 }
 
-/* The branch (or what stands in for it) takes the lower line's spare width; the pull requests and the model's logo
-   end it. */
+/* The computer and bots take the lower line's spare width; the pull requests and the model's logo end it. */
 .threads-sidebar-branch {
   display: flex;
   flex: 1;
@@ -1554,21 +1767,9 @@ html[data-theme='high-contrast'] .threads-sidebar-thread.threads-sidebar-card.pr
   opacity: 0.85;
 }
 
-.threads-sidebar-branch-name {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-/* The branch icon marks a thread on a worktree of its own. */
-.threads-sidebar-branch-icon {
-  flex-shrink: 0;
-  color: var(--accent);
-}
-
 .threads-sidebar-model-icon {
   display: inline-flex;
+  align-items: center;
   flex-shrink: 0;
   opacity: 0.9;
 }
@@ -1611,6 +1812,7 @@ html[data-theme='high-contrast'] .threads-sidebar-thread.threads-sidebar-card.pr
 }
 
 .threads-sidebar-hover-card-item > svg,
+.threads-sidebar-hover-card-item > .provider-icon-badged,
 .threads-sidebar-hover-card-item > [data-mousse='project-icon'] > svg {
   flex-shrink: 0;
   color: var(--text-secondary);
@@ -1639,14 +1841,215 @@ html[data-theme='high-contrast'] .threads-sidebar-thread.threads-sidebar-card.pr
   gap: 3px;
   flex-shrink: 0;
   color: var(--text-secondary);
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 500;
   font-variant-numeric: tabular-nums;
   line-height: 1;
 }
 
 /* A run of archived rows not drawn (ArchivedList): it holds their room, and is never the row the scroll keeps in place. */
-.threads-sidebar-settled-spacer {
+.threads-sidebar-archived-spacer {
   flex: none;
   overflow-anchor: none;
+}
+
+/* The bots engaging with a thread (ThreadBotFaces), right after its computer: 14px faces overlapping by 4px. Each face
+   cuts a 2px gap out of the one before it (a mask, so the gap shows the row's own background, hovered or selected).
+   A bot working there now is ringed in green; one that took part earlier is faded. They never shrink: the branch name
+   is what gives way. */
+.thread-bot-faces-sep {
+  flex-shrink: 0;
+  color: var(--text-secondary);
+}
+
+.thread-bot-faces {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+}
+
+.thread-bot-face {
+  position: relative;
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  overflow: hidden;
+  border-radius: 50%;
+  background: rgba(var(--surface-soft-rgb), 0.9);
+  color: var(--text-secondary);
+  opacity: 0.55;
+}
+
+.thread-bot-face + .thread-bot-face {
+  margin-left: -4px;
+}
+
+.thread-bot-face:has(+ .thread-bot-face) {
+  /* The next face's centre is 17px in (14 - 4 + 7); it keeps a 2px gap around its 7px radius. */
+  mask: radial-gradient(circle at 17px 50%, transparent 8.5px, #000 9px);
+}
+
+.thread-bot-face[data-working] {
+  opacity: 1;
+}
+
+.thread-bot-face[data-working]::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1.5px var(--success);
+  pointer-events: none;
+}
+
+.thread-bot-face > :first-child {
+  flex-shrink: 0;
+}
+
+.thread-bot-more {
+  font-size: 8px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+}
+
+/* The pop-up of a thread's pull request count (ThreadPullRequestPopover): a compact list, newest first. */
+.threads-sidebar-pr-count[data-open] {
+  color: var(--text-primary);
+}
+
+.threads-sidebar-pr-popover {
+  display: flex;
+  flex-direction: column;
+  width: 320px;
+  max-width: calc(100vw - 24px);
+  padding: 4px;
+  border: 1px solid var(--ui-line-strong);
+  border-radius: var(--ui-menu-radius, 10px);
+  background: var(--ui-raised, var(--floating-surface));
+  box-shadow: var(--ui-specular), var(--ui-menu-drop);
+  color: var(--text-primary);
+  font-size: 13px;
+  cursor: default;
+}
+
+.threads-sidebar-pr-popover-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px 4px;
+}
+
+.threads-sidebar-pr-popover-title {
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.threads-sidebar-pr-popover-counts {
+  color: var(--text-secondary);
+  font-size: 11.5px;
+}
+
+.threads-sidebar-pr-popover-list {
+  display: flex;
+  flex-direction: column;
+  max-height: 320px;
+  overflow-y: auto;
+}
+
+.threads-sidebar-pr-popover-repo {
+  padding: 8px 8px 2px;
+  color: var(--text-secondary);
+  font-size: 11px;
+}
+
+.threads-sidebar-pr-popover-line {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  width: 100%;
+  min-height: 0;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.threads-sidebar-pr-popover-line:hover,
+.threads-sidebar-pr-popover-line:focus-visible {
+  background: var(--ui-hover, var(--surface-soft));
+}
+
+.threads-sidebar-pr-popover-icon {
+  flex: none;
+  margin-top: 1px;
+  color: var(--ui-faint, var(--text-secondary));
+}
+
+.threads-sidebar-pr-popover-icon[data-state='open'] {
+  color: var(--success);
+}
+
+.threads-sidebar-pr-popover-icon[data-state='merged'] {
+  color: var(--accent);
+}
+
+.threads-sidebar-pr-popover-icon[data-state='closed'] {
+  color: var(--danger);
+}
+
+.threads-sidebar-pr-popover-body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.threads-sidebar-pr-popover-name {
+  overflow: hidden;
+  font-size: 12.5px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.threads-sidebar-pr-popover-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 8px;
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.threads-sidebar-pr-popover-meta [data-tone='passing'] {
+  color: var(--success);
+}
+
+.threads-sidebar-pr-popover-meta [data-tone='failing'] {
+  color: var(--danger);
+}
+
+.threads-sidebar-pr-popover-meta [data-tone='pending'] {
+  color: var(--warning);
+}
+
+.threads-sidebar-pr-popover-open {
+  flex: none;
+  margin-top: 2px;
+  color: var(--text-secondary);
+  opacity: 0;
+}
+
+.threads-sidebar-pr-popover-line:hover .threads-sidebar-pr-popover-open,
+.threads-sidebar-pr-popover-line:focus-visible .threads-sidebar-pr-popover-open {
+  opacity: 1;
 }

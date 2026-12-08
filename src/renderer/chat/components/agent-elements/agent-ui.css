@@ -188,19 +188,19 @@
   color: var(--an-shimmer-base, var(--an-foreground-muted));
 }
 
-/* The two shimmer colours: the label's resting colour and the band that sweeps it. A theme whose subtle and
-   muted text match (light) sets them itself (global.css). */
+/* The two shimmer colours: the label's resting colour and a wide angled foreground tide that sweeps it.
+   A theme whose subtle and muted text match (light) sets them itself (global.css). */
 .an-text-shimmer {
-  background-size: 250% 100%;
+  background-size: 300% 100%;
   background-clip: text;
   -webkit-background-clip: text;
   color: transparent;
   background-image: linear-gradient(
-    90deg,
+    100deg,
     var(--an-shimmer-base, var(--an-foreground-subtle, #a3a3a3)) 0%,
-    var(--an-shimmer-base, var(--an-foreground-subtle, #a3a3a3)) 40%,
+    var(--an-shimmer-base, var(--an-foreground-subtle, #a3a3a3)) 24%,
     var(--an-shimmer-peak, var(--an-foreground-muted, #737373)) 50%,
-    var(--an-shimmer-base, var(--an-foreground-subtle, #a3a3a3)) 60%,
+    var(--an-shimmer-base, var(--an-foreground-subtle, #a3a3a3)) 76%,
     var(--an-shimmer-base, var(--an-foreground-subtle, #a3a3a3)) 100%
   );
   background-repeat: no-repeat;
@@ -215,14 +215,18 @@
    costs what it costs in a bare Electron window (GPU about 7% active at its lowest clocks, 13 mW), against 4.5 mW
    stepped. The rule is enforced by tests/renderer/loopingIndicatorSteps.test.ts. */
 .an-text-shimmer--active {
-  animation: an-shimmer var(--an-shimmer-duration, 2s) steps(18) infinite;
+  animation: an-shimmer calc(var(--an-shimmer-duration, 2.1s) * var(--ui-motion-scale, 1)) steps(32, jump-none) infinite;
 }
 /* With motion off (Settings or the OS), the label rests in its own colour, as the icon beside it does. */
 [data-motion='off'] .an-text-shimmer--active {
+  color: var(--an-shimmer-base, var(--an-foreground-muted));
+  background-image: none;
   animation: none !important;
 }
 @media (prefers-reduced-motion: reduce) {
   .an-text-shimmer--active {
+    color: var(--an-shimmer-base, var(--an-foreground-muted));
+    background-image: none;
     animation: none !important;
   }
 }
@@ -593,7 +597,25 @@ html[data-theme='light'] .chat-user-bubble {
   font-style: normal;
 }
 
-/* Tables: no frame or header fill; a hairline under each row; the first and last columns flush. */
+/* Tables: no frame or header fill; a hairline between rows; the first and last columns flush. A table fits the
+   reply's width while its columns can wrap; a column holding long text keeps a readable width (an-md-td-long), and
+   past that the table scrolls sideways. The edge with more to see fades out through a mask (MarkdownTable sets
+   data-more-left/right), so the fade works over any background: a bubble, a wallpaper, a see-through window. */
+.an-markdown .an-md-table-wrap[data-more-right] {
+  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 32px), transparent);
+  mask-image: linear-gradient(to right, #000 calc(100% - 32px), transparent);
+}
+
+.an-markdown .an-md-table-wrap[data-more-left] {
+  -webkit-mask-image: linear-gradient(to left, #000 calc(100% - 32px), transparent);
+  mask-image: linear-gradient(to left, #000 calc(100% - 32px), transparent);
+}
+
+.an-markdown .an-md-table-wrap[data-more-left][data-more-right] {
+  -webkit-mask-image: linear-gradient(to right, transparent, #000 32px, #000 calc(100% - 32px), transparent);
+  mask-image: linear-gradient(to right, transparent, #000 32px, #000 calc(100% - 32px), transparent);
+}
+
 .an-markdown .an-md-table {
   width: 100%;
   border-collapse: collapse;
@@ -609,10 +631,29 @@ html[data-theme='light'] .chat-user-bubble {
   text-wrap: pretty;
 }
 
+.an-markdown .an-md-td-short {
+  white-space: nowrap;
+}
+
+.an-markdown .an-md-td-long {
+  min-width: 12rem;
+}
+
+.an-markdown tbody > tr:last-child > .an-md-td {
+  border-bottom: 0;
+}
+
+/* Column names are quieter and smaller than the cells, and stay on one line. */
 .an-markdown .an-md-th {
-  padding-block: 9px;
-  color: var(--an-foreground);
+  padding-block: 8px;
+  color: var(--an-foreground-muted);
+  font-size: 12px;
   font-weight: 600;
+  white-space: nowrap;
+}
+
+.an-markdown .an-md-td:first-child {
+  font-weight: 500;
 }
 
 .an-markdown :is(.an-md-th, .an-md-td):first-child {
@@ -687,6 +728,12 @@ html[data-theme='light'] .chat-user-bubble {
   font-size: 0.85em;
   font-variant-ligatures: none;
   font-feature-settings: "liga" 0, "calt" 0;
+}
+
+/* Inline code inside a link (including linkified file paths) keeps the link colour so it reads as clickable. */
+.an-markdown .an-md-link .an-md-code {
+  color: inherit;
+  background: color-mix(in srgb, currentColor 10%, transparent);
 }
 
 /* A nested list lives inside its parent item: the item gap above it, no
@@ -1017,6 +1064,48 @@ html[data-theme="high-contrast"] .permission-request-btn-primary {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+/* Why it can't be shown, after its name and quieter. */
+.an-md-image-blocked > .an-md-image-why {
+  flex: none;
+  opacity: 0.75;
+}
+.an-md-image-blocked > .an-md-image-why::before {
+  content: "· ";
+}
+/* A picture from the web that can't be shown: the same quiet line, as a link that opens the picture in the browser. */
+a.an-md-image-web {
+  text-decoration: none;
+  cursor: pointer;
+}
+a.an-md-image-web:hover,
+a.an-md-image-web:focus-visible {
+  color: var(--text-primary);
+}
+/* A reply's picture (thread-images.tsx, PictureFrame): one box from the moment it is named, the same while it is read,
+   once shown and when it can't be, so the words below never move. A picture not shown here before gets a fixed box
+   and is fitted into it whole; one shown before keeps its own shape (is-sized: its width and aspect ratio). */
+.an-md-picture {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: min(480px, 100%);
+  max-width: 100%;
+  height: 270px;
+  margin: 8px 0;
+  overflow: hidden;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--text-secondary) 9%, transparent);
+  vertical-align: top;
+}
+.an-md-picture.is-sized {
+  height: auto;
+}
+.an-md-picture.is-failed > .an-md-image-blocked {
+  flex-wrap: wrap;
+  justify-content: center;
+  max-width: calc(100% - 16px);
+  text-align: center;
 }
 
 /* The space between stacked tool and thinking rows: an open group's rows (tool-calls-group.tsx) and the live row's

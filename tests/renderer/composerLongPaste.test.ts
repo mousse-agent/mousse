@@ -27,6 +27,8 @@ let root: Root
 let host: HTMLElement
 let orchestrator: Record<string, unknown>
 let threads: Record<string, unknown>
+/** What the thread's computer takes as files on a message (`computers.threadFiles`). */
+let threadFilesSupport: { files: boolean; videos: boolean }
 
 /** `window.mousse` for the chat: `orchestrator` and `threads` overrides answer; any other call stays pending. */
 function stubBridge(): void {
@@ -43,7 +45,10 @@ function stubBridge(): void {
   const sections: Record<string, unknown> = {
     orchestrator: section(orchestrator),
     threads: section(threads),
-    skills: section({ list: () => Promise.resolve({ skills: [] }) })
+    skills: section({ list: () => Promise.resolve({ skills: [] }) }),
+    platformRequest: section({
+      request: (method: string) => method === 'computers.threadFiles' ? Promise.resolve(threadFilesSupport) : pending()
+    })
   }
   ;(window as unknown as { mousse: unknown }).mousse = new Proxy(sections, {
     get: (target, key) => {
@@ -96,6 +101,7 @@ const chipNames = () => [...host.querySelectorAll('.composer-attachments [title]
 beforeEach(async () => {
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
   vi.stubGlobal('URL', Object.assign(URL, { createObjectURL: vi.fn(() => 'blob:preview'), revokeObjectURL: vi.fn() }))
+  threadFilesSupport = { files: true, videos: true }
   orchestrator = {
     sendToThread: vi.fn(async () => ({ message: '', actions: [] })),
     isTurnActive: vi.fn(async () => false)
@@ -143,7 +149,7 @@ async function click(node: Element | null | undefined): Promise<void> {
 }
 
 const insertButton = () => host.querySelector('.composer-attachments [aria-label="Insert as text"]')
-const lastSent = () => (orchestrator.sendToThread as ReturnType<typeof vi.fn>).mock.calls.at(-1)?.[1] as { content: string } | undefined
+const lastSent = () => (orchestrator.sendToThread as ReturnType<typeof vi.fn>).mock.calls.at(-1)?.[1] as { content: string; files?: Array<{ name: string; data: string }> } | undefined
 
 describe('a long text paste in the composer', () => {
   it('becomes a text file on the message, which the agent reads in full from its path', async () => {
@@ -193,44 +199,16 @@ describe('a long text paste in the composer', () => {
 
   it('is taken back by Undo right after the paste, and not once something was typed', async () => {
     await mount()
-    await type('keep this')
     await paste([], longLog(100))
     expect(await pressKey('z', { ctrlKey: true })).toBe(true)
     expect(chipNames()).toEqual([])
-    expect(box().value).toBe('keep this')
+    expect(box().value).toBe('')
 
+    await type('keep this')
     await paste([], longLog(100))
     await type('keep this and more')
     expect(await pressKey('z', { metaKey: true })).toBe(false)
     expect(chipNames()).toContain('Pasted text, 100 lines')
-  })
-
-  it('goes into the message as text on a thread whose agent runs on another computer', async () => {
-    const { useAppStore } = await import('../../src/renderer/stores/appStore')
-    const now = new Date().toISOString()
-    useAppStore.setState({ threads: [{ id: 'thread-a', name: 'A', createdAt: now, updatedAt: now, startedAt: now, order: 0, node: 'node-mac' }] as never })
-    await mount()
-    const log = longLog(300) + '\n```js\nconst a = 1\n```'
-    await paste([], log)
-    await type('read this')
-    await pressEnter()
-    expect(threads.attachmentPath).not.toHaveBeenCalled()
-    // The log holds a three-backtick fence, so the block uses four.
-    const fence = '`'.repeat(4)
-    expect(lastSent()?.content).toBe(`read this\n\nPasted text, 303 lines:\n${fence}\n${log}\n${fence}`)
-  })
-
-  it('is refused on a thread on another computer when the message would be too long to send', async () => {
-    const { useAppStore } = await import('../../src/renderer/stores/appStore')
-    const now = new Date().toISOString()
-    useAppStore.setState({ threads: [{ id: 'thread-a', name: 'A', createdAt: now, updatedAt: now, startedAt: now, order: 0, node: 'node-mac' }] as never })
-    await mount()
-    await paste([], 'x'.repeat(600 * 1024))
-    await type('read this')
-    await pressEnter()
-    expect(orchestrator.sendToThread).not.toHaveBeenCalled()
-    expect(host.textContent).toContain(REMOTE_PASTE_TOO_LONG)
-    expect(chipNames()).toContain('Pasted text, 1 line')
   })
 
   it('becomes a file when the box already holds nearly all a message can carry, and the message still sends', async () => {
@@ -266,6 +244,104 @@ describe('a long text paste in the composer', () => {
     await act(async () => { useAppStore.setState({ activeThreadId: 'thread-a' }) })
     await settle()
     expect(chipNames()).toContain('Pasted text, 80 lines')
+  })
+})
+
+describe('files to a thread whose agent runs on another computer', () => {
+  /** The chat's thread runs on another computer. */
+  async function onAnotherComputer(): Promise<void> {
+    const { useAppStore } = await import('../../src/renderer/stores/appStore')
+    const now = new Date().toISOString()
+    useAppStore.setState({ threads: [{ id: 'thread-a', name: 'A', createdAt: now, updatedAt: now, startedAt: now, order: 0, node: 'node-mac' }] as never })
+    await mount()
+  }
+  const base64 = (text: string) => Buffer.from(text).toString('base64')
+  const notice = () => host.textContent ?? ''
+
+  it('sends a long paste as a text file with the message, named in the message shown until that computer saves it', async () => {
+    await onAnotherComputer()
+    const log = longLog(300)
+    await paste([], log)
+    await type('read this')
+    await pressEnter()
+    expect(threads.attachmentPath).not.toHaveBeenCalled()
+    const sent = lastSent()!
+    // The text goes without the file: that computer names it by its own path.
+    expect(sent.content).toBe('read this')
+    expect(sent.files).toHaveLength(1)
+    expect(sent.files![0]!.name).toMatch(/^pasted-text-\d+\.txt$/)
+    expect(sent.files![0]!.data).toBe(base64(log))
+    const { useAppStore } = await import('../../src/renderer/stores/appStore')
+    const shown = useAppStore.getState().messages.find((message) => message.id.startsWith('optimistic:'))
+    expect(shown?.content).toBe(`read this\n\n[Attached files: ${sent.files![0]!.name}]`)
+  })
+
+  it('sends an attached document with the message, and refuses a type that computer does not take', async () => {
+    await onAnotherComputer()
+    await paste([new File(['%PDF-1.7 report'], 'report.pdf', { type: 'application/pdf' })])
+    await paste([new File(['MZ'], 'setup.exe', { type: 'application/octet-stream' })])
+    expect(notice()).toContain("setup.exe wasn't attached: a thread on another computer doesn't take this type of file.")
+    expect(chipNames()).toEqual(['report.pdf'])
+    await type('the report')
+    await pressEnter()
+    expect(lastSent()).toMatchObject({ content: 'the report', files: [{ name: 'report.pdf', data: base64('%PDF-1.7 report') }] })
+  })
+
+  it('refuses files past what one message carries there when they are attached, so nothing is uploaded to be refused', async () => {
+    await onAnotherComputer()
+    const big = Object.defineProperty(new File(['x'], 'capture.mp4', { type: 'video/mp4' }), 'size', { value: 19 * 1024 * 1024 })
+    await paste([big])
+    expect(notice()).toContain("capture.mp4 wasn't attached: a message to another computer takes at most 18 MB of files.")
+    const notes = Array.from({ length: 11 }, (_, index) => new File(['# notes'], `notes-${index}.md`, { type: 'text/markdown' }))
+    await paste(notes)
+    expect(notice()).toContain("notes-10.md wasn't attached: a message to another computer takes at most 10 files.")
+    expect(chipNames()).toHaveLength(10)
+  })
+
+  it('writes a long paste into the message as text for a computer whose Mousse takes no files', async () => {
+    threadFilesSupport = { files: false, videos: false }
+    await onAnotherComputer()
+    const log = longLog(300) + '\n```js\nconst a = 1\n```'
+    await paste([], log)
+    await type('read this')
+    await pressEnter()
+    expect(threads.attachmentPath).not.toHaveBeenCalled()
+    // The log holds a three-backtick fence, so the block uses four.
+    const fence = '`'.repeat(4)
+    expect(lastSent()?.content).toBe(`read this\n\nPasted text, 303 lines:\n${fence}\n${log}\n${fence}`)
+    expect(lastSent()?.files).toBeUndefined()
+  })
+
+  it('refuses any other file to that computer before anything is set up or sent, keeping the message', async () => {
+    threadFilesSupport = { files: false, videos: false }
+    await onAnotherComputer()
+    await paste([new File(['%PDF-1.7 report'], 'report.pdf', { type: 'application/pdf' })])
+    await type('the report')
+    await pressEnter()
+    expect(orchestrator.sendToThread).not.toHaveBeenCalled()
+    expect(notice()).toContain('to send it files.')
+    expect(chipNames()).toEqual(['report.pdf'])
+    expect(box().value).toBe('the report')
+  })
+
+  it('refuses a video to a computer that takes documents but not videos', async () => {
+    threadFilesSupport = { files: true, videos: false }
+    await onAnotherComputer()
+    await paste([new File(['....ftypisom'], 'screen.mp4', { type: 'video/mp4' })])
+    await type('the bug')
+    await pressEnter()
+    expect(orchestrator.sendToThread).not.toHaveBeenCalled()
+    expect(notice()).toContain('to send it files.')
+  })
+
+  it('says a pasted text written into the message is too long for that computer', async () => {
+    threadFilesSupport = { files: false, videos: false }
+    await onAnotherComputer()
+    await paste([], 'x'.repeat(600 * 1024))
+    await type('read this')
+    await pressEnter()
+    expect(orchestrator.sendToThread).not.toHaveBeenCalled()
+    expect(notice()).toContain(REMOTE_PASTE_TOO_LONG)
   })
 })
 

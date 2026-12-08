@@ -15,11 +15,12 @@ import {
   applyMentionPick,
   findInlineSkillToken,
   findMentionQueryAtCaret,
+  findThreadTagQueryAtCaret,
   isImeComposing,
   isMentionResultCurrent,
   joinMentionPath,
+  fileMentionSuggestions,
   mentionItemReference,
-  mergeMentionSuggestions,
   moveSelection,
   pickerKeyAction,
   removeInlineSkillToken
@@ -37,7 +38,7 @@ import { tmpdir } from 'os'
 describe('chat mode helpers', () => {
   it('normalizes missing mode to agent', () => {
     expect(normalizeChatMode()).toBe('agent')
-    expect(normalizeChatMode('plan')).toBe('plan')
+    expect(normalizeChatMode('plan')).toBe('agent')
     expect(normalizeChatMode({ type: 'skill', skillId: 'reviewer' })).toEqual({
       type: 'skill',
       skillId: 'reviewer'
@@ -52,7 +53,6 @@ describe('chat mode helpers', () => {
   it('allows orchestration only in agent mode', () => {
     expect(allowsOrchestrationActions('agent')).toBe(true)
     expect(allowsOrchestrationActions('build')).toBe(false)
-    expect(allowsOrchestrationActions('plan')).toBe(false)
     expect(allowsOrchestrationActions({ type: 'skill', skillId: 'x' })).toBe(false)
   })
 
@@ -65,7 +65,6 @@ describe('chat mode helpers', () => {
     const directMessage = [{ type: 'message', content: 'ok' }]
 
     expect(filterActionsForMode([...actions], 'build')).toEqual(directMessage)
-    expect(filterActionsForMode([...actions], 'plan')).toEqual(directMessage)
     expect(filterActionsForMode([...actions], { type: 'skill', skillId: 'x' })).toEqual(directMessage)
     expect(filterActionsForChatMode([...actions], 'agent')).toHaveLength(2)
   })
@@ -123,6 +122,11 @@ describe('mode-aware prompts and plan output', () => {
     // a visually identical twin message.
     expect(stripActionBlocks('Here is the plan.\n')).toBe('Here is the plan.')
     expect(stripActionBlocks('\n  Here is the plan.  \n')).toBe('Here is the plan.')
+  })
+
+  it('leaves a block that opens right after an action block whole', () => {
+    const applet = '```mousse-applet\n{"title":"Chart"}\n```'
+    expect(stripActionBlocks('```mousse-actions\n{"type":"message","content":"ok"}\n' + applet)).toBe(applet)
   })
 
   it('never executes ordinary or inline JSON examples', () => {
@@ -213,6 +217,45 @@ describe('composer mentions', () => {
   ]
   const file = (path: string, kind: 'file' | 'directory' = 'file', positions: number[] = []) => ({ path, kind, positions })
 
+  describe('findThreadTagQueryAtCaret', () => {
+    // [text, caret at its end] → the `#query` typed, or null when `#` means something else.
+    const opens: Array<[string, { index: number; query: string } | null]> = [
+      ['#', { index: 0, query: '' }],
+      ['#pair', { index: 0, query: 'pair' }],
+      ['Compare with #pair', { index: 13, query: 'pair' }],
+      ['(#pair', { index: 1, query: 'pair' }],
+      ['line one\n#pair-ip', { index: 9, query: 'pair-ip' }],
+      ['#a1b2c3x', { index: 0, query: 'a1b2c3x' }],
+      ['#face', { index: 0, query: 'face' }],
+      // An issue or PR number, a colour, a heading, words and links that hold `#`, and code never open it.
+      ['#123', null],
+      ['see #2512', null],
+      ['#fff', null],
+      ['#1a2b3c', null],
+      ['#1a2b3c4d', null],
+      ['# Heading', null],
+      ['## Title', null],
+      ['C#', null],
+      ['page#top', null],
+      ['file.ts#L42', null],
+      ['`#pair', null],
+      ['```\n#pair', null],
+      ['#pair x', null],
+      // A `/` command's arguments may be secrets: never searched.
+      ['/secform password #hunter2', null],
+      [' /remind me #pair', null]
+    ]
+    it.each(opens)('%j', (text, expected) => {
+      expect(findThreadTagQueryAtCaret(text, text.length)).toEqual(expected)
+    })
+
+    it('opens again after a code fence closes, and reads only the part before the caret', () => {
+      expect(findThreadTagQueryAtCaret('```\ncode\n```\n#pair', 18)).toEqual({ index: 13, query: 'pair' })
+      expect(findThreadTagQueryAtCaret('#pairing', 5)).toEqual({ index: 0, query: 'pair' })
+      expect(findThreadTagQueryAtCaret('#pair', -1)).toBeNull()
+    })
+  })
+
   describe('findMentionQueryAtCaret', () => {
     it('opens at the start of the text, after a space and after an opening bracket or quote', () => {
       expect(findMentionQueryAtCaret('@src', 4)).toEqual({ index: 0, query: 'src' })
@@ -256,51 +299,17 @@ describe('composer mentions', () => {
     })
   })
 
-  describe('ranking and filtering', () => {
-    it('lists skills first, then files in the order the daemon ranked them', () => {
-      const items = mergeMentionSuggestions(skills, [file('src/a.ts'), file('docs', 'directory'), file('b.md')], { query: '' })
-      expect(items.map((item) => (item.kind === 'skill' ? `skill:${item.skill.id}` : item.path))).toEqual([
-        'skill:plan',
-        'skill:review',
-        'skill:reviewer',
-        'src/a.ts',
-        'docs',
-        'b.md'
-      ])
-    })
-
-    it('filters skills by the query and puts an exact name first of all', () => {
-      const items = mergeMentionSuggestions(skills, [file('review.md')], { query: 'review' })
-      expect(items.map((item) => (item.kind === 'skill' ? `skill:${item.skill.id}` : item.path))).toEqual([
-        'skill:review',
-        'skill:reviewer',
-        'skill:plan',
-        'review.md'
-      ])
-      // Matches on a name come before matches on a description only.
-      expect(items[2]).toMatchObject({ kind: 'skill', skill: { id: 'plan' } })
-      expect(mergeMentionSuggestions(skills, [], { query: 'zzz' })).toEqual([])
-    })
-
-    it('caps skills at five and the whole list at the limit, and keeps file order', () => {
-      const many = Array.from({ length: 9 }, (_, i) => ({ id: `s${i}`, name: `s${i}`, description: '' }))
+  describe('file and folder rows', () => {
+    it('lists files and folders in the order the daemon ranked them, up to the limit', () => {
+      const items = fileMentionSuggestions([file('src/a.ts'), file('docs', 'directory'), file('b.md')])
+      expect(items.map((item) => `${item.kind}:${item.path}`)).toEqual(['file:src/a.ts', 'directory:docs', 'file:b.md'])
       const files = Array.from({ length: 30 }, (_, i) => file(`f${i}.ts`))
-      const capped = mergeMentionSuggestions(many, files, { query: '' })
-      expect(capped.filter((item) => item.kind === 'skill')).toHaveLength(5)
-      expect(capped).toHaveLength(20)
-      expect(capped.slice(5).map((item) => (item.kind === 'skill' ? '' : item.path))).toEqual(files.slice(0, 15).map((f) => f.path))
-      expect(mergeMentionSuggestions(many, files, { query: '', maxSkills: 2, limit: 4 })).toHaveLength(4)
-    })
-
-    it('lists a skill and a file with the same name side by side, skill first', () => {
-      const items = mergeMentionSuggestions([review], [file('review.md')], { query: 'review' })
-      expect(items).toHaveLength(2)
-      expect(items[0]).toMatchObject({ kind: 'skill' })
-      expect(items[1]).toMatchObject({ kind: 'file', path: 'review.md' })
+      expect(fileMentionSuggestions(files).map((item) => item.path)).toEqual(files.slice(0, 20).map((f) => f.path))
+      expect(fileMentionSuggestions(files, { limit: 4 })).toHaveLength(4)
     })
 
     it('carries match positions through for highlighting', () => {
-      const [item] = mergeMentionSuggestions([], [file('src/main.ts', 'file', [4, 5])])
+      const [item] = fileMentionSuggestions([file('src/main.ts', 'file', [4, 5])])
       expect(item).toEqual({ kind: 'file', path: 'src/main.ts', positions: [4, 5] })
     })
   })

@@ -44,7 +44,7 @@ describe('new-chat draft selection', () => {
   it('ignores archived drafts', () => {
     expect(findUnstartedThread([
       thread('archived', '2026-09-17T10:00:00.000Z', {
-        settledAt: '2026-09-17T11:00:00.000Z'
+        archivedAt: '2026-09-17T11:00:00.000Z'
       })
     ])).toBeUndefined()
   })
@@ -59,8 +59,15 @@ describe('empty threads on another computer', () => {
     expect(findUnstartedThread([remote({}), local({})])?.id).toBe('l')
   })
 
-  it('are the new chat of a project of that computer', () => {
-    expect(findUnstartedThread([remote({ projectId: 'nod_a:p' }), local({ projectId: 'p' })], 'nod_a:p')?.id).toBe('nod_a:r')
+  it('are not the new chat of a project of that computer either: it starts fresh there', () => {
+    expect(findUnstartedThread([remote({ projectId: 'nod_a:p' })], 'nod_a:p')).toBeUndefined()
+    expect(findUnstartedThread([remote({ projectId: 'nod_a:p' }), local({ projectId: 'p' })], 'nod_a:p')).toBeUndefined()
     expect(findUnstartedThread([remote({ projectId: 'nod_a:p' })], 'p')).toBeUndefined()
+  })
+
+  it('made here by that computer while its person types the first message, are not the new chat of this one', () => {
+    const typedThere = local({ id: 'typed', projectId: 'p', startedFrom: { node: 'nod_a' }, updatedAt: '2026-01-03T00:00:00Z' })
+    expect(findUnstartedThread([typedThere], 'p')).toBeUndefined()
+    expect(findUnstartedThread([typedThere, local({ projectId: 'p' })], 'p')?.id).toBe('l')
   })
 })

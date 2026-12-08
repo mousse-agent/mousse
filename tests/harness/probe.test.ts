@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process'
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -6,8 +7,9 @@ import { decodeInstanceConfig, installOwner, type DriverRuntime, type HarnessDri
 import { claudeCodeDriver } from '../../src/mms/harness/drivers/claudeCode'
 import { codexDriver } from '../../src/mms/harness/drivers/codex'
 import { cliNames, instanceEnv } from '../../src/mms/harness/env'
-import { captureShellPath, parseShellPath, shellPathCommand } from '../../src/mms/harness/shellPath'
-import { compatibilityOf, probeInstance, updateAffordance } from '../../src/mms/harness/status'
+import { captureShellPath, parseShellPath, parseShellVariables, shellPathCommand, type ShellPathResult } from '../../src/mms/harness/shellPath'
+import { LatestVersionCache } from '../../src/mms/harness/latest'
+import { probeInstance, updateAffordance } from '../../src/mms/harness/status'
 import type { InstanceBinary } from '../../src/shared/harness/status'
 import { observeHarnessSpawns } from '../../src/mms/harness/spawn'
 import { describeStatus } from '../../src/shared/harness/status'
@@ -44,13 +46,12 @@ const driver: HarnessDriver = {
   kind: 'claude',
   label: 'Fake CLI',
   binaryNames: cliNames('fakecli'),
-  testedVersions: { min: '2.0.0', max: '2.1.999' },
   multiInstance: false,
   privateHome: false,
   canInstall: false,
   methodLabel: 'Fake sign-in',
   decodeConfig: (raw) => decodeInstanceConfig(raw, { privateHome: false }),
-  caps: () => ({ steer: 'queue_only', interrupt: false, rollback: 'none', fork: 'portable', events: 'sparse', containment: 'weak', historyInjection: 'prompt', mcp: false, planMode: false, contextUsage: 'none' }),
+  caps: () => ({ steer: 'queue_only', interrupt: false, rollback: 'none', fork: 'portable', events: 'sparse', containment: 'weak', historyInjection: 'prompt', mcp: false, contextUsage: 'none' }),
   updateCommand: (owner) => (owner === 'npm' ? 'npm install -g fakecli@latest' : undefined),
   create: () => runtime()
 }
@@ -75,13 +76,13 @@ function probe(dir: string | undefined, options: { versionMs?: number; override?
 describe('the update on offer', () => {
   const at = (path: string, version: string, owner?: InstanceBinary['owner']): InstanceBinary => ({ path, version, source: 'path', ...(owner ? { owner } : {}) })
   const offer = (binary: InstanceBinary | undefined, latest?: string, base: HarnessDriver = driver) =>
-    updateAffordance(base, binary, compatibilityOf(base, binary?.version), latest)
+    updateAffordance(base, binary, latest)
 
   it('a newer published version is an advisory with the owner\'s command and the version', () => {
-    expect(offer(at('/x/node_modules/.bin/fakecli', '2.1.0', 'npm'), '2.2.0')).toEqual({ kind: 'advisory', command: 'npm install -g fakecli@latest', latestVersion: '2.2.0', untested: true })
+    expect(offer(at('/x/node_modules/.bin/fakecli', '2.1.0', 'npm'), '2.2.0')).toEqual({ kind: 'advisory', command: 'npm install -g fakecli@latest', owner: 'npm', latestVersion: '2.2.0' })
   })
 
-  it('offers nothing for a tested version when no newer one is known, or the installed one is current', () => {
+  it('offers nothing when no newer version is known, or the installed one is current', () => {
     const binary = at('/x/node_modules/.bin/fakecli', '2.1.0', 'npm')
     expect(offer(binary)).toBeUndefined()
     expect(offer(binary, '2.1.0')).toBeUndefined()
@@ -95,41 +96,41 @@ describe('the update on offer', () => {
   })
 
   it('an install whose owner is not proven gets the version and no command', () => {
-    expect(offer(at('/usr/local/bin/fakecli', '2.1.0', 'unknown'), '2.2.0')).toEqual({ kind: 'notice', latestVersion: '2.2.0', untested: true })
-    expect(offer(at('/usr/local/bin/fakecli', '2.1.0'), '2.2.0')).toEqual({ kind: 'notice', latestVersion: '2.2.0', untested: true })
+    expect(offer(at('/usr/local/bin/fakecli', '2.1.0', 'unknown'), '2.2.0')).toEqual({ kind: 'notice', latestVersion: '2.2.0' })
+    expect(offer(at('/usr/local/bin/fakecli', '2.1.0'), '2.2.0')).toEqual({ kind: 'notice', latestVersion: '2.2.0' })
     // Nothing newer, nothing to say.
     expect(offer(at('/usr/local/bin/fakecli', '2.1.0', 'unknown'), '2.1.0')).toBeUndefined()
     expect(offer(at('/usr/local/bin/fakecli', '2.1.0', 'unknown'))).toBeUndefined()
   })
 
   it('a standalone install never gets an npm command', () => {
-    expect(offer(at('/home/me/.local/bin/fakecli', '2.1.0', 'standalone'), '2.2.0')).toEqual({ kind: 'notice', latestVersion: '2.2.0', untested: true })
-    // The real drivers: Claude updates itself, Codex has no standalone command, `/usr/local/bin` is not brew.
+    expect(offer(at('/home/me/.local/bin/fakecli', '2.1.0', 'standalone'), '2.2.0')).toEqual({ kind: 'notice', owner: 'standalone', latestVersion: '2.2.0' })
+    // The real drivers: Claude and Codex update themselves, `/usr/local/bin` is not brew.
     expect(claudeCodeDriver().updateCommand?.('standalone')).toBe('claude update')
-    expect(codexDriver({ builtIn: () => ({}) as never }).updateCommand?.('standalone')).toBeUndefined()
+    expect(codexDriver({ builtIn: () => ({}) as never }).updateCommand?.('standalone')).toBe('codex update')
     expect(installOwner('/usr/local/bin/codex', 'path')).toBe('unknown')
     expect(offer(at('/usr/local/bin/codex', '0.150.0', installOwner('/usr/local/bin/codex', 'path')), '0.163.0', codexDriver({ builtIn: () => ({}) as never })))
       .toEqual({ kind: 'notice', latestVersion: '0.163.0' })
   })
 
-  it('a too-old version keeps its update, and carries the latest version when one is known', () => {
+  it('an old version is offered only a newer published one, like any other', () => {
     const binary = at('/x/node_modules/.bin/fakecli', '1.0.0', 'npm')
-    expect(offer(binary)).toEqual({ kind: 'advisory', command: 'npm install -g fakecli@latest' })
-    expect(offer(binary, '2.2.0')).toMatchObject({ kind: 'advisory', latestVersion: '2.2.0', untested: true })
+    expect(offer(binary)).toBeUndefined()
+    expect(offer(binary, '2.2.0')).toEqual({ kind: 'advisory', command: 'npm install -g fakecli@latest', owner: 'npm', latestVersion: '2.2.0' })
   })
 
   it('one click only for an install Mousse owns', () => {
     const installable: HarnessDriver = { ...driver, canInstall: true }
-    expect(offer({ path: '/m/fakecli', version: '2.1.0', source: 'managed', owner: 'managed' }, '2.2.0', installable)).toEqual({ kind: 'one_click', owner: 'managed', latestVersion: '2.2.0', untested: true })
+    expect(offer({ path: '/m/fakecli', version: '2.1.0', source: 'managed', owner: 'managed' }, '2.2.0', installable)).toEqual({ kind: 'one_click', owner: 'managed', latestVersion: '2.2.0' })
     // The driver cannot install and has no command for the managed owner: the version is all there is.
-    expect(offer({ path: '/m/fakecli', version: '2.1.0', source: 'managed', owner: 'managed' }, '2.2.0')).toEqual({ kind: 'notice', latestVersion: '2.2.0', untested: true })
+    expect(offer({ path: '/m/fakecli', version: '2.1.0', source: 'managed', owner: 'managed' }, '2.2.0')).toEqual({ kind: 'notice', latestVersion: '2.2.0' })
   })
 })
 
 describe('fake-CLI probes', () => {
-  it('finds a CLI on the login-shell PATH, reads its version and its tested range', async () => {
+  it('finds a CLI on the login-shell PATH and reads its version', async () => {
     const result = await probe(fakeCli(`console.log('fakecli 2.1.5 (Fake)')`))
-    expect(result).toMatchObject({ install: 'installed', runs: { state: 'yes' }, auth: { state: 'signed_in' }, compatibility: { state: 'tested', testedRange: '2.0.0 – 2.1.999' }, timedOut: false })
+    expect(result).toMatchObject({ install: 'installed', runs: { state: 'yes' }, auth: { state: 'signed_in' }, timedOut: false })
     expect(result.binary).toMatchObject({ version: '2.1.5', source: 'path' })
     if (process.platform === 'win32') expect(result.binary?.path).toMatch(/cli\.js$/) // the .cmd shim resolved to node + script
   })
@@ -145,12 +146,12 @@ describe('fake-CLI probes', () => {
       const checked = await probeInstance({ driver: noFlag, runtime: { ...runtime(), handshake, runtimeFacts: () => ({ binary: { path: 'x', size: 1, mtimeMs: 1 }, agentInfo: { version: '2.1.0' }, capturedAt: '', source: 'handshake' }) }, env, force: true })
       expect(spawned).toEqual([])
       expect(handshake).not.toHaveBeenCalled()
-      expect(checked).toMatchObject({ runs: { state: 'yes' }, compatibility: { state: 'unknown' } })
+      expect(checked).toMatchObject({ runs: { state: 'yes' } })
       expect(checked.binary?.version).toBeUndefined()
       const shook = await probeInstance({ driver: noFlag, runtime: { ...runtime(), handshake, runtimeFacts: () => ({ binary: { path: 'x', size: 1, mtimeMs: 1 }, agentInfo: { version: '2.1.0' }, capturedAt: '', source: 'handshake' }) }, env, force: true, handshake: true })
       expect(handshake).toHaveBeenCalledOnce()
       // The version the agent announced in its handshake.
-      expect(shook).toMatchObject({ runs: { state: 'yes' }, binary: { version: '2.1.0' }, compatibility: { state: 'tested' } })
+      expect(shook).toMatchObject({ runs: { state: 'yes' }, binary: { version: '2.1.0' } })
       const failing = await probeInstance({ driver: noFlag, runtime: { ...runtime(), handshake: async () => { throw new Error('exited with code 1') } }, env, force: true, handshake: true })
       expect(failing.runs).toMatchObject({ state: 'no', failure: 'exited' })
     } finally {
@@ -158,39 +159,18 @@ describe('fake-CLI probes', () => {
     }
   })
 
-  it('reports a newer version as newer than tested, never blocking', async () => {
-    const result = await probe(fakeCli(`console.log('9.0.0')`))
-    expect(result.compatibility.state).toBe('newer_than_tested')
-    expect(result.runs.state).toBe('yes')
-  })
-
-  it('a probe reports the version only; the update on offer comes from updateAffordance', async () => {
-    const result = await probe(fakeCli(`console.log('1.0.0')`))
-    expect(result.compatibility.state).toBe('too_old')
-    expect(result).not.toHaveProperty('update')
-  })
-
-  it('a version with a known problem does not run, after its sign-in was read; a later fix offers the update', async () => {
-    const broken: HarnessDriver = { ...driver, knownBroken: [{ range: '2.1.5 - 2.1.7', reason: 'Turns stop early', fixedIn: '2.1.8' }] }
-    const env = instanceEnv({ instanceId: 'fake', driver: 'claude', configRevision: 0, searchPath: [fakeCli(`console.log('2.1.6')`)] })
-    const result = await probeInstance({ driver: broken, runtime: runtime(), env, force: true, timeouts: { versionMs: 10_000, authMs: 2_000 } })
-    expect(result).toMatchObject({
-      runs: { state: 'no', failure: 'known_broken', message: 'Known problem with Fake CLI 2.1.6: Turns stop early.' },
-      auth: { state: 'signed_in' },
-      compatibility: { state: 'known_broken', testedRange: '2.0.0 – 2.1.999', knownProblem: { reason: 'Turns stop early', fixedIn: '2.1.8' } }
-    })
-    const npm: InstanceBinary = { path: '/x/node_modules/.bin/fakecli', version: '2.1.6', source: 'path', owner: 'npm' }
-    expect(updateAffordance(broken, npm, result.compatibility)).toEqual({ kind: 'advisory', command: 'npm install -g fakecli@latest' })
-    // No fixed version yet: nothing to update to.
-    expect(updateAffordance(broken, npm, compatibilityOf({ knownBroken: [{ range: '2.1.6', reason: 'Turns stop early' }] }, '2.1.6'))).toBeUndefined()
-    // Outside the range, the tested range decides as before.
-    expect(compatibilityOf(broken, '2.1.8').state).toBe('tested')
-  }, 15_000)
+  it('any version runs, old or new: the probe judges none', async () => {
+    for (const version of ['0.0.1', '1.0.0', '9.0.0']) {
+      const result = await probe(fakeCli(`console.log('${version}')`))
+      expect(result, version).toMatchObject({ runs: { state: 'yes' }, binary: { version } })
+      expect(result.runs.failure, version).toBeUndefined()
+      expect(result, version).not.toHaveProperty('update')
+    }
+  }, 30_000)
 
   it('a garbage version still runs, with the version unknown', async () => {
     const result = await probe(fakeCli(`console.log('hello there')`))
     expect(result.runs).toMatchObject({ state: 'yes', failure: 'bad_version' })
-    expect(result.compatibility.state).toBe('unknown')
     expect(result.binary?.version).toBeUndefined()
   })
 
@@ -242,7 +222,7 @@ function snapshotOf(result: Awaited<ReturnType<typeof probe>>) {
     instanceId: 'fake', driver: 'claude' as const, displayName: 'Fake', builtIn: true, scope: { kind: 'device' as const },
     enabled: { device: true, effective: true, setBy: 'device' as const },
     install: { state: result.install, canInstall: false }, runs: result.runs, auth: { state: result.auth.state },
-    compatibility: result.compatibility, ...(result.binary ? { binary: result.binary } : {}), caps: driver.caps({ home: 'default' }),
+    ...(result.binary ? { binary: result.binary } : {}), caps: driver.caps({ home: 'default' }),
     models: { entries: [], source: 'none' as const }, checkedAt: result.checkedAt, stale: false
   }
 }
@@ -300,6 +280,15 @@ describe('login-shell PATH', () => {
     expect(shellPathCommand('C:\\Windows\\cmd.exe', 'win32').command).toBe('powershell.exe')
   })
 
+  it.skipIf(process.platform === 'win32')('a POSIX shell running the capture script prints the PATH between the markers', () => {
+    // `$PATH__MOUSSE_PATH__` would be read as one (empty) variable name, losing the PATH and the closing marker.
+    for (const shell of ['/bin/bash', '/usr/bin/nu']) {
+      const script = shellPathCommand(shell, 'linux').args.at(-1)!
+      const output = execFileSync('/bin/sh', ['-c', script], { env: { PATH: '/opt/fnm/bin:/usr/bin:/bin' }, encoding: 'utf8' })
+      expect(parseShellPath(output, 'linux')).toEqual(['/opt/fnm/bin', '/usr/bin', '/bin'])
+    }
+  })
+
   it('an empty capture is retried once, then logged as a failure', async () => {
     const run = vi.fn(async () => '')
     const log = vi.fn()
@@ -309,6 +298,16 @@ describe('login-shell PATH', () => {
     expect(log).toHaveBeenCalledTimes(1)
   })
 
+  it('on Windows also reads where Node version managers keep their programs, as the stored environment says now', async () => {
+    const command = shellPathCommand('C:\\Windows\\cmd.exe', 'win32')
+    expect(command.args.at(-1)).toContain("'FNM_DIR'")
+    const output = "__MOUSSE_PATH__C:\\a;C:\\b__MOUSSE_PATH____MOUSSE_VARIABLES__{\"FNM_DIR\":\"C:\\\\scoop\\\\apps\\\\fnm\\\\current\",\"HOME\":\"x\",\"SCOOP\":\"\"}__MOUSSE_VARIABLES__"
+    expect(parseShellVariables(output)).toEqual({ FNM_DIR: 'C:\\scoop\\apps\\fnm\\current' })
+    expect(parseShellVariables('__MOUSSE_VARIABLES__not json__MOUSSE_VARIABLES__')).toEqual({})
+    const result = await captureShellPath({ platform: 'win32', env: {}, run: async () => output, log: () => {} })
+    expect(result).toEqual({ entries: ['C:\\a', 'C:\\b'], source: 'windows_registry', variables: { FNM_DIR: 'C:\\scoop\\apps\\fnm\\current' } })
+  })
+
   it('a timed-out first attempt is retried with the 15 s deadline', async () => {
     const run = vi.fn()
       .mockRejectedValueOnce(new Error('timed out'))
@@ -316,5 +315,64 @@ describe('login-shell PATH', () => {
     const result = await captureShellPath({ platform: 'linux', env: { SHELL: '/bin/zsh' }, run, log: () => {} })
     expect(result).toEqual({ entries: ['/opt/bin'], source: 'login_shell' })
     expect(run.mock.calls[0][2]).toMatchObject({ timeoutMs: 15_000 })
+  })
+})
+
+describe('finding the CLI again (issue #2295)', () => {
+  const claudeEntry = () => {
+    let stored: unknown = { claude: { driver: 'claude', enabled: true } }
+    return new ProviderInstanceService({ store: { read: () => ({ instances: stored, seedVersion: 1 }), write: (next) => { stored = next.instances } } })
+  }
+  const failed: ShellPathResult = { entries: [], source: 'failed' }
+
+  it('Check again reads the stored PATH again, so a CLI installed after Mousse started is found without a restart', async () => {
+    let clock = 1_000_000
+    let stored: ShellPathResult = failed
+    const recaptureShellPath = vi.fn(async () => stored)
+    const harness = testHarness({ drivers: [driver], instances: claudeEntry(), now: () => clock, recaptureShellPath })
+    expect((await harness.instances.recheck('claude')).install.state).toBe('not_installed')
+    // Installed now: the PATH stored for new programs has its folder.
+    const dir = fakeCli('console.log("fakecli 1.0.0")')
+    stored = { entries: [dir], source: 'windows_registry' }
+    clock += 31_000
+    const found = await harness.instances.recheck('claude')
+    expect(found.binary?.path?.startsWith(dir)).toBe(true)
+    expect(recaptureShellPath).toHaveBeenCalledTimes(2)
+    // Read at most every 30 s, whatever the clicks.
+    await harness.instances.recheck('claude')
+    expect(recaptureShellPath).toHaveBeenCalledTimes(2)
+    harness.stop()
+  })
+
+  it('Update checks where the CLI is first, and refuses when it is gone or another copy replaced it', async () => {
+    let clock = 1_000_000
+    const home = mkdtempSync(join(tmpdir(), 'mousse-update-recheck-'))
+    dirs.push(home)
+    const latest = new LatestVersionCache(home, { fetchImpl: (async () => new Response(JSON.stringify({ version: '9.0.0' }), { status: 200 })) as unknown as typeof fetch })
+    await latest.refresh({ kind: 'npm', package: 'fakecli' })
+    const first = fakeCli('console.log("fakecli 1.0.0")')
+    let stored: ShellPathResult = { entries: [first], source: 'windows_registry' }
+    const spawned: string[] = []
+    const stop = observeHarnessSpawns((entry) => { if (entry.purpose === 'update') spawned.push(entry.command) })
+    const harness = testHarness({
+      drivers: [{ ...driver, latestVersion: { kind: 'npm', package: 'fakecli' } }], instances: claudeEntry(), profileHome: home, latest,
+      now: () => clock, shellPath: async () => stored, recaptureShellPath: async () => stored
+    })
+    expect((await harness.instances.recheck('claude')).binary?.path?.startsWith(first)).toBe(true)
+
+    // Another copy is found now (the first was uninstalled, its folder left on PATH).
+    const second = fakeCli('console.log("fakecli 1.0.0")')
+    rmSync(first, { recursive: true, force: true })
+    stored = { entries: [first, second], source: 'windows_registry' }
+    clock += 31_000
+    await expect(harness.instances.update('claude')).rejects.toMatchObject({ code: 'unsupported', message: expect.stringContaining(`is now at ${second}`) })
+
+    // And then none at all.
+    rmSync(second, { recursive: true, force: true })
+    clock += 31_000
+    await expect(harness.instances.update('claude')).rejects.toMatchObject({ code: 'unsupported', message: expect.stringMatching(/is no longer at .*Install it again/) })
+    expect(spawned).toEqual([])
+    stop()
+    harness.stop()
   })
 })

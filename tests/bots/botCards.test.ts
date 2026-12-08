@@ -48,7 +48,7 @@ const tools = new Map(botTools(() => ({ host: f.bots.tools })).map((tool) => [to
 /** One of the bot's tools, called from a running turn as its runtime would. */
 async function tool(name: string, prepared: PreparedBotTurn, threadId: string, args: Record<string, unknown>): Promise<{ text: string; isError?: boolean }> {
   const ctx = {
-    caller: { threadId, runId: 'r', provider: 'pi', modeCeiling: 'default', accessLevel: 'lineage' },
+    caller: { threadId, runId: 'r', provider: 'pi', accessLevel: 'lineage' },
     turn: { threadId, bot: prepared.authority },
     toolCallId: `call-${Math.random()}`,
     signal: new AbortController().signal,
@@ -168,8 +168,8 @@ describe('a card on a message', () => {
 
   it('a question\'s card shows on its bubble, its plain copy before the answers', async () => {
     const turn = await chatTurn('Which should I buy?', 'q')
-    const answer = await tool('ask_owner', turn.prepared, turn.payload.threadId, { question: 'Which one?', choices: ['Q7', 'S8'], card: SPECS })
-    expect(JSON.parse(answer.text)).toEqual({ asked: true, note: QUESTION_ASKED_TEXT })
+    const answer = await tool('question_ask', turn.prepared, turn.payload.threadId, { question: 'Which one?', choices: ['Q7', 'S8'], card: SPECS })
+    expect(JSON.parse(answer.text)).toEqual({ asked: true, questionId: expect.stringMatching(/^q_/), note: QUESTION_ASKED_TEXT })
     await finish(f, turn.payload, 'completed', { text: '' })
     const bubble = chatOf(f, botId).find((message) => message.question)!
     expect(bubble.cards).toEqual([SPECS])
@@ -235,7 +235,7 @@ describe('a gallery', () => {
     return path
   }
 
-  it('shows pictures from the files folder; each is also one of the message\'s files, which another device reads by index', async () => {
+  it('shows pictures from the files folder; each is also one of the message\'s files, which another device reads by its place there or by index', async () => {
     const made = picture('flat-a.png')
     picture('flat-b.png')
     const reply = await shown([{ type: 'gallery', title: 'Flats', files: [{ path: made, caption: 'Flat A' }, { path: 'images/flat-b.png' }] }])
@@ -243,9 +243,11 @@ describe('a gallery', () => {
     expect(reply.attachments).toEqual([{ name: 'flat-a.png', path: made }, { name: 'flat-b.png', path: join(folder, 'images', 'flat-b.png') }])
     expect(reply.text.slice(reply.plainFrom).trim()).toBe('Flats\nflat-a.png (Flat A)\nflat-b.png')
     expect(f.bots.service.attachmentFile(botId, reply.id, 1).path).toBe(join(folder, 'images', 'flat-b.png'))
-    // Another device gets no path: the picture's name, caption and its place among the files.
-    const remote = remoteBotMessage(reply)
-    expect(remote.cards).toEqual([{ type: 'gallery', title: 'Flats', files: [{ name: 'flat-a.png', caption: 'Flat A', index: 0 }, { name: 'flat-b.png', index: 1 }] }])
+    // Another device gets no path of this computer: the picture's name, caption, its place in the files folder and its
+    // place among the message's files (the phone's `bots.chat.attachment`, until it moves to `bots.chat.file`).
+    const remote = remoteBotMessage(reply, botId)
+    expect(remote.cards).toEqual([{ type: 'gallery', title: 'Flats', files: [{ name: 'flat-a.png', caption: 'Flat A', path: 'images/flat-a.png', index: 0 }, { name: 'flat-b.png', path: 'images/flat-b.png', index: 1 }] }])
+    expect(remote.attachments?.map((file) => file.path)).toEqual(['images/flat-a.png', 'images/flat-b.png'])
     expect(JSON.stringify(remote)).not.toContain(folder)
   })
 
@@ -303,18 +305,10 @@ describe('forgetting a message with a card', () => {
   })
 })
 
-it.each([
-  ['chat:owner', true], ['answer:owner', true], ['wake:timer', false],
-  ['botmsg:other', false], ['create:first', false], ['question:q:default', false]
-])('a fixed line needs owner words: %s', async (key, allowed) => {
+it.each([['chat:owner', true], ['answer:owner', true], ['wake:timer', false]])('adds a fixed line in a chat turn (%s)', async (key, ownerAsked) => {
   const turn = await chatTurn('Say hello every hour.', 'owner-line')
-  f.store.run('UPDATE bot_activations SET idempotency_key = ? WHERE id = ?', key, turn.activation.id)
+  f.store.run('UPDATE bot_activations SET idempotency_key = ?, provenance = NULL WHERE id = ?', key, turn.activation.id)
   const result = await tool('bot_schedule_add', turn.prepared, turn.payload.threadId, { when: { kind: 'interval', minutes: 60 }, say: 'Hello' })
-  expect(Boolean(result.isError)).toBe(!allowed)
-  if (allowed) expect(f.scheduler.listJobs()[0]!.bot).toMatchObject({ say: 'Hello', ownerAsked: true })
-  if (!allowed) {
-    expect(result.text).toMatch(/prompt/)
-    expect(f.book.list(botId)).toEqual([])
-    expect((await tool('bot_schedule_add', turn.prepared, turn.payload.threadId, { when: { kind: 'interval', minutes: 60 }, prompt: 'Say hello' })).isError).toBeFalsy()
-  }
+  expect(result.isError).toBeFalsy()
+  expect(f.scheduler.listJobs()[0]!.bot).toMatchObject({ say: 'Hello', ownerAsked })
 })

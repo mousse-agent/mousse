@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { COMPOSER_COMMANDS, filterComposerCommandSuggestions, parseComposerCommand } from '../src/shared/composerCommands'
 import { SLASH_COMMANDS, runSlashCommand, type SlashCommandEnv } from '../src/renderer/lib/slashCommands'
+import { composerFailure } from '../src/renderer/components/ComputerNotice'
 
 function env(overrides: Partial<SlashCommandEnv> = {}): SlashCommandEnv {
   return {
@@ -17,6 +18,7 @@ function env(overrides: Partial<SlashCommandEnv> = {}): SlashCommandEnv {
     rename: vi.fn(async () => {}),
     openRename: vi.fn(() => true),
     goal: vi.fn(async () => ({ text: 'Goal: Ship it' })),
+    openSecform: vi.fn(),
     ...overrides
   }
 }
@@ -85,12 +87,17 @@ describe('runSlashCommand', () => {
     expect(created.newThread).toHaveBeenLastCalledWith(undefined)
   })
 
-  it('/steer steers, keeps an empty one, and sends the text when no turn takes it', async () => {
+  it('/steer steers, keeps an empty one, sends when no turn takes it, and reports refusals or unconfirmed outcomes', async () => {
     const e = env({ turnActive: true })
     expect(await runSlashCommand('/steer use the other file', e)).toEqual({ kind: 'done' })
     expect(e.steer).toHaveBeenCalledWith('use the other file')
     expect(await runSlashCommand('/steer', e)).toEqual({ kind: 'keep' })
     expect(await runSlashCommand('/steer later', env({ steer: vi.fn(async () => false) }))).toEqual({ kind: 'send', text: 'later' })
+    expect(await runSlashCommand('/steer nope', env({ steer: vi.fn(async () => ({ refused: true as const, code: 'computer_offline', message: 'Mac mini is offline.' })) }))).toEqual({
+      kind: 'refused',
+      message: 'Mac mini is offline.'
+    })
+    expect(await runSlashCommand('/steer maybe', env({ steer: vi.fn(async () => 'uncertain' as const) }))).toMatchObject({ kind: 'refused' })
   })
 
   it('/clear starts a fresh session on the thread', async () => {
@@ -142,7 +149,14 @@ describe('runSlashCommand', () => {
 
   it('reports a failed command in one line', async () => {
     const e = env({ clearContext: vi.fn(async () => { throw new Error("Error invoking remote method 'threads:clearContext': Error: Thread not found\nstack") }) })
-    expect(await runSlashCommand('/clear', e)).toEqual({ kind: 'refused', message: 'Thread not found' })
+    expect(await runSlashCommand('/clear', e)).toEqual({ kind: 'refused', message: 'Thread not found', cause: expect.any(Error) })
+  })
+
+  it('keeps the failure a refusal came from, so the composer can offer to update a computer too old for the command', async () => {
+    const outdated = { name: 'AppError', code: 'computer_outdated', message: 'Update Mousse on Laptop to do this.', details: { node: 'node-laptop', name: 'Laptop' } }
+    const result = await runSlashCommand('/goal Ship it', env({ goal: vi.fn(async () => { throw outdated }) }))
+    expect(result).toEqual({ kind: 'refused', message: 'Update Mousse on Laptop to do this.', cause: outdated })
+    expect(composerFailure((result as { message: string }).message, (result as { cause?: unknown }).cause)).toEqual({ message: 'Update Mousse on Laptop to do this.', update: 'Laptop' })
   })
 
   it('/goal sets, shows and clears the goal, also while a turn runs; on a new chat the text is sent and becomes the goal', async () => {
@@ -158,5 +172,35 @@ describe('runSlashCommand', () => {
     expect(await runSlashCommand('/goal', blank)).toEqual({ kind: 'refused', message: 'Type what done looks like: /goal <text>' })
     expect(blank.goal).not.toHaveBeenCalled()
     expect(await runSlashCommand('/goal Ship it', env({ hasAttachments: true }))).toEqual({ kind: 'refused', message: 'Remove the attachments to use /goal.' })
+  })
+})
+
+describe('/secform', () => {
+  it('opens the form with the fields read from what was typed, during a turn too, and never sends the text', async () => {
+    const run = env({ turnActive: true })
+    expect(await runSlashCommand('/secform for email, password and openrouterkey', run)).toEqual({ kind: 'done' })
+    expect(run.openSecform).toHaveBeenCalledWith('thread-1', { fields: [
+      { label: 'Email', name: 'EMAIL', masked: false },
+      { label: 'Password', name: 'PASSWORD', masked: true },
+      { label: 'Openrouter API key', name: 'OPENROUTER_API_KEY', masked: true }
+    ] })
+    const blank = env()
+    await runSlashCommand('/secform 3', blank)
+    expect((blank.openSecform as ReturnType<typeof vi.fn>).mock.calls[0]![1].fields).toHaveLength(3)
+  })
+
+  it('needs a thread: a new chat says to send a message first', async () => {
+    const run = env({ threadId: null })
+    expect(await runSlashCommand('/secform', run)).toMatchObject({ kind: 'refused' })
+    expect(run.openSecform).not.toHaveBeenCalled()
+  })
+
+  it('keeps its row in the / list while its fields are typed, saying what the form opens with', () => {
+    expect(filterComposerCommandSuggestions('/secform for email, password and openrouterkey')).toEqual([
+      expect.objectContaining({ name: 'secform', description: 'Opens a form for Email, Password, Openrouter API key' })
+    ])
+    expect(filterComposerCommandSuggestions('/secform 3')).toEqual([expect.objectContaining({ name: 'secform', description: 'Opens a form with 3 fields' })])
+    expect(filterComposerCommandSuggestions('/sec').map((command) => command.name)).toEqual(['secform'])
+    expect(filterComposerCommandSuggestions('/secform for email\nmore')).toEqual([])
   })
 })

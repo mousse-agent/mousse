@@ -16,15 +16,15 @@ it('paints the real shell and retryable skeleton before trusted binding, then pr
   try {
     await build({
       entryPoints: [resolve('tests/fixtures/renderer-startup/entry.tsx')], outfile: join(directory, 'entry.js'), bundle: true, platform: 'browser', format: 'iife', jsx: 'automatic',
-      define: { 'process.env.NODE_ENV': '"development"' }, loader: { '.svg': 'dataurl', '.webp': 'dataurl', '.png': 'dataurl', '.woff2': 'dataurl', '.woff': 'dataurl', '.ttf': 'dataurl' },
+      define: { 'process.env.NODE_ENV': '"development"' }, loader: { '.svg': 'dataurl', '.webp': 'dataurl', '.png': 'dataurl', '.jpg': 'dataurl', '.woff2': 'dataurl', '.woff': 'dataurl', '.ttf': 'dataurl' },
       plugins: [{ name: 'unrelated-displays', setup(builder) {
         // The layout assertions use real app CSS; Tailwind's build directives
         // are unrelated to these authored shell rules and need its Vite plugin.
         // Left in, the @custom-variant block sits before the theme @imports and
         // esbuild drops those imports, so no theme or acrylic rule would load.
         builder.onLoad({ filter: /[/\\]styles[/\\]global\.css$/ }, args => ({ contents: readFileSync(args.path, 'utf8').replace('@import "tailwindcss";', '').replace(/^@source .*;\r?\n/gm, '').replace(/^@custom-variant [\s\S]*?^\}\r?\n/gm, ''), loader: 'css' }))
-        // Vite's `?url` imports (dictation's noise-suppressor assets) only need a URL string here.
-        builder.onResolve({ filter: /\?url$/ }, args => ({ path: args.path, namespace: 'asset-url' }))
+        // Vite's `?url` and `?worker&url` imports (dictation's noise-suppressor assets and speaker worklet) only need a URL string here.
+        builder.onResolve({ filter: /[?&]url$/ }, args => ({ path: args.path, namespace: 'asset-url' }))
         builder.onLoad({ filter: /.*/, namespace: 'asset-url' }, args => ({ contents: `export default ${JSON.stringify(args.path)}`, loader: 'js' }))
         builder.onResolve({ filter: new RegExp(`/(?:${displays.join('|')})$`) }, args => ({ path: args.path.split('/').at(-1)!, namespace: 'empty-display' }))
         builder.onLoad({ filter: /.*/, namespace: 'empty-display' }, args => ({ contents: args.path === 'OrchestratorChat'
@@ -51,12 +51,12 @@ it('paints the real shell and retryable skeleton before trusted binding, then pr
     expect(report.before).toMatchObject({ ready: false, profile: 'default', scheduled: false, main: false, skeleton: true, titlebar: true, theme: 'github-dark', surface: '#0d1117', acrylic: 'false' })
     expect(report.failed).toMatchObject({ ready: false, main: false, skeleton: true })
     expect(report.failed.error).toContain('Controlled workspace service unavailable')
-    expect(report.before.calls.some((row: any) => row.method.startsWith('settings.') || row.method === 'platformRequest.request')).toBe(false)
+    expect(report.before.calls.some((row: any) => row.method.startsWith('settings.') || row.method === 'platformRequest.request'), JSON.stringify(report.before.calls)).toBe(false)
     expect(report.after).toMatchObject({ ready: true, profile: 'prf_startup-bound', scheduled: true, main: true, errors: [], workspaceReady: false, skeleton: true, transcript: false })
     expect(report.hydrated).toMatchObject({ workspaceReady: true, transcript: true, errors: [] })
     expect(report.after.calls.some((row: any) => row.method === 'settings.get')).toBe(true)
     expect(report.after.calls.some((row: any) => row.method === 'platformRequest.request' && row.params === 'chats.snapshot')).toBe(true)
-    const browserCalls = report.after.calls.filter((row: any) => row.method === 'platformRequest.request' && row.params === 'browser.access.status')
+    const browserCalls = report.after.calls.filter((row: any) => row.method === 'platformRequest.request' && row.params === 'browser.tabRequests')
     expect(browserCalls.length).toBeGreaterThan(0)
     for (const call of browserCalls) expect(call.input).toEqual({ profileId: 'prf_startup-bound' })
     for (const sample of report.acrylic) {

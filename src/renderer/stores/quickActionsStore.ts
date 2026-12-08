@@ -1,4 +1,6 @@
+import { useMemo } from 'react'
 import { create } from 'zustand'
+import { readProjectQuickAction, type ProjectQuickActionChange, type ProjectQuickActionsSnapshot } from '../../shared/quickActions'
 import {
   createQuickAction,
   loadQuickActions,
@@ -15,15 +17,25 @@ export interface QuickActionInput {
   label: string
   kind: QuickActionKind
   payload: string
+  projectId?: string
 }
 
 /** What the editor dialog is open for: a new action, or the action being edited. */
 export type QuickActionEditorTarget = { mode: 'add' } | { mode: 'edit'; action: QuickAction }
 
+/** What the person has typed into the "new action" editor so far; kept until the action is saved. */
+export interface QuickActionDraft {
+  label: string
+  kind: QuickActionKind
+  payload: string
+}
+
 interface QuickActionsState {
   /** Profile the list was loaded for; null until the first load. */
   profileId: string | null
   actions: QuickAction[]
+  projectActions: Record<string, ProjectQuickActionsSnapshot>
+  syncProjects: () => void
   /**
    * Run feedback per profile (running, done or error for the action last run). Held here
    * rather than in the card so it survives the card unmounting, for example when running
@@ -36,15 +48,22 @@ interface QuickActionsState {
   editor: { profileId: string; target: QuickActionEditorTarget } | null
   openEditor: (target: QuickActionEditorTarget, profileId: string) => void
   closeEditor: () => void
+  /**
+   * The half-typed draft of a new action, so closing the editor without saving (a stray
+   * outside click, a Cancel) does not lose it and "Add action" picks up where it left off.
+   * Cleared once the action is saved, and on a profile switch.
+   */
+  draft: QuickActionDraft | null
+  setDraft: (draft: QuickActionDraft | null) => void
   /** Load the active profile's list when it is not the one already held. */
   syncProfile: () => void
   /**
    * Edits take the profile they were opened for and do nothing once another profile is
    * active: ids such as the built-in action's are shared between profiles.
    */
-  add: (input: QuickActionInput, profileId: string) => void
-  update: (id: string, input: QuickActionInput, profileId: string) => void
-  remove: (id: string, profileId: string) => void
+  add: (input: QuickActionInput, profileId: string) => Promise<void>
+  update: (id: string, input: QuickActionInput, profileId: string, projectId?: string) => Promise<void>
+  remove: (id: string, profileId: string, projectId?: string) => Promise<void>
   /** Add an action published by the agent; ignores malformed payloads and ids already present. */
   receiveCreated: (raw: unknown) => void
 }
@@ -65,6 +84,38 @@ export const useQuickActionsStore = create<QuickActionsState>((set, get) => {
   const commitFor = (profileId: string, change: (current: QuickAction[]) => QuickAction[]) => {
     if (useAppStore.getState().profileId !== profileId) return
     commit(change)
+  }
+
+  const reads = new Map<string, Promise<void>>()
+  const imports = new Map<string, Promise<void>>()
+
+  const accept = (profileId: string, projectId: string, snapshot: ProjectQuickActionsSnapshot) => {
+    if (get().profileId !== profileId || useAppStore.getState().profileId !== profileId || !snapshot ||
+        !Number.isSafeInteger(snapshot.version) || !Array.isArray(snapshot.actions) ||
+        !useAppStore.getState().projects.some((project) => project.id === projectId && !project.notShared)) return
+    set((state) => {
+      if ((state.projectActions[projectId]?.version ?? -1) >= snapshot.version) return state
+      const actions = snapshot.actions.flatMap((raw) => {
+        const action = readProjectQuickAction(raw)
+        return action ? [action] : []
+      })
+      return { projectActions: { ...state.projectActions, [projectId]: { version: snapshot.version, actions } } }
+    })
+  }
+
+  const changeProject = async (profileId: string, projectId: string, quickAction: ProjectQuickActionChange) => {
+    if (useAppStore.getState().profileId !== profileId) return
+    const snapshot = await window.mousse.platformRequest.request<ProjectQuickActionsSnapshot>('projects.setSettings', { projectId, quickAction })
+    accept(profileId, projectId, snapshot)
+  }
+
+  const forgetLegacy = (profileId: string, projectId: string, id: string) => {
+    commitFor(profileId, (current) => current.filter((action) => action.id !== id || action.projectId !== projectId))
+  }
+
+  const lookup = (id: string, projectId: string) => {
+    const fromProject = get().projectActions[projectId]?.actions.find((action) => action.id === id)
+    return fromProject ?? get().actions.find((action) => action.projectId === projectId && action.id === id)
   }
 
   // One controller per profile: a run belongs to the profile it started in.
@@ -90,8 +141,11 @@ export const useQuickActionsStore = create<QuickActionsState>((set, get) => {
   return {
     profileId: null,
     actions: [],
+    projectActions: {},
     runs: {},
     editor: null,
+    draft: null,
+    setDraft: (draft) => set({ draft }),
     runAction: async (action, profileId) => {
       if (useAppStore.getState().profileId !== profileId) return
       await controllerFor(profileId).run(action, profileId)
@@ -107,24 +161,72 @@ export const useQuickActionsStore = create<QuickActionsState>((set, get) => {
       // The departing profile's open editor and run feedback do not carry over; a run
       // that finishes later reports nothing.
       if (previous) controllers.get(previous)?.cancel()
-      set({ profileId, actions: loadQuickActions(profileId), editor: null })
+      set({ profileId, actions: loadQuickActions(profileId), projectActions: {}, editor: null, draft: null })
+      get().syncProjects()
     },
-    add: (input, profileId) => commitFor(profileId, (current) => [...current, createQuickAction(input)]),
-    update: (id, input, profileId) =>
-      commitFor(profileId, (current) =>
-        current.map((action) =>
-          action.id === id
-            ? {
-                ...action,
-                label: input.label.trim(),
-                kind: input.kind,
-                payload: input.payload,
-                updatedAt: new Date().toISOString()
-              }
-            : action
-        )
-      ),
-    remove: (id, profileId) => commitFor(profileId, (current) => current.filter((action) => action.id !== id)),
+    syncProjects: () => {
+      const { profileId, actions, projectActions } = get()
+      if (!profileId || typeof window === 'undefined' || !window.mousse?.platformRequest?.request || !useAppStore.getState().profileReady) return
+      const projects = useAppStore.getState().projects.filter((project) => !project.notShared)
+      const available = new Set(projects.map((project) => project.id))
+      if (Object.keys(projectActions).some((id) => !available.has(id))) {
+        set({ projectActions: Object.fromEntries(Object.entries(projectActions).filter(([id]) => available.has(id))) })
+      }
+      for (const project of projects) {
+        if (project.offline) continue
+        const projectId = project.id
+        const key = JSON.stringify([profileId, projectId])
+        if ((project.quickActionsVersion ?? 0) > (projectActions[projectId]?.version ?? 0) && !reads.has(key)) {
+          const read = window.mousse.platformRequest.request<ProjectQuickActionsSnapshot>('projects.quickActions', { projectId })
+            .then((snapshot) => accept(profileId, projectId, snapshot))
+            .catch(() => undefined)
+            .finally(() => {
+              reads.delete(key)
+              const newest = useAppStore.getState().projects.find((entry) => entry.id === projectId)
+              if (get().profileId === profileId && (newest?.quickActionsVersion ?? 0) > (project.quickActionsVersion ?? 0)) get().syncProjects()
+            })
+          reads.set(key, read)
+        }
+        const legacy = actions.filter((action) => action.projectId === projectId)
+        if (!legacy.length || imports.has(key)) continue
+        const importing = (async () => {
+          for (const action of legacy) {
+            if (useAppStore.getState().profileId !== profileId) break
+            const compatible = readProjectQuickAction(action)
+            if (!compatible) continue
+            await changeProject(profileId, projectId, { op: 'import', action: compatible })
+            forgetLegacy(profileId, projectId, action.id)
+          }
+        })().catch(() => undefined).finally(() => { imports.delete(key) })
+        imports.set(key, importing)
+      }
+    },
+    add: async (input, profileId) => {
+      const action = createQuickAction(input)
+      if (input.projectId) await changeProject(profileId, input.projectId, { op: 'save', action })
+      else commitFor(profileId, (current) => [...current, action])
+    },
+    update: async (id, input, profileId, projectId) => {
+      const draft = { label: input.label.trim(), kind: input.kind, payload: input.payload, updatedAt: new Date().toISOString() }
+      if (projectId) {
+        await imports.get(JSON.stringify([profileId, projectId]))
+        const existing = lookup(id, projectId)
+        if (!existing) throw new Error('This action was removed.')
+        await changeProject(profileId, projectId, { op: 'edit', action: { ...existing, ...draft } })
+        forgetLegacy(profileId, projectId, id)
+      } else {
+        commitFor(profileId, (current) => current.map((action) => action.id === id ? { ...action, ...draft } : action))
+      }
+    },
+    remove: async (id, profileId, projectId) => {
+      if (projectId) {
+        await imports.get(JSON.stringify([profileId, projectId]))
+        await changeProject(profileId, projectId, { op: 'remove', id })
+        forgetLegacy(profileId, projectId, id)
+      } else {
+        commitFor(profileId, (current) => current.filter((action) => action.id !== id))
+      }
+    },
     receiveCreated: (raw) => {
       const action = sanitizeQuickAction(raw)
       if (!action) return
@@ -145,6 +247,7 @@ export function startQuickActionsSync(): () => void {
   if (stopSync) return stopSync
   const unsubscribeProfile = useAppStore.subscribe((state, previous) => {
     if (state.profileId !== previous.profileId) useQuickActionsStore.getState().syncProfile()
+    else if (state.projects !== previous.projects || (state.profileReady && !previous.profileReady)) useQuickActionsStore.getState().syncProjects()
   })
   // Guarded for stale preloads that predate the bridge.
   const subscribe = typeof window === 'undefined' ? undefined : window.mousse?.quickActions?.onCreated
@@ -152,8 +255,11 @@ export function startQuickActionsSync(): () => void {
     typeof subscribe === 'function'
       ? subscribe((raw: unknown) => useQuickActionsStore.getState().receiveCreated(raw))
       : undefined
+  const refresh = () => useQuickActionsStore.getState().syncProjects()
+  if (typeof window !== 'undefined') window.addEventListener?.('focus', refresh)
   useQuickActionsStore.getState().syncProfile()
   const stop = () => {
+    if (typeof window !== 'undefined') window.removeEventListener?.('focus', refresh)
     unsubscribeProfile()
     unsubscribeCreated?.()
     stopSync = null
@@ -174,7 +280,14 @@ export function useQuickActions(): { profileId: string; actions: QuickAction[] }
   const profileId = useAppStore((state) => state.profileId)
   const loadedFor = useQuickActionsStore((state) => state.profileId)
   const actions = useQuickActionsStore((state) => state.actions)
-  return { profileId, actions: loadedFor === profileId ? actions : NO_ACTIONS }
+  const projectActions = useQuickActionsStore((state) => state.projectActions)
+  const combined = useMemo(() => {
+    const shared = Object.entries(projectActions).flatMap(([projectId, snapshot]) => snapshot.actions.map((action) => ({ ...action, projectId })))
+    if (shared.length === 0) return actions
+    const sharedKeys = new Set(shared.map((action) => JSON.stringify([action.projectId, action.id])))
+    return [...actions.filter((action) => !sharedKeys.has(JSON.stringify([action.projectId, action.id]))), ...shared]
+  }, [actions, projectActions])
+  return { profileId, actions: loadedFor === profileId ? combined : NO_ACTIONS }
 }
 
 if (typeof window !== 'undefined' && window.mousse) startQuickActionsSync()

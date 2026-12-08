@@ -156,7 +156,7 @@ describe('the walker', () => {
     await read('threads.inventory', { node: t.node })
     await read('projects.list', {})
     await read('threads.rename', { threadId: t.qualified(parent.id), name: 'Parent renamed' })
-    await read('threads.settle', { threadId: t.qualified(child.id), settled: false })
+    await read('threads.archive', { threadId: t.qualified(child.id), archived: false })
     await read('threads.create', { node: t.node, name: 'Made here', projectId: t.qualified(project.id) })
 
     // Events the owner raises for the parent and its subagent.
@@ -218,12 +218,16 @@ describe('the walker', () => {
       'git.commit', 'git.discard', 'git.createBranch', 'git.renameBranch', 'git.deleteBranch', 'git.suggestCommitMessage',
       'actions.undoLatest', 'actions.redo', 'actions.revertCode', 'workspace.restore',
       // These read the installation's skills, accounts and models (they hold files in its home open), and carry no ids.
-      'skills.list', 'skills.read', 'providers.snapshots', 'github.status', 'composer.options'
+      'skills.list', 'skills.read', 'github.status', 'composer.options',
+      // The computer's GitHub account (installs and signs in gh, clones) and its folders, by absolute path; no ids.
+      'sourceControl.status', 'sourceControl.repositories', 'sourceControl.connect', 'sourceControl.cancel', 'sourceControl.clone', 'folders.browse'
     ])
+    // Settings → Providers of the owner: they read and change its provider entries (installs, sign-ins) and carry no ids.
+    const providerRow = (method: string) => method.startsWith('providers.')
     const value = (key: string): unknown =>
       key === 'path' || key === 'oldPath' ? 'a.txt'
         : key === 'scope' ? 'worktree'
-        : key === 'pinned' || key === 'settled' || key === 'enabled' || key === 'approved' ? true
+        : key === 'pinned' || key === 'archived' || key === 'settled' || key === 'enabled' || key === 'approved' ? true
         : key === 'paths' || key === 'orderedIds' || key === 'roots' ? ['x']
         : key === 'number' || key === 'index' ? 1
         : key === 'answers' || key === 'state' || key === 'data' || key === 'policy' ? {}
@@ -234,7 +238,7 @@ describe('the walker', () => {
     let called = 0
     const seen: string[] = []
     for (const [method, row] of Object.entries(ROUTED_METHODS)) {
-      if (skipped.has(method)) continue
+      if (skipped.has(method) || providerRow(method)) continue
       const params: Record<string, unknown> = {}
       if (row.target === 'thread') params[row.threadIds?.[0] ?? 'threadId'] = t.qualified(parent.id)
       else if (row.target === 'folder') params.threadId = t.qualified(parent.id)
@@ -263,7 +267,7 @@ describe('the walker', () => {
       }
     }
     // Most rows were called, and what they returned does name the owner's threads, qualified.
-    expect(called).toBeGreaterThan(Object.keys(ROUTED_METHODS).length - skipped.size - 1)
+    expect(called).toBeGreaterThan(Object.keys(ROUTED_METHODS).filter((method) => !providerRow(method)).length - skipped.size - 1)
     expect(seen.join(' ')).toContain(`${t.node}:${parent.id}`)
   }, 300_000)
 })

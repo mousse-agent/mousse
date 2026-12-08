@@ -26,6 +26,7 @@ const bots = createWatchedBrowserStore<BotBrowserView, BotBrowserFrameEvent>({
     hold: 'bots.browser.hold',
     send: 'bots.browser.send',
     open: 'bots.browser.open',
+    tab: 'bots.browser.tab',
     legacy: { control: 'bots.browser.control', input: 'bots.browser.input' }
   },
   frames: (listener) => window.mousse.personalBots?.onBrowserFrame?.(listener) ?? (() => undefined),

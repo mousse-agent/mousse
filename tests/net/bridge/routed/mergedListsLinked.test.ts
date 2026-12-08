@@ -151,7 +151,7 @@ describe('another computer’s lists over a real link', () => {
               (event) => event.type === 'activity' && event.threadId === t.qualified(thread.id)
             )
             .map((event) => event.data.state)
-        ).toEqual(['completed']),
+        ).toEqual(['waiting', 'completed']),
       { timeout: 20_000 }
     )
   }, 90_000)
@@ -265,23 +265,108 @@ describe('another computer’s lists over a real link', () => {
     expect(found.skipped).toBeUndefined()
   }, 90_000)
 
-  it('archives a thread of the other computer first, and leaves its permanent delete to that computer', async () => {
+  it('names its threads whose messages match for the sidebar filter, once each, beside the window’s other search', async () => {
+    const at = new Date().toISOString()
+    const message = (id: string, content: string) => ({ id, role: 'user', content, timestamp: at })
+    const thread = t.owner.threads.createThread('Quiet title elsewhere')
+    t.owner.threads.updateThreadMeta(thread.id, { startedAt: at } as never)
+    t.owner.threads.mutateThreadData(thread.id, () => ({
+      messages: [message('m1', 'the okapi retry'), message('m2', 'okapi retry again')] as never
+    }))
+    t.caller.threads.createThread('Okapi retry here')
+    // Both at once, as when the palette is open while the sidebar filter is typed in: neither replaces the other.
+    const [filter, palette] = await Promise.all([
+      t.dispatch('threads.search', { query: 'okapi retry', limit: 5000, perThread: true, others: true }),
+      t.dispatch('threads.search', { query: 'okapi retry', limit: 20 })
+    ])
+    // Only the other computer's matches, one hit for the thread however many of its messages hold the words.
+    expect(filter.results).toEqual([
+      expect.objectContaining({ threadId: t.qualified(thread.id), node: t.node, matchType: 'message' })
+    ])
+    expect(filter.skipped).toBeUndefined()
+    expect(palette.skipped).toBeUndefined()
+    expect(palette.results.map((result: { threadId: string }) => result.threadId)).toContain(t.qualified(thread.id))
+  }, 90_000)
+
+  it('finds the other computer’s threads by title for the composer’s # list, archived ones too, never by message, beside the palette’s search', async () => {
+    const at = new Date().toISOString()
+    const old = t.owner.threads.createThread('Pairing protocol notes')
+    t.owner.threads.updateThreadMeta(old.id, { startedAt: at } as never)
+    await t.dispatch('threads.archive', { threadId: t.qualified(old.id), archived: true })
+    const talky = t.owner.threads.createThread('Unrelated title')
+    t.owner.threads.updateThreadMeta(talky.id, { startedAt: at } as never)
+    t.owner.threads.mutateThreadData(talky.id, () => ({
+      messages: [{ id: 'm1', role: 'user', content: 'we talked about pairing here', timestamp: at }] as never
+    }))
+    // Both at once, as when the palette is open while `#` is typed: neither replaces the other.
+    const [tags, palette] = await Promise.all([
+      t.dispatch('threads.search', { query: 'pairing', limit: 40, titlesOnly: true }),
+      t.dispatch('threads.search', { query: 'pairing', limit: 20 })
+    ])
+    expect(tags.results).toEqual([
+      expect.objectContaining({ threadId: t.qualified(old.id), node: t.node, matchType: 'thread', archived: true })
+    ])
+    expect(tags.skipped).toBeUndefined()
+    expect(palette.results.map((result: { threadId: string }) => result.threadId)).toContain(t.qualified(talky.id))
+  }, 90_000)
+
+  it('archives a thread of the other computer first, then deletes it there for good', async () => {
     const thread = t.owner.threads.createThread('Archive me elsewhere')
     const threadId = t.qualified(thread.id)
     // Not archived: refused, with what to do first.
     await expect(t.dispatch('threads.delete', { threadId })).rejects.toThrow('Archive the thread before deleting it.')
-    await t.dispatch('threads.settle', { threadId, settled: true })
-    expect(t.owner.threads.getThread(thread.id)?.settledAt).toBeTruthy()
-    // Archived: deleting for good is done on the computer that runs it, never from another one.
-    await expect(t.dispatch('threads.delete', { threadId })).rejects.toThrow('Delete the thread on the computer that runs it.')
+    await t.dispatch('threads.archive', { threadId, archived: true })
+    expect(t.owner.threads.getThread(thread.id)?.archivedAt).toBeTruthy()
     // The trash and restore steps of a delete are not methods anyone can call, here or there.
     await expect(t.dispatch('threads.trash', { threadId })).rejects.toThrow()
     await expect(t.dispatch('threads.restore', { threadId })).rejects.toThrow()
-    expect(t.owner.threads.getThread(thread.id)?.settledAt).toBeTruthy()
     expect(t.owner.threads.lifecycleStore.get(thread.id)?.state ?? 'active').toBe('active')
     // Unarchive is routed too: the thread is back where it was.
+    await t.dispatch('threads.archive', { threadId, archived: false })
+    expect(t.owner.threads.getThread(thread.id)?.archivedAt).toBeUndefined()
+    // Archived again, a window's confirmed delete removes it on the computer that runs it.
+    await t.dispatch('threads.archive', { threadId, archived: true })
+    await t.dispatch('threads.delete', { threadId, discard: true })
+    // It answers once the thread is in the trash there; that computer's storage cleanup removes it right after.
+    await t.owner.storageCleanup.deletesSettled()
+    expect(t.owner.threads.getThread(thread.id)).toBeUndefined()
+    expect(t.owner.threads.lifecycleStore.get(thread.id)?.state).toBe('purged')
+  }, 90_000)
+
+  it('archives and unarchives a thread here when a computer that runs an older Mousse calls threads.settle', async () => {
+    const thread = t.owner.threads.createThread('Archived by an older computer')
+    const threadId = t.qualified(thread.id)
+    // The routed call an older computer sends: the old name and key.
+    await t.dispatch('threads.settle', { threadId, settled: true })
+    expect(t.owner.threads.getThread(thread.id)?.archivedAt).toBeTruthy()
     await t.dispatch('threads.settle', { threadId, settled: false })
-    expect(t.owner.threads.getThread(thread.id)?.settledAt).toBeUndefined()
+    expect(t.owner.threads.getThread(thread.id)?.archivedAt).toBeUndefined()
+  }, 90_000)
+
+  it('archives a thread of a computer that runs an older Mousse with threads.settle, the name it advertises', async () => {
+    const thread = t.owner.threads.createThread('Archive me on an older computer')
+    const threadId = t.qualified(thread.id)
+    const client = t.client()
+    const real = client.versions.bind(client)
+    // As a build from before `threads.archive`: its net.info does not name the row.
+    const versions = vi.spyOn(client, 'versions').mockImplementation(async (node, session) => {
+      const { 'threads.archive': _archive, ...older } = (await real(node, session)) ?? {}
+      return older
+    })
+    const calls = vi.spyOn(client, 'call')
+    try {
+      await t.dispatch('threads.archive', { threadId, archived: true })
+      expect(t.owner.threads.getThread(thread.id)?.archivedAt).toBeTruthy()
+      expect(calls.mock.calls.map(([, method, params]) => [method, params])).toEqual([
+        ['threads.archive', expect.objectContaining({ archived: true })],
+        ['threads.settle', expect.objectContaining({ settled: true })]
+      ])
+      await t.dispatch('threads.archive', { threadId, archived: false })
+      expect(t.owner.threads.getThread(thread.id)?.archivedAt).toBeUndefined()
+    } finally {
+      versions.mockRestore()
+      calls.mockRestore()
+    }
   }, 90_000)
 
   it('says which computer a search could not ask when it refuses this device', async () => {
@@ -471,5 +556,29 @@ describe('another computer’s lists over a real link', () => {
     expect(routed.version.epoch).toBe(ours.epoch)
     expect(routed.version.epoch).not.toBe(theirs.epoch)
     expect(routed.version.seq).toBeGreaterThan(before.version.seq)
+  }, 60_000)
+  it('answers a routed change with the thread as this computer lists it: on its computer, in its place', async () => {
+    const remote = t.owner.threads.createThread('Listed here')
+    const id = t.qualified(remote.id)
+    await vi.waitFor(() => expect(lists().row(id)).toBeDefined(), { timeout: 30_000 })
+    for (const [method, params] of [
+      ['threads.setModel', { threadId: id, model: { llmProvider: 'claude-subscription', model: 'sonnet', effort: 'high' } }],
+      ['threads.setPermissionMode', { threadId: id, mode: 'ask' }],
+      ['threads.pin', { threadId: id, pinned: true }],
+      ['threads.rename', { threadId: id, name: 'Renamed here' }],
+      ['threads.get', { threadId: id }]
+    ] as const) {
+      const { thread } = await t.dispatch(method, params)
+      expect(thread.id, method).toBe(id)
+      expect(thread.node, method).toBe(t.node)
+      expect(thread.order, method).toBe(lists().row(id)!.order)
+      expect(thread.offline, method).toBeUndefined()
+    }
+    // The owner's own changes are in the reply too.
+    const { thread } = await t.dispatch('threads.get', { threadId: id })
+    expect(thread.modelOverride).toMatchObject({ model: 'sonnet', effort: 'high' })
+    expect(thread.permissionMode).toBe('ask')
+    expect(thread.name).toBe('Renamed here')
+    expect(thread.pinnedAt).toEqual(expect.any(String))
   }, 60_000)
 })

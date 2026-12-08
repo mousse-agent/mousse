@@ -2,9 +2,11 @@ import { readFileSync } from 'node:fs'
 import { describe, expect, it, vi } from 'vitest'
 import type { ExecutableRunner } from '../src/mms/git/ghRunner'
 import {
+  CONVERSATION_COMMENT_EDITS_JQ,
   GitHubCodeHost,
   LINE_COMMENT_JQ,
   parseCheckRuns,
+  parseConversationCommentEditsPage,
   parseLineCommentPage,
   parsePullRequestDetail,
   parseReviewDecision,
@@ -54,9 +56,12 @@ interface Setup {
   viewer?: () => Promise<{ stdout: string; stderr: string }>
   /** The REST read of the pull request, projected to its author's association. */
   association?: () => Promise<{ stdout: string; stderr: string }>
+  /** The REST issue-comments page requested for edited conversation comment timestamps (1-based). */
+  conversationEdits?: (page: number, args: readonly string[]) => Promise<{ stdout: string; stderr: string }>
 }
 
 const isAssociationRead = (args: readonly string[]) => args[0] === 'api' && args.some((arg) => /^repos\/[^?]+\/pulls\/\d+$/.test(arg))
+const isIssueCommentsRead = (args: readonly string[]) => args[0] === 'api' && args.some((arg) => /^repos\/[^?]+\/issues\/\d+\/comments/.test(arg))
 
 const commentPage = (args: readonly string[]) => Number(/[?&]page=(\d+)/.exec(args.find((arg) => arg.startsWith('repos/')) ?? '')?.[1])
 
@@ -71,12 +76,13 @@ const runner = (setup: Setup = {}) =>
     }
     if (args[0] === 'api' && args.includes('user')) return (setup.viewer ?? (async () => ok('octocat\n')))()
     if (isAssociationRead(args)) return (setup.association ?? (async () => ok('MEMBER\n')))()
+    if (isIssueCommentsRead(args)) return (setup.conversationEdits ?? (async () => ok('[]')))(commentPage(args), args)
     if (args[0] === 'api') return (setup.page ?? (async () => ok('[]')))(commentPage(args), args)
     throw new Error(`unexpected ${args.join(' ')}`)
   })
 
 const callsTo = (run: ReturnType<typeof runner>, kind: 'view' | 'comments') =>
-  run.mock.calls.filter((call) => (kind === 'view' ? call[1][0] === 'pr' && call[1][1] === 'view' : call[1][0] === 'api' && call[1].some((arg) => arg.includes('/comments'))))
+  run.mock.calls.filter((call) => (kind === 'view' ? call[1][0] === 'pr' && call[1][1] === 'view' : call[1][0] === 'api' && call[1].some((arg) => arg.includes('/pulls/') && arg.includes('/comments'))))
 
 describe('parseReviewDecision', () => {
   it('maps the host\'s decision, and an empty one is none', () => {
@@ -118,6 +124,14 @@ describe('parseCheckRuns', () => {
       ['q', 'pending', null],
       ['x', 'failing', null]
     ])
+  })
+
+  it('keeps when a check run finished, by the host clock, and no time for one still running', () => {
+    expect(parseCheckRuns([
+      { __typename: 'CheckRun', name: 'build', status: 'COMPLETED', conclusion: 'SUCCESS', completedAt: '2026-11-20T10:05:00Z' },
+      { __typename: 'CheckRun', name: 'test', status: 'IN_PROGRESS', conclusion: '', completedAt: '0001-01-01T00:00:00Z' },
+      { __typename: 'StatusContext', context: 'ci/a', state: 'SUCCESS' }
+    ]).map((check) => [check.name, check.completedAt])).toEqual([['build', '2026-11-20T10:05:00Z'], ['test', undefined], ['ci/a', undefined]])
   })
 
   it('is empty without checks', () => {
@@ -165,7 +179,8 @@ describe('parsePullRequestDetail', () => {
       ['901', 'src/a.ts', 'grace', true],
       ['IC_first', null, 'ada', true]
     ])
-    expect(detail.comments[2]).toMatchObject({ inReplyTo: '900', line: null, startLine: 10, side: 'LEFT', bodyTruncated: false })
+    expect(detail.comments[2]).toMatchObject({ inReplyTo: '900', line: null, startLine: 10, side: 'LEFT', bodyTruncated: false, edited: true, editedAt: '2026-10-26T09:45:00Z' })
+    expect(detail.comments[1].editedAt).toBeUndefined()
     expect(detail.comments[0]).toMatchObject({ line: null, startLine: null, side: null, inReplyTo: null })
     expect(detail.checkRuns).toHaveLength(5)
   })
@@ -212,8 +227,8 @@ describe('GitHubCodeHost.getPullRequestDetail', () => {
     ])
   })
 
-  it('asks gh only for fields gh 2.98 knows, and reads the author\'s association from the REST API', async () => {
-    // `gh pr view --json` with no fields lists what gh 2.98.0 accepts; `authorAssociation` is not among them.
+  it('asks gh only for fields gh 2.98 knows, and reads authorAssociation and edited conversation comment timestamps from REST', async () => {
+    // `gh pr view --json` with no fields lists what gh 2.98.0 accepts; `authorAssociation` and `updatedAt` on comments are not among them.
     const GH_2_98_PR_VIEW_FIELDS = new Set([
       'additions', 'assignees', 'author', 'autoMergeRequest', 'baseRefName', 'baseRefOid', 'body', 'changedFiles', 'closed',
       'closedAt', 'closingIssuesReferences', 'comments', 'commits', 'createdAt', 'deletions', 'files', 'fullDatabaseId',
@@ -222,13 +237,33 @@ describe('GitHubCodeHost.getPullRequestDetail', () => {
       'milestone', 'number', 'potentialMergeCommit', 'projectCards', 'projectItems', 'reactionGroups', 'reviewDecision',
       'reviewRequests', 'reviews', 'state', 'statusCheckRollup', 'title', 'updatedAt', 'url'
     ])
-    const run = runner({ association: async () => ok('OWNER\n') })
+    const run = runner({
+      association: async () => ok('OWNER\n'),
+      conversationEdits: async () => ok(JSON.stringify([
+        { id: 'IC_first', created_at: '2026-10-26T09:50:00Z', updated_at: '2026-10-26T10:15:00Z' },
+        { id: 'IC_second', created_at: '2026-10-26T09:05:00Z', updated_at: '2026-10-26T09:05:00Z' }
+      ]))
+    })
     const detail = await new GitHubCodeHost(run).getPullRequestDetail('/repo', 7)
     const [view] = callsTo(run, 'view')
     const fields = String(view[1][4]).split(',')
     expect(fields.filter((field) => !GH_2_98_PR_VIEW_FIELDS.has(field))).toEqual([])
     expect(run).toHaveBeenCalledWith('gh', ['api', '--hostname', 'github.com', 'repos/acme/app/pulls/7', '--jq', '.author_association'], { cwd: '/repo' })
+    expect(run).toHaveBeenCalledWith(
+      'gh',
+      ['api', '--hostname', 'github.com', 'repos/acme/app/issues/7/comments?per_page=100&page=1', '--jq', CONVERSATION_COMMENT_EDITS_JQ],
+      { cwd: '/repo' }
+    )
     expect(detail.authorAssociation).toBe('OWNER')
+    expect(detail.comments.find((comment) => comment.id === 'IC_first')?.editedAt).toBe('2026-10-26T10:15:00Z')
+    expect(detail.comments.find((comment) => comment.id === 'IC_second')?.editedAt).toBeUndefined()
+    expect(parseConversationCommentEditsPage('not json')).toBeNull()
+  })
+
+  it('skips the REST issue-comments read when no conversation comment is marked edited', async () => {
+    const run = runner({ view: fixture('pr-view-no-checks') })
+    await new GitHubCodeHost(run).getPullRequestDetail('/repo', 3)
+    expect(run.mock.calls.some((call) => isIssueCommentsRead(call[1]))).toBe(false)
   })
 
   it('opens the pull request as unchecked, and so untrusted, when its author\'s association cannot be read', async () => {

@@ -3,6 +3,7 @@ import { harnessAppError } from '../src/shared/harness/types'
 import { CodexTurnFailure } from '../src/mms/harness/vendors/codex/CodexProviderService'
 import type { TurnError } from '../src/mms/harness/vendors/codex/protocol'
 import { codexHarnessError, codexProviderError } from '../src/mms/harness/drivers/codex/adapter'
+import { appLimitError } from '../src/mms/orchestrator/providerErrors'
 
 const failure = (error: Partial<TurnError>) => new CodexTurnFailure(error.message ?? 'failed', { message: 'failed', ...error })
 /** How Codex 0.162.1 reports an HTTP failure (recorded by `codexManagedWire.test.ts`). */
@@ -46,11 +47,40 @@ describe('codexHarnessError (managed Codex)', () => {
     expect(codexHarnessError(busy)).toMatchObject({ message: '503 · The service is overloaded.', errorInfo: { category: 'unavailable', retryable: true } })
   })
 
+  it('shows a refusal Codex reports as OpenAI\'s error envelope with no status of its own as the provider\'s status and message', () => {
+    // Recorded from Codex 0.162.1 (a `/v1/responses` 400 with a bare "Bad Request" body, issue #1999).
+    const envelope = (status: number, message: string) => JSON.stringify({ error: { message, type: null, code: null, param: null }, status }, null, 2)
+    const badRequest = failure({ message: envelope(400, 'Bad Request'), codexErrorInfo: 'other' })
+    expect(codexHarnessError(badRequest, 'codex-2')).toMatchObject({ code: 'provider_api_error', message: '400 · Bad Request', errorInfo: { category: 'invalid', retryable: false }, details: { provider: 'codex', status: 400 } })
+    const busy = failure({ message: envelope(503, 'Upstream busy'), codexErrorInfo: 'other' })
+    expect(codexHarnessError(busy)).toMatchObject({ message: '503 · Upstream busy', errorInfo: { category: 'unavailable', retryable: true } })
+    // A JSON message without a status is still Codex's own error.
+    expect(codexHarnessError(failure({ message: JSON.stringify({ error: { message: 'stream ended' } }), codexErrorInfo: 'other' }))).toMatchObject({ code: 'protocol' })
+  })
+
   it('leaves a context overflow and other errors unchanged', () => {
     const overflow = failure({ codexErrorInfo: 'contextWindowExceeded', message: 'context window exceeded' })
     expect(codexHarnessError(overflow)).toBe(overflow)
     const plain = new Error('Codex app-server exited')
     expect(codexHarnessError(plain)).toBe(plain)
+    // The service's app limit reaches the transcript as it is, not as a plan limit.
+    const appLimit = appLimitError('codex', failure({ codexErrorInfo: 'other' }))
+    expect(codexHarnessError(appLimit, 'codex-2')).toBe(appLimit)
+  })
+
+  it('maps OpenAI capacity refusals (turn_rate_limit_exceeded) as non-retryable rate_limited, not a ChatGPT plan limit', () => {
+    const httpCapacity = failure({ message: 'unexpected status 429 Too Many Requests: {"error":{"type":"turn_rate_limit_exceeded","message":"Codex is at capacity, please try again later"}}', codexErrorInfo: http(429) })
+    expect(codexHarnessError(httpCapacity, 'codex-2')).toMatchObject({
+      code: 'provider_rate_limited',
+      message: '429 · Codex is at capacity, please try again later',
+      errorInfo: { category: 'unavailable', retryable: false }
+    })
+    const sseCapacity = failure({ message: 'stream disconnected before completion: Codex is at capacity, please try again later', codexErrorInfo: 'other' })
+    expect(codexHarnessError(sseCapacity, 'codex-2')).toMatchObject({
+      code: 'provider_rate_limited',
+      message: 'stream disconnected before completion: Codex is at capacity, please try again later',
+      errorInfo: { category: 'unavailable', retryable: false }
+    })
   })
 })
 
@@ -82,5 +112,48 @@ describe('codexProviderError (any Codex)', () => {
   it('is undefined without an error status, and for a context overflow', () => {
     expect(codexProviderError(failure({ message: 'Upstream overloaded', codexErrorInfo: null }))).toBeUndefined()
     expect(codexProviderError(failure({ message: 'unexpected status 400 Bad Request: context window exceeded', codexErrorInfo: 'contextWindowExceeded' }))).toBeUndefined()
+  })
+
+  it('marks proxy 503 auth_unavailable / no auth available as non-retryable and maps SSE capacity refusals clearly', () => {
+    // Recorded from codex-cli 0.172.0 against a local proxy returning 503 auth_unavailable.
+    const noAuth = codexProviderError(failure({
+      message: 'unexpected status 503 Service Unavailable: no auth available, url: http://127.0.0.1:8317/v1/responses',
+      codexErrorInfo: http(503)
+    }))
+    expect(noAuth).toMatchObject({
+      code: 'provider_api_error',
+      message: '503 · no auth available',
+      errorInfo: { category: 'unavailable', retryable: false },
+      details: { provider: 'codex', status: 503 }
+    })
+    const rawCode = codexProviderError(failure({
+      message: 'unexpected status 503 Service Unavailable: {"error":{"code":"auth_unavailable","message":"all accounts on cooldown"}}, url: http://127.0.0.1:8317/v1/responses',
+      codexErrorInfo: http(503)
+    }))
+    expect(rawCode).toMatchObject({
+      code: 'provider_api_error',
+      message: '503 · all accounts on cooldown',
+      errorInfo: { category: 'unavailable', retryable: false }
+    })
+    // Recorded from codex-cli 0.172.0 on SSE response.failed turn_rate_limit_exceeded.
+    const sseCapacity = codexProviderError(failure({
+      message: 'stream disconnected before completion: Codex is at capacity, please try again later',
+      codexErrorInfo: 'other'
+    }))
+    expect(sseCapacity).toMatchObject({
+      code: 'provider_rate_limited',
+      message: 'stream disconnected before completion: Codex is at capacity, please try again later',
+      errorInfo: { category: 'unavailable', retryable: false }
+    })
+    const detailCapacity = codexProviderError(failure({
+      message: 'stream disconnected before completion',
+      additionalDetails: JSON.stringify({ error: { type: 'turn_rate_limit_exceeded', message: 'Codex is at capacity, please try again later' } }),
+      codexErrorInfo: 'other'
+    }))
+    expect(detailCapacity).toMatchObject({
+      code: 'provider_rate_limited',
+      message: 'Codex is at capacity, please try again later',
+      errorInfo: { category: 'unavailable', retryable: false }
+    })
   })
 })

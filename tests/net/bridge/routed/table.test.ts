@@ -4,9 +4,15 @@ import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
   ROUTED_AGENT_KEY,
+  ROUTED_AGENT_ARCHIVE_SINCE,
+  ROUTED_AGENT_FORK_SINCE,
+  ROUTED_AGENT_SCHEDULE_METHODS,
   ROUTED_AGENT_METHODS,
   ROUTED_DROPPABLE_KEYS,
   ROUTED_FORBIDDEN_KEYS,
+  ROUTED_TERMINAL_LAUNCH_KEYS,
+  routedKeyForbidden,
+  ROUTED_HELD_SEND_METHOD,
   ROUTED_LOCAL_METHODS,
   ROUTED_METHODS,
   ROUTED_STAGED_KEY,
@@ -101,7 +107,7 @@ const transportRows = (): Record<string, RoutedRow> =>
       `routed.${name}`,
       {
         capability: row.capability,
-        durable: name === 'stage',
+        durable: name === 'stage' || name === 'stage.open' || name === 'stage.part' || name === 'send.open',
         version: row.version,
         target: 'computer',
         keys: row.keys,
@@ -149,7 +155,8 @@ describe('the routed method table', () => {
       }
     }
     for (const [method, row] of Object.entries(ROUTED_METHODS)) {
-      if (row.via === 'protocol')
+      // The read of a held message is an agent's only: the owner answers it from the mark (`RemoteAgentCalls`), never a window.
+      if (row.via === 'protocol' && method !== ROUTED_HELD_SEND_METHOD)
         expect(protocol.has(method), `${method} is not a protocol method`).toBe(true)
       if (row.via === 'domain')
         expect(domain.has(method), `${method} is not a domain method`).toBe(true)
@@ -164,15 +171,24 @@ describe('the routed method table', () => {
       expect(ROUTED_METHODS[method]).toBeUndefined()
       expect(classifyRoutedMethod(method)).toMatchObject({ kind: 'local' })
     }
+    // What a shell starts with goes only to a terminal row, which needs the device's terminal switch.
     for (const [method, row] of Object.entries(ROUTED_METHODS))
       for (const key of ROUTED_FORBIDDEN_KEYS)
-        expect(row.keys, `${method} takes ${key}`).not.toContain(key)
-    // Only projects.open names a path of the owner's disk; file and Git rows name a thread or a project.
+        if (method !== 'pty.create' || !ROUTED_TERMINAL_LAUNCH_KEYS.includes(key))
+          expect(row.keys, `${method} takes ${key}`).not.toContain(key)
+    expect(ROUTED_METHODS['pty.create'].terminal).toBe(true)
+    expect(routedKeyForbidden(ROUTED_METHODS['pty.create'], 'cwd')).toBe(false)
+    expect(routedKeyForbidden(ROUTED_METHODS['pty.create'], 'projectPath')).toBe(true)
+    expect(routedKeyForbidden({ terminal: undefined, keys: ['cwd'] }, 'cwd')).toBe(true)
+    // Only these name a path of the owner's disk; file and Git rows name a thread or a project. `review.turnFile`
+    // names a file the thread's own Edit and Write calls wrote, and the owner reads no other (`turnFiles.test.ts`).
+    // `projects.setPath` is held to the folder rules of `projects.open` (`containment.test.ts`). `thread.attachedFile`
+    // reads only a file directly in the thread's attachment folder (`threadFiles.test.ts`).
     expect(
       Object.entries(ROUTED_METHODS)
         .filter(([, row]) => row.absolutePath)
         .map(([method]) => method)
-    ).toEqual(['projects.open'])
+    ).toEqual(['thread.attachedFile', 'review.turnFile', 'projects.setPath', 'projects.open', 'sourceControl.clone', 'folders.browse'])
     for (const [method, row] of Object.entries(ROUTED_METHODS))
       if (method.startsWith('files.') || method.startsWith('git.'))
         expect(row.target, method).toMatch(/^(thread|folder|project)$/)
@@ -200,19 +216,29 @@ describe('the routed method table', () => {
       if (row.target === 'folder')
         expect(row.keys).toEqual(expect.arrayContaining(['threadId', 'projectId']))
       if (row.target === 'project') expect(row.keys).toContain('projectId')
-      // Everything that changes something goes through the ledger, except numbered terminal input; reads keep nothing on disk.
-      expect(row.durable, label('durability')).toBe(row.capability !== 'read' && !row.sequenced)
+      // Everything that changes something goes through the ledger, except numbered terminal input and a thread browser's
+      // hold and input (`live`); reads keep nothing on disk.
+      expect(row.durable, label('durability')).toBe(row.capability !== 'read' && !row.sequenced && !row.live)
+      if (row.live) expect(method.startsWith('browser.view.'), label('live')).toBe(true)
       // Only the terminal rows need the terminal switch.
       expect(Boolean(row.terminal), label('terminal')).toBe(method.startsWith('pty.'))
     }
   })
 
-  it('routes the terminal changes, with the shell and environment left to the owner', () => {
+  it('routes the terminal changes; only a terminal’s start takes what a shell starts with', () => {
     const terminals = Object.entries(ROUTED_METHODS)
       .filter(([method]) => method.startsWith('pty.'))
       .map(([method]) => method)
       .sort()
     expect(terminals).toEqual([
+      // An agent's terminal_read there (#2202): a read, behind the switch like every other.
+      'pty.agentRead',
+      'pty.bot.create',
+      'pty.bot.isAlive',
+      'pty.bot.kill',
+      'pty.bot.outputSince',
+      'pty.bot.resize',
+      'pty.bot.write',
       'pty.create',
       'pty.isAlive',
       'pty.kill',
@@ -223,26 +249,31 @@ describe('the routed method table', () => {
       'pty.scrollback',
       'pty.write'
     ])
-    for (const method of ['pty.create', 'pty.kill', 'pty.write', 'pty.resize']) {
+    // Every terminal row, a bot's too, is behind the terminal switch.
+    for (const method of terminals) expect(ROUTED_METHODS[method].terminal, method).toBe(true)
+    for (const method of ['pty.create', 'pty.kill', 'pty.write', 'pty.resize', 'pty.bot.create', 'pty.bot.kill', 'pty.bot.write', 'pty.bot.resize']) {
       const row = ROUTED_METHODS[method]
       expect(row.capability, method).toBe('write')
-      expect(row.terminal, method).toBe(true)
-      // No folder, shell, shell arguments or environment, ever: the owner decides them.
-      for (const key of ['cwd', 'command', 'env', 'shellArgs']) expect(row.keys, method).not.toContain(key)
+      // A folder, command, shell arguments and variables: only where a thread's shell starts. A bot's starts in the bot's
+      // folder there and nowhere else.
+      for (const key of ['cwd', 'command', 'env', 'shellArgs'])
+        if (method === 'pty.create') expect(row.keys, method).toContain(key)
+        else expect(row.keys, method).not.toContain(key)
     }
+    expect(ROUTED_METHODS['pty.bot.create'].keys).toEqual(['botId', 'agentId'])
     // Input and resizes are numbered and kept out of the ledger; the rest of the terminal changes are in it.
     expect(
       Object.entries(ROUTED_METHODS)
         .filter(([, row]) => row.sequenced)
         .map(([method]) => method)
         .sort()
-    ).toEqual(['pty.resize', 'pty.write'])
-    for (const method of ['pty.write', 'pty.resize']) {
+    ).toEqual(['pty.bot.resize', 'pty.bot.write', 'pty.resize', 'pty.write'])
+    for (const method of ['pty.write', 'pty.resize', 'pty.bot.write', 'pty.bot.resize']) {
       expect(ROUTED_METHODS[method].durable, method).toBe(false)
       expect(ROUTED_METHODS[method].keys, method).toContain('seq')
       expect(ROUTED_METHODS[method].required, method).toContain('seq')
     }
-    for (const method of ['pty.create', 'pty.kill']) expect(ROUTED_METHODS[method].durable, method).toBe(true)
+    for (const method of ['pty.create', 'pty.kill', 'pty.bot.create', 'pty.bot.kill']) expect(ROUTED_METHODS[method].durable, method).toBe(true)
   })
 
   it('advertises one version per row and per transport method', () => {
@@ -259,6 +290,8 @@ describe('the routed method table', () => {
   it('lets only the rows that carry large values stage them, and never a key the row lacks', () => {
     const staging = Object.entries(ROUTED_METHODS).filter(([, row]) => row.stageable)
     expect(staging.map(([method]) => method).sort()).toEqual([
+      'browser.view.files',
+      'files.save',
       'files.write',
       'orchestrator.answerQuestions',
       'orchestrator.send',
@@ -274,20 +307,34 @@ describe('the routed method table', () => {
       for (const key of row.stageable!) expect(row.keys, `${method} stages ${key}`).toContain(key)
       // Only content-like values are staged, never an id, a path or a mode.
       for (const key of row.stageable!)
-        expect(['attachments', 'content', 'images', 'text'], `${method} stages ${key}`).toContain(key)
+        expect(['attachments', 'content', 'files', 'images', 'text'], `${method} stages ${key}`).toContain(key)
     }
     for (const [method, row] of Object.entries(ROUTED_METHODS))
       if (!row.stageable) expect(row.keys, method).not.toContain(ROUTED_STAGED_KEY)
   })
 
-  it('marks an agent\'s call on exactly seven rows, from a version an older owner refuses, never dropped', () => {
-    const marked = Object.entries(ROUTED_METHODS).filter(([, row]) => row.keys.includes(ROUTED_AGENT_KEY)).map(([method]) => method)
-    expect(marked.sort()).toEqual(Object.keys(ROUTED_AGENT_METHODS).sort())
+  it('marks an agent\'s call on the seven rows of a remote subagent\'s calls, on threads.archive, on thread.fork and on the schedule rows, from a version an older owner refuses, never dropped', () => {
+    // Rows only an agent calls take the mark always, on a row of its own: an owner without it has no such row. The read
+    // of a held message (#2045) and an agent's schedule_list there.
+    const agentOnly = Object.entries(ROUTED_METHODS).filter(([, row]) => row.required?.includes(ROUTED_AGENT_KEY)).map(([method]) => method).sort()
+    expect(agentOnly).toEqual([ROUTED_HELD_SEND_METHOD, 'scheduled.list'].sort())
+    expect(ROUTED_AGENT_SCHEDULE_METHODS['scheduled.list']).toBe(ROUTED_METHODS['scheduled.list'].version)
+    const marked = Object.entries(ROUTED_METHODS).filter(([method, row]) => row.keys.includes(ROUTED_AGENT_KEY) && !agentOnly.includes(method)).map(([method]) => method)
+    // `threads.archive`, `thread.fork` and the schedule rows take the mark apart from the seven: an owner without them
+    // still takes a subagent's marked calls.
+    expect(marked.filter((method) => method !== 'threads.archive' && method !== 'thread.fork' && ROUTED_AGENT_SCHEDULE_METHODS[method] === undefined).sort()).toEqual(Object.keys(ROUTED_AGENT_METHODS).sort())
     expect(marked.sort()).toEqual([
       'orchestrator.abort',
       'orchestrator.send',
       'orchestrator.steer',
       'queue.enqueue',
+      'scheduled.create',
+      'scheduled.delete',
+      'scheduled.pause',
+      'scheduled.run',
+      'scheduled.update',
+      'thread.fork',
+      'threads.archive',
       'threads.create',
       'threads.setModel',
       'threads.setPermissionMode'
@@ -298,7 +345,7 @@ describe('the routed method table', () => {
       // to send it there (`RoutedClient.unsupportedKey`) instead of delivering an agent's call as a person's.
       const since = row.since?.[ROUTED_AGENT_KEY]
       expect(since, method).toBeGreaterThan(1)
-      expect(ROUTED_AGENT_METHODS[method], method).toBe(since)
+      expect(ROUTED_AGENT_METHODS[method] ?? ROUTED_AGENT_SCHEDULE_METHODS[method] ?? (method === 'threads.archive' ? ROUTED_AGENT_ARCHIVE_SINCE : method === 'thread.fork' ? ROUTED_AGENT_FORK_SINCE : undefined), method).toBe(since)
       expect(routedKeysAt(row, since! - 1), method).not.toContain(ROUTED_AGENT_KEY)
       expect(ROUTED_DROPPABLE_KEYS[method] ?? [], method).not.toContain(ROUTED_AGENT_KEY)
     }

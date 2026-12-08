@@ -6,9 +6,21 @@ import { AppError } from './errors'
  * of a driver with a stable id. Every caller that picks an agent selects `{ instanceId, model }`.
  * In v1 each vendor driver has exactly one instance, and each pi-ai provider is its own instance.
  */
-export type ProviderDriverKind = 'pi' | 'claude' | 'antigravity' | 'codex' | 'acp' | 'cursor' | 'grok'
+export type ProviderDriverKind = 'pi' | 'claude' | 'antigravity' | 'codex' | 'acp' | 'cursor' | 'grok' | 'opencode'
 
-export const PROVIDER_DRIVER_KINDS: readonly ProviderDriverKind[] = ['pi', 'claude', 'antigravity', 'codex', 'acp', 'cursor', 'grok']
+export const PROVIDER_DRIVER_KINDS: readonly ProviderDriverKind[] = ['pi', 'claude', 'antigravity', 'codex', 'acp', 'cursor', 'grok', 'opencode']
+
+/**
+ * Kinds Mousse no longer runs, kept so a saved entry still reads: `grok` is the Grok CLI, which ran over ACP until
+ * Grok Build (the `cursor` kind) replaced it. Such an entry reads as turned off and cannot be turned on; it stays
+ * stored as it was, its sign-in included, so its chats stay readable and an older build still runs it.
+ */
+export const REPLACED_DRIVER_KINDS: Readonly<Partial<Record<ProviderDriverKind, ProviderDriverKind>>> = Object.freeze({ grok: 'cursor' })
+
+/** The kind that replaced `driver`, when Mousse no longer runs it. */
+export function replacedDriverOf(driver: ProviderDriverKind): ProviderDriverKind | undefined {
+  return Object.prototype.hasOwnProperty.call(REPLACED_DRIVER_KINDS, driver) ? REPLACED_DRIVER_KINDS[driver] : undefined
+}
 
 export interface ProviderInstanceConfig {
   driver: ProviderDriverKind
@@ -61,7 +73,9 @@ const LEGACY_PROVIDER_BY_DRIVER: Record<Exclude<ProviderDriverKind, 'pi'>, strin
   codex: 'codex',
   acp: '',
   cursor: '',
-  grok: ''
+  grok: '',
+  // Never `opencode`: that names the OpenCode Zen model API (`pi:opencode`), which Pi runs.
+  opencode: ''
 }
 
 /**
@@ -177,7 +191,11 @@ export function readProviderInstances(raw: unknown): ProviderInstanceMap {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return instances
   for (const [id, entry] of Object.entries(raw as Record<string, unknown>)) {
     if (!id || id === '__proto__' || id === 'constructor' || id === 'prototype') continue
-    if (isProviderInstanceConfig(entry)) instances[id] = { ...entry, ...(entry.config ? { config: { ...entry.config } } : {}) }
+    // An OpenCode added as an ACP agent reads as an OpenCode entry; it stays stored as it was (`acpEntryForOpencode`).
+    const read = opencodeEntryFromAcp(entry) ?? entry
+    // An entry of a kind Mousse no longer runs reads as turned off (`REPLACED_DRIVER_KINDS`); the stored one is unchanged.
+    if (isProviderInstanceConfig(read))
+      instances[id] = { ...read, ...(replacedDriverOf(read.driver) ? { enabled: false } : {}), ...(read.config ? { config: { ...read.config } } : {}) }
   }
   return instances
 }
@@ -255,4 +273,116 @@ export function seedProviderInstances(
     }
   for (const providerId of credentialedPiProviders) if (providerId) seed(piInstanceId(providerId), { driver: 'pi', enabled: true })
   return { instances, added, upgraded, seedVersion: Math.max(version, current) }
+}
+
+/** The ACP registry's ids of OpenCode: its own and the legacy alias of the same release. */
+const OPENCODE_REGISTRY_IDS: ReadonlySet<string> = new Set(['opencode', 'opencode-v2'])
+
+/** An `opencode` executable, by file name: `opencode`, `opencode.exe`, `opencode.cmd`. */
+function isOpencodeCommand(command: unknown): command is string {
+  if (typeof command !== 'string') return false
+  const name = command.split(/[\\/]/).pop() ?? ''
+  return /^opencode(?:\.exe|\.cmd)?$/i.test(name)
+}
+
+/**
+ * An OpenCode added as an ACP agent (from the registry, or as a command running `opencode acp`), as an entry of the
+ * OpenCode provider with the same name, executable, arguments, variables and switches. Undefined for any other entry.
+ * The id stays, so its threads, its install and its saved native sessions stay with it. The registry `source` becomes
+ * `registryAgentId`: the OpenCode provider finds the install by the entry's id and that registry id, and starts its own
+ * command (`serve`) from it.
+ *
+ * Applied when the map is read, never written: the stored entry stays an ACP entry (`acpEntryForOpencode` writes
+ * changes back in that form), so an older build that has no OpenCode provider, or one that finds managed copies only
+ * under `opencode`, still runs it over ACP from the same files.
+ */
+export function opencodeEntryFromAcp(entry: unknown): ProviderInstanceConfig | undefined {
+  if (!isProviderInstanceConfig(entry) || entry.driver !== 'acp') return undefined
+  const config = entry.config ?? {}
+  const source = config.source
+  const { source: _source, ...rest } = config
+  if (source && typeof source === 'object' && !Array.isArray(source)) {
+    const record = source as Record<string, unknown>
+    if (record.kind === 'registry' && typeof record.agentId === 'string' && OPENCODE_REGISTRY_IDS.has(record.agentId))
+      return { ...entry, driver: 'opencode', config: { ...rest, registryAgentId: record.agentId } }
+    if (record.kind === 'local' && isOpencodeCommand(record.command) && Array.isArray(record.args) && record.args[0] === 'acp') {
+      const env = record.env && typeof record.env === 'object' && !Array.isArray(record.env) ? record.env as Record<string, unknown> : {}
+      return {
+        ...entry,
+        driver: 'opencode',
+        config: {
+          ...rest,
+          binaryPath: record.command,
+          args: record.args.slice(1).filter((arg): arg is string => typeof arg === 'string'),
+          ...(Object.keys(env).length ? { env: { ...env, ...(isRecordValue(rest.env) ? rest.env : {}) } } : {})
+        }
+      }
+    }
+    return undefined
+  }
+  // An entry with no source runs its `binaryPath` with its `args`.
+  if (isOpencodeCommand(config.binaryPath) && Array.isArray(config.args) && config.args[0] === 'acp')
+    return { ...entry, driver: 'opencode', config: { ...rest, args: config.args.slice(1).filter((arg): arg is string => typeof arg === 'string') } }
+  return undefined
+}
+
+/**
+ * The stored form of `next`, an OpenCode entry that was read from the stored ACP entry `stored`
+ * (`opencodeEntryFromAcp`): that ACP entry with `next`'s changes, so every build reads it as before. Undefined when
+ * `stored` is not such an entry, or `next` no longer runs on the OpenCode provider.
+ */
+export function acpEntryForOpencode(stored: unknown, next: ProviderInstanceConfig): ProviderInstanceConfig | undefined {
+  if (next.driver !== 'opencode' || !isProviderInstanceConfig(stored) || !opencodeEntryFromAcp(stored)) return undefined
+  const before = stored.config ?? {}
+  const { registryAgentId: _registryAgentId, binaryPath, args, env, ...rest } = next.config ?? {}
+  const own = Array.isArray(args) ? args.filter((arg): arg is string => typeof arg === 'string') : []
+  const source = isRecordValue(before.source) ? before.source : undefined
+  const config: Record<string, unknown> = { ...rest }
+  if (source?.kind === 'registry') {
+    // Its arguments, variables and executable were read as they are stored.
+    Object.assign(config, { source }, binaryPath !== undefined ? { binaryPath } : {}, args !== undefined ? { args } : {}, env !== undefined ? { env } : {})
+  } else if (source) {
+    const { env: _env, ...kept } = source
+    config.source = { ...kept, command: typeof binaryPath === 'string' && binaryPath ? binaryPath : source.command, args: ['acp', ...own], ...(isRecordValue(env) && Object.keys(env).length ? { env } : {}) }
+  } else {
+    Object.assign(config, { binaryPath: typeof binaryPath === 'string' && binaryPath ? binaryPath : before.binaryPath, args: ['acp', ...own] }, env !== undefined ? { env } : {})
+  }
+  return { ...next, driver: 'acp', config }
+}
+
+function isRecordValue(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
+}
+
+/**
+ * Default names a Mousse version gave new entries and later replaced. An entry still saved under
+ * one shows the current default ("ChatGPT subscription 2" reads "Codex 2"); a name the person
+ * typed is kept as it is.
+ */
+const RETIRED_DEFAULT_NAMES: Partial<Record<ProviderDriverKind, { old: string; now: string }>> = {
+  codex: { old: 'ChatGPT subscription', now: 'Codex' },
+  // Cursor is now Grok Build: "Cursor 2" reads "Grok Build 2".
+  cursor: { old: 'Cursor', now: 'Grok Build' },
+  // A saved Grok CLI entry ("Grok 2") reads "Grok CLI 2", never as Grok Build beside it.
+  grok: { old: 'Grok', now: 'Grok CLI' }
+}
+
+/** `name` with a retired default replaced by the current one (`RETIRED_DEFAULT_NAMES`). */
+export function currentDefaultName(driver: string, name: string): string {
+  const retired = RETIRED_DEFAULT_NAMES[driver as ProviderDriverKind]
+  if (!retired) return name
+  const match = new RegExp(`^${retired.old}( \\d+)?$`).exec(name.trim())
+  return match ? `${retired.now}${match[1] ?? ''}` : name
+}
+
+/**
+ * The name of a further entry of a provider: `<base> 2`, `<base> 3`, ..., the first number no entry is called yet
+ * (names compared without case or surrounding spaces).
+ */
+export function nextEntryName(base: string, taken: Iterable<string>): string {
+  const names = new Set([...taken].map((name) => name.trim().toLowerCase()))
+  for (let n = 2; ; n += 1) {
+    const name = `${base} ${n}`
+    if (!names.has(name.toLowerCase())) return name
+  }
 }

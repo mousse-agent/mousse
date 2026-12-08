@@ -84,7 +84,17 @@ export type AgentActivityItem = ActivityBase &
         background?: boolean
         durationMs?: number
       }
-    | { kind: 'generic'; server?: string; input?: Record<string, unknown>; output?: string }
+    | {
+        kind: 'generic'
+        server?: string
+        input?: Record<string, unknown>
+        output?: string
+        /**
+         * The tool a bot's `use_tool` call ran, read from its arguments when it was saved: a row whose arguments were
+         * cut to fit (`capRecord`) still says it, so the window can tell it from a computer use call.
+         */
+        useToolTarget?: string
+      }
   )
 
 export type ActivityKind = AgentActivityItem['kind']
@@ -121,8 +131,15 @@ export interface ProviderToolEvent {
   record?: SubagentCallRecord
   /** The typed fields the provider has. */
   activity?: ActivityPatch
+  /** The call's arguments, already bounded (`capRecord`), for a runtime whose events have no typed fields for them. */
+  input?: Record<string, unknown>
   /** The provider's id of the call this one ran under (a subagent's child). */
   parentCallId?: string
+  /**
+   * The tool a bot's `use_tool` call runs, as the runtime read it from the call's arguments (`useToolTargetOf`), on
+   * every event once it knows them: the turn's tool mapper holds a computer use call's row from it.
+   */
+  useToolTarget?: string
 }
 
 export const ACTIVITY_OUTPUT_CAP_BYTES = 64 * 1024
@@ -467,8 +484,12 @@ export function knownToolName(rawName: string | undefined): string | undefined {
     case 'webfetch':
       return 'WebFetch'
     case 'skill':
+    case 'skillload':
+    case 'skilllist':
     case 'loadskill':
     case 'listskills':
+    case 'skillload':
+    case 'skilllist':
       return 'Skill'
     case 'agent':
       return 'Agent'
@@ -578,7 +599,7 @@ function genericDraft(
   server: string | undefined
 ): ActivityDraft {
   // A Mousse delegation call keeps only its bounded record, never the prompt.
-  const delegation = subagentToolName(rawName) ? recordSubagentCall(rawName, input, {}) : null
+  const delegation = subagentToolName(rawName, input) ? recordSubagentCall(rawName, input, {}) : null
   const kept = delegation ? delegation.input : capRecord(input)
   const resolvedServer = server ?? serverOf(rawName)
   return {
@@ -594,7 +615,7 @@ function typedDraft(
   input: Record<string, unknown> | undefined,
   base: DraftBase
 ): ActivityDraft | undefined {
-  if (!input || subagentToolName(rawName)) return undefined
+  if (!input || subagentToolName(rawName, input)) return undefined
   switch (normalizeToolName(rawName)) {
     case 'Bash': {
       const command = str(input.command)

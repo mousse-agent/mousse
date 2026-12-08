@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { copyFile, link, mkdir, readdir, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { attachedFilesIn } from '../shared/attachedFilesMarker'
+import { THREAD_ATTACHMENTS_FOLDER } from '../shared/bridge/threadFiles'
 import { attachmentFileName } from '../shared/bots/personal/attachments'
 import { isQualifiedId } from '../shared/threadRef'
 import { MAX_DRAG_BYTES, type FileDragItem, type FileDragRequest } from '../shared/fileDrag'
@@ -37,7 +38,7 @@ const DAY_MS = 24 * 60 * 60 * 1000
 /** Where dragged copies go, one folder per drag, so each keeps its own name. */
 export const DRAG_FOLDER = 'mousse-drag'
 /** Where a thread's pasted files are kept (`stageThreadAttachment`). */
-const STAGED_FOLDER = 'mousse-attachments'
+const STAGED_FOLDER = THREAD_ATTACHMENTS_FOLDER
 const THREAD_FOLDER = /^[A-Za-z0-9_-]{1,128}$/
 
 export class FileDragRefused extends Error {}

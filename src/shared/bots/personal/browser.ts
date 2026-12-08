@@ -6,6 +6,7 @@ import {
   WATCHED_BROWSER_HOLD_BEAT_MS,
   WATCHED_BROWSER_HOLD_LEASE_MS,
   WATCHED_BROWSER_PANE,
+  WATCHED_BROWSER_PREVIEW,
   WATCHED_BROWSER_RENEW_MS,
   type WatchedBrowserAck,
   type WatchedBrowserChooser,
@@ -19,6 +20,7 @@ import {
   type WatchedBrowserPageSize,
   type WatchedBrowserRefusal,
   type WatchedBrowserSent,
+  type WatchedBrowserTabRequest,
   type WatchedBrowserUpdate,
   type WatchedBrowserView
 } from '../../browser/watched'
@@ -72,7 +74,7 @@ export const BOT_BROWSER_FRAME_EVENT = 'bots.browser.frame'
 /** The capability under which `watch` and its pushed pictures are offered. */
 export const BOTS_BROWSER_STREAM_CAPABILITY = 'bots.browser.stream.v1'
 /** The small preview in a reply: 480 px wide, at most 5 pictures a second. */
-export const BOT_BROWSER_PREVIEW_WATCH = { width: 480, fps: 5 } as const
+export const BOT_BROWSER_PREVIEW_WATCH = WATCHED_BROWSER_PREVIEW
 /** The split view: the page's width at the screen's pixel ratio, up to 3840 px, at most 15 a second, 30 while the owner holds the browser. */
 export const BOT_BROWSER_PANE_WATCH = WATCHED_BROWSER_PANE
 /** How often a view renews its watch (`bots.browser.watch`). */
@@ -118,11 +120,13 @@ export interface BotBrowserWindowApi {
 }
 
 /** The bot-browser methods (`bots.browser.*`), apart from the required Bot UI set: an older daemon lacks them. */
-export const BOTS_BROWSER_METHODS = ['bots.browser.get', 'bots.browser.control', 'bots.browser.input', 'bots.browser.open', 'bots.browser.close', 'bots.browser.watch', 'bots.browser.unwatch', 'bots.browser.hold', 'bots.browser.send'] as const
+export const BOTS_BROWSER_METHODS = ['bots.browser.get', 'bots.browser.control', 'bots.browser.input', 'bots.browser.open', 'bots.browser.close', 'bots.browser.watch', 'bots.browser.unwatch', 'bots.browser.hold', 'bots.browser.send', 'bots.browser.tab'] as const
 export type BotsBrowserMethod = (typeof BOTS_BROWSER_METHODS)[number]
 
 /** What a view asks of its hold: take it (`force`: from another view), say it is still there, or give it back. */
 export type BotBrowserHoldRequest = WatchedBrowserHoldRequest
+/** The owner's tab operations in a view: show one, open a new one of theirs, close one. */
+export type BotBrowserTabRequest = WatchedBrowserTabRequest
 
 export interface BotsBrowserApi {
   /** The browser's state; `frame: true` adds a fresh picture (kept for views that do not watch). `viewId`: who holds it, as this view sees it. */
@@ -155,4 +159,10 @@ export interface BotsBrowserApi {
   /** Opens the bot's browser for the owner (to sign in for it), under the owner's control: a hold of `viewId`'s. */
   'bots.browser.open': { params: { botId: string; url?: string; viewId?: string; platform?: 'mac' | 'other' }; result: { browser: BotBrowserView; hold?: BotBrowserHold } }
   'bots.browser.close': { params: { botId: string }; result: { browser: BotBrowserView } }
+  /**
+   * The owner's tabs (`viewId`: the view's own id): `show` one (a hold moves there), open a `new` one of theirs (as the
+   * view's hold, on `url` when given), or `close` one (the last closes the browser). Another view's hold is refused as
+   * `held_elsewhere`.
+   */
+  'bots.browser.tab': { params: { botId: string; viewId: string; request: BotBrowserTabRequest }; result: { browser: BotBrowserView; hold?: BotBrowserHold } }
 }

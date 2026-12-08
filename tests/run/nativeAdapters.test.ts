@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PROTOCOL_VERSION } from '@agentclientprotocol/sdk'
 import type { Message } from '@earendil-works/pi-ai'
+import type { SDKMessage } from '@anthropic-ai/claude-agent-sdk'
 import { describe, expect, it, vi } from 'vitest'
 import { AntigravityProviderService } from '../../src/mms/harness/acp/presets/antigravity/AntigravityProviderService'
 import { CursorAdapter, type CursorTurnClient } from '../../src/mms/harness/drivers/cursor/adapter'
@@ -15,6 +16,10 @@ import {
   type ClaudeSubscriptionClient
 } from '../../src/mms/harness/drivers/claudeCode/adapter'
 import { CodexAdapter, type CodexClient } from '../../src/mms/harness/drivers/codex/adapter'
+import { ClaudeMetricsCollector } from '../../src/mms/harness/vendors/claude/metrics'
+import { TurnFrames } from '../../src/mms/harness/vendors/claude/turnFrames'
+import { transcriptSink } from '../support/transcriptSink'
+import { botFixture, createBot, start } from '../bots/botFixture'
 import type { AdapterHost, TurnControl, TurnInput, TurnSink } from '../../src/mms/harness/adapter'
 
 const user = (text: string): Message => ({ role: 'user', content: text, timestamp: 0 })
@@ -107,6 +112,34 @@ describe('ClaudeSubscriptionAdapter', () => {
     )
   })
 
+  it('a bot turn on Claude Code keeps what Claude Code says the turn cost on its activation\'s ledger', async () => {
+    const f = botFixture()
+    try {
+      const { botId } = await createBot(f, { reply: 'Hello' })
+      await f.bots.service.chatSend({ botId, text: 'What is on today?', clientRequestId: 'u1' })
+      const activation = f.store.laneActivations(botId, 'chat', ['running'])[0]!
+      const { prepared } = await start(f, activation.id)
+      const client = claudeClient(async (chat) => {
+        chat.onText('Nothing today.')
+        chat.onMetrics?.({
+          totalResponseTimeMs: 50,
+          usage: { input: 10, output: 5, cacheRead: 100, cacheWrite: 5, totalTokens: 120, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0.0123 } },
+          requests: 2
+        })
+        return 'Nothing today.'
+      })
+      const sink = recordingSink()
+      // The orchestrator's turn sink hands a bot turn its usage as the runtime reported it (`botTurnUsage.test.ts`).
+      sink.usage = (usage) => prepared.usage!(usage)
+      await new ClaudeSubscriptionAdapter(() => client).startTurn(input({ cwd: null }), sink, control(), host())
+      expect(f.store.get('SELECT committed_input, committed_output, committed_usd_micros FROM bot_spend WHERE activation_id = ?', activation.id))
+        .toEqual({ committed_input: 115, committed_output: 5, committed_usd_micros: 12_300 })
+      expect(f.store.counters(activation.id)).toMatchObject({ requests: 2, inputTokens: 115, outputTokens: 5 })
+    } finally {
+      f.close()
+    }
+  })
+
   it('Stop reaches the thread\'s Claude process through the service', async () => {
     const client = { ...claudeClient(async () => ''), stopThread: vi.fn(() => 'stopped' as const) }
     expect(await new ClaudeSubscriptionAdapter(() => client).stopThread('thread-1')).toBe('stopped')
@@ -175,6 +208,9 @@ describe('ClaudeSubscriptionAdapter', () => {
       chat.onSteer?.('steer text')
       chat.onTool?.({ phase: 'start', callId: 'tool-1', title: 'Read', toolName: 'Read' })
       // The runtime's thinking and text are cumulative; what follows the call is a thought and a reply row of its own.
+      // The blank lines between blocks are the frames' own (`TurnFrames`), and say so.
+      chat.onThinkingSeparator?.('Considering'.length, '\n\n')
+      chat.onTextSeparator?.('Reading the file.'.length, '\n\n')
       chat.onThinking?.('Considering\n\nRead the file next')
       chat.onText('Reading the file.\n\nHello')
       chat.onLineEdits?.(3)
@@ -184,21 +220,22 @@ describe('ClaudeSubscriptionAdapter', () => {
         totalTokensUsed: 30,
         tokensPerSecond: 6,
         usage: { input: 10, output: 5, cacheRead: 10, cacheWrite: 5, totalTokens: 30, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
-        context: { input: 10, cacheRead: 10, cacheWrite: 5, contextWindow: 200_000 }
+        context: { input: 10, cacheRead: 10, cacheWrite: 5, contextWindow: 200_000 },
+        requests: 2
       })
       return 'Reading the file.\n\nHello'
     })
     const sink = recordingSink()
     const turnHost = host({ prepareNativeContext: () => ({ messages: [], nativeHistory: 'compacted history' }) })
     const result = await new ClaudeSubscriptionAdapter(() => client).startTurn(
-      input({ mode: 'plan', cwd: null }),
+      input({ cwd: null }),
       sink,
       control('steer text'),
       turnHost
     )
     const chat = client.chat.mock.calls[0][0]
+    expect(chat).not.toHaveProperty('mode')
     expect(chat).toMatchObject({
-      mode: 'plan',
       threadId: 'thread-1',
       cwd: '/standalone/thread-1',
       model: 'sonnet',
@@ -263,7 +300,8 @@ describe('ClaudeSubscriptionAdapter', () => {
       details: [],
       activity: { toolName: 'Read' }
     })
-    expect(sink.calls.find(([name]) => name === 'usage')?.[1]).toEqual({ input: 10, output: 5, cacheRead: 10, cacheWrite: 5 })
+    // One report for the turn's two requests (a tool round, then the answer).
+    expect(sink.calls.find(([name]) => name === 'usage')?.[1]).toEqual({ input: 10, output: 5, cacheRead: 10, cacheWrite: 5, requests: 2 })
     // The turn's whole text is still the reply the run and the native history keep.
     expect(turnHost.committed).toEqual(['Reading the file.\n\nHello'])
     expect(client.commitConversation).toHaveBeenCalledWith('thread-1', 'history+Reading the file.\n\nHello')
@@ -280,6 +318,46 @@ describe('ClaudeSubscriptionAdapter', () => {
       nativeMessages: [],
       providerRef: { provider: 'claude-subscription', instanceId: 'claude-subscription', model: 'sonnet' }
     })
+  })
+
+  it('saves Claude\'s blocks as written: an empty thinking block or delta splits nothing, and only the frames\' blank lines go', async () => {
+    const client = claudeClient(async (chat) => {
+      // Claude Code's stream events through the real frame reader, as the service runs them (hand-authored events).
+      const frames = new TurnFrames(chat, new ClaudeMetricsCollector())
+      const stream = (event: Record<string, unknown>) => frames.observe({ type: 'stream_event', parent_tool_use_id: null, session_id: 's1', event } as unknown as SDKMessage)
+      const block = (type: string, extra: Record<string, unknown> = {}) => stream({ type: 'content_block_start', index: 0, content_block: { type, ...extra } })
+      const thinking = (value: string) => stream({ type: 'content_block_delta', index: 0, delta: { type: 'thinking_delta', thinking: value } })
+      const text = (value: string) => stream({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: value } })
+      stream({ type: 'message_start', message: { id: 'm1' } })
+      block('thinking', { thinking: '' })
+      thinking('First')
+      // A thinking block whose text is omitted: an empty delta, and no paragraph of its own.
+      block('thinking', { thinking: '' })
+      thinking('')
+      block('thinking', { thinking: '' })
+      thinking('Second')
+      block('text', { text: '' })
+      // An empty text delta does not end the thought; the first words do.
+      text('')
+      expect(frames.text).toBe('')
+      text('Note')
+      block('tool_use', { id: 'read', name: 'Read', input: {} })
+      block('thinking', { thinking: '' })
+      thinking('Third')
+      block('text', { text: '' })
+      text('    indented')
+      return frames.text
+    })
+    const transcript = transcriptSink()
+    const result = await new ClaudeSubscriptionAdapter(() => client).startTurn(input(), transcript.sink, control(), host())
+    expect(result.text).toBe('Note\n\n    indented')
+    expect(transcript.rows()).toEqual([
+      { kind: 'thinking', content: 'First\n\nSecond' },
+      { kind: 'text', content: 'Note' },
+      { kind: 'tool', content: 'Read' },
+      { kind: 'thinking', content: 'Third' },
+      { kind: 'text', content: '    indented' }
+    ])
   })
 
   it('retries a context overflow once with the recovered history, only before progress', async () => {
@@ -330,6 +408,22 @@ describe('ClaudeSubscriptionAdapter', () => {
       ).rejects.toThrow('boom')
       expect(client.commitInterrupted).not.toHaveBeenCalled()
       expect(client.commitFailed).toHaveBeenCalledExactlyOnceWith('thread-1', 'history')
+    })
+
+    it('says the session is kept only when the live process holds the failed turn, and a continuation carries the history as it is', async () => {
+      const seen: Array<string | undefined> = []
+      for (const holds of [true, false]) {
+        const client = { ...claudeClient(async (chatInput) => { seen.push(chatInput.history); throw new Error('boom') }), commitInterrupted: vi.fn(), commitFailed: vi.fn(() => holds) }
+        const kept = vi.fn()
+        await expect(
+          new ClaudeSubscriptionAdapter(() => client).startTurn(input({ nativeHistory: 'H1' }), { ...recordingSink(), sessionKept: kept }, control(), host({ nativeHistoryNow: () => 'H1 + request', prepareNativeContext: () => ({ messages: [], nativeHistory: 'compacted' }) }))
+        ).rejects.toThrow('boom')
+        expect(kept).toHaveBeenCalledTimes(holds ? 1 : 0)
+      }
+      const client = { ...claudeClient(async (chatInput) => { seen.push(chatInput.history); return 'done' }), commitFailed: vi.fn(() => false) }
+      await new ClaudeSubscriptionAdapter(() => client).startTurn(input({ nativeHistory: 'H1 + request', continuesFailedRequest: true }), recordingSink(), control(), host({ prepareNativeContext: () => ({ messages: [], nativeHistory: 'compacted' }) }))
+      // An ordinary turn may compact first; a continuation goes on at the boundary the live process holds.
+      expect(seen).toEqual(['compacted', 'compacted', 'H1 + request'])
     })
 
     it('cannot fingerprint without the host\'s history or the service\'s support, and still rethrows the stop', async () => {
@@ -401,7 +495,7 @@ describe('AntigravityAdapter', () => {
     return { chat: vi.fn(chat), commitConversation: vi.fn(), configured: () => true } satisfies AntigravityClient
   }
 
-  it('declares sparse events, publishes no context and refuses plan mode or a missing workspace', async () => {
+  it('declares sparse events, publishes no context and refuses a missing workspace', async () => {
     const service = client(async () => 'never')
     const adapter = antigravityAdapter(() => service)
     expect(adapter.driver).toBe('antigravity')
@@ -409,13 +503,22 @@ describe('AntigravityAdapter', () => {
     expect(adapter.describe('m')).toEqual({ contextUsage: 'none' })
     expect(adapter.configured()).toBe(true)
     const turn = { instanceId: 'antigravity', llmProvider: 'antigravity', model: 'm' }
-    await expect(adapter.startTurn(input({ ...turn, mode: 'plan' }), recordingSink(), control(), host())).rejects.toThrow(
-      'Use Antigravity’s /plan command in a chat turn'
-    )
     await expect(adapter.startTurn(input({ ...turn, cwd: null }), recordingSink(), control(), host())).rejects.toThrow(
       'antigravity requires a project workspace'
     )
     expect(service.chat).not.toHaveBeenCalled()
+  })
+
+  it('uses the runtime standalone workspace when a thread has no project, and keeps the project cwd when one exists', async () => {
+    const standaloneWorkspace = vi.fn((threadId: string) => `/standalone/${threadId}`)
+    const service = { ...client(async () => 'ok'), standaloneWorkspace }
+    const adapter = antigravityAdapter(() => service)
+    const turn = { instanceId: 'antigravity', llmProvider: 'antigravity', model: 'm' }
+    expect(adapter.standaloneWorkspace('thread-1')).toBe('/standalone/thread-1')
+    await adapter.startTurn(input({ ...turn, cwd: null }), recordingSink(), control(), host())
+    expect(service.chat.mock.calls[0][0].cwd).toBe('/standalone/thread-1')
+    await adapter.startTurn(input({ ...turn, cwd: '/project' }), recordingSink(), control(), host())
+    expect(service.chat.mock.calls[1][0].cwd).toBe('/project')
   })
 
   it('reports the history a failed or stopped turn left, so the next turn may resume the agent session', async () => {

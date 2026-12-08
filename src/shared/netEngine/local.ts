@@ -1,4 +1,4 @@
-import type { RouteClass, TicketDestination } from './routes'
+import { parseIpv4, parseIpv6, parseRoute, type RouteClass, type TicketDestination } from './routes'
 
 /**
  * The daemon methods a Mousse window calls for the new networking (Phase 1a): the switch, the devices and their
@@ -12,6 +12,7 @@ export const NET_ENGINE_LOCAL_METHODS = [
   'netEngine.invite',
   'netEngine.invite.cancel',
   'netEngine.approve',
+  'netEngine.phoneBots.set',
   'netEngine.join',
   'netEngine.join.code',
   'netEngine.retry',
@@ -33,6 +34,14 @@ export const NET_ENGINE_LOCAL_METHODS = [
   'netEngine.join.preview',
   'netEngine.routes.config',
   'netEngine.routes.test',
+  'netEngine.cloudflare.connect',
+  'netEngine.cloudflare.stop',
+  'netEngine.cloudflare.forget',
+  // The pairing flow (protocol 1.2): which ways can make a code, and a link read and tried before Connect
+  'netEngine.routes.available',
+  'netEngine.join.check',
+  'netEngine.join.probe',
+  'netEngine.join.probe.cancel',
   // Phase 1b: Add over SSH (§3.4)
   'netEngine.ssh.resolve',
   'netEngine.ssh.probe',
@@ -45,7 +54,23 @@ export const NET_ENGINE_LOCAL_METHODS = [
   'netEngine.relay.rotate',
   'netEngine.relay.allow',
   'netEngine.relay.disallow',
-  'netEngine.relay.dismiss'
+  'netEngine.relay.dismiss',
+  // The other direction of a one-way pairing: ask for it, cancel that, answer a request, or let it in from here
+  'netEngine.access.ask',
+  'netEngine.access.cancel',
+  'netEngine.access.answer',
+  'netEngine.access.let',
+  // A device cut off for its version: a window asks to be the one that shows its notice (pair-with-IP design §5)
+  'netEngine.versionNotice.claim',
+  // This computer's network key was replaced: Dismiss on its one notice
+  'netEngine.keyNotice.dismiss',
+  // Pair with IP, joiner side (pair-with-IP design §4): an address and a code typed here, its Cancel, and the
+  // outcome dropped once the dialog has shown it. The host's side is `netEngine.invite {kind: "direct"}`, and
+  // `netEngine.invite.code` gives a reopened dialog the code of the invitation it shows (never in the status).
+  'netEngine.invite.code',
+  'netEngine.join.direct',
+  'netEngine.join.direct.cancel',
+  'netEngine.join.direct.dismiss'
 ] as const
 export type NetEngineLocalMethod = (typeof NET_ENGINE_LOCAL_METHODS)[number]
 
@@ -70,6 +95,164 @@ export interface NetEngineLinkJoin {
   /** The last code typed did not work. */
   wrong?: boolean
 }
+
+/**
+ * A Pair with IP invitation this computer shows (pair-with-IP design §4): the address and the code to read out, the
+ * tries left and when it expires, until it ends or is cancelled.
+ */
+export interface NetEngineDirectInvite {
+  invitation: string
+  way: 'lan' | 'tailnet'
+  /** `host:port`, the way's first address. */
+  address: string
+  /** The way's other addresses. */
+  addresses: string[]
+  /**
+   * This computer's name, as the other computer may type it instead of the IP address (with the same port): given by
+   * networking that reads one, lowercased; never `localhost`.
+   */
+  hostName?: string
+  /** `XXXX-XXXX-XXXX`: only in the reply that made it (or `netEngine.invite.code`), never in the status or logs. */
+  code?: string
+  attemptsLeft: number
+  /** Seconds since 1970. */
+  expiresAt?: number
+  /** Why it ended (`used`, `attempts_exhausted`, `invitation_invalid`, `cancelled`, …). */
+  ended?: string
+  /** The device it let in, once enrolled: its name, and its row once it has one. */
+  enrolled?: { name: string; node?: string }
+}
+
+/**
+ * An invitation this computer made that is still open (Active invites): a code-free link, used with Allow, or a Pair
+ * with IP code. It stays open after its dialog closes, until it is used, expires or is revoked. Never with its link
+ * or code: Copy asks `netEngine.invite.code` for them.
+ */
+export interface NetEngineInvite {
+  invitation: string
+  /** `link`: a code-free pairing link (QR code and link); `ip`: a Pair with IP code. */
+  kind: 'link' | 'ip'
+  /** The one way it carries, when it names one. */
+  way?: NetEngineWay
+  /** Seconds since 1970. */
+  expiresAt?: number
+  /** A Pair with IP code: the tries left. */
+  attemptsLeft?: number
+}
+
+/** Where a Pair with IP join is (`join.progress`). */
+export type NetEngineDirectStep = 'connecting' | 'checking_code' | 'awaiting_approval' | 'reconnecting'
+
+/**
+ * A Pair with IP join run from here (pair-with-IP design §4): the address typed (never the code), its step, this
+ * computer's short device id for the other computer's Allow, and how it ended.
+ */
+export interface NetEngineDirectJoin {
+  /** This computer's own id for it (a join the helper resumed at startup has one too). */
+  join: string
+  /** The helper's flow, once it said; Cancel names it. */
+  flow?: string
+  /** The address typed; absent for a join the helper resumed at startup. */
+  address?: string
+  step?: NetEngineDirectStep
+  /** This computer's short device id, as the other computer's Allow shows it. */
+  shortId?: string
+  /** It paired: the row it made. */
+  done?: { node: string; name: string }
+  /** How it ended otherwise: the helper's error code, and the tries left when it names them. */
+  error?: string
+  attemptsLeft?: number
+  /** Cancel was tapped and the helper has not answered it yet. */
+  cancelling?: boolean
+}
+
+/** The Pair with IP code's alphabet (Crockford base32; pair-with-IP design §1.1). */
+export const DIRECT_CODE_ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ'
+
+/**
+ * A typed Pair with IP code as the helper reads it (§1.1 "Entry"): spaces and dashes dropped, letters uppercased, O
+ * read as 0 and I, L as 1. The 12 characters in three groups (`K7QM-2XPA-9RTE`), or undefined when it isn't one.
+ */
+export function directCode(typed: string): string | undefined {
+  let code = ''
+  for (const char of typed.replace(/[ -]/g, '').toUpperCase()) {
+    const read = char === 'O' ? '0' : char === 'I' || char === 'L' ? '1' : char
+    if (!DIRECT_CODE_ALPHABET.includes(read)) return undefined
+    code += read
+  }
+  return code.length === 12 ? `${code.slice(0, 4)}-${code.slice(4, 8)}-${code.slice(8)}` : undefined
+}
+
+/**
+ * The helper feature that dials a typed computer name for Pair with IP (`join.direct {address: "name:port"}`) and
+ * gives the host's name with its code (listed with `pair-with-ip`, from wire minor 4). Without it, Pair with IP takes an IP
+ * address only.
+ */
+export const DIRECT_NAMES_FEATURE = 'pair-with-ip-names' satisfies EngineFeature
+
+/** A typed or shown Pair with IP host that is a computer name, not an IPv4 or IPv6 address. */
+export const isDirectName = (host: string): boolean => !!host && !parseIpv4(host) && !host.includes(':')
+
+/** `host:port` (an IPv6 address in brackets) split for showing: the host without brackets, and the port. */
+export function splitDirectAddress(address: string): { host: string; port: string } {
+  const v6 = /^\[([^\]]+)\]:(\d+)$/.exec(address)
+  if (v6) return { host: v6[1]!, port: v6[2]! }
+  const at = address.lastIndexOf(':')
+  return at > 0 ? { host: address.slice(0, at), port: address.slice(at + 1) } : { host: address, port: '' }
+}
+
+/** The longest Pair with IP address: a 253-byte name, `:` and a five-digit port. */
+export const DIRECT_ADDRESS_MAX = 253 + 1 + 5
+
+/**
+ * A typed Pair with IP address as the helper reads it before dialling (wire 10.9, "Before dialing"), or undefined for
+ * one it refuses as `bad_address`: the route grammar's `<name>:<port>`, `<IPv4>:<port>` or `[<IPv6>]:<port>` (10.2.1)
+ * with spaces around it dropped, and neither an IPv4-mapped IPv6 address nor a name whose every label is a number
+ * (decimal, or `0x` and hex digits or nothing), which a resolver may read as an IPv4 address. Checked against the
+ * helper's own cases (tests/netEngine/fixtures/direct-address.json).
+ */
+export function parseDirectAddress(text: string): { host: string; port: number; name: boolean } | undefined {
+  const inner = text.replace(/^ +| +$/g, '')
+  // Only spaces are dropped; the route reader would drop any white space.
+  if (inner !== inner.trim()) return undefined
+  const route = parseRoute(`tcp://${inner}`)
+  if (!route) return undefined
+  if (route.literal) {
+    const v6 = route.host.includes(':') ? parseIpv6(route.host) : undefined
+    if (v6 && v6.subarray(0, 10).every((byte) => byte === 0) && v6[10] === 0xff && v6[11] === 0xff) return undefined
+    return { host: route.host, port: route.port, name: false }
+  }
+  if (route.host.split('.').every((label) => /^(?:0x[0-9a-f]*|[0-9]+)$/.test(label))) return undefined
+  return { host: route.host, port: route.port, name: true }
+}
+
+/**
+ * What Pair with IP's joiner typed, as `join.direct` takes it (`host:port`, an IPv6 address in brackets), or the first
+ * thing to fix. The computer field takes a name (when `names`), an IPv4 address, or an IPv6 address with or without
+ * brackets; a port typed after it (`192.168.1.20:47100`) is used when the Port field is empty. An address the helper
+ * would refuse as `bad_address` is never returned.
+ */
+export function directAddress(computer: string, portText: string, names: boolean): { address: string } | { error: string } {
+  let host = computer.trim()
+  let port = portText.trim()
+  const inline = /^(\[[^\]]*\]|[^:]*):(\d*)$/.exec(host)
+  if (inline) {
+    host = inline[1]!
+    if (!port) port = inline[2]!
+  }
+  if (!host) return { error: names ? 'Type its computer name or IP address.' : 'Type its IP address.' }
+  if (host.includes(':') && !host.startsWith('[')) host = `[${host}]`
+  // The computer is read first, with a stand-in port, so its fix is asked for before the port's.
+  const read = parseDirectAddress(`${host}:1`)
+  if (!read || (read.name && !names))
+    return { error: names ? 'That isn’t a computer name or IP address.' : 'That isn’t an IP address.' }
+  if (!port) return { error: 'Type its port.' }
+  if (!/^[1-9][0-9]{0,4}$/.test(port) || Number(port) > 65535) return { error: 'The port is a number from 1 to 65535.' }
+  return { address: `${host}:${port}` }
+}
+
+/** A short device id (16 hex digits) in groups of four, as both computers show it. */
+export const groupedId = (id: string): string => id.replace(/(.{4})(?=.)/g, '$1 ')
 
 /**
  * The default of the engine limit `scanIntervalMs` (`MOUSSE_NET_ENGINE_SCAN_INTERVAL_MS`). A window uses the value in
@@ -104,9 +287,14 @@ export type NetEngineDeviceState =
   | 'removing'
 
 export interface NetEngineDevice {
+  deviceKind?: 'phone'
+  phoneBotsPending?: true
+  phoneInvitation?: string
   /** This computer's id for the pairing (what the picker and `bridge.policy` use). */
   node: string
   name: string
+  /** Its own name, when a nickname given on this computer shows in `name` instead. */
+  realName?: string
   /** The start of the other computer's endpoint id, to tell two computers of one name apart. */
   shortId: string
   state: NetEngineDeviceState
@@ -114,6 +302,8 @@ export interface NetEngineDevice {
   online: boolean
   /** It refuses this computer (it removed it, or never let it in): only Remove helps. */
   notAccepted?: boolean
+  /** Paired with this computer's old network key, which was lost and replaced: it must be paired again. */
+  keyReplaced?: boolean
   /** Pairing has been finishing for longer than it should (`rowStuckMs`): Retry and Remove are offered. */
   stuck?: boolean
   /**
@@ -123,6 +313,13 @@ export interface NetEngineDevice {
   unreachable?: 'in' | 'out'
   /** Its last connection attempt failed on a certificate outside its validity window (either clock may be wrong). */
   certificateWindow?: boolean
+  /** Why its threads and projects cannot be read now (an error code such as `conflict`), while they cannot. */
+  listsError?: string
+  /**
+   * Its access here changed, but networking has not applied it yet (the helper refused the grant's new role): it may
+   * still list and remove this computer's devices. Tried again on its own.
+   */
+  accessPending?: boolean
   /**
    * Its SSH login failed in a way only the owner can fix (§1.4): nothing logs in again until the owner checks it
    * and presses Retry.
@@ -130,6 +327,11 @@ export interface NetEngineDevice {
   sshParked?: NetEngineSshParked
   /** Addresses added for it by hand (routes of any owner kind); none means it is found on the local network. */
   addresses?: string[]
+  /**
+   * The pairing ticket's tailnet, internet and tunnel hints the person approved at Connect, as routes: dialled after
+   * the same network, so they show as fallbacks. Not the ones under `addresses`.
+   */
+  approvedAddresses?: string[]
   /** The class of the route its connection runs over now (`conn.up.route`), while one is up; `relay` through one. */
   route?: RouteClass | 'relay'
   /** While connected through a relay: the relay's `host:port`. */
@@ -140,14 +342,63 @@ export interface NetEngineDevice {
   ssh?: string
   /** It was added over SSH (§3.4): one way only, until a Send link adds the other direction. */
   source?: 'ssh'
-  /** Added over SSH, one way: `out`, this computer uses it; `in`, it uses this computer (§3.6). */
+  /**
+   * A pairing with one direction only (added over SSH, or paired one way): `out`, this computer uses it; `in`, it
+   * uses this computer. Unset: both ways.
+   */
   direction?: 'out' | 'in'
+  /**
+   * Its Mousse is older than one-way pairing. Used one way from here: its own row keeps waiting for this computer to
+   * let it in, until it is updated. Only let in here: its pairback adds nothing, so this computer uses it only once
+   * it is added from here.
+   */
+  olderApp?: boolean
   /** A Send link it consented to did not finish (no code confirmed, or the outcome was lost): Retry or Remove. */
   unfinished?: boolean
   /** That link is still valid, so Retry may ask for the code again. */
   linkValid?: boolean
+  /**
+   * Its pairing from a pasted link stopped before it finished, and networking here can't send the id that was
+   * confirmed: it waits, never sent as a scan, until networking is updated (or its QR code is scanned).
+   */
+  waitsForConfirmedLink?: true
   /** Its relays (Phase 3), when anything about them needs showing. */
   relay?: NetEngineDeviceRelay
+  /** The missing direction of a pairing made one way, when its row may offer it. */
+  other?: NetEngineOtherWay
+  /** Its last connection was refused for version: one of the two computers needs a Mousse update. */
+  needsUpdate?: NetEngineNeedsUpdate
+}
+
+/**
+ * A device cut off for its version (pair-with-IP design §5): `there`, it runs the older Mousse; `here`, this computer
+ * does. It clears once a connection with it agrees a version. `told` once its one notice was shown.
+ */
+export interface NetEngineNeedsUpdate {
+  who: 'there' | 'here'
+  /** When the refusal was recorded, ms since 1970. */
+  since: number
+  told?: true
+}
+
+/**
+ * The other direction of a one-way pairing on its row. `ask` (it uses this computer): "Use <name> from here…" asks
+ * it, and its owner answers there. `let` (this computer uses it): "Let <name> use this computer…" is this owner's own
+ * decision, made here at once. Offered only while both apps and this helper can, over the live connection.
+ */
+export interface NetEngineOtherWay {
+  offer: 'ask' | 'let'
+  /** Why it can't be done just now; the menu item is disabled with this. */
+  blocked?: string
+  /** This computer asked: waiting for its owner, declined (Not now), or no answer in time. */
+  asked?: 'waiting' | 'declined' | 'expired'
+}
+
+/** Another computer asks to use this one (`netEngine.access.answer {node, request, yes, access?}`). */
+export interface NetEngineAccessAsk {
+  node: string
+  request: string
+  name: string
 }
 
 /** What a device's row shows about relays (Phase 3 §B.5, §B.11). */
@@ -230,7 +481,90 @@ export interface NetEngineApproval {
   name: string
   /** The start of its endpoint id. */
   device: string
+  /** Its endpoint id, when the helper names it. */
+  identity?: string
+  /** `direct`: a Pair with IP request, one per (invitation, device), sent again whenever it changes. */
+  kind?: 'direct'
+  /** A Pair with IP request: whether the device is connected now, or away (it reconnects by itself). */
+  state?: 'connected' | 'away'
+  /** A Pair with IP request: `allowed` once the owner tapped Allow and the device has not come back yet. */
+  decision?: 'pending' | 'allowed'
+  /** A Pair with IP request: the end of its Allow window, seconds since 1970. */
+  answerBy?: number
 }
+
+/**
+ * What a 1.2 helper may list in its `hello` (pairing flow §1). The app sends a new field or operation only when the
+ * helper lists the feature that covers it; without it, that part works as it did with protocol 1.1.
+ */
+export const ENGINE_FEATURES = [
+  'invite-way',
+  'route-readiness',
+  'join-probe',
+  'grant-revoke-local',
+  'grant-roles',
+  'grant-add-connected',
+  'managed-tunnel',
+  'version-refusals',
+  'pair-with-ip',
+  // Pair with IP dials a typed computer name (`join.direct {address: "<name>:<port>"}`, `not_found`) and the host gives
+  // its own (`host_name`); listed with `pair-with-ip`, from wire minor 4.
+  'pair-with-ip-names',
+  // The app's service owns every LAN-facing socket and mDNS; the helper listens on loopback only (`serve --front`).
+  'front',
+  // An in-person link pairs with its host's short device id confirmed (`join {arrival: "link", confirmed}`).
+  'confirmed-link'
+] as const
+export type EngineFeature = (typeof ENGINE_FEATURES)[number]
+
+/** How another device connects to this computer, as an invitation picks it (`invite.create {way}`). */
+export const NET_ENGINE_WAYS = ['lan', 'tailnet', 'public', 'tunnel', 'relay'] as const
+export type NetEngineWay = (typeof NET_ENGINE_WAYS)[number]
+export const isNetEngineWay = (value: unknown): value is NetEngineWay =>
+  (NET_ENGINE_WAYS as readonly unknown[]).includes(value)
+
+/** Whether this computer can make a code for one way now (`routes.available`, pairing flow §3). */
+export interface NetEngineWayReadiness {
+  way: NetEngineWay
+  state: 'ready' | 'off' | 'unavailable'
+  /** Why it is not ready (`disabled`, `no_interface`, `not_configured`, `paused`, …); undefined when ready. */
+  reason?: string
+  /** What a code of this way alone would carry now. */
+  routes: string[]
+}
+
+/** One hint of a link, as this computer reads it before Connect (`join.check`, pairing flow §4). */
+export interface NetEngineJoinHint {
+  route: string
+  way: NetEngineWay | null
+  eligibility: 'automatic' | 'approval_required' | 'skip'
+  reason?: string
+  /** Advice only: whether this computer has an address of that kind. */
+  local: 'interface_present' | 'no_matching_interface' | 'unknown'
+}
+
+/** What `netEngine.join.check` answers: what the link names, with nothing dialled. */
+export interface NetEngineJoinCheck {
+  /** 1: shown in person (QR); 2: sent as a link with a code. */
+  kind: number
+  name?: string
+  /** The short device id of the computer in the link (16 hex digits), to compare with its screen. */
+  device?: string
+  /** An in-person link not confirmed yet: Connect pairs only once the person says its device id matches. */
+  needsConfirm?: boolean
+  /**
+   * The id as the helper read it off the ticket (`host_device`): given only by networking that pairs a pasted link
+   * with its id confirmed. A pasted in-person link is joined only once a check gave it.
+   */
+  hostDevice?: string
+  hints: NetEngineJoinHint[]
+}
+
+/** What `netEngine.join.probe` answers: whether the computer in the link answered from here. */
+export type NetEngineJoinProbe =
+  | { reachable: true; route: string; ms?: number }
+  | { reachable: null; reason: string }
+  | { reachable: false; reason: string }
 
 /** One class of the paid relay (typing, or copies) as the helper's blocks stand. */
 export interface NetEngineRelayClass {
@@ -315,7 +649,7 @@ export interface NetEngineReach {
   tunnels: string[]
   /** The kept TCP port. */
   port?: number
-  /** The loopback port a tunnel client forwards to, while a tunnel is set. */
+  /** The loopback port a tunnel client forwards to, when the helper has opened it. */
   wsPort?: number
   /** Addresses the helper could not bind yet (it retries them). */
   unbound?: string[]
@@ -325,6 +659,8 @@ export interface NetEngineReach {
 export interface NetEngineJoinPreview {
   /** The name the link gives the other computer, if any. */
   name?: string
+  /** The short device id of the computer in the link (16 hex digits), as its own screen shows it. */
+  device?: string
   /** 1: shown in person (QR); 2: sent as a link. */
   kind: number
   /** The invitation id (hex): a Send link join's code requests and status name it. */
@@ -333,8 +669,22 @@ export interface NetEngineJoinPreview {
   expired?: boolean
   /** Every hint this computer would dial, with its class; the non-automatic ones are what Connect approves. */
   destinations: TicketDestination[]
-  /** This computer's tailnet and public routes and tunnels: pairback sends one only when ticked. */
+  /**
+   * This computer's routes of the kinds the link reaches the other computer by (a tailnet address for a link over
+   * Tailscale): with "Also let" the other computer reaches this one the same way, so pairback sends them unticked.
+   * Absent from an older service.
+   */
+  sameWay?: Array<{ route: string; label: string; cls: RouteClass }>
+  /** This computer's other tailnet and public routes and tunnels: pairback sends one only when ticked. */
   shareable: Array<{ route: string; label: string; cls: RouteClass }>
+}
+
+export interface NetEngineCloudflare {
+  state: 'off' | 'preparing' | 'sign_in' | 'connecting' | 'connected' | 'reconnecting' | 'failed'
+  hostname?: string
+  canForget?: boolean
+  loginUrl?: string
+  message?: string
 }
 
 export interface NetEngineStatus {
@@ -342,21 +692,25 @@ export interface NetEngineStatus {
   enabled: boolean
   /** The engine runs and serves this profile's pairings now. */
   on: boolean
-  /** The helper process: `off`, `starting`, `running`, `restarting`, `not_in_build`, `mismatch` or `failed`. */
+  /** The helper process: `off`, `starting`, `running`, `restarting`, `not_in_build`, `mismatch`, `needs_glibc` or `failed`. */
   /** `step`, while `starting`: `launch` (the process starts) or `hello` (it says who it is). */
   helper: { state: string; text?: string; step?: 'launch' | 'hello' }
   /** Why networking is paused (a removal not saved yet), while it is. */
   paused?: string
   /** This endpoint's id, once its helper said hello. */
   identity?: string
+  /** This computer as Let a device in shows it: its name and short device id, for a person to compare. */
+  me?: { name: string; device: string }
   devices: NetEngineDevice[]
   /** Computers waiting for Yes or No. */
   approvals: NetEngineApproval[]
+  /** Paired computers asking to use this one too (the other direction of a one-way pairing). */
+  accessAsks?: NetEngineAccessAsk[]
   /** Where this computer listens (`tcp://host:port`), for Add address on the other computer. */
   routes?: string[]
   /** Another profile under this OS account has the new networking on too, so they can read each other's keys. */
   sharedAccount?: boolean
-  /** How often Add device reads a camera frame for a pairing code (the engine limit `scanIntervalMs`). */
+  /** How often Scan its code reads a camera frame for a pairing code (the engine limit `scanIntervalMs`). */
   scanIntervalMs?: number
   /** Mousse Plus, once the helper said. */
   plus?: NetEnginePlus
@@ -375,13 +729,32 @@ export interface NetEngineStatus {
   workOnThreads?: boolean
   /** This computer's own routes, when its helper speaks protocol 1.1. */
   reach?: NetEngineReach
+  cloudflare?: NetEngineCloudflare
   /** The helper speaks protocol 1.1, so Send link and Enter link work. */
   sendLink?: boolean
+  /** What the helper implements beyond 1.1 (its 1.2 `hello`); absent from an older helper. */
+  features?: EngineFeature[]
   /** Send links this computer shows. */
   links?: NetEngineLinkInvite[]
   /** Send link joins running here. */
   joins?: NetEngineLinkJoin[]
+  /** Pair with IP invitations this computer shows. */
+  directs?: NetEngineDirectInvite[]
+  /** Active invites: every open invitation this computer made, newest first, without its link or code. */
+  invites?: NetEngineInvite[]
+  /**
+   * The code-free links that ended lately, with the helper's reason: `used`, `cancelled` (revoked), `expired`,
+   * `pairing_declined` or another. A dialog still showing one says how it ended.
+   */
+  endedInvites?: Array<{ invitation: string; reason: string }>
+  /** Pair with IP joins run from here, until the dialog that started one has shown how it ended. */
+  directJoins?: NetEngineDirectJoin[]
   /** This computer's own relays, when its helper has relays (Phase 3). */
   relays?: NetEngineRelays
+  /**
+   * This computer's network key was lost and replaced (when, ms since 1970): its notice shows until dismissed. The
+   * old endpoint's own relays and Mousse Plus sign-in went with it, when it had them.
+   */
+  keyReplaced?: { at: number; relays?: boolean; plus?: boolean }
 }
 

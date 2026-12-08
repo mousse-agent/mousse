@@ -8,6 +8,9 @@ import type { ChildProcess } from 'node:child_process'
 import type { BotLaunchedThread } from '../../src/shared/bots/personal/chat'
 import { botFixture, createBot, finish, start, type BotFixture } from './botFixture'
 
+/** Background commands run like the owner's own (the bot's sandbox is off). */
+const OPEN_SANDBOX = { kind: 'open', revision: 1 } as const
+
 const MIN = 60_000
 let f: BotFixture
 let botId: string
@@ -130,13 +133,13 @@ describe('next due time', () => {
 describe('idleness (no caller outside tests yet)', () => {
   it.each(['chat', 'run'] as const)('is busy for queued, running and walled turns in the %s lane', (lane) => {
     for (const status of ['queued', 'running', 'waiting_grant']) {
-      f.store.run('UPDATE bot_activations SET lane = ?, status = ? WHERE id = ?', lane, status, first)
+      f.store.run('UPDATE bot_activations SET lane = ?, status = ?, provenance = NULL WHERE id = ?', lane, status, first)
       expect(f.bots.isIdle(botId)).toBe(false)
     }
   })
 
   it.each(['budget_exhausted', 'room_allowed', 'usage_limit', 'question', 'question_answered'])('is busy for work waiting on %s', (reason) => {
-    f.store.run("UPDATE bot_activations SET lane = 'run', status = 'blocked', trigger_json = ?, end_reason = ? WHERE id = ?",
+    f.store.run("UPDATE bot_activations SET lane = 'run', status = 'blocked', trigger_json = ?, end_reason = ?, provenance = NULL WHERE id = ?",
       JSON.stringify({ kind: 'work', title: 'Check.', input: 'Check.' }), reason, first)
     expect(f.bots.isIdle(botId)).toBe(false)
   })
@@ -146,7 +149,7 @@ describe('idleness (no caller outside tests yet)', () => {
     ['blocked', 'budget_denied'], ['blocked', 'bot_grant_revoked'], ['blocked', 'asked_too_often'],
     ['blocked', 'escalation_expired'], ['blocked', 'no_progress'], ['done', null], ['failed', null], ['cancelled', null]
   ])('is idle after a stopped %s row (%s)', (status, reason) => {
-    f.store.run("UPDATE bot_activations SET lane = 'run', status = ?, trigger_json = ?, end_reason = ? WHERE id = ?",
+    f.store.run("UPDATE bot_activations SET lane = 'run', status = ?, trigger_json = ?, end_reason = ?, provenance = NULL WHERE id = ?",
       status, JSON.stringify({ kind: 'work', title: 'Check.', input: 'Check.' }), reason, first)
     expect(f.bots.isIdle(botId)).toBe(true)
   })
@@ -179,7 +182,7 @@ describe('idleness (no caller outside tests yet)', () => {
     const chat = f.store.laneActivations(botId, 'chat', ['running'])[0]!
     const running = await start(f, chat.id)
     // Hand-authored process stub: the watcher really registers, but starts no shell or process.
-    const watcher = f.bots.tools.watchers!.start(botId, chat.id, { command: 'build', brief: 'Check the build.', minutes: 60 })
+    const watcher = f.bots.tools.watchers!.start(botId, chat.id, { sandbox: OPEN_SANDBOX, command: 'build', brief: 'Check the build.', minutes: 60 })
     await finish(f, running.payload, 'completed', { text: 'Watching.' })
     expect(Date.parse(f.bots.nextDueAt(botId)!) - f.clock.now).toBeGreaterThan(30 * MIN)
     expect(f.bots.service.list().bots.find((bot) => bot.id === botId)?.watchers?.[0]?.id).toBe(watcher.watcherId)

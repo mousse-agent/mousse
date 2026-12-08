@@ -1,15 +1,22 @@
-import type { BotChatContext, BotChatContextInput } from './memory/contextPack'
+import type { OtherComputerBotsStatus } from '../../shared/bots/personal/botMessages'
+import type { BotChatContext, BotChatContextInput, BotChatEpochSide, BotEpochTools } from './memory/contextPack'
 import type { BotChatEpochEnd } from './memory/contextBudget'
 import type { BotChip } from '../../shared/bots/personal/chat'
 import type { BotChipCall, BotChipContext } from '../../shared/bots/personal/chips'
 import type { BotDepth, BotLane, BotModelPick, BotModelSlotKey, BotModelSlots, BotSchedule, BotWorkLevel, BotWorkModelName } from '../../shared/bots/personal/definition'
 import type { BotModelRows, BotPickMiss } from '../../shared/bots/personal/modelSlots'
-import type { BotQuestionFollow, BotQuestionSpec } from '../../shared/bots/personal/questions'
+import type { BotQuestionAsk, BotQuestionStatus } from '../../shared/bots/personal/questions'
 import type { BotCard } from '../../shared/bots/personal/cards'
 import type { BotWakeEvent } from '../../shared/bots/personal/wakes'
+import type { BotJobStopCause } from '../../shared/bots/personal/jobs'
+import type { JobSetupFailure } from '../../shared/bots/personal/jobs'
+import type { BotSandboxPolicy } from '../../shared/bots/personal/sandbox'
 import type { BotJournalKind, BotJournalWho, BotMemoryEntry, BotMemoryForgetResult, BotMemoryListing } from '../../shared/bots/personal/memory'
 import type { Enforceability, ProviderSelection, RunPolicy } from '../../shared/harness/types'
 import type { BotStoreTx } from './store/BotStore'
+import type { BotMemoryStore } from './memory/BotMemoryStore'
+import type { OwnerAskLaunch, OwnerAskLaunchKind, OwnerAskLaunchResult, OwnerAskTarget } from './ownerAsks'
+import type { PermissionMode } from '../../shared/permissionMode'
 
 /**
  * The seams between Bot Phase 1's work packages (docs/plans/bot-architecture.md §7.1). `BotEngine`
@@ -70,6 +77,35 @@ export interface BotRuntimeHold {
 
 /** The engine's side of the bot app tools. WP2 implements; WP3's and WP6's app tools call. */
 export interface BotToolHost {
+  viewChatAttachment?(botId: string, activationId: string, path: string): Promise<{ name: string; mimeType: string; data: string } | undefined>
+  ownerAsks?: {
+    save(botId: string, from: string, texts: readonly string[], memory: BotMemoryStore): Array<{ ask: string; item: string; text?: string }>
+    reserve<T>(botId: string, from: string, caller: string, input: {
+      ask?: string; kind: OwnerAskLaunchKind; destination: string; payload: T; retryFrom?: string; target?: OwnerAskTarget
+    }): OwnerAskLaunch<T> | undefined
+    /**
+     * A send with no saved ask that `reserve` let through, to a thread here: the run a restart cut off there that it
+     * carries on (`recover`), and, for a restart the owner's tap chose, the key that makes it that tap's one operation on
+     * the thread (`key`, after the turn's request prefix). Throws when the turn may not send it now, with the next step.
+     */
+    unsavedSend(botId: string, from: string, threadId: string, target: OwnerAskTarget): { recover?: string; fence?: string; key?: string }
+    /**
+     * Work to a thread on another computer, whose state can't be read here: throws, before anything is sent, unless the
+     * turn is the owner's own message or the work is ordinary work on a job known to have ended by itself, and unless
+     * the mode that computer gave the thread (`mode`, when known) is within the turn's and the saved ask's (`key`) device.
+     */
+    remoteSend(botId: string, from: string, threadId: string, input: { computer: string; mode?: PermissionMode; key?: string }): void
+    settle(botId: string, from: string, launch: OwnerAskLaunch, result: OwnerAskLaunchResult & {
+      title?: string; project?: string; sent?: string
+    }): { jobId: string } | undefined
+    /** `send`: a message of work, which a restart the owner's tap chose for that thread may be; no other call is one. */
+    checkThread(botId: string, from: string, threadId: string, options?: { send?: true }): void
+    trackedThread(botId: string, threadId: string): string | undefined
+    /** A job's thread on another computer ended (`thread_wait` there); `stoppedBy`: who or what stopped it, when known. */
+    remoteEnded(botId: string, threadId: string, runId: string, status: 'done' | 'failed' | 'stopped', stoppedBy?: BotJobStopCause): void
+    item(botId: string, from: string, input: { ask?: string; id?: string; source?: string; state?: string }): string | undefined
+    attempt(botId: string, ask: string): string | undefined
+  }
   /**
    * The bot activation a thread's turn belongs to. Lane and bot always come from here, never from
    * tool arguments; `memoryLane` is the activation's memory rights (missing means run notes only); `role` is the calling thread's (a consult calls from a `context` thread).
@@ -83,7 +119,10 @@ export interface BotToolHost {
     done?(threadId: string, why: string): void
     list(botId: string): Array<{ scheduleId: string; label: string; nextAt?: string; leftOff?: string }>
   }
-  setProfile(botId: string, p: { name?: string; description?: string }): void
+  /** `look`: the fields given replace the bot's own, the rest stay. */
+  setProfile(botId: string, p: { name?: string; description?: string; look?: Partial<import('../../shared/bots/personal/look').BotLook> }): void
+  /** `get_profile`: the bot's own profile, read where each part is kept. Absent: no profile here. */
+  profile?(botId: string): import('./profile').BotProfileFacts
   /**
    * `set_depth` and `use_model` (#673). `now`: this activation only, by a reload; `always`: saved as a revision with no
    * re-approval. A depth is the activation's level (`now`) or the bot's standing level (`always`); a pick is one of the
@@ -93,6 +132,17 @@ export interface BotToolHost {
   setModel(botId: string, activationId: string, scope: 'now' | 'always', change: BotModelChange): { changed: boolean }
   /** The owner's own words in a chat activation: its owner messages, oldest first (`use_model` checks them). */
   ownerWords(botId: string, activationId: string): string
+  /**
+   * Whether a turn the owner's message did not start may still name a model for work (`work_start`): one that carries on
+   * their request (a wake, a notice, work, a schedule), never outside input (`BotEngine.outsideRooted`). Absent: only the
+   * owner's own words do.
+   */
+  mayPickWorkModel?(botId: string, activationId: string): boolean
+  /**
+   * `save_owner_name` (docs/plans/what-bots-call-you.md): saves what every bot calls the owner when one message the owner
+   * typed in this chat activation names it; otherwise why not. Absent: not here.
+   */
+  saveOwnerName?(botId: string, activationId: string, name: string): { saved: true } | { refused: string }
   /** The bot's rows as they are now (`use_model` keeps each on its entry when two entries offer the model). */
   rows(botId: string): BotModelSlots
   /**
@@ -104,6 +154,7 @@ export interface BotToolHost {
    */
   work: {
     start(botId: string, from: string, input: { title: string; brief: string; key: string; level?: BotWorkLevel; model?: BotWorkModel; slot?: string }): Promise<BotWorkStarted>
+    replay?(botId: string, workId: string): BotWorkStarted | undefined
     list(botId: string): BotWorkList
     stop(botId: string, workId: string): Promise<'stopped' | 'ended' | 'not_found'>
     /** `from`: the chat activation that passes it on (its owner's message is the note's source). */
@@ -115,22 +166,39 @@ export interface BotToolHost {
      * notes while it runs), or `start` (when it starts or goes on).
      */
     reach?(botId: string, workId: string): 'now' | 'after_compaction' | 'step_end' | 'start'
+    /**
+     * Whether a note chat activation `from` passes on carries the owner's own message: false on a turn no owner message
+     * started (a job notice, a wake), whose note is the bot's own update and is never credited to the owner.
+     */
+    fromOwner?(botId: string, from: string): boolean
   }
   /** `mcp_servers`: the owner's MCP servers the bot may ask for, and whether it holds their tools. Absent: none here. */
   mcpServers?(botId: string, lane: BotLane): Promise<BotMcpListing>
   /**
-   * `ask_owner` (issue #1123): a question to the owner with answers to tap, shown under a chat turn's reply, or at once
-   * from work, which then waits for the answer. `asked` is false, with why, when it was not kept (a cap, a permission
+   * `question_ask` (issue #1123): a question to the owner with answers to tap, shown under a chat turn's reply, or at once
+   * from work, which then waits for the answers. `asked` is false, with why, when it was not kept (a repeat, a permission
    * asked first, a turn never offered it). Absent: no questions here.
    */
   questions?: {
     /** `follow`: what happens if the owner doesn't answer (absent: nothing, as an earlier build kept it). */
-    ask(botId: string, activationId: string, spec: BotQuestionSpec, follow?: BotQuestionFollow): { asked: boolean; text: string }
+    ask(botId: string, activationId: string, asks: readonly BotQuestionAsk[]): { asked: boolean; text: string; questionIds?: string[] }
+    /**
+     * `question_ask` with `threadRequest` (docs/plans/owner-answer-relay.md): a chat turn shows its owner the question a
+     * thread it started waits on, in the thread's words and options. Absent: no thread questions here.
+     */
+    askThread?(botId: string, activationId: string, requestId: string): { asked: boolean; text: string; questionIds?: string[] }
+    /**
+     * `question_withdraw` (issue #1446): the activation takes back an open question it asked. `withdrawn: false` with the
+     * question's status (and the owner's answer) when it was no longer open; `refused` when it is not this activation's.
+     */
+    withdraw?(botId: string, activationId: string, questionId: string): { withdrawn: true } | { withdrawn: false; status: BotQuestionStatus; answer?: string } | { refused: string }
     /**
      * `question_answer`: a chat turn the owner's own message started passes on to work the answer they gave in the chat
      * to the question it waits on; `title` is the work's.
      */
-    relay(botId: string, activationId: string, questionId: string, answer: string): { ok: true; title: string } | { ok: false; text: string }
+    relay(botId: string, activationId: string, questionId: string, answer: string, requestKey?: string): { ok: true; title: string; replayed?: true } | { ok: false; text: string }
+    /** Whether `questionId` is a question this bot's work asked its owner, in any state (`request_answer`'s kind). */
+    asked?(botId: string, questionId: string): boolean
   }
   /**
    * `show_card` (issue #1123): a small card, already checked for shape (`cardOf`), kept for the turn's next message. A
@@ -145,8 +213,25 @@ export interface BotToolHost {
    * owner asked for. `send` throws, with why in words for the bot, when the message can't go. Absent: none here.
    */
   bots?: {
-    list(botId: string): Array<{ name: string; does: string; paused?: true }>
-    send(botId: string, from: string, input: { to: string; message: string }): Promise<{ to: string }>
+    /**
+     * `botId`: what an address (`bot:<name>`) records, so a retry reaches the same bot after a rename; never shown to a
+     * bot. A bot of another computer (`computer`) is named by its qualified id, and is `offline` while that computer is.
+     */
+    list(botId: string): Array<{ botId: string; name: string; does: string; paused?: true; computer?: string; offline?: true }>
+    /** The owner's other computers whose bots can't be messaged now, and why (`bot_list`). Absent: none are known. */
+    elsewhere?(): Array<{ computer: string; status: OtherComputerBotsStatus; note: string }>
+    /**
+     * `held`: past its chain's limit, it waits for the owner's Continue or Stop (issue #1443). `to` is the bot's name or
+     * id. `requestKey`: the call's key; a send under a key the sender used before returns what that one did
+     * (`replayed`), whether it was delivered or held, and sends nothing.
+     */
+    send(botId: string, from: string, input: { to: string; message: string; requestKey?: string; handoff?: string }): Promise<{ to: string; held?: { holdId: string }; replayed?: true; joined?: true }>
+    /**
+     * `bot_offer` (issue #2490): the chat turn `from`, started by the owner's message from another computer, offers a
+     * message for a bot there, kept in this bot's chat for the owner to send from that computer. `computer`: its name.
+     * Throws, with why in words for the bot, when it can't be offered. Absent: no offers here.
+     */
+    offer?(botId: string, from: string, input: { message: string; to?: string; requestKey?: string }): { offerId: string; computer: string; replayed?: true }
   }
   /** One-off reminders: said at a time, or work started then. Wakes are listed and cancelled with them. */
   reminders: {
@@ -162,7 +247,7 @@ export interface BotToolHost {
    */
   wakes?: {
     wait?(botId: string, from: string, input: { brief: string; dueAt?: string; event?: BotWakeEvent; hours?: number }): Promise<{ wakeId: string; dueAt: string; label: string }>
-    add(botId: string, from: string, input: { brief: string; dueAt?: string; event?: BotWakeEvent; hours?: number }): Promise<{ wakeId: string; dueAt: string; label: string }>
+    add(botId: string, from: string, input: { brief: string; dueAt?: string; event?: BotWakeEvent; hours?: number; ask?: string }): Promise<{ wakeId: string; dueAt: string; label: string }>
   }
   /**
    * The ledger (docs/plans/bot-context.md §16): a job the turn `from` handed to one of the owner's threads, by sending it
@@ -173,19 +258,42 @@ export interface BotToolHost {
   jobs?: {
     open(botId: string, from: string, input: { threadId: string; title: string; project?: string; sent: string }): { jobId: string }
     /**
-     * A message thread `threadId`, which bot `botId` started, sends the bot while it works (`message_parent`): a notice
-     * turn in the bot's chat, keyed by `requestKey` so a retry replays. Throws, with why in words for the thread, when
-     * it can't be sent. Absent: threads here can't message their bot.
+     * The run that started job `jobId` never started its agent: its thread's worktree could not be set up. The job ends
+     * as failed with why, once, unless it already moved or ended. Absent: the caller waits for setup instead.
      */
-    message?(botId: string, threadId: string, input: { message: string; title: string; requestKey: string; maxWaiting: number }): Promise<{ bot: string; replayed: boolean }>
+    setupFailed?(botId: string, jobId: string, failure: JobSetupFailure): void
+    /**
+     * The job the call that started `threadId` opened, ended or not, for a retry of that call (its first reply was lost):
+     * the same job as the first answer named. Undefined when it opened none.
+     */
+    launched?(botId: string, threadId: string): { jobId: string } | undefined
+    /**
+     * A message thread `threadId`, which bot `botId` started, sends the bot while it works (`message_parent`): a notice
+     * turn in the bot's chat, keyed by `requestKey` so a retry replays. `tagged`: the thread did not start the bot; the
+     * person tagged the bot in that thread (`thread_send` to `bot:<id>`). Throws, with why
+     * in words for the thread, when it can't be sent. `from`: the other computers whose person wrote that turn
+     * (`run.sent_from`); each must reach the bot here (`bots_off_there`, `bot_not_shared` when not). Absent: threads here
+     * can't message their bot.
+     */
+    /** `maxChars`: the longest a new message may be; a retry of one that went replays whatever its length. */
+    message?(botId: string, threadId: string, input: { message: string; title: string; requestKey: string; tagged?: true; from?: readonly string[]; maxChars?: number }): Promise<{ bot: string; replayed: boolean }>
+    /**
+     * `message` with `tagged` to bot `botId` of another of the owner's computers (`node`), from thread `threadId` here
+     * (`bots.threadMessage.send` there). Throws, with a typed code (`OtherComputerBotRefusal`), when it did not go:
+     * offline, too old, bot access off, not shared, not confirmed, or the bot there refused it. `from`: the other
+     * computers whose person wrote that turn; that computer checks each as it checks this one. Absent: none here.
+     */
+    messageElsewhere?(node: string, botId: string, threadId: string, input: { message: string; title: string; requestKey: string; from?: readonly string[] }): Promise<{ bot: string; replayed: boolean }>
   }
   /**
    * Background commands (`watch_start`, `watch_list`, `watch_stop`): a command that runs beside the bot and wakes it in its
    * chat when it exits, prints a line matching `match`, or reaches its time limit (`minutes`). `from` is the chat turn that
-   * starts it. Throws, with why in words for the bot, when it can't start. Absent: none here.
+   * starts it. Throws, with why in words for the bot, when it can't start. `sandbox`: the bot's sandbox for Mousse's
+   * runner as the turn read it (`BotCommandSandbox.runner('watcher')`); `local`: the bot's own sandbox network it joins
+   * (`BotCommandSandbox.localNetwork`), absent for a network of its own. Absent: none here.
    */
   watchers?: {
-    start(botId: string, from: string, input: { command: string; brief: string; title?: string; match?: string; minutes?: number }): { watcherId: string; until: string }
+    start(botId: string, from: string, input: { command: string; brief: string; title?: string; match?: string; minutes?: number; sandbox: BotSandboxPolicy; local?: { enter: readonly string[] }; requestKey?: string }): { watcherId: string; until: string; replayed?: true }
     list(botId: string): Array<{ id: string; title: string; command: string; match?: string; startedAt: string; until: string; lastLine?: string }>
     stop(botId: string, watcherId: string): boolean
     /** All of one command's kept output, while it runs and for a while after it ended (`watch_list` with its id). */
@@ -252,8 +360,11 @@ export interface BotActivityContext {
 
 /** Activity chips (§5.8). WP3 implements; WP2's engine wires it into the authority and drains it at settle. */
 export interface BotActivitySink {
-  /** Every call the authority allowed: a live chip, emitted as `bots.activity` at most 4 a second. */
-  onAllowed(ctx: BotActivityContext, call: { tool: string; input: unknown }): void
+  /**
+   * Every call the authority allowed: a live chip, emitted as `bots.activity` at most 4 a second. `own`: the provider's
+   * own storage (`BotChipCall.own`), which shows no chip of its own.
+   */
+  onAllowed(ctx: BotActivityContext, call: { tool: string; input: unknown; own?: true }): void
   /** An app tool returned: its outcome chip, if it has one. */
   onAppResult(ctx: BotActivityContext, tool: string, result: unknown): void
   /** The dispatch settled: its rolled-up chips for the message row, and the list is cleared. */
@@ -282,7 +393,8 @@ export type BotDispatchEnd = 'settled' | 'wall' | 'reload' | 'stopped' | 'failed
  */
 export interface BotContextProvider {
   /** The chat pack, placed in `turnPreamble` right after `clearConversationContext(homeThreadId)`. */
-  chatPreamble(input: { botId: string; activationId: string }): Promise<string>
+  /** `compact`: a compact turn's (`BotPromptProfile`), with the short memory protocol (`BOT_LOCAL_MEMORY_PROTOCOL`). */
+  chatPreamble(input: { botId: string; activationId: string; compact?: true }): Promise<string>
   /**
    * With chat epochs on (docs/plans/bot-context.md §14): the chat turn's pack, the base of a new epoch (`fresh`: the
    * engine clears the home context first) or the delta of the running one (the turn resumes the thread's conversation).
@@ -292,11 +404,16 @@ export interface BotContextProvider {
    * The whole chat pack, built now and not frozen: what a turn on a running epoch is given again after its runtime
    * compacted the conversation (its own pack holds only what was new).
    */
-  chatPackNow?(input: { botId: string; activationId: string }): string
-  /** Ends the chat's epoch: its next turn starts from a cleared context (`/clear`, a runtime compaction). */
-  endChatEpoch?(botId: string, reason: BotChatEpochEnd): void
+  chatPackNow?(input: { botId: string; activationId: string; compact?: true }): string
+  /**
+   * Ends a side's chat epoch (`BotChatEpochSide`), or both when `side` is absent: that side's next turn starts from a
+   * cleared context (`/clear`, a runtime compaction).
+   */
+  endChatEpoch?(botId: string, reason: BotChatEpochEnd, side?: BotChatEpochSide): void
+  /** The list of Mousse tools the running chat epoch `epochId` holds: a later turn of it lists them only when they changed. */
+  epochTools?(botId: string, epochId: string): BotEpochTools | undefined
   /** The run brief. `scheduleId` absent: a manual run. */
-  runPreamble(input: { botId: string; activationId: string; scheduleId?: string; input: string }): Promise<string>
+  runPreamble(input: { botId: string; activationId: string; scheduleId?: string; input: string; compact?: true }): Promise<string>
   /**
    * After every dispatch, including one ended by a wall or a reload. It runs capture for the dispatch's
    * thread and moves the chat window and summary. If it throws `bot_journal_failed`, the engine fails
@@ -305,6 +422,11 @@ export interface BotContextProvider {
    * `memoryLane`: derived by the engine from the activation key; only chat rights allow the wish fallback.
    */
   afterDispatch(e: { botId: string; activationId: string; dispatchId: string; lane: BotLane; memoryLane?: BotLane; threadId: string; endedBy: BotDispatchEnd; consult?: true }): Promise<void>
+  /**
+   * After a chat turn's reply is posted, outside its transaction: what the reply says the bot will still do and no open
+   * item names is listed (`trackReplyPromises`).
+   */
+  afterReply?(e: { botId: string; activationId: string }): void
 }
 
 /** One journal row to write. `kind` follows bot-context.md §3. */
@@ -316,6 +438,11 @@ export interface BotJournalInput {
   threadId?: string
   /** Idempotence key, unique per bot: `bm:<bot_messages.id>`, `<threadId>:<messageId>`, `act:<id>:start` … */
   sourceKey: string
+  /**
+   * A chat row (`bm:<id>`) that is a thread's message too: that message's capture key (`<threadId>:<messageId>`). The
+   * row stands for it, so capture never journals the message apart (`BotMemoryStore.appendInTx`).
+   */
+  standsFor?: string
   who: BotJournalWho
   /** The content came from outside (a web page, tool output). */
   external?: boolean

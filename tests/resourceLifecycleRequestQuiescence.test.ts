@@ -15,11 +15,11 @@ it.each([false, true])('drains browser polls and preserves the final fence for a
     const location = f.services.threads.getThreadDir(thread.id)
     writeFileSync(join(location, 'preserved.txt'), 'only copy')
     const peer = await f.connect(f.alice.id, ['browser.viewer.v1'])
-    const browser = f.services.platform.browser, status = browser.accessStatus()
+    const browser = f.services.platform.browser, status = browser.tabRequestState()
     const hold = new Promise<void>((resolve) => { release = resolve })
-    vi.spyOn(browser, 'accessStatus').mockImplementation(() => hold.then(() => status) as never)
-    poll = peer.request('browser.access.status', { profileId: f.alice.id })
-    await vi.waitFor(() => expect(f.services.getOwnedActivity()['rpc:browser.access.status']).toBe(1))
+    vi.spyOn(browser, 'tabRequestState').mockImplementation(() => hold.then(() => status) as never)
+    poll = peer.request('browser.tabRequests', { profileId: f.alice.id })
+    await vi.waitFor(() => expect(f.services.getOwnedActivity()['rpc:browser.tabRequests']).toBe(1))
     let settled = false
     // The app's delete of an archived thread: its trash waits for the admitted polls.
     archived(f.services.threads, thread.id)
@@ -29,8 +29,8 @@ it.each([false, true])('drains browser polls and preserves the final fence for a
     // Fresh short writes and completion traffic keep their ordinary admission;
     // they are included in the settle condition, never silently exempted.
     await expect(peer.request('threads.create', { name: 'short concurrent write' })).resolves.toHaveProperty('thread.id')
-    latePoll = peer.request('browser.access.status', { profileId: f.alice.id })
-    await vi.waitFor(() => expect(f.services.getOwnedActivity()['rpc:browser.access.status']).toBe(2))
+    latePoll = peer.request('browser.tabRequests', { profileId: f.alice.id })
+    await vi.waitFor(() => expect(f.services.getOwnedActivity()['rpc:browser.tabRequests']).toBe(2))
     if (writer) { lease = tryAcquireExecutionLease(location, { source: 'late-polling-writer' }); expect(lease).not.toBeNull() }
     expect(settled).toBe(false)
     expect(f.services.threads.lifecycleStore.require(thread.id).state).toBe('active')
@@ -44,6 +44,7 @@ it.each([false, true])('drains browser polls and preserves the final fence for a
       expect(readFileSync(join(location, 'preserved.txt'), 'utf8')).toBe('only copy')
     } else {
       expect(result.ok).toBe(true)
+      await f.services.storageCleanup.deletesSettled()
       expect(f.services.threads.lifecycleStore.require(thread.id).state).toBe('purged')
       expect(existsSync(location)).toBe(false)
     }
@@ -59,14 +60,14 @@ it('retains a stalled browser poll and task bytes after the drain deadline witho
     const location = f.services.threads.getThreadDir(thread.id)
     writeFileSync(join(location, 'preserved.txt'), 'only copy')
     const peer = await f.connect(f.alice.id, ['browser.viewer.v1'])
-    const browser = f.services.platform.browser, status = browser.accessStatus()
+    const browser = f.services.platform.browser, status = browser.tabRequestState()
     const hold = new Promise<void>((resolve) => { release = resolve })
-    vi.spyOn(browser, 'accessStatus').mockImplementation(() => hold.then(() => status) as never)
-    poll = peer.request('browser.access.status', { profileId: f.alice.id })
-    await vi.waitFor(() => expect(f.services.getOwnedActivity()['rpc:browser.access.status']).toBe(1))
+    vi.spyOn(browser, 'tabRequestState').mockImplementation(() => hold.then(() => status) as never)
+    poll = peer.request('browser.tabRequests', { profileId: f.alice.id })
+    await vi.waitFor(() => expect(f.services.getOwnedActivity()['rpc:browser.tabRequests']).toBe(1))
     archived(f.services.threads, thread.id)
-    await expect(f.rpc.request('threads.delete', { threadId: thread.id })).rejects.toThrow(/profile requests are still active.*browser.access.status/)
-    expect(f.services.getOwnedActivity()['rpc:browser.access.status']).toBe(1)
+    await expect(f.rpc.request('threads.delete', { threadId: thread.id })).rejects.toThrow(/profile requests are still active.*browser.tabRequests/)
+    expect(f.services.getOwnedActivity()['rpc:browser.tabRequests']).toBe(1)
     expect(f.services.threads.lifecycleStore.require(thread.id).state).toBe('active')
     expect(readFileSync(join(location, 'preserved.txt'), 'utf8')).toBe('only copy')
     await expect(peer.request('threads.create', { name: 'resumed after rejection' })).resolves.toHaveProperty('thread.id')
@@ -78,14 +79,14 @@ it('settles admitted browser polls before the delete that finishes a purge', asy
   let release = () => {}, poll: Promise<unknown> | undefined, operation: Promise<unknown> | undefined
   try {
     const { thread } = await f.rpc.request<{ thread: { id: string } }>('threads.create', { name: 'purge with GUI polling' })
-    f.services.threads.setThreadSettled(thread.id, true)
+    f.services.threads.setThreadArchived(thread.id, true)
     await f.services.trashThread(thread.id)
     const peer = await f.connect(f.alice.id, ['browser.viewer.v1'])
-    const browser = f.services.platform.browser, status = browser.accessStatus()
+    const browser = f.services.platform.browser, status = browser.tabRequestState()
     const hold = new Promise<void>((resolve) => { release = resolve })
-    const mock = vi.spyOn(browser, 'accessStatus').mockImplementation(() => hold.then(() => status) as never)
-    poll = peer.request('browser.access.status', { profileId: f.alice.id })
-    await vi.waitFor(() => expect(f.services.getOwnedActivity()['rpc:browser.access.status']).toBe(1))
+    const mock = vi.spyOn(browser, 'tabRequestState').mockImplementation(() => hold.then(() => status) as never)
+    poll = peer.request('browser.tabRequests', { profileId: f.alice.id })
+    await vi.waitFor(() => expect(f.services.getOwnedActivity()['rpc:browser.tabRequests']).toBe(1))
     // The thread a delete left in the trash: Delete again finishes it, once the poll has settled.
     operation = f.rpc.request('threads.delete', { threadId: thread.id })
     await vi.waitFor(() => expect(f.services.getOwnedActivity()['rpc:threads.delete']).toBe(1))
@@ -93,6 +94,7 @@ it('settles admitted browser polls before the delete that finishes a purge', asy
     release(); await poll
     await operation
     mock.mockRestore()
+    await f.services.storageCleanup.deletesSettled()
     expect(f.services.threads.lifecycleStore.require(thread.id).state).toBe('purged')
     await expect(peer.request('threads.list', {})).resolves.toHaveProperty('threads')
   } finally { release(); await poll?.catch(() => {}); await operation?.catch(() => {}); vi.restoreAllMocks(); await f.close() }

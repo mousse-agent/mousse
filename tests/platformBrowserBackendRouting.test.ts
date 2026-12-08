@@ -87,6 +87,28 @@ describe('host-selected browser backend routing', () => {
     expect(attached.call).not.toHaveBeenCalled()
   })
 
+  it('opening the same in-app tab again in the same run reopens its session; another backend’s id is still refused', async () => {
+    const managed = backend('managed-chromium'), attached = backend('electron-attached')
+    const router = new BrowserBackendRouter({ profileId, managed, attached })
+    const sessions = await manager(router), tools = new BrowserToolDispatcher({ sessions })
+    const owner = { ...context(), target: { backend: 'electron-attached' as const, uiTabId: 'existing_tab' } }
+    const first = await tools.invoke('browser_open', {}, owner)
+    if (!first.ok) throw new Error('open failed')
+    const id = first.value.session!.id
+    // The in-app backend gives the tab's session back, as it does for a tab its session already drives.
+    attached.call.mockImplementationOnce(async (req) => ({ version: 1, id: req.id, ok: true, result: { session: { ...first.value.session!, capabilities: undefined } } }))
+    const again = await tools.invoke('browser_open', { url: 'https://example.com/' }, owner)
+    expect(again.ok && again.value.session!.id).toBe(id)
+    expect(await router.call(request('tabs.list', { sessionId: id }))).toMatchObject({ ok: true })
+    // A managed session's id handed back by the in-app backend, or the other way round, is a substitution.
+    const managedOpen = await router.call(request('session.open', { backend: 'managed-chromium', threadId: 'thread_1', runId: 'run_1' }))
+    const managedSession = (managedOpen.result as { session: BrowserSessionRecord }).session
+    attached.call.mockImplementationOnce(async (req) => ({ version: 1, id: req.id, ok: true, result: { session: { ...managedSession, backend: 'electron-attached' } } }))
+    expect(await router.call(request('session.open', { backend: 'electron-attached', uiTabId: 'existing_tab', threadId: 'thread_1', runId: 'run_1' }))).toMatchObject({ error: { code: 'worker_disconnected' } })
+    managed.call.mockImplementationOnce(async (req) => ({ version: 1, id: req.id, ok: true, result: { session: { ...managedSession } } }))
+    expect(await router.call(request('session.open', { backend: 'managed-chromium', threadId: 'thread_1', runId: 'run_1' }))).toMatchObject({ error: { code: 'worker_disconnected' } })
+  })
+
   it('rejects backend/session response substitution and command replay after close', async () => {
     const managed = backend('managed-chromium'), attached = backend('electron-attached')
     const router = new BrowserBackendRouter({ profileId, managed, attached })

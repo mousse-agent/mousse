@@ -4,9 +4,10 @@ import type { BrowserTabState, ProjectTerminalTab } from '../../shared/types'
 import { useAppStore } from '../stores/appStore'
 import { fileWorkspaceScope, useFileWorkspaceStore } from '../stores/filesStore'
 import type { TerminalLocation } from './folderLabel'
+import { isPrivateBrowserTab } from './localTabs'
 
 export interface SurfaceChoice {
-  id: MainView
+  id: Exclude<MainView, 'subagent'>
   label: string
   /** The registry command that opens this surface; its binding is what the menu rows show. */
   commandId: CommandId
@@ -48,15 +49,26 @@ export function surfaceTabItems(input: {
   files?: readonly string[]
   /** Each terminal's folder, by tab id (see `terminalLocations`). */
   terminalLocations?: Record<string, TerminalLocation>
+  /**
+   * The computer a terminal or browser tab runs on, by tab id, where a thread of another computer shows tabs of both
+   * computers (`tabDevices`). Absent: every tab runs where its thread does, which needs no saying.
+   */
+  devices?: Record<string, string>
   /** The title of the side chat the Side chats tab shows, when one is open. */
   openSideChat?: string
+  /** A subagent open beside the active thread in the side panel, when one is open. */
+  openSubagent?: { id: string; title: string }
 }): SurfaceTabItem[] {
   const items: SurfaceTabItem[] = []
   const appendFiles = () => input.files?.forEach((path) => items.push({
     key: `files:${path}`, view: 'files', label: path.replace(/\\/g, '/').split('/').pop() || path,
     title: path, resourceId: path, closable: true
   }))
-  for (const kind of input.opened) {
+  // Browser and Terminal can have tabs created while their thread is in the background.
+  const kinds = [...input.opened]
+  if (input.browsers.length && !kinds.includes('browser')) kinds.push('browser')
+  if (input.terminals.length && !kinds.includes('terminal')) kinds.push('terminal')
+  for (const kind of kinds) {
     if (kind === 'terminal') {
       // Numbered by position from the second: "Terminal", "Terminal 2", ...
       let plain = 0
@@ -65,26 +77,29 @@ export function surfaceTabItems(input: {
         const label = named ? tab.title : plain === 0 ? 'Terminal' : `Terminal ${plain + 1}`
         if (!named) plain += 1
         const location = input.terminalLocations?.[tab.id]
+        const device = input.devices?.[tab.id]
+        const detail = [location?.label, device].filter(Boolean).join(' · ')
         items.push({
           key: `terminal:${tab.id}`,
           view: 'terminal',
           label,
           resourceId: tab.id,
           closable: true,
-          ...(location ? { detail: location.label, title: `${label} · ${location.title}` } : {})
+          ...(detail ? { detail, title: [label, location?.title, device].filter(Boolean).join(' · ') } : {})
         })
       })
     } else if (kind === 'browser') {
       input.browsers.forEach((tab, index) => {
-        // The page's title; a page without one (its title is then its address) shows its host.
-        const named = tab.title && tab.title !== 'New tab' && tab.title !== 'about:blank' && tab.title !== tab.url ? tab.title : browserHost(tab.url)
+        const label = browserTabLabel(tab, index, input.browsers.length)
+        const device = input.devices?.[tab.id]
         items.push({
           key: `browser:${tab.id}`,
           view: 'browser',
-          label: named || (input.browsers.length > 1 ? `Browser ${index + 1}` : 'Browser'),
+          label,
           resourceId: tab.id,
           closable: true,
-          ...(tab.ownerThreadId === null ? { everyThread: true } : {})
+          ...(tab.ownerThreadId === null ? { everyThread: true } : {}),
+          ...(device ? { detail: device, title: `${label} · ${device}` } : {})
         })
       })
     } else if (kind === 'files') {
@@ -109,10 +124,48 @@ export function surfaceTabItems(input: {
       closable: true
     })
   })
+  if (input.openSubagent) {
+    items.push({
+      key: 'subagent',
+      view: 'subagent',
+      label: input.openSubagent.title,
+      title: input.openSubagent.title,
+      resourceId: input.openSubagent.id,
+      closable: true
+    })
+  }
   return items
 }
 
-export function openSurface(kind: MainView, another = false): void {
+/**
+ * The computer each terminal and browser tab of a thread of another computer runs on, by tab id: this computer's tabs
+ * ("New local ...") beside the thread's own. None while every tab runs where the thread does.
+ */
+export function tabDevices(input: {
+  threadId: string | null
+  /** The name of the thread's computer; absent for a thread of this computer. */
+  threadComputer: string | undefined
+  terminals: readonly Pick<ProjectTerminalTab, 'id' | 'local' | 'ownerThreadId'>[]
+  browsers: readonly Pick<BrowserTabState, 'id' | 'local' | 'ownerThreadId'>[]
+}): Record<string, string> | undefined {
+  if (!input.threadId || input.threadComputer === undefined) return undefined
+  const devices: Record<string, string> = {}
+  const terminalsHere = input.terminals.some((tab) => tab.local && tab.ownerThreadId === input.threadId)
+  if (terminalsHere)
+    for (const tab of input.terminals)
+      if (tab.ownerThreadId === input.threadId) devices[tab.id] = tab.local ? THIS_COMPUTER : input.threadComputer
+  // Every browser tab of such a thread browses here for now (`isPrivateBrowserTab`), whichever entry opened it.
+  for (const tab of input.browsers) if (tab.ownerThreadId === input.threadId && isPrivateBrowserTab(tab)) devices[tab.id] = THIS_COMPUTER
+  return Object.keys(devices).length ? devices : undefined
+}
+
+const THIS_COMPUTER = 'This computer'
+
+/**
+ * Opens a panel of the active thread, or adds a tab to it (`another`). `local` opens this computer's terminal or browser
+ * tab in a thread of another computer, beside the thread's own.
+ */
+export function openSurface(kind: MainView, another = false, options: { local?: boolean } = {}): void {
   const store = useAppStore.getState()
   const threadId = store.activeThreadId
   if (kind === 'files') {
@@ -123,15 +176,24 @@ export function openSurface(kind: MainView, another = false): void {
     const visible = store.projectTerminalTabs.filter(
       (tab) => tab.ownerThreadId === threadId || tab.ownerThreadId === null
     )
-    if (another || visible.length === 0) store.addProjectTerminalTab(threadId)
+    if (another || visible.length === 0) store.addProjectTerminalTab(threadId, options.local ? { local: true } : undefined)
   }
   if (kind === 'browser') {
     const visible = store.browserTabs.filter(
       (tab) => tab.ownerThreadId === threadId || tab.ownerThreadId === null
     )
-    if (another || visible.length === 0) store.addBrowserTab(threadId)
+    if (another || visible.length === 0) store.addBrowserTab(threadId, options.local ? { local: true } : undefined)
   }
   store.openSurfaceKind(kind)
+}
+
+/**
+ * A browser tab's name in a tab strip (a thread's panel, a bot's side panel): the page's title; a page without one (its
+ * title is then its address) shows its host; a blank one is "Browser", numbered by place when there are several.
+ */
+export function browserTabLabel(tab: { title: string; url: string }, index: number, count: number): string {
+  const named = tab.title && tab.title !== 'New tab' && tab.title !== 'about:blank' && tab.title !== tab.url ? tab.title : browserHost(tab.url)
+  return named || (count > 1 ? `Browser ${index + 1}` : 'Browser')
 }
 
 /** A web page's host without www., for a browser tab with no title; nothing for a blank tab or an address that is not one. */

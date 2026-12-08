@@ -280,13 +280,14 @@ export const MOUSSE_BUILTIN_TOOLS: MousseBuiltInToolInfo[] = [
   { id: 'ls', label: 'ls', description: 'List files and directories in the project.', group: 'project' },
   { id: 'git_status', label: 'git_status', description: 'Get git status for the project repository.', group: 'project' },
   { id: 'git_diff', label: 'git_diff', description: 'Get a git diff for one file.', group: 'project' },
-  { id: 'ask_user', label: 'ask_user', description: 'Ask the user clarifying questions.', group: 'interaction' },
-  { id: 'list_tasks', label: 'list_tasks', description: 'List tasks in the thread queue.', group: 'tasks' },
-  { id: 'create_task', label: 'create_task', description: 'Create a task in the thread queue.', group: 'tasks' },
-  { id: 'update_task', label: 'update_task', description: 'Update an existing task by id.', group: 'tasks' },
+  { id: 'question_ask', label: 'question_ask', description: 'Ask the user clarifying questions.', group: 'interaction' },
+  { id: 'task_list', label: 'task_list', description: 'List tasks in the thread queue.', group: 'tasks' },
+  { id: 'task_create', label: 'task_create', description: 'Create a task in the thread queue.', group: 'tasks' },
+  { id: 'task_update', label: 'task_update', description: 'Update an existing task by id.', group: 'tasks' },
+  { id: 'task_delete', label: 'task_delete', description: 'Remove tasks from the thread queue.', group: 'tasks' },
   { id: 'create_quick_action', label: 'create_quick_action', description: 'Create a reusable quick-action button.', group: 'actions' },
-  { id: 'list_skills', label: 'list_skills', description: 'List available agent skills.', group: 'skills' },
-  { id: 'load_skill', label: 'load_skill', description: 'Load a skill’s instructions by name or id.', group: 'skills' },
+  { id: 'skill_list', label: 'skill_list', description: 'List available agent skills.', group: 'skills' },
+  { id: 'skill_load', label: 'skill_load', description: 'Load a skill’s instructions by name or id.', group: 'skills' },
   { id: 'web_search', label: 'web_search', description: 'Search the public web with Exa or Parallel.', group: 'web' },
   { id: 'web_fetch', label: 'web_fetch', description: 'Fetch bounded readable content from an HTTP(S) URL.', group: 'web' },
   { id: 'browser_open', label: 'browser_open', description: 'Open a host-selected in-app tab or managed browser session.', group: 'browser' },
@@ -310,10 +311,10 @@ export const MOUSSE_BUILTIN_TOOLS: MousseBuiltInToolInfo[] = [
 
 export const MOUSSE_BUILTIN_TOOL_IDS: string[] = MOUSSE_BUILTIN_TOOLS.map((tool) => tool.id)
 
-/** Runtimes that can attach the MCP relay: every driver kind except the in-process pi loop. */
-export type McpRelayRuntime = 'claude' | 'codex' | 'cursor' | 'acp' | 'antigravity' | 'grok'
+/** Runtimes that can attach the MCP relay: every driver kind Mousse runs except the in-process pi loop. */
+export type McpRelayRuntime = 'claude' | 'codex' | 'cursor' | 'acp' | 'antigravity' | 'opencode'
 
-export const MCP_RELAY_RUNTIMES: readonly McpRelayRuntime[] = ['claude', 'codex', 'cursor', 'acp', 'antigravity', 'grok']
+export const MCP_RELAY_RUNTIMES: readonly McpRelayRuntime[] = ['claude', 'codex', 'cursor', 'acp', 'antigravity', 'opencode']
 
 export interface McpRelaySettings {
   /** Per runtime: `false` turns the relay off for it. Absent or `true`: on. */
@@ -335,10 +336,12 @@ export interface MousseIntegrationsSettings {
   }
 }
 
-/** The relay is on for a runtime unless MCP is off, the runtime is pi, or the user turned it off for that runtime. */
+/** The relay is on for a runtime unless MCP is off, the runtime is pi (or one Mousse no longer runs), or the user turned it off for that runtime. */
 export function relayEnabledFor(
   settings: Pick<MousseIntegrationsSettings['mcp'], 'enabled' | 'relay'>,
   runtime: ProviderDriverKind
 ): boolean {
-  return settings.enabled && runtime !== 'pi' && settings.relay?.runtimes?.[runtime] !== false
+  // A kind Mousse no longer runs (`grok`) attaches nothing.
+  if (runtime === 'pi' || runtime === 'grok') return false
+  return settings.enabled && settings.relay?.runtimes?.[runtime] !== false
 }

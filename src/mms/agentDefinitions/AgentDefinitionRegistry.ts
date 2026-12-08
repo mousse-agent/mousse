@@ -356,6 +356,19 @@ export class AgentDefinitionRegistry {
     return record
   }
 
+  /** Puts an archived definition back (Undo of Archive): `enabled` as it was before, else left off. */
+  unarchive(id: string, enabled = false): AgentDefinitionRecord {
+    const current = this.get(id)
+    if (!current.flags.archived) return current
+    const record = this.buildRecord({
+      ...current,
+      flags: { ...current.flags, archived: false, enabled },
+      updatedAt: this.now()
+    })
+    this.writeDraft(record)
+    return record
+  }
+
   exportBundle(id: string, revision?: string): AgentExportBundle {
     if (revision) {
       const pinned = this.getRevision(id, revision)

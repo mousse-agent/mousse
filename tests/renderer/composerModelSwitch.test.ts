@@ -3,6 +3,8 @@ import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { LlmProviderOption, MousseSettings } from '../../src/shared/settings'
+import type { InstanceSnapshot } from '../../src/shared/harness/status'
+import { model, snapshot } from '../providerSnapshotFixture'
 import type { Thread } from '../../src/shared/types'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -42,7 +44,7 @@ let settingsReads: Array<Deferred<MousseSettings> | undefined>
 let setModel: ReturnType<typeof vi.fn>
 
 /** `window.mousse` for the composer: settings (each read can be held), the model catalogue, `threads.setModel`; any other call stays pending. */
-function stubBridge(): void {
+function stubBridge({ freshSnapshots }: { freshSnapshots?: InstanceSnapshot[] } = {}): void {
   const pending = () => new Promise(() => undefined)
   const section = (overrides: Record<string, unknown>): unknown =>
     new Proxy(overrides, {
@@ -56,14 +58,15 @@ function stubBridge(): void {
     settings: section({
       get: () => {
         const held = settingsReads.shift()
-        return held ? held.promise : Promise.resolve(settings())
+        return held ? held.promise : Promise.resolve(freshSnapshots ? { ...settings(), provider: { llmProvider: '', model: '' } } : settings())
       },
-      getOptions: () => Promise.resolve({ themes: [], accentColors: [], llmProviders: catalog(), agentTypes: [] }),
+      getOptions: () => Promise.resolve({ themes: [], accentColors: [], llmProviders: freshSnapshots ? [] : catalog(), agentTypes: [] }),
       onChanged: (listener: (value: MousseSettings) => void) => {
         settingsListeners.push(listener)
         return () => { settingsListeners = settingsListeners.filter((entry) => entry !== listener) }
       }
     }),
+    ...(freshSnapshots ? { providers: section({ snapshots: async () => freshSnapshots }) } : {}),
     skills: section({ list: () => Promise.resolve({ skills: [] }) }),
     threads: section({ setModel: (...args: unknown[]) => setModel(...args) })
   }
@@ -94,20 +97,22 @@ beforeEach(async () => {
   settingsListeners = []
   settingsReads = []
   setModel = vi.fn()
-  stubBridge()
-  const { useAppStore } = await import('../../src/renderer/stores/appStore')
-  useAppStore.setState({
-    profileId: 'prf_test', profileReady: true, workspaceReady: true, loading: false,
-    activeThreadId: 'thread-a', threads: [withModel('opus')] as never,
-    messages: [{ id: 'm-1', role: 'user', content: 'First message', timestamp: now }] as never
-  })
   host = document.createElement('div')
   document.body.append(host)
   root = createRoot(host)
+})
+
+async function renderComposer(threads: Thread[]): Promise<void> {
+  const { useAppStore } = await import('../../src/renderer/stores/appStore')
+  useAppStore.setState({
+    profileId: threads.length ? 'prf_test' : 'prf_fresh', profileReady: true, workspaceReady: true, loading: false,
+    settingsOpen: false, activeThreadId: threads[0]?.id ?? null, threads,
+    messages: threads.length ? [{ id: 'm-1', role: 'user', content: 'First message', timestamp: now }] : []
+  })
   const { OrchestratorChat } = await import('../../src/renderer/components/OrchestratorChat')
   await act(async () => root.render(createElement(OrchestratorChat)))
   await settle()
-})
+}
 
 afterEach(() => {
   act(() => root.unmount())
@@ -116,7 +121,34 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
+it('offers only Add provider when the default providers are not set up', async () => {
+  stubBridge({ freshSnapshots: [
+    snapshot({ install: { state: 'not_installed' }, auth: { state: 'unknown' }, models: { entries: [model('opus', { label: 'Opus 5.5' })], source: 'cached' } }),
+    snapshot({ instanceId: 'codex', driver: 'codex', displayName: 'Codex', auth: { state: 'signed_out' }, models: { entries: [model('gpt-5', { label: 'GPT-5' })], source: 'cached' } })
+  ] })
+  await renderComposer([])
+
+  const { useAppStore } = await import('../../src/renderer/stores/appStore')
+  const { takePendingSettingsSection } = await import('../../src/renderer/lib/settingsNavigation')
+  const trigger = host.querySelector<HTMLButtonElement>('button[aria-label^="Model:"]')!
+  await act(async () => { trigger.click() })
+  expect(document.body.textContent).not.toMatch(/Opus 5\.5|GPT-5|Claude Code|Codex/)
+  expect(document.querySelector('[role="option"]')).toBeNull()
+
+  const addProvider = [...document.querySelectorAll('button')].find((button) => button.textContent?.trim() === 'Add provider')
+  expect(addProvider).toBeDefined()
+  expect(document.activeElement).toBe(addProvider)
+  await act(async () => { addProvider!.click() })
+  expect(trigger.getAttribute('aria-expanded')).toBe('false')
+  expect(useAppStore.getState().settingsOpen).toBe(true)
+  expect(takePendingSettingsSection()).toBe('providers')
+})
+
 describe('the model picker keeps the model that was picked', () => {
+  beforeEach(async () => {
+    stubBridge()
+    await renderComposer([withModel('opus')])
+  })
   it('starts on the thread\'s model', () => {
     expect(shownModel()).toBe('Model: Opus 5.5')
   })
@@ -177,5 +209,47 @@ describe('the model picker keeps the model that was picked', () => {
     expect(setModel.mock.calls.map((call) => (call[1] as { model: string }).model)).toEqual(['sonnet', 'haiku'])
     expect(shownModel()).toBe('Model: Haiku 5')
     expect(useAppStore.getState().threads[0].modelOverride?.model).toBe('haiku')
+  })
+})
+
+describe('a pick on a thread of another computer', () => {
+  const remote = (model: string): Thread => ({ ...withModel(model), id: 'node-studio:thread-a', node: 'node-studio', order: 7 }) as Thread
+
+  it('keeps the thread on that computer in the side card when the reply does not name the computer', async () => {
+    stubBridge()
+    // That computer's models, which the composer of its thread offers.
+    const bridge = window.mousse as unknown as Record<string, unknown>
+    bridge.platformRequest = {
+      request: (method: string) => method === 'bridge.hub.composerOptions'
+        ? Promise.resolve({ providers: catalog(), defaultModel: null })
+        : new Promise(() => undefined)
+    }
+    const { useAppStore } = await import('../../src/renderer/stores/appStore')
+    useAppStore.setState({
+      profileId: 'prf_test', profileReady: true, workspaceReady: true, loading: false, settingsOpen: false,
+      activeThreadId: 'node-studio:thread-a', threads: [remote('opus')],
+      messages: [{ id: 'm-1', role: 'user', content: 'First message', timestamp: now }]
+    })
+    const { OrchestratorChat } = await import('../../src/renderer/components/OrchestratorChat')
+    const { DeviceSection } = await import('../../src/renderer/components/sideCard/DeviceSection')
+    await act(async () => root.render(createElement('div', null,
+      createElement(OrchestratorChat),
+      createElement(DeviceSection, { threadId: 'node-studio:thread-a', projectId: null })
+    )))
+    await settle()
+    const header = () => host.querySelector('section[aria-label="Computer"] .side-card-header-name')?.textContent
+    expect(header()).toBe('Another computer')
+
+    // The owner's copy of the thread: its model and revision, and nothing of where this computer lists it.
+    setModel.mockResolvedValue({ ...withModel('sonnet'), id: 'node-studio:thread-a', order: 0, settingsRevision: 4 })
+    await pick('Sonnet 5')
+    await settle()
+
+    const row = useAppStore.getState().threads[0]
+    expect(row.node).toBe('node-studio')
+    expect(row.order).toBe(7)
+    expect(row.modelOverride?.model).toBe('sonnet')
+    expect(row.settingsRevision).toBe(4)
+    expect(header()).toBe('Another computer')
   })
 })

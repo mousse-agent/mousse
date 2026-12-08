@@ -1,19 +1,21 @@
-import { existsSync, mkdtempSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ProjectManager } from '../src/mms/data/ProjectManager'
 import { ThreadDataStore } from '../src/mms/data/ThreadDataStore'
 import { BLOB_TEXT_THRESHOLD } from '../src/mms/data/threadDb/threadBlobs'
-import { INDEX_FILE } from '../src/mms/data/threadDb/threadIndex'
-import { closeSharedThreadDbClient } from '../src/mms/data/threadDb/threadDbClient'
+import { INDEX_FILE, SEARCH_SCOPE_TABLE, searchSql } from '../src/mms/data/threadDb/threadIndex'
+import { closeSharedThreadDbClient, ThreadDbClient } from '../src/mms/data/threadDb/threadDbClient'
 import type { ChatMessage } from '../src/shared/types'
 
 const homes: string[] = []
 const stores: ThreadDataStore[] = []
-afterEach(() => {
-  for (const store of stores.splice(0)) store.closeThreadStorage()
+afterEach(async () => {
+  vi.restoreAllMocks()
+  // As a profile closes: nothing in the folder stays open, so it can be removed on Windows too.
+  for (const store of stores.splice(0)) { store.closeThreadStorage(); await store.closeSearchIndex() }
   for (const home of homes.splice(0)) rmSync(home, { recursive: true, force: true })
 })
 
@@ -43,6 +45,40 @@ const messageIds = (results: Array<{ matchType: string; messageId?: string }>): 
   results.filter((result) => result.matchType === 'message').map((result) => result.messageId!)
 
 describe('thread search index', () => {
+  // Index work runs in a worker and can end after the store closed, when the profile's folder may already be gone. The
+  // next start's reconcile catches it up, so only work sent while the store is open, and failing while it still is, is
+  // reported; a store used again after closing reports again.
+  it.each([
+    { work: 'an update', op: 'indexUpdate', when: 'open', warns: 'thread search index update failed' },
+    { work: 'an update', op: 'indexUpdate', when: 'sent, then closed', warns: undefined },
+    { work: 'an update', op: 'indexUpdate', when: 'sent by the close', warns: undefined },
+    { work: 'an update', op: 'indexUpdate', when: 'sent after reuse', warns: 'thread search index update failed' },
+    { work: 'a reconcile', op: 'indexReconcile', when: 'open', warns: 'thread search index sweep failed' },
+    { work: 'a reconcile', op: 'indexReconcile', when: 'sent, then closed', warns: undefined }
+  ])('reports $work that fails when $when', async ({ op, when, warns }) => {
+    const failures: Array<(error: Error) => void> = []
+    vi.spyOn(ThreadDbClient.prototype, 'callIndex').mockImplementation(((called: string) => called === op
+      ? new Promise((_, reject) => { failures.push(reject) })
+      : Promise.resolve(undefined)) as never)
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    const store = open(home())
+    const id = thread(store, 'Alpha', [message('m1', 'the zebra crossing')])
+    if (when === 'sent after reuse') {
+      store.closeThreadStorage()
+      store.mutateThreadData(id, () => ({ messages: [message('m1', 'the zebra crossing'), message('m2', 'again')] }))
+      failures.length = 0
+    }
+    if (when === 'sent by the close') store.closeThreadStorage()
+    else if (op === 'indexUpdate') void store.flushSearchIndex()
+    else store.startSearchIndexSweep(60_000)
+    await vi.waitFor(() => expect(failures.length).toBeGreaterThan(0))
+    if (when === 'sent, then closed') store.closeThreadStorage()
+    failures.at(-1)!(new Error('unable to open database file'))
+    await new Promise((done) => setImmediate(done))
+    const reported = warn.mock.calls.filter(([text]) => typeof text === 'string' && text.startsWith('thread search index'))
+    expect(reported.map(([text]) => text)).toEqual(warns ? [expect.stringContaining(warns)] : [])
+  })
+
   it('finds a message right after it is saved, and forgets it once removed or edited', async () => {
     const store = open(home())
     const id = thread(store, 'Alpha', [message('m1', 'the zebra crossing'), message('m2', 'nothing')])
@@ -86,6 +122,26 @@ describe('thread search index', () => {
     expect(messageIds(await store.searchThreadsAsync('second'))).toEqual(['m2'])
   })
 
+  // A profile's folder can be moved or removed once it closes. Windows refuses to move a folder with a file open in
+  // it, and Linux lists what is open in /proc/self/fd. macOS has neither check.
+  it('closing leaves no file in the profile folder open, the search index included', async () => {
+    const path = home()
+    const store = open(path)
+    const id = thread(store, 'Closing', [message('m1', 'searched before closing')])
+    expect(messageIds(await store.searchThreadsAsync('searched'))).toEqual(['m1'])
+    // A notice the close itself sends: the index must not open again for it once closed.
+    store.mutateThreadData(id, (current) => ({ messages: [...current.messages, message('m2', 'saved while closing')] }))
+    store.closeThreadStorage()
+    await store.closeSearchIndex()
+    if (process.platform === 'linux') {
+      const open = readdirSync('/proc/self/fd').flatMap((fd) => { try { return [readlinkSync(`/proc/self/fd/${fd}`)] } catch { return [] } })
+      expect(open.filter((file) => file.startsWith(path))).toEqual([])
+    }
+    const moved = `${path}-moved`
+    renameSync(path, moved)
+    homes.push(moved)
+  })
+
   it('rebuilds a missing or damaged index from the thread databases', async () => {
     const path = home()
     const store = open(path)
@@ -117,6 +173,59 @@ describe('thread search index', () => {
     for (const query of ['needle', 'ne']) {
       const hits = (await store.searchThreadsAsync(query, 2, { perThread: true })).filter((hit) => hit.matchType === 'message')
       expect(hits.map((hit) => [hit.threadId, hit.messageId])).toEqual([[busy, 'b0'], [quiet, 'q2']])
+    }
+  })
+
+  it('answers each search from its own threads only, in their order, for long and short queries', async () => {
+    // The index's own answers: the store drops a hit of a thread it did not ask for, which would hide a leak.
+    const answers: Array<{ asked: string[]; got: string[] }> = []
+    const callIndex = ThreadDbClient.prototype.callIndex
+    vi.spyOn(ThreadDbClient.prototype, 'callIndex').mockImplementation(async function (this: ThreadDbClient, ...args: Parameters<ThreadDbClient['callIndex']>) {
+      const result = await (callIndex as (...a: unknown[]) => Promise<unknown>).apply(this, args)
+      if (args[0] === 'indexSearch') {
+        const request = args[2] as { threads: Array<{ id: string }> }
+        answers.push({ asked: request.threads.map((t) => t.id), got: (result as Array<{ threadId: string }>).map((hit) => hit.threadId) })
+      }
+      return result
+    } as never)
+    const store = open(home())
+    const many = thread(store, 'A many', Array.from({ length: 60 }, (_, i) => message(`a${i}`, `needle ${i}`)))
+    const hidden = thread(store, 'B hidden', [message('b1', 'needle hidden')])
+    const last = thread(store, 'C last', [message('c0', 'nothing'), message('c1', 'one needle')])
+    const fromMany = Array.from({ length: 60 }, (_, i) => `a${i}`)
+    for (const query of ['needle', 'ne']) {
+      // Every thread first, so the searches that hide one run right after one that listed it.
+      const all = await store.searchThreadsAsync(query, 100)
+      expect(messageIds(all)).toEqual([...fromMany, 'b1', 'c1'])
+      expect(messageIds(all)).toEqual(messageIds(store.searchThreads(query, 100)))
+      expect(messageIds(await store.searchThreadsAsync(query, 100, { allow: (t) => t.id !== hidden }))).toEqual([...fromMany, 'c1'])
+      const perThread = (await store.searchThreadsAsync(query, 100, { allow: (t) => t.id !== many, perThread: true })).filter((hit) => hit.matchType === 'message')
+      expect(perThread.map((hit) => [hit.threadId, hit.messageId])).toEqual([[hidden, 'b1'], [last, 'c1']])
+    }
+    expect(answers.length).toBe(6)
+    for (const { asked, got } of answers) expect(got.filter((id) => !asked.includes(id))).toEqual([])
+  })
+
+  // A long query's match finds its thread in the search's scope by key; scanning the scope per match took seconds on
+  // 48,000 real messages and 200 threads. A short query reads the scoped threads' rows by thread, not every row.
+  it('finds scoped matches by key, for every kind of search', async () => {
+    const path = home()
+    const store = open(path)
+    thread(store, 'Plan', [message('m1', 'plan needle')])
+    expect(messageIds(await store.searchThreadsAsync('needle'))).toEqual(['m1'])
+    const db = new DatabaseSync(join(path, INDEX_FILE))
+    try {
+      db.exec(SEARCH_SCOPE_TABLE)
+      for (const trigram of [true, false]) for (const perThread of [false, true]) {
+        const plan = (db.prepare(`EXPLAIN QUERY PLAN ${searchSql({ trigram, perThread })}`).all(trigram ? '"needle"' : 'ne', 50, 0) as Array<{ detail: string }>)
+          .map((row) => row.detail).join('\n')
+        const kind = `trigram ${trigram}, perThread ${perThread}`
+        if (trigram) expect(plan, kind).toContain('SEARCH s USING PRIMARY KEY (id=?)')
+        else expect(plan, kind).toMatch(/SEARCH m USING INDEX \w+ \(thread_id=\?\)/)
+        expect(plan, kind).not.toMatch(trigram ? /SCAN s\b/ : /SCAN m\b/)
+      }
+    } finally {
+      db.close()
     }
   })
 

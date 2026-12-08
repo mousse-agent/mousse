@@ -116,13 +116,44 @@ describe('a thread in view', () => {
     ])
     expect(mine.map((event) => event.data.message?.id)).toEqual(['m1', 'm2', 'm3', undefined])
     expect(mine[3].data).toEqual({ threadId: id })
+    const beforeSnapshot = t.caller.protocolSequence()
     const after = await t.dispatch('thread.snapshot', { threadId: id })
     expect(after.messages.map((row: { id: string }) => row.id)).toEqual(['m1', 'm2', 'm3'])
     expect(after.activeTurn).toMatchObject({ active: true })
-    // Events up to the revision are in the snapshot; nothing the ring pushed later is.
-    expect(after.revision).toBe(t.caller.protocolSequence())
+    // Events up to the revision are in the snapshot; `snapshot` itself pushes `thread.freshness` after capturing it (#2519).
+    expect(after.revision).toBe(beforeSnapshot)
+    expect(t.caller.protocolSequence()).toBe(after.revision + 1)
+    expect(t.events.at(-1)).toMatchObject({ type: 'thread.freshness', threadId: id, data: { threadId: id, cached: false } })
     // No event named a thread of the owner by its own id.
     for (const event of t.events.slice(from)) expect(JSON.stringify(event)).not.toContain(`"${thread.id}"`)
+  }, 60_000)
+
+  it('keeps the background-work row of a thread in view up to date: each change there arrives whole, with qualified ids', async () => {
+    const thread = t.thread('Background')
+    const id = t.qualified(thread.id)
+    await t.dispatch('threads.focus', { threadId: id })
+    await t.dispatch('thread.snapshot', { threadId: id })
+    const from = t.events.length
+    const work = {
+      threadId: thread.id,
+      items: [{ id: 'mon-1', kind: 'command', description: 'Watch the build', command: 'npm run build', startedAt: new Date().toISOString(), until: new Date(Date.now() + 60_000).toISOString(), latest: 'compiled 12 files' }],
+      providerWork: false,
+      latest: { id: 'mon-1', line: 'compiled 12 files', at: new Date().toISOString() }
+    }
+    const picture = vi.spyOn(t.owner.orchestrator, 'backgroundWork').mockReturnValue(work as never)
+    // A monitor started there, then printed a line: the owner's window hears `thread.backgroundWork`, and so does this one.
+    t.owner.orchestrator.emit('background-work', { threadId: thread.id })
+    await vi.waitFor(
+      () => expect(t.events.slice(from).some((event) => event.threadId === id && event.type === 'thread.backgroundWork')).toBe(true),
+      { timeout: 10_000 }
+    )
+    const heard = t.events.slice(from).find((event) => event.type === 'thread.backgroundWork')!
+    expect(heard.data).toEqual({ ...work, threadId: id })
+    // Another thread's change is not this thread's.
+    t.owner.orchestrator.emit('background-work', { threadId: 'another-thread' })
+    await new Promise((resolve) => setTimeout(resolve, 200))
+    expect(t.events.slice(from).filter((event) => event.type === 'thread.backgroundWork')).toHaveLength(1)
+    picture.mockRestore()
   }, 60_000)
 
   it('opens a thread on another computer when the window asks for its newest page', async () => {

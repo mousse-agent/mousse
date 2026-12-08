@@ -30,6 +30,7 @@ const TURNS: Readonly<Record<string, { ms: number; keep?: boolean; from?: number
   'read-aloud-spin': { ms: 900 },
   'composer-transcribing-spin': { ms: 900 },
   'downloads-ring-spin': { ms: 1000, from: -90 },
+  'bgi-ring-spin': { ms: 1150, keep: true },
 }
 
 /** Classes that turn an icon. */

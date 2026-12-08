@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -10,6 +11,50 @@ export function getSystemdUnitPath(homeDir: string): string {
   return path.posix.join(homeDir, '.config', 'systemd', 'user', SYSTEMD_UNIT_FILENAME)
 }
 
+const PLAIN_WORD = /^[A-Za-z0-9._/@+=:,-]+$/u
+
+/**
+ * One word of a unit's command line or `Environment=` setting, as systemd reads it back: as it is when it is plain,
+ * else in double quotes with `\` and `"` escaped and `%` doubled (a specifier otherwise). A `$`, a control character
+ * or a newline is refused: systemd would expand or split it.
+ */
+export function systemdWord(value: string): string {
+  if (PLAIN_WORD.test(value)) return value
+  if (/[$\u0000-\u001f\u007f]/u.test(value)) throw new Error(`A systemd unit can't hold ${JSON.stringify(value)}.`)
+  return `"${value.replace(/[\\"]/gu, '\\$&').replace(/%/gu, '%%')}"`
+}
+
+/**
+ * The first word of `ExecStart=`'s value and what surrounds it: its prefixes (`-`, `@`, `:`, `+`, `!`, `|`), the
+ * program (unquoted, unescaped and with `%%` read as `%`, as systemd does) and the rest of the line as written.
+ */
+export function parseExecStart(value: string): { prefix: string; program: string; rest: string } | undefined {
+  const prefix = /^[-@:+!|]*/u.exec(value)![0]
+  let i = prefix.length
+  let program = ''
+  const quote = value[i] === '"' || value[i] === "'" ? value[i] : undefined
+  if (quote) i++
+  for (; i < value.length; i++) {
+    const c = value[i]!
+    if (quote ? c === quote : /\s/u.test(c)) {
+      if (quote) i++
+      break
+    }
+    if (c === '\\' && i + 1 < value.length) {
+      const next = value[++i]!
+      if (next === 'x' && /^[0-9A-Fa-f]{2}$/u.test(value.slice(i + 1, i + 3))) {
+        program += String.fromCharCode(parseInt(value.slice(i + 1, i + 3), 16))
+        i += 2
+      } else program += next === 's' ? ' ' : next === 't' ? '\t' : next
+      continue
+    }
+    if (c === '%' && value[i + 1] === '%') i++
+    program += c
+  }
+  if (quote && value[i - 1] !== quote) return undefined
+  return program ? { prefix, program, rest: value.slice(i) } : undefined
+}
+
 /** `environment` adds `Environment=` lines, e.g. the sandbox opt-out a headless Electron CLI needs. */
 export function buildSystemdUnitContent(
   cliPath: string,
@@ -18,7 +63,7 @@ export function buildSystemdUnitContent(
   execArguments: readonly string[] = []
 ): string {
   const extra = Object.entries(environment)
-    .map(([key, value]) => `Environment=${key}=${value}
+    .map(([key, value]) => `Environment=${systemdWord(`${key}=${value}`)}
 `)
     .join('')
   return `[Unit]
@@ -26,9 +71,9 @@ Description=Mousse Main Service
 After=network.target
 
 [Service]
-ExecStart=${cliPath} service run${execArguments.map((arg) => ` ${arg}`).join('')}
+ExecStart=${systemdWord(cliPath)} service run${execArguments.map((arg) => ` ${systemdWord(arg)}`).join('')}
 Restart=on-failure
-Environment=MOUSSE_HOME=${homeDir}
+Environment=${systemdWord(`MOUSSE_HOME=${homeDir}`)}
 ${extra}
 [Install]
 WantedBy=default.target
@@ -104,6 +149,53 @@ export async function installLinuxSystemdStartup(
       `Wrote ${unitPath} but systemctl enable --now failed: ${enableResult.stderr.trim() || 'unknown error'}`,
       formatManualCommand('systemctl', enableArgs)
     )
+  }
+}
+
+/**
+ * Whether the installed user unit runs the service of `homeDir`: its `Environment=` names that home, as
+ * `buildSystemdUnitContent` writes it. `userHome` is where `systemctl --user` reads the unit from.
+ */
+export function systemdUnitRunsHome(homeDir: string, userHome: string = os.homedir()): boolean {
+  let text: string
+  try {
+    text = readFileSync(getSystemdUnitPath(userHome), 'utf8')
+  } catch {
+    return false
+  }
+  const want = path.posix.resolve(homeDir)
+  return text.split(/\r?\n/u).some((entry) => {
+    const line = entry.trim()
+    if (!line.startsWith('Environment=')) return false
+    const setting = unquoteSystemdWord(line.slice('Environment='.length))
+    return setting?.startsWith('MOUSSE_HOME=') === true && path.posix.resolve(setting.slice('MOUSSE_HOME='.length)) === want
+  })
+}
+
+/** One `Environment=` setting as `systemdWord` wrote it: as it is when plain, else unquoted and unescaped. */
+function unquoteSystemdWord(value: string): string | undefined {
+  if (!value.startsWith('"')) return /\s/u.test(value) ? undefined : value
+  if (value.length < 2 || !value.endsWith('"')) return undefined
+  return value.slice(1, -1).replace(/\\([\\"])/gu, '$1').replace(/%%/gu, '%')
+}
+
+/**
+ * Starts the user unit, as the desktop app does when no service runs and the unit runs its home: the service then
+ * starts the way it always does (the unit's environment, its restarts), and never as a second copy of the app's own
+ * beside the unit's. The unit is read again first, and one that stopped after failing too often is let start again. False when `systemctl`
+ * refused or is missing.
+ */
+export async function startLinuxSystemdService(
+  run: typeof runCommand = runCommand
+): Promise<{ ok: boolean; detail?: string }> {
+  try {
+    // An update may have pointed the unit at another program: systemd starts what it last loaded until a reload.
+    await run('systemctl', buildSystemctlDaemonReloadArgs()).catch(() => undefined)
+    await run('systemctl', ['--user', 'reset-failed', SYSTEMD_SERVICE_NAME]).catch(() => undefined)
+    const result = await run('systemctl', ['--user', 'start', SYSTEMD_SERVICE_NAME])
+    return result.code === 0 ? { ok: true } : { ok: false, detail: result.stderr.trim() || `exit ${result.code}` }
+  } catch (error) {
+    return { ok: false, detail: error instanceof Error ? error.message : String(error) }
   }
 }
 

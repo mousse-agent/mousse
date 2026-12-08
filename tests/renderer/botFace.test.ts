@@ -17,6 +17,7 @@ import {
   resetSharedFaceRenderer,
   SAMPLE_BUDGET,
   SAVED_HOLD_MS,
+  sharedFaceRenderer,
   sharedFaceRendererStatus,
   stillFrameKey,
   UNFOCUSED_LIVE_SECONDS,
@@ -615,6 +616,20 @@ describe('ready from launch', () => {
     fake.tick()
     expect(fake.draws).toHaveLength(drawn + 1)
     expect(fake.buffer.width).toBeGreaterThan(1)
+  })
+
+  it('shrinks the buffer a face picture grew, with no face on screen', () => {
+    const fake = fakeEnv()
+    resetSharedFaceRenderer(() => fake.env)
+    // The faces went off screen long ago: the buffer is already small.
+    fake.tick(IDLE_SHRINK_MS * 2)
+    const shrunk = fake.gpu.shrink.mock.calls.length
+    expect(sharedFaceRenderer()!.portrait({ colour: 'blue', accessory: 'headphones' }, 512)).not.toBeNull()
+    expect(fake.buffer.width).toBeGreaterThanOrEqual(512)
+    fake.tick(IDLE_SHRINK_MS - 1)
+    expect(fake.gpu.shrink).toHaveBeenCalledTimes(shrunk)
+    fake.tick(1)
+    expect(fake.buffer).toEqual({ width: 1, height: 1 })
   })
 
   it('has nothing to keep without WebGL', () => {
@@ -1473,5 +1488,64 @@ describe('face poses', () => {
     motion.frame(0, 0)
     const heights = Array.from({ length: 40 }, (_, i) => motion.frame(i / 30, 1 / 30).hop)
     expect(Math.max(...heights)).toBeGreaterThan(0.25)
+  })
+})
+
+describe("voice chat's states", () => {
+  const voice = ['listening', 'thinking', 'speaking'] as const
+
+  it('settles each in its own pose', () => {
+    expect(stillPose('listening')).toMatchObject({ es: 1.08, earL: -0.34, earR: -0.3 })
+    expect(stillPose('thinking')).toMatchObject({ lookX: 0.5, lookY: 0.17, yaw: 0.2 })
+    expect(stillPose('speaking')).toMatchObject({ armL: 0.55, closed: 0, open: 1 })
+  })
+
+  it('draws each face once in its pose and lets the loop stop with the window in focus, and moves again on a busy state', () => {
+    const fake = fakeEnv({ focus: true })
+    resetSharedFaceRenderer(() => fake.env)
+    const faces = (last: BotFaceState) => createElement('div', null, ...[...voice.slice(0, 2), last].map((state) => face({ state, key: state === last ? 'last' : state })))
+    render(faces('speaking'))
+    for (let i = 0; i < 5; i++) fake.tick(50)
+    // Past the sample budget a blank face first shows a one-sample draft; each is then drawn clean once.
+    expect(fake.draws.filter((draw) => draw.uniforms.uV[2] === 2).map((draw) => draw.uniforms)).toEqual(voice.map((state) => faceUniforms(coral, stillPose(state), { view: 'head', size: 40, samples: 2 })))
+    expect(fake.pending()).toBe(0)
+    expect(fake.timers()).toBe(0)
+    // Not still: the CSS in face.css moves them while the state shows.
+    expect([...host.querySelectorAll('.bot-face-live')].map((el) => [el.getAttribute('data-state'), el.hasAttribute('data-still')])).toEqual(voice.map((state) => [state, false]))
+    const drawn = fake.draws.length
+    render(faces('working'))
+    for (let i = 0; i < 5; i++) fake.tick(50)
+    expect(fake.draws.length - drawn).toBeGreaterThan(3)
+    expect(fake.pending() + fake.timers()).toBeGreaterThan(0)
+  })
+
+  it('shows the pose alone with reduced motion', () => {
+    reducedMotion = true
+    setAnimationSpeed('normal')
+    const fake = fakeEnv()
+    resetSharedFaceRenderer(() => fake.env)
+    render(face({ state: 'speaking' }))
+    expect(host.querySelector('.bot-face-live')?.getAttribute('data-still')).toBe('true')
+  })
+
+  it('stays the held pose with the Labs 2D hybrid faces on', () => {
+    const fake = fakeEnv({ status: () => 'ready' })
+    resetSharedFaceRenderer(() => fake.env)
+    warmFaceRenderer()
+    fake.tick(READY_POLL_MS)
+    act(() => applyFaceMode({ experimental: { hybridBotFaces: true } }))
+    try {
+      render(createElement('div', null, face({ state: 'working' }), ...voice.map((state) => face({ state, key: state }))))
+      expect(host.querySelectorAll('.bot-face-hybrid')).toHaveLength(1)
+      expect([...host.querySelectorAll('.bot-face-live:not(.bot-face-hybrid)')].map((el) => el.getAttribute('data-state'))).toEqual([...voice])
+    } finally {
+      act(() => applyFaceMode(null))
+    }
+  })
+
+  it('keeps its state in the flat drawing', () => {
+    vi.mocked(HTMLCanvasElement.prototype.getContext).mockReturnValue(null)
+    render(createElement('div', null, ...voice.map((state) => face({ state, key: state }))))
+    expect([...host.querySelectorAll('svg.bot-face-still')].map((el) => el.getAttribute('data-state'))).toEqual([...voice])
   })
 })

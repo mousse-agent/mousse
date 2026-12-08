@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, createElement } from 'react'
+import { act, createElement, Fragment } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { OrchestratorResponse, OrchestratorSendRequest, QueuedMessage } from '../../src/shared/types'
@@ -65,11 +65,16 @@ async function settle(rounds = 10): Promise<void> {
   for (let i = 0; i < rounds; i++) await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)) })
 }
 
-async function mount(configure?: () => void): Promise<void> {
+async function mount(configure?: () => void, withTitleBar = false): Promise<void> {
   stubBridge()
   configure?.()
   const { OrchestratorChat } = await import('../../src/renderer/components/OrchestratorChat')
-  await act(async () => root.render(createElement(OrchestratorChat)))
+  const title = withTitleBar ? await import('../../src/renderer/components/TitleBar') : null
+  const { ToastHost } = await import('../../src/renderer/components/ui/Toast')
+  await act(async () => root.render(createElement(Fragment, null,
+    title ? createElement(title.TitleBar) : null,
+    createElement(OrchestratorChat),
+    withTitleBar ? createElement(ToastHost) : null)))
   await settle()
 }
 
@@ -97,7 +102,8 @@ beforeEach(async () => {
   const { useAppStore } = await import('../../src/renderer/stores/appStore')
   useAppStore.setState({
     profileId: 'prf_test', profileReady: true, workspaceReady: true, loading: true, turnStates: {}, threadActivity: {},
-    activeThreadId: 'thread-a',
+    activeThreadId: 'thread-a', openingComposerDraft: null, promotedComposerDraft: null,
+    composerDrafts: {}, composerWorkspaceDrafts: {}, projects: [], lastNewThreadProjectId: null, newThreadPicker: false, sidebarMode: 'projects',
     threads: [{ id: 'thread-a', name: 'A', createdAt: now, updatedAt: now, startedAt: now, order: 0 }] as never,
     messages: [{ id: 'm-1', role: 'user', content: 'First message', timestamp: now }] as never
   })
@@ -176,6 +182,51 @@ describe('a steer from the composer', () => {
     expect(orchestrator.send).not.toHaveBeenCalled()
     expect(select).toHaveBeenCalledWith('thread-a')
     // It did not arrive: the text is back in the composer.
+    expect(host.querySelector<HTMLTextAreaElement>('.composer-input')!.value).toBe('Use the id')
+  })
+
+  it('restores the text immediately with the refusal reason on a definite refusal, without refreshing or resending', async () => {
+    orchestrator.isTurnActive = vi.fn(async () => true)
+    orchestrator.steer = vi.fn(async () => ({ refused: true, code: 'computer_offline', message: 'Mac mini is offline.' }))
+    orchestrator.sendToThread = vi.fn(async () => ({ message: '', actions: [], queued: true }))
+    orchestrator.send = vi.fn(async () => ({ message: '', actions: [], queued: true }))
+    const select = vi.fn(async () => undefined)
+    const list = vi.fn(async () => [])
+    await mount()
+    const bridge = (window as unknown as { mousse: Record<string, Record<string, unknown>> }).mousse
+    bridge.threads.select = select
+    bridge.queue.list = list
+    await send('Use the id', { ctrlKey: true })
+    await settle(20)
+    expect(orchestrator.steer).toHaveBeenCalledTimes(1)
+    expect(orchestrator.sendToThread).not.toHaveBeenCalled()
+    expect(orchestrator.send).not.toHaveBeenCalled()
+    expect(select).not.toHaveBeenCalled()
+    expect(list).not.toHaveBeenCalled()
+    expect(host.textContent).toContain('Mac mini is offline.')
+    expect(host.querySelector<HTMLTextAreaElement>('.composer-input')!.value).toBe('Use the id')
+  })
+
+  it('checks the thread without resending when main reports an uncertain steer outcome', async () => {
+    orchestrator.isTurnActive = vi.fn(async () => true)
+    orchestrator.steer = vi.fn(async () => 'uncertain')
+    orchestrator.sendToThread = vi.fn(async () => ({ message: '', actions: [], queued: true }))
+    orchestrator.send = vi.fn(async () => ({ message: '', actions: [], queued: true }))
+    const select = vi.fn(async () => undefined)
+    const list = vi.fn(async () => [])
+    await mount()
+    const bridge = (window as unknown as { mousse: Record<string, Record<string, unknown>> }).mousse
+    bridge.threads.select = select
+    bridge.queue.list = list
+    await send('Use the id', { ctrlKey: true })
+    await settle(20)
+    expect(orchestrator.steer).toHaveBeenCalledTimes(1)
+    expect(orchestrator.sendToThread).not.toHaveBeenCalled()
+    expect(orchestrator.send).not.toHaveBeenCalled()
+    expect(select).toHaveBeenCalledWith('thread-a')
+    expect(list).toHaveBeenCalledWith('thread-a')
+    const { STEER_NOT_ARRIVED } = await import('../../src/renderer/components/OrchestratorChat')
+    expect(host.textContent).toContain(STEER_NOT_ARRIVED)
     expect(host.querySelector<HTMLTextAreaElement>('.composer-input')!.value).toBe('Use the id')
   })
 })
@@ -261,6 +312,43 @@ describe('a steer with an image', () => {
     expect(request.steer).toBe(true)
     expect(promoteToSteer).not.toHaveBeenCalled()
   })
+
+  it('sends Steer and the image together to a thread on another computer', async () => {
+    vi.stubGlobal('URL', Object.assign(URL, { createObjectURL: () => 'blob:shot', revokeObjectURL: () => undefined }))
+    const remote = 'nod_0123456789abcdefghjkmnpqrs:thread-r'
+    const now = new Date().toISOString()
+    const { useAppStore } = await import('../../src/renderer/stores/appStore')
+    useAppStore.setState({
+      activeThreadId: remote,
+      threads: [{ id: remote, node: 'nod_0123456789abcdefghjkmnpqrs', name: 'R', createdAt: now, updatedAt: now, startedAt: now, order: 0 }] as never
+    })
+    orchestrator.isTurnActive = vi.fn(async () => true)
+    orchestrator.steer = vi.fn(async () => true)
+    orchestrator.sendToThread = vi.fn(async () => ({ message: '', actions: [], accepted: true, steerApplied: true }))
+    await mount()
+    const bridge = (window as unknown as { mousse: Record<string, Record<string, unknown>> }).mousse
+    const promoteToSteer = vi.fn(async () => ({ ok: true }))
+    bridge.queue.promoteToSteer = promoteToSteer
+    bridge.queue.list = vi.fn(async () => [])
+
+    const input = host.querySelector<HTMLTextAreaElement>('.composer-input')!
+    const shot = new File([new Uint8Array([137, 80, 78, 71])], 'shot.png', { type: 'image/png' })
+    const paste = new Event('paste', { bubbles: true, cancelable: true })
+    Object.defineProperty(paste, 'clipboardData', { value: { items: [{ kind: 'file', getAsFile: () => shot }], files: [], getData: () => '' } })
+    await act(async () => { input.dispatchEvent(paste) })
+    await settle()
+    await send('Look at this', { ctrlKey: true })
+    await settle(20)
+
+    // One send, with Steer: that computer puts it into the running turn, as a send here does. No second Send now.
+    expect(orchestrator.steer).not.toHaveBeenCalled()
+    expect(orchestrator.sendToThread).toHaveBeenCalledTimes(1)
+    const [threadId, request] = (orchestrator.sendToThread as ReturnType<typeof vi.fn>).mock.calls[0] as [string, OrchestratorSendRequest & { steer?: boolean }]
+    expect(threadId).toBe(remote)
+    expect(request.images).toEqual([expect.objectContaining({ mimeType: 'image/png' })])
+    expect(request.steer).toBe(true)
+    expect(promoteToSteer).not.toHaveBeenCalled()
+  })
 })
 
 /** The words of the steered messages the conversation shows. */
@@ -334,11 +422,150 @@ describe('a steer made while a prompt is on its way', () => {
   })
 })
 
+const clickNewThread = () => act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="New thread"]')!.click() })
+const newDraft = { id: 'draft', name: 'New Chat', createdAt: '', updatedAt: '', order: 0, worktreeEnabled: false, settingsRevision: 1 }
+
+// The chat holding unsent text is a draft of its own: New thread opens a fresh chat beside it, and the text is there
+// again when the person goes back to that chat.
+async function expectDraftKeptBesideFreshChat(text: string) {
+  const { useAppStore } = await import('../../src/renderer/stores/appStore')
+  const { selectThread } = await import('../../src/renderer/lib/threadActions')
+  const fresh = { ...newDraft, id: 'fresh' }
+  window.mousse.threads.create = vi.fn(async () => fresh)
+  await clickNewThread()
+  await act(async () => { await vi.waitFor(() => expect(useAppStore.getState().activeThreadId).toBe(fresh.id)) })
+  expect(window.mousse.threads.create).toHaveBeenCalledOnce()
+  expect(composerInput().value).toBe('')
+  expect(useAppStore.getState().composerDrafts[newDraft.id]).toBe(text)
+  await act(async () => { await selectThread(newDraft.id) })
+  expect(useAppStore.getState().activeThreadId).toBe(newDraft.id)
+  expect(composerInput().value).toBe(text)
+}
+
+it('lets the person type in New Thread while the service is still making its draft', async () => {
+  await mount(undefined, true)
+  let finish!: (thread: typeof newDraft) => void
+  window.mousse.threads.create = vi.fn(() => new Promise((resolve) => { finish = resolve }))
+  window.mousse.threads.select = vi.fn(async () => undefined)
+
+  await clickNewThread()
+  expect(transcript.messages).toEqual([])
+  expect(composerInput().disabled).toBe(false)
+  await typeDraft('Draft written before the service replied')
+  await act(async () => { finish(newDraft) })
+  expect(composerInput().value).toBe('Draft written before the service replied')
+  expect(window.mousse.threads.select).toHaveBeenCalledExactlyOnceWith(newDraft.id)
+})
+
+it('keeps a late selection echo out of a new draft and leaves a later thread selected', async () => {
+  const { useAppStore } = await import('../../src/renderer/stores/appStore')
+  const { selectThread } = await import('../../src/renderer/lib/threadActions')
+  const later = { ...newDraft, id: 'later', projectId: 'elsewhere' }
+  useAppStore.getState().upsertThread(later)
+  await mount(undefined, true)
+  let finish!: (thread: typeof newDraft) => void
+  window.mousse.threads.create = vi.fn(() => new Promise((resolve) => { finish = resolve }))
+  window.mousse.threads.select = vi.fn(async () => undefined)
+
+  await clickNewThread()
+  await act(async () => useAppStore.getState().switchToThread('thread-a', { keepWorkspace: true }))
+  expect(transcript.messages).toEqual([])
+  await typeDraft('Keep this draft for when I return')
+  await act(async () => { await selectThread(later.id) })
+  await act(async () => { finish(newDraft) })
+  expect(useAppStore.getState().activeThreadId).toBe(later.id)
+  expect(window.mousse.threads.select).toHaveBeenCalledExactlyOnceWith(later.id)
+  expect(window.mousse.threads.create).toHaveBeenCalledOnce()
+  await expectDraftKeptBesideFreshChat('Keep this draft for when I return')
+})
+
+it('shows a first Send immediately and uses the draft already being created', async () => {
+  orchestrator.isTurnActive = vi.fn(async () => false)
+  orchestrator.sendToThread = vi.fn(async () => ({ message: '', actions: [], queued: true }))
+  const { useAppStore } = await import('../../src/renderer/stores/appStore')
+  useAppStore.setState({
+    lastNewThreadProjectId: 'project',
+    projects: [{ id: 'project', name: 'Project', path: '/project', createdAt: '', order: 0, newThread: { permissionMode: 'accept_edits', worktreeEnabled: false } }]
+  })
+  await mount(undefined, true)
+  const localDraft = { ...newDraft, projectId: 'project', permissionMode: 'accept_edits' as const }
+  let finish!: (thread: typeof localDraft) => void
+  window.mousse.threads.create = vi.fn(() => new Promise((resolve) => { finish = resolve }))
+  window.mousse.threads.select = vi.fn(async () => undefined)
+
+  await clickNewThread()
+  await send('First prompt while the service is busy')
+  expect(transcript.messages.map((message) => message.parts?.[0]?.text)).toContain('First prompt while the service is busy')
+  expect(orchestrator.sendToThread).not.toHaveBeenCalled()
+
+  await act(async () => { finish(localDraft) })
+  await act(async () => { await vi.waitFor(() => expect(orchestrator.sendToThread).toHaveBeenCalledOnce()) })
+  expect(orchestrator.sendToThread).toHaveBeenCalledWith(newDraft.id, expect.objectContaining({ content: 'First prompt while the service is busy' }))
+  expect(window.mousse.threads.create).toHaveBeenCalledOnce()
+})
+
+it('saves the draft when a first Send is waiting for creation and the person leaves the composer', async () => {
+  orchestrator.isTurnActive = vi.fn(async () => false)
+  orchestrator.sendToThread = vi.fn(async () => ({ message: '', actions: [], queued: true }))
+  const { useAppStore } = await import('../../src/renderer/stores/appStore')
+  const { selectThread } = await import('../../src/renderer/lib/threadActions')
+  const later = { ...newDraft, id: 'later', projectId: 'elsewhere' }
+  useAppStore.setState({
+    lastNewThreadProjectId: 'project',
+    projects: [{ id: 'project', name: 'Project', path: '/project', createdAt: '', order: 0, newThread: { permissionMode: 'accept_edits' } }]
+  })
+  useAppStore.getState().upsertThread(later)
+  await mount(undefined, true)
+  const localDraft = { ...newDraft, projectId: 'project', permissionMode: 'accept_edits' as const }
+  let finish!: (thread: typeof localDraft) => void
+  window.mousse.threads.create = vi.fn(() => new Promise((resolve) => { finish = resolve }))
+  window.mousse.threads.select = vi.fn(async () => undefined)
+
+  await clickNewThread()
+  await send('Keep this after leaving during Send')
+  expect(transcript.messages.map((message) => message.parts?.[0]?.text)).toContain('Keep this after leaving during Send')
+  await act(async () => { await selectThread(later.id) })
+  await act(async () => { finish(localDraft) })
+  await act(async () => {
+    await vi.waitFor(() => expect(useAppStore.getState().composerDrafts.draft).toBe('Keep this after leaving during Send'))
+  })
+  expect(useAppStore.getState().activeThreadId).toBe(later.id)
+  expect(orchestrator.sendToThread).not.toHaveBeenCalled()
+  await expectDraftKeptBesideFreshChat('Keep this after leaving during Send')
+})
+
+it('keeps the text available when creating the draft fails and Retry succeeds', async () => {
+  const { dismissToast } = await import('../../src/renderer/components/ui/Toast')
+  await mount(undefined, true)
+  let fail!: (error: Error) => void
+  const create = vi.fn()
+    .mockImplementationOnce(() => new Promise((_resolve, reject) => { fail = reject }))
+    .mockResolvedValueOnce(newDraft)
+  window.mousse.threads.create = create
+  window.mousse.threads.select = vi.fn(async () => undefined)
+  try {
+    await clickNewThread()
+    await typeDraft('Recover this draft')
+    await act(async () => { fail(new Error('Service unavailable')) })
+    expect(composerInput().value).toBe('Recover this draft')
+    expect(document.body.textContent).toContain('Service unavailable')
+    const retry = [...document.querySelectorAll('button')].find((button) => button.textContent === 'Retry')
+    expect(retry).toBeDefined()
+    await act(async () => { retry!.click() })
+    expect(window.mousse.threads.select).toHaveBeenCalledExactlyOnceWith(newDraft.id)
+    expect(composerInput().value).toBe('Recover this draft')
+  } finally {
+    await act(async () => { dismissToast() })
+  }
+})
+
 it('starts A and B independently and keeps ordinary and Steer sends with A before acknowledgements', async () => {
   const { useAppStore } = await import('../../src/renderer/stores/appStore')
   const { createAndSelectThread, selectThread } = await import('../../src/renderer/lib/threadActions')
   const now = new Date().toISOString()
-  const draft = (id: string) => ({ id, name: 'New Chat', createdAt: now, updatedAt: now, order: 0, settingsRevision: 1, worktreeEnabled: false })
+  // Each with a mode of its own: a first message in a chat without one waits for the profile's settings, which this
+  // stub never answers.
+  const draft = (id: string) => ({ id, name: 'New Chat', createdAt: now, updatedAt: now, order: 0, settingsRevision: 1, worktreeEnabled: false, permissionMode: 'accept_edits' as const })
   useAppStore.setState({ threads: [draft('thread-a')], messages: [], loading: false, lastNewThreadProjectId: null })
   const sends: Array<{ threadId: string; request: OrchestratorSendRequest; answer: (response: OrchestratorResponse) => void }> = []
   orchestrator.isTurnActive = vi.fn(async () => false)
@@ -496,6 +723,61 @@ describe('follow-ups while switching between starting threads', () => {
     }))
     expect(composerInput().value).toBe('')
     expect(rows()).toHaveLength(0)
+  })
+
+  describe('on a thread of another computer', () => {
+    const remote = 'nod_0123456789abcdefghjkmnpqrs:thread-r'
+    const openRemote = async () => {
+      const { useAppStore } = await import('../../src/renderer/stores/appStore')
+      useAppStore.setState({
+        activeThreadId: remote, composerDrafts: {},
+        threads: [{ id: remote, node: 'nod_0123456789abcdefghjkmnpqrs', name: 'R', order: 0, createdAt: now, startedAt: now, updatedAt: now }] as never,
+        turnStates: { [remote]: { threadId: remote, phase: 'queued', turnId: 'run-r', updatedAt: now } }
+      })
+      let answer!: (response: OrchestratorResponse) => void
+      let refuse!: (error: Error) => void
+      const sendToThread = vi.fn((_threadId: string, _request: OrchestratorSendRequest) =>
+        new Promise<OrchestratorResponse>((resolve, reject) => { answer = resolve; refuse = reject })
+      )
+      orchestrator.isTurnActive = vi.fn(async () => true)
+      orchestrator.steer = vi.fn(async () => true)
+      orchestrator.sendToThread = sendToThread
+      await mount(() => { window.mousse.queue.list = async () => [] })
+      window.mousse.threads.select = vi.fn(async () => undefined)
+      return { sendToThread, answer: (response: OrchestratorResponse) => answer(response), refuse: (error: Error) => refuse(error) }
+    }
+
+    it('sends a Steer whose reply was lost again with its request id and the run it was for', async () => {
+      const w = await openRemote()
+      window.mousse.platformRequest.request = (async () => ({ accepted: false })) as typeof window.mousse.platformRequest.request
+      await send('From R', { ctrlKey: true })
+      expect(w.sendToThread).toHaveBeenCalledOnce()
+      const original = w.sendToThread.mock.calls[0]![1]
+      expect(original).toMatchObject({ steer: true, steerRunId: 'run-r' })
+      await act(async () => { w.refuse(Object.assign(new Error('Reply lost'), { code: 'outcome_uncertain' })) })
+      await settle()
+      expect(composerInput().value).toBe('From R')
+      // The turn now takes a direct Steer; the retry still goes as the same send, never as a second, text-only steer.
+      const { useAppStore } = await import('../../src/renderer/stores/appStore')
+      await act(async () => useAppStore.getState().setTurnState({ threadId: remote, phase: 'streaming', turnId: 'run-next', updatedAt: now }))
+      await send('From R', { ctrlKey: true })
+      expect(orchestrator.steer).not.toHaveBeenCalled()
+      expect(w.sendToThread).toHaveBeenCalledTimes(2)
+      expect(w.sendToThread.mock.calls[1]![1]).toMatchObject({ requestId: original.requestId, steer: true, steerRunId: 'run-r' })
+    })
+
+    it.each([
+      ['refused', { steerRefused: 'The reply could not take that steer, so it was queued instead.' }, 'The reply could not take that steer, so it was queued instead.'],
+      ['not confirmed', { steerUncertain: true as const }, 'The steer was not confirmed. If it did not reach the reply, it waits in the queue.']
+    ])("says when that computer's Send now on the queued message was %s", async (_label, outcome, line) => {
+      const w = await openRemote()
+      await send('From R', { ctrlKey: true })
+      const request = w.sendToThread.mock.calls[0]![1]
+      const queueItem: QueuedMessage = { id: 'r-saved', threadId: remote, clientRequestId: request.requestId, content: 'From R', state: 'pending', intent: 'normal', enqueuedAt: now, order: 0 }
+      await act(async () => w.answer({ message: '', actions: [], accepted: true, queued: true, queueItem, ...outcome }))
+      await settle()
+      expect(host.textContent).toContain(line)
+    })
   })
 
   it('restores a refused Steer and its attachment to A while B remains open', async () => {

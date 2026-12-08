@@ -5,6 +5,12 @@
  * (`plainCard`) for older apps, notifications, other devices, the journal and Forget. Browser-safe.
  */
 
+import { isBotSandboxCard, plainSandboxCard, MAX_SANDBOX_DETAIL_CHARS, type BotSandboxCard } from './sandbox'
+import { isBotOfferOutcome, isOfferId, isRunToken, offerMessageProblem, plainOffer, MAX_OFFER_TO_CHARS, type BotOfferCard, type BotOfferStored } from './offers'
+
+export type { BotOfferCard } from './offers'
+export type { BotSandboxCard } from './sandbox'
+
 export type BotChecklistState = 'done' | 'doing' | 'todo' | 'skipped'
 
 export interface BotFactsCard {
@@ -49,8 +55,8 @@ export interface BotAutomationCard {
 }
 
 /**
- * A background command the bot started (`watch_start`), on the message of the turn that started it. Mousse makes it;
- * the app reads whether it still runs from the bot's summary (`BotSummary.watchers`) and offers Stop while it does.
+ * A background command from Mousse. A start card serves older apps, and a result goes on the reply about the command.
+ * Active commands come from `BotSummary.watchers`.
  */
 export interface BotWatcherCard {
   type: 'watcher'
@@ -58,18 +64,29 @@ export interface BotWatcherCard {
   watcherId: string
   title: string
   command: string
+  started?: true
+  result?: { status: string; tail?: string }
 }
 
-/** A card as the bot made it, or Mousse for it, and `bots.db` keeps it (`bot_messages.cards_json`). */
-export type BotCard = BotFactsCard | BotChecklistCard | BotProgressCard | BotGalleryCard | BotAutomationCard | BotWatcherCard
+/** The result stays in the wake. A reply keeps only this reference to it. */
+export interface BotWatcherResultRef { type: 'watcher_result'; watcherId: string }
 
-/** A gallery as the app gets it: each picture with its file's name too. */
+/**
+ * A card as the bot made it, or Mousse for it, and `bots.db` keeps it (`bot_messages.cards_json`). An offer
+ * (`bot_offer`) is Mousse's, as an automation's and a background command's are.
+ */
+export type BotCard = BotFactsCard | BotChecklistCard | BotProgressCard | BotGalleryCard | BotAutomationCard | BotWatcherCard | BotWatcherResultRef | BotOfferCard | BotSandboxCard
+
+/**
+ * A gallery as the app gets it: each picture with its file's name too. `remote`: a picture of a bot of another
+ * computer, by its place in that bot's files folder; `path` is then its copy on this computer, empty until read.
+ */
 export interface BotChatGalleryCard extends Omit<BotGalleryCard, 'files'> {
-  files: Array<{ path: string; name: string; caption?: string }>
+  files: Array<{ path: string; name: string; caption?: string; remote?: string }>
 }
 
 /** A card on a chat message, as the app draws it. */
-export type BotChatCard = BotFactsCard | BotChecklistCard | BotProgressCard | BotChatGalleryCard | BotAutomationCard | BotWatcherCard
+export type BotChatCard = BotFactsCard | BotChecklistCard | BotProgressCard | BotChatGalleryCard | BotAutomationCard | BotWatcherCard | BotOfferCard | BotSandboxCard
 
 export const BOT_CARD_TYPES = ['facts', 'checklist', 'progress', 'gallery'] as const
 export const BOT_CHECKLIST_STATES: readonly BotChecklistState[] = ['done', 'doing', 'todo', 'skipped']
@@ -94,7 +111,7 @@ export const CARD_SHOWN_TEXT = 'Shown with your next message. Don\'t repeat what
 /** Over `MAX_CARDS_JSON_BYTES` for one message. */
 export const CARDS_FULL_TEXT = `Your next message already has as many cards as it can hold (${MAX_CARDS_JSON_BYTES / 1024} KB). Say the rest in words.`
 
-const FIELDS: Record<Exclude<BotCard['type'], 'automation' | 'watcher'>, readonly string[]> = {
+const FIELDS: Record<Exclude<BotCard['type'], 'automation' | 'watcher' | 'watcher_result' | 'offer' | 'sandbox'>, readonly string[]> = {
   facts: ['type', 'title', 'rows'],
   checklist: ['type', 'title', 'items'],
   progress: ['type', 'label', 'done', 'total', 'note'],
@@ -205,11 +222,54 @@ export function keptCardOf(value: unknown): BotCard | undefined {
   if (given?.type === 'watcher') {
     const { watcherId, title, command } = given
     if (typeof watcherId !== 'string' || !watcherId || typeof title !== 'string' || typeof command !== 'string') return undefined
-    return { type: 'watcher', watcherId, title: oneLine(title).slice(0, 120), command: oneLine(command).slice(0, 300) }
+    return { type: 'watcher', watcherId, title: oneLine(title).slice(0, 120), command: oneLine(command).slice(0, 300), ...(given.started === true ? { started: true } : {}) }
+  }
+  if (given?.type === 'watcher_result') return typeof given.watcherId === 'string' && given.watcherId ? { type: 'watcher_result', watcherId: given.watcherId } : undefined
+  if (given?.type === 'offer') return keptOfferOf(given)
+  // The command sandbox's card (`botSandboxCard`): Mousse's only, never the bot's (`show_card` refuses the type).
+  if (given?.type === 'sandbox') {
+    if (!isBotSandboxCard(given)) return undefined
+    const { computer, reason, text, repair, provider, entry, detail, launch } = given
+    return { type: 'sandbox', computer: oneLine(computer).slice(0, 120), reason, text: oneLine(text).slice(0, 300), repair, ...(typeof provider === 'string' ? { provider: oneLine(provider).slice(0, 60) } : {}), ...(typeof entry === 'string' ? { entry: oneLine(entry).slice(0, 200) } : {}), ...(detail ? { detail: detail.slice(0, MAX_SANDBOX_DETAIL_CHARS) } : {}),
+      // The background command the runner keeps for this card (shown in its buttons' tooltips; the bot's computer keeps what runs).
+      ...(launch ? { launch: { id: launch.id.slice(0, 200), revision: launch.revision, command: launch.command.slice(0, 2_000) } } : {}) }
   }
   const card = cardOf(value)
   return 'problem' in card ? undefined : card
 }
+
+/**
+ * An offer as `bots.db` kept it, or as another device's copy of a chat holds it: its id, its words within the limits and
+ * the computer it is for; anything else, or a field out of shape, is no offer. `forYou` is kept only as a device was
+ * told it; the bot's computer never keeps one.
+ */
+export function keptOfferOf(given: Record<string, unknown>): BotOfferCard | undefined {
+  const { offerId, message, to, computer, node, forYou, run, state, sentTo, stateAt } = given
+  if (Object.keys(given).some((key) => !OFFER_KEYS.includes(key))) return undefined
+  if (!isOfferId(offerId) || typeof message !== 'string' || offerMessageProblem(message) || typeof computer !== 'string' || !computer.trim()) return undefined
+  if (to !== undefined && (typeof to !== 'string' || !to.trim() || to.length > MAX_OFFER_TO_CHARS)) return undefined
+  if (node !== undefined && (typeof node !== 'string' || !node)) return undefined
+  if (forYou !== undefined && forYou !== true) return undefined
+  if (run !== undefined && !isRunToken(run)) return undefined
+  if (state !== undefined && state !== 'queued' && state !== 'unsupported' && !isBotOfferOutcome(state)) return undefined
+  if (sentTo !== undefined && (state !== 'delivered' || typeof sentTo !== 'string' || !sentTo.trim() || sentTo.length > MAX_OFFER_TO_CHARS)) return undefined
+  if (stateAt !== undefined && (typeof stateAt !== 'string' || !Number.isFinite(Date.parse(stateAt)))) return undefined
+  return {
+    type: 'offer',
+    offerId,
+    message,
+    ...(typeof to === 'string' ? { to: oneLine(to) } : {}),
+    computer: oneLine(computer).slice(0, 120),
+    ...(typeof node === 'string' ? { node } : {}),
+    ...(forYou === true ? { forYou: true as const } : {}),
+    ...(typeof run === 'string' ? { run } : {}),
+    ...(state !== undefined ? { state: state as BotOfferStored } : {}),
+    ...(typeof sentTo === 'string' ? { sentTo: oneLine(sentTo) } : {}),
+    ...(typeof stateAt === 'string' ? { stateAt } : {})
+  }
+}
+
+const OFFER_KEYS = ['type', 'offerId', 'message', 'to', 'computer', 'node', 'forYou', 'run', 'state', 'sentTo', 'stateAt']
 
 /** Why `cards` can't go on one message (too large), or undefined when they can. */
 export function cardsProblem(cards: readonly BotCard[]): string | undefined {
@@ -230,7 +290,10 @@ const CHECK_MARKS: Record<BotChecklistState, string> = { done: '[x]', doing: '[~
  */
 export function plainCard(card: BotCard | BotChatCard): string {
   if (card.type === 'automation') return `Automation: ${card.name} · ${card.label}`
-  if (card.type === 'watcher') return `Background: ${card.title} · ${card.command}`
+  if (card.type === 'watcher_result') return ''
+  if (card.type === 'watcher') return `Background: ${card.title} · ${oneLine(card.command).slice(0, 300)}`
+  if (card.type === 'sandbox') return plainSandboxCard(card)
+  if (card.type === 'offer') return plainOffer(card)
   const head = 'title' in card && card.title ? [card.title] : []
   if (card.type === 'facts') return [...head, ...card.rows.map((row) => `${row.label}: ${row.value}`)].join('\n')
   if (card.type === 'checklist') return [...head, ...card.items.map((item) => `${CHECK_MARKS[item.state]} ${item.text}`)].join('\n')
@@ -240,5 +303,5 @@ export function plainCard(card: BotCard | BotChatCard): string {
 
 /** A message's cards as plain text, each a paragraph. */
 export function plainCards(cards: readonly (BotCard | BotChatCard)[] | undefined): string {
-  return (cards ?? []).map(plainCard).join('\n\n')
+  return (cards ?? []).map(plainCard).filter(Boolean).join('\n\n')
 }

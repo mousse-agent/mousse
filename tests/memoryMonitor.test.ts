@@ -105,7 +105,7 @@ describe('process sampler', () => {
       orchestrator: { loadedSessionCount: () => sessions, activeTurnCount: () => ptys },
       threadRuntimes: { runtimeCount: () => sessions + 1 },
       threads: { threadDbCacheStats: () => ({ threads: sessions, bytes: sessions * 1024 * 1024, coldLoads: 0, stateReads: 0 }), listAllThreads: () => { throw new Error('read a thread') } },
-      ptyManager: { list: () => Array.from({ length: ptys }) }
+      ptyManager: { count: () => ptys }
     }) as unknown as MmsProfileServices
     const reading = await readServiceCounts([profile(2, 1), profile(3, 0)], () => 77)
     expect(reading.counts).toMatchObject({ loadedThreads: 5, threadRuntimes: 7, threadCacheThreads: 5, threadCacheMb: 5, ptys: 1, replayEvents: 77, profiles: 2, activeTurns: 1 })
@@ -123,7 +123,7 @@ describe('memory monitor', () => {
     const samples = samplesOf(lines)
     expect(samples).toHaveLength(6)
     expect(samples[0]).toMatchObject({ t: T0, service: { private: 150, rss: 190 }, counts: { loadedThreads: 1, providerProcesses: 1 }, workers: [4], replayMb: 2, children: [{ kind: 'claude', mb: 210 }] })
-    // Children with every sample, as they count in the app's total; the replay size every fifth sample only.
+    // Child rows stay in every sample; their memory and replay size refresh every fifth sample.
     expect(samples[1].children).toEqual([{ kind: 'claude', mb: 210 }])
     expect(samples[1].replayMb).toBeUndefined()
     expect(samples[5].replayMb).toBe(2)

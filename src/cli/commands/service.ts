@@ -1,5 +1,7 @@
 import { spawn } from 'child_process'
-import { fileURLToPath } from 'url'
+import { join } from 'path'
+import { cliEntryScript, resolveCliPathForInstall } from '../cliLaunch'
+import { MACOS_LABEL, reloadLaunchAgent, tieLaunchAgentToBundle } from '../../mms/startup/macos'
 import type { ParsedArgs } from '../parseArgs'
 import { exitWithError, writeOutput } from '../output'
 import { createDaemonOwner } from '../daemonOwner'
@@ -30,16 +32,20 @@ import {
   MmsOwnerBusyError,
   resolveOwnerStatus
 } from '../../mms/ownership/MmsOwnerLease'
-import { installDaemonDiagnostics } from '../daemonDiagnostics'
+import { DAEMON_LOG_RELATIVE_PATH, installDaemonDiagnostics, isStorageFullError, noteDaemonStopCause, STARTUP_FAILED_SHUTDOWN_REASON, STORAGE_FULL_SHUTDOWN_REASON } from '../daemonDiagnostics'
 import { capDaemonStartupOutput } from '../startupLog'
 import { installElectronDaemonQuit } from '../electronDaemonLifetime'
 import { resolveDaemonHostInvocation } from '../daemonHost'
 import { dropForeignAppImageMounts } from '../appImageMounts'
 import { MmsProtocolServer } from '../../mms/protocol'
 import { prepareMemoryMonitor } from '../../mms/diagnostics/startMemoryMonitor'
+import { remoteUpdatesFor } from '../../mms/updates/remoteUpdates'
+import { registerRemoteUpdateMethods } from '../../mms/updates/registerRemoteUpdateMethods'
+import { registerSelfUpdateMethods } from '../../mms/updates/selfInstall/rpc'
 import { formatStartupTiming, startupPhase, startupTimingBegin, startupTimingEnd } from '../../mms/startup/startupTiming'
 import { logInfo } from '../../mms/log/diag'
 import { startDaemonExitWatchdog } from '../daemonExitWatchdog'
+import { startDaemonStallWatch, type DaemonStallWatch } from '../daemonStallWatch'
 import { resumeGitSpawnWorkers } from '../../mms/git/gitSpawn'
 import {
   DAEMON_EXIT_DEADLINE_MS,
@@ -147,6 +153,11 @@ export async function runDaemonForeground(opts: DaemonForegroundOptions): Promis
     : startDaemonExitWatchdog({ homeDir, ownerToken, ms: (exitDeadline?.ms ?? DAEMON_EXIT_DEADLINE_MS) + EXIT_WATCHDOG_SLACK_MS })
 
   let memoryMonitor: ReturnType<typeof prepareMemoryMonitor> = null
+  let stallWatch: DaemonStallWatch | null = null
+  /** The reason of the first shutdown request, kept until the service exists to record it on. */
+  let stopReason: string | undefined
+  /** The service once created, before it is on `state` (while it starts). */
+  let building: { noteStopCause(cause: 'requested' | 'crash' | 'storage_full'): void } | null = null
   const shutdown = async (reason: string, exitCode = 0): Promise<void> => {
     memoryMonitor?.stop()
     memoryMonitor = null
@@ -156,6 +167,11 @@ export async function runDaemonForeground(opts: DaemonForegroundOptions): Promis
       await shutdownDaemonLifecycle(state)
       return
     }
+    // Why the daemon is going down, recorded before anything drains, so a stop forced past its deadline keeps it and
+    // the next boot says why its runs were cut off: a requested stop, a crash, or a full disk. A stop while startup still
+    // builds the service is recorded once the service exists (below).
+    stopReason ??= reason
+    noteDaemonStopCause({ mms: state.mms ?? building }, reason)
     // Once asked to stop, the process ends within the deadline, even if a teardown step never answers.
     if (exitDeadline) {
       armDaemonExitDeadline(state, {
@@ -169,6 +185,8 @@ export async function runDaemonForeground(opts: DaemonForegroundOptions): Promis
       onLog: (msg) => log(`\n${msg}`)
     })
     process.exitCode = exitCode
+    stallWatch?.stop()
+    stallWatch = null
     resolveLifetime()
   }
   let releaseElectronQuit: (() => void) | undefined
@@ -235,6 +253,10 @@ export async function runDaemonForeground(opts: DaemonForegroundOptions): Promis
       },
       { start: false, ownerToken }
     ))
+    // Why a stop that comes from now on is happening reaches the service at once, even while it starts (its run engines
+    // keep it until their epochs open), so a stop forced past its deadline mid-start is still recorded.
+    building = opened.mms
+    if (stopReason) noteDaemonStopCause({ mms: building }, stopReason)
     // A stop that came while the owner was being created skips the start. One that comes
     // during the start waits for it: teardown stops the owner only once it is on `state`.
     try {
@@ -262,6 +284,20 @@ export async function runDaemonForeground(opts: DaemonForegroundOptions): Promis
       } catch (error) {
         log(`memory monitor not started: ${error instanceof Error ? error.message : String(error)}`)
       }
+    }
+    // Update requests from the user's other computers: the desktop app takes them on its own connection.
+    if (opened.mms.domains) {
+      const domains = opened.mms.domains
+      registerRemoteUpdateMethods(domains, remoteUpdatesFor(homeDir), {
+        emit: (type, data) => protocolServer.emitInstallationEvent(type, data),
+        activeTurns: () =>
+          (opened.mms.getInstallationHost()?.liveServices() ?? [opened.mms]).reduce(
+            (sum, services) => sum + services.orchestrator.activeTurnCount(),
+            0
+          )
+      })
+      // `mousse-cli update` on this computer; the service installs itself when it can (`startSelfInstall`, below).
+      registerSelfUpdateMethods(domains, remoteUpdatesFor(homeDir))
     }
     const endpoint = await startupPhase('protocolServer', () => protocolServer.start())
     if (await stoppedDuringStartup()) return state
@@ -305,8 +341,16 @@ export async function runDaemonForeground(opts: DaemonForegroundOptions): Promis
     if (timing) logInfo('startup', formatStartupTiming(timing, startupMs))
 
     memoryMonitor?.start()
+    // From ready on, a main thread held for seconds logs where it was held (`[warn:stall]`), also when the daemon is
+    // ended for it. Not before: startup's long synchronous steps are timed at ready already.
+    if (!opts.skipSignals && !state.shuttingDown) stallWatch = startDaemonStallWatch({ logPath: join(homeDir, DAEMON_LOG_RELATIVE_PATH) })
     // Work that must not delay readiness starts now, in the background.
     opened.mms.afterReady()
+    // With no desktop app here, the service installs updates itself (a versioned Linux install).
+    if (!opts.skipSignals)
+      void import('../../mms/updates/selfInstall')
+        .then(({ startSelfInstall }) => startSelfInstall({ home: homeDir, hub: remoteUpdatesFor(homeDir), log }))
+        .catch((error) => log(`self-update: ${error instanceof Error ? error.message : String(error)}`))
 
     await lifetime
     return state
@@ -322,8 +366,8 @@ export async function runDaemonForeground(opts: DaemonForegroundOptions): Promis
     if (await stoppedDuringStartup()) return state
     const message = err instanceof Error ? err.message : String(err)
     log(`MMS failed to start: ${message}`)
-    // CRITICAL: any failure after owner/MMS creation must tear down fully.
-    await shutdown('startup-failed', 1)
+    // CRITICAL: any failure after owner/MMS creation must tear down fully. A failed start is a crash (or a full disk).
+    await shutdown(isStorageFullError(err) ? STORAGE_FULL_SHUTDOWN_REASON : STARTUP_FAILED_SHUTDOWN_REASON, 1)
     return state
   } finally {
     startupTimingEnd()
@@ -340,11 +384,26 @@ async function runForeground(homeFlag?: string): Promise<void> {
   // Dropped here so nothing the daemon starts inherits it.
   const chosen = process.env[DAEMON_OWNER_TOKEN_ENV]
   delete process.env[DAEMON_OWNER_TOKEN_ENV]
+  if (process.platform === 'darwin') await tieLaunchAgentFirst()
   await runDaemonForeground({
     homeDir: resolveMousseHome(homeFlag),
     ...(chosen && /^[0-9a-f]{64}$/.test(chosen) ? { ownerToken: chosen } : {})
   })
 }
+
+/**
+ * A macOS login agent from before agents named their app bundle names it from now on, before this service opens any
+ * socket. When this service is that agent's (launchd started it from the old plist), the agent loads again from the
+ * new one, which ends this process while it waits here and starts the service anew, credited to Mousse. A reload that
+ * has not ended it within `RELOAD_WAIT_MS` lets it start as before (credited from the next login on).
+ */
+async function tieLaunchAgentFirst(): Promise<void> {
+  const tied = await tieLaunchAgentToBundle(resolveCliPathForInstall(process.argv[1])).catch(() => false)
+  if (!tied || process.env.XPC_SERVICE_NAME !== MACOS_LABEL || !reloadLaunchAgent()) return
+  await new Promise((resolve) => setTimeout(resolve, RELOAD_WAIT_MS))
+}
+
+const RELOAD_WAIT_MS = 10_000
 
 async function startDaemon(
   homeFlag: string | undefined,
@@ -365,11 +424,12 @@ async function startDaemon(
     )
   }
 
-  const host = resolveDaemonHostInvocation(fileURLToPath(import.meta.url))
+  const host = resolveDaemonHostInvocation(cliEntryScript(import.meta.url))
   const child = spawn(
     host.command,
     [...host.argsPrefix, 'service', 'run', '--home', homeDir],
     {
+      // eslint-disable-next-line mousse/no-console-window -- The daemon outlives the CLI. Its host is Electron as Node, a GUI program with no console that starts plain spawns hidden.
       detached: true,
       stdio: 'ignore',
       env: { ...host.env, MOUSSE_HOME: homeDir },
@@ -461,7 +521,7 @@ async function showStatus(
   const platform = await detectStartupPlatform()
 
   const owner = resolveOwnerStatus(homeDir)
-  const host = resolveDaemonHostInvocation(fileURLToPath(import.meta.url))
+  const host = resolveDaemonHostInvocation(cliEntryScript(import.meta.url))
   writeOutput(mode, {
     running: status.running || owner.owned,
     ready: Boolean(status.record),
@@ -503,7 +563,7 @@ async function installService(
   await installServiceEntry({
     homeDir,
     headless,
-    scriptPath: process.argv[1] ?? fileURLToPath(import.meta.url)
+    scriptPath: process.argv[1] ?? cliEntryScript(import.meta.url)
   })
   const status = await getMmsStartupStatus()
   writeOutput(mode, { ...status, installed: true })

@@ -7,6 +7,8 @@
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { setSidePanelSettings } from '../../src/renderer/lib/sidePanelSettings'
+import { useSideThreadStore } from '../../src/renderer/stores/sideThreadStore'
 import { BotSteps } from '../../src/renderer/components/bots/BotSteps'
 import { ThreadStartedByBar } from '../../src/renderer/components/ThreadStartedByBar'
 import { useAppStore } from '../../src/renderer/stores/appStore'
@@ -31,10 +33,17 @@ describe('a bot\'s threads, as the owner sees them', () => {
     root = createRoot(host)
     ;(window as unknown as { mousse: unknown }).mousse = { threads: { select } }
     select.mockClear()
+    useChatsStore.setState({ activeBotId: 'b1', botThread: null })
+    useAppStore.setState({ sidebarMode: 'chats', threadsSidebarOpen: false })
+    setSidePanelSettings({ openBotThreadsInSidePanel: true, openSubagentsInSidePanel: true })
   })
   afterEach(() => {
     act(() => root.unmount())
     host.remove()
+    useSideThreadStore.getState().clear()
+    useChatsStore.setState(useChatsStore.getInitialState())
+    useAppStore.setState(useAppStore.getInitialState())
+    setSidePanelSettings({ openBotThreadsInSidePanel: true, openSubagentsInSidePanel: true })
   })
 
   it('a thread the bot started is a step with its title; Open shows the thread', async () => {
@@ -51,14 +60,23 @@ describe('a bot\'s threads, as the owner sees them', () => {
       ['started thread', 'Fix the login page', 't-new'],
       ['messaged', 'Signup', 't-old']
     ])
-    act(() => root.render(createElement(BotSteps, { chips })))
+    act(() => root.render(createElement(BotSteps, { botId: 'b1', chips })))
     expect(host.textContent).toContain('Started thread: Fix the login page')
     const open = [...host.querySelectorAll('button')].filter((button) => button.textContent === 'Open')
     expect(open).toHaveLength(2)
     useAppStore.setState({ threadsSidebarView: 'chats' })
     await act(async () => { open[0]!.click() })
+    expect(useSideThreadStore.getState().botThreadByBot.b1).toBe('t-new')
+    expect(useChatsStore.getState().activeBotId).toBe('b1')
+    expect(select).not.toHaveBeenCalled()
+
+    await act(async () => { open[1]!.click() })
+    expect(select).toHaveBeenCalledWith('t-old')
+
+    setSidePanelSettings({ openBotThreadsInSidePanel: false, openSubagentsInSidePanel: true })
+    useAppStore.setState({ sidebarMode: 'chats', threadsSidebarView: 'chats' })
+    await act(async () => { open[0]!.click() })
     expect(select).toHaveBeenCalledWith('t-new')
-    // The sidebar shows the projects, where the thread is listed.
     expect(useAppStore.getState().threadsSidebarView).toBe('projects')
   })
 
@@ -107,7 +125,21 @@ describe('a bot\'s threads, as the owner sees them', () => {
     expect(host.textContent).toBe('Started by Keeper')
   })
 
-  it('above a thread the bot keeps out of the sidebar: "Hidden" and Show in sidebar, which brings it back; also once the bot is deleted, never for another computer\'s', async () => {
+  it('a thread of another computer started by a bot this device lists names it by that computer\'s id, and opens its chat', () => {
+    // The other computer names its bot by its own id (`b9`); this device lists it as `nod_desk:b9` (`bots.remote.list`).
+    const shown = { id: 'nod_desk:other', name: 'other', node: 'nod_desk', createdAt: NOW, updatedAt: NOW, startedByBot: { botId: 'b9', name: 'Keeper' } } as Thread
+    const openBot = vi.fn(async () => undefined)
+    useChatsStore.setState({ openBot })
+    // This computer's own bot with the same id is not it.
+    useBotsStore.setState({ bots: [{ id: 'b9', name: 'Mine' } as BotSummary, { id: 'nod_desk:b9', name: 'Keeper', lives: { node: 'nod_desk', name: 'Desk' } } as BotSummary], loaded: true })
+    useAppStore.setState({ threads: [shown], activeThreadId: shown.id })
+    act(() => root.render(createElement(ThreadStartedByBar)))
+    expect(host.textContent).toBe('Started by Keeper')
+    act(() => host.querySelector<HTMLButtonElement>('button')!.click())
+    expect(openBot).toHaveBeenCalledWith('nod_desk:b9')
+  })
+
+  it('above a thread the bot keeps out of the sidebar: "Hidden" and Show in sidebar, which brings it back; also once the bot is deleted, and on another computer\'s thread, which that computer shows', async () => {
     const started = { id: 'started', name: 'Quick check', createdAt: NOW, updatedAt: NOW, createdByThreadId: 'bot-chat', startedByBot: { botId: 'b1', name: 'Alpha' }, hidden: true } as Thread
     const { hidden: _hidden, ...shown } = started
     const request = vi.fn(async () => ({ thread: shown }))
@@ -127,9 +159,11 @@ describe('a bot\'s threads, as the owner sees them', () => {
       useAppStore.setState({ threads: [started] })
     })
     expect(host.textContent).toBe('Started by Alpha (deleted) · HiddenShow in sidebar')
-    // Another computer's hidden thread: that computer's bot chat brings it back, not this line.
+    // Another computer's hidden thread: Show in sidebar here too, asked of that computer (`threads.setHidden` routes there).
     act(() => useAppStore.setState({ threads: [{ ...started, id: 'nod_desk:started', node: 'nod_desk' }], activeThreadId: 'nod_desk:started' }))
-    expect(host.textContent).toBe('Started by Alpha')
+    expect(host.textContent).toBe('Started by Alpha · HiddenShow in sidebar')
+    await act(async () => { [...host.querySelectorAll('button')].find((button) => button.textContent === 'Show in sidebar')!.click() })
+    expect(request).toHaveBeenLastCalledWith('threads.setHidden', { threadId: 'nod_desk:started', hidden: false })
   })
 
   it('a hidden start, a hide and a show are steps with the thread\'s title, each with Open, at once', () => {

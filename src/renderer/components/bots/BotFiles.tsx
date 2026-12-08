@@ -1,43 +1,41 @@
-import { Children, createContext, memo, useContext, useEffect, useState, type ReactNode } from 'react'
+import { Children, memo, useContext, useEffect, useState, type ReactNode } from 'react'
+import { BotFilesContext, reason, resolveInBotFolder, type BotFilesHost } from './botFilesHost'
 import type { Components } from 'streamdown'
 import { FileText, FolderOpen, Image as ImageIcon, X } from '../../lib/icons'
 import { Markdown, restoreMousseHref, type MarkdownImages } from '../../chat/components/agent-elements/markdown'
 import { LinkLabel, threadLinkLabel } from '../../chat/components/agent-elements/link-label-view'
 import { ThreadChip } from '../ThreadChip'
+import { BotTag } from './BotTag'
 import { classifyLink, routeLink } from '../../utils/chatLinks'
+import { isBinaryContent, isDocumentView, viewKindForPath, type DocumentViewKind } from '../../utils/fileEditor'
 import { fileLocation, isAbsolutePath } from '../../utils/filesBrowse'
+import { DocumentViewer } from '../documents/DocumentViewer'
 import { parseMousseFileLink } from '../../../shared/chatReferences'
-import { BotMarkdownImage, useFileImage } from './BotImages'
+import type { BotChatMessage } from '../../../shared/bots/personal/chat'
+import { BotMarkdownImage, BotPicturesContext, BotWebPictureContext, useFileImage, type BotWebPictureSource } from './BotImages'
 import { botPathLabel, joinCodeToPunctuation, linkBotPaths, pathName } from './botPaths'
+import { ownerChipMarkdown, type OwnerFile } from './ownerChips'
 import { MathInline } from '../../markdown/math/MathView'
 import { readMathClass } from '../../markdown/math/math-markup'
+import { parseQualifiedId, qualifyId, unqualifyId } from '../../../shared/threadRef'
+import { useAppStore } from '../../stores/appStore'
+import { botIdHere, useSelfNode } from '../../lib/computers'
+import { openBotMessage } from '../../lib/botMessageLink'
 
 /**
  * Files a bot names in its chat: each path is a chip with the file's name (its full path on hover). A click opens it
  * in the Files pane beside the chat; Show in folder opens its folder in the computer's file manager.
  */
 
-/**
- * The chat a chip or picture is in: its bot (for short names in its files folder), how it opens a file, and how it
- * says that an action on a file failed (above the composer).
- */
-interface BotFilesHost { botId: string; open(path: string): void; failed?(message: string): void }
-const BotFilesContext = createContext<BotFilesHost | null>(null)
+export { reason, useBotFiles } from './botFilesHost'
 
-export function BotFilesProvider({ botId, open, failed, children }: BotFilesHost & { children: ReactNode }) {
-  return <BotFilesContext.Provider value={{ botId, open, ...(failed ? { failed } : {}) }}>{children}</BotFilesContext.Provider>
-}
-
-/** The chat's files host, or null outside a bot's chat. */
-export function useBotFiles(): BotFilesHost | null {
-  return useContext(BotFilesContext)
+export function BotFilesProvider({ botId, open, failed, remote, computer, filesFolder, children }: BotFilesHost & { children: ReactNode }) {
+  return <BotFilesContext.Provider value={{ botId, open, ...(failed ? { failed } : {}), ...(remote ? { remote } : {}), ...(computer ? { computer } : {}), ...(filesFolder ? { filesFolder } : {}) }}>{children}</BotFilesContext.Provider>
 }
 
 const IMAGE_FILE = /\.(?:png|jpe?g|gif|webp)$/i
 /** Inline code this long or shorter, without spaces, never breaks inside. */
 const WHOLE_CODE = 40
-/** What a failed action says, without the bridge's "Error invoking remote method" prefix. */
-export const reason = (error: unknown) => String((error as { message?: string })?.message ?? error).replace(/^Error invoking remote method '[^']*':\s*(?:Error:\s*)?/, '')
 
 /**
  * The actions on a file of this computer (localFiles in the preload): Show in folder selects it in File Explorer,
@@ -56,9 +54,12 @@ export const fileActions = {
 }
 
 /** One file the bot named: its name, a click to open it here, and Show in folder. A picture also shows above the reply. */
-export function BotPathChip({ path }: { path: string }) {
+export function BotPathChip({ path, label: named }: { path: string; label?: string }) {
   const host = useContext(BotFilesContext)
-  const label = botPathLabel(path, host?.botId)
+  // `label`: the name the owner's message gives its own file (the saved copy's name may differ).
+  const label = named || botPathLabel(path, host?.botId)
+  // A path of another computer: its words only, never opened or shown in a folder here.
+  if (host?.remote) return <span className="bot-path-text" title={path}>{label}</span>
   const Icon = IMAGE_FILE.test(path) ? ImageIcon : FileText
   const open = () => (host ? host.open(path) : routeLink(`mousse-file://open?path=${encodeURIComponent(path)}`))
   return <span className="bot-path">
@@ -89,7 +90,8 @@ function linkedPath(href: string | undefined): string | undefined {
   if (!href) return undefined
   const restored = restoreMousseHref(href)
   const file = parseMousseFileLink(restored)
-  if (file) return file.path
+  // A short path is read against the bot's files folder (`BotLink`), never opened as written.
+  if (file) return isAbsolutePath(file.path) ? file.path : undefined
   const route = classifyLink(restored)
   return route.kind === 'relative-file' && isAbsolutePath(route.path) ? route.path : undefined
 }
@@ -107,18 +109,74 @@ export const BOT_IMAGES: MarkdownImages = { Image: BotMarkdownImage }
  * Kept for the module's life (see `Markdown`).
  */
 /**
- * A link in a bot's message: a file of this computer is its chip, a thread its chip too, a link the app refuses is
- * plain text.
+ * The thread a link in a chat's message names, as this window names it. A bot of another computer names that
+ * computer's threads by their own ids there (`<bot's node>:<id>` here); a link it already qualified keeps its computer,
+ * this one's included, which the chip reads as this computer's thread. A plain id is not always one of its computer's,
+ * though: a bot also writes the plain id of a thread it read on another computer, this one included. So a plain id this
+ * window lists (`listed`) on no thread of the bot's computer but on another one (thread ids are unique on every
+ * computer) names that one; an id it lists nowhere is the bot's computer's, which is asked for it. The owner's own
+ * message (`byOwner`) keeps its links as written: a plain id there names a thread of this computer.
  */
-export function BotLink({ href: written, children, ...props }: { href?: string; children?: ReactNode } & Record<string, unknown>) {
+export function chatThreadId(threadId: string, botId: string | undefined, remote: boolean, byOwner: boolean, listed: readonly { id: string }[] = []): string {
+  if (!remote || byOwner || !botId || parseQualifiedId(threadId)) return threadId
+  const node = parseQualifiedId(botId)?.node
+  if (!node) return threadId
+  const there = qualifyId(node, threadId)
+  if (listed.some((thread) => thread.id === there)) return there
+  return listed.find((thread) => unqualifyId(thread.id) === threadId)?.id ?? there
+}
+
+/** `chatThreadId` against the threads this window lists, kept current as they change. */
+export function useChatThreadId(threadId: string | undefined, botId: string | undefined, remote: boolean, byOwner: boolean): string | undefined {
+  return useAppStore((state) => (threadId === undefined ? undefined : chatThreadId(threadId, botId, remote, byOwner, state.threads)))
+}
+
+/**
+ * The bot an id in a chat's message names (a link to a bot or one of its messages, the sender of a bot's message), as
+ * this window names it. A bot of another computer writes the bots of its computer by their own ids there, which are
+ * `<bot's node>:<id>` here; an id that names its computer keeps it, and this computer's is named by its plain id. The
+ * owner's own message (`byOwner`) keeps its plain ids: the owner wrote them here, for this computer's bots.
+ */
+export function chatBotId(botId: string, chatBot: string | undefined, remote: boolean, byOwner: boolean, self: string | undefined): string {
+  const named = parseQualifiedId(botId)
+  if (named) return botIdHere(named.node, named.id, self)
+  const node = remote && !byOwner && chatBot ? parseQualifiedId(chatBot)?.node : undefined
+  return node ? botIdHere(node, botId, self) : botId
+}
+
+/** `chatBotId` with this computer's node, read only for a chat of another computer's bot or a qualified id. */
+export function useChatBotId(botId: string | undefined, chatBot: string | undefined, remote: boolean, byOwner: boolean): string | undefined {
+  const self = useSelfNode(botId !== undefined && (remote || parseQualifiedId(botId) !== undefined))
+  return botId === undefined ? undefined : chatBotId(botId, chatBot, remote, byOwner, self)
+}
+
+/**
+ * A link in a bot's message: a file of this computer is its chip, a thread its chip too, a link the app refuses is
+ * plain text. `byOwner`: the owner wrote it, not the bot.
+ */
+export function BotLink({ href: written, children, byOwner = false, ...props }: { href?: string; children?: ReactNode; byOwner?: boolean } & Record<string, unknown>) {
+  const host = useContext(BotFilesContext)
   const path = linkedPath(written)
-  if (path) return <BotPathChip path={path} />
   const href = written && restoreMousseHref(written)
-  const route = href ? classifyLink(href) : undefined
+  const route = !path && href ? classifyLink(href) : undefined
+  const threadId = useChatThreadId(route?.kind === 'thread' ? route.threadId : undefined, host?.botId, host?.remote === true, byOwner)
+  const botId = useChatBotId(route?.kind === 'bot' ? route.botId : undefined, host?.botId, host?.remote === true, byOwner)
+  if (path) return <BotPathChip path={path} />
   if (!href || !route || route.kind === 'reject') return <span>{children}</span>
+  // A bot of another computer links no file here.
+  if (host?.remote && (route.kind === 'file' || route.kind === 'relative-file')) return <span>{children}</span>
+  // A file link never leaves the bot's chat: a short path opens from its files folder, any other one stays text.
+  if (route.kind === 'file' || route.kind === 'relative-file') {
+    const inFolder = isAbsolutePath(route.path) ? route.path : resolveInBotFolder(host?.filesFolder, route.path)
+    return inFolder ? <BotPathChip path={inFolder} /> : <span>{children}</span>
+  }
   // A thread link is the same chip a thread's reply shows: the thread's title and live status.
-  if (route.kind === 'thread') return <ThreadChip threadId={route.threadId} label={threadLinkLabel(href, children)} />
-  return <a {...props} href={href} className="an-md-link" onClick={(event) => { event.preventDefault(); routeLink(href) }}>
+  if (route.kind === 'thread') return <ThreadChip {...(host?.botId ? { botId: host.botId } : {})} threadId={threadId ?? route.threadId} label={threadLinkLabel(href, children)} />
+  // One of the owner's bots tagged in it: that bot's face and name, which open its chat.
+  if (route.kind === 'bot' && !route.messageId) return <BotTag botId={botId ?? route.botId}>{children}</BotTag>
+  // One message of a bot's chat: that bot as this window names it.
+  const follow = route.kind === 'bot' && route.messageId ? () => void openBotMessage(botId ?? route.botId, route.messageId!) : () => routeLink(href)
+  return <a {...props} href={href} className="an-md-link" onClick={(event) => { event.preventDefault(); follow() }}>
     <LinkLabel href={href}>{children}</LinkLabel>
   </a>
 }
@@ -135,11 +193,34 @@ const botMarkdownComponents: Partial<Components> = {
   }
 }
 
+const ownerMarkdownComponents: Partial<Components> = {
+  // A file of the message is its chip, under the name the owner sent it with (`ownerChipMarkdown`).
+  a: ({ href, children, node: _node, ...props }) => {
+    const path = linkedPath(href)
+    return path ? <BotPathChip path={path} label={Children.toArray(children).join('')} /> : <BotLink href={href} {...props} byOwner>{children}</BotLink>
+  }
+}
+
+/**
+ * The owner's message in its bubble: its Markdown, with each file the text names (`[image: shot.png]`) drawn as that
+ * file's chip in place, as a thread's prompt draws it.
+ */
+export const OwnerMarkdown = memo(function OwnerMarkdown({ text, files, className }: { text: string; files: readonly OwnerFile[]; className?: string }) {
+  return <Markdown content={ownerChipMarkdown(text, files)} className={className} images={BOT_IMAGES} components={ownerMarkdownComponents} />
+})
+
 /** A bot message's text, drawn as a thread's reply is (headings, lists, tables, code), with its paths as chips. */
 // Memoized: a bubble that renders again for its corner alone (its time moving to a later message) leaves its words alone.
-export const BotMarkdown = memo(function BotMarkdown({ text, className, streaming }: { text: string; className?: string; streaming?: boolean }) {
-  // `streaming`: a reply being written, whose new words fade in as they show (`useFlowingText`).
-  return <Markdown content={joinCodeToPunctuation(linkBotPaths(text))} className={className} images={BOT_IMAGES} components={botMarkdownComponents} {...(streaming ? { streaming: true, revealWords: true } : {})} />
+export const BotMarkdown = memo(function BotMarkdown({ text, className, streaming, messageId, pictures }: { text: string; className?: string; streaming?: boolean; messageId?: string; pictures?: BotChatMessage['pictures'] }) {
+  // `streaming`: a reply being written, whose new words fade in as they show (`useFlowingText`). Its pictures from the
+  // web wait for the posted message, which names them (`messageId`): the bot's computer hands over only what a stored
+  // message shows.
+  const markdown = <Markdown content={joinCodeToPunctuation(linkBotPaths(text))} className={className} images={BOT_IMAGES} components={botMarkdownComponents} {...(streaming ? { streaming: true, revealWords: true } : {})} />
+  const source: BotWebPictureSource = messageId ? { messageId } : streaming ? 'pending' : null
+  // What the message says its pictures are, so each box has the picture's size before its bytes come. Always there,
+  // described or not, so a description that comes later keeps the pictures drawn (and their boxes) where they are.
+  const sized = <BotPicturesContext.Provider value={pictures}>{markdown}</BotPicturesContext.Provider>
+  return source ? <BotWebPictureContext.Provider value={source}>{sized}</BotWebPictureContext.Provider> : sized
 })
 
 /** The language a file's code block is highlighted as, from its name. */
@@ -183,10 +264,75 @@ function ImagePreview({ path }: { path: string }) {
   return <img className="bot-file-image" src={image.url} alt={pathName(path)} draggable={false} />
 }
 
+type DocumentRead =
+  | { state: 'loading' }
+  | { state: 'failed'; message: string }
+  | { state: 'ready'; data: Uint8Array }
+
+function DocumentPreview({ path, kind }: { path: string; kind: DocumentViewKind }) {
+  const [read, setRead] = useState<DocumentRead>({ state: 'loading' })
+  useEffect(() => {
+    let live = true
+    setRead({ state: 'loading' })
+    const at = fileLocation(path)
+    window.mousse.fs.readAsset(at.path, undefined, null, at.root)
+      .then((asset) => {
+        if (!live) return
+        const bytes = asset.data instanceof Uint8Array
+          ? new Uint8Array(asset.data.buffer, asset.data.byteOffset, asset.data.byteLength)
+          : Uint8Array.from(asset.data)
+        setRead({ state: 'ready', data: bytes })
+      })
+      .catch((error) => {
+        if (live) setRead({ state: 'failed', message: reason(error) || "Can't open this file." })
+      })
+    return () => { live = false }
+  }, [path])
+  if (read.state === 'loading') return <p className="bot-file-state bot-file-state-pad">Opening…</p>
+  if (read.state === 'failed') return <p className="bot-file-state bot-file-state-pad">{read.message}</p>
+  return <DocumentViewer key={path} kind={kind} path={path} data={read.data} compact />
+}
+
+type VideoOpen = { state: 'loading' } | { state: 'failed' } | { state: 'ready'; url: string }
+
+/**
+ * A video, played from the file in byte ranges (the Files panel's stream), with the player's own play, seek, volume
+ * and full screen. Its stream is released when the pane closes or opens another file. One that can't be played says
+ * so and offers its folder, to open it in another app.
+ */
+function VideoPreview({ path }: { path: string }) {
+  const host = useContext(BotFilesContext)
+  const [open, setOpen] = useState<VideoOpen>({ state: 'loading' })
+  useEffect(() => {
+    const fs = window.mousse.fs
+    const release = (url: string) => { void fs.releaseMediaUrl(url).catch(() => undefined) }
+    let live = true
+    let url: string | undefined
+    setOpen({ state: 'loading' })
+    const at = fileLocation(path)
+    fs.openMediaUrl(at.path, undefined, null, at.root).then((media) => {
+      if (!live) return release(media.url)
+      url = media.url
+      setOpen({ state: 'ready', url: media.url })
+    }, () => { if (live) setOpen({ state: 'failed' }) })
+    return () => {
+      live = false
+      if (url) release(url)
+    }
+  }, [path])
+  if (open.state === 'loading') return <p className="bot-file-state">Opening…</p>
+  if (open.state === 'failed') return <div className="bot-file-video-failed">
+    <p className="bot-file-state" role="status">This video can't be played here.</p>
+    <button type="button" className="settings-btn" onClick={() => fileActions.showInFolder(path, host?.failed)}>Show in folder</button>
+  </div>
+  return <video className="bot-file-video" aria-label={pathName(path)} src={open.url} controls playsInline preload="metadata" onError={() => setOpen({ state: 'failed' })} />
+}
+
 function TextPreview({ path }: { path: string }) {
   const read = useFileText(path, true)
   if (read.state === 'loading') return <p className="bot-file-state">Opening…</p>
   if (read.state === 'failed') return <p className="bot-file-state">Can't open this file.</p>
+  if (isBinaryContent(read.text)) return <p className="bot-file-state">Binary files can't be previewed here.</p>
   return <>
     <BotMarkdown text={filePreviewMarkdown(path, read.text)} className="bot-markdown bot-file-text" />
     {read.cut && <p className="bot-file-state">Showing the start of this file.</p>}
@@ -197,12 +343,20 @@ function TextPreview({ path }: { path: string }) {
 export function BotFilePane({ botId, path, onClose }: { botId: string; path: string; onClose(): void }) {
   const label = botPathLabel(path, botId)
   const host = useContext(BotFilesContext)
+  const kind = viewKindForPath(path)
+  const isDocument = isDocumentView(kind)
+  const isVideo = kind === 'video'
   return <aside className="bot-file-pane" aria-label={`File ${label}`}>
     <header className="bot-file-head">
       <span className="bot-file-name" title={path}>{label}</span>
       <button type="button" className="bot-file-button" title="Show in folder" aria-label="Show in folder" onClick={() => fileActions.showInFolder(path, host?.failed)}><FolderOpen size={15} aria-hidden /></button>
       <button type="button" className="bot-file-button" title="Close" aria-label="Close file" onClick={onClose}><X size={15} aria-hidden /></button>
     </header>
-    <div className="bot-file-body">{IMAGE_FILE.test(path) ? <ImagePreview path={path} /> : <TextPreview key={path} path={path} />}</div>
+    <div className={`bot-file-body${isDocument ? ' is-document' : isVideo ? ' is-video' : ''}`}>
+      {IMAGE_FILE.test(path) ? <ImagePreview path={path} />
+        : isDocument ? <DocumentPreview key={path} path={path} kind={kind} />
+        : isVideo ? <VideoPreview key={path} path={path} />
+        : <TextPreview key={path} path={path} />}
+    </div>
   </aside>
 }

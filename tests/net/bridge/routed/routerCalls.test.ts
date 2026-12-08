@@ -3,17 +3,21 @@
  * a computer that refused or is older, a lost reply, big replies and queue changes.
  */
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
-import { NetError, type NodeId } from '../../../../src/shared/net'
-import { RoutedClient } from '../../../../src/mms/bridge/routed/RoutedClient'
+import { NetError, newId, type NodeId, type RpcId } from '../../../../src/shared/net'
+import { RoutedClient, type RoutedClientDeps } from '../../../../src/mms/bridge/routed/RoutedClient'
 import { FIRST_SEND_BINDING_CAPABILITY } from '../../../../src/mms/protocol/types'
 import { atomicWriteJsonSync } from '../../../../src/mms/data/AtomicFs'
 import { ThreadWorkspaceManager } from '../../../../src/mms/workspace/ThreadWorkspaceManager'
 import * as worktreeCheckout from '../../../../src/mms/worktree/worktreeCheckout'
 import type { GitStatusSnapshot } from '../../../../src/shared/types'
+import { BotEngineError } from '../../../../src/mms/bots/activation/BotEngine'
+import { MODEL_UNAVAILABLE_TEXT } from '../../../../src/mms/bots/setupRefusals'
 import { cleanupAll, linked } from './routerFixture'
+import { pngBuffer } from '../../../support/imageData'
 
 afterAll(cleanupAll)
 
@@ -47,6 +51,8 @@ function clientWith(overrides: (session: SyncSessionLike) => SyncSessionLike): R
     },
     computer: (node) => t.router.computer(node),
     signal: new AbortController().signal,
+    // A wait for the computer listens to the router's own directory, as the router's client does.
+    changed: (t.router.client as unknown as { deps: Pick<RoutedClientDeps, 'changed'> }).deps.changed,
     stager: (t.router.client as unknown as { deps: { stager?: never } }).deps.stager
   })
 }
@@ -183,6 +189,40 @@ it('retries a held status on the owner and rejects an in-flight read from before
   expect(JSON.stringify(transmitted[0])).not.toMatch(/workspaceGeneration|attempt/)
 }, 60_000)
 
+describe("the person's Archive of a thread on another computer", () => {
+  it('is refused with what it would stop there, and Stop and archive (force) archives it there', async () => {
+    const thread = t.thread()
+    const id = t.qualified(thread.id)
+    t.owner.orchestrator.setProviderBackgroundWork(thread.id, true)
+    const refusal = await t.refused(t.dispatch('threads.archive', { threadId: id, archived: true }))
+    expect(refusal).toMatchObject({ code: 'thread_busy', details: { threadId: id, blockers: [{ kind: 'provider', label: 'Background work' }] } })
+    expect(refusal.message).toBe('Not archived: background work is still running')
+    expect(t.owner.threads.getThread(thread.id)?.archivedAt).toBeUndefined()
+    await t.dispatch('threads.archive', { threadId: id, archived: true, force: true })
+    expect(t.owner.threads.getThread(thread.id)?.archivedAt).toBeDefined()
+  }, 60_000)
+
+  it('reaches an owner from before Stop and archive without force, which such an owner never refuses', async () => {
+    const thread = t.thread()
+    const transmitted: unknown[] = []
+    const older = clientWith((real) => ({
+      rpc: async (method: string, params: unknown, options: unknown) => {
+        if (method === 'routed.threads.archive') transmitted.push(params)
+        const answer = await real.rpc(method, params, options)
+        if (method !== 'net.info') return answer
+        const info = answer as { routed: Record<string, number> }
+        return { ...info, routed: { ...info.routed, 'threads.archive': 2 } }
+      }
+    }))
+    await withClient(older, async () => {
+      await t.dispatch('threads.archive', { threadId: t.qualified(thread.id), archived: true, force: true })
+    })
+    expect(transmitted).toHaveLength(1)
+    expect(JSON.stringify(transmitted[0])).not.toMatch(/force/)
+    expect(t.owner.threads.getThread(thread.id)?.archivedAt).toBeDefined()
+  }, 60_000)
+})
+
 describe('refusals', () => {
   it('reach the window as the ownerâ€™s own error, with its code and details', async () => {
     const thread = t.thread()
@@ -275,7 +315,7 @@ describe('refusals', () => {
     )
     const requestId = t.owner.questions.listPendingForThread(thread.id)[0]!.requestId
     // Larger than a routed call carries inline, so it goes as a staged value.
-    const big = Buffer.alloc(96 * 1024, 7).toString('base64')
+    const big = pngBuffer(96 * 1024, 7).toString('base64')
     const reply = await t.dispatch('orchestrator.answerQuestions', {
       threadId: t.qualified(thread.id),
       requestId,
@@ -426,6 +466,72 @@ describe('what a computer refused, in words', () => {
     })
   }, 60_000)
 
+  it('says to update a computer that takes files but not videos, before any of a video is uploaded', async () => {
+    const thread = t.thread()
+    const id = t.qualified(thread.id)
+    const asked: string[] = []
+    const older = clientWith((real) => ({
+      rpc: async (method: string, params: unknown, options: unknown) => {
+        asked.push(method)
+        const answer = await real.rpc(method, params, options)
+        if (method !== 'net.info') return answer
+        const info = answer as { routed: Record<string, number> }
+        // The versions that took `files` before videos.
+        return { ...info, routed: { ...info.routed, 'orchestrator.send': 11, 'queue.enqueue': 4 } }
+      },
+      putStaged: async (...args: unknown[]) => {
+        asked.push('putStaged')
+        return real.putStaged(...args)
+      }
+    }))
+    const send = vi.spyOn(t.owner.orchestrator, 'send').mockResolvedValue({ accepted: true } as never)
+    try {
+      await withClient(older, async () => {
+        // Large enough to be uploaded before the call.
+        const mp4 = Buffer.concat([Buffer.from('000000186674797069736f6d0000000069736f6d6d703432', 'hex'), Buffer.alloc(200 * 1024, 1)])
+        const video = { name: 'screen.mp4', data: mp4.toString('base64') }
+        for (const [method, params] of [
+          ['orchestrator.send', { threadId: id, content: 'the bug', files: [video], requestId: 'video-1' }],
+          ['queue.enqueue', { threadId: id, content: 'the bug', files: [video] }]
+        ] as const) {
+          asked.length = 0
+          const refusal = await t.refused(t.dispatch(method, params))
+          expect(refusal, method).toMatchObject({ code: 'computer_outdated', details: { method, key: 'files' } })
+          expect(refusal.message).toMatch(/^Update Mousse on .* to send it files\.$/)
+          expect(asked.filter((name) => name !== 'net.info'), method).toEqual([])
+        }
+        expect(send).not.toHaveBeenCalled()
+        // A window asks before it sends: files, not videos.
+        await expect(t.dispatch('computers.threadFiles', { node: t.node })).resolves.toEqual({ files: true, videos: false })
+        // A document still goes to that computer.
+        const notes = { name: 'notes.md', data: Buffer.from('# Notes\n').toString('base64') }
+        await expect(t.dispatch('orchestrator.send', { threadId: id, content: 'notes', files: [notes], requestId: 'doc-1' })).resolves.toBeDefined()
+        expect(send).toHaveBeenCalledTimes(1)
+      })
+      // A computer from before files: a window's message with a document is refused naming the files, not "this".
+      const beforeFiles = clientWith((real) => ({
+        rpc: async (method: string, params: unknown, options: unknown) => {
+          const answer = await real.rpc(method, params, options)
+          if (method !== 'net.info') return answer
+          const info = answer as { routed: Record<string, number> }
+          return { ...info, routed: { ...info.routed, 'orchestrator.send': 10, 'queue.enqueue': 3 } }
+        }
+      }))
+      await withClient(beforeFiles, async () => {
+        await expect(t.dispatch('computers.threadFiles', { node: t.node })).resolves.toEqual({ files: false, videos: false })
+        const notes = { name: 'notes.md', data: Buffer.from('# Notes\n').toString('base64') }
+        const refusal = await t.refused(t.dispatch('orchestrator.send', { threadId: id, content: 'notes', files: [notes], requestId: 'doc-2' }))
+        expect(refusal).toMatchObject({ code: 'computer_outdated', details: { method: 'orchestrator.send', key: 'files' } })
+        expect(refusal.message).toMatch(/^Update Mousse on .* to send it files\.$/)
+        expect(send).toHaveBeenCalledTimes(1)
+      })
+      // A computer at this version takes both.
+      await expect(t.dispatch('computers.threadFiles', { node: t.node })).resolves.toEqual({ files: true, videos: true })
+    } finally {
+      send.mockRestore()
+    }
+  }, 60_000)
+
   it('refuses a chosen commit to a computer that would commit everything instead', async () => {
     const thread = t.thread()
     const id = t.qualified(thread.id)
@@ -445,6 +551,101 @@ describe('what a computer refused, in words', () => {
       }
       // Without the field the call still reaches the owner (which refuses it here: the thread has no folder).
       expect(await t.refused(t.dispatch('git.commit', { threadId: id, message: 'Everything' }))).toMatchObject({ code: 'thread_has_no_folder' })
+    })
+  }, 60_000)
+})
+
+describe('a file a remote thread wrote outside its folder', () => {
+  const wrote = (threadId: string, path: string) =>
+    t.owner.orchestrator.replaceConversationState(threadId, [{
+      id: `w:${path}`, role: 'system', kind: 'tool_call', content: '', timestamp: '2026-11-29T00:00:00.000Z',
+      toolCall: { title: 'Write', summary: 'Write', details: [], status: 'complete', toolName: 'Write', input: { file_path: path, content: 'x' } }
+    }], { version: 2, fidelity: 'native', activeStartIndex: 0, messages: [] })
+
+  it("opens from a window here, read on the thread's computer", async () => {
+    const elsewhere = realpathSync(mkdtempSync(join(tmpdir(), 'routed-turn-file-')))
+    try {
+      const file = join(elsewhere, 'notes.md')
+      writeFileSync(file, 'notes\n')
+      const thread = t.thread()
+      wrote(thread.id, file)
+      await expect(t.dispatch('review.turnFile', { threadId: t.qualified(thread.id), path: file })).resolves.toEqual({ kind: 'plain', path: file })
+    } finally {
+      rmSync(elsewhere, { recursive: true, force: true })
+    }
+  }, 60_000)
+
+  it('says to update a computer from before it, and asks that computer nothing', async () => {
+    const thread = t.thread()
+    const sent: string[] = []
+    const older = clientWith((real) => ({
+      rpc: async (method: string, params: unknown, options: unknown) => {
+        sent.push(method)
+        const answer = await real.rpc(method, params, options)
+        if (method !== 'net.info') return answer
+        const { 'review.turnFile': _turnFile, ...routed } = (answer as { routed: Record<string, number> }).routed
+        return { ...(answer as object), routed }
+      }
+    }))
+    await withClient(older, async () => {
+      for (const attempt of [1, 2]) {
+        const refusal = await t.refused(t.dispatch('review.turnFile', { threadId: t.qualified(thread.id), path: '/notes.md' }))
+        expect(refusal, `attempt ${attempt}`).toMatchObject({ code: 'computer_outdated', details: { method: 'review.turnFile' } })
+      }
+    })
+    expect(sent.filter((method) => method !== 'net.info')).toEqual([])
+  }, 60_000)
+})
+
+describe("a GitHub pull request a remote thread's message links", () => {
+  const says = (threadId: string, text: string) =>
+    t.owner.orchestrator.replaceConversationState(threadId, [
+      { id: 'm1', role: 'assistant', content: text, timestamp: '2026-12-05T00:00:00.000Z' }
+    ], { version: 2, fidelity: 'native', activeStartIndex: 0, messages: [] })
+  const identity = { host: 'github.com', nameWithOwner: 'acme/private', number: 7 }
+
+  it("is read on the thread's computer, with its GitHub login, and only one the thread links", async () => {
+    const thread = t.thread()
+    says(thread.id, 'Opened [the pull request](https://github.com/acme/private/pull/7).')
+    const ownerRead = vi.spyOn(t.owner.gitService.codeHost, 'getPullRequestDetailByIdentity')
+      .mockResolvedValue({ identity, number: 7, title: 'Private change' } as never)
+    const callerRead = vi.spyOn(t.caller.gitService.codeHost, 'getPullRequestDetailByIdentity')
+    try {
+      const answer = await t.dispatch('pullRequests.view', { threadId: t.qualified(thread.id), ...identity })
+      expect(answer.detail).toMatchObject({ number: 7, title: 'Private change' })
+      expect(ownerRead).toHaveBeenCalledWith(identity, expect.anything())
+
+      const refusal = await t.refused(t.dispatch('pullRequests.view', { threadId: t.qualified(thread.id), ...identity, number: 8 }))
+      expect(refusal).toMatchObject({ code: 'pull_request_not_linked' })
+      expect(ownerRead).toHaveBeenCalledTimes(1)
+      expect(callerRead).not.toHaveBeenCalled()
+    } finally {
+      ownerRead.mockRestore()
+      callerRead.mockRestore()
+    }
+  }, 60_000)
+})
+
+describe('a picture a remote reply shows in HTML', () => {
+  const older = (version: number) => clientWith((real) => ({
+    rpc: async (method: string, params: unknown, options: unknown) => {
+      const answer = await real.rpc(method, params, options)
+      if (method !== 'net.info') return answer
+      const info = answer as { routed: Record<string, number> }
+      return { ...info, routed: { ...info.routed, 'thread.replyImage': version } }
+    }
+  }))
+
+  it('says to update a computer from before HTML pictures, only when that computer says the reply does not show it', async () => {
+    // A thread whose reply that computer does not find the picture in, as one from before HTML pictures answers one.
+    const thread = t.thread()
+    const ask = () => t.refused(t.dispatch('thread.replyImage', { threadId: t.qualified(thread.id), messageId: 'a-1', src: '/shots/page.png' }))
+    await withClient(older(1), async () => {
+      expect(await ask()).toMatchObject({ code: 'computer_outdated', details: { method: 'thread.replyImage' } })
+    })
+    // A computer that reads HTML pictures and still finds none: the reply does not show it.
+    await withClient(older(2), async () => {
+      expect(await ask()).toMatchObject({ code: 'image_not_found' })
     })
   }, 60_000)
 })
@@ -567,6 +768,27 @@ describe("a chat's first message, sent from a window on this computer", () => {
   }, 60_000)
 })
 
+describe("the answer to a held chain of agent messages, from a window on this computer", () => {
+  it("is marked a person's by this computer's router, whatever the window says; the owner refuses a routed one without the mark", async () => {
+    const id = t.qualified(t.thread().id)
+    const params = { threadId: id, chainId: 'chain:none', holdId: 'hold:none', answer: 'stop' }
+    // Marked: it reaches the owner's chains, which do not know this one.
+    expect((await t.refused(t.dispatch('threads.chainHold', params))).code).not.toBe('forbidden')
+    expect((await t.refused(t.dispatch('threads.chainHold', { ...params, window: 'nobody' }))).code).not.toBe('forbidden')
+    // A routed call that comes without it (a device's own call, not a window's through its router) is no person's.
+    const unmark = (value: unknown): unknown =>
+      Array.isArray(value) ? value.map(unmark)
+        : value && typeof value === 'object' ? Object.fromEntries(Object.entries(value).filter(([key, item]) => !(key === 'window' && item === 'person')).map(([key, item]) => [key, unmark(item)]))
+          : value
+    const unmarked = clientWith((real) => ({
+      rpc: async (method: string, given: unknown, options: unknown) => real.rpc(method, method === 'routed.threads.chainHold' ? unmark(given) : given, options)
+    }))
+    await withClient(unmarked, async () => {
+      expect(await t.refused(t.dispatch('threads.chainHold', params))).toMatchObject({ code: 'forbidden' })
+    })
+  }, 60_000)
+})
+
 describe('a call that takes too long', () => {
   it('is sent once: a slow read on a connected computer is not a lost link', async () => {
     const thread = t.thread()
@@ -600,6 +822,80 @@ describe('a call that takes too long', () => {
     )
     expect(refusal).toMatchObject({ code: 'outcome_uncertain' })
     expect(sent).toBe(1)
+  }, 60_000)
+
+  it('keeps a file access refusal on a legacy pairing, including after a timeout', async () => {
+    const bots = t.owner.personalBots!
+    const start = vi.spyOn(bots, 'enqueueChat').mockResolvedValueOnce(undefined as never)
+    const { bot } = await bots.service.create({
+      look: { colour: 'blue', accessory: 'none' }, name: 'Files', description: 'Fixture', clientRequestId: 'legacy-folder-approval'
+    })
+    start.mockRestore()
+    t.owner.botDeviceAccess.set(bot.id, { mode: 'chosen', nodes: [t.callerNode] })
+    await t.owner.net.request('bridge.policy', { node: t.callerNode, bots: 'full' })
+    const method = 'bots.fileAccess.set'
+    const params = { botId: bot.id, window: 'person', change: { remove: 'wholeComputer' }, expectedRevision: 1 }
+    const session = t.caller.net.session(t.node)
+    const id = newId('rpc')
+    const refusal = { code: 'conflict', details: { reason: 'stale' } }
+    try {
+      await expect(session.rpc(method, params, { id, idem: id, deadlineMs: 15_000 })).rejects.toMatchObject(refusal)
+      await expect(session.rpcResult(id, { deadlineMs: 15_000 })).rejects.toMatchObject(refusal)
+
+      const send = vi.fn(async (name: string, given: unknown, options: { id: RpcId }) => {
+        // The owner settled the refusal, but the caller's first wait for the reply ran out.
+        await expect(session.rpc(name, given, { ...options, idem: options.id, deadlineMs: 15_000 })).rejects.toMatchObject(refusal)
+        throw new NetError('deadline_exceeded')
+      })
+      const slow = clientWith(() => ({ rpc: send }))
+      await expect(slow.callBot(t.node, method, params, { write: true })).rejects.toMatchObject(refusal)
+      expect(send).toHaveBeenCalledTimes(1)
+      expect(bots.service.fileAccessGet(bot.id).setting.revision).toBe(0)
+    } finally {
+      await t.owner.net.request('bridge.policy', { node: t.callerNode, bots: 'use' })
+    }
+  }, 60_000)
+
+  // #2746: a create the bot's computer refused for its model before it made anything is certain, on its first answer,
+  // its kept result, a late reply and through the router; anything else thrown there stays an unknown outcome.
+  it('keeps a bot create refused for its model a certain refusal, also when asked again, and leaves any other failure unknown', async () => {
+    const bots = t.owner.personalBots!
+    await t.owner.net.request('bridge.policy', { node: t.callerNode, bots: 'full' })
+    const gone = { instanceId: 'gone', model: 'gone' }
+    const params = (clientRequestId: string) => ({ look: { colour: 'teal', accessory: 'cap' }, description: 'Fixture', clientRequestId, slots: { talk: gone, light: gone, medium: gone, hard: gone } })
+    const session = t.caller.net.session(t.node)
+    const refusal = { code: 'conflict', details: { reason: 'model_unavailable' } }
+    const made = () => bots.service.list().bots.length
+    const before = made()
+    try {
+      // The first answer, then the same request's kept result.
+      const id = newId('rpc')
+      await expect(session.rpc('bots.create', params('refused-first'), { id, idem: id, deadlineMs: 15_000 })).rejects.toMatchObject(refusal)
+      await expect(session.rpcResult(id, { deadlineMs: 15_000 })).rejects.toMatchObject(refusal)
+      // A reply that came after the caller's wait ran out: the result asked for is the kept refusal.
+      const send = vi.fn(async (name: string, given: unknown, options: { id: RpcId }) => {
+        await expect(session.rpc(name, given, { ...options, idem: options.id, deadlineMs: 15_000 })).rejects.toMatchObject(refusal)
+        throw new NetError('deadline_exceeded')
+      })
+      await expect(clientWith(() => ({ rpc: send })).callBot(t.node, 'bots.create', params('refused-late'), { write: true })).rejects.toMatchObject(refusal)
+      expect(send).toHaveBeenCalledTimes(1)
+      // As a window asks, through the router: the window's own code and words, the same for a repeat of its request.
+      for (let ask = 0; ask < 2; ask += 1)
+        expect(await t.refused(t.dispatch('bots.create', { ...params('refused-window'), node: t.node }))).toMatchObject({ code: 'model_unavailable', message: MODEL_UNAVAILABLE_TEXT })
+      expect(made()).toBe(before)
+      // Anything else thrown once the call is taken, even a plain engine error with the same code, stays unknown.
+      const failing = vi.spyOn(bots.service, 'create').mockRejectedValueOnce(new BotEngineError('model_unavailable', MODEL_UNAVAILABLE_TEXT))
+      try {
+        const other = newId('rpc')
+        await expect(session.rpc('bots.create', params('failed-later'), { id: other, idem: other, deadlineMs: 15_000 })).rejects.toMatchObject({ code: 'outcome_uncertain' })
+        await expect(session.rpcResult(other, { deadlineMs: 15_000 })).rejects.toMatchObject({ code: 'outcome_uncertain' })
+        expect(failing).toHaveBeenCalledTimes(1)
+      } finally {
+        failing.mockRestore()
+      }
+    } finally {
+      await t.owner.net.request('bridge.policy', { node: t.callerNode, bots: 'use' })
+    }
   }, 60_000)
 
   it('gives its big-read slot back when its window goes, so stuck reads do not block the next', async () => {
@@ -661,7 +957,8 @@ describe('a call that takes too long', () => {
       )
       await new Promise((resolve) => setTimeout(resolve, 300))
       windows[2].abort()
-      expect((await calls[2]).code).toBe('deadline_exceeded')
+      // It gave up waiting for one of this computer's own slots for that computer: busy, not an unanswered call.
+      expect((await calls[2]).code).toBe('rate_limited')
       windows[0].abort()
       windows[1].abort()
       await Promise.all(calls.slice(0, 2))
@@ -695,3 +992,148 @@ describe('a reply that is lost', () => {
   }, 120_000)
 })
 
+describe('a large image sent with a message', () => {
+  const image = { name: 'shot.png', mimeType: 'image/png', data: pngBuffer(150 * 1024, 9).toString('base64') }
+
+  it('goes up a part at a time; a part refused on the way or whose reply is lost is sent again, and the message goes through', async () => {
+    const thread = t.thread()
+    const send = vi.spyOn(t.owner.orchestrator, 'send').mockResolvedValue({ accepted: true } as never)
+    const methods: string[] = []
+    let refused = false
+    let dropped = false
+    const lossy = clientWith((real) => ({
+      rpc: async (method: string, params: unknown, options: unknown) => {
+        methods.push(method)
+        const offset = (params as { offset?: number }).offset ?? 0
+        if (method === 'routed.stage.part' && offset === 0 && !refused) {
+          // Refused before it reached the owner; the link stays up.
+          refused = true
+          throw new NetError('peer_offline')
+        }
+        const answer = await real.rpc(method, params, options)
+        if (method === 'routed.stage.part' && offset > 0 && !dropped) {
+          // The owner took the part; the link goes before its reply is read.
+          dropped = true
+          ;(real as unknown as { close(code: string): void }).close('peer_offline')
+          throw new NetError('peer_offline')
+        }
+        return answer
+      }
+    }))
+    await withClient(lossy, () =>
+      t.dispatch('orchestrator.send', { threadId: t.qualified(thread.id), content: 'look', images: [image], requestId: 'img-parts' })
+    )
+    expect(refused && dropped).toBe(true)
+    expect(methods).not.toContain('bridge.artifacts.open')
+    expect(send).toHaveBeenCalledTimes(1)
+    expect((send.mock.calls[0][0] as { images: unknown[] }).images).toEqual([image])
+    send.mockRestore()
+  }, 120_000)
+
+  it('goes up whole to a computer from before parts, and once more when the link drops on the way', async () => {
+    const thread = t.thread()
+    const send = vi.spyOn(t.owner.orchestrator, 'send').mockResolvedValue({ accepted: true } as never)
+    let opened = 0
+    const older = clientWith((real) => ({
+      rpc: async (method: string, params: unknown, options: unknown) => {
+        const answer = await real.rpc(method, params, options)
+        if (method === 'net.info') {
+          const info = answer as { routed: Record<string, number> }
+          const { 'stage.open': _open, 'stage.part': _parts, ...routed } = info.routed
+          return { ...info, routed }
+        }
+        if (method === 'bridge.artifacts.open' && ++opened === 1) {
+          ;(real as unknown as { close(code: string): void }).close('peer_offline')
+          throw new NetError('peer_offline')
+        }
+        return answer
+      }
+    }))
+    await withClient(older, () =>
+      t.dispatch('orchestrator.send', { threadId: t.qualified(thread.id), content: 'look', images: [image], requestId: 'img-whole' })
+    )
+    expect(opened).toBe(2)
+    expect((send.mock.calls[0][0] as { images: unknown[] }).images).toEqual([image])
+    send.mockRestore()
+  }, 120_000)
+})
+
+
+describe("a person's Steer that goes with the message", () => {
+  /** A client that sees the owner's `orchestrator.send` at `version`, and the routed sends it makes, in order. */
+  const reporting = (version: number, sends: Array<Record<string, unknown>>) =>
+    clientWith((real) => ({
+      rpc: async (method: string, params: unknown, options: unknown) => {
+        if (method === 'routed.orchestrator.send') sends.push(params as Record<string, unknown>)
+        const answer = await real.rpc(method, params, options)
+        if (method !== 'net.info') return answer
+        const info = answer as { routed: Record<string, number> }
+        return { ...info, routed: { ...info.routed, 'orchestrator.send': version } }
+      }
+    }))
+  const queuedReply = (threadId: string, content: string) =>
+    ({ accepted: true, queued: true, queueItem: { id: `item-${content}`, threadId, content, state: 'pending', intent: 'normal', enqueuedAt: new Date().toISOString(), order: 0 } })
+
+  it('reaches an owner that takes it with the message, and a run of another thread is refused there', async () => {
+    const thread = t.thread()
+    const id = t.qualified(thread.id)
+    const send = vi.spyOn(t.owner.orchestrator, 'send').mockResolvedValue({ accepted: true, steerApplied: true } as never)
+    try {
+      await t.dispatch('orchestrator.send', { threadId: id, content: 'Look at this', requestId: 'steer-new-1', steer: true, spoken: true })
+      expect(send).toHaveBeenCalledOnce()
+      expect(send.mock.calls[0]![0]).toMatchObject({ spoken: true })
+      expect(send.mock.calls[0]![2]).toMatchObject({ steer: true })
+      // A run id the thread does not own never reaches the send.
+      expect(await t.refused(t.dispatch('orchestrator.send', { threadId: id, content: 'Elsewhere', requestId: 'steer-new-2', steer: true, steerRunId: 'run:thread:other:ordinal:1' }))).toBeDefined()
+      expect(send).toHaveBeenCalledOnce()
+    } finally {
+      send.mockRestore()
+    }
+  }, 60_000)
+
+  it.each([
+    ['sent now', () => ({ ok: true }), { steerApplied: true }],
+    ['refused', () => ({ ok: false }), { steerRefused: expect.any(String) }]
+  ] as const)('goes to an older owner as the message, then Send now: %s, and says which', async (_label, promote, outcome) => {
+    const thread = t.thread()
+    const id = t.qualified(thread.id)
+    const sends: Array<Record<string, unknown>> = []
+    const send = vi.spyOn(t.owner.orchestrator, 'send').mockResolvedValue(queuedReply(thread.id, 'Look') as never)
+    const now = vi.spyOn(t.owner.orchestrator, 'promoteQueueItem').mockImplementation(promote as never)
+    try {
+      await withClient(reporting(12, sends), async () => {
+        const answer = await t.dispatch('orchestrator.send', { threadId: id, content: 'Look', requestId: `steer-old-${_label}`, steer: true, spoken: true })
+        expect(answer).toMatchObject({ queued: true, queueItem: { id: 'item-Look' }, ...outcome })
+      })
+      expect(JSON.stringify(sends[0])).not.toMatch(/"steer"|"spoken"/)
+      expect(send.mock.calls[0]![2]).not.toHaveProperty('steer')
+      expect(now).toHaveBeenCalledWith(thread.id, 'item-Look', expect.anything())
+    } finally {
+      send.mockRestore()
+      now.mockRestore()
+    }
+  }, 60_000)
+
+  it('keeps its place among the thread\'s sends to an older owner', async () => {
+    const thread = t.thread()
+    const id = t.qualified(thread.id)
+    const sends: Array<Record<string, unknown>> = []
+    const order: string[] = []
+    const send = vi.spyOn(t.owner.orchestrator, 'send').mockImplementation(async (input: unknown) => {
+      const content = typeof input === 'string' ? input : (input as { content: string }).content
+      order.push(content)
+      return { accepted: true } as never
+    })
+    try {
+      await withClient(reporting(12, sends), async () => {
+        await Promise.all([
+          t.dispatch('orchestrator.send', { threadId: id, content: 'First, with Steer', requestId: 'order-1', steer: true }),
+          t.dispatch('orchestrator.send', { threadId: id, content: 'Second', requestId: 'order-2' })
+        ])
+      })
+      expect(order).toEqual(['First, with Steer', 'Second'])
+    } finally {
+      send.mockRestore()
+    }
+  }, 60_000)
+})

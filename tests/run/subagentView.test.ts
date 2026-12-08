@@ -9,11 +9,13 @@ import { delegationFixture, type DelegationFixture } from './delegationFixture'
 describe('subagent status model (plan §3.3)', () => {
   let f: DelegationFixture | undefined
   const pending = new Set<string>()
+  const wakes = new Set<string>()
   const names = new Map<string, string>()
   afterEach(() => {
     f?.dispose()
     f = undefined
     pending.clear()
+    wakes.clear()
     names.clear()
   })
 
@@ -24,7 +26,8 @@ describe('subagent status model (plan §3.3)', () => {
         inbox: f!.engine.inbox,
         store: f!.store,
         thread: (id) => (names.has(id) ? { name: names.get(id)! } : { name: id }),
-        hasPendingQuestion: (id) => pending.has(id)
+        hasPendingQuestion: (id) => pending.has(id),
+        hasWake: (id) => wakes.has(id)
       },
       parent
     )
@@ -93,6 +96,27 @@ describe('subagent status model (plan §3.3)', () => {
       f!.engine.acknowledgeDelegation(child.delegationId)
       expect(only()).toMatchObject({ state: 'done', unread: false })
       expect(only().tasks[0].outcome).toBe('done')
+    })
+
+    it('a done child with a wake-up still to come waits instead of finishing, but is not working', async () => {
+      const { child } = await started()
+      f!.finish(child.childRunId)
+      wakes.add('child-1')
+      expect(only()).toMatchObject({ activity: 'idle', state: 'waiting', wakeSet: true, waitingOn: [] })
+      expect(only().tasks[0].outcome).toBe('done')
+      expect(isRunningSubagent(only())).toBe(true)
+      expect(isWorkingSubagent(only())).toBe(false)
+      wakes.delete('child-1')
+      expect(only()).toMatchObject({ state: 'done' })
+      expect(only().wakeSet).toBeUndefined()
+    })
+
+    it('a wake-up does not hide a failed task', async () => {
+      const { child } = await started()
+      running(child.childRunId)
+      f!.engine.markTerminal(child.childRunId, 'failed')
+      wakes.add('child-1')
+      expect(only()).toMatchObject({ state: 'failed' })
     })
 
     it.each([

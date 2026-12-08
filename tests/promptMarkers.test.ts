@@ -12,7 +12,7 @@ it('tracks every visible mounted prompt, recycles safely, and expands only aroun
   let exited: Promise<number | null> | undefined
   try {
     // The chat Markdown pulls in KaTeX lazily; esbuild bundles its stylesheet and needs loaders for the fonts it references.
-    await build({ entryPoints: [resolve('tests/fixtures/prompt-markers/entry.tsx')], outfile: join(directory, 'entry.js'), bundle: true, platform: 'browser', format: 'iife', jsx: 'automatic', loader: { '.svg': 'dataurl', '.png': 'dataurl', '.webp': 'dataurl', '.woff': 'dataurl', '.woff2': 'dataurl', '.ttf': 'dataurl' }, define: { 'process.env.NODE_ENV': '"development"' } })
+    await build({ entryPoints: [resolve('tests/fixtures/prompt-markers/entry.tsx')], outfile: join(directory, 'entry.js'), bundle: true, platform: 'browser', format: 'iife', jsx: 'automatic', loader: { '.svg': 'dataurl', '.png': 'dataurl', '.jpg': 'dataurl', '.webp': 'dataurl', '.woff': 'dataurl', '.woff2': 'dataurl', '.ttf': 'dataurl' }, define: { 'process.env.NODE_ENV': '"development"' } })
     await build({ entryPoints: [resolve('tests/fixtures/prompt-markers/main.ts')], outfile: join(directory, 'main.mjs'), bundle: true, platform: 'node', format: 'esm', external: ['electron'] })
     const env: NodeJS.ProcessEnv = { ...process.env, MOUSSE_PROMPT_MARKERS_DIRECTORY: directory }
     delete env.ELECTRON_RUN_AS_NODE
@@ -27,6 +27,7 @@ it('tracks every visible mounted prompt, recycles safely, and expands only aroun
       initial: Tick[]; hovered: Tick[]; settled: Tick[]; scrolled: Tick[]; virtualized: Tick[]; recycled: Tick[]; focused: Tick[];
       focusedAfterLeave: boolean; click: { count: number; scrollTop: number; transition: string };
       cachedClick: { count: number; scrollTop: number };
+      steer: { label: string; nextLabel: string; card: string[]; ticks: Tick[]; scrollTop: number };
       bounded: { rail: number; viewport: number; scrollHeight: number; textLeft: number; railRight: number }; rendererErrors: string[];
     }
     expect(result.rendererErrors).toEqual([])
@@ -44,6 +45,14 @@ it('tracks every visible mounted prompt, recycles safely, and expands only aroun
     expect(result.focusedAfterLeave).toBe(true)
     expect(result.click).toEqual({ count: 1, scrollTop: 224, transition: '0s' })
     expect(result.cachedClick).toEqual({ count: 2, scrollTop: 224 })
+    // A steered message has its own tick, shorter than a prompt's; its card is the message with no reply, and the
+    // prompts after it keep their numbers. Its tick lands on it.
+    expect(result.steer.ticks.map(tick => tick.id)).toEqual(['one', 'steer-a', 'two'])
+    expect(result.steer.ticks.find(tick => tick.id === 'steer-a')!.width).toBeLessThan(result.steer.ticks.find(tick => tick.id === 'one')!.width)
+    expect(result.steer.card).toEqual(['STRONG:Prompt steer-a'])
+    expect(result.steer.label).toBe('Jump to steered message: Prompt steer-a')
+    expect(result.steer.nextLabel).toBe('Jump to prompt 2: Prompt two')
+    expect(result.steer.scrollTop).toBe(64)
     expect(result.bounded.rail).toBeLessThan(result.bounded.viewport)
     expect(result.bounded.scrollHeight).toBeGreaterThan(result.bounded.rail)
     // The rail sits beside the transcript's text, never under it.

@@ -13,6 +13,8 @@ it.each<BotWakeFired>([
   { kind: 'watcher', title: 'build', how: 'exit', exitCode: 0, tail: 'quartz output' },
   { kind: 'watcher', title: 'build', how: 'match', line: 'quartz match', tail: '' },
   { kind: 'watcher', title: 'build', how: 'failed', message: 'quartz failure', tail: '' },
+  // A background command's title is the bot's own text too (and how a stricter sandbox stopped it).
+  { kind: 'watcher', title: 'quartz title', how: 'revoked', tail: '' },
   { kind: 'pr', repo: 'a/b', number: 1, state: 'merged', title: 'quartz title' },
   { kind: 'pr', repo: 'a/b', number: 1, state: 'checks', passed: 1, failed: 1, failedNames: ['quartz check'] },
   { kind: 'pr', repo: 'a/b', number: 1, state: 'checks', passed: 1, failed: 0, failedNames: [], waiting: 1, waitingNames: ['quartz approval'] },
@@ -27,7 +29,8 @@ it.each<BotWakeFired>([
   const rows = fx.store.journal('ada')
   const outside = rows.filter((r) => r.text.includes('quartz'))
   expect(outside).toHaveLength(1)
-  expect(outside[0]).toMatchObject({ external: true, who: 'tool', sourceKey: 'frame:act:0' })
+  // Which frame: the background command's title is one of its own ahead of its output.
+  expect(outside[0]).toMatchObject({ external: true, who: 'tool', sourceKey: expect.stringMatching(/^frame:act:\d+$/) })
   expect(rows.find((r) => r.kind === 'notice')?.text).not.toContain('quartz')
   expect(fx.store.search('ada', { query: 'quartz' })).toMatchObject([{ who: 'tool', kind: 'tool_result' }])
   expect(fx.store.read('ada', { ref: `j${outside[0]!.seq}`, before: 0, after: 0 })).toMatchObject({ rows: [{ who: 'tool', kind: 'tool_result' }] })

@@ -1,9 +1,9 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useContext, useEffect, useState, type ReactNode } from 'react'
 import type { InstanceSnapshot } from '../../../shared/harness/status'
 import type { RegistryAgentView, RemoveInstallResult } from '../../../shared/harness/types'
-import { Trash2 } from '../../lib/icons'
-import { ProviderIcon } from '../../lib/providerIcons'
-import { Modal } from '../ui/Modal'
+import { ProviderIcon, registerProviderIcons } from '../../lib/providerIcons'
+import { ProvidersComputerContext, providersApi } from '../../lib/providersComputer'
+import { showToast } from '../ui/Toast'
 import { SettingsRow } from '../settings/SettingsRow'
 import type { InstanceActions } from './CliSections'
 import { errorText, useAsyncAction } from './parts'
@@ -23,40 +23,52 @@ import {
 
 /**
  * ACP agents Mousse installs from the registry: the Add dialog's searchable list and its confirm
- * panel, and the editor's source, update, downloaded files and remove rows. Icons are the generic
- * ACP logo; nothing is loaded from the registry's own icon URLs.
+ * panel, and the editor's source, update and downloaded files rows. Each agent shows its
+ * own logo: the one Mousse ships for known brands, else the registry's icon as the daemon cleaned
+ * and cached it (a `data:` URL). The renderer never loads an icon from the registry itself.
  */
 
-type UsedBy = Extract<RemoveInstallResult, { removed: false }>['usedBy']
-
 const SEARCH_DEBOUNCE_MS = 250
+/** While icons are still arriving, the list asks again this often, at most `ICON_ROUNDS` times. */
+const ICON_RECHECK_MS = 800
+const ICON_ROUNDS = 12
 
-/** The registry's agents for `query`, debounced; a failed load keeps its error until retried. */
+/**
+ * The registry's agents for `query`, debounced; a failed load keeps its error until retried. The
+ * search answers with the icons already cached; while some are still on their way, it is asked
+ * again until they arrive, and every icon found is registered so the agent shows it everywhere.
+ */
 function useRegistrySearch(query: string) {
+  const { node } = useContext(ProvidersComputerContext)
   const [agents, setAgents] = useState<RegistryAgentView[] | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [attempt, setAttempt] = useState(0)
   useEffect(() => {
     let cancelled = false
-    const timer = setTimeout(() => {
-      window.mousse.providers.registry.search(query.trim()).then(
+    let timer: ReturnType<typeof setTimeout>
+    const search = (round: number) => {
+      providersApi(node).registry.search(query.trim()).then(
         (found) => {
           if (cancelled) return
+          registerProviderIcons(found)
           setAgents(found)
           setError(null)
+          if (round < ICON_ROUNDS && found.some((agent) => agent.iconPending)) timer = setTimeout(() => search(round + 1), ICON_RECHECK_MS)
         },
         (failure: unknown) => {
-          if (cancelled) return
+          // A later round that fails keeps the list already shown.
+          if (cancelled || round > 0) return
           setAgents(null)
           setError(errorText(failure))
         }
       )
-    }, SEARCH_DEBOUNCE_MS)
+    }
+    timer = setTimeout(() => search(0), SEARCH_DEBOUNCE_MS)
     return () => {
       cancelled = true
       clearTimeout(timer)
     }
-  }, [query, attempt])
+  }, [query, attempt, node])
   const retry = () => {
     setError(null)
     setAttempt((value) => value + 1)
@@ -66,14 +78,12 @@ function useRegistrySearch(query: string) {
 
 /** The Add dialog's last step: search the registry, then pick an agent. */
 export function RegistryAgentList({
-  iconId,
   query,
   onQuery,
   selectedId,
   disabled,
   onSelect
 }: {
-  iconId: string
   query: string
   onQuery: (query: string) => void
   selectedId: string | null
@@ -104,22 +114,20 @@ export function RegistryAgentList({
       ) : agents.length === 0 ? (
         <p className="settings-muted prov-empty">{query.trim() ? 'No matches' : 'The registry lists no agents for this computer'}</p>
       ) : (
-        <RegistryAgentRows agents={agents} iconId={iconId} selectedId={selectedId} disabled={disabled} onSelect={onSelect} />
+        <RegistryAgentRows agents={agents} selectedId={selectedId} disabled={disabled} onSelect={onSelect} />
       )}
     </>
   )
 }
 
-/** One row per agent: name and version, then licence, how it is fetched and the checksum label. */
+/** One row per agent: its logo, name and version, then licence, how it is fetched and the checksum label. */
 export function RegistryAgentRows({
   agents,
-  iconId,
   selectedId,
   disabled,
   onSelect
 }: {
   agents: readonly RegistryAgentView[]
-  iconId: string
   selectedId: string | null
   disabled: boolean
   onSelect: (agent: RegistryAgentView) => void
@@ -139,7 +147,7 @@ export function RegistryAgentRows({
             disabled={disabled || Boolean(agent.unsupported)}
             onClick={() => onSelect(agent)}
           >
-            <ProviderIcon providerId={iconId} size={16} />
+            <ProviderIcon providerId={agent.id} icon={agent} size={16} />
             <span className="prov-registry-text">
               <span className="prov-registry-title">
                 <span className="prov-choice-label">{agent.name}</span>
@@ -263,13 +271,14 @@ export function RegistrySourceRow({
   const [accepted, setAccepted] = useState(false)
   const { busy, error, run } = useAsyncAction()
   const { agentId, version } = source
+  const { node } = useContext(ProvidersComputerContext)
   useEffect(() => {
     let cancelled = false
     setUpdate(undefined)
     setConfirming(false)
     // A failed lookup only means no update is offered; the entry itself is fine.
-    window.mousse.providers.registry
-      .search(agentId)
+    providersApi(node)
+      .registry.search(agentId)
       .then((agents) => {
         if (!cancelled) setUpdate(registryUpdateOf({ agentId, version }, agents))
       })
@@ -277,7 +286,7 @@ export function RegistrySourceRow({
     return () => {
       cancelled = true
     }
-  }, [agentId, version])
+  }, [agentId, version, node])
 
   const installing = snapshot.install.state === 'installing'
   const target = update ? (formatVersion(update.version) ?? update.version) : undefined
@@ -336,20 +345,9 @@ export function RegistrySourceRow({
   )
 }
 
-/** Lists the profiles whose entries still use the files. */
-function UsedByList({ usedBy }: { usedBy: UsedBy }) {
-  return (
-    <ul className="prov-used-by">
-      {usedBy.map((entry) => (
-        <li key={entry.profileId}>{usedByLabel(entry)}</li>
-      ))}
-    </ul>
-  )
-}
-
 /**
- * "Delete downloaded files (N MB)". Other entries using the same files (in any profile) block it; the
- * confirm lists them and "Delete anyway" deletes the files regardless.
+ * "Delete downloaded files (N MB)" deletes them in one click. When other entries (in any profile) use
+ * the same files, they are deleted anyway and a toast names the profiles whose entries need reinstalling.
  */
 export function DownloadedFilesRow({
   snapshot,
@@ -360,130 +358,29 @@ export function DownloadedFilesRow({
   bytes: number
   onRemoveInstall: (force: boolean) => Promise<RemoveInstallResult>
 }) {
-  const [usedBy, setUsedBy] = useState<UsedBy | null>(null)
   const { busy, error, run } = useAsyncAction()
   const size = formatMegabytes(bytes)
-  const remove = (force: boolean) =>
-    void run(force ? 'force' : 'delete', async () => {
-      const result = await onRemoveInstall(force)
-      setUsedBy(result.removed ? null : result.usedBy)
+  const remove = () =>
+    void run('delete', async () => {
+      const result = await onRemoveInstall(false)
+      if (result.removed) return
+      await onRemoveInstall(true)
+      showToast({ message: `Reinstall ${snapshot.displayName} in ${result.usedBy.map(usedByLabel).join(', ')}` })
     })
   return (
-    <>
-      <SettingsRow
-        title="Downloaded files"
-        description={error && !usedBy ? <span className="prov-error">{error}</span> : `${size} on this computer. Install downloads them again.`}
-        control={
-          <button type="button" className="settings-btn" disabled={busy !== null || snapshot.install.state === 'installing'} onClick={() => remove(false)}>
-            {busy === 'delete' ? 'Deleting…' : `Delete downloaded files (${size})`}
-          </button>
-        }
-      />
-      {usedBy && (
-        <Modal
-          open
-          title="Delete downloaded files?"
-          onClose={() => setUsedBy(null)}
-          footer={
-            <>
-              <button type="button" className="btn" disabled={busy !== null} onClick={() => setUsedBy(null)}>
-                Cancel
-              </button>
-              <button type="button" className="btn prov-btn-danger" disabled={busy !== null} onClick={() => remove(true)}>
-                {busy === 'force' ? 'Deleting…' : 'Delete anyway'}
-              </button>
-            </>
-          }
-        >
-          <div className="prov-wizard-panel">
-            {error && <p className="prov-error">{error}</p>}
-            <p>Other entries use the files of {snapshot.displayName}, in these profiles:</p>
-            <UsedByList usedBy={usedBy} />
-            <p className="settings-muted">Those entries stop working until they install it again.</p>
-          </div>
-        </Modal>
-      )}
-    </>
+    <SettingsRow
+      title="Downloaded files"
+      description={error ? <span className="prov-error">{error}</span> : `${size} on this computer. Install downloads them again.`}
+      control={
+        <button type="button" className="settings-btn" disabled={busy !== null || snapshot.install.state === 'installing'} onClick={remove}>
+          {busy === 'delete' ? 'Deleting…' : `Delete downloaded files (${size})`}
+        </button>
+      }
+    />
   )
 }
 
 export interface RemoveOptions {
   /** Delete the files Mousse downloaded for the entry before removing it. */
   deleteFiles: boolean
-}
-
-/** The trash button of an entry with downloaded files: removing asks whether to delete them too. */
-export function RemoveWithFilesButton({
-  snapshot,
-  bytes,
-  label,
-  onRemove
-}: {
-  snapshot: InstanceSnapshot
-  bytes: number
-  label: string
-  onRemove: (options: RemoveOptions) => Promise<void>
-}) {
-  const [open, setOpen] = useState(false)
-  return (
-    <>
-      <button type="button" className="settings-icon-btn danger" title={label} aria-label={label} onClick={() => setOpen(true)}>
-        <Trash2 size={14} />
-      </button>
-      {open && <RemoveProviderDialog snapshot={snapshot} bytes={bytes} onRemove={onRemove} onClose={() => setOpen(false)} />}
-    </>
-  )
-}
-
-export function RemoveProviderDialog({
-  snapshot,
-  bytes,
-  onRemove,
-  onClose
-}: {
-  snapshot: InstanceSnapshot
-  bytes: number
-  onRemove: (options: RemoveOptions) => Promise<void>
-  onClose: () => void
-}) {
-  const [deleteFiles, setDeleteFiles] = useState(false)
-  const { busy, error, run } = useAsyncAction()
-  const mounted = useRef(true)
-  useEffect(() => () => {
-    mounted.current = false
-  }, [])
-  const confirm = () =>
-    void run('remove', async () => {
-      await onRemove({ deleteFiles })
-      // Removing unmounts the editor; close only if this dialog is still there.
-      if (mounted.current) onClose()
-    })
-  return (
-    <Modal
-      open
-      title={`Remove ${snapshot.displayName}`}
-      onClose={onClose}
-      footer={
-        <>
-          <button type="button" className="btn" disabled={busy !== null} onClick={onClose}>
-            Cancel
-          </button>
-          <button type="button" className="btn prov-btn-danger" disabled={busy !== null} onClick={confirm}>
-            {busy ? 'Removing…' : 'Remove'}
-          </button>
-        </>
-      }
-    >
-      <div className="prov-wizard-panel">
-        {error && <p className="prov-error">{error}</p>}
-        <p>Mousse deletes this provider. Add it again any time.</p>
-        <ConsentCheck
-          checked={deleteFiles}
-          disabled={busy !== null}
-          label={`Delete downloaded files (${formatMegabytes(bytes)})`}
-          onChange={setDeleteFiles}
-        />
-      </div>
-    </Modal>
-  )
 }

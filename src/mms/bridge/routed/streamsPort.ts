@@ -1,33 +1,38 @@
 import { privateRecordSubject, type PrivateSpec } from '../remote/privateStreams'
 import type { ThreadStreamAdapter } from '../remote/ThreadStreamAdapter'
-import type { RoutedStreamsPort } from './OwnerRoutes'
+import type { RoutedStreamRequest, RoutedStreamsPort } from './OwnerRoutes'
+import { botTerminalOwner } from '../../../shared/bots/personal/terminal'
+
+/** A stream's subject: the thread, or a terminal as `<owner>:<ptyId>` (its thread, or its bot's `botTerminalOwner`). */
+function subjectOf(request: RoutedStreamRequest): string {
+  if (request.kind === 'thread') return request.threadId!
+  if (request.kind !== 'terminal') return ''
+  const owner = request.botId !== undefined ? botTerminalOwner(request.botId) : request.threadId
+  return `${owner}:${request.ptyId}`
+}
 
 /**
  * The private streams of the thread display adapter, as the routed API opens them. A stream is bound
  * to the computer that asked, so the request names only what it is about (a thread, a terminal).
  */
 export function routedStreamsPort(
-  threads: Pick<ThreadStreamAdapter, 'openPrivate' | 'privateHead' | 'closePrivate'> & {
+  threads: Pick<ThreadStreamAdapter, 'openPrivateWarm' | 'privateHead' | 'closePrivate'> & {
     store: Pick<ThreadStreamAdapter['store'], 'head'>
   }
 ): RoutedStreamsPort {
   return {
-    open: (caller, request) => {
+    open: async (caller, request, stillAllowed) => {
       const spec: PrivateSpec = {
         reader: caller,
         kind: request.kind,
-        subject:
-          request.kind === 'thread'
-            ? request.threadId!
-            : request.kind === 'terminal'
-              ? `${request.threadId}:${request.ptyId}`
-              : ''
+        subject: subjectOf(request)
       }
-      const descriptor = threads.openPrivate(spec)
+      // A thread not open yet reads its transcript off the event loop first; the caller's checks run again after.
+      const descriptor = await threads.openPrivateWarm(spec, stillAllowed)
       return {
         descriptor,
         head: threads.store.head(descriptor.id),
-        kind: spec.kind,
+        kind: request.kind,
         subject: privateRecordSubject(spec)
       }
     },
@@ -35,12 +40,7 @@ export function routedStreamsPort(
       threads.closePrivate({
         reader: caller,
         kind: request.kind,
-        subject:
-          request.kind === 'thread'
-            ? request.threadId
-            : request.kind === 'terminal'
-              ? `${request.threadId}:${request.ptyId}`
-              : ''
+        subject: subjectOf(request)
       })
     },
     head: (caller, threadId) => threads.privateHead(caller, threadId)

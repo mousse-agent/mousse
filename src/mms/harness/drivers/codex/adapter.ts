@@ -4,10 +4,13 @@ import {
   CodexTurnFailure,
   type CodexChatInput,
   type CodexChatResult,
-  type CodexProviderService
+  type CodexProviderService,
+  type CodexTurnUsage
 } from '../../vendors/codex/CodexProviderService'
 import { codexErrorKind } from '../../vendors/codex/protocol'
-import type { ChildPreflightContext, SubagentRefusal } from '../../../run/policy/featureGates'
+import { readOnlyCodexMcpNotice, readOnlyCodexMcpOff } from '../../vendors/codex/botApprovals'
+import type { CodexSandboxProgram } from '../../vendors/codex/botSandbox'
+import type { ChildPreflight, ChildPreflightContext } from '../../../run/policy/featureGates'
 import type { ProviderRef } from '../../../run/types'
 import type {
   AdapterHost,
@@ -19,16 +22,27 @@ import type {
   TurnResult,
   TurnSink
 } from '../../adapter'
-import { providerStatusError, readProviderStatus, readUsageLimit } from '../../../orchestrator/providerErrors'
+import { isAuthUnavailableText, isCapacityLimitText, providerStatusError, readProviderStatus, readUsageLimit } from '../../../orchestrator/providerErrors'
 import { isMousseServerTool } from '../../../run/mcp/attachment'
-import { promptStreams, runtimeToolEvent } from '../../../run/transcript/promptRuntime'
+import { createRuntimeToolMapper, promptStreams } from '../../../run/transcript/promptRuntime'
 import { retryContextOverflowOnce } from '../../../run/transcript/retryContextOverflow'
+
+/** A Codex run's usage as the turn sink takes it: its tokens, and the requests it made when it made any. */
+function sinkUsage(usage: CodexTurnUsage): Parameters<TurnSink['usage']>[0] {
+  return {
+    input: usage.input,
+    output: usage.output,
+    cacheRead: usage.cacheRead,
+    cacheWrite: usage.cacheWrite,
+    ...(usage.requests ? { requests: usage.requests } : {})
+  }
+}
 
 /** The slice of the provider service a turn drives. */
 export type CodexClient = Pick<
   CodexProviderService,
   'chat' | 'commitConversation' | 'standaloneWorkspace' | 'configured' | 'interrupt' | 'userSetup'
-> & Partial<Pick<CodexProviderService, 'commitInterrupted' | 'stopThread' | 'stopHelper'>>
+> & Partial<Pick<CodexProviderService, 'commitInterrupted' | 'failedThreadKept' | 'stopThread' | 'stopThreadHelpers' | 'stopHelper' | 'botSandboxProgram'>>
 
 /** How Codex 0.162.1 begins the message of a turn its `auth.command` failed (wire test). */
 const TOKEN_COMMAND_FAILED = 'provider auth command '
@@ -64,6 +78,17 @@ export function codexHarnessError(error: unknown, instanceId?: string): unknown 
     return fail('auth_expired', 'Mousse could not give Codex a ChatGPT token. Sign in again in Settings → Providers.')
   if (kind === 'unauthorized' || status === 401)
     return fail('auth_expired', 'ChatGPT did not accept this sign-in. Sign in again in Settings → Providers.')
+  // Capacity refusals ("Codex is at capacity, please try again later") are not personal ChatGPT plan limits.
+  if (isCapacityLimitText(error.message, error.additionalDetails)) {
+    const raw = isCapacityLimitText(error.message) ? error.message : (error.additionalDetails ?? error.message)
+    const read = readProviderStatus(raw)
+    return providerStatusError(status ?? read?.status, read?.body ?? raw, {
+      provider: 'codex',
+      code: 'provider_rate_limited',
+      errorInfo: { category: 'unavailable', retryable: false },
+      cause: error
+    })
+  }
   if (kind === 'usageLimitExceeded' || status === 429) return codexUsageLimitHarnessError(instanceId)
   // Any other refusal with a status (a plan that cannot use this, a bad request, an outage): the provider's status
   // and message. A busy server stays one to try again.
@@ -85,12 +110,24 @@ export function codexProviderError(error: CodexTurnFailure): AppError | undefine
   if (kind === 'contextWindowExceeded') return undefined
   const read = readProviderStatus(error.message)
   const status = error.httpStatus ?? read?.status
+  // OpenAI capacity refusals can arrive as an SSE stream disconnect with no HTTP status (`codexErrorInfo: "other"`).
+  if (isCapacityLimitText(error.message, error.additionalDetails)) {
+    const raw = isCapacityLimitText(error.message) ? error.message : (error.additionalDetails ?? error.message)
+    const rawRead = readProviderStatus(raw)
+    return providerStatusError(status ?? rawRead?.status, rawRead?.body ?? raw, {
+      provider: 'codex',
+      code: 'provider_rate_limited',
+      errorInfo: { category: 'unavailable', retryable: false },
+      cause: error
+    })
+  }
   // The request got no answer after Codex's own retries (a refused or dropped connection): what Codex said, as the
   // provider being unreachable.
   if (status === undefined && (kind === 'httpConnectionFailed' || kind === 'responseStreamConnectionFailed' || kind === 'responseStreamDisconnected'))
     return providerStatusError(undefined, error.message, { provider: 'codex', code: 'provider_unavailable', cause: error, errorInfo: { category: 'unavailable', retryable: true } })
   if (status === undefined || status < 400) return undefined
-  const busy = status === 503 || kind === 'serverOverloaded'
+  const authUnavailable = isAuthUnavailableText(error.message, error.additionalDetails)
+  const busy = !authUnavailable && (status === 503 || kind === 'serverOverloaded')
   return providerStatusError(status, read?.body ?? error.message, { provider: 'codex', cause: error, ...(busy ? { errorInfo: { category: 'unavailable', retryable: true } } : {}) })
 }
 
@@ -134,11 +171,20 @@ export class CodexAdapter implements ProviderAdapter {
   readonly driver = 'codex' as const
   readonly capabilities = CODEX_CAPABILITIES
 
-  /** `managed`: a Codex Mousse runs on a Sign in with ChatGPT connection, whose failures map to harness errors. */
+  /**
+   * `managed`: a Codex Mousse runs on a Sign in with ChatGPT connection, whose failures map to harness
+   * errors. A function is asked at each failure: a managed entry on a model route reports its
+   * provider's own error, as the user's Codex does.
+   */
   constructor(
     private readonly service: () => CodexClient | null,
-    private readonly options: { managed?: boolean } = {}
+    private readonly options: { managed?: boolean | (() => boolean) } = {}
   ) {}
+
+  private managedNow(): boolean {
+    const managed = this.options.managed
+    return typeof managed === 'function' ? managed() : managed === true
+  }
 
   /** Codex reports token usage and the model's context window. */
   describe(_model: string): ModelInfo {
@@ -149,6 +195,11 @@ export class CodexAdapter implements ProviderAdapter {
     return this.service()?.configured() ?? false
   }
 
+  /** The Codex a bot's sandbox probe starts for this entry now (`codexBotSandboxSupport`); undefined: none to start. */
+  botSandboxProgram(): CodexSandboxProgram | undefined {
+    return this.service()?.botSandboxProgram?.()
+  }
+
   standaloneWorkspace(threadId: string): string | undefined {
     return this.service()?.standaloneWorkspace(threadId)
   }
@@ -156,19 +207,18 @@ export class CodexAdapter implements ProviderAdapter {
   /**
    * What the user's own Codex setup allows for a child; nothing is changed. Mousse cannot deny a
    * Codex MCP tool call (it answers command, file and permission approvals and elicitations, but a
-   * tool the user's server offers runs under Codex's own rules), so a read-only child is refused
-   * while the config has any enabled MCP server, a Mousse-managed one included, or cannot be read;
-   * any other child still works. Codex's own subagents are left on: see `NativeHelpers`.
+   * tool the user's server offers runs under Codex's own rules), so a read-only child runs with every
+   * MCP server of the user's config switched off for its thread (`codexUserMcpOff`), and the caller is
+   * told which. It is refused only while the config can't be read, or names a server that can't be
+   * switched off; any other child still works. Codex's own subagents are left on: see `NativeHelpers`.
    */
-  async childPreflight(context: ChildPreflightContext): Promise<SubagentRefusal | null> {
+  async childPreflight(context: ChildPreflightContext): Promise<ChildPreflight> {
     const service = this.service()
     if (!service || !context.readOnly) return null
     const { mcpServers } = await service.userSetup(context.cwd)
-    if (mcpServers === null)
-      return { code: 'shared_unsupported_for_provider', message: 'A read-only Codex subagent needs Mousse to read your Codex config, and it could not. Leave readOnly out, or choose another provider or model.' }
-    return mcpServers.length
-      ? { code: 'shared_unsupported_for_provider', message: `A read-only Codex subagent is not possible while your Codex config has MCP servers (${mcpServers.join(', ')}): Mousse cannot stop one of their tools from writing and does not change your Codex config. Leave readOnly out, or choose another provider or model.` }
-      : null
+    if (mcpServers === null || !readOnlyCodexMcpOff(mcpServers))
+      return { code: 'shared_unsupported_for_provider', message: `A read-only Codex subagent needs Mousse to read your Codex config and switch its MCP servers off for it, and it could not${mcpServers?.length ? ` (${mcpServers.join(', ')})` : ''}. Leave readOnly out, or choose another provider or model.` }
+    return mcpServers.length ? { notice: readOnlyCodexMcpNotice(mcpServers) } : null
   }
 
   async startTurn(input: TurnInput, sink: TurnSink, ctl: TurnControl, host: AdapterHost): Promise<TurnResult> {
@@ -180,8 +230,15 @@ export class CodexAdapter implements ProviderAdapter {
     const bot = host.bot
     // A bot's turn works in its files folder: what Codex runs there without asking stays the bot's own.
     const cwd = (bot ? bot.workspace?.files ?? bot.workspace?.scratch : undefined) ?? input.cwd ?? service.standaloneWorkspace(input.threadId)
-    let history = host.context.prepareNativeContext(input.llmProvider, input.model)?.nativeHistory ?? input.nativeHistory
+    // A turn that continues a failed one resumes the Codex thread that failure left, at the history the turn carries now:
+    // nothing is compacted in between, so the thread is the one Codex holds.
+    let history = input.continuesFailedRequest
+      ? input.nativeHistory
+      : host.context.prepareNativeContext(input.llmProvider, input.model)?.nativeHistory ?? input.nativeHistory
+    if (input.continuesFailedRequest) service.commitInterrupted?.(input.threadId, history ?? '')
     const streams = promptStreams(sink)
+    // One per turn: it follows each call by its id, so a computer use call's row stays held on every event.
+    const toolRows = createRuntimeToolMapper({ aborted: () => input.signal.aborted })
     // Output, an accepted steer or a tool makes a replay after context overflow unsafe.
     let progressed = false
     const progress = (): void => {
@@ -194,7 +251,6 @@ export class CodexAdapter implements ProviderAdapter {
     // service adds for rows left open when a turn ends are not proof.
     const mousseCalls = new Map<string, boolean>()
     const chatInput = (): CodexChatInput => ({
-      mode: input.mode === 'plan' ? 'plan' : 'default',
       // A bot's turn runs in Codex's asking mode, and its authority answers every approval.
       permissionMode: bot ? 'ask' : input.permissionMode,
       ...(bot ? { bot } : { child: input.child }),
@@ -214,6 +270,8 @@ export class CodexAdapter implements ProviderAdapter {
       autoCompactTokens: host.context.compactionTokens,
       ...(host.bridge?.permission?.approvals === 'never' ? { approvals: 'never' as const } : {}),
       drainSteer: () => ctl.drainSteer(),
+      // An attempt that failed or was stopped still spent what it used: one retried after a context overflow included.
+      onUnreturnedUsage: (used) => sink.usage(sinkUsage(used)),
       ...(ctl.drainSteerEntry ? { drainSteerEntry: (opts) => ctl.drainSteerEntry!(opts) } : {}),
       // The hold (docs/design/steer-and-interruptions.md §2.5): offered only for a turn on it.
       ...(ctl.peekSteer ? { peekSteer: () => ctl.peekSteer!() } : {}),
@@ -234,16 +292,19 @@ export class CodexAdapter implements ProviderAdapter {
       },
       onText: (text) => {
         progress()
-        // The reply began: the thought before it is done, and one that resumes after it is a new row.
-        streams.thinking.break()
+        // The reply began: the thought before it is done, and one that resumes after it is a new row. Only
+        // visible text does that: a whitespace-only part leaves the thought open.
+        if (streams.text.hasContentDelta(text)) streams.thinking.break()
         streams.text.update(text)
       },
       onThinking: (text) => {
         progress()
         // A thought after text keeps the text above it, as a tool call does.
-        streams.text.break()
+        if (streams.thinking.hasContentDelta(text)) streams.text.break()
         streams.thinking.update(text)
       },
+      onTextSeparator: (atOffset, sep) => streams.text.markSyntheticSeparator(atOffset, sep),
+      onThinkingSeparator: (atOffset, sep) => streams.thinking.markSyntheticSeparator(atOffset, sep),
       onTool: (event) => {
         progress()
         // A thought or a note that came before this call keeps its own row, above it; the next one starts below.
@@ -251,7 +312,7 @@ export class CodexAdapter implements ProviderAdapter {
           streams.thinking.break()
           streams.text.break()
         }
-        sink.tool(runtimeToolEvent(event))
+        sink.tool(toolRows(event))
       },
       onToolNotification: (event) => {
         // Codex names a call of a server Mousse serves `mcp__mousse__<tool>` or `mcp__mousse-relay__<tool>`.
@@ -260,9 +321,9 @@ export class CodexAdapter implements ProviderAdapter {
       },
       onHeartbeat: () => ctl.heartbeat(),
       onLineEdits: (lines) => sink.lineEdits(lines),
-      onRetry: (attempt) => {
+      onRetry: (attempt, detail) => {
         ctl.heartbeat()
-        sink.retry(attempt)
+        sink.retry(attempt, detail)
       },
       onSession: ({ codexThreadId, turnId }) => {
         ctl.heartbeat()
@@ -289,9 +350,12 @@ export class CodexAdapter implements ProviderAdapter {
       // A turn that failed otherwise leaves the record as it was.
       const limited = readUsageLimit(error) !== undefined
       if ((input.signal.aborted || limited) && host.context.nativeHistoryNow) service.commitInterrupted?.(input.threadId, host.context.nativeHistoryNow())
+      // A turn that failed otherwise keeps its Codex thread only for a turn that continues it (`continuesFailedRequest`):
+      // the next turn of the thread still starts a fresh one, as before.
+      else if (!input.signal.aborted && service.failedThreadKept?.(input.threadId)) sink.sessionKept?.()
       // A managed run still reports the failure behind a usage limit to the harness gateway, which maps it itself.
       // The typed limit stays on the mapped error as its cause: that is how the run's pause reads the reset time and window.
-      if (this.options.managed && !input.signal.aborted) {
+      if (this.managedNow() && !input.signal.aborted) {
         // Every limit the service read (`usageLimitExceeded`, `rateLimitExceeded`, a 429, or an old server's text alone)
         // is `rate_limited` here, whatever kind the failure behind it carried.
         if (limited) {
@@ -331,7 +395,7 @@ export class CodexAdapter implements ProviderAdapter {
         ...(result.usage.quota?.length ? { quota: result.usage.quota } : {}),
         ...(result.resumeLost ? { resumeLost: true } : {})
       })
-      sink.usage(usage)
+      sink.usage(sinkUsage(result.usage))
     } else sink.providerMetrics({ realModelName, totalResponseTimeMs, ...(result.resumeLost ? { resumeLost: true } : {}) })
     streams.thinking.complete()
     service.commitConversation(input.threadId, host.context.nativeHistoryAfterTurn(result.text))
@@ -364,6 +428,10 @@ export class CodexAdapter implements ProviderAdapter {
    */
   async stopThread(threadId: string): Promise<'stopped' | 'not_active'> {
     return (await this.service()?.stopThread?.(threadId)) ?? 'not_active'
+  }
+
+  async stopNativeHelpers(threadId: string): Promise<void> {
+    await this.service()?.stopThreadHelpers?.(threadId)
   }
 
   /** Stop of a native helper's mirror thread: Codex interrupts that helper's own turn (CodexProviderService.stopHelper). */

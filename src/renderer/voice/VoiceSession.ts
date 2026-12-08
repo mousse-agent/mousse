@@ -1,0 +1,473 @@
+import { DEFAULT_PILL_SETTINGS, type PillSettings } from '../../shared/pill'
+import { useDictationStore } from '../dictation/dictationStore'
+import { openMicrophone, type Microphone } from '../dictation/microphone'
+import { holdLocalEngine } from '../readAloud/localEngine'
+import { useReadAloudStore } from '../readAloud/readAloudStore'
+import type { AudioLevels } from '../speech/audioLevels'
+import { claimVoiceChatMicrophone, type VoiceChatMicrophone } from '../speech/microphoneClaim'
+import { currentSpeechPreferences, voiceFor } from '../speech/speechPreferences'
+import { speechRoute } from '../speech/speechRoute'
+import { useAppStore } from '../stores/appStore'
+import { ipcErrorMessage, normalizeVoiceError } from '../utils/voiceErrors'
+import { ProcessingCues, type CuePlayback } from './processingCues'
+import { startStreamingSpeaker, type StreamingSpeaker } from './streamingSpeaker'
+import { startVoiceInput, type SpeechEvent, type VoiceInput } from './voiceInput'
+import type { VoiceReply, VoiceTarget } from './voiceTarget'
+
+export type VoiceSessionState = 'starting' | 'listening' | 'hearing' | 'thinking' | 'speaking' | 'muted' | 'ended'
+
+export interface VoiceSessionSnapshot {
+  state: VoiceSessionState
+  partial: string
+  levels: AudioLevels | null
+  error?: string
+}
+
+export interface VoiceSessionOptions {
+  target: VoiceTarget
+  settings?: PillSettings['voice']
+  onChange: (snapshot: VoiceSessionSnapshot) => void
+}
+
+interface Reply {
+  turnId: string
+  rows: Map<string, string>
+  suppressed: boolean
+  speaker?: StreamingSpeaker
+}
+
+/** One voice chat. Its owner calls end on Esc, the shortcut or when its conversation is left. */
+export class VoiceSession {
+  private readonly lifetime = new AbortController()
+  private readonly target: VoiceTarget
+  private readonly interruptByVoice: boolean
+  private readonly endOfTurnMs: number
+  private readonly onChange: VoiceSessionOptions['onChange']
+  private readonly unsubscribers: Array<() => void> = []
+  private microphone: Microphone | undefined
+  private microphoneHold: VoiceChatMicrophone | undefined
+  /** Keeps a local voice loaded and warm while this session runs, so replies do not wait for it. */
+  private voiceHold: (() => void) | undefined
+  /** The conversation main was last told this voice chat talks in. */
+  private toldConversation: string | undefined
+  private input: VoiceInput | undefined
+  private reply: Reply | undefined
+  private readonly draining = new Set<StreamingSpeaker>()
+  private audible: StreamingSpeaker | undefined
+  /** Speaks short updates while a reply is slow to start; undefined when the setting is off. */
+  private readonly cues: ProcessingCues | undefined
+  private cueSpeaker: StreamingSpeaker | undefined
+  private cueAudible = false
+  private cueCount = 0
+  /** A tap or the user's voice stopped a cue: no more until the next spoken turn. */
+  private cuesSilenced = false
+  private heard = false
+  private interruptCandidate = false
+  /** The turn being captured began while a reply or cue was playing, so it can only be an interruption. */
+  private turnBeganWhilePlaying = false
+  /** Playback was already under way at the last input sync. */
+  private playbackBegun = false
+  private muted = false
+  /** Send now is waiting for the microphone to let out the end of the turn; the turn must not be discarded meanwhile. */
+  private cutting = 0
+  private started = false
+  private awaitingReply = false
+  private sends = Promise.resolve()
+  private captureGeneration = 0
+  private preparing = 0
+  private partial = ''
+  private error: string | undefined
+
+  constructor({ target, settings, onChange }: VoiceSessionOptions) {
+    this.target = target
+    this.onChange = onChange
+    this.interruptByVoice = settings?.interruptByVoice ?? DEFAULT_PILL_SETTINGS.voice.interruptByVoice
+    this.endOfTurnMs = settings?.endOfTurnMs ?? DEFAULT_PILL_SETTINGS.voice.endOfTurnMs
+    if (settings?.processingCues ?? DEFAULT_PILL_SETTINGS.voice.processingCues) {
+      this.cues = new ProcessingCues({ speak: (phrase) => this.speakCue(phrase) })
+    }
+  }
+
+  get snapshot(): VoiceSessionSnapshot {
+    const state = this.lifetime.signal.aborted ? 'ended'
+      : !this.input ? 'starting'
+      : this.muted ? 'muted'
+      : this.heard ? 'hearing'
+      : this.playing ? 'speaking'
+      : this.preparing || this.awaitingReply || this.draining.size ? 'thinking'
+      : 'listening'
+    return { state, partial: this.partial, levels: this.muted ? null : this.microphone?.levels ?? null, error: this.error }
+  }
+
+  /** Opens the existing picker if a model is needed. The caller can start a new session after selection. */
+  async start(): Promise<boolean> {
+    const { signal } = this.lifetime
+    if (this.started || signal.aborted) return false
+    this.started = true
+    this.publish()
+    const dictation = useDictationStore.getState()
+    const readAloud = useReadAloudStore.getState()
+    const { profileId } = useAppStore.getState()
+    dictation.syncProfile(profileId)
+    readAloud.syncProfile(profileId)
+    const preferences = currentSpeechPreferences()
+    // A computer chosen to run speech needs no model here: only open a picker when neither is chosen.
+    const selection = speechRoute(preferences.dictationNode, useDictationStore.getState().selection)
+    if (!selection) {
+      dictation.openPicker()
+      this.end()
+      return false
+    }
+    const voice = speechRoute(preferences.readAloudNode, useReadAloudStore.getState().selection)
+    if (!voice) {
+      readAloud.openPicker()
+      this.end()
+      return false
+    }
+    // Load the voice while the microphone and speech recognition start.
+    if (voice.source === 'local') this.voiceHold = holdLocalEngine(voice.modelId, voiceFor(preferences, voice))
+
+    let hold: VoiceChatMicrophone | undefined
+    try {
+      try {
+        hold = await claimVoiceChatMicrophone()
+        signal.throwIfAborted()
+        const device = await openMicrophone({ reduceNoise: preferences.reduceNoise, isolateVoice: preferences.isolateVoice })
+        if (signal.aborted) {
+          device.stop()
+          return false
+        }
+        this.microphone = device
+        this.microphoneHold = hold
+        hold = undefined
+        // Its replies are spoken, so main keeps their turn-finished alerts quiet while this session runs.
+        this.tellConversation()
+        if (this.muted) device.setEnabled(false)
+      } catch (error) {
+        if (!signal.aborted) this.error = normalizeVoiceError(error).message
+        this.end()
+        return false
+      }
+      this.publish()
+      const input = await startVoiceInput({
+        selection,
+        stream: this.microphone.stream,
+        endOfTurnMs: this.endOfTurnMs,
+        signal,
+        onSpeech: (event) => this.onSpeech(event),
+        onPartial: (text) => {
+          if (!this.heard || signal.aborted) return
+          this.partial = text
+          this.publish()
+        },
+        onError: (error) => {
+          if (signal.aborted) return
+          this.error = error.message
+          this.end()
+        }
+      })
+      if (signal.aborted) {
+        input.close()
+        return false
+      }
+      this.input = input
+      this.syncInput()
+      this.unsubscribers.push(this.target.onReply((reply) => this.receiveReply(reply)))
+      this.unsubscribers.push(this.target.onTurnEnd((turnId, error) => this.finishReply(turnId, error)))
+      this.publish()
+      return !signal.aborted
+    } catch (error) {
+      if (!signal.aborted) this.error = ipcErrorMessage(error) || 'Voice chat could not start'
+      this.end()
+      return false
+    } finally {
+      hold?.release()
+    }
+  }
+
+  setMuted(muted: boolean): void {
+    if (this.lifetime.signal.aborted || this.muted === muted) return
+    this.muted = muted
+    if (muted) this.captureGeneration++
+    this.heard = false
+    this.interruptCandidate = false
+    this.partial = ''
+    this.syncInput()
+    this.publish()
+  }
+
+  /**
+   * Finishes heard speech immediately, including a word too short to have been confirmed as speech yet.
+   * With no speech in progress, or only a sound during playback, it acts as tap to interrupt.
+   */
+  sendNow(): void {
+    if (this.lifetime.signal.aborted) return
+    if (this.heard || (!this.playing && this.input?.capturing())) this.sendTurn(true)
+    else this.interrupt()
+  }
+
+  /** Stops this reply's audio. The target's run continues and keeps its transcript. */
+  interrupt(): void {
+    if (this.lifetime.signal.aborted) return
+    // Stopping a cue silences cues for this turn; the reply still to come plays.
+    const cueOnly = this.cueAudible && !this.audible
+    if (this.reply && !cueOnly) this.reply.suppressed = true
+    this.cuesSilenced = true
+    for (const speaker of this.draining) speaker.abort()
+    this.audible = undefined
+    this.syncInput()
+    this.publish()
+  }
+
+  end(): void {
+    if (this.lifetime.signal.aborted) return
+    this.captureGeneration++
+    this.lifetime.abort()
+    this.cues?.dispose()
+    for (const unsubscribe of this.unsubscribers.splice(0)) unsubscribe()
+    for (const speaker of this.draining) speaker.abort()
+    this.draining.clear()
+    this.reply = undefined
+    this.audible = undefined
+    this.input?.close()
+    this.input = undefined
+    this.microphone?.stop()
+    this.microphone = undefined
+    this.microphoneHold?.release()
+    this.microphoneHold = undefined
+    this.voiceHold?.()
+    this.voiceHold = undefined
+    this.partial = ''
+    this.publish()
+  }
+
+  /** Tells main the conversation this voice chat talks in, when it is known and changed. */
+  private tellConversation(): void {
+    const conversation = this.target.conversation()
+    const key = conversation ? JSON.stringify(conversation) : undefined
+    if (!conversation || key === this.toldConversation) return
+    this.toldConversation = key
+    this.microphoneHold?.talkingIn(conversation)
+  }
+
+  private publish(): void {
+    this.syncCues()
+    this.onChange(this.snapshot)
+  }
+
+  /** Whether a reply or a cue is coming out of the speakers. */
+  private get playing(): boolean {
+    return Boolean(this.audible) || this.cueAudible
+  }
+
+  /**
+   * Cues play while a spoken turn waits for its first reply words, with nothing else to hear and nobody talking.
+   * Starting a wait schedules the first cue after a delay; ending it stops a cue mid-word.
+   */
+  private syncCues(): void {
+    if (!this.cues) return
+    const reply = this.reply
+    this.cues.setWaiting(!this.lifetime.signal.aborted && Boolean(this.input) && (this.preparing > 0 || this.awaitingReply) &&
+      !this.heard && !this.cuesSilenced && !reply?.speaker && !reply?.suppressed && !this.draining.size)
+  }
+
+  /** Speaks one cue in the read-aloud session replies use, so a reply that starts cuts it off. Never in a transcript. */
+  private speakCue(phrase: string): CuePlayback | null {
+    // Read aloud plays one thing at a time: a message the user chose to hear wins over a cue.
+    if (useReadAloudStore.getState().activeKey) return null
+    const conversation = this.target.conversation()
+    const release = (): void => {
+      if (this.cueSpeaker !== speaker) return
+      this.cueSpeaker = undefined
+      this.cueAudible = false
+      if (!this.lifetime.signal.aborted) this.syncInput()
+    }
+    const speaker = startStreamingSpeaker(`voice-cue:${++this.cueCount}`, conversation && 'threadId' in conversation ? conversation.threadId : null, {
+      ...(conversation && 'botId' in conversation ? { botId: conversation.botId } : {}),
+      onPlaying: () => {
+        if (this.lifetime.signal.aborted || !speaker || this.cueSpeaker !== speaker) return
+        this.cueAudible = true
+        this.syncInput()
+      },
+      // A cue that fails stays quiet; the reply reports a broken voice.
+      onError: () => {}
+    })
+    if (!speaker) return null
+    this.cueSpeaker = speaker
+    speaker.append(phrase)
+    speaker.finish()
+    void speaker.done.finally(release)
+    return {
+      done: speaker.done,
+      abort: () => {
+        speaker.abort()
+        release()
+      }
+    }
+  }
+
+  private syncInput(): void {
+    const playing = this.playing
+    if (!playing) {
+      this.playbackBegun = false
+    } else if (!this.playbackBegun) {
+      this.playbackBegun = true
+      // A sound that began before playback is decided on the audio before it, so the speakers cannot add to it.
+      if (!this.muted && !this.heard) this.input?.settle()
+    }
+    // Audio captured before playback stays on until it is scored, even when voice cannot interrupt.
+    const enabled = !this.muted && (!playing || this.interruptByVoice || Boolean(this.input?.settling()))
+    this.microphone?.setEnabled(enabled)
+    this.input?.setEnabled(enabled)
+  }
+
+  private onSpeech(event: SpeechEvent): void {
+    if (!this.input || this.muted || this.lifetime.signal.aborted) return
+    switch (event) {
+      case 'began':
+        // Frames still being settled were captured before playback began.
+        this.turnBeganWhilePlaying = this.playing && !this.input.settling()
+        return
+      case 'started':
+        this.interruptCandidate = this.turnBeganWhilePlaying && this.playing
+        this.heard = !this.interruptCandidate
+        this.error = undefined
+        // Speech that began before a reply became audible holds the reply back, as if it had not started yet.
+        if (this.heard && this.playing) this.interrupt()
+        else this.publish()
+        return
+      case 'sustained':
+        if (!this.interruptCandidate) return
+        this.interruptCandidate = false
+        this.heard = true
+        this.interrupt()
+        return
+      case 'ended':
+      case 'short':
+        // A short sound is transcribed without showing as hearing; one made during playback is dropped.
+        if (this.heard || (event === 'short' && !this.turnBeganWhilePlaying)) this.sendTurn()
+        else if (!this.cutting) this.input.drop()
+        this.interruptCandidate = false
+        this.syncInput()
+        return
+      case 'dropped':
+      case 'settled':
+        this.syncInput()
+    }
+  }
+
+  private sendTurn(sendNow = false): void {
+    const { signal } = this.lifetime
+    if (!this.input) return
+    const generation = this.captureGeneration
+    this.heard = false
+    this.partial = ''
+    this.preparing++
+    // Cut the audio now (on Send now, once the microphone has let out what it holds). Admit messages in speech order
+    // even if a provider responds out of order.
+    const input = this.input
+    const microphone = this.microphone
+    let cut: Promise<string>
+    if (sendNow && microphone) {
+      this.cutting++
+      cut = microphone.drain().then(() => input.finishTurn(true)).finally(() => { this.cutting-- })
+    } else {
+      cut = input.finishTurn(sendNow)
+    }
+    const text = Promise.allSettled([cut])
+    this.sends = this.sends.then(async () => {
+      try {
+        const [result] = await text
+        if (generation !== this.captureGeneration) return
+        if (result.status === 'rejected') throw result.reason
+        const words = result.value.trim()
+        if (!words) return
+        // A new message: cues may speak again while it waits.
+        this.cuesSilenced = false
+        this.awaitingReply = true
+        try {
+          await this.target.send(words, { spoken: true })
+          // A Quick chat has its thread once its first spoken message was taken.
+          if (!signal.aborted) this.tellConversation()
+        } catch (error) {
+          this.awaitingReply = false
+          throw error
+        }
+      } catch (error) {
+        if (!signal.aborted) this.error = ipcErrorMessage(error) || 'The spoken message could not be sent'
+      } finally {
+        this.preparing--
+        if (!signal.aborted) this.publish()
+      }
+    })
+    this.publish()
+  }
+
+  private receiveReply(update: VoiceReply): void {
+    if (this.lifetime.signal.aborted) return
+    if (this.reply && this.reply.turnId !== update.turnId) this.finishReply(this.reply.turnId)
+    const reply: Reply = this.reply ??= { turnId: update.turnId, rows: new Map(), suppressed: this.heard }
+    if (reply.suppressed) return
+    const previous = reply.rows.get(update.rowId)
+    if (previous === update.text) return
+    reply.rows.set(update.rowId, update.text)
+    if (update.kind === 'tool') {
+      this.cues?.noteTool()
+      reply.speaker?.append('', 'tool')
+      return
+    }
+    // Corrections may replace words already sent to playback. Only an extending row adds speech.
+    if (previous !== undefined && !update.text.startsWith(previous)) return
+    const delta = update.text.slice(previous?.length ?? 0)
+    if (!delta) return
+    if (!reply.speaker) {
+      // The reply's words are ready: a cue stops before they start.
+      this.cues?.setWaiting(false)
+      const speaker = startStreamingSpeaker(`voice:${update.turnId}`, update.threadId ?? null, {
+        botId: update.botId,
+        onPlaying: () => {
+          if (this.lifetime.signal.aborted || !speaker || !this.draining.has(speaker)) return
+          if (this.heard) {
+            this.interrupt()
+            return
+          }
+          this.audible = speaker
+          this.syncInput()
+          this.publish()
+        },
+        onError: (message) => {
+          this.error = message
+          this.publish()
+        }
+      })
+      if (!speaker) {
+        reply.suppressed = true
+        return
+      }
+      reply.speaker = speaker
+      this.draining.add(speaker)
+      void speaker.done.finally(() => {
+        this.draining.delete(speaker)
+        if (this.audible === speaker) this.audible = undefined
+        if (this.lifetime.signal.aborted) return
+        this.syncInput()
+        this.publish()
+      })
+    } else if (previous === undefined) {
+      // A new message ends the preceding Markdown block, even without an intervening tool.
+      reply.speaker.append('', 'tool')
+    }
+    reply.speaker.append(delta)
+  }
+
+  private finishReply(turnId: string, error?: string): void {
+    if (this.lifetime.signal.aborted) return
+    this.awaitingReply = false
+    if (error) this.error = error
+    if (this.reply?.turnId === turnId) {
+      this.reply.speaker?.finish()
+      this.reply = undefined
+    }
+    this.publish()
+  }
+}

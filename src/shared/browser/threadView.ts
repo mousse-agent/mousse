@@ -37,6 +37,12 @@ export const BROWSER_VIEW_FRAME_EVENT = 'browser.view.frame'
 /** The capability under which the `browser.view.*` methods and their pushed pictures are offered. */
 export const BROWSER_VIEW_CAPABILITY = 'browser.view.v1'
 
+/**
+ * The method a thread view's stream is opened under when the thread runs on another computer: it names the stream's
+ * class (bulk, behind the thread's chat, calls and terminals), never a call.
+ */
+export const THREAD_VIEW_STREAM_METHOD = 'routed.browser.view.stream'
+
 /** The longest reason of an agent's ask that a view is told. */
 export const MAX_BROWSER_VIEW_ASK_CHARS = 280
 
@@ -47,11 +53,13 @@ export type BrowserViewMethod = (typeof BROWSER_VIEW_METHODS)[number]
 /**
  * The files the person chose for a page's file picker, from this computer's own file dialog: the app's
  * main process alone calls it (it is not one of the renderer's methods), on the window's own
- * connection, and gets a one-time token the view sends as its `files` input.
+ * connection, and gets a one-time token the view sends as its `files` input. A thread of this computer
+ * is given the files' `paths`; a thread of another computer their names and bytes (`files`, base64),
+ * which go there as a message's files do and are kept there.
  */
 export const BROWSER_VIEW_FILES_METHOD = 'browser.view.files'
 export interface BrowserViewFilesApi {
-  params: { threadId: string; viewId: string; holdId: string; paths: string[] }
+  params: { threadId: string; viewId: string; holdId: string } & ({ paths: string[] } | { files: Array<{ name: string; data: string }> })
   result: { token: string; count: number }
 }
 

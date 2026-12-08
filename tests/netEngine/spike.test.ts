@@ -30,12 +30,20 @@ import type { DomainConnectionContext } from '../../src/mms/protocol/domainRegis
 import { dispatchMethod } from '../../src/mms/protocol/handlers'
 import { routedNetMethod } from '../../src/shared/bridge/routed'
 import { newId, type NodeId, type RpcId, type StoredRecord, type StreamDescriptor } from '../../src/shared/net'
+import { NetError } from '../../src/shared/net/errors'
 import { NET_LOCAL_CAPABILITY } from '../../src/shared/net/local'
 import { PROJECT_SHELL_AGENT_ID } from '../../src/shared/types'
 import { qualifyId } from '../../src/shared/threadRef'
 import { fakeShells, type Spawned } from '../net/bridge/routed/terminalFixture'
 import { cleanupAll as cleanupV1, linked } from '../net/bridge/routed/routerFixture'
 import { fakeLink, type CrossedMessage } from './fakeLink'
+import { mousseVersion } from '../../src/mms/appVersion'
+import { remoteUpdatesFor } from '../../src/mms/updates/remoteUpdates'
+import { accessPreset } from '../../src/shared/net/accessPresets'
+import { selfUpdateReportPath } from '../../src/mms/updates/selfUpdateReport'
+import { channelForVersion, NO_DESKTOP_APP_REASON } from '../../src/shared/updates'
+import { bridgeProtocolEvent } from '../../src/main/mms/protocolEventBridge'
+import { PresentationState } from '../../src/main/mms/PresentationState'
 
 const DAY = 24 * 60 * 60_000
 const eventually = (check: () => unknown, timeout = 15_000) => vi.waitFor(check, { timeout })
@@ -78,6 +86,7 @@ describe('Bridge over an engine session, v1 off', () => {
   const before = { ownerDb: true, callerDb: true }
   let shells: Spawned[]
   let listedId: string
+  let ownerHome: string
 
   async function connect(): Promise<void> {
     link = fakeLink({ ownerOnCaller, callerOnOwner, grant, endpoint: 'caller.test:7000', crossed })
@@ -156,6 +165,7 @@ describe('Bridge over an engine session, v1 off', () => {
       c = await profile()
     owner = o.mms
     caller = c.mms
+    ownerHome = o.home
     before.ownerDb = existsSync(join(o.home, 'net', 'net.db'))
     before.callerDb = existsSync(join(c.home, 'net', 'net.db'))
     await owner.netEngine.enable()
@@ -205,13 +215,28 @@ describe('Bridge over an engine session, v1 off', () => {
     }
   })
 
-  it('lists the pairing in bridge.nodes', async () => {
-    const view = await dispatch('bridge.nodes', {}, window('settings', true))
-    expect(view.nodes).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ node: ownerOnCaller, name: 'Owner computer', source: 'engine', state: 'open' })
-      ])
+  it('lists the pairing in bridge.nodes, with the version and update report the owner gave when it connected', async () => {
+    const row = async () =>
+      (await dispatch('bridge.nodes', {}, window('settings', true))).nodes.find(
+        (node: { node: string }) => node.node === ownerOnCaller
+      )
+    expect(await row()).toMatchObject({ name: 'Owner computer', source: 'engine', state: 'open' })
+    await eventually(async () => expect((await row()).version).toBe(mousseVersion()))
+    expect(await row()).toMatchObject({
+      platform: process.platform,
+      arch: process.arch,
+      // No desktop app runs in this home: the owner says it can't update itself, and why.
+      update: { channel: channelForVersion(mousseVersion()), self: false, reason: NO_DESKTOP_APP_REASON },
+      olderThanThis: false,
+      newerThanThis: false
+    })
+    expect(typeof (await row()).lastSeenAt).toBe('number')
+    // A pairing that never connected said nothing, and is never called behind.
+    const second = (await dispatch('bridge.nodes', {}, window('settings', true))).nodes.find(
+      (node: { node: string }) => node.node === secondOnCaller
     )
+    expect(second).toMatchObject({ olderThanThis: false, newerThanThis: false })
+    expect(second.version).toBeUndefined()
   })
 
   it('refuses a terminal until the owner turns terminals on with bridge.policy', async () => {
@@ -331,15 +356,122 @@ describe('Bridge over an engine session, v1 off', () => {
       expect(kinds(from)).toContain('caller mousse.rpc call routed.page')
     }, 60_000)
 
-    it('stages a large write (bridge.artifacts.open, blob.put and append, then routed.stage)', async () => {
+    it('sends a large write with its message (routed.send.open, its bytes on mousse.put, then routed.orchestrator.send)', async () => {
+      const thread = owner.threads.createThread('Sent with')
+      const send = vi.spyOn(owner.orchestrator, 'send').mockResolvedValue({ accepted: true } as never)
+      try {
+        const from = crossed.length
+        const content = 'v'.repeat(100 * 1024)
+        await dispatch('orchestrator.send', { threadId: q(thread.id), content, requestId: 'sent-with-1' })
+        expect(JSON.stringify(send.mock.calls)).toContain(content)
+        expect(send).toHaveBeenCalledTimes(1)
+        const steps = kinds(from)
+        // No separate upload step: neither the parts nor the whole upload of the older paths.
+        for (const older of ['routed.stage.open', 'routed.stage.part', 'routed.stage', 'bridge.artifacts.open'])
+          expect(steps).not.toContain(`caller mousse.rpc call ${older}`)
+        const order = [
+          'caller mousse.rpc call routed.send.open',
+          'caller mousse.put stage.put',
+          'caller mousse.put commit',
+          'owner mousse.put stored',
+          'caller mousse.rpc call routed.orchestrator.send'
+        ].map((line) => steps.indexOf(line))
+        expect(order.every((at) => at >= 0)).toBe(true)
+        expect([...order].sort((a, b) => a - b)).toEqual(order)
+        // The bytes went on the bulk lane, never as routed calls.
+        expect(steps.filter((line) => line === 'caller mousse.put bytes').length).toBeGreaterThan(0)
+      } finally {
+        send.mockRestore()
+      }
+    }, 60_000)
+
+    it('stages a large write a part at a time to an owner from before routed.send.open (routed.stage.open and routed.stage.part, then routed.orchestrator.send)', async () => {
       const thread = owner.threads.createThread('Staged')
       const send = vi.spyOn(owner.orchestrator, 'send').mockResolvedValue({ accepted: true } as never)
+      // The owner as the caller sees one from before `routed.send.open`.
+      const client = caller.bridge.router.client
+      const offered = client.versions.bind(client)
+      const older = vi.spyOn(client, 'versions').mockImplementation(async (...args) => {
+        const versions = await offered(...args)
+        if (!versions) return versions
+        const { 'send.open': _send, ...rest } = versions
+        return rest
+      })
       try {
         const from = crossed.length
         const content = 'y'.repeat(100 * 1024)
         await dispatch('orchestrator.send', { threadId: q(thread.id), content, requestId: 'staged-1' })
         expect(JSON.stringify(send.mock.calls)).toContain(content)
         const steps = kinds(from).filter((line) => line.startsWith('caller'))
+        expect(steps).not.toContain('caller mousse.rpc call bridge.artifacts.open')
+        expect(steps).not.toContain('caller mousse.rpc call routed.send.open')
+        const opened = steps.indexOf('caller mousse.rpc call routed.stage.open')
+        const firstPart = steps.indexOf('caller mousse.rpc call routed.stage.part')
+        const sent = steps.indexOf('caller mousse.rpc call routed.orchestrator.send')
+        expect(opened).toBeGreaterThanOrEqual(0)
+        expect(firstPart).toBeGreaterThan(opened)
+        expect(steps.lastIndexOf('caller mousse.rpc call routed.stage.part')).toBeLessThan(sent)
+      } finally {
+        older.mockRestore()
+        send.mockRestore()
+      }
+    }, 60_000)
+
+    it('takes a message and its values as one send (routed.send.open, the bytes on mousse.put, then the call naming them)', async () => {
+      const thread = owner.threads.createThread('One send')
+      const send = vi.spyOn(owner.orchestrator, 'send').mockResolvedValue({ accepted: true } as never)
+      try {
+        const session = await caller.bridge.router.client.reach(ownerOnCaller)
+        const bytes = Buffer.from(JSON.stringify('u'.repeat(300 * 1024)))
+        const blob = `blb_${createHash('sha256').update(bytes).digest('hex')}`
+        const manifest = { send: `snd_${'5'.repeat(32)}`, method: 'orchestrator.send', items: [{ size: bytes.length, blob }] }
+        const open = async () =>
+          (await session.rpc(routedNetMethod('send.open'), manifest, { id: newId('rpc'), idem: `open-${newId('rpc')}`, deadlineMs: 20_000 })) as {
+            ok: boolean
+            result: { state: string; items: Array<{ stage: string; received: number }> }
+          }
+        const opened = await open()
+        expect(opened).toMatchObject({ ok: true, result: { state: 'receiving', items: [{ received: 0 }] } })
+        const { stage } = opened.result.items[0]!
+        const from = crossed.length
+        const held: number[] = []
+        await expect(session.putStaged!(stage, 0, bytes, { onHeld: (received) => held.push(received) })).resolves.toBe(bytes.length)
+        expect(held.at(-1)).toBe(bytes.length)
+        expect(kinds(from).filter((line) => line.includes('mousse.rpc'))).toEqual([])
+        expect((await open()).result.state).toBe('complete')
+        const reply = await session.rpc(
+          routedNetMethod('orchestrator.send'),
+          { threadId: thread.id, stagedValues: { content: stage } },
+          { id: newId('rpc'), idem: 'one-send-1', deadlineMs: 20_000 }
+        )
+        expect(reply).toMatchObject({ ok: true })
+        expect(send).toHaveBeenCalledTimes(1)
+        expect((await open()).result.state).toBe('accepted')
+      } finally {
+        send.mockRestore()
+      }
+    }, 60_000)
+
+    it('stages a large write whole to an owner from before parts (bridge.artifacts.open, blob.put and append, then routed.stage)', async () => {
+      const thread = owner.threads.createThread('Staged whole')
+      const send = vi.spyOn(owner.orchestrator, 'send').mockResolvedValue({ accepted: true } as never)
+      // The owner as the caller sees one from before parts: no `routed.send.open`, `routed.stage.open` nor `routed.stage.part`.
+      const client = caller.bridge.router.client
+      const offered = client.versions.bind(client)
+      const older = vi.spyOn(client, 'versions').mockImplementation(async (...args) => {
+        const versions = await offered(...args)
+        if (!versions) return versions
+        const { 'send.open': _send, 'stage.open': _open, 'stage.part': _parts, ...rest } = versions
+        return rest
+      })
+      try {
+        const from = crossed.length
+        const content = 'w'.repeat(100 * 1024)
+        await dispatch('orchestrator.send', { threadId: q(thread.id), content, requestId: 'staged-whole' })
+        expect(JSON.stringify(send.mock.calls)).toContain(content)
+        const steps = kinds(from).filter((line) => line.startsWith('caller'))
+        expect(steps).not.toContain('caller mousse.rpc call routed.stage.open')
+        expect(steps).not.toContain('caller mousse.rpc call routed.stage.part')
         const order = [
           'caller mousse.rpc call bridge.artifacts.open',
           'caller mousse.put blob.put',
@@ -351,6 +483,7 @@ describe('Bridge over an engine session, v1 off', () => {
         expect(order.every((at) => at >= 0)).toBe(true)
         expect([...order].sort((a, b) => a - b)).toEqual(order)
       } finally {
+        older.mockRestore()
         send.mockRestore()
       }
     }, 60_000)
@@ -521,6 +654,9 @@ describe('Bridge over an engine session, v1 off', () => {
     // id for the owner never crosses.
     expect(list).toEqual([
       'caller mousse.blob get stream = stream',
+      // The bots feed and a bot's chat, on streams of their own beside thread sharing: the same stream fields as `mousse.sub`.
+      'caller mousse.botsub subscribe after.stream = stream',
+      'caller mousse.botsub subscribe stream = stream',
       // The staged record's envelope names the caller's own author; the owner ignores it (§3.3).
       'caller mousse.put append <part> = callerSelf',
       'caller mousse.put append stream = stream',
@@ -528,6 +664,9 @@ describe('Bridge over an engine session, v1 off', () => {
       'caller mousse.rpc call routed.stage params.input.stream = stream',
       'caller mousse.sub subscribe after.stream = stream',
       'caller mousse.sub subscribe stream = stream',
+      'owner mousse.botrpc result result.descriptor.authority = ownerSelf',
+      'owner mousse.botrpc result result.descriptor.id = stream',
+      'owner mousse.botsub records <part> = ownerSelf',
       'owner mousse.rpc result result.artifact.caller = callerOnOwner',
       'owner mousse.rpc result result.artifact.stream = stream',
       'owner mousse.rpc result result.authority = ownerSelf',
@@ -542,6 +681,154 @@ describe('Bridge over an engine session, v1 off', () => {
       'owner mousse.sub snapshot <part> = ownerSelf'
     ])
   })
+
+  it('updates the owner from the caller only with Full control there, checked again before it installs', async () => {
+    // The owner's desktop app updates itself (its report) and takes update requests (its registration on its service).
+    writeFileSync(selfUpdateReportPath(ownerHome), JSON.stringify({ channel: 'stable', self: true }))
+    const hub = remoteUpdatesFor(ownerHome)
+    hub.attach('owner-app')
+    cleanups.push(() => hub.detach('owner-app'))
+    const ask = (params: Record<string, unknown>) =>
+      dispatch('net.update.there', { node: ownerOnCaller, ...params }, window('settings', true))
+    // The level is saved; with no helper here, the grant's role stays pending, which this check does not read.
+    const level = (id: 'full' | 'work') =>
+      ownerLocal('bridge.policy', { node: callerOnOwner, ...accessPreset(id).fields }).catch((error) => {
+        if (error?.details?.reason !== 'role_pending') throw error
+      })
+    // The pairing's owner grant alone is not Full control: refused before anything is kept.
+    expect(await ask({ step: 'prepare', version: '9.9.9' })).toMatchObject({ phase: 'failed', error: 'forbidden' })
+    expect(hub.current()).toBeNull()
+
+    await level('full')
+    // Asked again, the owner says it takes requests now (what shows Update in Devices).
+    await ask({ step: 'refresh' })
+    const row = (await dispatch('bridge.nodes', {}, window('settings', true))).nodes.find(
+      (node: { node: string }) => node.node === ownerOnCaller
+    )
+    expect(row.update).toMatchObject({ requests: true })
+
+    const prepared = await ask({ step: 'prepare', version: '9.9.9' })
+    expect(prepared.phase).toBe('preparing')
+    expect(hub.current()).toMatchObject({ version: '9.9.9', from: 'Caller computer' })
+    hub.progress('owner-app', prepared.job, { phase: 'ready' })
+    expect(await ask({ step: 'install', job: prepared.job, runningTurns: 0 })).toMatchObject({ phase: 'countdown' })
+
+    // Lowered to Work on threads during the countdown: the status is refused, and the install never starts.
+    await level('work')
+    expect(await ask({ step: 'status', job: prepared.job })).toMatchObject({ phase: 'failed', error: 'forbidden' })
+    expect(hub.begin('owner-app', prepared.job)).toMatchObject({ go: false, wait: false, job: { error: 'forbidden' } })
+  })
+
+  it('updates every computer from one click, keeps the rollout across a restart of the service, and verifies each version there', async () => {
+    const version = process.env.MOUSSE_VERSION
+    const poll = process.env.MOUSSE_NET_UPDATE_POLL_MS
+    const reconnect = process.env.MOUSSE_NET_UPDATE_ROLLOUT_RECONNECT_MS
+    const recheck = process.env.MOUSSE_NET_UPDATE_ROLLOUT_RECHECK_MS
+    process.env.MOUSSE_VERSION = '0.1.5'
+    process.env.MOUSSE_NET_UPDATE_POLL_MS = '50'
+    process.env.MOUSSE_NET_UPDATE_ROLLOUT_RECONNECT_MS = '300'
+    process.env.MOUSSE_NET_UPDATE_ROLLOUT_RECHECK_MS = '50'
+    const target = '0.1.9'
+    // The owner's desktop app: updates itself, downloads at once and installs when its countdown ends, then runs the
+    // new version.
+    writeFileSync(selfUpdateReportPath(ownerHome), JSON.stringify({ channel: 'stable', self: true }))
+    const hub = remoteUpdatesFor(ownerHome)
+    hub.attach('owner-app')
+    const services = await caller.getProfileServices(caller.profileId)
+    // The network between the two: the reply to Install is lost (the install still runs there), and while the owner
+    // restarts it answers nothing at all.
+    const engine = services.netEngine as unknown as { updateThere: (params: any) => Promise<unknown> }
+    const reach = engine.updateThere
+    let silent = false
+    let lostInstalls = 0
+    engine.updateThere = async (params) => {
+      if (silent) throw new NetError('deadline_exceeded')
+      const answer = await reach.call(engine, params)
+      if (params.step === 'install') {
+        lostInstalls++
+        throw new NetError('deadline_exceeded')
+      }
+      return answer
+    }
+    let installs = 0
+    let savedAtRestart: any
+    const app = setInterval(() => {
+      const job = hub.current()
+      if (job?.phase === 'preparing') hub.progress('owner-app', job.id, { phase: 'ready' })
+      if ((job?.phase === 'countdown' || job?.phase === 'waiting') && hub.begin('owner-app', job.id).go === true) {
+        installs++
+        // This computer's service stops as the owner installs: the rollout is mid-way, kept only in the database.
+        services.updateRollouts().stop()
+        ;(services as unknown as { updateRolloutsInstance?: unknown }).updateRolloutsInstance = undefined
+        savedAtRestart = services.net.updateRolloutStore().read()
+        silent = true
+        process.env.MOUSSE_VERSION = target
+      }
+    }, 20)
+    cleanups.push(() => {
+      clearInterval(app)
+      engine.updateThere = reach
+      hub.detach('owner-app')
+      if (reconnect === undefined) delete process.env.MOUSSE_NET_UPDATE_ROLLOUT_RECONNECT_MS
+      else process.env.MOUSSE_NET_UPDATE_ROLLOUT_RECONNECT_MS = reconnect
+      if (recheck === undefined) delete process.env.MOUSSE_NET_UPDATE_ROLLOUT_RECHECK_MS
+      else process.env.MOUSSE_NET_UPDATE_ROLLOUT_RECHECK_MS = recheck
+      if (version === undefined) delete process.env.MOUSSE_VERSION
+      else process.env.MOUSSE_VERSION = version
+      if (poll === undefined) delete process.env.MOUSSE_NET_UPDATE_POLL_MS
+      else process.env.MOUSSE_NET_UPDATE_POLL_MS = poll
+    })
+    await ownerLocal('bridge.policy', { node: callerOnOwner, ...accessPreset('full').fields }).catch((error) => {
+      if (error?.details?.reason !== 'role_pending') throw error
+    })
+    const settings = window('settings', true)
+    // What the owner runs now, asked again (as the list does when it opens).
+    await dispatch('net.update.there', { node: ownerOnCaller, step: 'refresh' }, settings)
+    const rows = (answer: any) => Object.fromEntries(answer.rollout.rows.map((row: any) => [row.node, row]))
+
+    // Cancelled before confirming: the owner's download stops, over the engine.
+    const first = await dispatch('updates.rollout.start', { version: target }, settings)
+    const firstJob = rows(first)[ownerOnCaller].job
+    expect(hub.current()).toMatchObject({ id: firstJob })
+    await dispatch('updates.rollout.cancel', {}, settings)
+    expect(hub.current()).toBeNull()
+    expect((await dispatch('updates.rollout.get', {}, settings)).rollout).toBeNull()
+
+    // This computer's app is not running here, so it is left to update by hand; the owner is updated from here.
+    const plan = await dispatch('updates.rollout.get', { version: target }, settings)
+    expect(Object.fromEntries(plan.plan.map((row: any) => [row.node, row.via]))).toEqual({ self: 'manual', [ownerOnCaller]: 'request' })
+    const started = await dispatch('updates.rollout.start', { version: target }, settings)
+    await eventually(async () => expect(rows(await dispatch('updates.rollout.get', {}, settings))[ownerOnCaller].phase).toBe('ready'))
+    await dispatch('updates.rollout.confirm', { turns: { [ownerOnCaller]: 0 } }, settings)
+    await eventually(() => expect(installs).toBe(1), 30_000)
+    expect(savedAtRestart).toMatchObject({ id: started.rollout.id, rows: [{ node: 'self', phase: 'manual' }, { node: ownerOnCaller, phase: 'installing' }] })
+    expect(['installing', 'verifying']).toContain(savedAtRestart.step)
+    // Install's reply never came, yet the row went on to installing rather than failed.
+    expect(lostInstalls).toBe(1)
+
+    // The next service finds it in the profile's database when a window reads it. The owner says nothing past the
+    // reconnect deadline: "Couldn't verify", never failed.
+    await eventually(async () => {
+      const read = await dispatch('updates.rollout.get', {}, settings)
+      expect(read.rollout).toMatchObject({ id: started.rollout.id, step: 'done' })
+      expect(rows(read)[ownerOnCaller]).toMatchObject({ phase: 'unverified' })
+    }, 30_000)
+    // The owner answers again with the new version: reading the results corrects the row.
+    silent = false
+    await eventually(async () => {
+      const read = await dispatch('updates.rollout.get', {}, settings)
+      expect(read.rollout).toMatchObject({ id: started.rollout.id, step: 'done' })
+      expect(rows(read)[ownerOnCaller]).toMatchObject({ phase: 'updated' })
+    }, 30_000)
+    await dispatch('updates.rollout.dismiss', {}, settings)
+    expect((await dispatch('updates.rollout.get', {}, settings)).rollout).toBeNull()
+
+    // Each change reached the windows of this profile, which read the rollout again.
+    const notice = events.find((event) => event.type === 'ui.notify' && event.data?.kind === 'update-rollout')
+    const sent: unknown[] = []
+    bridgeProtocolEvent(notice as never, (channel, data) => sent.push([channel, data]), new PresentationState())
+    expect(sent).toEqual([['updates:rollout-changed', { profileId: caller.profileId }]])
+  }, 90_000)
 })
 
 describe('a profile that joined another computer’s v1 network', () => {

@@ -617,34 +617,49 @@ html.platform-darwin .titlebar-left {
   color: var(--text-secondary);
 }
 
-/* A browser tab names its page (its title, else its host), cut short with an ellipsis, even where other tabs show
-   only their icons. */
+/* A browser tab names its page (its title, else its host), cut short with an ellipsis. */
 .main-view-tab.is-browser .main-view-tab-label {
   max-width: 22ch;
 }
 
+/* A narrow panel (the side pane opens at 440px) keeps every tab's name, cut short; only a terminal's folder goes. */
 @container main-area (max-width: 520px) {
-  .main-view-tab-label,
   .main-view-tab-detail {
     display: none;
   }
 
+  .main-view-tab-label,
   .main-view-tab.is-browser .main-view-tab-label {
-    display: block;
     max-width: 12ch;
   }
 
+  /* Tabs cut their names shorter before the strip has to scroll, so the add button stays in view; each keeps its
+     icon and a letter or two. Only the selected tab (or one reached from the keyboard) keeps a close button, so the
+     others' names get its room; middle-click still closes any tab. */
   .main-view-tab {
-    gap: 0;
-    padding: 6px 9px;
+    flex-shrink: 1;
+    min-width: 52px;
+  }
+
+  .main-view-tab.active {
+    min-width: 76px;
+  }
+
+  .main-view-tab-select {
+    flex: 1 1 auto;
+    overflow: hidden;
+  }
+
+  .main-view-tab-close {
+    flex-shrink: 0;
+  }
+
+  .main-view-tab:not(.active):not(:focus-within) .main-view-tab-close {
+    display: none;
   }
 }
 
 @container main-area (max-width: 360px) {
-  .main-view-tab {
-    padding: 6px 7px;
-  }
-
   .main-view-tabs {
     gap: 1px;
   }
@@ -737,8 +752,12 @@ html.platform-darwin .titlebar-left {
 }
 
 .surface-menu-state {
+  min-width: 0;
+  overflow: hidden;
   color: var(--ui-faint, var(--text-secondary));
   font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .surface-menu-row-label {
@@ -907,6 +926,7 @@ html.platform-darwin .titlebar-left {
   width: 16px;
   height: 16px;
   flex-shrink: 0;
+  color: var(--text-secondary);
 }
 
 .turn-edits-file-name {
@@ -924,6 +944,30 @@ html.platform-darwin .titlebar-left {
   white-space: nowrap;
   color: var(--text-secondary);
   font-size: 12.5px;
+}
+
+/* A file the turn deleted, or that is gone from its path now: its name struck through, the row quieter. */
+.turn-edits-file[data-gone] {
+  color: var(--text-secondary);
+}
+
+.turn-edits-file[data-gone] .turn-edits-file-name {
+  text-decoration: line-through;
+  text-decoration-color: color-mix(in srgb, currentColor 60%, transparent);
+}
+
+.turn-edits-file[data-gone] .turn-edits-file-icon,
+.turn-edits-file[data-gone] .turn-edits-stat {
+  opacity: 0.6;
+}
+
+/* An empty mark under a turn whose calls named no file: its time on screen reads the turn's recorded changes. Out of
+   the flow, so it adds no gap. */
+.turn-edits-probe {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  pointer-events: none;
 }
 
 .placeholder-view {
@@ -1212,9 +1256,13 @@ html[data-chat-width='full'] .chat {
   text-overflow: ellipsis;
 }
 
-/* With a detail after it, the title keeps its width and the detail is the part that is cut. */
+/*
+ * With a detail after it, the title keeps its width and the detail is the part that is cut. On a narrow line the title
+ * is cut too, leaving the detail a short stub, so neither ever runs under the notice's buttons.
+ */
 .composer-notice-title:has(+ .composer-notice-detail) {
   flex: none;
+  max-width: calc(100% - 8px - min(6em, 35%));
 }
 
 /* A notice with a shorter title switches to it when the line is narrow. */
@@ -1300,11 +1348,6 @@ html[data-chat-width='full'] .chat {
   cursor: default;
 }
 
-/* Discard, confirmed from a notice: the destructive button says so in red text. */
-.composer-discard-dialog .btn-danger {
-  color: var(--danger);
-}
-
 .composer {
   border: 1px solid var(--border);
   border-radius: 15px;
@@ -1365,40 +1408,99 @@ html[data-chat-width='full'] .chat {
   bottom: calc(100% + 8px);
   max-height: 260px;
   overflow-y: auto;
-  padding: 6px;
-  border: 1px solid rgba(var(--accent-pale-rgb), 0.28);
-  border-radius: 10px;
+  padding: var(--ui-menu-pad, 4px);
+  border: 0;
+  border-radius: var(--ui-menu-radius, 10px);
   background: var(--floating-surface);
-  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.22);
 }
 
+/* Compact two-line rows: a 14px source icon, the name, and one muted line under it. */
 .composer-command-suggestion {
   display: flex;
   width: 100%;
-  flex-direction: column;
-  gap: 2px;
-  padding: 8px 10px;
+  padding: 6px 8px;
   color: var(--text-primary);
   text-align: left;
   background: transparent;
   border: 0;
-  border-radius: 7px;
+  border-radius: var(--ui-menu-row-radius, 6px);
   cursor: pointer;
 }
 
-.composer-command-suggestion:hover,
+.composer-command-suggestion:hover {
+  background: var(--ui-hover);
+}
+
+/* A row that can't run here: greyed, saying why in its title and description. */
+.composer-command-suggestion[aria-disabled='true'] {
+  opacity: 0.5;
+  cursor: default;
+}
+
+/* A thread on a computer that is away (`#` list): still picked, a little faded. */
+.composer-command-suggestion[data-muted] {
+  opacity: 0.72;
+}
+
+/* Selection is a neutral raised fill; polish.css adds the shared specular light. Never an accent tint or an edge bar. */
 .composer-command-suggestion.selected {
-  background: rgba(var(--accent-pale-rgb), 0.16);
+  background: color-mix(in srgb, var(--text-primary) 8%, var(--ui-raised));
+}
+
+.composer-suggestion-row {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.composer-suggestion-text {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+}
+
+/* The icon sits on the name line; colour says where the row comes from, at icon scale only. */
+.composer-suggestion-icon {
+  display: inline-flex;
+  flex: none;
+  height: 18px;
+  align-items: center;
+  color: var(--text-secondary);
+}
+
+.composer-suggestion-icon-project { color: var(--accent); }
+.composer-suggestion-icon-personal { color: var(--success); }
+.composer-suggestion-icon-other-app { color: var(--warning); }
+
+.composer-command-suggestion-name,
+.composer-command-suggestion-description {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .composer-command-suggestion-name {
-  font-size: 13px;
-  font-weight: 600;
+  font-size: 13.5px;
+  font-weight: 400;
+  line-height: 18px;
 }
 
 .composer-command-suggestion-description {
   color: var(--text-secondary);
-  font-size: 12px;
+  font-size: 12.5px;
+  line-height: 16px;
+}
+
+.composer-command-suggestion-name mark,
+.composer-command-suggestion-description mark {
+  color: inherit;
+  background: transparent;
+  font-weight: 600;
 }
 
 .composer-command-suggestion-empty {
@@ -1421,66 +1523,15 @@ html[data-chat-width='full'] .chat {
   text-decoration: underline;
 }
 
-/* `@` mention rows: icon, name, dimmed parent folder. The selected row only gets the shared background. */
-.composer-mention-row {
-  display: flex;
-  min-width: 0;
-  align-items: center;
-  gap: 8px;
-}
-
-.composer-mention-icon {
-  flex: none;
-  color: var(--text-secondary);
-}
-
-.composer-mention-name {
-  flex: none;
-  max-width: 60%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.composer-mention-name mark,
-.composer-mention-path mark {
-  color: var(--text-primary);
-  background: transparent;
-  font-weight: 700;
-}
-
-.composer-mention-path {
-  min-width: 0;
-  overflow: hidden;
-  color: var(--text-secondary);
-  font-size: 12px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.composer-mention-badge {
-  flex: none;
-  padding: 0 6px;
-  color: var(--text-secondary);
-  font-size: 10px;
-  line-height: 16px;
-  background: rgba(var(--accent-pale-rgb), 0.14);
-  border-radius: 8px;
-}
-
-.composer-mention-description {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
+/* Pinned to the bottom of the scrolling list, so a long list never hides it. */
 .composer-mention-footer {
-  padding: 6px 10px 4px;
-  color: var(--text-secondary);
+  position: sticky;
+  bottom: calc(-1 * var(--ui-menu-pad, 4px));
+  padding: 6px 8px 4px;
+  background-color: var(--ui-raised, var(--floating-surface));
+  color: color-mix(in srgb, var(--text-secondary) 80%, transparent);
   font-size: 11px;
   line-height: 1.4;
-  opacity: 0.8;
 }
 
 .composer-footer {
@@ -1552,6 +1603,36 @@ html[data-chat-width='full'] .chat {
 .app .composer .composer-recorder-done:disabled {
   background: color-mix(in srgb, var(--text-primary) 10%, transparent);
   color: var(--text-secondary);
+}
+
+/* Voice chat's bar takes the recorder's place: what it is doing, the microphone's wave (the read-aloud wave in the
+   accent while the reply is spoken), then Mute, End and Send now. While speaking, the status is a button that
+   stops the voice. */
+.composer-voice-label {
+  flex-shrink: 0;
+  min-width: 64px;
+}
+
+.composer-voice-status:is(button) {
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.composer-voice-status:is(button):hover {
+  color: var(--text-primary);
+}
+
+.composer-voice-status:is(button):focus-visible {
+  outline: none;
+  background-image: var(--ui-focus-layer);
+}
+
+.composer-voice-speaking-wave {
+  color: var(--accent);
 }
 
 .composer-pill-btn,
@@ -1718,8 +1799,8 @@ html[data-chat-width='full'] .chat {
 .model-picker-panel {
   display: flex;
   flex-direction: column;
-  min-width: min(340px, calc(100vw - 48px));
-  max-width: min(420px, calc(100vw - 48px));
+  min-width: min(380px, calc(100vw - 48px));
+  max-width: min(460px, calc(100vw - 48px));
   max-height: var(--floating-max-height, none);
   border: 1px solid var(--ui-line-strong);
   border-radius: var(--ui-menu-radius);
@@ -1869,26 +1950,40 @@ html[data-chat-width='full'] .chat {
 }
 
 .model-picker-row {
+  position: relative;
   display: flex;
   align-items: center;
-  gap: 2px;
   border-radius: var(--ui-menu-row-radius);
   transition: background 0.12s;
 }
 
-.model-picker-row:hover,
+.model-picker-row:not([aria-disabled="true"]):hover,
 .model-picker-row.highlighted,
 .model-picker-row.active {
   background: var(--ui-hover);
 }
 
-/* The selected model is marked by a check on the right; hover and the keyboard highlight fill the row. */
+/* The selected model is marked by a check right after its name. The name keeps its room ahead of the
+   quiet extras after it, and is cut short only when it alone is wider than the row. */
+.model-picker-row-title-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  min-width: 0;
+  max-width: 100%;
+}
+
 .model-picker-row-check {
   display: inline-flex;
-  flex: 0 0 14px;
+  align-items: center;
   justify-content: center;
-  margin-left: 2px;
+  flex-shrink: 0;
   color: var(--text-primary);
+}
+
+.model-picker-row-check:empty {
+  display: none;
 }
 
 .model-picker-row-main {
@@ -1897,7 +1992,7 @@ html[data-chat-width='full'] .chat {
   gap: var(--ui-menu-row-x);
   flex: 1;
   min-width: 0;
-  padding: 4px 4px 4px var(--ui-menu-row-x);
+  padding: 4px 6px 4px var(--ui-menu-row-x);
   text-align: left;
   color: color-mix(in srgb, var(--text-primary) 80%, transparent);
 }
@@ -1906,26 +2001,32 @@ html[data-chat-width='full'] .chat {
   color: var(--text-primary);
 }
 
+.model-picker-row[aria-disabled="true"] .model-picker-row-main {
+  color: var(--text-secondary);
+}
+
 .model-picker-row-icon {
   position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 20px;
-  height: 20px;
+  width: 16px;
+  height: 16px;
   flex-shrink: 0;
   color: var(--text-secondary);
 }
 
+/* One line: the name, then quiet extras (upstream source, provider, status) that give way first. */
 .model-picker-row-text {
   display: flex;
-  flex-direction: column;
-  gap: 1px;
+  align-items: baseline;
+  gap: 6px;
   min-width: 0;
   flex: 1;
 }
 
 .model-picker-row-title {
+  min-width: 0;
   font-size: 13px;
   font-weight: 400;
   line-height: 1.3;
@@ -1946,6 +2047,20 @@ html[data-chat-width='full'] .chat {
   font-size: 11.5px;
   color: var(--text-secondary);
   line-height: 1.25;
+}
+
+/* The upstream source a routing provider sends the model to ("openai"), muted and cut short when long. */
+.model-picker-row-upstream {
+  min-width: 0;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.model-picker-row-subtitle {
+  overflow: hidden;
 }
 
 /* The instance name stays whole; its status gives way first. */
@@ -1974,6 +2089,50 @@ html[data-chat-width='full'] .chat {
   font-weight: 600;
   line-height: 1;
   pointer-events: none;
+}
+
+/* Same instance badge on a standalone provider logo (composer model button, sidebar rows, settings). */
+.provider-icon-badged {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  margin-right: 4px;
+}
+
+.provider-icon-badge {
+  position: absolute;
+  right: -5px;
+  bottom: -3px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 11px;
+  height: 11px;
+  padding: 0 2px;
+  border-radius: 6px;
+  background: var(--ui-raised);
+  box-shadow: 0 0 0 1px var(--ui-line-strong);
+  color: var(--text-primary);
+  font-size: 7.5px;
+  font-weight: 600;
+  line-height: 1;
+  pointer-events: none;
+}
+
+.provider-icon-badged[data-size='sm'] {
+  margin-right: 3px;
+}
+
+.provider-icon-badged[data-size='sm'] > .provider-icon-badge {
+  right: -4px;
+  bottom: -3px;
+  min-width: 10px;
+  height: 10px;
+  padding: 0 1.5px;
+  border-radius: 5px;
+  font-size: 7px;
 }
 
 .model-picker-row-chevron {
@@ -2027,42 +2186,45 @@ html[data-chat-width='full'] .chat {
   color: var(--ui-faint);
 }
 
-/* In a multi-brand provider's list, a model with no maker line keeps the height of its neighbours. */
-.model-picker-row.bare .model-picker-row-main {
-  min-height: 38px;
-}
-
-/* Shortcut hints and stars are quiet chrome: faint, no fill, no colour. */
+/* Shortcut hints are quiet filled tags (no border) flush right; stars only take space on hover, focus, or when favorited. */
 .model-picker-shortcut {
   flex-shrink: 0;
-  margin-left: 4px;
-  padding: 0 5px;
-  border: 1px solid var(--ui-line);
-  border-radius: 4px;
+  margin-right: 6px;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--text-primary) 7%, transparent);
   font-size: 11px;
   line-height: 16px;
   font-variant-numeric: tabular-nums;
-  color: var(--ui-faint);
+  color: var(--text-secondary);
+  cursor: pointer;
 }
 
 .model-picker-star {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 24px;
-  height: 24px;
-  margin-right: 4px;
+  width: 0;
+  height: 20px;
+  padding: 0;
+  margin-right: 0;
+  overflow: hidden;
   border-radius: var(--ui-menu-row-radius);
   color: var(--ui-faint);
   opacity: 0;
   flex-shrink: 0;
+  pointer-events: none;
   transition: opacity 0.12s, color 0.12s, background 0.12s;
 }
 
-.model-picker-row:is(:hover, .highlighted) .model-picker-star,
+.model-picker-row:hover .model-picker-star,
 .model-picker-star:focus-visible,
 .model-picker-star.active {
+  width: 22px;
+  margin-right: 4px;
+  color: var(--text-secondary);
   opacity: 1;
+  pointer-events: auto;
 }
 
 .model-picker-star:hover {
@@ -2368,6 +2530,89 @@ html[data-chat-width='full'] .chat {
   border-radius: 12px 12px 0 0;
 }
 
+/* The message the next one replies to (#1049): one line above the text box, tinted as the git card's next step. */
+.composer-reply {
+  padding: 8px 8px 0;
+}
+
+.composer-reply-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 3px 0 8px;
+  border-radius: var(--ui-row-radius);
+  background: rgba(var(--accent-rgb), 0.15);
+  color: var(--accent-hover, var(--accent));
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.composer-reply-bar:has(button.composer-reply-quote:hover) {
+  background: rgba(var(--accent-rgb), 0.2);
+}
+
+.composer-reply-bar:has(.composer-reply-quote:focus-visible) {
+  background-image: var(--ui-focus-layer);
+}
+
+.composer-reply-quote {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+
+button.composer-reply-quote {
+  cursor: pointer;
+}
+
+.composer-reply-quote:focus-visible {
+  outline: none;
+}
+
+.composer-reply-icon {
+  flex: none;
+}
+
+.composer-reply-text {
+  overflow: hidden;
+  min-width: 0;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.composer-reply-cancel {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: calc(var(--ui-row-radius) - 2px);
+  background: transparent;
+  color: currentColor;
+  cursor: pointer;
+}
+
+.composer-reply-cancel:hover {
+  background: color-mix(in srgb, currentColor 12%, transparent);
+}
+
+.composer-reply-cancel:focus-visible {
+  outline: none;
+  background-image: var(--ui-focus-layer);
+}
+
 /* What an attached image's preparation came to: one short line on a tinted background (details in its tooltip). */
 .composer-attachment-status {
   max-width: 100%;
@@ -2402,6 +2647,7 @@ html[data-chat-width='full'] .chat {
 
 .composer-attachments-scroll {
   display: flex;
+  align-items: center;
   gap: 6px;
   overflow-x: auto;
   overflow-y: hidden;
@@ -2491,6 +2737,48 @@ html[data-chat-width='full'] .chat {
 
 .composer-reference-link:hover { color: #93c5fd; text-decoration: underline; }
 
+/* Beside image thumbnails: a tile of their size, icon at the top, name at the foot, × in the corner. */
+.composer-attachment-pill.composer-reference-tile {
+  position: relative;
+  width: 112px;
+  height: 112px;
+  max-width: none;
+  padding: 8px;
+  border-radius: 6px;
+  align-items: stretch;
+}
+
+.composer-reference-tile .composer-reference-link {
+  flex: 1;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: space-between;
+  text-align: left;
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.composer-reference-tile .composer-reference-link svg {
+  width: 16px;
+  height: 16px;
+  margin: 8px;
+}
+
+.composer-attachment-pill.composer-reference-tile .composer-reference-link span {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.35;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+
+.composer-reference-tile .composer-attachment-remove {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+}
+
 /* Inline `@skill` token layer. The wrap stacks a click-through backdrop behind
  * the real textarea (same grid cell): the textarea keeps native text, caret,
  * selection and IME, while the backdrop paints the pill behind the token.
@@ -2560,6 +2848,11 @@ html[data-chat-width='full'] .chat {
   -webkit-text-fill-color: currentColor;
 }
 
+/* Voice chat's words as they are heard read as text, not as a hint. */
+html .composer-input.composer-input-mirrored[data-voice-words]::placeholder {
+  color: var(--text-primary);
+}
+
 .composer-input.composer-input-mirrored::selection {
   background: rgba(var(--accent-rgb), 0.28);
 }
@@ -2615,10 +2908,11 @@ html[data-chat-width='full'] .chat {
   margin: 0 -5px;
 }
 
-/* A Reply pill: text quoted from the conversation (lib/composerQuotes.ts). */
+/* A Reply pill: text quoted from the conversation (lib/composerQuotes.ts). It does not bleed to the right, so the
+ * space put in after it stays a visible gap. */
 .composer-quote-chip {
-  padding: 1px 2px;
-  margin: 0 -2px;
+  padding: 1px 0 1px 2px;
+  margin: 0 0 0 -2px;
   color: var(--text-secondary);
   background: color-mix(in srgb, var(--text-primary) 9%, transparent);
   -webkit-box-decoration-break: clone;
@@ -2638,6 +2932,107 @@ html[data-chat-width='full'] .chat {
   color: var(--text-secondary);
 }
 
+/* A thread chip: a thread's link in the draft (lib/composerThreadChips.ts). Its icon and status dot sit in the token's
+ * blank slots; the hover tint and the remove mark follow the pointer over the text box (`data-hover`). */
+.composer-thread-chip {
+  padding: 2px 2px;
+  margin: 0 -2px;
+  border-radius: 6px;
+  color: var(--accent);
+  background: rgba(var(--accent-rgb), 0.13);
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+
+.composer-thread-chip[data-hover] {
+  background: rgba(var(--accent-rgb), 0.22);
+}
+
+.composer-thread-chip[data-archived],
+.composer-thread-chip[data-status='missing'],
+.composer-thread-chip[data-status='offline'],
+.composer-thread-chip[data-status='not-shared'] {
+  color: var(--text-secondary);
+}
+
+/* A thread whose computer is away: its icon says so, as the sent message's chip does. */
+.composer-thread-chip[data-status='offline'] .composer-thread-chip-icon,
+.composer-thread-chip[data-status='not-shared'] .composer-thread-chip-icon {
+  color: var(--warning);
+}
+
+.composer-input.composer-input-on-chip {
+  cursor: pointer;
+}
+
+.composer-chip-slot {
+  position: relative;
+}
+
+.composer-thread-chip-icon,
+.composer-thread-chip-remove,
+.composer-thread-chip-dot {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+}
+
+.composer-thread-chip-icon {
+  color: currentColor;
+}
+
+/* A bot chip: one of the owner's bots tagged with `@` (lib/composerBotChips.ts). Its face sits in the token's blank
+ * slot; the chip takes the bot's colour, as the tag in the sent message does (botTag.css). */
+.composer-bot-chip {
+  color: color-mix(in srgb, var(--tag-colour) 62%, var(--text-primary));
+  background: color-mix(in srgb, var(--tag-colour) 15%, transparent);
+}
+
+.composer-bot-chip-face {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  display: flex;
+  transform: translate(-50%, -50%);
+}
+
+/* A bot's row in the `@` list: its face where other rows have their icon. */
+.composer-suggestion-icon.composer-suggestion-bot {
+  width: 18px;
+  justify-content: center;
+}
+
+.composer-thread-chip-computer {
+  color: var(--text-secondary);
+}
+
+.composer-thread-chip-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--text-secondary) 70%, transparent);
+}
+
+.composer-thread-chip[data-status='working'] .composer-thread-chip-dot { background: var(--status-running); }
+.composer-thread-chip[data-status='waiting'] .composer-thread-chip-dot { background: var(--status-waiting); }
+.composer-thread-chip[data-status='approval'] .composer-thread-chip-dot,
+.composer-thread-chip[data-status='question'] .composer-thread-chip-dot,
+.composer-thread-chip[data-status='paused'] .composer-thread-chip-dot { background: var(--warning); }
+.composer-thread-chip[data-status='done'] .composer-thread-chip-dot { background: var(--status-done); }
+.composer-thread-chip[data-status='failed'] .composer-thread-chip-dot { background: var(--danger); }
+
+.composer-thread-chip-remove {
+  color: var(--text-secondary);
+  border-radius: 50%;
+}
+
+.composer-thread-chip[data-hover='close'] .composer-thread-chip-remove {
+  color: var(--text-primary);
+  background: rgba(var(--accent-rgb), 0.22);
+  box-shadow: 0 0 0 2px rgba(var(--accent-rgb), 0.22);
+}
+
 /* A quote in a sent message: the reply icon and the quoted words, on a line of their own. */
 .sent-quote-pill {
   display: flex;
@@ -2650,8 +3045,6 @@ html[data-chat-width='full'] .chat {
   border-radius: 7px;
   background: color-mix(in srgb, var(--text-primary) 8%, transparent);
   color: var(--text-secondary);
-  font-size: 0.82em;
-  line-height: 1.4;
   white-space: normal;
 }
 
@@ -2665,14 +3058,14 @@ html[data-chat-width='full'] .chat {
 
 .sent-quote-icon {
   flex-shrink: 0;
-  margin-top: 0.2em;
+  margin-top: calc((1lh - 13px) / 2);
   opacity: 0.8;
 }
 
 .sent-quote-text {
   display: -webkit-box;
   -webkit-box-orient: vertical;
-  -webkit-line-clamp: 3;
+  -webkit-line-clamp: 2;
   overflow: hidden;
 }
 
@@ -3433,6 +3826,10 @@ html[data-chat-width='full'] .chat {
   background-color: var(--terminal-bg) !important;
 }
 
+/* Geist Mono's ligatures shrink a run of '-' or '.', and xterm measures each character's cell from such a run: every
+   terminal draws characters as typed, so no gap opens after them. */
+.xterm { font-variant-ligatures: none; font-feature-settings: 'liga' 0, 'calt' 0; }
+
 .terminal-container-empty {
   background: rgba(var(--surface-base-rgb), 0.7);
 }
@@ -3489,9 +3886,6 @@ html[data-theme='high-contrast'] {
 .modal-overlay {
   position: fixed;
   inset: 0;
-  background: var(--ui-dialog-dim);
-  backdrop-filter: var(--ui-dialog-blur);
-  -webkit-backdrop-filter: var(--ui-dialog-blur);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -3499,23 +3893,19 @@ html[data-theme='high-contrast'] {
   z-index: 1000;
 }
 
-/* Dialogs are the surface (mousse-ui skill, section 4): lit, not boxed. No
+/* Dialogs are the surface (mousse-ui skill, section 4), the modal surface of modal-surface.css: lit, not boxed. No
    dividers: the header, body and footer share one inset (--modal-inset) and are
    told apart by position alone. The close glyph sits on the right edge of the row controls. */
 .modal {
   --modal-inset: 16px;
   --modal-footer-gap: 12px;
   --modal-fade: 18px;
-  background: var(--ui-raised);
-  border-radius: var(--ui-card-radius);
   width: 560px;
   max-width: 100%;
   max-height: min(80vh, 720px);
   overflow: hidden;
   display: flex;
   flex-direction: column;
-  color: var(--text-primary);
-  box-shadow: var(--ui-dialog-edge), var(--ui-dialog-drop);
 }
 
 /* The panel takes focus only as a fallback when it has no field or control to focus. */
@@ -3546,9 +3936,9 @@ html[data-theme='high-contrast'] {
 }
 
 /* Self-contained so it works outside Settings, where the settings tokens are unset. */
-:is(.modal, .integration-modal) .modal-close { display: grid; place-items: center; width: 28px; height: 28px; flex-shrink: 0; margin-left: auto; border-radius: var(--ui-control-radius); color: var(--text-secondary); transition: background-color 0.15s, color 0.15s; }
-:is(.modal, .integration-modal) .modal-close:hover:not(:disabled) { background: var(--ui-hover); color: var(--text-primary); }
-:is(.modal, .integration-modal) .modal-close:focus-visible { outline: none; background-image: var(--ui-focus-layer); }
+:is(.modal, .integration-modal, .downloads-popover) .modal-close { display: grid; place-items: center; width: 28px; height: 28px; flex-shrink: 0; margin-left: auto; border-radius: var(--ui-control-radius); color: var(--text-secondary); transition: background-color 0.15s, color 0.15s; }
+:is(.modal, .integration-modal, .downloads-popover) .modal-close:hover:not(:disabled) { background: var(--ui-hover); color: var(--text-primary); }
+:is(.modal, .integration-modal, .downloads-popover) .modal-close:focus-visible { outline: none; background-image: var(--ui-focus-layer); }
 .modal-body > p { margin: 0 0 12px; line-height: 1.6; }
 .modal-body > p:last-child { margin-bottom: 0; }
 /* The footer is its own row under the scrolling body: the dialog inset on the
@@ -3954,7 +4344,6 @@ html[data-theme='high-contrast'] {
 }
 
 .browser-menu > button,
-.browser-menu-actions > button,
 .browser-menu-zoom {
   display: flex;
   align-items: center;
@@ -3968,10 +4357,10 @@ html[data-theme='high-contrast'] {
   text-align: left;
 }
 
-.browser-menu > button:hover, .browser-menu-actions > button:hover { background: rgba(var(--accent-rgb), 0.15); }
+.browser-menu > button:hover { background: rgba(var(--accent-rgb), 0.15); }
 .browser-menu-label { display: inline-flex; align-items: center; gap: 8px; }
 .browser-menu-label svg,
-.browser-menu > button > svg, .browser-menu-actions > button > svg { width: 14px; height: 14px; flex-shrink: 0; }
+.browser-menu > button > svg { width: 14px; height: 14px; flex-shrink: 0; }
 .browser-menu-zoom > span:first-child { margin-right: auto; }
 .browser-menu-zoom > button { display: inline-flex; padding: 4px; border-radius: 4px; }
 .browser-menu-zoom > button:hover { background: rgba(var(--accent-rgb), 0.16); }
@@ -3994,7 +4383,7 @@ html[data-theme='high-contrast'] {
   min-width: 130px;
 }
 
-/* Agent access in the toolbar: who may drive the browser, and who drives this tab now. */
+/* Who has a watched browser, beside its address (`WatchedBrowserPane`'s control). */
 .browser-access {
   display: inline-flex;
   align-items: center;
@@ -4006,9 +4395,31 @@ html[data-theme='high-contrast'] {
 }
 
 .browser-access-icon { flex-shrink: 0; }
-.browser-access-off .browser-access-icon { opacity: 0.6; }
 .browser-access-agent .browser-access-icon { color: var(--accent); }
 .browser-access-human .browser-access-icon { color: var(--text-primary); }
+
+/* Who is using the in-app tab, beside the address bar (`BrowserActivityIndicator`); nothing while it is idle. */
+.browser-activity {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  padding: 0 4px 0 6px;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.browser-activity-icon { flex-shrink: 0; }
+.browser-activity-agent-busy .browser-activity-icon { color: var(--accent); }
+.browser-activity-agent-waiting .browser-activity-icon { opacity: 0.6; animation: browser-activity-pulse 1.6s steps(12, jump-none) infinite; }
+@keyframes browser-activity-pulse { 50% { opacity: 0.25; } }
+@media (prefers-reduced-motion: reduce) {
+  .browser-activity-agent-waiting .browser-activity-icon { animation: none; }
+}
+[data-motion='off'] .browser-activity-agent-waiting .browser-activity-icon { animation: none; }
+.browser-activity-resume { padding: 2px 8px; border: 1px solid var(--ui-line); border-radius: 6px; background: transparent; color: var(--text-primary); font-size: 12px; cursor: pointer; }
+.browser-activity-resume:hover:not(:disabled) { background: var(--ui-hover); }
+.browser-activity-resume:disabled { opacity: .5; cursor: default; }
 
 /* The last browser action's result or error, directly under the toolbar. */
 .browser-notice {
@@ -4089,42 +4500,7 @@ html[data-theme='high-contrast'] {
 
 .browser-manual-surface { position: relative; }
 
-/* Asking for agent access: a panel at the pane's right edge, under the toolbar, sliding and fading like a bot's About. */
-.browser-manual-surface { anchor-scope: --browser-toolbar; }
-.browser-toolbar { anchor-name: --browser-toolbar; }
-.browser-access-panel {
-  position: absolute;
-  z-index: 4;
-  top: anchor(--browser-toolbar bottom, 0px);
-  right: 0;
-  bottom: 0;
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: var(--space-8);
-  width: min(300px, 100%);
-  padding: var(--space-24) var(--space-16);
-  overflow-y: auto;
-  background: var(--pane-surface, var(--bg-primary));
-  border-left: 1px solid var(--ui-line);
-  box-shadow: -16px 0 32px rgb(0 0 0 / 0.18);
-  color: var(--text-secondary);
-  font-size: 12.5px;
-  line-height: 1.45;
-  opacity: 0;
-  transform: translateX(24px);
-  transition: opacity var(--ui-dur-slow) ease, transform var(--ui-dur-slow) cubic-bezier(0.22, 1, 0.36, 1);
-}
-.browser-access-panel.is-open { opacity: 1; transform: none; }
-.browser-access-panel p { margin: 0; }
-.browser-access-panel-icon { display: grid; place-items: center; width: 36px; height: 36px; margin-bottom: var(--space-4); border-radius: 50%; background: var(--ui-hover); color: var(--text-secondary); }
-.browser-access-panel .browser-access-panel-title { color: var(--text-primary); font-size: 13px; font-weight: 500; }
-.browser-access-panel-actions { display: flex; gap: var(--space-8); margin-top: var(--space-8); }
-.browser-access-panel-actions button { padding: 5px 12px; border: 1px solid var(--ui-line); border-radius: 6px; background: transparent; color: var(--text-primary); cursor: pointer; }
-.browser-access-panel-actions button:hover:not(:disabled) { background: var(--ui-hover); }
-.browser-access-panel-actions .browser-access-panel-allow { border-color: transparent; background: var(--accent); color: var(--ui-on-accent); }
-.browser-access-panel-actions .browser-access-panel-allow:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 88%, #fff); }
-.browser-access-panel-actions button:disabled { opacity: .5; cursor: default; }
+/* Over a page while an agent's step changes it: the person's first touch stops the step and gives the tab back. */
 .browser-agent-shield { position: absolute; inset: 0; z-index: 3; cursor: default; }
 
 /* The app-owned start page follows the app theme; visited sites keep the white default. */
@@ -4150,6 +4526,13 @@ html[data-theme='high-contrast'] {
   height: 72px;
   color: var(--accent);
   opacity: 0.7;
+}
+
+.browser-blank-text {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
 }
 
 .browser-blank-copy {
@@ -4405,6 +4788,12 @@ div.files-asset-preview { display: grid; place-items: center; overflow: auto; pa
 .files-text-preview { flex: 1; min-height: 0; overflow: auto; padding: 28px clamp(24px, 6vw, 72px); color: var(--text-primary); background: var(--terminal-bg); }
 .files-text-preview > :first-child { margin-top: 0; }
 .files-text-preview > :last-child { margin-bottom: 0; }
+/* A Markdown preview with reading choices: side margins, a text size that scales each block (code, tables and
+   images too) while the margins stay put, and long code lines that wrap. */
+.markdown-reading > .files-text-preview { padding-inline: var(--markdown-reading-margin, clamp(24px, 6vw, 72px)); }
+.markdown-reading > .files-text-preview > * { zoom: var(--markdown-reading-zoom, 1); }
+.markdown-reading.wrap pre,
+.markdown-reading.wrap pre code { white-space: pre-wrap; overflow-wrap: anywhere; }
 
 .files-editor-empty,
 .file-tree-empty {
@@ -5505,6 +5894,18 @@ div.files-asset-preview { display: grid; place-items: center; overflow: auto; pa
   to { opacity: 1; transform: none; }
 }
 
+/* Read aloud sits at the header's end; after the dots when there are several questions. */
+.composer-question-modal-title + [data-read-aloud] {
+  margin-left: auto;
+}
+
+/* The question can be selected, to read part of it aloud or reply to it (the app root is not selectable). */
+.composer-question-prompt,
+.composer-question-reason {
+  user-select: text;
+  -webkit-user-select: text;
+}
+
 .composer-question-prompt {
   margin: 0 0 12px;
   font-size: 14px;
@@ -6056,17 +6457,11 @@ button.chat-user-image { background: color-mix(in oklab, var(--color-an-foregrou
   align-items: center;
   justify-content: center;
   padding: 20px;
-  background: rgba(0, 0, 0, 0.45);
 }
 
 .subscription-usage-modal {
   width: min(440px, 100%);
   overflow: hidden;
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  /* Solid like every dialog: a glass fill lets the page behind show through with acrylic on. */
-  background: var(--ui-raised);
-  box-shadow: 0 16px 48px rgba(0, 0, 0, 0.35);
 }
 
 .subscription-usage-header {
@@ -6390,15 +6785,6 @@ html[data-theme='high-contrast'] .composer-input::placeholder {
 
 .composer-icon-btn { border-radius: 9px; width: 30px; height: 30px; }
 
-.composer-command-suggestions {
-  border-radius: 14px;
-  border: 1px solid rgba(var(--accent-pale-rgb), 0.14);
-  box-shadow: 0 16px 40px rgba(0,0,0,0.24);
-  overflow-y: auto;
-}
-
-.composer-command-suggestion { border-radius: 10px; padding: 9px 12px; }
-
 .composer-attachments { border-bottom: none; }
 
 .composer-attachment-pill {
@@ -6587,6 +6973,12 @@ html[data-theme='high-contrast'] .composer-input::placeholder {
 }
 .pasted-text-preview-body:focus-visible { outline: none; }
 .modal-body > .pasted-text-preview-cut { margin: 12px 0 0; color: var(--text-tertiary, var(--text-secondary)); font-size: 12px; }
+/* A file a reply of another computer's thread hands over, opened read-only from its chip. */
+.handed-file-viewer-state { margin: 0 0 12px; color: var(--text-secondary); font-size: 12.5px; }
+.modal-footer > .handed-file-save { gap: 6px; padding: 0 12px 0 10px; }
+.handed-file-viewer-image { display: block; max-width: 100%; max-height: 70vh; margin: 0 auto; object-fit: contain; }
+/* Its text as the Files panel shows it (code, or rendered Markdown), in a box the editor fills. */
+.handed-file-viewer-text { display: flex; flex-direction: column; height: min(70vh, 640px); min-height: 0; }
 
 /* The private card an agent's secret request puts above the composer (#595); it shares the question card's surface. */
 .secret-request-meta {
@@ -6714,6 +7106,156 @@ html[data-theme='high-contrast'] .composer-input::placeholder {
   font-weight: 500;
 }
 
+/* /secform: named secret fields, options and Save securely, in the flow above the composer. */
+.secform-dock {
+  padding: 0 0 8px;
+}
+
+.secform-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.secform-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.secform-label {
+  font-size: 12.5px;
+  color: var(--text-secondary);
+}
+
+.secform-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.secform-name {
+  flex: 0 0 168px;
+  min-width: 0;
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--ui-line-strong);
+  border-radius: var(--ui-control-radius);
+  background: transparent;
+  color: var(--text-primary);
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 12.5px;
+  outline: none;
+}
+
+.secform-name:focus {
+  border-color: var(--accent, var(--ui-line-strong));
+}
+
+.secform-name::placeholder {
+  color: var(--text-secondary);
+}
+
+.secform-value {
+  flex: 1;
+  min-width: 0;
+}
+
+.secform-add {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  width: fit-content;
+  height: 24px;
+  padding: 0 4px;
+  border: none;
+  border-radius: var(--ui-control-radius);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12.5px;
+}
+
+.secform-add:hover:not(:disabled) {
+  background: var(--ui-hover);
+  color: var(--text-primary);
+}
+
+.secform-options {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  margin-top: 4px;
+  font-size: 12.5px;
+  color: var(--text-secondary);
+}
+
+.secform-option {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.secform-single {
+  margin-left: auto;
+}
+
+.secform-stored {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+/* The line a /secform leaves in the chat: names, then its state, then Revoke while it is kept. */
+.secret-share-chip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  width: fit-content;
+  max-width: 100%;
+  margin: 6px 0;
+  font-size: 12.5px;
+  color: var(--text-secondary);
+}
+
+.secret-share-chip-title {
+  color: var(--text-primary);
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.secret-share-chip.is-ended .secret-share-chip-title {
+  color: var(--text-secondary);
+  font-weight: 400;
+}
+
+.secret-share-chip-status.is-expired {
+  color: var(--warning, #d9a43a);
+}
+
+.secret-share-chip-status.is-revoked {
+  color: var(--danger, #d14343);
+}
+
+.secret-share-chip-revoke {
+  height: 22px;
+  padding: 0 6px;
+  border: none;
+  border-radius: var(--ui-control-radius);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12.5px;
+}
+
+.secret-share-chip-revoke:hover:not(:disabled) {
+  background: var(--ui-hover);
+  color: var(--text-primary);
+}
+
 /* The secret form in the transcript: the question card's surface, in the flow of the turn instead of over the composer. */
 .composer-question-modal.secret-request-card.is-inline {
   position: relative;
@@ -6724,3 +7266,5 @@ html[data-theme='high-contrast'] .composer-input::placeholder {
   max-width: 640px;
   box-shadow: var(--ui-dialog-edge);
 }
+.handed-file-save-ring circle:last-child { transition: stroke-dashoffset 150ms linear; }
+@media (prefers-reduced-motion: reduce) { .handed-file-save-ring circle:last-child { transition: none; } }

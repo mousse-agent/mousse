@@ -43,6 +43,12 @@ export function hasReplyCards(activationId: string | undefined): boolean {
   return Boolean(activationId && waiting.get(activationId)?.length)
 }
 
+/** A watcher start by itself is activity, so it does not quote the owner's message or send a notification. */
+export function onlyWatcherStartCards(activationId: string): boolean {
+  const cards = waiting.get(activationId)
+  return Boolean(cards?.length && cards.every((card) => card.type === 'watcher' && card.started))
+}
+
 /** The cards waiting for `activationId`'s next message, now taken by it. */
 export function takeReplyCards(activationId: string | undefined): BotCard[] {
   if (!activationId) return []
@@ -70,7 +76,7 @@ const inside = (root: string, path: string): boolean => {
  * A picture a gallery shows, as its full path inside the bot's files folder (`filesFolder`), or why not. A path may be
  * full, a `file://` address, or relative to the folder; links are followed, and the file they reach must be inside the
  * folder, a PNG, JPEG, GIF or WebP by its first bytes (never SVG) and at most `MAX_BOT_IMAGE_BYTES`. Checked when the
- * card is made and again whenever the picture is read (`bots.chat.attachment`).
+ * card is made, and the folder again whenever another device reads the picture (`bots.chat.file`).
  */
 export function galleryPicture(filesFolder: string, given: string): { path: string } | { problem: string } {
   let path = given.trim()
@@ -88,7 +94,7 @@ export function galleryPicture(filesFolder: string, given: string): { path: stri
   } catch {
     return { problem: `${given} is not in your files folder.` }
   }
-  if (!inside(root, real)) return { problem: `${given} is outside your files folder. A gallery shows pictures from your files folder only.` }
+  if (!inside(root, real)) return { problem: `${given} is outside your files folder. A gallery shows pictures from your files folder only: copy it there first.` }
   let fd: number | undefined
   try {
     const stat = statSync(real)

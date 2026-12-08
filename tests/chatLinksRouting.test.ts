@@ -32,6 +32,16 @@ describe('project reference routing', () => {
     expect(useAppStore.getState()).toMatchObject({ activeThreadId: referenced.id, mainView: 'files', mainAreaOpen: true })
   })
 
+  it('keeps a project reference on its checkout when the list contains a linked checkout’s thread', async () => {
+    const api = setup()
+    const sibling = { id: 'nod_mac:elsewhere', projectId: 'nod_mac:sibling' } as Thread
+    api.projects.listThreads.mockResolvedValue([sibling])
+    await openProjectReference('project-b')
+    expect(api.threads.create).toHaveBeenCalledWith(undefined, 'project-b')
+    expect(api.threads.select).toHaveBeenCalledWith(referenced.id)
+    expect(api.threads.select).not.toHaveBeenCalledWith(sibling.id)
+  })
+
   it('uses a daemon-listed thread that was missing from the renderer cache', async () => {
     const api = setup()
     api.projects.listThreads.mockResolvedValue([referenced])

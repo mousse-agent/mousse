@@ -21,21 +21,23 @@ const INSTALLATION_METHODS = new Set([
 const PROFILE_PROVIDER_METHODS = new Set([
   'providers.getUsage', 'providers.getSubscriptionUsage', 'providers.usageSlots', 'providers.limitTrends', 'providers.watchUsage', 'providers.getUsageFor', 'providers.useLimitReset', 'providers.setUsageProxyKey', 'providers.clearUsageProxyKey',
   'providers.synthesizeSpeech', 'providers.transcribeAudio',
-  'providers.snapshots', 'providers.catalog.addOptions',
+  'providers.snapshots', 'providers.events', 'providers.catalog.addOptions',
   'providers.instances.add', 'providers.instances.setSecret', 'providers.instances.remove',
   'providers.instances.configure', 'providers.instances.setEnabled', 'providers.instances.install',
   'providers.instances.cancelInstall', 'providers.instances.update',
   'providers.instances.signIn', 'providers.instances.respondSignIn', 'providers.instances.signOut',
-  'providers.instances.allowKnownProblem',
-  'providers.instances.recheck', 'providers.instances.vendorSettings', 'providers.instances.setVendorSetting', 'providers.instances.refreshModels', 'providers.instances.refreshAllModels',
+  'providers.instances.recheck', 'providers.instances.vendorSettings', 'providers.instances.setVendorSetting', 'providers.instances.modelRoute', 'providers.instances.setModelRoute', 'providers.instances.addPreview', 'providers.instances.refreshModels', 'providers.instances.refreshAllModels',
   'providers.instances.setModelPrefs',
-  'providers.instances.move', 'providers.instances.removeInstall', 'providers.registry.search'
+  'providers.instances.move', 'providers.instances.removeInstall', 'providers.registry.search',
+  'providers.local.detect', 'providers.local.connect', 'providers.local.setModel', 'providers.local.checkTools'
 ])
 
 export function isInstallationMethod(method: string): boolean {
   if (PROFILE_PROVIDER_METHODS.has(method)) return false
   if (INSTALLATION_METHODS.has(method)) return true
   if (method.startsWith('profiles.')) return true
+  // The desktop app's update requests belong to the whole service (`registerRemoteUpdateMethods`).
+  if (method.startsWith('updates.remote.')) return true
   if (method.startsWith('providers.')) return true
   return false
 }
@@ -52,17 +54,16 @@ export async function resolveBoundServices(args: {
   const host = args.installation.getInstallationHost()
   if (!host) return { services: args.installation, binding: args.binding }
 
-  const activeCount = host.activeProfileCount()
-  const hasProfiles = args.capabilities.has(PROFILES_V1_CAPABILITY)
-
   if (!args.binding) {
-    if (activeCount <= 1) {
+    // Counting the profiles reads every one of them, so only a request without a profile does it.
+    if (host.activeProfileCount() <= 1) {
       const defaultId = host.getDefaultProfileId()
       return {
         services: args.installation,
         binding: { profileId: defaultId, epoch: 1 }
       }
     }
+    const hasProfiles = args.capabilities.has(PROFILES_V1_CAPABILITY)
     throw new DomainRpcError(
       hasProfiles ? 'profile_binding_required' : 'upgrade_required',
       hasProfiles
@@ -71,10 +72,13 @@ export async function resolveBoundServices(args: {
     )
   }
 
+  // Read on every request, so a profile archived meanwhile (by this or another process) is refused at once. The read
+  // costs a `stat` of the two registry files while they are unchanged (`ProfileManager`), and the record is passed on
+  // rather than read again.
   const record = host.manager.get(args.binding.profileId)
   if (record.status !== 'active') {
     throw new DomainRpcError('profile_archived', 'Bound profile is not active')
   }
-  const services = await args.installation.getInstallationHost()!.getProfileServices(record.id)
+  const services = await host.getProfileServices(record.id, record)
   return { services, binding: args.binding }
 }

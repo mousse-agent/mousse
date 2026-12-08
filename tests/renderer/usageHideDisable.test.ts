@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 /**
  * Other usage and Needs attention rows can be hidden from the Usage page (a personal preference of
- * the profile, with Undo) or the provider turned off with Settings' own switch, after a question.
+ * the profile, with Undo) or the provider turned off with Settings' own switch, at once with Undo.
  * Hidden rows wait behind "N hidden · Show".
  */
 import { act, createElement } from 'react'
@@ -100,24 +100,14 @@ describe('Hide from Usage', () => {
 })
 
 describe('Disable provider', () => {
-  it('asks first, then turns it off with the Settings switch for this computer', async () => {
+  it('turns it off at once with the Settings switch for this computer, and Undo turns it back on', async () => {
     await render()
     openMenu('OpenCode Go')
-    act(() => item('Disable provider').click())
-    expect(document.body.textContent).toContain('Disable OpenCode Go?')
-    expect(document.body.textContent).toContain("It won't be offered for new threads. You can turn it back on in Settings.")
-    expect(setEnabled).not.toHaveBeenCalled()
-    await act(async () => { (document.querySelector('[data-testid="usage-disable-confirm"]') as HTMLElement).click() })
-    expect(setEnabled).toHaveBeenCalledWith('pi:opencode-go', { kind: 'device' }, false)
-  })
-
-  it('Cancel turns nothing off', async () => {
-    await render()
-    openMenu('Grok (xAI)')
-    act(() => item('Disable provider').click())
-    const cancel = [...document.querySelectorAll<HTMLButtonElement>('button')].find((button) => button.textContent === 'Cancel')!
-    act(() => cancel.click())
-    expect(setEnabled).not.toHaveBeenCalled()
-    expect(document.body.textContent).not.toContain('Disable Grok (xAI)?')
+    await act(async () => item('Disable provider').click())
+    expect(document.querySelector('[role="dialog"]')).toBeNull()
+    expect(setEnabled).toHaveBeenCalledWith('pi:opencode-go', false)
+    expect(toasts.at(-1)).toMatchObject({ message: 'Disabled OpenCode Go', action: { label: 'Undo' } })
+    await act(async () => toasts.at(-1)!.action!.run())
+    expect(setEnabled).toHaveBeenLastCalledWith('pi:opencode-go', true)
   })
 })

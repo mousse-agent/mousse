@@ -15,6 +15,9 @@ import {
   dropPendingDeliveries,
   evaluatePullRequestWatch,
   formatPullRequestNotice,
+  formatPullRequestWakeEndNotice,
+  formatPullRequestWakeLabel,
+  formatPullRequestWakeNotice,
   hostTimestamp,
   initialWatchState,
   NOTICE_PR_BYTES,
@@ -93,11 +96,11 @@ const detail = (patch: Partial<PullRequestDetail> = {}): PullRequestDetail => ({
 
 /** A watch that has taken its baseline on `base`. */
 function baselined(base: PullRequestDetail = detail(), lineComments: PullRequestComment[] = []): WatchState {
-  return evaluatePullRequestWatch(initialWatchState(START), base, lineComments, 'me', START).next
+  return evaluatePullRequestWatch(initialWatchState(START), base, lineComments, 'me').next
 }
 
 const evaluate = (state: WatchState, next: PullRequestDetail, lines: PullRequestComment[] = [], viewer: string | null = 'me') =>
-  evaluatePullRequestWatch(state, next, lines, viewer, START + 60_000)
+  evaluatePullRequestWatch(state, next, lines, viewer)
 
 const kinds = (changes: PullRequestChange[]) => changes.map((change) => change.kind)
 
@@ -144,8 +147,7 @@ describe('the baseline', () => {
         comments: [comment('C1', { path: null, line: null, createdAt: T(3) })]
       }),
       lines,
-      'me',
-      START
+      'me'
     )
     // The review and the comment came after the watch began, so a late first read still reports them; no check is reported.
     expect(changeIds(first.changes)).toEqual(['C1', 'R1'])
@@ -159,7 +161,7 @@ describe('the baseline', () => {
 
   it('does not lose a remark made after the watch was turned on when the first read comes ten minutes late', () => {
     const late = comment('late', { createdAt: T(300) })
-    const first = evaluatePullRequestWatch(initialWatchState(START), detail(), [late], 'me', START + 600_000)
+    const first = evaluatePullRequestWatch(initialWatchState(START), detail(), [late], 'me')
     expect(changeIds(first.changes)).toEqual(['late'])
   })
 })
@@ -205,11 +207,25 @@ describe('checks', () => {
   })
 })
 
-describe('remarks are new by creation time and id, never by order', () => {
-  it('ignores a comment created before the watch that comes back edited', () => {
+describe('remarks are new by activity time and delivery key, never by order', () => {
+  it('ignores a comment created before the watch when it has no edit timestamp after the cutoff', () => {
     const state = baselined()
-    const old = comment('1', { createdAt: T(-3600), edited: true })
-    expect(evaluate(state, detail(), [old]).changes).toEqual([])
+    expect(evaluate(state, detail(), [comment('1', { createdAt: T(-3600), edited: true })]).changes).toEqual([])
+    expect(evaluate(state, detail(), [comment('1', { createdAt: T(-3600), edited: true, editedAt: T(-1800) })]).changes).toEqual([])
+  })
+
+  it('reports a pre-existing comment edited after the watch began, once per edit timestamp', () => {
+    let state = baselined(detail({ comments: [comment('C1', { path: null, line: null, author: 'coderabbitai', createdAt: T(-3600), body: 'in progress' })] }))
+    const edited = comment('C1', { path: null, line: null, author: 'coderabbitai', createdAt: T(-3600), edited: true, editedAt: T(30), body: 'No actionable findings.' })
+    const first = evaluate(state, detail({ comments: [edited] }))
+    expect(changeIds(first.changes)).toEqual([`C1@${T(30)}`])
+    expect(first.changes[0]).toMatchObject({ kind: 'comment', edited: true })
+    expect(formatPullRequestNotice(first.changes, detail())).toContain('@coderabbitai (edited) — No actionable findings.')
+    state = completeDelivery(prepareDeliveries(first.next, [{ idPrefix: 'p', text: 't', ids: changeIds(first.changes) }], START).next, 'p:0')
+    expect(evaluate(state, detail({ comments: [edited] })).changes).toEqual([])
+    const secondEdit = { ...edited, editedAt: T(90), body: 'Found one issue.' }
+    const second = evaluate(state, detail({ comments: [secondEdit] }))
+    expect(changeIds(second.changes)).toEqual([`C1@${T(90)}`])
   })
 
   it('reports a comment first seen late and out of creation order, once', () => {
@@ -218,18 +234,51 @@ describe('remarks are new by creation time and id, never by order', () => {
     expect(changeIds(first.changes)).toEqual(['2'])
     state = completeDelivery(prepareDeliveries(first.next, [{ idPrefix: 'p', text: 't', ids: changeIds(first.changes) }], START).next, 'p:0')
     // Created at 09:01, edited at 09:03 and seen after the one created at 09:02: still new, still once.
-    const late = comment('1', { createdAt: T(60), edited: true })
+    const late = comment('1', { createdAt: T(60), edited: true, editedAt: T(180) })
     const second = evaluate(state, detail(), [comment('3', { createdAt: T(120) }), late])
-    expect(changeIds(second.changes).sort()).toEqual(['1', '3'])
+    expect(changeIds(second.changes).sort()).toEqual([`1@${T(180)}`, '3'])
     const done = completeDelivery(prepareDeliveries(second.next, [{ idPrefix: 'p', text: 't', ids: changeIds(second.changes) }], START).next, 'p:1')
     expect(evaluate(done, detail(), [late, comment('3', { createdAt: T(120) })]).changes).toEqual([])
   })
 
-  it('reports nothing again for a delivered comment that was edited', () => {
+  it('reports a delivered comment again when edited with a newer editedAt, and ignores legacy edited flags without editedAt', () => {
     const state = baselined()
     const delivered = evaluate(state, detail(), [comment('2')])
     const sealed = completeDelivery(prepareDeliveries(delivered.next, [{ idPrefix: 'p', text: 't', ids: ['2'] }], START).next, 'p:0')
     expect(evaluate(sealed, detail(), [comment('2', { edited: true })]).changes).toEqual([])
+    const edited = evaluate(sealed, detail(), [comment('2', { edited: true, editedAt: T(60), body: 'updated' })])
+    expect(changeIds(edited.changes)).toEqual([`2@${T(60)}`])
+  })
+
+  it('does not re-deliver a post-watch comment first seen with editedAt when a later read lacks editedAt', () => {
+    const state = baselined()
+    const first = evaluate(state, detail({ comments: [comment('C2', { path: null, line: null, createdAt: T(20), edited: true, editedAt: T(24) })] }))
+    expect(changeIds(first.changes)).toEqual([`C2@${T(24)}`])
+    const sealed = completeDelivery(prepareDeliveries(first.next, [{ idPrefix: 'p', text: 't', ids: changeIds(first.changes) }], START).next, 'p:0')
+    // Transient metadata fallback omits editedAt: must not re-deliver as bare 'C2'.
+    expect(evaluate(sealed, detail({ comments: [comment('C2', { path: null, line: null, createdAt: T(20), edited: true })] })).changes).toEqual([])
+    // A real later edit with a newer editedAt still reports once.
+    const nextEdit = evaluate(sealed, detail({ comments: [comment('C2', { path: null, line: null, createdAt: T(20), edited: true, editedAt: T(90) })] }))
+    expect(changeIds(nextEdit.changes)).toEqual([`C2@${T(90)}`])
+  })
+
+  it('reports a pre-existing review edited after the watch began', () => {
+    const state = baselined(detail({ reviews: [review('R1', { submittedAt: T(-600), body: 'initial' })] }))
+    const updated = evaluate(state, detail({ reviews: [review('R1', { submittedAt: T(-600), edited: true, editedAt: T(45), body: 'updated review' })] }))
+    expect(changeIds(updated.changes)).toEqual([`R1@${T(45)}`])
+    expect(formatPullRequestNotice(updated.changes, detail())).toContain('@maria requested changes (edited): updated review')
+  })
+
+  it('skips CodeRabbit review-triggered acknowledgements but reports if edited to real review text', () => {
+    const state = baselined()
+    const ackBody = '<!-- This is an auto-generated reply by CodeRabbit -->\n<details><summary>✅ Actions performed</summary>\n\nReview triggered.\n</details>'
+    const ack = comment('C_ack', { path: null, line: null, author: 'coderabbitai', createdAt: T(15), body: ackBody })
+    const first = evaluate(state, detail({ comments: [ack] }))
+    expect(first.changes).toEqual([])
+    expect(first.next.deliveredIds).toContain('C_ack')
+    const real = { ...ack, edited: true, editedAt: T(90), body: '<!-- This is an auto-generated reply by CodeRabbit -->\nAction not completed: already reviewed.' }
+    const second = evaluate(first.next, detail({ comments: [real] }))
+    expect(changeIds(second.changes)).toEqual([`C_ack@${T(90)}`])
   })
 
   it('counts a prepared delivery as delivered before the sink has it', () => {
@@ -291,13 +340,38 @@ describe('ending', () => {
     expect(evaluate(state, detail({ state: 'closed' }))).toMatchObject({ ended: 'closed', changes: [] })
   })
 
-  it('never ends a watch because of how many comments came: a busy discussion is not a loop of wakes', () => {
+  it('never ends a notify watch because of how many comments came: a busy discussion is not a loop of wakes', () => {
     let state = baselined()
     for (let index = 0; index < 30; index++) {
       const result = evaluate(state, detail(), [comment(`c${index}`, { createdAt: T(10 + index) })])
       expect(result.ended).toBeNull()
       state = result.next
     }
+  })
+
+  it('reports merge conflicts once per head, ignores unknown while computing, and formats wake notices', () => {
+    let state = baselined(detail({ mergeState: 'clean' }))
+    const conflict = evaluate(state, detail({ mergeState: 'conflicting' }))
+    expect(kinds(conflict.changes)).toEqual(['conflicting'])
+    expect(formatPullRequestNotice(conflict.changes, detail())).toContain('merge conflicts')
+    state = conflict.next
+
+    // Still conflicting or transiently unknown: no duplicate report.
+    expect(evaluate(state, detail({ mergeState: 'conflicting' })).changes).toEqual([])
+    const unknown = evaluate(state, detail({ mergeState: 'unknown' }))
+    expect(unknown.changes).toEqual([])
+    expect(evaluate(unknown.next, detail({ mergeState: 'conflicting' })).changes).toEqual([])
+
+    // Pushing a new head that still conflicts reports once for the new head.
+    const moved = evaluate(state, detail({ headSha: 'bbbbbbb2222222222222222222222222222222bb', mergeState: 'conflicting' }))
+    expect(kinds(moved.changes)).toEqual(['conflicting'])
+
+    const wakeText = formatPullRequestWakeNotice(moved.changes, detail(), { wakeId: 'w1' })
+    expect(wakeText).toContain('<mousse_notice kind="thread_wake" ref="w1">')
+    expect(wakeText).toContain('merge conflicts')
+    expect(wakeText).toContain('unwatch_pull_request')
+    expect(formatPullRequestWakeLabel(moved.changes, detail().identity)).toBe('Following up · acme/app#7 · merge conflict')
+    expect(formatPullRequestWakeEndNotice('merged', detail(), 'w2')).toContain('was merged, so Mousse stopped watching it')
   })
 })
 
@@ -345,8 +419,7 @@ describe('reads', () => {
       initialWatchState(START),
       detail({ comments: [comment('D1', { path: null, line: null, createdAt: T(0) })] }),
       [comment('I1', { createdAt: T(0) }), comment('R1', { createdAt: T(0) })],
-      'me',
-      START
+      'me'
     )
     expect(result.changes).toEqual([])
     expect([...result.next.deliveredIds].sort()).toEqual(['D1', 'I1', 'R1'])

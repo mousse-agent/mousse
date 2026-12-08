@@ -51,6 +51,27 @@ describe('native window material', () => {
     expect(win.setBackgroundMaterial).not.toHaveBeenCalled()
   })
 
+  it('keeps a Windows backdrop under the window and sets the color after it', () => {
+    vi.spyOn(process, 'platform', 'get').mockReturnValue('win32')
+    const settings = getDefaultSettings()
+    const store = { get: () => settings } as SettingsStore
+    const win = fakeWindow()
+
+    settings.appearance.acrylic = false
+    applyWindowMaterial(win as unknown as BrowserWindow, store)
+    // Mica, not none: the strip a maximized window leaves for an auto-hidden taskbar shows it.
+    expect(win.setBackgroundMaterial).toHaveBeenLastCalledWith('mica')
+    // The material clears the window background, so the opaque color must come after it.
+    expect(win.setBackgroundColor.mock.lastCall![0]).toMatch(/^#[0-9a-f]{6}$/)
+    expect(win.setBackgroundMaterial.mock.invocationCallOrder[0])
+      .toBeLessThan(win.setBackgroundColor.mock.invocationCallOrder[0])
+
+    settings.appearance.acrylic = true
+    applyWindowMaterial(win as unknown as BrowserWindow, store)
+    expect(win.setBackgroundMaterial).toHaveBeenLastCalledWith('acrylic')
+    expect(win.setBackgroundColor.mock.lastCall![0]).toMatch(/^#00[0-9a-f]{6}$/)
+  })
+
   it('asks KDE for blur behind on X11 and leaves other platforms alone', () => {
     vi.spyOn(process, 'platform', 'get').mockReturnValue('linux')
     process.env.DISPLAY = ':0'

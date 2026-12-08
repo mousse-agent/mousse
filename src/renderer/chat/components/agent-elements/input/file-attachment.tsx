@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   IconX as X,
   IconFileText as FileText,
@@ -10,6 +10,7 @@ import {
 import { cn } from "../utils/cn";
 import { ImageLightbox } from "../image-lightbox";
 import { useImageGallery } from "../image-gallery";
+import { MessageVideoTile, VideoPlayerModal } from "../message-video";
 
 export type FileAttachmentProps = {
   id: string;
@@ -17,10 +18,13 @@ export type FileAttachmentProps = {
   size?: number;
   isImage?: boolean;
   url?: string;
+  videoFile?: File;
   /** The chip's tooltip; defaults to the file name. */
   title?: string;
   /** A file chip that opens the file: its name and icon become a button. */
   onOpen?: () => void;
+  /** Handlers on the button that opens the file (a context menu): it is focusable, so focus can return to it. */
+  openButtonProps?: Pick<React.ButtonHTMLAttributes<HTMLButtonElement>, "onContextMenu" | "onKeyDown">;
   /** A pasted text kept as a file: a button puts it into the message box instead. */
   onInsertText?: () => void;
   onRemove?: () => void;
@@ -29,7 +33,11 @@ export type FileAttachmentProps = {
   className?: string;
   /** What getting the file ready to send came to: one short line on the chip, the details in its tooltip. */
   status?: { tone: "pending" | "info" | "error"; label: string; title: string };
-  display?: "chip" | "image-only";
+  /**
+   * `tile`: a file as a square the size of an image thumbnail, its icon at the top, its name at the bottom left and its
+   * size at the bottom right, for a row that also holds thumbnails.
+   */
+  display?: "chip" | "image-only" | "tile";
   /**
    * When true (default) clicking the image thumbnail opens a fullscreen
    * preview. Set to false to render a non-interactive thumbnail.
@@ -127,8 +135,10 @@ export function FileAttachment({
   size,
   isImage,
   url,
+  videoFile,
   title,
   onOpen,
+  openButtonProps,
   onInsertText,
   onRemove,
   onDragStart,
@@ -138,15 +148,25 @@ export function FileAttachment({
   enableImagePreview = true,
 }: FileAttachmentProps) {
   const [isLightboxOpen, setIsLightboxOpen] = useState(false);
+  const [isVideoOpen, setIsVideoOpen] = useState(false);
+  const [videoPreview, setVideoPreview] = useState<{ file: File; url: string }>();
+  useEffect(() => {
+    if (!videoFile) return;
+    const url = URL.createObjectURL(videoFile);
+    setVideoPreview({ file: videoFile, url });
+    return () => URL.revokeObjectURL(url);
+  }, [videoFile]);
+  const videoUrl = videoPreview?.file === videoFile ? videoPreview?.url : undefined;
   // Among other attachments (the composer's), the preview steps through all of them.
   const gallery = useImageGallery();
   const iconName = getFileIconName(filename, isImage);
   // Image attachments with a renderable preview (pasted screenshots, dragged
   // images) render as a bare thumbnail — the auto-generated filename
-  // ("paste-*.png", "Screenshot …") is noise. The real filename stays
+  // ("image-1.png", "Screenshot …") is noise. The real filename stays
   // discoverable via the hover tooltip on the chip.
   const isImageOnly = isImage && !!url;
   const canPreview = Boolean(enableImagePreview && isImage && url);
+  const isTile = display === "tile" && !isImageOnly && !videoUrl;
 
   const openLightbox = (event: React.MouseEvent) => {
     event.preventDefault();
@@ -159,22 +179,64 @@ export function FileAttachment({
     <div
       className={cn(
         "relative bg-an-background-secondary rounded-[calc(var(--an-input-border-radius)-var(--an-context-padding))]",
-        isImageOnly
-          ? "size-32 flex items-center justify-center"
-          : "flex items-center gap-2 pl-1 pr-2 py-1 min-w-[120px] max-w-[200px]",
+        videoUrl
+          ? "shrink-0"
+          : isImageOnly
+            ? "size-32 flex items-center justify-center"
+            : isTile
+              ? "size-32 flex flex-col justify-between p-2"
+              : "flex items-center gap-2 pl-1 pr-2 py-1 min-w-[120px] max-w-[200px]",
         className,
       )}
-      title={isImageOnly ? (status ? `${filename}: ${status.title}` : filename) : undefined}
+      data-attachment-id={id}
+      title={isImageOnly || videoUrl ? (status ? `${filename}: ${status.title}` : filename) : undefined}
       data-status={status?.tone}
       draggable={onDragStart ? true : undefined}
       onDragStart={onDragStart}
     >
-      {isImageOnly && status && (
-        <div className="composer-attachment-status-overlay">
+      {(isImageOnly || videoUrl) && status && (
+        <div className={cn("composer-attachment-status-overlay", videoUrl && "composer-video-status-overlay")}>
           <span className="composer-attachment-status" data-tone={status.tone}>{status.label}</span>
         </div>
       )}
-      {isImageOnly ? (
+      {videoUrl ? (
+        <MessageVideoTile video={{ filename, url: videoUrl }} onOpen={() => setIsVideoOpen(true)} />
+      ) : isTile ? (
+        <>
+          <div className="flex items-center justify-center size-8 bg-an-background-tertiary rounded-[calc(var(--an-input-border-radius)-var(--an-context-padding)-2px)]">
+            {renderFileIcon(iconName)}
+          </div>
+          <div className="flex items-end gap-1.5 min-w-0">
+            <span
+              className="flex-1 min-w-0 text-sm font-medium text-an-foreground line-clamp-2 [overflow-wrap:anywhere]"
+              title={status ? `${filename}: ${status.title}` : (title ?? filename)}
+            >
+              {filename}
+            </span>
+            {status ? (
+              <span className="composer-attachment-status shrink-0" data-tone={status.tone} title={status.title}>
+                {status.label}
+              </span>
+            ) : size !== undefined && (
+              <span className="shrink-0 text-[10px] leading-5 text-an-foreground-muted">{formatFileSize(size)}</span>
+            )}
+          </div>
+          {onOpen && (
+            <button
+              type="button"
+              className="absolute inset-0 rounded-[inherit] cursor-pointer hover:bg-an-foreground/5"
+              {...openButtonProps}
+              aria-label={`Open ${filename}`}
+              title={title ?? filename}
+              onClick={(event) => {
+                event.preventDefault();
+                event.stopPropagation();
+                onOpen();
+              }}
+            />
+          )}
+        </>
+      ) : isImageOnly ? (
         <PreviewTarget
           canPreview={canPreview}
           filename={filename}
@@ -230,6 +292,7 @@ export function FileAttachment({
             <button
               type="button"
               className="absolute inset-0 rounded-[inherit] cursor-pointer hover:bg-an-foreground/5"
+              {...openButtonProps}
               aria-label={`Open ${filename}`}
               title={title ?? filename}
               onClick={(event) => {
@@ -250,7 +313,7 @@ export function FileAttachment({
             e.stopPropagation();
             onInsertText();
           }}
-          className="shrink-0 size-5 rounded-full flex items-center justify-center z-10 text-an-foreground-muted hover:text-an-foreground hover:bg-an-background"
+          className={`${isTile ? "absolute top-1 right-7" : "shrink-0"} size-5 rounded-full flex items-center justify-center z-10 text-an-foreground-muted hover:text-an-foreground hover:bg-an-background`}
           aria-label="Insert as text"
           title="Insert as text"
         >
@@ -270,9 +333,9 @@ export function FileAttachment({
             e.stopPropagation();
             onRemove();
           }}
-          className={`${isImageOnly ? "absolute top-1 right-1" : "shrink-0"} size-5 rounded-full bg-an-background border border-an-border-color
+          className={`${isImageOnly || isTile || videoUrl ? "absolute top-1 right-1" : "shrink-0"} size-5 rounded-full bg-an-background border border-an-border-color
                      flex items-center justify-center transition-[opacity,transform] duration-150 ease-out active:scale-[0.97] z-10
-                     text-an-foreground hover:bg-an-background-secondary opacity-100`}
+                     text-an-foreground hover:bg-an-background-secondary opacity-100 ${videoUrl ? "composer-video-remove" : ""}`}
           aria-label={`Remove ${filename}`}
           type="button"
         >
@@ -286,6 +349,9 @@ export function FileAttachment({
           onClose={() => setIsLightboxOpen(false)}
           images={[{ id, url, filename }]}
         />
+      )}
+      {videoUrl && isVideoOpen && (
+        <VideoPlayerModal filename={filename} url={videoUrl} onClose={() => setIsVideoOpen(false)} />
       )}
     </div>
   );

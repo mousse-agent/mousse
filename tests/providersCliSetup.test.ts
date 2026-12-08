@@ -11,9 +11,10 @@ import { ProviderModelsSection, bulkVisibilityPatch, capabilityChips, displayMod
 import { AgentEditor, ModelsEditorSection, allowsCustomModels } from '../src/renderer/components/providers/ProviderEditor'
 import { ProviderListRow, StatusLine, shortStatus } from '../src/renderer/components/providers/parts'
 import { offersRedirectPaste, refusedText } from '../src/renderer/components/providers/SignInDialog'
-import { commandLabel, modelsFreshness, parseEnvLines, switchStateOf } from '../src/renderer/components/providers/providerView'
+import { commandLabel, modelsFreshness, parseEnvLines } from '../src/renderer/components/providers/providerView'
 import { ProvidersSettings } from '../src/renderer/components/providers/ProvidersSettings'
 import { model, snapshot, type SnapshotOverrides } from './providerSnapshotFixture'
+import { addedInstanceId, defaultInstanceId } from '../src/mms/harness/instances'
 
 const noop = async () => undefined
 const actions: InstanceActions = {
@@ -163,53 +164,11 @@ describe('Runtime rows', () => {
   })
 })
 
-function listRow(entry: InstanceSnapshot, scope: Parameters<typeof switchStateOf>[1]) {
-  return renderToStaticMarkup(createElement(ProviderListRow, {
-    iconId: 'claude',
-    name: entry.displayName,
-    status: describeStatus(entry),
-    toggle: switchStateOf(entry, scope),
-    selected: false,
-    onSelect: () => undefined,
-    onToggle: noop,
-    onReset: scope.kind === 'project' ? noop : undefined
-  }))
-}
-
-describe('Scope: device ceiling and project overrides', () => {
-  const project = { kind: 'project', projectId: 'p1' } as const
-
-  it('shows no override marker on the device', () => {
-    const html = listRow(snapshot(), { kind: 'device' })
-    expect(labels(html)).not.toContain('Overridden for this project. Show where this value comes from')
-  })
-
-  it('marks a project override and offers the reset to the device setting', () => {
-    const entry = snapshot({ scope: project, enabled: { device: true, project: false, effective: false, setBy: 'project' } })
-    const html = listRow(entry, project)
-    expect(html).toContain('title="Overridden for this project"')
-    expect(html).toContain('title="Reset to the device setting"')
-    expect(html).toContain('>Disabled</span>')
-    expect(html).toContain('is-off')
-  })
-
-  it('inherits without a marker when the project sets nothing', () => {
-    const html = listRow(snapshot({ scope: project }), project)
-    expect(html).not.toContain('Overridden for this project')
-  })
-
-  it('locks the switch in a project when the device has it off', () => {
-    const entry = snapshot({ scope: project, enabled: { device: false, effective: false, setBy: 'device' } })
-    expect(switchStateOf(entry, project)).toEqual({ checked: false, locked: true, overridden: false, deviceEnabled: false })
-    expect(listRow(entry, project)).toContain('Turned off on this device. Turn it on for the device first.')
-  })
-})
-
 describe('List row and editor status', () => {
   const row = (entry: InstanceSnapshot, update?: { label: string; onClick: () => void }) =>
     renderToStaticMarkup(createElement(ProviderListRow, {
       iconId: 'claude', name: entry.displayName, version: 'v2.1.0', update, status: describeStatus(entry),
-      toggle: switchStateOf(entry, { kind: 'device' }), selected: false, onSelect: () => undefined, onToggle: noop
+      enabled: entry.enabled.device, selected: false, onSelect: () => undefined, onToggle: noop
     }))
 
   it('shows the short status in the list and the whole line, in its tone, in the editor', () => {
@@ -246,7 +205,7 @@ describe('Model list freshness', () => {
   })
   const row = (entry: InstanceSnapshot) => at(() => renderToStaticMarkup(createElement(ProviderListRow, {
     iconId: 'claude', name: entry.displayName, status: describeStatus(entry),
-    toggle: switchStateOf(entry, { kind: 'device' }), selected: false, onSelect: () => undefined, onToggle: noop
+    enabled: entry.enabled.device, selected: false, onSelect: () => undefined, onToggle: noop
   })))
 
   it('says when the list was updated, from the time the daemon kept with it, in the Models tooltip only', () => {
@@ -279,16 +238,15 @@ describe('Model list freshness', () => {
 })
 
 describe('Providers page toolbar', () => {
-  it('heads the list with Add provider, then Refresh provider status and Refresh models; no scope without a project', () => {
+  it('heads the list with Add provider, then one refresh for providers and models; no computer choice without another computer', () => {
     const html = renderToStaticMarkup(createElement(ProvidersSettings, {
       settings: {} as never, refreshProviderData: async () => ({ opts: {} as never }), updateSettings: async () => undefined, ensureValidProviderSelection: async (next) => next
     }))
-    expect(buttons(html)).toEqual(['Add provider', 'Refresh models'])
-    expect(labels(html)).toContain('Refresh provider status')
-    expect(html.indexOf('Add provider')).toBeLessThan(html.indexOf('aria-label="Refresh provider status"'))
-    expect(html.indexOf('aria-label="Refresh provider status"')).toBeLessThan(html.indexOf('Refresh models'))
-    // With no project to choose, the device is implied.
-    expect(html).not.toContain('Settings scope')
+    expect(buttons(html)).toEqual(['Add provider'])
+    expect(labels(html)).toContain('Refresh providers and models')
+    expect(html.indexOf('Add provider')).toBeLessThan(html.indexOf('aria-label="Refresh providers and models"'))
+    expect(html).not.toContain('Refresh models')
+    // With no other computer to choose, this one is implied.
     expect(html).not.toContain('Applying settings for')
     // Usage stays on its own page.
     expect(html).not.toMatch(/usage|quota|meter/i)
@@ -318,13 +276,11 @@ describe('Agent editor layout', () => {
   })
 
   it('offers the update once: on its chip, not again on the status', () => {
-    for (const compatibility of [{ state: 'tested' as const }, { state: 'known_broken' as const, knownProblem: { reason: 'Breaks sign-in.', fixedIn: '2.2.0' } }]) {
-      const entry = snapshot({ compatibility, update: { kind: 'advisory', command: 'npm i -g @anthropic-ai/claude-code', latestVersion: '2.2.0' } })
-      const status = describeStatus(entry)
-      expect(status.nextStep?.action).toBe('update')
-      const html = renderToStaticMarkup(createElement(AgentEditor, { snapshot: entry, status, actions, onSaveModelPrefs: noop, onRefreshModels: noop }))
-      expect(buttons(html).filter((label) => /^Update/.test(label))).toEqual(['Update now'])
-    }
+    const entry = snapshot({ update: { kind: 'advisory', command: 'npm i -g @anthropic-ai/claude-code', latestVersion: '2.2.0' } })
+    const status = describeStatus(entry)
+    expect(status.nextStep?.action).toBe('update')
+    const html = renderToStaticMarkup(createElement(AgentEditor, { snapshot: entry, status, actions, onSaveModelPrefs: noop, onRefreshModels: noop }))
+    expect(buttons(html).filter((label) => /^Update/.test(label))).toEqual(['Update now'])
   })
 })
 
@@ -389,52 +345,77 @@ describe('Add provider choices', () => {
   const codex = snapshot({ instanceId: 'codex', driver: 'codex', displayName: 'Codex' })
   const antigravity = snapshot({ instanceId: 'antigravity', driver: 'antigravity', displayName: 'Antigravity', enabled: { device: false, effective: false, setBy: 'device' } })
 
-  it('offers a second Claude Code account and skips single-instance agents already in the list, on or off', () => {
-    const choices = addChoices([claude, codex, antigravity], [])
+  it('offers a further account of each agent added, on or off, as "<Label> 2", and skips single-instance agents already in the list', () => {
+    const opencode = snapshot({ instanceId: 'opencode', driver: 'opencode', displayName: 'OpenCode' })
+    const choices = addChoices([claude, codex, antigravity, opencode], [])
     expect(choices.map((choice) => [choice.kind, choice.label])).toEqual([
-      ['new', 'Claude Code · another account'],
-      ['new', 'ChatGPT subscription'],
-      ['new', 'Cursor'],
-      ['new', 'Grok'],
+      ['new', 'Claude Code 2'],
+      ['new', 'Codex 2'],
+      ['new', 'Antigravity 2'],
+      ['new', 'Grok Build'],
       ['new', 'Custom command'],
       ['registry', 'More ACP agents…'],
-      ['new', 'Claude Code (API key)']
+      ['new', 'Claude Code (API key)'],
+      ['local', 'Local models']
     ])
+    expect(choices.filter((choice) => choice.kind === 'new' && choice.another).map((choice) => choice.key)).toEqual(['new:claude', 'new:codex', 'new:antigravity'])
   })
 
-  it('offers ChatGPT subscription managed or on the user’s Codex CLI, and the CLI again as another account once theirs is added', () => {
+  it('names a further entry with the first number no entry has', () => {
+    const named = (...names: string[]) => names.map((displayName, index) => snapshot({ instanceId: index ? `antigravity:${index}` : 'antigravity', driver: 'antigravity', displayName }))
+    const label = (snapshots: ReturnType<typeof named>) => addChoices(snapshots, []).find((choice) => choice.key === 'new:antigravity')?.label
+    expect(label(named('Antigravity'))).toBe('Antigravity 2')
+    expect(label(named('Antigravity', 'Antigravity 2'))).toBe('Antigravity 3')
+    // A gap (a removed or renamed entry) is used first; names compare without case.
+    expect(label(named('Antigravity', 'antigravity 3'))).toBe('Antigravity 2')
+    expect(label(named('Work'))).toBe('Antigravity 2')
+  })
+
+  it('offers Codex managed or on the user’s own Codex setup, the same two once an entry is added', () => {
     const managed = snapshot({ instanceId: 'codex:work', driver: 'codex', displayName: 'Work', config: { home: 'private', args: [], env: {}, setup: 'managed' } })
-    const another = snapshot({ instanceId: 'codex:work', driver: 'codex', displayName: 'Work', config: { home: 'private', args: [], env: {}, setup: 'existing' } })
     const pick = (snapshots: Parameters<typeof addChoices>[0]) => addChoices(snapshots, []).find((choice) => choice.key === 'new:codex')
-    // The first entry on the CLI is the user's own setup; any further one is another account.
-    expect(pick([claude])).toMatchObject({ label: 'ChatGPT subscription', setups: ['managed', 'existing'] })
-    expect(pick([claude])).not.toHaveProperty('ownSetup')
-    expect(pick([claude, codex])).toMatchObject({ label: 'ChatGPT subscription', setups: ['managed', 'existing'], ownSetup: true })
-    expect(pick([claude, managed])).toMatchObject({ label: 'ChatGPT subscription · another account', setups: ['managed', 'existing'] })
-    expect(pick([claude, managed])).not.toHaveProperty('ownSetup')
-    expect(pick([claude, codex, managed])).toMatchObject({ label: 'ChatGPT subscription · another account', setups: ['managed', 'existing'], ownSetup: true })
-    expect(pick([claude, codex, another])).toMatchObject({ setups: ['managed', 'existing'], ownSetup: true })
+    // Whether the user's own setup is already added is the computer's answer (`AddPreview.addedAs`), not the list's.
+    expect(pick([claude])).toMatchObject({ label: 'Codex', setups: ['managed', 'existing'] })
+    expect(pick([claude])).not.toHaveProperty('another')
+    expect(pick([claude, codex])).toMatchObject({ label: 'Codex 2', setups: ['managed', 'existing'], another: true })
+    expect(pick([claude, managed])).toMatchObject({ label: 'Codex 2', setups: ['managed', 'existing'], another: true })
   })
 
   it('always offers a Custom command, never as another account', () => {
     const custom = snapshot({ instanceId: 'acp:grok', driver: 'acp', displayName: 'grok' })
     const choices = addChoices([claude, codex, antigravity, custom], [])
     expect(choices.find((choice) => choice.key === 'new:acp')).toMatchObject({ label: 'Custom command', group: 'Agents' })
+    expect(choices.find((choice) => choice.key === 'new:acp')).not.toHaveProperty('another')
   })
 
   it('offers a deleted agent again as a new provider on the user’s own setup', () => {
     const choices = addChoices([codex], [])
     expect(choices.map((choice) => [choice.kind, choice.label])).toEqual([
       ['new', 'Claude Code'],
-      ['new', 'ChatGPT subscription'],
+      ['new', 'Codex 2'],
       ['new', 'Antigravity'],
-      ['new', 'Cursor'],
-      ['new', 'Grok'],
+      ['new', 'Grok Build'],
+      ['new', 'OpenCode'],
       ['new', 'Custom command'],
       ['registry', 'More ACP agents…'],
-      ['new', 'Claude Code (API key)']
+      ['new', 'Claude Code (API key)'],
+      ['local', 'Local models']
     ])
-    expect(choices.every((choice) => choice.kind === 'registry' || (choice.kind === 'new' && (choice.driver === 'codex' || choice.existing === undefined)))).toBe(true)
+    expect(choices.every((choice) => choice.kind === 'registry' || choice.kind === 'local' || (choice.kind === 'new' && (choice.driver === 'codex' || choice.existing === undefined)))).toBe(true)
+  })
+
+  it('offers OpenCode as an agent once, and keeps the OpenCode Zen and Go model APIs offered beside it', () => {
+    const apis = [addOption('opencode', { label: 'OpenCode Zen' }), addOption('opencode-go', { label: 'OpenCode Go' })]
+    expect(addChoices([claude, codex], apis).find((choice) => choice.key === 'new:opencode')).toMatchObject({ kind: 'new', label: 'OpenCode', iconId: 'opencode', group: 'Agents', driver: 'opencode' })
+    // Never seeded on the user's setup: an added entry's id is `opencode:<name>`, never the model API's `opencode`.
+    expect(defaultInstanceId('opencode')).toBeUndefined()
+    const instanceId = addedInstanceId('opencode', 'OpenCode', [])
+    expect(instanceId).toBe('opencode:opencode')
+    const opencode = snapshot({ instanceId, driver: 'opencode', displayName: 'OpenCode', builtIn: false })
+    const after = addChoices([claude, codex, opencode], apis)
+    // One entry: OpenCode keeps one sign-in per computer.
+    expect(after.some((choice) => choice.kind === 'new' && choice.driver === 'opencode')).toBe(false)
+    expect(after.filter((choice) => choice.kind === 'api').map((choice) => choice.label)).toEqual(['OpenCode Zen', 'OpenCode Go'])
   })
 
   it('lists model APIs not added yet', () => {
@@ -445,7 +426,7 @@ describe('Add provider choices', () => {
       addOption('cursor')
     ])
     expect(choices.filter((choice) => choice.kind === 'api').map((choice) => choice.label)).toEqual(['openai'])
-    expect(choices.find((choice) => choice.key === 'new:cursor')).toMatchObject({ label: 'Cursor', group: 'Agents' })
+    expect(choices.find((choice) => choice.key === 'new:cursor')).toMatchObject({ label: 'Grok Build', group: 'Agents' })
   })
 
   it('offers an Anthropic API key as Claude Code on that key, never as a model API, and apart from the user’s own Claude Code', () => {
@@ -500,10 +481,10 @@ describe('Add provider choices', () => {
     expect(buttons(html)).toEqual(['Use a different executable', 'Add'])
   })
 
-  it('adds Cursor without an executable to find: it ships with Mousse', () => {
+  it('adds Grok Build without an executable to find: it ships with Mousse', () => {
     const choice = addChoices([claude, codex, antigravity], []).find((entry) => entry.key === 'new:cursor')
     const html = connect(choice)
-    expect(html).toContain('Cursor ships with Mousse. Sign in after adding.')
+    expect(html).toContain('Grok Build ships with Mousse. Sign in after adding.')
     expect(buttons(html)).toEqual(['Add'])
   })
 
@@ -531,7 +512,7 @@ describe('Add provider choices', () => {
       install: { state: 'not_installed', canInstall: true }, runs: { state: 'no', failure: 'not_on_path' }, binary: undefined
     })
     const html = connect({ ...addChoices([claude, codex], []).find((entry) => entry.key === 'new:antigravity')!, existing: notHere } as AddChoice)
-    expect(html).toContain('Not on this computer yet. Install it after adding.')
+    expect(html).toContain('Not on this computer yet. Mousse installs it after adding.')
     expect(html).not.toContain('aria-label="Antigravity executable path"')
     expect(buttons(html)).toEqual(['Choose an executable', 'Add'])
     // What the executable may be is one hover away.
@@ -658,30 +639,19 @@ describe('Cursor in the agent editor', () => {
 })
 
 describe('Agent editor for a managed ChatGPT entry', () => {
-  it('shows no executable, launch arguments or variables: the daemon refuses them', () => {
+  it('shows no executable or launch arguments, which the daemon refuses, and keeps the variables it takes', () => {
     const render = (setup: 'managed' | 'existing') => {
       const entry = snapshot({ instanceId: 'codex:work', driver: 'codex', config: { home: setup === 'managed' ? 'private' : 'default', args: [], env: {}, setup } })
       return renderToStaticMarkup(createElement(AgentEditor, { snapshot: entry, status: describeStatus(entry), actions, onSaveModelPrefs: noop, onRefreshModels: noop }))
     }
     const managed = render('managed')
     expect(managed).not.toContain('Launch arguments')
-    expect(managed).not.toContain('Variables')
     expect(managed).not.toContain('executable path')
+    // The entry's own variables reach a managed Codex too, except the ones that hold or move its sign-in.
+    expect(managed).toContain('Variables')
     const own = render('existing')
     expect(own).toContain('Launch arguments')
     expect(own).toContain('Variables')
   })
 })
 
-describe('Agent editor scope', () => {
-  const editor = (scope: InstanceSnapshot['scope']) => {
-    const entry = snapshot({ scope })
-    return renderToStaticMarkup(createElement(AgentEditor, { snapshot: entry, status: describeStatus(entry), actions, onSaveModelPrefs: noop, onRefreshModels: noop }))
-  }
-
-  it('in a project scope, says display name, the Advanced settings and models apply to the whole device', () => {
-    const notes = (html: string) => html.split('Applies to this device, in every project.').length - 1
-    expect(notes(editor({ kind: 'project', projectId: 'p1' }))).toBe(3)
-    expect(notes(editor({ kind: 'device' }))).toBe(0)
-  })
-})

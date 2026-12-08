@@ -1,4 +1,5 @@
 import type { BotChip, BotChipIcon } from './chat'
+import { canonicalToolName, isBotVariant } from '../../toolAliases'
 
 /**
  * Activity chips (Bot Phase 1 §5.8, bot-ui C3). Mousse makes them from the calls the authority
@@ -28,6 +29,11 @@ export interface BotChipCall {
   input: unknown
   /** An app tool's result, when it returned (outcome chips). */
   result?: unknown
+  /**
+   * The provider's own storage, as its gate decided from real paths (`NormalisedCall.own`): Claude Code reading back a
+   * large tool result it saved under its home. Its plumbing, not the bot's work, so it shows and settles to no chip.
+   */
+  own?: true
 }
 
 /** What a call does, for its words and how it rolls up. */
@@ -51,6 +57,7 @@ interface Classified {
 const READ_TOOLS = new Set(['read', 'list', 'search'])
 const WRITE_TOOLS = new Set(['edit', 'write'])
 const LOOK_BACK_TOOLS = new Set(['memory_search', 'memory_read', 'memory_list'])
+const HOSTED_FILE_TOOLS: Readonly<Record<string, string>> = { files_read: 'read', files_list: 'list', files_write: 'write' }
 const PATH_ARGUMENTS = ['path', 'file_path', 'filePath', 'notebook_path', 'directory', 'dir'] as const
 
 const record = (value: unknown): Record<string, unknown> => (value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {})
@@ -77,14 +84,49 @@ function domainOf(url: unknown): string | undefined {
 
 const trimSeparators = (path: string) => (path.length > 1 ? path.replace(/[\\/]+$/, '') : path)
 
-function insideFolder(folder: string | undefined, path: string): boolean {
-  if (!folder) return false
-  const base = trimSeparators(folder)
-  return path === base || path.startsWith(`${base}/`) || path.startsWith(`${base}\\`)
-}
-
 const parts = (path: string) => path.split(/[\\/]+/).filter(Boolean)
 const isAbsolute = (path: string) => path.startsWith('/') || /^[A-Za-z]:[\\/]/.test(path) || path.startsWith('\\\\')
+/** A Windows drive (`C:\`, `C:/`) or UNC (`\\server\share`) path, where either separator works and case does not count. */
+const isWindowsPath = (path: string) => /^[A-Za-z]:[\\/]/.test(path) || path.startsWith('\\\\')
+
+/**
+ * An absolute path with `/` between its parts, `.` and `..` resolved, repeated and trailing separators dropped. A Windows
+ * drive or UNC path takes either separator; a Unix path splits on `/` only (a `\` is part of a file name there). A
+ * relative path is resolved against `cwd`, and is undefined without one.
+ */
+function resolvePath(path: string, cwd?: string): { path: string; windows: boolean } | undefined {
+  if (!isAbsolute(path)) return cwd && isAbsolute(cwd) ? resolvePath(`${cwd}${isWindowsPath(cwd) ? '\\' : '/'}${path}`) : undefined
+  const windows = isWindowsPath(path)
+  const segments = (windows ? path.split(/[\\/]+/) : path.split('/')).filter(Boolean)
+  // The part `..` never climbs above: `/`, a drive (`c:`) or a UNC share (`//server/share`).
+  const root = !windows ? '' : path.startsWith('\\\\') ? `//${segments.splice(0, 2).join('/')}` : segments.shift()!
+  const resolved: string[] = []
+  for (const segment of segments) {
+    if (segment === '..') resolved.pop()
+    else if (segment !== '.') resolved.push(segment)
+  }
+  return { path: `${root}/${resolved.join('/')}`, windows }
+}
+
+/** One spelling of a path, to compare two: `resolvePath`, and case ignored on a Windows drive or UNC path only. */
+function comparablePath(path: string, cwd?: string): string | undefined {
+  const resolved = resolvePath(path, cwd)
+  return resolved && (resolved.windows ? resolved.path.toLowerCase() : resolved.path)
+}
+
+/** Whether `path` (relative ones against `cwd`) is `folder` or inside it, compared by `comparablePath`. */
+function insideFolder(folder: string | undefined, path: string, cwd?: string): boolean {
+  const base = folder ? comparablePath(folder) : undefined
+  const target = comparablePath(path, cwd)
+  if (!base || !target) return false
+  return target === base || target.startsWith(base.endsWith('/') ? base : `${base}/`)
+}
+
+/** A path's last name, split as `resolvePath` splits it: a Unix file name may hold a `\`. */
+function nameOf(path: string, cwd?: string): string | undefined {
+  const windows = isAbsolute(path) ? isWindowsPath(path) : !!cwd && isWindowsPath(cwd)
+  return (windows ? path.split(/[\\/]+/) : path.split('/')).filter((segment) => segment && segment !== '.' && segment !== '..').pop()
+}
 
 function pathOf(input: unknown): string | undefined {
   const args = record(input)
@@ -99,17 +141,20 @@ function folderName(tool: string, path: string, ctx: BotChipContext): string | u
   return parts(folder).pop() ?? folder
 }
 
-function classifyFile(tool: string, input: unknown, ctx: BotChipContext): Classified {
+function classifyFile(tool: string, input: unknown, ctx: BotChipContext): Classified | null {
   const writes = WRITE_TOOLS.has(tool)
   const path = pathOf(input)
-  // No path or a relative one: the working folder, which is the scratch folder.
-  if (!path || !isAbsolute(path) || insideFolder(ctx.scratch, path))
+  // No path, a relative one with no working folder to resolve it against, or one in the scratch folder, where the bot
+  // works (a relative path resolves against it): a draft.
+  if (!path || (!isAbsolute(path) && !ctx.scratch) || insideFolder(ctx.scratch, path, ctx.scratch))
     return writes ? { kind: 'draft', icon: 'edit', live: 'working on a draft' } : { kind: 'read', icon: 'read', live: 'reading files' }
-  if (insideFolder(ctx.filesFolder, path)) {
-    if (writes) return { kind: 'save', icon: 'edit', live: 'saving a file', ...(parts(path).length > parts(ctx.filesFolder!).length ? { detail: parts(path).pop() } : {}) }
-    return { kind: 'read', icon: 'read', live: 'reading files', detail: 'saved files' }
+  if (insideFolder(ctx.filesFolder, path, ctx.scratch)) {
+    if (!writes) return { kind: 'read', icon: 'read', live: 'reading files', detail: 'saved files' }
+    const name = comparablePath(path, ctx.scratch) === comparablePath(ctx.filesFolder!) ? undefined : nameOf(path, ctx.scratch)
+    return { kind: 'save', icon: 'edit', live: 'saving a file', ...(name ? { detail: name } : {}) }
   }
-  const detail = folderName(tool, path, ctx)
+  // A relative one by where it resolves, so its highlight is never "..".
+  const detail = folderName(tool, isAbsolute(path) ? path : resolvePath(path, ctx.scratch)?.path ?? path, ctx)
   return writes
     ? { kind: 'change', icon: 'edit', live: 'changing files', ...(detail ? { detail } : {}) }
     : { kind: 'read', icon: 'read', live: 'reading files', ...(detail ? { detail } : {}) }
@@ -117,9 +162,15 @@ function classifyFile(tool: string, input: unknown, ctx: BotChipContext): Classi
 
 const DEPTH_WORDS: Record<string, string> = { deep: 'taking more time', quick: 'going quicker', normal: 'back to the usual pace' }
 
-function classify(tool: string, input: unknown, ctx: BotChipContext): Classified | null {
+function classify(name: string, input: unknown, ctx: BotChipContext): Classified | null {
+  // A call an older activation recorded under a tool's old name reads as the tool it was renamed to; a bot's own tool
+  // that became a variant of a thread tool (`work_start`) keeps its own words.
+  const tool = chipToolName(name)
   const args = record(input)
   if (READ_TOOLS.has(tool) || WRITE_TOOLS.has(tool)) return classifyFile(tool, input, ctx)
+  // Mousse's hosted file tools read as the built-ins they stand for.
+  const hosted = HOSTED_FILE_TOOLS[tool]
+  if (hosted) return classifyFile(hosted, input, ctx)
   if (LOOK_BACK_TOOLS.has(tool)) {
     const query = tool === 'memory_search' ? str(args.query) : undefined
     return { kind: 'lookback', icon: 'memory', live: 'looking back', ...(query ? { detail: shortChipText(query, 30) } : {}) }
@@ -131,6 +182,8 @@ function classify(tool: string, input: unknown, ctx: BotChipContext): Classified
     }
     case 'computer_tools':
       return { kind: 'computer', icon: 'web', live: 'using the computer' }
+    case 'computer_use_request':
+      return { kind: 'computer', icon: 'ask', live: 'asking you to set up computer use' }
     case 'computer_use': {
       const action = str(args.tool)
       return { kind: 'computer', icon: 'web', live: 'using the computer', ...(action ? { detail: shortChipText(action, 30) } : {}) }
@@ -162,6 +215,7 @@ function classify(tool: string, input: unknown, ctx: BotChipContext): Classified
       return words ? { kind: 'depth', icon: 'think', live: words } : null
     }
     case 'set_profile': return { kind: 'profile', icon: 'name', live: 'updating its profile' }
+    case 'save_owner_name': return { kind: 'profile', icon: 'name', live: 'saving your name' }
     // `use_model` (#673): the owner sees the change, never the model's name (About → Runs on names it).
     case 'use_model': return { kind: 'model', icon: 'think', live: 'switching models' }
     case 'consult': {
@@ -170,11 +224,11 @@ function classify(tool: string, input: unknown, ctx: BotChipContext): Classified
       return { kind: 'consult', icon: 'think', live: 'looking into', ...(context ? { detail: shortChipText(context, 30) } : {}) }
     }
     case 'skill':
-    case 'load_skill': {
+    case 'skill_load': {
       const skill = str(args.skill)
       return { kind: 'skill', icon: 'think', live: 'using a skill', ...(skill ? { detail: shortChipText(skill, 30) } : {}) }
     }
-    case 'list_skills': return { kind: 'skill', icon: 'think', live: 'looking at its skills' }
+    case 'skill_list': return { kind: 'skill', icon: 'think', live: 'looking at its skills' }
     // One of the owner's MCP tools: the server's name ("using GitHub"), never the tool or its arguments.
     case 'mcp': {
       const server = str(args.server)
@@ -188,7 +242,7 @@ function classify(tool: string, input: unknown, ctx: BotChipContext): Classified
     case 'work_stop': return { kind: 'work_stop', icon: 'think', live: 'stopping' }
     case 'work_note': return { kind: 'work_note', icon: 'think', live: 'noting it' }
     case 'work_list': return { kind: 'work_look', icon: 'think', live: 'checking on its work' }
-    case 'work_models': return { kind: 'work_look', icon: 'think', live: 'looking at your models' }
+    case 'model_list': return { kind: 'work_look', icon: 'think', live: 'looking at your models' }
     case 'remind': return { kind: 'remind', icon: 'schedule', live: 'setting a reminder' }
     case 'wake': return { kind: 'wake', icon: 'schedule', live: 'setting a wake-up' }
     // Messages to the owner's other bots: each one sent is a chip; a look at who they are is not.
@@ -208,20 +262,17 @@ function classify(tool: string, input: unknown, ctx: BotChipContext): Classified
     case 'queue_list':
     case 'git_status':
     case 'git_diff':
-    case 'list_computers': return { kind: 'threads_look', icon: 'read', live: 'reading your threads' }
+    case 'computer_list': return { kind: 'threads_look', icon: 'read', live: 'reading your threads' }
     case 'terminal_read': return { kind: 'threads_look', icon: 'read', live: 'reading a terminal' }
     case 'thread_wait': return { kind: 'thread_wait', icon: 'think', live: 'waiting on a thread' }
-    // Steering, forking, handing a fork back and answering an approval: each its own chip, with the thread to open.
-    case 'thread_steer': return { kind: 'thread_steer', icon: 'think', live: 'steering a thread' }
+    // Forking, handing a fork back and answering an approval: each its own chip, with the thread to open. A steer is a
+    // note now (`thread_send`), and reads as a message.
     case 'thread_fork': return { kind: 'thread_fork', icon: 'think', live: 'forking a thread' }
-    case 'thread_merge_back': return { kind: 'thread_merge', icon: 'think', live: 'handing a fork back' }
-    case 'approval_respond': return { kind: 'approval', icon: 'think', live: 'answering an approval' }
+    case 'thread_return': return { kind: 'thread_merge', icon: 'think', live: 'handing a fork back' }
+    // Passing on its owner's answer to its work (`answer`) has no chip of its own.
+    case 'request_answer': return typeof args.answer === 'string' || typeof args.questionId === 'string' ? null : { kind: 'approval', icon: 'think', live: 'answering an approval' }
     // A thread's queue: every change rolls up into one chip.
-    case 'queue_enqueue':
-    case 'queue_edit':
-    case 'queue_remove':
-    case 'queue_reorder':
-    case 'queue_promote_to_steer': return { kind: 'queue', icon: 'think', live: "changing a thread's queue" }
+    case 'queue_update': return { kind: 'queue', icon: 'think', live: "changing a thread's queue" }
     // The owner's scheduled jobs ("schedule work in your threads"): the list is a look, every change one chip.
     case 'schedule_list': return { kind: 'schedules', icon: 'schedule', live: 'checking your scheduled jobs' }
     case 'schedule_create':
@@ -250,10 +301,12 @@ function classify(tool: string, input: unknown, ctx: BotChipContext): Classified
       const title = str(args.title)
       return { kind: 'thread_start', icon: 'think', live: 'starting a thread', ...(title ? { detail: shortChipText(title, 40) } : {}) }
     }
-    case 'thread_send': return { kind: 'thread_send', icon: 'think', live: 'messaging a thread' }
-    case 'thread_interrupt': return { kind: 'thread_stop', icon: 'think', live: 'stopping a thread' }
+    // A message added to a thread's queue (`queue_enqueue`, now `thread_send` with the queue's revision) is a queue change.
+    case 'thread_send': return args.expectedRevision !== undefined ? { kind: 'queue', icon: 'think', live: "changing a thread's queue" } : { kind: 'thread_send', icon: 'think', live: 'messaging a thread' }
+    case 'thread_stop': return { kind: 'thread_stop', icon: 'think', live: 'stopping a thread' }
     case 'thread_archive': return { kind: 'thread_archive', icon: 'think', live: args.archived === false ? 'unarchiving a thread' : 'archiving a thread' }
-    case 'thread_hide': return { kind: 'thread_hide', icon: 'think', live: args.hidden === false ? 'showing a thread' : 'hiding a thread' }
+    // A bot's `thread_update` hides or shows a thread it started; nothing else of it is a bot's.
+    case 'thread_update': return { kind: 'thread_hide', icon: 'think', live: args.hidden === false ? 'showing a thread' : 'hiding a thread' }
     // Its work's subagents: each one it starts or sends more work by its title; waiting on them is one chip.
     case 'subagent_start':
     case 'subagent_send': {
@@ -263,15 +316,20 @@ function classify(tool: string, input: unknown, ctx: BotChipContext): Classified
     case 'subagent_wait': return { kind: 'subagent_wait', icon: 'think', live: 'waiting on its subagents' }
     case 'subagent_result':
     case 'subagent_stop': return { kind: 'subagent_look', icon: 'think', live: 'checking on its subagents' }
-    // `escalate`: its card is the chip. `ask_owner`: its question's bubble is.
+    // `permission_ask`: its card is the chip. `question_ask`: its question's bubble is.
     default: return null
   }
 }
 
 /**
  * The live chip for a call the authority just allowed, or null when the call shows none
- * (`escalate`: its card is the chip).
+ * (`permission_ask`: its card is the chip).
  */
+/** The tool a chip names: an old name's new one, except a bot's own tool, which the gate names as that (`isBotVariant`). */
+function chipToolName(name: string): string {
+  return isBotVariant(name) ? name : canonicalToolName(name)
+}
+
 export function chipForCall(tool: string, input: unknown, ctx: BotChipContext = {}): BotChip | null {
   const classified = classify(tool, input, ctx)
   if (!classified) return null
@@ -400,7 +458,8 @@ function outcomeChip(kind: ChipKind, call: BotChipCall): BotChip | null {
     case 'profile': {
       const name = str(input.name)
       if (name) return { icon: 'name', text: 'renamed itself', highlight: shortChipText(name) }
-      return str(input.description) ? { icon: 'name', text: 'updated its description' } : null
+      if (str(input.description)) return { icon: 'name', text: 'updated its description' }
+      return input.look && typeof input.look === 'object' ? { icon: 'name', text: 'changed its look' } : null
     }
     default:
       return null
@@ -408,7 +467,7 @@ function outcomeChip(kind: ChipKind, call: BotChipCall): BotChip | null {
 }
 
 /** The settled chip of a group of calls of one kind. */
-function groupChip(kind: ChipKind, icon: BotChipIcon, calls: readonly Classified[], all: readonly BotChipCall[]): BotChip | null {
+function groupChip(kind: ChipKind, icon: BotChipIcon, calls: readonly Classified[], all: readonly BotChipCall[], ctx: BotChipContext): BotChip | null {
   const n = calls.length
   const details = calls.flatMap((call) => (call.detail ? [call.detail] : []))
   const chip = (text: string, highlight?: string): BotChip => ({ icon, text, ...(highlight ? { highlight } : {}) })
@@ -419,7 +478,18 @@ function groupChip(kind: ChipKind, icon: BotChipIcon, calls: readonly Classified
     case 'computer': return chip('used the computer')
     case 'read': return chip('read files', listed(details))
     case 'change': return chip('changed files', listed(details))
-    case 'save': return chip(n === 1 ? 'saved a file' : `saved ${n} files`, listed(details))
+    case 'save': {
+      // A file written, then edited, is one file saved, however its path was spelled (`insideFolder`'s comparison), and
+      // named as it was first written. A call with no path saved no file it can name, and is not counted.
+      const names = new Map<string, string | undefined>()
+      all.forEach((call, index) => {
+        const path = pathOf(call.input)
+        const spelled = path ? comparablePath(path, ctx.scratch) : undefined
+        if (spelled && !names.has(spelled)) names.set(spelled, calls[index]?.detail)
+      })
+      const files = names.size
+      return chip(files <= 1 ? 'saved a file' : `saved ${files} files`, listed([...names.values()].flatMap((name) => (name ? [name] : []))))
+    }
     case 'draft': return chip('worked on a draft')
     case 'lookback': return chip('looked back', n === 1 ? details[0] : String(n))
     case 'consult': return chip('looked into', listed(details))
@@ -472,8 +542,9 @@ const QUIET_KINDS: ReadonlySet<ChipKind> = new Set(['schedules', 'work_look', 'b
  * shows it at once, before the turn ends and its message carries every chip. Null for any other call.
  */
 export function actedChip(tool: string, input: unknown, result: unknown): BotChip | null {
-  const kind = tool === 'thread_create' ? 'thread_start' : tool === 'thread_send' ? 'thread_send' : tool === 'thread_interrupt' ? 'thread_stop'
-    : tool === 'thread_archive' ? 'thread_archive' : tool === 'thread_hide' ? 'thread_hide' : undefined
+  const name = chipToolName(tool)
+  const kind = name === 'thread_create' ? 'thread_start' : name === 'thread_send' ? 'thread_send' : name === 'thread_stop' ? 'thread_stop'
+    : name === 'thread_archive' ? 'thread_archive' : name === 'thread_update' ? 'thread_hide' : undefined
   return kind ? outcomeChip(kind, { tool, input, result }) : null
 }
 
@@ -481,6 +552,7 @@ export function rollUpChips(calls: readonly BotChipCall[], ctx: BotChipContext =
   const order: Array<{ key: string; chip?: BotChip }> = []
   const groups = new Map<string, { kind: ChipKind; icon: BotChipIcon; classified: Classified[]; calls: BotChipCall[] }>()
   for (const call of calls) {
+    if (call.own) continue
     const classified = classify(call.tool, call.input, ctx)
     if (!classified || QUIET_KINDS.has(classified.kind)) continue
     if (OUTCOME_KINDS.has(classified.kind)) {
@@ -508,7 +580,7 @@ export function rollUpChips(calls: readonly BotChipCall[], ctx: BotChipContext =
   return order.flatMap((entry) => {
     if (entry.chip) return [entry.chip]
     const group = groups.get(entry.key)
-    const chip = group ? groupChip(group.kind, group.icon, group.classified, group.calls) : null
+    const chip = group ? groupChip(group.kind, group.icon, group.classified, group.calls, ctx) : null
     return chip ? [chip] : []
   })
 }

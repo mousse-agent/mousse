@@ -4,6 +4,7 @@ import { memoryToolOf } from '../../../shared/bots/personal/memory'
 import type { ChatMessage, ThreadData } from '../../../shared/types'
 import type { BotJournal, BotJournalInput, BotStoreTx } from '../seams'
 import { BotJournalError, type BotMemoryStore } from './BotMemoryStore'
+import { readAskComplete } from '../askComplete'
 
 /**
  * Capture (docs/plans/bot-context.md §4): copies the assistant and tool rows of every bot dispatch
@@ -11,7 +12,9 @@ import { BotJournalError, type BotMemoryStore } from './BotMemoryStore'
  * generations may be canonical), never `messages.json`, and keeps a cursor per thread in
  * `bot_memory_state`, so a run after a crash copies only what is new. Every row is keyed
  * `<threadId>:<messageId>`, so copying twice adds nothing. WP2's engine calls it after every
- * dispatch and once at startup (`catchUp`).
+ * dispatch and once at startup (`catchUp`). A chat reply is journaled once: its chat row (`bm:<id>`)
+ * names its thread message and stands for it, whichever of the two is written first, and after a
+ * Forget of it too (`BotMemoryStore.putCaptured`).
  */
 
 /** A bot thread to copy: the home thread is the chat lane; run and consult threads, their activation's lane. */
@@ -161,7 +164,9 @@ function botRows(message: ChatMessage, ref: BotThreadRef, maskArguments = false,
     return text ? [{ ...base, kind: 'tool_result', sourceKey: key, who: 'tool', external: true, text, json: { tool } }] : []
   }
   const images = message.images?.length ? `\n[${message.images.length} image${message.images.length === 1 ? '' : 's'}]` : ''
-  const text = `${message.content ?? ''}${images}`.trim()
+  // A bot's own words are kept without the ask-complete marker, as its chat shows them (`readAskComplete`).
+  const content = message.role === 'assistant' ? readAskComplete(message.content ?? '').text : message.content ?? ''
+  const text = `${content}${images}`.trim()
   if (!text) return []
   if (message.role === 'assistant') return [{ ...base, kind: 'bot_msg', sourceKey: key, who: 'bot', text }]
   return [{ ...base, kind: 'notice', sourceKey: key, who: 'mousse', text }]
@@ -170,7 +175,7 @@ function botRows(message: ChatMessage, ref: BotThreadRef, maskArguments = false,
 /**
  * The refs of `BotStore.captureThreads()` rows: a run's thread is its activation's; a home or
  * context thread serves many activations, so its new rows belong to the latest dispatch that ran
- * there (a consult inside a chat is the chat's). Without one, the home thread is the chat and a
+ * there (a consult inside a chat is the chat's). Without one, the home and notices threads are the chat and a
  * context thread a run.
  */
 export function botThreadsForCatchUp(threads: ReadonlyArray<{ threadId: string; botId: string; role: string; activationId: string | null; lastActivation?: { id: string; lane: BotLane } | null }>): BotThreadRef[] {
@@ -178,7 +183,7 @@ export function botThreadsForCatchUp(threads: ReadonlyArray<{ threadId: string; 
     if (thread.role === 'activation' && thread.activationId) return { botId: thread.botId, threadId: thread.threadId, lane: 'run', activationId: thread.activationId }
     const last = thread.lastActivation
     if (last) return { botId: thread.botId, threadId: thread.threadId, lane: last.lane, activationId: last.id }
-    return { botId: thread.botId, threadId: thread.threadId, lane: thread.role === 'home' ? 'chat' : 'run', activationId: thread.activationId }
+    return { botId: thread.botId, threadId: thread.threadId, lane: thread.role === 'home' || thread.role === 'notices' ? 'chat' : 'run', activationId: thread.activationId }
   })
 }
 

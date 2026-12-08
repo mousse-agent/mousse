@@ -1,7 +1,8 @@
 /**
  * `mousse-cli net-engine` (Phase 1b M12, design §8): what each command line asks for before anything connects; the
  * commands run against a profile's real local methods (invite answered from the terminal, devices, status, remove,
- * a 1b method this service does not have yet); the Send link join's terminal-only code; and
+ * a 1b method this service does not have yet); the Send link join's terminal-only code; the code-free link's id,
+ * compared at the terminal even with --yes; and
  * `mousse-cli net-engine ssh`, which another computer runs over SSH: the marker first, a bounded request, and never
  * starting the service.
  */
@@ -46,9 +47,11 @@ describe('net-engine command lines', () => {
   it.each([
     [['status'], { kind: 'status' }],
     [['devices'], { kind: 'devices' }],
-    [['invite'], { kind: 'invite', link: false }],
-    [['invite', '--link'], { kind: 'invite', link: true }],
-    [['join', LINK, '--yes'], { kind: 'join', ticket: LINK, yes: true }],
+    [['invite'], { kind: 'invite' }],
+    [['join', LINK, '--yes'], { kind: 'join', ticket: LINK, yes: true, both: false }],
+    [['join', '--both', LINK], { kind: 'join', ticket: LINK, yes: false, both: true }],
+    // A code-free link (kind 1), as invite and Let a device in make it: joined after its id is compared.
+    [['join', ticket(1, ['tcp://192.168.1.5:7000'])], { kind: 'join', ticket: ticket(1, ['tcp://192.168.1.5:7000']), yes: false, both: false }],
     [['remove', 'Studio'], { kind: 'remove', device: 'Studio' }],
     [['addresses', 'Studio', 'tcp://203.0.113.7:7443', 'ssh://me@box'], { kind: 'addresses', device: 'Studio', routes: ['tcp://203.0.113.7:7443', 'ssh://me@box'] }],
     [['addresses', 'Studio'], { kind: 'addresses', device: 'Studio', routes: [] }],
@@ -69,8 +72,6 @@ describe('net-engine command lines', () => {
     [['status', 'extra'], /takes no arguments/],
     [['join'], /one link/],
     [['join', 'not a link'], /damaged/],
-    // An in-person code is for a camera; a terminal joins only a Send link.
-    [['join', ticket(1, ['tcp://192.168.1.5:7000'])], /in-person pairing code/],
     [['remove'], /one device/],
     [['routes', '--lan', 'maybe'], /on or off/],
     [['routes', '--port', '70000'], /port number/],
@@ -125,7 +126,7 @@ describe('net-engine through a profile\'s local methods', () => {
     const inviting = executeNetEngineCommand({ kind: 'invite', link: false }, cli(owner), term.io)
     await eventually(() => expect(term.emitted).toHaveLength(1))
     const { uri } = term.emitted[0]!.value
-    // The other computer scans it with Add device.
+    // The other computer scans it with Use another computer.
     const joined = await caller.dispatch('netEngine.join', { ticket: uri }, true)
     expect(await inviting).toBe(0)
     expect(term.asked).toEqual([expect.stringMatching(/^Is caller computer .* next to you\?/)])
@@ -204,32 +205,131 @@ describe('net-engine routes through a profile with a 1.1 helper', () => {
   }, 120_000)
 })
 
-describe('net-engine invite --link and join, through two profiles', () => {
+describe('net-engine invite and join, through two profiles', () => {
   const fabric = new Fabric()
   afterAll(() => fabric.close(), 120_000)
 
-  it('pairs with the code typed at the joining terminal, after a wrong one and the new code the host shows', async () => {
+  it('makes no link with a code: invite --link is refused, and invite asks for a QR code with no kind', async () => {
+    expect(() => prepare('invite', '--link')).toThrow(/no longer makes a link with a code/)
+    const calls: Array<[string, unknown]> = []
+    const client: NetEngineCliClient = {
+      async request(method: string, params?: unknown) {
+        calls.push([method, params])
+        if (method === 'netEngine.status') return { devices: [], approvals: [], invites: [] } as never
+        if (method === 'netEngine.invite') return { invitation: 'i1', uri: 'mousse://pair?n=Box#abc', expiresAt: 1 } as never
+        return {} as never
+      }
+    }
+    const term = terminal()
+    // Gone from the open invitations with nobody allowed: it ended.
+    expect(await executeNetEngineCommand(prepare('invite'), client, term.io)).toBe(1)
+    expect(calls.find(([method]) => method === 'netEngine.invite')![1]).toEqual({})
+    expect(term.emitted[0]!.value).toEqual({ invitation: 'i1', uri: 'mousse://pair?n=Box#abc', expiresAt: 1 })
+    expect(term.said).toContain('The invitation ended.')
+  })
+
+  it('joins a link with a code made before, with the code typed at the joining terminal after a wrong one', async () => {
     const host = await fabric.computer('cli-host')
     const joiner = await fabric.computer('cli-joiner')
     const cli = (on: Computer): NetEngineCliClient => ({ request: (method, params, ms) => on.dispatch(method, params ?? {}, true) })
-    const hosting = terminal()
-    const inviting = executeNetEngineCommand(prepare('invite', '--link'), cli(host), hosting.io)
-    await eventually(() => expect(hosting.emitted).toHaveLength(1))
-    const { uri, code } = hosting.emitted[0]!.value
-    expect(code).toMatch(/^[0-9]{6}$/)
-    // The code is shown beside the link, never in it.
-    expect(uri).not.toContain(code)
-    const wrongCode = String((Number(code) + 1) % 1_000_000).padStart(6, '0')
-    // After a wrong code the host shows a new one: the person reads that one out.
-    const shownNow = () => host.mms.netEngine.status().links?.find((open) => open.code)?.code
+    // Made as an older version made it: the service still answers it, the CLI no longer asks for one.
+    const made = (await host.dispatch('netEngine.invite', { kind: 'link' }, true)) as { invitation: string; uri: string; code: string }
+    expect(made.code).toMatch(/^[0-9]{6}$/)
+    expect(made.uri).not.toContain(made.code)
+    // The code is never in the status: only the helper and the person who reads it out have it.
+    expect(JSON.stringify(host.mms.netEngine.status())).not.toContain(made.code)
+    const wrongCode = String((Number(made.code) + 1) % 1_000_000).padStart(6, '0')
+    // After a wrong code the helper makes a new one: the person reads that one out.
+    const shownNow = () => fabric.network.links.get(made.invitation)?.code
     const joining = terminal(['y', wrongCode, shownNow])
-    expect(await executeNetEngineCommand(prepare('join', uri), cli(joiner), joining.io)).toBe(0)
+    expect(await executeNetEngineCommand(prepare('join', made.uri), cli(joiner), joining.io)).toBe(0)
     expect(joining.said.some((line) => /didn't work/.test(line))).toBe(true)
     expect(joining.emitted[0]!.text).toMatch(/^Paired with/)
-    expect(await inviting).toBe(0)
-    // The host heard the wrong code too, and showed the new code.
-    expect(hosting.said.some((line) => /didn't work there\. Code: [0-9]{3} [0-9]{3} \(2 tries left\)/.test(line))).toBe(true)
+    expect(JSON.stringify(host.mms.netEngine.status())).not.toMatch(/"code":"[0-9]{6}"/)
   }, 120_000)
+})
+
+describe('net-engine join of the code-free link invite makes, through two profiles', () => {
+  const fabric = new Fabric()
+  fabric.network.minor = 2
+  fabric.network.features = ['invite-way', 'route-readiness', 'join-probe', 'grant-roles', 'confirmed-link']
+  afterAll(() => fabric.close(), 120_000)
+
+  it('shows the name from the link and the grouped id, asks to compare it, then joins with that id', async () => {
+    // Each on the same network, as a pasted link's computers are.
+    let made = 0
+    const on = (name: string) => {
+      const identity = Buffer.from(`endpoint-${name}`).toString('hex')
+      fabric.network.routes.set(identity, [`tcp://192.168.74.${++made}:47100`])
+      fabric.network.ports.set(identity, 47100)
+      return fabric.computer(name)
+    }
+    const host = await on('cl-cli-host')
+    const joiner = await on('cl-cli-joiner')
+    const cli = (on: Computer): NetEngineCliClient => ({ request: (method, params) => on.dispatch(method, params ?? {}, true) })
+    const inviting = terminal(['y'])
+    const invited = executeNetEngineCommand(prepare('invite'), cli(host), inviting.io)
+    await eventually(() => expect(inviting.emitted).toHaveLength(1))
+    const { uri } = inviting.emitted[0]!.value as { uri: string }
+    const id = host.mms.netEngine.status().me!.device
+    const grouped = id.match(/.{4}/g)!.join(' ')
+    const joining = terminal(['y', 'y'])
+    expect(await executeNetEngineCommand(prepare('join', uri), cli(joiner), joining.io)).toBe(0)
+    expect(await invited).toBe(0)
+    expect(joining.said[0]).toMatch(new RegExp(`\\(from the link\\) · ${grouped}$`))
+    expect(joining.asked[0]).toMatch(/Is this the id on the other computer's screen\?/)
+    expect(joining.emitted[0]!.text).toMatch(/^Paired with/)
+    // Sent as a link with the id the person compared, never as a scan.
+    const joins = (joiner.fake?.requests ?? []).filter((message) => message.op === 'join')
+    expect(joins).toEqual([expect.objectContaining({ arrival: 'link', confirmed: id })])
+  }, 120_000)
+})
+
+describe('net-engine join of a code-free link, against a stubbed service', () => {
+  const KIND1 = ticket(1, ['tcp://192.168.1.5:7000'])
+  function service(hostDevice?: string) {
+    const calls: Array<[string, any]> = []
+    const client: NetEngineCliClient = {
+      async request(method: string, params?: unknown) {
+        calls.push([method, params])
+        if (method === 'netEngine.join.preview') return { kind: 1, name: 'Studio', destinations: [] } as never
+        if (method === 'netEngine.join.check')
+          return { kind: 1, name: 'Studio', device: '0404040404040404', ...(hostDevice ? { hostDevice } : {}), hints: [] } as never
+        if (method === 'netEngine.status') return { devices: [], approvals: [], joins: [] } as never
+        if (method === 'netEngine.join') return { node: 'n1', status: { devices: [] } } as never
+        return {} as never
+      }
+    }
+    return { calls, client }
+  }
+
+  it('--yes still asks to compare the id, and a No sends nothing', async () => {
+    const { calls, client } = service('0404040404040404')
+    const term = terminal(['n'])
+    expect(await executeNetEngineCommand({ kind: 'join', ticket: KIND1, yes: true, both: false }, client, term.io)).toBe(1)
+    expect(term.asked).toEqual([expect.stringMatching(/Is this the id on the other computer's screen/)])
+    expect(term.said).toContain('Studio (from the link) · 0404 0404 0404 0404')
+    expect(term.said).toContain('Nothing was sent.')
+    expect(calls.map(([method]) => method)).not.toContain('netEngine.join')
+    // A Yes with --yes joins with the id, asking nothing more.
+    const yes = service('0404040404040404')
+    expect(await executeNetEngineCommand({ kind: 'join', ticket: KIND1, yes: true, both: false }, yes.client, terminal(['y']).io)).toBe(0)
+    expect(yes.calls.find(([method]) => method === 'netEngine.join')![1]).toEqual({
+      ticket: KIND1,
+      arrival: 'link',
+      confirmed: '0404040404040404',
+      back: false
+    })
+  })
+
+  it('stops before anything is sent when networking here gives no id to compare', async () => {
+    const { calls, client } = service()
+    const term = terminal(['y', 'y'])
+    expect(await executeNetEngineCommand({ kind: 'join', ticket: KIND1, yes: false, both: false }, client, term.io)).toBe(1)
+    expect(term.said.join('\n')).toMatch(/can't pair from a pasted link/)
+    expect(term.asked).toEqual([])
+    expect(calls.map(([method]) => method)).not.toContain('netEngine.join')
+  })
 })
 
 describe('net-engine join of a Send link', () => {
@@ -275,15 +375,26 @@ describe('net-engine join of a Send link', () => {
   it('lists the destinations, asks before dialling, and sends only the code typed at the terminal', async () => {
     const { client, calls } = service('123456')
     const term = terminal(['y', '111 111', '12345', '123 456'])
-    expect(await executeNetEngineCommand({ kind: 'join', ticket: LINK, yes: false }, client, term.io)).toBe(0)
+    expect(await executeNetEngineCommand({ kind: 'join', ticket: LINK, yes: false, both: false }, client, term.io)).toBe(0)
     // The destinations are the service's, by class, as the join dialog lists them.
     expect(term.said[0]).toMatch(/192\.168\.1\.5:7000 \(lan\).*100\.101\.1\.2:7000 \(tailnet\)/s)
+    // One way unless asked for both, and the question says so.
+    expect(term.said[0]).toMatch(/One way: it won't be able to use this computer\./)
     const join = calls.find(([method]) => method === 'netEngine.join')![1]
-    expect(join).toEqual({ ticket: LINK, arrival: 'link' })
+    expect(join).toEqual({ ticket: LINK, arrival: 'link', back: false })
     // The five-digit one never left the terminal.
     expect(calls.filter(([method]) => method === 'netEngine.join.code').map(([, p]) => p.code)).toEqual(['111111', '123456'])
     expect(term.said.some((line) => /didn't work/.test(line))).toBe(true)
-    expect(term.emitted[0]!.text).toMatch(/Paired with Studio/)
+    expect(term.emitted[0]!.text).toMatch(/Paired with Studio, one way/)
+  })
+
+  it('pairs both ways with --both, and says so before and after', async () => {
+    const { client, calls } = service('123456')
+    const term = terminal(['y', '123456'])
+    expect(await executeNetEngineCommand({ kind: 'join', ticket: LINK, yes: false, both: true }, client, term.io)).toBe(0)
+    expect(term.said[0]).toMatch(/It will also be able to use this computer\./)
+    expect(calls.find(([method]) => method === 'netEngine.join')![1]).toEqual({ ticket: LINK, arrival: 'link', back: true })
+    expect(term.emitted[0]!.text).toMatch(/Paired with Studio\. The other direction finishes on its own\./)
   })
 
   it('a join that fails while the code question waits ends the question and the command', async () => {
@@ -297,7 +408,7 @@ describe('net-engine join of a Send link', () => {
       setImmediate(() => fail(new Error('join_refused')))
       return new Promise((resolve) => signal?.addEventListener('abort', () => resolve(undefined), { once: true }))
     }
-    await expect(executeNetEngineCommand({ kind: 'join', ticket: LINK, yes: false }, client, term.io)).rejects.toThrow(
+    await expect(executeNetEngineCommand({ kind: 'join', ticket: LINK, yes: false, both: false }, client, term.io)).rejects.toThrow(
       /join_refused/
     )
     expect(term.asked.some((question) => /code/.test(question))).toBe(true)
@@ -305,12 +416,12 @@ describe('net-engine join of a Send link', () => {
 
   it('a No sends nothing; without a terminal nothing is asked or sent, --yes included', async () => {
     const no = service('123456')
-    expect(await executeNetEngineCommand({ kind: 'join', ticket: LINK, yes: false }, no.client, terminal(['n']).io)).toBe(1)
+    expect(await executeNetEngineCommand({ kind: 'join', ticket: LINK, yes: false, both: false }, no.client, terminal(['n']).io)).toBe(1)
     // Only the preview was read: nothing was dialled.
     expect(no.calls.map(([method]) => method)).toEqual(['netEngine.join.preview'])
     for (const yes of [false, true]) {
       const piped = service('123456')
-      await expect(executeNetEngineCommand({ kind: 'join', ticket: LINK, yes }, piped.client, terminal(['y', '123456'], false).io)).rejects.toThrow(
+      await expect(executeNetEngineCommand({ kind: 'join', ticket: LINK, yes, both: false }, piped.client, terminal(['y', '123456'], false).io)).rejects.toThrow(
         /terminal/
       )
       expect(piped.calls).toEqual([])

@@ -1,11 +1,13 @@
 import { linkLabel } from "./link-label";
 import { parseThreadLink } from "../../../../shared/threadLink";
+import { parseBotLink } from "../../../../shared/botLink";
 
 /**
  * A prompt is plain text, but people paste links into it: bare web addresses and Markdown links such as
  * `[#35130](https://github.com/o/r/pull/35130)`. The bubble shows each as a link drawn by `LinkLabel`
  * (see link-label), like a link in a reply. A thread's link (`mousse://thread/<id>`, bare, as `<…>` or as a
- * Markdown link's target) is a link too, which the bubble draws as the thread's chip; inside inline code it stays text.
+ * Markdown link's target) is a link too, which the bubble draws as the thread's chip, and so is a bot's tag
+ * (`[@Name](mousse://bot/<id>)`), drawn as the bot's chip; inside inline code it stays text.
  * Find reads the same labels (see find-index), so what it counts is what the bubble shows.
  */
 export type PromptSegment =
@@ -14,11 +16,11 @@ export type PromptSegment =
   | { kind: "link"; text: string; href: string };
 
 /**
- * Inline code (left as text); a Markdown link with a web or thread address; a thread address as `<…>`; a bare web
- * address; a bare thread address.
+ * Inline code in single or double backticks (left as text); a Markdown link with a web, thread or bot address; a
+ * thread address as `<…>`; a bare web address; a bare thread address.
  */
 const LINK_PATTERN =
-  /(`[^`\n]*`)|\[([^\[\]\n]+)\]\((https?:\/\/[^\s()<>]+(?:\([^\s()<>]*\)[^\s()<>]*)*|mousse:\/\/thread\/[\w-]+(?::[\w-]+)?\/?)\)|<(mousse:\/\/thread\/[\w-]+(?::[\w-]+)?\/?)>|https?:\/\/[^\s<>"'`]+|mousse:\/\/thread\/[\w-]+(?::[\w-]+)?\/?/gi;
+  /(``[^\n]*?``|`[^`\n]*`)|\[([^\[\]\n]+)\]\((https?:\/\/[^\s()<>]+(?:\([^\s()<>]*\)[^\s()<>]*)*|mousse:\/\/thread\/[\w-]+(?::[\w-]+)?\/?|mousse:\/\/bot\/[\w-]+(?::[\w-]+)?\/?)\)|<(mousse:\/\/thread\/[\w-]+(?::[\w-]+)?\/?)>|https?:\/\/[^\s<>"'`]+|mousse:\/\/thread\/[\w-]+(?::[\w-]+)?\/?/gi;
 
 /** Punctuation that ends a sentence rather than the address it follows. */
 const TRAILING_PUNCTUATION = /[.,;:!?'"]+$/;
@@ -69,7 +71,7 @@ export function promptSegments(text: string): PromptSegment[] {
     const whole = markdownLabel !== undefined || bracketed !== undefined;
     const href = markdownLabel !== undefined ? match[3]! : bracketed ?? trimBareUrl(match[0]);
     const end = whole ? start + match[0].length : start + href.length;
-    if (!isWebUrl(href) && !parseThreadLink(href)) continue;
+    if (!isWebUrl(href) && !parseThreadLink(href) && !parseBotLink(href)) continue;
     pushText(text.slice(last, start));
     segments.push({ kind: "link", text: markdownLabel ?? href, href });
     // A bare address trimmed of its trailing punctuation leaves that punctuation as text.

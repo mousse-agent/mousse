@@ -8,6 +8,7 @@
 
 :where(
   .app .chat-input-area .composer:not(.chat--empty *),
+  .app .chat-input-area .bgi,
   .app .agent-chat-composer,
   .app .threads-sidebar-tab.active,
   .settings-seg button.on,
@@ -15,6 +16,7 @@
   .composer-run-menu-segment.selected,
   .composer-permission-mode.selected,
   .model-picker-speed-option.selected,
+  .model-picker-ultracode.selected,
   .app .profile-sidebar-trigger,
   .threads-context-menu,
   .composer-workspace-menu,
@@ -30,6 +32,7 @@
   .context-usage-popover,
   .font-picker-pop,
   .thread-search-dialog,
+  .ui-modal-surface,
   .chat-find-bar,
   .settings-nav-item.active,
   .composer-command-suggestion.selected,
@@ -47,6 +50,7 @@
 
 :is(
   .app .chat-input-area .composer:not(.chat--empty *),
+  .app .chat-input-area .bgi,
   .app .agent-chat-composer,
   .app .threads-sidebar-tab.active,
   .settings-seg button.on,
@@ -54,6 +58,7 @@
   .composer-run-menu-segment.selected,
   .composer-permission-mode.selected,
   .model-picker-speed-option.selected,
+  .model-picker-ultracode.selected,
   .app .profile-sidebar-trigger,
   .threads-context-menu,
   .composer-workspace-menu,
@@ -69,6 +74,7 @@
   .context-usage-popover,
   .font-picker-pop,
   .thread-search-dialog,
+  .ui-modal-surface,
   .chat-find-bar,
   .settings-nav-item.active,
   .composer-command-suggestion.selected,
@@ -96,6 +102,7 @@
 /* The ring is the edge: no border line under it. High contrast keeps its borders. */
 html:not([data-theme='high-contrast']) :is(
   .app .chat-input-area .composer:not(.chat--empty *),
+  .app .chat-input-area .bgi,
   .app .agent-chat-composer,
   .app .threads-sidebar-tab.active,
   .settings-seg button.on,
@@ -103,6 +110,7 @@ html:not([data-theme='high-contrast']) :is(
   .composer-run-menu-segment.selected,
   .composer-permission-mode.selected,
   .model-picker-speed-option.selected,
+  .model-picker-ultracode.selected,
   .app .profile-sidebar-trigger,
   .threads-context-menu,
   .composer-workspace-menu,
@@ -118,6 +126,7 @@ html:not([data-theme='high-contrast']) :is(
   .context-usage-popover,
   .font-picker-pop,
   .thread-search-dialog,
+  .ui-modal-surface,
   .chat-find-bar,
   .settings-nav-item.active,
   .composer-command-suggestion.selected,

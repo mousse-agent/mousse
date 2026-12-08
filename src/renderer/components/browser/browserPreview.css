@@ -1,0 +1,54 @@
+/* The preview's area is positioned; it may move the docked preview in with `--browser-preview-right`. */
+.browser-preview,
+.browser-preview-chip {
+  position: absolute;
+  right: var(--browser-preview-right, 10px);
+  bottom: min(10px, 100%);
+  z-index: 3;
+  background: var(--bg-secondary);
+  box-shadow: var(--ui-raised-shadow);
+}
+
+.browser-preview {
+  width: min(224px, 75%);
+  max-height: max(0px, 100% - 10px);
+  overflow: hidden;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0 4px 4px;
+  border-radius: 12px;
+}
+
+.browser-preview figcaption {
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding-left: 6px;
+  font-size: 11px;
+}
+
+.browser-preview figcaption:active { cursor: grabbing; }
+
+.browser-preview-favicon { width: 12px; height: 12px; flex: none; }
+.browser-preview-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.browser-preview-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--warning); }
+.browser-preview-dot.is-live { background: var(--success); }
+.browser-preview .browser-toolbar-btn { flex: none; width: 28px; height: 28px; }
+.browser-preview .watched-browser-frame { max-height: 132px; border-radius: 8px; }
+
+.browser-preview-loading { font-size: 11px; }
+
+.browser-preview-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 999px;
+  font-size: 11px;
+}
+
+.browser-preview-chip:hover { background: color-mix(in srgb, var(--text-secondary) 12%, var(--bg-secondary)); }

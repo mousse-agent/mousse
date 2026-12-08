@@ -13,8 +13,11 @@ import { usageLevel } from '../../lib/subscriptionUsage'
 import { botsClient, useBotsStore } from '../../stores/botsStore'
 import { errorText } from '../../services/personalBotsClient'
 import { SettingsModelPicker } from '../settings/SettingsModelPicker'
+import { botSetupBlock } from './botSetup'
 import { borrowedRow, borrowedRowTitle, botRowTitle, offeredListing, PICK_A_MODEL, sameAsLabel, severalEntries } from './BotRunsOn'
-import { nextReading, usageReading, type BotUsageReading } from './botUsageRing'
+import { useOwnerModels } from './botOwnerModels'
+import { nextReading, remoteUsageReading, usageReading, type BotUsageReading } from './botUsageRing'
+import type { BotTalkUsage } from '../../../shared/bots/personal/talkUsage'
 import '../../styles/usage.css'
 
 /**
@@ -44,6 +47,28 @@ const CLOCK_MS = 60_000
 /** How long the menu takes to fade out at Normal speed; keep in step with bots.css. */
 const CLOSE_MS = 120
 
+/** The time, looked at again each minute while the window is visible: limits reset and readings age between readings. */
+function useClock(): number {
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    const tick = () => { if (document.visibilityState === 'visible') setNow(Date.now()) }
+    const timer = window.setInterval(tick, CLOCK_MS)
+    document.addEventListener('visibilitychange', tick)
+    return () => { window.clearInterval(timer); document.removeEventListener('visibilitychange', tick) }
+  }, [])
+  return now
+}
+
+/**
+ * The usage of the provider a bot of another computer talks on, as that computer tells it on the bot's chat stream
+ * (`bots.usage`, kept in `talkUsage`): never this computer's readings, which are of other sign-ins.
+ */
+function useRemoteTalkUsage(bot: BotSummary): { told: BotTalkUsage | null | undefined; reading: BotUsageReading } {
+  const told = useBotsStore((state) => state.talkUsage[bot.id])
+  const now = useClock()
+  return { told, reading: remoteUsageReading(told, now, bot.lives?.name ?? 'its computer') }
+}
+
 /**
  * The usage of the provider entry `instanceId`, from the readings the service keeps; it never reads a provider itself.
  * While the window is visible and the reading gives a ring (or there is none yet), it asks the service to read the
@@ -52,7 +77,7 @@ const CLOSE_MS = 120
 function useTalkUsage(instanceId: string | undefined, model: string): BotUsageReading {
   const [slotId, setSlotId] = useState<string | null>(null)
   const [usage, setUsage] = useState<ProviderUsage | undefined>(undefined)
-  const [now, setNow] = useState(() => Date.now())
+  const now = useClock()
   useEffect(() => {
     setSlotId(null)
     setUsage(undefined)
@@ -70,12 +95,6 @@ function useTalkUsage(instanceId: string | undefined, model: string): BotUsageRe
     if (!slotId) return
     return window.mousse.providers.onUsage((event) => { if (event.usage?.id === slotId) setUsage((shown) => nextReading(shown, event.usage)) })
   }, [slotId])
-  useEffect(() => {
-    const tick = () => { if (document.visibilityState === 'visible') setNow(Date.now()) }
-    const timer = window.setInterval(tick, CLOCK_MS)
-    document.addEventListener('visibilitychange', tick)
-    return () => { window.clearInterval(timer); document.removeEventListener('visibilitychange', tick) }
-  }, [])
   const reading = usageReading(usage, now, model)
   const watch = slotId !== null && (usage === undefined || reading.left !== undefined)
   useEffect(() => {
@@ -109,8 +128,42 @@ function UsageRing({ left }: { left: number }) {
   </svg>
 }
 
+/**
+ * A bot of another computer has its rows there, set from here with Full bot access while that computer is reached;
+ * otherwise the button shows greyed, saying why. Its ring is of the provider it talks on there, as that computer tells it.
+ */
 export function BotModelButton({ bot }: { bot: BotSummary }) {
+  const blocked = botSetupBlock(bot)
+  if (blocked) return bot.lives && !bot.lives.offline ? <BotUsageOnlyButton bot={bot} blocked={blocked} /> : <BlockedButton bot={bot} blocked={blocked} />
+  return <BotModelMenu bot={bot} />
+}
+
+function BlockedButton({ bot, blocked }: { bot: BotSummary; blocked: string }) {
+  return <div className="bot-model-root">
+    <button type="button" className="bot-header-model" aria-disabled="true" aria-label={`${bot.name}'s models: ${blocked}`} title={blocked}><Brain size={15} aria-hidden="true" /></button>
+  </div>
+}
+
+/**
+ * A bot of another computer reached here without Full bot access (Use): its models are set up there, so there is no
+ * menu, but its ring shows what its computer tells of the provider it talks on, with why the models can't be changed.
+ * Until its computer has told anything it is the greyed button.
+ */
+function BotUsageOnlyButton({ bot, blocked }: { bot: BotSummary; blocked: string }) {
+  const { told, reading } = useRemoteTalkUsage(bot)
+  if (told === undefined) return <BlockedButton bot={bot} blocked={blocked} />
+  const title = `${reading.tooltip}\n${blocked}`
+  return <div className="bot-model-root">
+    <button type="button" className="bot-header-model" aria-disabled="true" data-usage-only="true" aria-label={`${bot.name}'s usage: ${title}`} title={title}>
+      {reading.left !== undefined && <UsageRing left={reading.left} />}
+      {told?.provider ? <ProviderIcon providerId={told.provider} size={15} /> : <Brain size={15} aria-hidden="true" />}
+    </button>
+  </div>
+}
+
+function BotModelMenu({ bot }: { bot: BotSummary }) {
   const botId = bot.id
+  const remote = Boolean(bot.lives)
   const info = useBotsStore((state) => state.modelInfo[botId])
   const [error, setError] = useState<string | null>(null)
   const [open, setOpen] = useState(false)
@@ -122,6 +175,8 @@ export function BotModelButton({ bot }: { bot: BotSummary }) {
   // Read again when the bot has done something (it may have changed its rows with `use_model`), and on opening.
   const refresh = `${bot.last?.at ?? ''}|${bot.lastOutcome ?? ''}`
   useEffect(() => { void useBotsStore.getState().loadModelInfo(botId) }, [botId, refresh])
+  // A bot of another computer: also when that computer's models change, or it is reached again.
+  useOwnerModels(bot)
   useEffect(() => {
     if (open) {
       void useBotsStore.getState().loadModelInfo(botId)
@@ -148,7 +203,13 @@ export function BotModelButton({ bot }: { bot: BotSummary }) {
   const slots = info?.slots
   const talk = slots ? talkPick(slots) : null
   const listing = offeredListing(providers, talk)
-  const { left, tooltip } = useTalkUsage(listing ? talk?.instanceId : undefined, talk?.model ?? '')
+  const here = useTalkUsage(listing && !remote ? talk?.instanceId : undefined, talk?.model ?? '')
+  const there = useRemoteTalkUsage(bot)
+  // A bot of another computer: what that computer tells, never this one's readings of its own sign-ins.
+  const { left, tooltip } = remote ? there.reading : here
+  // The logo of the provider the bot talks on: for a bot of another computer, as that computer tells it with the usage,
+  // so a Talk change there shows at once with its ring, before its rows are read again here.
+  const logo = remote && there.told ? there.told.provider : listing?.id
   // An older service without rows has nothing to show here.
   if (!info || !slots || !info.providers) return null
 
@@ -179,7 +240,7 @@ export function BotModelButton({ bot }: { bot: BotSummary }) {
     <button ref={button} type="button" className={`bot-header-model${open ? ' is-open' : ''}`} aria-haspopup="dialog" aria-expanded={open}
       aria-label={`${bot.name}'s models: talks on ${modelName}. ${tooltip}`} title={tooltip} onClick={() => setOpen(!open)}>
       {left !== undefined && <UsageRing left={left} />}
-      {listing ? <ProviderIcon providerId={listing.id} size={15} /> : <Brain size={15} aria-hidden="true" />}
+      {logo ? <ProviderIcon providerId={logo} size={15} /> : <Brain size={15} aria-hidden="true" />}
     </button>
     {mounted && <div className="bot-model-pop" role="dialog" aria-label={`${bot.name}'s models`} data-shown={shown} inert={!open || undefined}>
       {/* About's own rows, so the menu looks and reads as Runs on does. */}
@@ -194,6 +255,7 @@ export function BotModelButton({ bot }: { bot: BotSummary }) {
             <SettingsModelPicker
               ariaLabel={`${bot.name}'s ${row.label} model`}
               providers={providers as LlmProviderOption[]}
+              unavailableProviders={info.unavailableProviders}
               providerId={rowListing?.id ?? ''}
               instanceId={picked?.instanceId}
               modelId={picked?.model ?? ''}
@@ -201,6 +263,8 @@ export function BotModelButton({ bot }: { bot: BotSummary }) {
               placeholder={isPinned(pick) && !rowListing ? `${shortModelName(pick.model)} · not available` : source ? sameAsLabel(source) : PICK_A_MODEL}
               title={source ? borrowedRowTitle(providers, slots, source) : botRowTitle(providers, pick, info.named?.[row.key])}
               entry={entries && rowListing ? rowListing.label : undefined}
+              // A bot of another computer: that computer's offer, as it lists it.
+              {...(bot.lives ? { offeredBy: bot.lives.node } : {})}
               // Every pick is sent, also the one the row has: saving it again accepts an entry whose sign-in changed.
               onSelect={(_providerId, choice, instanceId) => {
                 if (instanceId) void save({ [row.key]: { instanceId, model: choice.model, ...(choice.effort ? { effort: choice.effort } : {}) } })

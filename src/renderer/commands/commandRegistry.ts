@@ -9,8 +9,10 @@ import {
   isCommandId,
   reservedMatches,
   resolveBindings,
+  resolveBoundCommand,
   type CommandContext,
   type CommandId,
+  type CommandRun,
   type OverlayScope,
   type ShortcutOverrides
 } from '../../shared/commands'
@@ -238,9 +240,9 @@ export function runCommand(id: CommandId, source: CommandSource, target?: Closes
   return invokeCommand(id, source)
 }
 
-/** What the preload offers for commands started outside the renderer (the menu, the browser surface). */
+/** What the preload offers for commands and keys captured outside the renderer. */
 export interface CommandsBridge {
-  onRun(cb: (run: { id: CommandId; source: 'menu' | 'guest' }) => void): () => void
+  onRun(cb: (run: CommandRun) => void): () => void
   setGuestShortcuts(shortcuts: GuestShortcutEntry[]): unknown
 }
 
@@ -280,8 +282,16 @@ export function guestShortcutEntries(): GuestShortcutEntry[] {
  */
 export function attachCommandBridge(bridge: CommandsBridge | undefined): () => void {
   if (!bridge) return () => undefined
-  const stopRun = bridge.onRun(({ id, source }) => {
-    if (isCommandId(id)) runCommand(id, source)
+  const stopRun = bridge.onRun((run) => {
+    if (run.source !== 'key') {
+      if (isCommandId(run.id)) runCommand(run.id, run.source)
+      return
+    }
+    if (useCommandRegistry.getState().recording) return
+    const context = currentContext('key')
+    const candidates = currentBindings(useAppStore.getState().shortcuts, context.platform).get(run.binding)
+    const id = resolveBoundCommand(candidates, context, (candidate) => isCommandRegistered(candidate, 'key'))
+    if (id) invokeCommand(id, 'key')
   })
   let published = ''
   let scheduled = false
@@ -309,12 +319,12 @@ export function attachCommandBridge(bridge: CommandsBridge | undefined): () => v
   }
 }
 
-/** The binding of every command under the bound profile's overrides; null where unbound. */
+/** The binding of each in-app command under the bound profile's overrides; null where unavailable. */
 export function useCommandBindings(): Record<CommandId, string | null> {
   const overrides = useAppStore((state) => state.shortcuts)
   const platform = useAppStore((state) => state.appInfo?.platform) ?? ''
   return useMemo(
-    () => Object.fromEntries(COMMANDS.map((command) => [command.id, bindingFor(command.id, overrides, platform)])) as Record<CommandId, string | null>,
+    () => Object.fromEntries(COMMANDS.map(({ id, scope }) => [id, scope === 'global' ? null : bindingFor(id, overrides, platform)])) as Record<CommandId, string | null>,
     [overrides, platform]
   )
 }

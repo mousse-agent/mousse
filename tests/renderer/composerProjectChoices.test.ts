@@ -20,6 +20,8 @@ const catalog = (): LlmProviderOption[] => [
 ]
 /** The profile's default permission mode; a test may set another. */
 let defaultMode = 'accept_edits'
+/** How many reads of settings fail before they answer, as while the service stalls or is replaced. */
+let settingsFailures = 0
 const settings = (): MousseSettings => ({
   provider: { llmProvider: 'claude-subscription', model: 'opus' },
   permissions: { defaultMode },
@@ -51,7 +53,14 @@ function stubBridge(): void {
     })
   const sections: Record<string, unknown> = {
     settings: section({
-      get: () => { reads.get++; return answer(settings()) },
+      get: () => {
+        reads.get++
+        if (settingsFailures > 0) {
+          settingsFailures -= 1
+          return Promise.reject(new Error('Request timeout: settings.get'))
+        }
+        return answer(settings())
+      },
       getOptions: () => { reads.getOptions++; return answer({ themes: [], accentColors: [], llmProviders: catalog(), agentTypes: [] }) },
       onChanged: (listener: (value: MousseSettings) => void) => {
         settingsListeners.push(listener)
@@ -81,9 +90,10 @@ beforeEach(async () => {
   settingsListeners = []
   bridge = {}
   defaultMode = 'accept_edits'
+  settingsFailures = 0
   stubBridge()
   const { useAppStore } = await import('../../src/renderer/stores/appStore')
-  useAppStore.setState({ profileId: 'prf_test', profileReady: true, workspaceReady: true })
+  useAppStore.setState({ profileId: 'prf_test', profileReady: true, workspaceReady: true, newThreadPicks: { byComputer: {}, latest: {} } })
   host = document.createElement('div')
   document.body.append(host)
   root = createRoot(host)
@@ -133,6 +143,52 @@ describe('a new chat in a project', () => {
   it('shows the profile defaults in a project where nothing was picked yet', async () => {
     await showBlankChat('fresh')
     expect(modelButton()).toBe('Model: Opus 5.5')
+    expect(permissionChip()).toBe('Permissions: Auto-accept edits')
+  })
+
+  it('shows the model and mode last picked on this computer in a project where nothing was picked yet', async () => {
+    const { useAppStore } = await import('../../src/renderer/stores/appStore')
+    useAppStore.setState({ newThreadPicks: { byComputer: { here: { permissionMode: 'full', model: { instanceId: 'claude', llmProvider: 'claude-subscription', model: 'sonnet' } } }, latest: {} } })
+    await showBlankChat('fresh')
+    expect(modelButton()).toBe('Model: Sonnet 5.5')
+    expect(permissionChip()).toBe('Permissions: Full access')
+    // The project's own last pick still comes first.
+    useAppStore.setState({ newThreadPicks: { byComputer: { here: { permissionMode: 'ask' } }, latest: {} } })
+    await settle()
+    act(() => root.unmount())
+    root = createRoot(host)
+    await showBlankChat('remembers')
+    expect(permissionChip()).toBe('Permissions: Full access')
+  })
+
+  it('the empty thread New thread opened shows the mode last picked here, and its first send sets it and runs in it', async () => {
+    const { useAppStore } = await import('../../src/renderer/stores/appStore')
+    await listModels(['remembers', 'fresh'])
+    const empty = threadRow('empty', { projectId: 'fresh', worktreeEnabled: false, modelOverride: OPUS, settingsRevision: 0 })
+    useAppStore.setState({
+      newThreadPicks: { byComputer: { here: { permissionMode: 'full' } }, latest: {} },
+      projects: [project('fresh')], threads: [empty], activeThreadId: 'empty', messages: [], composerWorkspaceDrafts: {}
+    })
+    const daemon = daemonForSend(empty, { defaultMode: 'accept_edits' })
+    await mountComposer()
+    expect(permissionChip()).toBe('Permissions: Full access')
+    await send('Fix the parser')
+    expect(daemon.calls.find((call) => call[0] === 'applySettings')?.[2]).toEqual({ permissionMode: 'full' })
+    expect(daemon.sentWith()?.[0]).toBe('full')
+  })
+
+  it('a project set to follow the profile mode ignores the last pick', async () => {
+    const { useAppStore } = await import('../../src/renderer/stores/appStore')
+    useAppStore.setState({ newThreadPicks: { byComputer: { here: { permissionMode: 'full' } }, latest: {} } })
+    await listModels(['follows'])
+    useAppStore.setState({
+      activeThreadId: null,
+      projects: [{ ...project('follows'), threadDefaults: { permissionMode: null } }],
+      composerWorkspaceDrafts: { __blank__: { projectId: 'follows', worktreeEnabled: true } }
+    })
+    const { OrchestratorChat } = await import('../../src/renderer/components/OrchestratorChat')
+    await act(async () => root.render(createElement(OrchestratorChat)))
+    await settle()
     expect(permissionChip()).toBe('Permissions: Auto-accept edits')
   })
 })
@@ -319,6 +375,31 @@ describe('the first send of a new chat runs with what the composer shows', () =>
     expect(useAppStore.getState().messages).toEqual([])
   })
 
+  it('an empty thread whose checkout can no longer change: the send makes a new thread in the picked worktree', async () => {
+    await listModels(['remembers'])
+    const { useAppStore } = await import('../../src/renderer/stores/appStore')
+    // A terminal or a worktree on the empty chat fixed its checkout; the person then picked a new worktree.
+    useAppStore.setState({
+      projects: [project('remembers')],
+      threads: [threadRow('draft', { worktreeEnabled: false, modelOverride: OPUS })],
+      activeThreadId: 'draft',
+      messages: [],
+      composerWorkspaceDrafts: { draft: { projectId: 'remembers', worktreeEnabled: true, worktreePicked: true } }
+    })
+    const daemon = daemonForSend(threadRow('made', { worktreeEnabled: true, modelOverride: OPUS }))
+    // As main answers the service's refusal, so the window gets its code.
+    const setWorktreeEnabled = vi.fn(async () => ({ ok: false, code: 'worktree_locked', message: 'Worktree mode is locked once a workspace is provisioned.' }))
+    bridge.threads.setWorktreeEnabled = setWorktreeEnabled
+    await mountComposer()
+
+    await send('Fix the parser')
+    expect(setWorktreeEnabled).toHaveBeenCalledWith('draft', true, true)
+    const create = daemon.calls.find((call) => call[0] === 'create')
+    expect(create?.[3]).toMatchObject({ worktreeEnabled: true })
+    expect(daemon.sentWith()).toBeDefined()
+    expect(useAppStore.getState().activeThreadId).toBe('made')
+  })
+
   it('a worktree from another branch makes a new thread, so an older empty Ask thread shows and runs in the project mode', async () => {
     // Another thread in the project remembered Full access; this older empty thread was set to Ask.
     await listModels(['remembers'])
@@ -386,6 +467,34 @@ describe('the first send of a new chat runs with what the composer shows', () =>
     expect(daemon.calls.some((call) => call[0] === 'setPermissionMode')).toBe(false)
   })
 
+  it('while its thread is made, the chip keeps the mode picked at Send, not the profile default', async () => {
+    await listModels(['remembers'])
+    const { useAppStore } = await import('../../src/renderer/stores/appStore')
+    useAppStore.setState({
+      projects: [project('remembers', { permissionMode: 'full' })],
+      threads: [], activeThreadId: null, messages: [],
+      composerWorkspaceDrafts: { __blank__: { projectId: 'remembers', worktreeEnabled: true } }
+    })
+    const daemon = daemonForSend(threadRow('made', { worktreeEnabled: true, modelOverride: OPUS }))
+    // The thread is made only when the test lets it.
+    const create = bridge.threads.create as (...args: unknown[]) => Promise<Thread>
+    let made!: () => void
+    const held = new Promise<void>((resolve) => { made = resolve })
+    bridge.threads.create = async (...args: unknown[]) => { await held; return create(...args) }
+    await mountComposer()
+    expect(permissionChip()).toBe('Permissions: Full access')
+
+    await send('Fix the parser')
+    // The profile default is Auto-accept edits; the chip still names what this send runs in, and cannot change it.
+    expect(permissionChip()).toBe('Permissions: Full access')
+    expect(host.querySelector<HTMLButtonElement>('.composer-permission-chip')!.disabled).toBe(true)
+
+    made()
+    await settle()
+    expect(daemon.sentWith()).toEqual(['full', 'opus'])
+    expect(permissionChip()).toBe('Permissions: Full access')
+  })
+
   it('a remembered model that is hidden is not shown, and the first send keeps the daemon fallback instead of stamping it back', async () => {
     // Sonnet was remembered, then hidden in Settings → Providers; Claude Code itself is still on.
     await listModels(['remembers'], { sonnetHidden: true })
@@ -403,6 +512,69 @@ describe('the first send of a new chat runs with what the composer shows', () =>
     await send('Fix the parser')
     expect(daemon.calls.some((call) => call[0] === 'setModel')).toBe(false)
     expect(daemon.sentWith()?.[1]).toBe('opus')
+  })
+})
+
+describe("a chat that runs in the profile's permission mode", () => {
+  /**
+   * An empty chat in a project where nothing was picked yet (a project just added): no mode of its own, so it runs in the
+   * profile's default, Full access. `failedReads` reads of settings fail first, as while the service stalls.
+   */
+  async function emptyChat(options: { failedReads?: number; ownMode?: Thread['permissionMode'] } = {}) {
+    defaultMode = 'full'
+    settingsFailures = options.failedReads ?? 0
+    await listModels(['fresh'])
+    const { useAppStore } = await import('../../src/renderer/stores/appStore')
+    const draft = threadRow('draft', { projectId: 'fresh', worktreeEnabled: true, modelOverride: OPUS, settingsRevision: 1, ...(options.ownMode ? { permissionMode: options.ownMode } : {}) })
+    useAppStore.setState({
+      projects: [project('fresh')],
+      threads: [draft], activeThreadId: 'draft', messages: [],
+      composerWorkspaceDrafts: { draft: { projectId: 'fresh', worktreeEnabled: true } }
+    })
+    const daemon = daemonForSend(draft, { defaultMode: 'full' })
+    await mountComposer()
+    return daemon
+  }
+  const sendButton = () => host.querySelector<HTMLButtonElement>('button[aria-label="Send message"]')
+
+  afterEach(() => { vi.useRealTimers() })
+
+  // Reproduction: the read failed, the chip showed the built-in Auto-accept edits, and the first send was refused.
+  it('shows no mode and holds the first message until the profile mode is read, then runs in it', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ['setTimeout', 'clearTimeout'] })
+    const daemon = await emptyChat({ failedReads: 1 })
+    expect(permissionChip()).toBeUndefined()
+    expect(sendButton()?.disabled).toBe(true)
+    await send('Fix the parser')
+    expect(daemon.calls.filter((call) => call[0] === 'send' || call[0] === 'refused')).toEqual([])
+
+    // The next read answers.
+    await act(async () => { await vi.advanceTimersByTimeAsync(2000) })
+    await settle()
+    expect(permissionChip()).toBe('Permissions: Full access')
+    await send('Fix the parser')
+    expect(daemon.sentWith()).toEqual(['full', 'opus'])
+    expect(daemon.calls.some((call) => call[0] === 'refused')).toBe(false)
+  })
+
+  it('a chat with a mode of its own shows it and sends while the profile mode cannot be read', async () => {
+    const daemon = await emptyChat({ failedReads: 1000, ownMode: 'ask' })
+    expect(permissionChip()).toBe('Permissions: Ask before acting')
+    await send('Fix the parser')
+    expect(daemon.sentWith()).toEqual(['ask', 'opus'])
+  })
+
+  it('after a refusal because the profile mode changed unheard, the chip shows the new mode and sending again runs', async () => {
+    const daemon = await emptyChat()
+    expect(permissionChip()).toBe('Permissions: Full access')
+    // Another window sets the profile to Ask; this window did not hear it.
+    defaultMode = 'ask'
+    daemon.setDefaultMode('ask')
+    await send('Fix the parser')
+    expect(daemon.calls.some((call) => call[0] === 'refused' && call[1] === 'thread_settings_changed')).toBe(true)
+    expect(permissionChip()).toBe('Permissions: Ask before acting')
+    await send('Fix the parser')
+    expect(daemon.sentWith()).toEqual(['ask', 'opus'])
   })
 })
 
@@ -528,6 +700,64 @@ describe('a new chat on another computer gets its settings in the same send, or 
     return daemon
   }
 
+  /** A new chat for that computer with nothing picked in it, and that computer's composer options. */
+  async function untouchedChatOnOtherComputer(options: { permission: { defaultMode: string; limit?: string }; models?: string[] }) {
+    const { useAppStore } = await import('../../src/renderer/stores/appStore')
+    useAppStore.setState({
+      projects: [{ ...project(`${NODE}:repo`), node: NODE }],
+      threads: [], activeThreadId: null, messages: [],
+      composerWorkspaceDrafts: { __blank__: { projectId: `${NODE}:repo`, worktreeEnabled: false, node: NODE as never } }
+    })
+    const daemon = daemonForSend(threadRow(`${NODE}:made`, { node: NODE, projectId: `${NODE}:repo` }), { defaultMode: options.permission.defaultMode as never })
+    const models = (options.models ?? ['opus']).map((id) => ({ id, label: id === 'opus' ? 'Opus 5.5' : 'Sonnet 5.5' }))
+    bridge.platformRequest = {
+      request: vi.fn(async (method: string) => method === 'bridge.hub.composerOptions'
+        ? { providers: [{ id: 'claude-subscription', instanceId: 'claude', label: 'Claude Code', models }], defaultModel: OPUS, permission: options.permission }
+        : new Promise(() => undefined))
+    }
+    stubBridge()
+    await mountComposer()
+    return daemon
+  }
+
+  it('a pick there is remembered, and the next new chat there starts in it and runs in it', async () => {
+    const { useAppStore } = await import('../../src/renderer/stores/appStore')
+    await chatOnOtherComputer({}, { computerDefault: 'ask', pick: 'Full access' })
+    expect(useAppStore.getState().newThreadPicks.byComputer[NODE]?.permissionMode).toBe('full')
+    act(() => root.unmount())
+    root = createRoot(host)
+
+    const daemon = await untouchedChatOnOtherComputer({ permission: { defaultMode: 'ask' } })
+    expect(permissionChip()).toBe('Permissions: Full access')
+    await send('Fix the parser')
+    expect(daemon.calls.find((call) => call[0] === 'applySettings')?.[2]).toMatchObject({ permissionMode: 'full' })
+    expect(daemon.sentWith()?.[0]).toBe('full')
+  })
+
+  it('a remembered mode above what that computer lets this device use shows and runs in that limit', async () => {
+    const { useAppStore } = await import('../../src/renderer/stores/appStore')
+    useAppStore.setState({ newThreadPicks: { byComputer: { [NODE]: { permissionMode: 'full' } }, latest: { permissionMode: 'full' } } })
+    const daemon = await untouchedChatOnOtherComputer({ permission: { defaultMode: 'ask', limit: 'accept_edits' } })
+    // The chip says why it is not Full access.
+    expect(permissionChip()).toMatch(/^Permissions: Auto-accept edits\. .* lets this device use Auto-accept edits at most\./)
+    await send('Fix the parser')
+    expect(daemon.calls.find((call) => call[0] === 'applySettings')?.[2]).toMatchObject({ permissionMode: 'accept_edits' })
+    expect(daemon.sentWith()?.[0]).toBe('accept_edits')
+  })
+
+  it('a remembered model shows while that computer offers it, else that computer’s default', async () => {
+    const { useAppStore } = await import('../../src/renderer/stores/appStore')
+    const sonnet = { ...OPUS, model: 'sonnet' }
+    useAppStore.setState({ newThreadPicks: { byComputer: { [NODE]: { model: sonnet } }, latest: { model: sonnet } } })
+    await untouchedChatOnOtherComputer({ permission: { defaultMode: 'ask' }, models: ['opus', 'sonnet'] })
+    expect(modelButton()).toBe('Model: Sonnet 5.5')
+    act(() => root.unmount())
+    root = createRoot(host)
+
+    await untouchedChatOnOtherComputer({ permission: { defaultMode: 'ask' }, models: ['opus'] })
+    expect(modelButton()).toBe('Model: Opus 5.5')
+  })
+
   it('sets the model and then Ask, each on the revision it last had, and sends in Ask', async () => {
     const daemon = await chatOnOtherComputer({}, { computerDefault: 'full', pick: 'Ask before acting' })
     await send('Fix the parser')
@@ -642,4 +872,44 @@ describe('a new chat on another computer gets its settings in the same send, or 
     expect(daemon.calls.find((call) => call[0] === 'send')).toBeUndefined()
     expect(permissionChip()).toBe('Permissions: Ask before acting')
   })
+})
+
+it('keeps the shield usable during a run and saves a permission choice for the next turn', async () => {
+  const { useAppStore } = await import('../../src/renderer/stores/appStore')
+  const started = threadRow('run-1', { permissionMode: 'ask', worktreeEnabled: true, modelOverride: OPUS })
+  const setPermissionMode = vi.fn(async (_id: string, permissionMode: Thread['permissionMode']) => ({ ...started, permissionMode }))
+  bridge.threads = { setPermissionMode }
+  stubBridge()
+  await listModels(['remembers'])
+  useAppStore.setState({
+    projects: [project('remembers', { permissionMode: 'ask' })],
+    threads: [started],
+    activeThreadId: 'run-1',
+    messages: [{ id: 'u1', role: 'user', content: 'Check the build', timestamp: '2026-11-10T00:00:01Z' }],
+    turnStates: {},
+    threadActivity: {}
+  })
+  await mountComposer()
+  const chip = host.querySelector<HTMLButtonElement>('button[aria-label="Permissions: Ask before acting"]')!
+
+  act(() => useAppStore.setState({
+    turnStates: { 'run-1': { threadId: 'run-1', turnId: 't1', phase: 'streaming', updatedAt: '2026-11-10T00:00:02Z' } }
+  }))
+  expect(host.querySelector('button[aria-label="Permissions: Ask before acting"]')).toBe(chip)
+  expect(chip.disabled).toBe(false)
+  expect(chip.title).toContain('Changes apply from the next turn.')
+
+  act(() => chip.click())
+  await act(async () => {
+    document.querySelector<HTMLButtonElement>('button[role="menuitemradio"][aria-label^="Auto-accept edits."]')!.click()
+  })
+  expect(setPermissionMode).toHaveBeenCalledExactlyOnceWith('run-1', 'accept_edits')
+  expect(chip.getAttribute('aria-label')).toBe('Permissions: Auto-accept edits')
+  expect(useAppStore.getState().turnStates['run-1']?.phase).toBe('streaming')
+
+  act(() => useAppStore.setState({
+    turnStates: { 'run-1': { threadId: 'run-1', turnId: 't1', phase: 'awaiting_input', updatedAt: '2026-11-10T00:00:03Z' } }
+  }))
+  expect(host.querySelector('button[aria-label="Permissions: Auto-accept edits"]')).toBe(chip)
+  expect(chip.disabled).toBe(false)
 })

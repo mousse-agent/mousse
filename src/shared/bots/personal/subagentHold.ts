@@ -6,20 +6,23 @@
  * pure functions only, browser-safe.
  */
 
-/** A runtime that can hold a bot: Claude Code, Codex, Pi. */
-export type BotRuntimeKind = 'claude' | 'codex' | 'pi'
+/** A runtime that can hold a bot: Claude Code, Codex, Pi, Antigravity. */
+export type BotRuntimeKind = 'claude' | 'codex' | 'pi' | 'antigravity'
 
-/** What a provider entry's driver says about how it holds a bot's turn here (`HarnessDriver.botHold`). */
+/**
+ * How a provider entry holds a bot's turn here now: its runtime, how far its commands reach under the bot's command
+ * sandbox as the resolver reads it for that entry (docs/plans/bot-sandbox-setting.md), and its hosted web search.
+ */
 export interface BotRuntimeHold {
   runtime: BotRuntimeKind
   /**
-   * Claude Code: whether its sandbox can run here now (`claudeSandboxFact`: Seatbelt on macOS; bubblewrap and socat on
-   * the entry's PATH on Linux; never on Windows). A bot's Bash runs in it when it can, and outside any sandbox when not.
+   * How far the entry's commands reach for this bot: open with the sandbox off (`BOT_COMMANDS_OPEN`), the sandbox's
+   * reach when it holds them, or `none` when its sandbox is on but can't start here (no command runs).
    */
-  sandbox?: 'available' | 'missing' | 'unsupported'
+  commands: BotCommandHold | 'none'
   /**
    * Codex: whether its hosted web search can be switched off for a bot's turn without the web (`web_search = "disabled"`
-   * in the thread's config, read on every checked version), or is offered whatever the bot holds.
+   * in the thread's config, honoured by every Codex read so far), or is offered whatever the bot holds.
    */
   hostedSearch?: 'off_without_web' | 'always'
 }
@@ -35,37 +38,28 @@ export interface BotCommandHold {
   reads: 0 | 1 | 2 | 3
   writes: 0 | 1 | 2
   network: boolean
+  /** Its network is the public web only (through Mousse's proxy), not this computer's network. */
+  publicOnly?: boolean
   /** Restricted Claude Code on Linux also opens /tmp, which Codex closes. */
   sharedTemp?: boolean
 }
 
-/** No sandbox at all: what an unknown runtime is taken to be (it fails closed). */
-const UNSANDBOXED: BotCommandHold = { reads: 3, writes: 2, network: true }
+/** No sandbox at all: commands with the sandbox off, and what an unknown runtime is taken to be (it fails closed). */
+export const BOT_COMMANDS_OPEN: BotCommandHold = Object.freeze({ reads: 3, writes: 2, network: true })
 
-/**
- * How a runtime holds a bot's commands on `platform` (docs/bots.md, "Run commands"):
- * - Claude Code in its sandbox: on Linux only the system's folders and the bot's are readable, on macOS everything but
- *   the home folder. Writes only to the bot's folders, never the network. Where its sandbox can't run (Windows, or Linux
- *   without bubblewrap or socat), Bash runs outside any sandbox.
- * - Codex: on Linux and macOS, Mousse's profile (the system's folders and the bot's, writes to the bot's); on Windows,
- *   the `workspace-write` sandbox, which reads every file and writes only the bot's folders. Never the network.
- * - Pi: `bash` runs with no sandbox anywhere.
- */
-export function commandHold(hold: BotRuntimeHold | undefined, platform: string): BotCommandHold {
-  if (!hold) return UNSANDBOXED
-  if (hold.runtime === 'claude') {
-    if (hold.sandbox !== 'available') return UNSANDBOXED
-    return { reads: platform === 'linux' ? 0 : 1, writes: 0, network: false, ...(platform === 'linux' ? { sharedTemp: true } : {}) }
-  }
-  if (hold.runtime === 'codex') {
-    return platform === 'linux' || platform === 'darwin' ? { reads: 0, writes: 0, network: false } : { reads: 3, writes: 0, network: false }
-  }
-  return UNSANDBOXED
+/** The reach of `hold`'s commands: none when they can't run, and an unknown runtime's as open. */
+export function commandReach(hold: BotRuntimeHold | undefined): BotCommandHold | 'none' {
+  return hold ? hold.commands : BOT_COMMANDS_OPEN
 }
 
-/** Whether commands held by `sub` reach no further than commands held by `work`, on every measure. */
-export function commandsWithin(sub: BotCommandHold, work: BotCommandHold): boolean {
-  return sub.reads <= work.reads && sub.writes <= work.writes && (!sub.network || work.network) && (!sub.sharedTemp || work.sharedTemp === true || work.reads > 0)
+/**
+ * Whether commands held by `sub` reach no further than commands held by `work`, on every measure. A subagent whose
+ * commands can't run is within anything; one whose commands run is never within work whose commands can't.
+ */
+export function commandsWithin(sub: BotCommandHold | 'none', work: BotCommandHold | 'none'): boolean {
+  if (sub === 'none') return true
+  if (work === 'none') return false
+  return sub.reads <= work.reads && sub.writes <= work.writes && (!sub.network || (work.network && (!work.publicOnly || sub.publicOnly === true))) && (!sub.sharedTemp || work.sharedTemp === true || work.reads > 0)
 }
 
 /**
@@ -104,7 +98,6 @@ export function subagentHold(input: {
   work: BotRuntimeHold | undefined
   sub: BotRuntimeHold | undefined
   sameEntry: boolean
-  platform: string
   /** What the work's turn holds now. */
   holds: { shell: boolean; web: boolean; browser?: boolean; mcp?: boolean; skills?: boolean }
 }): BotSubagentHold {
@@ -117,7 +110,7 @@ export function subagentHold(input: {
     return { decisions, withheld: [] }
   }
   if (holds.shell) {
-    const within = commandsWithin(commandHold(input.sub, input.platform), commandHold(input.work, input.platform))
+    const within = commandsWithin(commandReach(input.sub), commandReach(input.work))
     decisions.shell = within ? 'same' : 'withheld'
   }
   decisions.web = holds.web || webWithoutGrant(input.sub) === 'none' || webWithoutGrant(input.work) === 'hosted' ? 'same' : 'refused'

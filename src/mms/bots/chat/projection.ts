@@ -3,33 +3,36 @@ import { asksFirstFor } from '../../../shared/bots/personal/asksFirst'
 import { readableActionTitle, type ActionRow } from '../actions/BotActions'
 import type { BotActionCard } from '../../../shared/bots/personal/chat'
 import { workWaitLine, parkedNeedsOwner } from '../activation/workWaiting'
-import { unattendedChatTurn } from '../activation/unattended'
+import { hiddenChatActivity, unattendedChatTurn } from '../activation/unattended'
 import { replyPreviewText } from '../../../shared/threadPreview'
+import { botMousseTextHash } from '../instructions'
 import { randomUUID } from 'node:crypto'
 import { askText } from '../../../shared/bots/personal/askText'
 import { launchedActive, withAppletNames, type BotAskCard, type BotAskStatus, type BotChatApplet, type BotChatMessage, type BotChatQuote, type BotLaunchedThread, type BotTaskItem, type BotWatcherItem, type BotWorkItem, type BotChip, type BotDetail, type BotError, type BotMessageKind, type BotPermissionItem, type BotReminderItem, type BotRunItem, type BotSummary } from '../../../shared/bots/personal/chat'
 import { BOT_MODEL_SLOT_KEYS, type BotDefinition, type BotLane, type BotManifest } from '../../../shared/bots/personal/definition'
 import { isPinned, limitOnPick, slotsOf, stuckRowsOf } from '../../../shared/bots/personal/modelSlots'
-import { askFingerprint, BOT_BUDGET_WALL_KEYS, isSpecialAsk, mcpAskTools, type BotAskRequest, type BotEscalationStatus, type BotPermissionRequest } from '../../../shared/bots/personal/escalation'
-import { BOT_AUTOMATION_APP_TOOLS, BOT_RETIRED_APP_TOOLS, BOT_THREADS_PERMISSION, botStarterManifest, canonicalManifest, isOwnBotAppTool } from '../../../shared/bots/personal/manifest'
+import { askFingerprint, BOT_BUDGET_WALL_KEYS, isCommandAsk, isSpecialAsk, mcpAskTools, type BotAskRequest, type BotEscalationStatus, type BotPermissionRequest } from '../../../shared/bots/personal/escalation'
+import { BOT_AUTOMATION_APP_TOOLS, BOT_RETIRED_APP_TOOLS, BOT_THREADS_PERMISSION, botStarterManifest, canonicalManifest, isOwnBotAppTool, withFullTrust } from '../../../shared/bots/personal/manifest'
 import type { BotJournalKind } from '../../../shared/bots/personal/memory'
+import { FULL_COMMANDS_TOOL } from '../../../shared/harness/tools'
 import { botState } from '../../../shared/bots/personal/state'
 import { normalizeBotLook } from '../../../shared/bots/personal/look'
 import { workModelDetail } from '../../../shared/bots/personal/chips'
 import type { BotJournal } from '../seams'
 import { installationOf, type BotMcpWhere } from '../mcp/BotMcp'
 import { outOfSightRow, workWaits, type BotActivationRow, type BotEscalationRow, type BotMessageRow, type BotQuestionRow, type BotStore } from '../store/BotStore'
-import { plainChoices, type BotChatQuestion } from '../../../shared/bots/personal/questions'
-import { cardFileName, plainCards, type BotCard, type BotChatCard } from '../../../shared/bots/personal/cards'
+import { plainChoices, threadOptionsOf, type BotChatQuestion } from '../../../shared/bots/personal/questions'
+import { cardFileName, plainCards, type BotCard, type BotChatCard, type BotWatcherCard } from '../../../shared/bots/personal/cards'
 import { MAX_BOT_CHAT_ATTACHMENTS } from '../../../shared/bots/personal/methods'
 import { replyApplets } from './replyApplets'
 import { takeToolImages } from './toolImages'
 import { takeReplyCards } from './replyCards'
-import { WAKE_LINE_PREFIX, wakeEventLabel } from '../../../shared/bots/personal/wakes'
+import { MAX_WATCHER_COMMAND_CHARS, readSilentReply, WAKE_LINE_PREFIX, wakeEndWords, wakeEventLabel, watcherHow, WATCHER_TAIL_CHARS } from '../../../shared/bots/personal/wakes'
 import { BOT_FOLD_LINE_PREFIX, BOT_FOLD_LINE_TITLE } from '../../../shared/bots/personal/memory'
+import { SECFORM_LINE_PREFIX } from '../../../shared/secform'
 
 function isServiceLine(id: string): boolean {
-  return ['bm_asks_first_', 'bm_permission_', 'bm_schedule_ended_', 'bm_schedule_done_', WAKE_LINE_PREFIX, BOT_FOLD_LINE_PREFIX].some(prefix => id.startsWith(prefix))
+  return ['bm_asks_first_', 'bm_permission_', 'bm_schedule_ended_', 'bm_schedule_done_', WAKE_LINE_PREFIX, BOT_FOLD_LINE_PREFIX, SECFORM_LINE_PREFIX].some(prefix => id.startsWith(prefix))
 }
 import type { AppletReference } from '../../../shared/applets'
 import { BOT_USAGE_WINDOW_MS, botContextSummary, turnUsageSummary } from '../activation/turnUsage'
@@ -77,6 +80,11 @@ export function clockTime(iso: string): string {
 }
 
 /** The Recent line of a bot whose chat is free while its work runs: "Working on Vacuum comparison", "Working on 2 things". */
+/** The work a result turn's key names (`job:work-reply:<work>:<dispatch>…`, `BotEngine.workReplyKey`), else undefined. */
+export function workReplyOf(key: string | undefined): string | undefined {
+  return key ? /^job:work-reply:(act_[^:]+):/.exec(key)?.[1] : undefined
+}
+
 function workingOn(work: readonly BotWorkItem[]): string {
   const running = work.filter((item) => item.status !== 'queued')
   if (running.length === 1 && work.length === 1) return `Working on ${running[0]!.title}`
@@ -122,6 +130,13 @@ export interface PostInput {
   clientRequestId?: string
   lane?: BotLane
   threadId?: string
+  /**
+   * A dispatch's reply: the id of its thread's message (in `threadId`) that holds these words. Capture copies that
+   * message too; the chat row stands for it, so the journal holds the reply once, and a Forget of it holds.
+   */
+  transcriptMessageId?: string
+  /** Media the work produced, shown with the bot's answer instead of in a separate work report. */
+  workMedia?: { activationId: string; threadId: string; result: string }
   /** The message this one answers. */
   replyTo?: string
   /** A bot's message: the question it carries (its bubble). The owner's: the question it answered. */
@@ -131,6 +146,12 @@ export interface PostInput {
    * message of a dispatch also takes the cards its turn made (`show_card`), and a question's bubble its question's card.
    */
   cards?: BotCard[]
+  /**
+   * A bot's message that asks its owner while its work waits (its question's bubble, a held action's card): it takes the
+   * pictures the activation's tools handed it since its last message (`takeToolImages`), as a dispatch's message does, so
+   * the owner sees a screenshot before they answer, not under the work's later report.
+   */
+  toolImages?: true
   /** A service notice that stays in chat without its own notification. */
   quiet?: true
   /** A notice the chat shows once in a row: the same text as the chat's latest message is not posted again. */
@@ -162,15 +183,20 @@ function appletsOf(row: Pick<BotMessageRow, 'attachments'>): BotChatApplet[] {
 }
 
 /** A message's cards as the app draws them: a gallery's pictures named by their files. */
-function chatCards(cards: readonly BotCard[] | undefined): BotChatCard[] {
-  return (cards ?? []).map((card) => card.type === 'gallery'
-    ? { ...card, files: card.files.map((file) => ({ path: file.path, name: cardFileName(file.path), ...(file.caption ? { caption: file.caption } : {}) })) }
-    : card)
+function chatCards(cards: readonly BotCard[] | undefined, watcher: (id: string) => BotWatcherCard | undefined): BotChatCard[] {
+  return (cards ?? []).flatMap((card): BotChatCard[] => {
+    if (card.type === 'watcher_result') {
+      const result = watcher(card.watcherId)
+      return result ? [result] : []
+    }
+    if (card.type === 'gallery') return [{ ...card, files: card.files.map((file) => ({ path: file.path, name: cardFileName(file.path), ...(file.caption ? { caption: file.caption } : {}) })) }]
+    return [card]
+  })
 }
 
 /**
- * The pictures a message's galleries show, as its files too (`card`), so a phone reads them through
- * `bots.chat.attachment` and an older app shows them: each once, after the files it has, while there is room.
+ * The pictures a message's galleries show, as its files too (`card`), so another device reads them through
+ * `bots.chat.file` and an older app shows them: each once, after the files it has, while there is room.
  */
 function galleryFiles(cards: readonly BotCard[], files: ReadonlyArray<{ path: string }>): Array<{ name: string; path: string; card: true }> {
   const added: Array<{ name: string; path: string; card: true }> = []
@@ -213,7 +239,8 @@ function questionView(question: BotQuestionRow, waits: boolean, rowId: string): 
     ...(goesWith ? { default: goesWith.default!, defaultAt: question.nextAt! } : {}),
     ...(lateWords ? { late: lateWords } : {}),
     ...(nudge ? { nudge: true as const } : {}),
-    ...(rowId !== latestCarrier(question) ? { nudged: true as const } : {})
+    ...(rowId !== latestCarrier(question) ? { nudged: true as const } : {}),
+    ...(question.spec.relay ? { thread: { threadId: question.spec.relay.threadId, title: question.spec.relay.title, ...(threadOptionsOf(question.spec) ? { options: threadOptionsOf(question.spec)! } : {}) } } : {})
   }
 }
 
@@ -250,8 +277,8 @@ export class BotChatProjection {
     launched?(botId: string): BotLaunchedThread[]
     /** The bot's background commands running now. */
     watchers?(botId: string): BotWatcherItem[]
-    /** The checklist kept on these threads (its chat's, then its work's), in that order; never throws. */
-    tasks?(threadIds: string[]): BotTaskItem[]
+    /** The checklist from the bot's open items, oldest first; never throws. */
+    tasks?(botId: string, now: number): BotTaskItem[]
   }) {}
 
   private get store(): BotStore {
@@ -268,22 +295,44 @@ export class BotChatProjection {
    * pictures a tool handed the activation since its last message, as files. Its journal keeps the words with each applet
    * named, never an applet's source. Anything else is kept as given.
    */
+  private watcherResult(row: BotMessageRow, id: string): BotWatcherCard | undefined {
+    const wake = this.store.reminder(id)
+    const { event, fired } = wake ?? {}
+    if (wake?.botId !== row.botId || event?.kind !== 'watcher' || event.resultMessageId !== row.id || !fired) return undefined
+    if (fired.kind !== 'watcher' && fired.kind !== 'ended') return undefined
+    const status = fired.kind === 'ended' ? wakeEndWords(fired.reason)
+      : fired.how === 'exit' && fired.exitCode === 0 && !fired.uncertain ? 'Done' : watcherHow(fired)
+    const tail = fired.kind === 'watcher' ? fired.tail?.slice(-WATCHER_TAIL_CHARS) : undefined
+    return {
+      type: 'watcher', watcherId: id, title: event.title.slice(0, 120), command: event.command.slice(0, MAX_WATCHER_COMMAND_CHARS),
+      result: { status, ...(tail ? { tail } : {}) }
+    }
+  }
+
   private shown(input: PostInput, question?: BotQuestionRow): { text: string; journal: string; attachments: NonNullable<BotMessageRow['attachments']>; cards: BotCard[] } {
     const files = input.attachments ?? []
     if (input.author !== 'bot' || input.kind === 'error' || input.hidden) return { text: input.text, journal: input.text, attachments: [...files], cards: [] }
     const parts = this.replyParts
     const made = input.threadId && parts ? replyApplets(input.text, input.threadId, () => parts.published(input.threadId!)) : undefined
-    // A message of a dispatch (its thread is named) shows what that activation's tools handed it: pictures, and cards.
-    const images = input.threadId ? takeToolImages(input.activationId) : []
-    const cards = [...(input.cards ?? []), ...(input.threadId ? takeReplyCards(input.activationId) : []), ...(question?.spec.card ? [question.spec.card] : [])]
+    // A message of a dispatch (its thread is named) shows what that activation's tools handed it: pictures, and cards. One
+    // that asks its owner while the work waits takes its pictures too, so they show before the owner answers.
+    const work = input.workMedia
+    const images = input.threadId || input.toolImages ? takeToolImages(input.activationId) : []
+    if (work) images.push(...takeToolImages(work.activationId))
+    const workApplets = work && parts ? replyApplets(work.result, work.threadId, () => parts.published(work.threadId))?.applets : undefined
+    const cards = [
+      ...(input.cards ?? []), ...(input.threadId ? takeReplyCards(input.activationId) : []),
+      ...(work ? takeReplyCards(work.activationId) : []), ...(question?.spec.card ? [question.spec.card] : [])
+    ]
     const kept = [...files, ...images]
-    // Its journal row holds the cards as text after its words, so the chat pack, search and Forget see them.
+    // The journal names delivered applets and cards so the chat pack, search and Forget see them.
     const words = made?.journal ?? input.text
-    const plain = plainCards(cards)
+    const workAppletNames = (workApplets ?? []).map(({ reference }) => `[Applet: ${reference.title}]`).join('\n')
+    const journal = [words, workAppletNames, plainCards(cards)].filter(Boolean).join('\n\n')
     return {
       text: made?.text ?? input.text,
-      journal: plain ? (words ? `${words}\n\n${plain}` : plain) : words,
-      attachments: [...kept, ...galleryFiles(cards, kept), ...(made?.applets ?? []).map((applet) => ({ name: applet.reference.title, path: '', applet }))],
+      journal,
+      attachments: [...kept, ...galleryFiles(cards, kept), ...[...(made?.applets ?? []), ...(workApplets ?? [])].map((applet) => ({ name: applet.reference.title, path: '', applet }))],
       cards
     }
   }
@@ -317,7 +366,7 @@ export class BotChatProjection {
         text: shown.text,
         chips: input.chips ?? [],
         askId: input.askId ?? null,
-        error: input.error ?? null,
+        error: input.error && input.lane ? { ...input.error, lane: input.lane } : input.error ?? null,
         activationId: input.activationId ?? null,
         attachments: shown.attachments.length ? shown.attachments : null,
         clientRequestId: input.clientRequestId ?? null,
@@ -336,6 +385,7 @@ export class BotChatProjection {
         ...(input.activationId ? { activationId: input.activationId } : {}),
         ...(input.threadId ? { threadId: input.threadId } : {}),
         sourceKey: `bm:${id}`,
+        ...(input.threadId && input.transcriptMessageId ? { standsFor: `${input.threadId}:${input.transcriptMessageId}` } : {}),
         who: input.external ? 'tool' : input.author === 'owner' ? 'owner' : input.kind === 'error' || isServiceLine(id) ? 'mousse' : 'bot',
         ...(input.external ? { external: true } : {}),
         text: shown.journal || (input.error?.text ?? ''),
@@ -397,9 +447,27 @@ export class BotChatProjection {
     // A question's bubble, or a nudge of it (any other bot row that carries it): its words, then its answers as plain text
     // for an app that doesn't draw them (`plainFrom`).
     const asks = question && row.author === 'bot' && question.messageId ? question : undefined
+    const relay = asks?.spec.relay
+    const direct = row.kind === 'text' && row.id.startsWith(`${WAKE_LINE_PREFIX}threadmsg_`)
+    const activationId = direct ? /_(act_[\w-]+)$/.exec(row.id)?.[1] : row.activationId
+    const activation = !relay && activationId && (direct || row.kind === 'run_report' || asks?.lane === 'run')
+      ? this.store.activation(activationId) : undefined
+    const work = activation?.trigger.kind === 'work' && activation.threadId
+      ? { threadId: activation.threadId, title: activation.trigger.title } : undefined
+    const jobId = row.kind === 'run_report' ? /^bm_(job_[\w-]+)_act_[\w-]+$/.exec(row.id)?.[1] : undefined
+    const job = jobId ? this.store.job(jobId) : undefined
+    const fromThread = relay ? { threadId: relay.threadId, title: relay.title }
+      : direct && activation?.trigger.kind === 'manual' ? activation.trigger.fromThread
+      : work ?? (job ? { threadId: job.threadId, title: job.title } : undefined)
     // Its cards as plain text first, then the question's answers: an app that draws them stops at `plainFrom`.
-    const cards = row.author === 'bot' ? chatCards(row.cards) : []
-    const plain = [plainCards(cards), asks && asks.spec.choices.length ? plainChoices(asks.spec) : ''].filter(Boolean).join('\n\n')
+    const cards = row.author === 'bot' ? chatCards(row.cards, (id) => this.watcherResult(row, id)) : []
+    // A thread question whose options are not buttons: its options, one per line, as the thread wrote them.
+    const listed = asks ? threadOptionsOf(asks.spec) : undefined
+    const plain = [plainCards(cards), asks && asks.spec.choices.length ? plainChoices(asks.spec) : '', listed ? listed.join('\n') : ''].filter(Boolean).join('\n\n')
+    // A reply a work's result turn wrote (`job:work-reply:<work>:<n>`) answers that work.
+    const forWork = row.author === 'bot' && row.activationId && !activation ? workReplyOf(this.store.activation(row.activationId)?.idempotencyKey) : undefined
+    // A bot's words never show the silent marker, in a message saved before it was taken out too (`readSilentReply`).
+    const said = row.author === 'bot' && !direct ? readSilentReply(row.text).text : row.text
     return {
       ...(reminder && expiresAt && expiresAt > this.store.now() && !reminder.work && !reminder.wake && !this.store.messageForgotten(row.botId, row.id) ? { reminder: { expiresAt, ...(snoozed ? { snoozedUntil: snoozed.dueAt } : {}) } } : {}),
       ...(typeof sentAction?.ran_at === 'string' ? { actionSentAt: sentAction.ran_at } : {}),
@@ -410,13 +478,16 @@ export class BotChatProjection {
       at: row.at,
       author: row.author,
       kind: row.kind,
+      ...(fromThread ? { fromThread } : {}),
       // Reserved ids keep permission switch lines quiet after a restart without a message schema change.
       // A wake's line too: it says why the bot speaks unasked.
       ...(row.kind === 'notice' && isServiceLine(row.id) ? { systemLine: true as const } : {}),
       // A fold's line says what happened on hover (docs/plans/bot-context.md §14).
       ...(row.kind === 'notice' && row.id.startsWith(BOT_FOLD_LINE_PREFIX) ? { systemTitle: BOT_FOLD_LINE_TITLE } : {}),
-      text: plain ? (row.text ? `${row.text}\n\n${plain}` : plain) : row.text,
-      ...(plain ? { plainFrom: row.text.length } : {}),
+      // Secrets shared with /secform: the chat shows the form's chip instead of the words the bot reads.
+      ...(row.kind === 'notice' && row.id.startsWith(SECFORM_LINE_PREFIX) ? { secretShare: { shareId: row.id.slice(SECFORM_LINE_PREFIX.length) } } : {}),
+      text: plain ? (said ? `${said}\n\n${plain}` : plain) : said,
+      ...(plain ? { plainFrom: said.length } : {}),
       ...(cards.length ? { cards } : {}),
       ...(asks ? { question: questionView(asks, asks.lane === 'run' && asks.status === 'open' && this.store.activation(asks.activationId)?.endReason === 'question', row.id) } : {}),
       ...(question && row.author === 'owner' && question.answerMessage === row.id && question.status === 'answered'
@@ -428,6 +499,7 @@ export class BotChatProjection {
       ...(escalation ? { ask: this.card(escalation) } : {}),
       ...(row.error ? { error: row.error } : {}),
       ...(row.activationId ? { activationId: row.activationId } : {}),
+      ...(forWork ? { forWork } : {}),
       ...(filesOf(row).length ? { attachments: filesOf(row) } : {}),
       ...(appletsOf(row).length ? { applets: appletsOf(row) } : {}),
       ...(row.replyTo ? { replyTo: this.quoteOf(row.replyTo) } : {}),
@@ -519,6 +591,11 @@ export class BotChatProjection {
       kind: isSpecialAsk(escalation.permission) && escalation.permission.ask === 'export_memory' ? 'export_memory' : 'permission',
       ...(tools.length ? { details: { summary: `${tools.length} ${mcp?.added ? 'new ' : ''}tool${tools.length === 1 ? '' : 's'}`, items: tools, ...(more ? { more } : {}) } } : {}),
       ...(mcp && !tools.length && escalation.status === 'open' ? { loading: true as const } : {}),
+      ...(isCommandAsk(escalation.permission) ? { once: true as const, ...(escalation.status === 'allowed_once' ? { allowedOnce: true as const } : {}) } : {}),
+      // A folder ask's card offers Read only / Read and write with a scope, and shows the bot's reason.
+      ...('files' in escalation.permission ? { files: { ...escalation.permission.files, ...(escalation.reason ? { reason: escalation.reason } : {}) } } : {}),
+      // A server ask's card offers Open in browser and Open on port N, and shows the bot's reason.
+      ...('server' in escalation.permission ? { server: { ...escalation.permission.server, ...(escalation.reason ? { reason: escalation.reason } : {}) } } : {}),
       ...('ask' in escalation.permission && escalation.permission.ask === 'let_alone' ? this.options.aloneAsk?.(escalation.botId, escalation.activationId, escalation.permission) : {}),
       ...this.limitOutcome(escalation),
       ...this.permissionOutcome(escalation)
@@ -584,6 +661,16 @@ export class BotChatProjection {
     return busy ? {} : { idle: true }
   }
 
+  /**
+   * Whether work answers the owner: a chat turn on their side started it (their message, or an answer they tapped), not
+   * a wake-up, a thread's notice or message, or another bot's message (`unattendedChatTurn`).
+   */
+  private workForOwner(row: BotActivationRow): boolean {
+    if (row.trigger.kind !== 'work') return false
+    const from = this.store.activation(row.trigger.from)
+    return from?.lane === 'chat' && !unattendedChatTurn(from)
+  }
+
   /** One bot as the Bots section and Recent list it (§5.7). */
   summary(definition: BotDefinition, now: number): BotSummary {
     const registry = this.store.registry(definition.id)
@@ -603,15 +690,19 @@ export class BotChatProjection {
     const error: BotError | undefined = registry?.error?.error ?? (stuck[0] ? { text: stuck[0][1].text, action: { kind: 'pick_model', label: 'Pick a model' } } : undefined)
     // Only asks whose card is posted: a chat turn's asks show once its message is complete.
     const asks = this.store.openAsks(definition.id).filter((ask) => ask.messageId !== null)
-    // A chat turn no person started or waits on (a wake-up, a thread's notice or message, another bot's message) is out of
-    // sight: no typing, no working line. Only what it says shows, as any reply.
-    const liveRows = this.store.activationsIn(definition.id, ['queued', 'running', 'waiting_grant']).filter((row) => !unattendedChatTurn(row))
+    const liveRows = this.store.activationsIn(definition.id, ['queued', 'running', 'waiting_grant']).filter((row) => !hiddenChatActivity(row))
     const live = liveRows.length
-    // The chat and its work are apart: the chat's turn has the status line and Stop, work its own line.
-    const chatTurn = liveRows.find((row) => row.lane === 'chat' && row.status === 'running')
+    // The owner sees their own reply first. While their side is free, the chat can show a reply to another bot.
+    const chatRows = liveRows.filter((row) => row.lane === 'chat')
+    const shownTurn = (rows: BotActivationRow[]) => rows.find((row) => row.status === 'running')
+      ?? (paused || error ? undefined : rows.find((row) => row.status === 'queued'))
+    const ownerTurn = shownTurn(chatRows.filter((row) => !unattendedChatTurn(row)))
+    const botMessageTurn = shownTurn(chatRows.filter(unattendedChatTurn))
+    const chatTurn = ownerTurn ?? botMessageTurn
     // Work that waits to go on keeps its line (with Stop): held while it waits, waiting its turn once allowed.
     const workRows = this.store.activationsIn(definition.id, ['queued', 'running', 'waiting_grant', 'paused', 'blocked'])
       .filter((row) => row.lane === 'run' && (row.status !== 'blocked' || workWaits(row)))
+      .concat(this.store.workAwaitingReply(definition.id))
       .sort((a, b) => (a.status === 'queued' ? 1 : 0) - (b.status === 'queued' ? 1 : 0) || a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id))
     const work: BotWorkItem[] = workRows
       .map((row) => ({
@@ -620,6 +711,7 @@ export class BotChatProjection {
         ...workWaitLine(row, { store: () => this.store }),
         startedAt: row.createdAt,
         ...(row.trigger.kind === 'schedule' ? { scheduled: true as const } : {}),
+        ...(this.workForOwner(row) ? { forOwner: true as const } : {}),
         // A model the owner asked for this work alone, not the bot's usual one: named on its line.
         ...(row.trigger.kind === 'work' && row.trigger.model?.name ? { model: { name: row.trigger.model.name, detail: workModelDetail(row.trigger.model) } } : {}),
         ...this.runningSubagents(row.id)
@@ -636,14 +728,20 @@ export class BotChatProjection {
       : String(approval?.text ?? 'Send this action?').split('\n')[0]
     const waitingOn = this.store.waitingQuestions(definition.id)
     const chatQuestions = this.store.openChatQuestions(definition.id)
-    const needsOwner = !paused && (asks.length + waitingOn.length + chatQuestions.length > 0
+    const held = this.store.heldChainSteps(definition.id)
+    const chainHold = held[0] ? {
+      holdId: held[0].holdId,
+      held: held.length,
+      to: [...new Set(held.flatMap((hold) => hold.kind === 'message' ? [String((hold.payload as { toName?: unknown }).toName ?? '')] : []))].filter(Boolean),
+      wakes: held.filter((hold) => hold.kind === 'wake').length
+    } : undefined
+    const needsOwner = !paused && (asks.length + waitingOn.length + chatQuestions.length > 0 || held.length > 0
       || parkedNeedsOwner(this.store.activationsIn(definition.id, ['blocked']), { store: () => this.store }))
     // Threads it started that still work keep it busy: it manages them. Those that ended are listed, never counted.
     const threads = this.launchedOf(definition.id)
     const watchers = this.options.watchers?.(definition.id) ?? []
-    // Its checklist: what its chat keeps, then what its work keeps while that work goes on.
-    const taskThreads = [registry?.homeThreadId, ...workRows.map((row) => row.threadId)].filter((id): id is string => Boolean(id))
-    const tasks = taskThreads.length ? this.options.tasks?.(taskThreads) ?? [] : []
+    // Its checklist: open items kept in bot memory (`asks_save`, `item_save`).
+    const tasks = this.tasksOf(definition.id, now)
     const managing = threads.filter(launchedActive)
     const state = botState({ paused, ...(error ? { error } : {}), openAsks: asks.length + waitingOn.length + Number(Boolean(approval)) + (live + managing.length === 0 ? chatQuestions.length : 0), liveActivations: live + managing.length })
     // Working, but every running activation waits for the internet.
@@ -664,8 +762,11 @@ export class BotChatProjection {
     return {
       id: definition.id,
       name: definition.name,
+      ...(definition.builtIn ? { builtIn: definition.builtIn } : {}),
       description: definition.description,
       ...(definition.promptDefault ? { promptEdited: true as const } : {}),
+      // The owner's edit of Mousse's text: behind once this build's text differs from the one it was made from.
+      ...(definition.systemText?.chat ? { systemEdited: definition.systemText.chat.from === botMousseTextHash() ? true as const : 'behind' as const } : {}),
       look: normalizeBotLook(definition.look),
       state,
       ...(needsOwner ? { needsOwner: true as const } : {}),
@@ -679,11 +780,27 @@ export class BotChatProjection {
       unread: this.store.unread(definition.id, registry?.readSeq ?? 0),
       createdAt: registry?.createdAt ?? new Date(now).toISOString(),
       ...(registry?.homeThreadId ? { homeThreadId: registry.homeThreadId } : {}),
-      ...(chatTurn ? { chat: { activationId: chatTurn.id, ...(chatTurn.offline ? { offline: true as const } : {}) } } : {}),
+      ...(chainHold ? { chainHold } : {}),
+      ...(chatTurn ? { chat: {
+        activationId: chatTurn.id,
+        ...(chatTurn.offline ? { offline: true as const } : {}),
+        ...(unattendedChatTurn(chatTurn) ? { fromBot: true as const, ...(chatTurn.threadId ? { threadId: chatTurn.threadId } : {}) } : {})
+      } } : {}),
+      ...(ownerTurn && botMessageTurn?.status === 'running' && botMessageTurn.threadId
+        ? { botMessageChat: { activationId: botMessageTurn.id, threadId: botMessageTurn.threadId } } : {}),
       ...(work.length ? { work } : {}),
       ...(threads.length ? { threads } : {}),
       ...(watchers.length ? { watchers } : {}),
       ...(tasks.length ? { tasks } : {})
+    }
+  }
+
+  /** `tasks`, never failing the summary: a lookup that throws reads as no checklist. */
+  private tasksOf(botId: string, now: number): BotTaskItem[] {
+    try {
+      return this.options.tasks?.(botId, now) ?? []
+    } catch {
+      return []
     }
   }
 
@@ -697,16 +814,15 @@ export class BotChatProjection {
   }
 
   /**
-   * The subagents of a piece of work that run now (a subagent turn not ended), each by its title and model, for its line.
-   * Read from `bots.db`, where each of their turns names what it runs as.
+   * The subagents of a piece of work that run now (a turn neither charged nor told to the work yet), each by its title
+   * and model, for its line. Read from `bots.db` (`bot_subagent_runs`), where each of their turns names what it runs as.
    */
   private runningSubagents(activationId: string): { subagents?: Array<{ title: string; model: string; lacks?: string[] }> } {
     const running = new Map<string, { title: string; model: string; lacks?: string[] }>()
-    for (const dispatch of this.store.dispatches(activationId)) {
-      const spec = dispatch.prompt.subagent
+    for (const entry of this.store.subagentRuns(activationId)) {
       // Its model names its entry ("Opus 5.5 on Claude Code"): which provider does this part; and what it runs without.
-      if (dispatch.kind === 'subagent' && dispatch.endedAt === null && spec)
-        running.set(dispatch.threadId, { title: spec.title, model: spec.model, ...(spec.lacks?.length ? { lacks: spec.lacks } : {}) })
+      if (entry.chargedAt === null && entry.deliveredAt === null)
+        running.set(entry.threadId, { title: entry.spec.title, model: entry.spec.model, ...(entry.spec.lacks?.length ? { lacks: entry.spec.lacks } : {}) })
     }
     return running.size ? { subagents: [...running.values()] } : {}
   }
@@ -727,14 +843,20 @@ export class BotChatProjection {
     const reminders: BotReminderItem[] = this.store.waitingReminders(definition.id).filter((reminder) => !reminder.workId).map((reminder) => (
       { id: reminder.id, dueAt: reminder.dueAt, text: reminder.text, ownerSet: reminder.ownerSet, ...(reminder.work ? { work: true as const } : {}), ...(reminder.wake ? { wake: reminder.event ? wakeEventLabel(reminder.event) : '' } : {}) }
     ))
+    const disabled = grant ? this.store.disabledPermissions(definition.id) : []
+    // While "Allow everything" is on, a tool it gives can be switched off but not removed: it would come straight back.
+    const given = grant?.manifest.fullTrust === true ? new Set(grantedPermissions(withFullTrust(grant.manifest)).filter((item) => 'tool' in item).map(permissionId)) : undefined
+    const trusted = (item: BotPermissionItem) => given?.has(item.id) ? { fromFullTrust: true as const } : {}
     return {
       summary: this.summary(definition, now),
       permissions: grant ? [
         ...(this.options.defaultItems?.(definition.id) ?? []),
         ...(this.options.aloneItems?.(definition.id) ?? []),
-        ...this.permissionItems(definition.id, grant.manifest, grant.approvedAt).filter((item) => !this.store.disabledPermissions(definition.id).some((off) => off.id === item.id)).map((item) => ({ ...item, enabled: true })),
-        ...this.store.disabledPermissions(definition.id).flatMap((off) => this.permissionItems(definition.id, off.manifest, grant.approvedAt).filter((item) => item.id === off.id).map((item) => ({ ...item, enabled: false, note: `Switched off for this bot. ${item.note}` })))
+        // Each permission "Allow everything" gives is a row of its own, so the owner can switch one off and keep the rest.
+        ...this.permissionItems(definition.id, withFullTrust(grant.manifest), grant.approvedAt).filter((item) => !disabled.some((off) => off.id === item.id)).map((item) => ({ ...item, enabled: true, ...trusted(item) })),
+        ...disabled.flatMap((off) => this.permissionItems(definition.id, withFullTrust(off.manifest), grant.approvedAt).filter((item) => item.id === off.id).map((item) => ({ ...item, enabled: false, note: `Switched off for this bot. ${item.note}`, ...trusted(item) })))
       ] : [],
+      ...(grant ? { fullTrust: grant.manifest.fullTrust === true } : {}),
       runs,
       reminders,
       ...((usage) => (usage ? { usage } : {}))(turnUsageSummary(this.store.turnUsageSince(definition.id, 'chat', now - BOT_USAGE_WINDOW_MS))),
@@ -765,6 +887,14 @@ export function permissionId(permission: BotPermissionRequest): string {
   return askFingerprint('budget' in permission ? { budget: { key: permission.budget.key } } : permission)
 }
 
+/**
+ * The permission a switched-off row names, from the manifest it kept. "Allow everything" is expanded first, so a
+ * permission only it gave (Run commands on a bot that never asked) is found too.
+ */
+export function switchedOffPermission(off: { id: string; manifest: BotManifest }): BotPermissionRequest | undefined {
+  return grantedPermissions(withFullTrust(off.manifest)).find((item) => permissionId(item) === off.id)
+}
+
 /** The fingerprint of an ask: at most one is open per bot and fingerprint (a limit's without its amount). */
 export function askFingerprintOf(request: BotAskRequest): string {
   return 'budget' in request ? permissionId(request) : askFingerprint(request)
@@ -778,7 +908,8 @@ export function askFingerprintOf(request: BotAskRequest): string {
 export function grantedPermissions(manifest: BotManifest): BotPermissionRequest[] {
   const starter = starterManifest()
   const items: BotPermissionRequest[] = []
-  for (const tool of manifest.tools) if (!starter.tools.includes(tool)) items.push({ tool })
+  // "Run commands" is a starter permission with a row of its own: its switch stops commands (`cutForSwitch`).
+  for (const tool of manifest.tools) if (!starter.tools.includes(tool) || tool === 'shell') items.push({ tool })
   // The bot's own tools are never permissions, and a retired one gives nothing: About never lists them.
   for (const tool of manifest.appTools) if (!starter.appTools.includes(tool) && !isOwnBotAppTool(tool) && !BOT_RETIRED_APP_TOOLS.has(tool) && !BOT_AUTOMATION_APP_TOOLS.includes(tool)) items.push({ tool })
   // The owner's MCP tools: one permission per server, whose tools the grant keeps one by one.
@@ -800,9 +931,10 @@ export function grantedPermissions(manifest: BotManifest): BotPermissionRequest[
 export function withoutPermission(manifest: BotManifest, permission: BotPermissionRequest): BotManifest {
   const starter = starterManifest()
   const next: BotManifest = { ...manifest, tools: [...manifest.tools], appTools: [...manifest.appTools], mcp: manifest.mcp.map((pair) => ({ ...pair })), skills: [...manifest.skills], budget: { ...manifest.budget } }
-  if ('path' in permission) return canonicalManifest(next)
+  if ('path' in permission || 'files' in permission || 'server' in permission) return canonicalManifest(next)
   if ('tool' in permission) {
-    next.tools = next.tools.filter((tool) => tool !== permission.tool)
+    // "Full commands" is "Run commands" without asking: without commands it gives nothing, so it goes too.
+    next.tools = next.tools.filter((tool) => tool !== permission.tool && !(permission.tool === 'shell' && tool === FULL_COMMANDS_TOOL))
     next.appTools = next.appTools.filter((tool) => tool !== permission.tool)
   } else if ('skill' in permission) next.skills = next.skills.filter((skill) => skill !== permission.skill)
   // A server's tools go together: it is one permission.
@@ -818,9 +950,9 @@ export function withoutPermission(manifest: BotManifest, permission: BotPermissi
 /** Restore exactly what this row kept, including older grants that hold a web tool in both lists. */
 export function restorePermission(manifest: BotManifest, remembered: BotManifest, permission: BotPermissionRequest): BotManifest {
   const next = withoutPermission(manifest, permission)
-  if ('path' in permission) return next
+  if ('path' in permission || 'files' in permission || 'server' in permission) return next
   if ('tool' in permission) {
-    next.tools.push(...remembered.tools.filter((tool) => tool === permission.tool))
+    next.tools.push(...remembered.tools.filter((tool) => tool === permission.tool || (permission.tool === 'shell' && tool === FULL_COMMANDS_TOOL)))
     next.appTools.push(...remembered.appTools.filter((tool) => tool === permission.tool))
   } else if ('skill' in permission) next.skills.push(permission.skill)
   else if ('mcp' in permission) next.mcp.push(...remembered.mcp.filter((pair) => pair.serverId === permission.mcp.serverId))

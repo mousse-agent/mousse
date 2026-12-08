@@ -45,13 +45,13 @@ const COMMANDS = new Set([
   'workspace', 'publish', 'undo', 'revert-code', 'redo', 'fork', 'operation',
   'relay', 'net', 'net-engine', 'bridge', 'spaces', 'bots', 'login', 'logout', 'control',
   'connections', 'workflow', 'workflows', 'chat', 'browser', 'engine', 'approvals', 'storage',
-  'diagnostics'
+  'diagnostics', 'update'
 ])
 
 // These switches never consume a following workflow name or run ID.
 const BOOLEAN_FLAGS = new Set([
   'wait', 'no-wait', 'draft', 'yes', 'deny',
-  'approve', 'listen', 'protect', 'disable', 'become-authority', 'follow', 'headless', 'private'
+  'approve', 'listen', 'protect', 'disable', 'become-authority', 'follow', 'headless', 'private', 'both'
 ])
 
 function defaultGlobals(): CliGlobals {

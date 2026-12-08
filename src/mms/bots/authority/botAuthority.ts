@@ -2,14 +2,16 @@ import { createHash } from 'node:crypto'
 import { closeSync, fstatSync, openSync, readSync, realpathSync, type Stats } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
-import type { ActiveTimeScope, BotAllowedObserver, BotAuthority, BotCheck, BotFileReadResult, BotThreadRole, NormalisedCall, WallReason } from '../../../shared/bots/personal/authority'
+import type { ActiveTimeScope, BotAllowedObserver, BotAuthority, BotCheck, BotCommandSandbox, BotFileReadResult, BotThreadRole, NormalisedCall, WallReason } from '../../../shared/bots/personal/authority'
 import type { CounterScope } from '../../../shared/harness/counters'
 import type { SpendScope } from '../../../shared/harness/spend'
-import type { NeutralTool } from '../../../shared/harness/tools'
+import { FULL_COMMANDS_TOOL, type NeutralTool } from '../../../shared/harness/tools'
+import { classifyCommand, type CommandPlatform } from '../../../shared/bots/personal/commandRisk'
 import { assertInsideRoots } from '../../agents/WorkspaceAccessPolicy'
 import { touchesGitMetadata } from '../../agents/gitMetadata'
 import { localPathOf } from '../../data/closedPlaces'
 import type { BotPermissions } from '../grants/compile'
+import type { BotFileDecision, BotFileScope } from '../../../shared/bots/personal/fileAccess'
 
 /**
  * A bot activation's authority over one turn (PR 6 §4), checked on every call by each check point:
@@ -43,6 +45,10 @@ export interface BotAuthorityInput {
   fileReads?: Map<string, BotFileReadState>
   role: BotThreadRole
   permissions: BotPermissions
+  /** What the turn's commands run with (`BotAuthority.sandbox`). */
+  sandbox: BotCommandSandbox
+  /** The owner's file access for this bot on this computer (`BotFileAccess.scopeOf`), read on every call. */
+  files: BotFileScope
   /** Whether the activation waits for its owner's answer (`waiting_grant`), read at call time. */
   waiting(): boolean
   /**
@@ -66,6 +72,15 @@ export interface BotAuthorityInput {
    * nothing. Undefined: still held. Must not throw.
    */
   narrowed?(call: NormalisedCall): string | undefined
+  /**
+   * Whether the owner answered this destructive command's card with Allow once, for this folder, within its window
+   * (`BOT_COMMAND_ONCE_MS`). Read at each call. Absent: never.
+   */
+  commandApproved?(command: string, cwd: string | undefined, callId?: string): boolean
+  /** The owner's home folder, for `~` in a command. Absent: the service's own. */
+  home?: string
+  /** The catalogue groups switched off for this bot now (`BotAuthority.catalogueOff`). */
+  catalogueOff?(): ReadonlySet<string>
 }
 
 export function createBotAuthority(input: BotAuthorityInput): BotAuthority {
@@ -82,12 +97,16 @@ export function createBotAuthority(input: BotAuthorityInput): BotAuthority {
   const authority: BotAuthority = {
     activationId: input.activationId,
     role: input.role,
+    sandbox: input.sandbox,
+    files: input.files,
     tools,
     appTools,
     skills,
     ...(permissions.allSkills ? { allSkills: true as const } : {}),
     mcp,
     ...(permissions.catalogue ? { catalogue: permissions.catalogue } : {}),
+    ...(permissions.promptProfile === 'compact' ? { promptProfile: 'compact' as const } : {}),
+    ...(input.catalogueOff ? { catalogueOff: input.catalogueOff } : {}),
     workspace: workspace ? {
       roots: [...workspace.roots], access: workspace.access, writeRoots: [...workspace.writeRoots], scratch: workspace.scratch,
       ...(permissions.workspace?.files !== undefined ? { files: permissions.workspace.files } : {})
@@ -144,6 +163,9 @@ export function createBotAuthority(input: BotAuthorityInput): BotAuthority {
         }
       }
       return decided
+    },
+    allows(call: NormalisedCall): boolean {
+      return decide(call).ok
     }
   }
   return authority
@@ -172,15 +194,16 @@ export function createBotAuthority(input: BotAuthorityInput): BotAuthority {
       case 'app':
         return appTools.has(call.tool) ? { ok: true } : { ok: false, wall: { kind: 'tool', tool: call.tool } }
       case 'builtin':
-        return checkBuiltin(call.tool, call.nativeName, call.args, call.own)
+        return checkBuiltin(call.tool, call.nativeName, call.args, call.own, call.callId)
     }
   }
 
-  function checkBuiltin(tool: NeutralTool, nativeName: string, args: Record<string, unknown>, own?: true): { ok: true } | { ok: false; wall: WallReason } {
+  function checkBuiltin(tool: NeutralTool, nativeName: string, args: Record<string, unknown>, own?: true, callId?: string): { ok: true } | { ok: false; wall: WallReason } {
     if (!tools.has(tool)) return { ok: false, wall: { kind: 'tool', tool: nativeName } }
-    // "Run commands" is granted as a whole: any command, wherever it says it runs. What a command
-    // can reach is the runtime's sandbox, where it has one, not a path check here.
-    if (tool === 'shell') return { ok: true }
+    // "Run commands": ordinary commands run, a destructive one (`commandRisk`) waits for the owner's OK of that command
+    // in that folder, unless the grant holds "Full commands". What a command can reach is otherwise the runtime's
+    // sandbox, where it has one.
+    if (tool === 'shell') return checkCommand(nativeName, args, callId)
     if (NETWORK_TOOLS.has(tool)) return { ok: true }
     // The runtime's own storage for this bot (Claude Code's saved tool output), which its gate
     // recognised: the runtime reading back what it wrote is never a question for the owner.
@@ -214,7 +237,10 @@ export function createBotAuthority(input: BotAuthorityInput): BotAuthority {
       try {
         assertInsideRoots(workspace.roots, raw, scratch)
       } catch {
-        return { ok: false, wall: { kind: 'path', tool: nativeName, path: raw, access } }
+        // Not in the bot's own folders: the owner's file access on this computer decides, by the real path.
+        const decided = input.files.decide(resolve(scratch, raw), access)
+        if (decided.ok) continue
+        return { ok: false, wall: fileWall(nativeName, raw, access, decided) }
       }
       // Write access is per folder: the path must sit inside a root granted for writing, and not
       // inside a read-only root (a write folder nested in a read folder stays read-only, as the
@@ -230,6 +256,39 @@ export function createBotAuthority(input: BotAuthorityInput): BotAuthority {
     }
     return { ok: true }
   }
+
+  function checkCommand(nativeName: string, args: Record<string, unknown>, callId?: string): { ok: true } | { ok: false; wall: WallReason } {
+    if (tools.has(FULL_COMMANDS_TOOL)) return { ok: true }
+    const files = permissions.workspace?.files
+    // Every runtime starts a command in the bot's files folder unless the call names another.
+    const named = args.cwd ?? args.Cwd
+    const cwd = typeof named === 'string' && named ? named : files
+    const command = commandTextOf(args)
+    if (command === undefined) {
+      return { ok: false, wall: { kind: 'command_needs_approval', tool: nativeName, command: '', ...(cwd ? { cwd } : {}), rule: 'hidden', reason: "Mousse can't see this command's text." } }
+    }
+    const botFolders = [files, permissions.workspace?.scratch].filter((folder): folder is string => typeof folder === 'string' && folder.length > 0)
+    const risk = classifyCommand(command, { platform: commandPlatform(), botFolders, home: input.home ?? homedir(), ...(cwd ? { cwd } : {}) })
+    if (risk.risk === 'ordinary') return { ok: true }
+    if (input.commandApproved?.(command, cwd, callId)) return { ok: true }
+    return { ok: false, wall: { kind: 'command_needs_approval', tool: nativeName, command, ...(cwd ? { cwd } : {}), rule: risk.rule, reason: risk.reason } }
+  }
+}
+
+/**
+ * The command a shell call runs: Claude Code's, Pi's and Codex's `command` (a string, or a list of words), Antigravity's
+ * `CommandLine`.
+ */
+export function commandTextOf(args: Record<string, unknown>): string | undefined {
+  const command = args.command ?? args.cmd ?? args.CommandLine
+  if (typeof command === 'string') return command
+  if (Array.isArray(command) && command.every((word) => typeof word === 'string')) return command.join(' ')
+  return undefined
+}
+
+
+function commandPlatform(): CommandPlatform {
+  return process.platform === 'win32' ? 'win32' : process.platform === 'darwin' ? 'darwin' : 'linux'
 }
 
 /**
@@ -288,6 +347,16 @@ export function pathFormWall(tool: string, raw: string, home: string = homedir()
   const rest = /^(?:~|\$HOME|\$\{HOME\}|%USERPROFILE%)(?:[\\/]+(.*))?$/s.exec(trimmed)
   const full = rest ? (rest[1] ? join(home, rest[1]) : home) : undefined
   return { kind: 'path_form', tool, path: raw, home, ...(full !== undefined ? { full } : {}) }
+}
+
+/** The wall for a path the owner's file access refuses: with the folder to ask for, unless no grant can reach it. */
+export function fileWall(tool: string, path: string, access: 'read' | 'write', decided: Exclude<BotFileDecision, { ok: true }>): WallReason {
+  if (decided.reason === 'protected') return { kind: 'path', tool, path, access }
+  return {
+    kind: 'path', tool, path, access, folder: decided.folder,
+    ...(decided.reason === 'read_only' ? { readOnly: true as const } : {}),
+    ...(decided.reason === 'unavailable' ? { unavailable: true as const } : {})
+  }
 }
 
 /** The compiled workspace as the authority checks it: the files folder joins the roots, writable. */

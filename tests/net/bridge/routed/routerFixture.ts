@@ -11,7 +11,8 @@ import { expect, vi } from 'vitest'
 import { MousseMainService } from '../../../../src/mms/MousseMainService'
 import type { OwnerRoutes } from '../../../../src/mms/bridge/routed/OwnerRoutes'
 import type { ThreadStreamAdapter } from '../../../../src/mms/bridge/remote/ThreadStreamAdapter'
-import type { RoutedClient } from '../../../../src/mms/bridge/routed/RoutedClient'
+import type { RoutedClient, RoutedClientDeps } from '../../../../src/mms/bridge/routed/RoutedClient'
+import type { ComputerStatus, ComputerStatusKind } from '../../../../src/shared/netEngine/computerStatus'
 import type { ThreadRouter } from '../../../../src/mms/bridge/routed/ThreadRouter'
 import type { DomainConnectionContext } from '../../../../src/mms/protocol/domainRegistry'
 import { dispatchMethod } from '../../../../src/mms/protocol/handlers'
@@ -23,6 +24,9 @@ export async function cleanupAll(): Promise<void> {
   for (const close of cleanups.splice(0).reverse()) await close()
 }
 
+/** The home folder of each daemon a fixture made, for tests that read what a daemon keeps on disk. */
+export const homeOf = new Map<MousseMainService, string>()
+
 async function profile(): Promise<MousseMainService> {
   const home = realpathSync(mkdtempSync(join(tmpdir(), 'bridge-router-')))
   const mms = await MousseMainService.create({
@@ -31,6 +35,7 @@ async function profile(): Promise<MousseMainService> {
     headless: true,
     requireOwnership: false
   })
+  homeOf.set(mms, home)
   cleanups.push(
     () => { try { rmSync(home, { recursive: true, force: true, maxRetries: 8, retryDelay: 250 }) } catch { /* a database file the system still holds is left to the temp folder */ } },
     () => mms.stop()
@@ -75,6 +80,51 @@ export async function linked(options: { routing?: boolean } = {}) {
   const insideOwner = owner.bridge as unknown as { routes: OwnerRoutes; threads: ThreadStreamAdapter }
   const router = (caller.bridge as unknown as { router: ThreadRouter }).router
   const client = (): RoutedClient => router.client
+  /**
+   * The owner's status as the caller's routed client reads it, the one gate of every call to it: `kind` from now on,
+   * changed with `becomes` (which wakes a call waiting for it), back to the real one with `restore`.
+   */
+  const statusIs = (kind: ComputerStatusKind) => {
+    const deps = (router.client as unknown as { deps: RoutedClientDeps }).deps
+    let current = kind
+    const waiting: Array<() => void> = []
+    const wake = (): void => {
+      for (const resolve of waiting.splice(0)) resolve()
+    }
+    const realStatus = deps.status!.bind(deps)
+    const realChanged = deps.changed.bind(deps)
+    const status = vi.spyOn(deps, 'status').mockImplementation((asked) =>
+      asked === node
+        ? ({
+            kind: current,
+            since: 0,
+            revision: 1,
+            links: { out: current === 'online' ? 'ready' : 'down', in: false },
+            facts: { calls: true, accepted: current !== 'denied' },
+            ...(current === 'update' ? { side: 'there' } : {})
+          } as ComputerStatus)
+        : realStatus(asked))
+    const changed = vi.spyOn(deps, 'changed').mockImplementation((asked, signal) =>
+      asked === node
+        ? new Promise<void>((resolve) => {
+            waiting.push(resolve)
+            signal.addEventListener('abort', () => resolve(), { once: true })
+          })
+        : realChanged(asked, signal))
+    return {
+      becomes(next: ComputerStatusKind): void {
+        current = next
+        wake()
+      },
+      /** How many calls wait for its status to change. */
+      waiting: (): number => waiting.length,
+      restore(): void {
+        status.mockRestore()
+        changed.mockRestore()
+        wake()
+      }
+    }
+  }
 
   const connection = (id: string, clientType: ClientType = 'gui'): DomainConnectionContext => ({
     id,
@@ -103,6 +153,7 @@ export async function linked(options: { routing?: boolean } = {}) {
     events,
     router,
     client,
+    statusIs,
     connection,
     dispatch,
     thread,

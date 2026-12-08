@@ -53,7 +53,7 @@ const threads: Thread[] = [
   thread('t2', 'Refactor router to nested routes', { projectId: 'p1', updatedAt: '2026-11-12T11:00:00.000Z' }),
   thread('t3', 'Add dark mode toggle', { projectId: 'p1', updatedAt: '2026-11-12T09:00:00.000Z' }),
   thread('t4', 'Upgrade Stripe SDK', { projectId: 'p2' }),
-  thread('archived', 'Old idea', { projectId: 'p1', settledAt: at }),
+  thread('archived', 'Old idea', { projectId: 'p1', archivedAt: at }),
   thread('draft', 'New Thread', { projectId: 'p1', startedAt: undefined }),
   thread('s1', 'Audit cart tests', { projectId: 'p1', lineage: subagentOf('t1', 't1') }),
   thread('s1b', 'Audit router tests', { projectId: 'p1', lineage: subagentOf('t1', 't1') }),
@@ -65,7 +65,7 @@ const threads: Thread[] = [
 
 type Patch = Partial<ReturnType<typeof useAppStore.getState>>
 const initial = useAppStore.getInitialState()
-const keys = ['threads', 'projects', 'activeThreadId', 'profileId', 'sidebarMode', 'settingsOpen', 'scheduledOpen', 'usageOpen', 'threadsSidebarOpen', 'threadsSidebarView'] as const
+const keys = ['threads', 'projects', 'activeThreadId', 'profileId', 'sidebarMode', 'settingsOpen', 'scheduledOpen', 'usageOpen', 'threadsSidebarOpen', 'threadsSidebarView', 'composerWorkspaceDrafts'] as const
 const original = Object.fromEntries(keys.map((key) => [key, initial[key]])) as Patch
 /** Server rendering reads the store's initial state, so patch both it and the live state. */
 function setStore(patch: Patch) {
@@ -194,7 +194,7 @@ describe('the thread history', () => {
     const botsInitial = useBotsStore.getState()
     // Opening a bot's chat shows Chats and the bot; its messages are not this test's concern.
     const openBot = vi.fn(async (botId: string) => {
-      useAppStore.getState().setThreadsSidebarView('chats')
+      useAppStore.getState().setSidebarMode('chats')
       useChatsStore.setState({ activeBotId: botId, activeChatId: null })
     })
     useChatsStore.setState({ openBot, activeBotId: null, activeChatId: null })
@@ -216,12 +216,12 @@ describe('the thread history', () => {
       await flush()
       expect(useAppStore.getState()).toMatchObject({ activeThreadId: 't2', sidebarMode: 'projects' })
       expect(useThreadHistoryStore.getState()).toEqual(expect.objectContaining({ entries: ['t1', 'bot:alpha', 't2'], index: 2 }))
-      // Leaving Chats by its tab, with no thread being opened, is a visit to the thread the workspace shows.
+      // The thread lists looked at by their tab, with no thread opened, are no visit: the bot's chat stays the place.
       await stepHistory(-1)
       useAppStore.getState().setThreadsSidebarView('projects')
       await flush()
-      expect(useThreadHistoryStore.getState().entries).toEqual(['t1', 'bot:alpha', 't2'])
-      expect(useThreadHistoryStore.getState().index).toBe(2)
+      expect(useAppStore.getState().sidebarMode).toBe('chats')
+      expect(useThreadHistoryStore.getState()).toEqual(expect.objectContaining({ entries: ['t1', 'bot:alpha', 't2'], index: 1 }))
     } finally {
       stop()
       useChatsStore.setState({ openBot: chatsInitial.openBot, activeBotId: null, activeChatId: null })
@@ -288,7 +288,7 @@ describe('the back and forward shortcuts', () => {
     expect(defaultBindingFor('thread.forward', 'darwin')).toBe('Cmd+]')
     expect(defaultBindingFor('thread.back', 'win32')).toBe('Alt+Left')
     expect(defaultBindingFor('thread.forward', 'linux')).toBe('Alt+Right')
-    expect(getCommand('thread.back')).toMatchObject({ title: 'Back', category: 'Go', scope: 'global' })
+    expect(getCommand('thread.back')).toMatchObject({ title: 'Back', category: 'Go', scope: 'app' })
     expect(getCommand('thread.back').fixed).toBeUndefined()
     expect(resolveCommand(key('[', { meta: true }), {}, context(), registered)).toBe('thread.back')
     expect(resolveCommand(key(']', { meta: true }), {}, context(), registered)).toBe('thread.forward')
@@ -334,6 +334,91 @@ describe('the thread path', () => {
   it('stops at a loop in the lineage', () => {
     const loop = [thread('x', 'X', { lineage: subagentOf('y', 'y') }), thread('y', 'Y', { lineage: subagentOf('x', 'x') })]
     expect(threadPath('x', loop, projects).map((segment) => segment.id)).toEqual(['y', 'x'])
+  })
+})
+
+describe('the thread path across computers', () => {
+  // Node ids are `nod_` and 26 characters; a thread of another computer is listed as `<node>:<id>`.
+  const pc = 'nod_' + 'a'.repeat(26)
+  const mac = 'nod_' + 'b'.repeat(26)
+  // An agent on `node` started the thread: with `thread_create` (agentOn), or as its subagent (subagentOn).
+  const agentOn = (node: string, from: string): Thread['startedFrom'] => ({ node, agent: { thread: from, title: 'Builder', mode: 'default' } })
+  const subagentOn = (node: string, from: string): Thread['startedFrom'] => ({ node, agent: { thread: from, title: 'Builder', mode: 'default', subagent: true } })
+
+  // Each row: which computer's list, the open thread, and the path a person sees in the title bar.
+  const cases: { name: string; list: Thread[]; open: string; path: string[] }[] = [
+    {
+      name: 'this computer opens the thread another computer runs for its subagent',
+      list: [
+        thread('t1', 'Fix flaky checkout test', { projectId: 'p1' }),
+        thread('stand-in', 'Mac screenshot taker', { projectId: 'p1', lineage: subagentOf('t1', 't1'), runsOn: { node: mac, computerName: 'Mac mini', ref: `${mac}:r1` } }),
+        thread(`${mac}:r1`, 'Mac screenshot taker', { node: mac, projectId: `${mac}:p9` })
+      ],
+      open: `${mac}:r1`,
+      path: ['acme-web', 'Fix flaky checkout test', 'Mac screenshot taker']
+    },
+    {
+      name: 'this computer opens the thread another computer runs for its subagent, without its stand-in listed',
+      list: [thread('t1', 'Fix flaky checkout test', { projectId: 'p1' }), thread(`${mac}:r2`, 'Mac build', { node: mac, startedFrom: subagentOn(pc, 't1') })],
+      open: `${mac}:r2`,
+      path: ['acme-web', 'Fix flaky checkout test', 'Mac build']
+    },
+    {
+      name: 'this computer opens a thread its agent started with thread_create on another computer: no parent',
+      list: [thread('t1', 'Fix flaky checkout test', { projectId: 'p1' }), thread(`${mac}:r2`, 'Mac build', { node: mac, startedFrom: agentOn(pc, 't1') })],
+      open: `${mac}:r2`,
+      path: ['Mac build']
+    },
+    {
+      name: 'the computer that runs a subagent for an agent on another computer opens it',
+      list: [thread(`${pc}:t1`, 'Fix flaky checkout test', { node: pc, projectId: 'p1' }), thread('r2', 'Mac build', { startedFrom: subagentOn(pc, 't1') })],
+      open: 'r2',
+      path: ['acme-web', 'Fix flaky checkout test', 'Mac build']
+    },
+    {
+      name: 'the computer that runs it opens a thread an agent on another computer started with thread_create: no parent',
+      list: [thread(`${pc}:t1`, 'Fix flaky checkout test', { node: pc, projectId: 'p1' }), thread('r2', 'Mac build', { startedFrom: agentOn(pc, 't1') })],
+      open: 'r2',
+      path: ['Mac build']
+    },
+    {
+      name: 'a thread a person started from another computer has no parent',
+      list: [thread('t1', 'Fix flaky checkout test', { projectId: 'p1' }), thread('r3', 'Typed on the PC', { projectId: 'p1', startedFrom: { node: pc } })],
+      open: 'r3',
+      path: ['acme-web', 'Typed on the PC']
+    },
+    {
+      name: 'a starting thread that is not listed leaves the thread on its own',
+      list: [thread('r2', 'Mac build', { startedFrom: subagentOn(pc, 'gone') })],
+      open: 'r2',
+      path: ['Mac build']
+    }
+  ]
+
+  it.each(cases)('$name', ({ list, open, path }) => {
+    expect(threadPath(open, list, projects).map((segment) => segment.name)).toEqual(path)
+  })
+
+  it('shows the parent in the title bar, and lists the remote thread instead of its stand-in beside its fellow subagents', () => {
+    const list = [...cases[0]!.list, thread('s9', 'Audit router tests', { projectId: 'p1', lineage: subagentOf('t1', 't1') })]
+    setStore({ threads: list, activeThreadId: `${mac}:r1` })
+    const html = renderToStaticMarkup(createElement(TitleBarNav))
+    expect(html).toMatch(/acme-web[^]*Fix flaky checkout test[^]*data-segment="current"[^]*Mac screenshot taker/)
+    const menu = siblingThreads(`${mac}:r1`, list, projects)
+    expect(menu?.label).toBe('Subagents of Fix flaky checkout test')
+    expect(menu?.threads.map((entry) => entry.id).sort()).toEqual([`${mac}:r1`, 's9'])
+  })
+
+  it('lists, on the computer that runs them, the other subagents of the same agent and not the threads it started as its own', () => {
+    const list = [
+      thread(`${pc}:t1`, 'Fix flaky checkout test', { node: pc, projectId: 'p1' }),
+      thread('r2', 'Mac build', { startedFrom: subagentOn(pc, 't1') }),
+      thread('r4', 'Mac lint', { startedFrom: subagentOn(pc, 't1') }),
+      thread('r5', 'Mac release notes', { startedFrom: agentOn(pc, 't1') })
+    ]
+    const menu = siblingThreads('r2', list, projects)
+    expect(menu?.label).toBe('Subagents of Fix flaky checkout test')
+    expect(menu?.threads.map((entry) => entry.id).sort()).toEqual(['r2', 'r4'])
   })
 })
 
@@ -401,6 +486,21 @@ describe('the title bar navigation', () => {
     const html = renderToStaticMarkup(createElement(TitleBarNav))
     expect(html).toMatch(/is-no-project" data-segment="project"[^]*No Project[^]*Explain git rebase/)
     expect(html).not.toMatch(/<button[^>]*>[^<]*<span class="titlebar-path-name">No Project/)
+  })
+
+  it('names the project picked in a new chat’s composer before its first message, and follows a change of pick', () => {
+    const newChat = thread('new', '', { startedAt: undefined })
+    setStore({ threads: [...threads, newChat], activeThreadId: 'new', composerWorkspaceDrafts: { new: { projectId: 'p2', worktreeEnabled: false } } })
+    const view = mount(createElement(TitleBarNav))
+    const path = () => [...view.querySelectorAll('nav[aria-label="Thread path"] .titlebar-path-name')].map((name) => name.textContent)
+    expect(path()[0]).toBe('payments-api')
+
+    act(() => useAppStore.setState({ composerWorkspaceDrafts: { new: { worktreeEnabled: false } } }))
+    expect(path()[0]).toBe('No Project')
+
+    // A started thread keeps its own project whatever a stale draft says.
+    act(() => useAppStore.setState({ activeThreadId: 't4', composerWorkspaceDrafts: { t4: { projectId: 'p1', worktreeEnabled: false } } }))
+    expect(path()[0]).toBe('payments-api')
   })
 
   it('hides the topmost ancestors behind "…" and keeps the current thread', () => {

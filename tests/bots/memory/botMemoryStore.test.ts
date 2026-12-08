@@ -19,7 +19,7 @@ describe('memory entries', () => {
   it('a replacement is a new version; the old one is superseded and kept in the history', () => {
     const { store } = memoryFixture()
     const first = ok(store.save('ada', { lane: 'chat', kind: 'owner', text: 'The owner lives in Leeds.' }))
-    expect(first).toMatchObject({ id: 'm1', version: 1, ref: 'm1', gauge: 'core 7/2,000' })
+    expect(first).toMatchObject({ id: 'm1', version: 1, ref: 'm1', gauge: 'core 7/2,000 (owner 7/600)' })
     const second = ok(store.save('ada', { lane: 'chat', kind: 'owner', text: 'The owner lives in York since 1 Nov 2026.', replaces: 'm1' }))
     expect(second).toMatchObject({ id: 'm1', version: 2, ref: 'm1v2' })
     expect(store.list('ada').entries.map((entry) => [entry.ref, entry.status, entry.text])).toEqual([['m1v2', 'active', 'The owner lives in York since 1 Nov 2026.']])
@@ -37,13 +37,18 @@ describe('memory entries', () => {
     expect(store.save('ada', { lane: 'chat', kind: 'note', text: 'x y z', replaces: 'm9' })).toEqual({ error: 'refused', reason: 'There is no memory entry m9.' })
   })
 
+  /** Fills notes to their 1,400 estimated tokens (m1–m14). */
+  const fillNotes = (store: BotMemoryStore) => {
+    for (let n = 1; n <= 14; n++) ok(store.save('ada', { lane: 'chat', kind: 'note', text: `Note ${String(n).padStart(2, '0')}: ${'c'.repeat(390)}` }))
+  }
+
   it('a save over its cap fails with the current list; superseded and expired entries do not count', () => {
     const fx = memoryFixture()
     const { store } = fx
     const text = (n: number) => `Owner fact number ${n}: ${'a'.repeat(370)}`
     for (let n = 1; n <= 6; n++) ok(store.save('ada', { lane: 'chat', kind: 'owner', text: text(n) }))
     const over = store.save('ada', { lane: 'chat', kind: 'owner', text: text(7) })
-    expect(over).toMatchObject({ error: 'over_cap', gauge: 'owner 588/600' })
+    expect(over).toMatchObject({ error: 'over_cap', gauge: 'owner 588/600', needed: 86 })
     expect((over as { core: unknown[] }).core).toHaveLength(6)
     // Notes have their own cap: an owner list that is full does not stop a note.
     ok(store.save('ada', { lane: 'chat', kind: 'note', text: 'Short note.' }))
@@ -55,6 +60,26 @@ describe('memory entries', () => {
     expect(store.list('ada').entries.find((entry) => entry.id === 'm2')?.status).toBe('expired')
     expect(store.active('ada').some((entry) => entry.id === 'm2')).toBe(false)
     ok(store.save('ada', { lane: 'chat', kind: 'owner', text: text(9) }))
+  })
+
+  it("a replacement that grows too much says how many tokens to free and each entry's size; a shorter one fits", () => {
+    const { store } = memoryFixture()
+    fillNotes(store)
+    const text = (n: number) => `Owner fact number ${n}: ${'a'.repeat(370)}`
+    for (let n = 1; n <= 6; n++) ok(store.save('ada', { lane: 'chat', kind: 'owner', text: text(n) }))
+    ok(store.save('ada', { lane: 'chat', kind: 'owner', text: 'Lives in Pune now.' }))
+    expect(store.gauge('ada', 'chat')).toBe('core 1,993/2,000 (owner 593/600)')
+    const longer = `The owner moved to Pune in November 2026 and wants local weather in every morning brief, in Celsius, please.`
+    const over = store.save('ada', { lane: 'chat', kind: 'owner', text: longer, replaces: 'm21' })
+    expect(over).toMatchObject({ error: 'over_cap', gauge: 'owner 593/600', needed: 15 })
+    if (!('error' in over) || over.error !== 'over_cap') throw new Error('expected over_cap')
+    expect(over.reason).toContain('Only the growth counts: m21 (5) becomes 27.')
+    expect(over.reason).toContain('Free at least 15')
+    expect(over.reason).toContain('estimated tokens, about 4 characters each')
+    expect(over.core.find((entry) => entry.ref === 'm21')).toMatchObject({ text: 'Lives in Pune now.', tokens: 5 })
+    expect(over.core.find((entry) => entry.ref === 'm15')?.tokens).toBe(98)
+    // Acting on it works: the new text replaces a longer entry instead.
+    expect(ok(store.save('ada', { lane: 'chat', kind: 'owner', text: longer, replaces: 'm15' })).ref).toBe('m15v2')
   })
 
   it('a run saves only run notes, replaces only run notes, and the core gauge ignores them', () => {

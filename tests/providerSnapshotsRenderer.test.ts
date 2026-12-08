@@ -17,7 +17,9 @@ import {
   pickerIdFor,
   pickerOffers,
   pickerProviders,
+  providerInstanceBadges,
   showsContextGauge,
+  snapshotInstanceInfo,
   sortInstances,
   useProviderSnapshotsStore
 } from '../src/renderer/lib/providerSnapshots'
@@ -36,8 +38,9 @@ describe('composer picker from snapshots', () => {
     { id: 'claude-subscription', instanceId: 'claude', label: 'Claude Code', models: [{ id: 'claude-opus-4', label: 'Claude Opus 4', speed: 'fast' }] }
   ]
 
-  it('shows the daemon catalog as it is until snapshots arrive', () => {
-    expect(pickerProviders(undefined, catalog)).toEqual([{ ...catalog[0], llmProvider: 'claude-subscription' }])
+  it('shows providers with models from the daemon catalog until snapshots arrive', () => {
+    const empty = { id: 'codex', instanceId: 'codex', label: 'Codex', models: [] }
+    expect(pickerProviders(undefined, [...catalog, empty])).toEqual([{ ...catalog[0], llmProvider: 'claude-subscription' }])
   })
 
   it('lists enabled instances with their visible models, caps and status', () => {
@@ -57,7 +60,13 @@ describe('composer picker from snapshots', () => {
       models: [{ id: 'claude-opus-4', label: 'Claude Opus 4', speed: 'fast' }],
       status: { headline: 'Signed in · Max plan', tone: 'ready' }
     })
-    expect(providers[0].caps?.planMode).toBe(true)
+    expect(providers[0].caps?.childPolicy).toBe('enforced')
+  })
+
+  it('leaves out a default agent that is signed out, but keeps a model API that needs attention', () => {
+    const agent = snapshot({ auth: { state: 'signed_out' }, models: { entries: claudeModels, source: 'live' } })
+    const api = snapshot({ instanceId: 'pi:openai', driver: 'pi', displayName: 'OpenAI', auth: { state: 'signed_out' }, models: { entries: [model('gpt-5')], source: 'live' } })
+    expect(pickerProviders([agent, api], []).map((entry) => entry.instanceId)).toEqual(['pi:openai'])
   })
 
   it('gives the same entries for the same snapshots, so switching threads does not group the models again', () => {
@@ -106,6 +115,39 @@ describe('composer picker from snapshots', () => {
     expect(pickerProviders([snapshot({ models: { entries: claudeModels, source: 'live' } }), runner], []).map((entry) => entry.instanceId)).toEqual(['claude'])
   })
 
+  it('computes matching picker and snapshot badges for accounts sharing a logo', () => {
+    const agyModels = [model('gemini-4-neon', { label: 'Gemini 4 Neon' })]
+    const primary = snapshot({ instanceId: 'antigravity', driver: 'antigravity', displayName: 'Antigravity', builtIn: true, models: { entries: agyModels, source: 'live' } })
+    const work = snapshot({ instanceId: 'antigravity:work', driver: 'antigravity', displayName: 'Antigravity Work', builtIn: false, models: { entries: agyModels, source: 'live' } })
+
+    const providers = pickerProviders([primary, work], [])
+    const pickerBadges = providerInstanceBadges(providers)
+    expect(pickerBadges.get('antigravity')).toBeUndefined()
+    expect(pickerBadges.get('antigravity:work')).toBe('W')
+
+    const activeInfo = snapshotInstanceInfo([primary, work])
+    expect(activeInfo.get('antigravity')).toEqual({ label: 'Antigravity' })
+    expect(activeInfo.get('antigravity:work')).toEqual({ label: 'Antigravity Work', badge: 'W' })
+
+    // When the built-in account is signed out, the only active account gets no badge (matching the picker).
+    const signedOutPrimary = { ...primary, auth: { state: 'signed_out' as const } }
+    expect(snapshotInstanceInfo([signedOutPrimary, work]).get('antigravity:work')).toEqual({ label: 'Antigravity Work' })
+
+    // When the second account is disabled, it still keeps its badge for older threads without badging the active primary.
+    const disabledWork = { ...work, enabled: { device: false, effective: false, setBy: 'device' as const } }
+    const withDisabled = snapshotInstanceInfo([primary, disabledWork])
+    expect(withDisabled.get('antigravity')).toEqual({ label: 'Antigravity' })
+    expect(withDisabled.get('antigravity:work')).toEqual({ label: 'Antigravity Work', badge: 'W' })
+
+    // Locked bot runners never badge user instances.
+    const claudePrimary = snapshot({ instanceId: 'claude', driver: 'claude', displayName: 'Claude Code', builtIn: true, models: { entries: claudeModels, source: 'live' } })
+    const botRunner = snapshot({ instanceId: 'claude:bots', driver: 'claude', displayName: 'Claude for bots', builtIn: false, models: { entries: claudeModels, source: 'live' }, config: { home: 'private', args: [], env: {}, profile: 'locked' } })
+    const withLocked = snapshotInstanceInfo([botRunner, claudePrimary])
+    expect(withLocked.get('claude')).toEqual({ label: 'Claude Code' })
+    expect(withLocked.get('claude-subscription')).toEqual({ label: 'Claude Code' })
+    expect(withLocked.get('claude:bots')).toBeUndefined()
+  })
+
   it('orders providers as Settings does: Claude Code and its accounts, Codex, Antigravity, then APIs by name (D8)', () => {
     const order = sortInstances([
       snapshot({ instanceId: 'pi:zai', driver: 'pi', displayName: 'Z.ai' }),
@@ -142,7 +184,7 @@ describe('composer picker from snapshots', () => {
     })
 
     it('uses the first offered provider when none is ready, and nothing when none is offered', () => {
-      expect(fallbackModel(pickerProviders([claude({ auth: { state: 'signed_out' } })], []))?.model).toBe('claude-opus-4')
+      expect(fallbackModel(pickerProviders([claude({ instanceId: 'claude:work', builtIn: false, auth: { state: 'signed_out' } })], []))?.model).toBe('claude-opus-4')
       expect(fallbackModel([])).toBeUndefined()
     })
 

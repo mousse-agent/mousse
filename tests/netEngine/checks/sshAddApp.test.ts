@@ -372,7 +372,7 @@ describe('phase1b.ssh-add-app', () => {
         b.mms.netEngine.status().joins?.find((join) => join.invitation === link.invitation)?.needsCode
       ).toBe(true)
     )
-    const code = a.mms.netEngine.status().links?.find((one) => one.invitation === link.invitation)?.code
+    const code = a.mms.netEngine.pairing().inviteShare(link.invitation).code
     await b.dispatch('netEngine.join.code', { invitation: link.invitation, code }, true)
     expect(await joined).toBeUndefined()
     // A row that kept `source: "ssh"` (the `ssh-row-not-converted` control) never finishes pairing.

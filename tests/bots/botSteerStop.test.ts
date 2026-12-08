@@ -14,6 +14,7 @@ import { createBotAuthority } from '../../src/mms/bots/authority/botAuthority'
 import { CLAUDE_CUT_REFUSAL, type ClaudeLockedTurn } from '../../src/mms/harness/claude/locked'
 import { ClaudeSubscriptionProviderService } from '../../src/mms/harness/vendors/claude/ClaudeSubscriptionProviderService'
 import { UserQuestionService } from '../../src/mms/orchestrator/UserQuestionService'
+import { NO_FILE_SCOPE } from '../../src/mms/bots/files/BotFileAccess'
 
 const dirs: string[] = []
 const temp = (prefix: string): string => {
@@ -84,7 +85,7 @@ function botTurn(scripts: Script[]) {
   })
   const root = temp('bot-steer-root-')
   const scratch = temp('bot-steer-scratch-')
-  const authority = createBotAuthority({
+  const authority = createBotAuthority({ files: NO_FILE_SCOPE,
     activationId: 'act-1',
     role: 'activation',
     permissions: { tools: ['read'], appTools: [], mcp: [], skills: [], workspace: { roots: [root], access: 'write', scratch } },
@@ -97,7 +98,7 @@ function botTurn(scripts: Script[]) {
     authority,
     ownerEntry: true,
     cwd: root,
-    shellContained: false,
+    commands: { kind: 'unavailable', refusal: 'No commands here.' },
     temps: [],
     systemPrompt: 'Your name is Pip. You keep my day in order.',
     ledger: { start: () => 'row', commit: () => undefined, failed: () => undefined }

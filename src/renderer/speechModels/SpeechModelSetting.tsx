@@ -36,6 +36,8 @@ export interface SpeechModelSettingProps<S extends SpeechSelection, M extends Lo
   localApi: LocalModelApi
   /** The figures the dialog compares and how it picks its columns. */
   comparison: ModelComparison<M>
+  /** Group label for downloaded local models in the select (defaults to "On this computer"). */
+  localGroupLabel?: string
 }
 
 /** How long the models may take before the select shows its loader, so a quick load never flashes one. */
@@ -66,7 +68,8 @@ export function SpeechModelSetting<S extends SpeechSelection, M extends LocalMod
   localModels,
   localSelection,
   localApi,
-  comparison
+  comparison,
+  localGroupLabel = 'On this computer'
 }: SpeechModelSettingProps<S, M>) {
   const selectId = useId()
   const [states, applyStatus] = useLocalModelStates(localApi)
@@ -136,7 +139,7 @@ export function SpeechModelSetting<S extends SpeechSelection, M extends LocalMod
                   ...[...providerGroups].flatMap(([providerLabel, group]) =>
                     group.map((option) => ({ value: option.key, label: option.label, group: providerLabel }))
                   ),
-                  ...installed.map((option) => ({ value: option.key, label: option.label, group: 'On this computer' }))
+                  ...installed.map((option) => ({ value: option.key, label: option.label, group: localGroupLabel }))
                 ]}
               />
               <button type="button" className="settings-btn" onClick={() => setDialogOpen(true)}>

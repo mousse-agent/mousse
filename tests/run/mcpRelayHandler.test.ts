@@ -48,7 +48,7 @@ function setup(options: {
   const askApproval = vi.fn(async () => ({ permission: options.answer ?? 'allow' }))
   const admit = vi.fn(async (rawArgs: Record<string, unknown>) => {
     const { _mousse_turn: _token, ...args } = rawArgs
-    return { threadId: 't1', active: 'r1', turn, args, caller: { threadId: 't1', runId: 'r1', provider: 'codex', modeCeiling: turn.modeCeiling, accessLevel: 'lineage' as const }, boundToken: 'tt' }
+    return { threadId: 't1', active: 'r1', turn, args, caller: { threadId: 't1', runId: 'r1', provider: 'codex', accessLevel: 'lineage' as const }, boundToken: 'tt' }
   })
   const handler = new RelayHandler({
     catalog: catalog as unknown as RelayCatalog,
@@ -62,7 +62,7 @@ function setup(options: {
   })
   const relay = options.relay === null ? undefined : options.relay ?? { approvals: 'runtime' as const }
   const request: McpCallRequest = {
-    credential: { threadId: 't1', runId: 'r1', provider: 'codex', modeCeiling: 'default', accessLevel: 'lineage', binding: 'per_call', ...(relay ? { relay } : {}), current: () => true },
+    credential: { threadId: 't1', runId: 'r1', provider: 'codex', accessLevel: 'lineage', binding: 'per_call', ...(relay ? { relay } : {}), current: () => true },
     toolCallId: 'mcp:c1',
     signal: new AbortController().signal
   }
@@ -105,11 +105,10 @@ describe('RelayHandler.call', () => {
     await expect(setup({ relay: null }).call()).rejects.toEqual(refusal('mousse_unknown_tool'))
   })
 
-  it('refuses a definition run, a read-only child and a plan ceiling before anything runs or asks', async () => {
+  it('refuses a definition run and a read-only child before anything runs or asks', async () => {
     for (const [options, code] of [
       [{ turn: { definition: {} as never } }, 'mousse_scope_denied'],
-      [{ readOnly: true }, 'mousse_read_only'],
-      [{ turn: { modeCeiling: 'plan' as const }, relay: { approvals: 'mousse' as const } }, 'mousse_ceiling_exceeded']
+      [{ readOnly: true }, 'mousse_read_only']
     ] as const) {
       const fx = setup(options)
       await expect(fx.call()).rejects.toEqual(refusal(code))

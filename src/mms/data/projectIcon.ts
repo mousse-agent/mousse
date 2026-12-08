@@ -276,7 +276,9 @@ export interface DetectedIconRecorder {
 export async function projectIconFor(project: Project, recorder: DetectedIconRecorder, now = Date.now()): Promise<ProjectIconImage | null> {
   if (project.iconOff) return null
   if (project.iconPath) {
-    const image = await readIconFile(resolveStoredIconPath(project.path, project.iconPath))
+    const image = isAbsolute(project.iconPath)
+      ? await readIconFile(project.iconPath)
+      : await readProjectIconFile(project.path, project.iconPath)
     return image ? { dataUrl: image.dataUrl, source: 'custom', path: project.iconPath } : null
   }
   const checkedAt = project.iconDetectedAt ? Date.parse(project.iconDetectedAt) : Number.NaN

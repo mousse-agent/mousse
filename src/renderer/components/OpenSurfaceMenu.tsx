@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import { Fragment, type ReactNode } from 'react'
 import { formatBinding } from '../../shared/commands'
 import type { MainView } from '../../shared/types'
 import { useCommandBindings, useCommands } from '../commands/commandRegistry'
@@ -27,31 +27,45 @@ export function surfaceMenuLabel(choice: SurfaceChoice): string {
  * The panels a user can add. As the "+" menu (`menu`) the rows are menu items, panels that are
  * already open say "Open" and focus their tab, except Browser and Terminal which add tabs.
  * No shortcut hints show, since shortcuts only work while the empty picker is on screen.
+ *
+ * In a thread of another computer (`threadComputer` names it) a terminal runs there and a browser tab reaches its
+ * localhost, and each row says so; "Local terminal" and "Local browser" beside them stay on this computer.
  */
 export function SurfaceChoiceList({
   menu = false,
   openViews,
+  threadComputer,
   onFocusOpen,
   onPick
 }: {
   menu?: boolean
   openViews?: ReadonlySet<MainView>
+  threadComputer?: string
   onFocusOpen?: (view: MainView) => void
   onPick?: () => void
 }) {
+  const remote = menu && threadComputer !== undefined
   return (
     <ul className="surface-menu-list" role={menu ? 'none' : undefined}>
       {SURFACE_CHOICES.map((choice) => (
-        <li key={choice.id} role={menu ? 'none' : undefined}>
-          {menu
-            ? <SurfaceMenuItem
-              choice={choice}
-              open={choice.id !== 'terminal' && choice.id !== 'browser' && !!openViews?.has(choice.id)}
-              onFocusOpen={onFocusOpen}
-              onPick={onPick}
-            />
-            : <SurfacePickerRow choice={choice} />}
-        </li>
+        <Fragment key={choice.id}>
+          <li role={menu ? 'none' : undefined}>
+            {menu
+              ? <SurfaceMenuItem
+                choice={choice}
+                open={choice.id !== 'terminal' && choice.id !== 'browser' && !!openViews?.has(choice.id)}
+                where={remote && (choice.id === 'terminal' || choice.id === 'browser') ? threadComputer : undefined}
+                onFocusOpen={onFocusOpen}
+                onPick={onPick}
+              />
+              : <SurfacePickerRow choice={choice} />}
+          </li>
+          {remote && (choice.id === 'terminal' || choice.id === 'browser') && (
+            <li role="none">
+              <SurfaceMenuItem choice={choice} open={false} local onPick={onPick} />
+            </li>
+          )}
+        </Fragment>
       ))}
     </ul>
   )
@@ -60,11 +74,17 @@ export function SurfaceChoiceList({
 function SurfaceMenuItem({
   choice,
   open,
+  local = false,
+  where,
   onFocusOpen,
   onPick
 }: {
   choice: SurfaceChoice
   open: boolean
+  /** Opens this computer's terminal or browser tab in a thread of another computer. */
+  local?: boolean
+  /** The computer the new tab runs on, when it is not this one. */
+  where?: string
   onFocusOpen?: (view: MainView) => void
   onPick?: () => void
 }) {
@@ -74,19 +94,26 @@ function SurfaceMenuItem({
       type="button"
       role="menuitem"
       className="surface-menu-row"
+      title={where ? `${surfaceMenuLabel(choice)} on ${where}` : undefined}
       onClick={() => {
         if (open && onFocusOpen) onFocusOpen(choice.id)
-        else openSurface(choice.id, choice.id === 'terminal' || choice.id === 'browser')
+        else openSurface(choice.id, choice.id === 'terminal' || choice.id === 'browser', local ? { local: true } : {})
         onPick?.()
       }}
     >
       <span className="surface-menu-row-label">
         <Icon size={16} strokeWidth={1.8} />
-        {surfaceMenuLabel(choice)}
+        {local ? localMenuLabel(choice) : surfaceMenuLabel(choice)}
       </span>
       {open && <span className="surface-menu-state">Open</span>}
+      {where && <span className="surface-menu-state">{where}</span>}
     </button>
   )
+}
+
+/** This computer's tab in a thread of another computer. */
+function localMenuLabel(choice: SurfaceChoice): string {
+  return choice.id === 'browser' ? 'Local browser' : 'Local terminal'
 }
 
 function SurfacePickerRow({ choice }: { choice: SurfaceChoice }) {

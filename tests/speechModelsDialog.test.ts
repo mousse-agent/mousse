@@ -30,7 +30,6 @@ beforeEach(() => {
   }
   onUse = vi.fn<(model: LocalModelManifest) => void>()
   onStatus = vi.fn()
-  vi.spyOn(window, 'confirm').mockReturnValue(true)
 })
 
 afterEach(() => {
@@ -84,7 +83,7 @@ it('compares three models: the recommended one, European languages and the most 
 
 it('opens every model from "more models" and goes back', async () => {
   renderDictation({})
-  await click('5 more models')
+  await click(`${LOCAL_STT_MODELS.length - 3} more models`)
   expect(host.querySelector('h3')?.textContent).toBe('All dictation models')
   const titles = [...host.querySelectorAll('.settings-item-title')].map((item) => item.textContent)
   expect(titles).toEqual([
@@ -95,7 +94,8 @@ it('opens every model from "more models" and goes back', async () => {
     'Parakeet TDT 0.6B v2',
     'Whisper Base',
     'Parakeet TDT 0.6B v3',
-    'Whisper Small'
+    'Whisper Small',
+    'Cohere Transcribe 2 Nano'
   ])
   expect(host.textContent).toContain('No wait · 1 in 8 words wrong · 32 MB')
   await click('Back')
@@ -118,7 +118,7 @@ it('downloads from the comparison and deletes from the list', async () => {
   expect(api.download).toHaveBeenCalledWith('parakeet-tdt-0.6b-v3')
   expect(onStatus).toHaveBeenCalledWith({ modelId: 'parakeet-tdt-0.6b-v3', state: { status: 'downloaded' } })
 
-  await click('5 more models')
+  await click(`${LOCAL_STT_MODELS.length - 3} more models`)
   await click('Delete Moonshine Tiny')
   expect(api.remove).toHaveBeenCalledWith('moonshine-tiny')
 })

@@ -30,7 +30,7 @@ export type BotMemoryKind = 'owner' | 'note' | 'run_note'
 export type BotMemoryWrittenIn = 'chat' | 'run' | 'owner_ui' | 'dream'
 export type BotMemoryStatus = 'active' | 'superseded' | 'expired' | 'forgotten'
 
-/** Core memory per kind, in estimated tokens. A save over its cap fails with the current list. */
+/** Memory per kind, in estimated tokens (`estimateTokens`: about 4 characters each). A save over its cap fails with the current list. */
 export const BOT_MEMORY_CAPS: Readonly<Record<BotMemoryKind, number>> = { owner: 600, note: 1_400, run_note: 500 }
 /** Core memory (owner + notes) injected into every chat turn. */
 export const BOT_CORE_MEMORY_TOKENS = 2_000
@@ -130,7 +130,7 @@ export interface BotMemoryEntry {
   status: BotMemoryStatus
 }
 
-/** `memory_list` / `bots.memory.list`: the entries and the fill gauge ("core 1,240/2,000"). */
+/** `memory_list` / `bots.memory.list`: the entries and the fill gauge ("core 1,240/2,000 (owner 590/600) · run notes 0/500"). */
 export interface BotMemoryListing {
   entries: BotMemoryEntry[]
   gauge: string
@@ -183,7 +183,16 @@ export interface BotMemorySaveInput {
 /** `ref` is how the bot names that version next (`memoryRef`). */
 export type BotMemorySaveResult =
   | { id: string; version: number; ref: string; gauge: string; absorbed?: Array<{ ref: string; text: string }> }
-  | { error: 'over_cap'; gauge: string; core: Array<{ id: string; ref: string; text: string }> }
+  | {
+    error: 'over_cap'
+    /** What the bot can do about it: how many tokens to free, and how. */
+    reason: string
+    gauge: string
+    /** Estimated tokens to free before this save fits. */
+    needed: number
+    /** The entries of this kind, each with its size in estimated tokens. */
+    core: Array<{ id: string; ref: string; text: string; tokens: number }>
+  }
   | { error: 'refused'; reason: string }
   | { error: 'stale'; current: { id: string; version: number; ref: string; text: string; absorbedBy?: string } }
 

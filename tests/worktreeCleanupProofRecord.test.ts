@@ -12,6 +12,7 @@ import { WorktreeManager } from '../src/mms/worktree/WorktreeManager'
 import { cleanupRecordFor, cleanupRecordsFolder, tryLockCleanup, type CleanupRecord } from '../src/mms/worktree/verifiedCleanup'
 import { utimesSync, openSync, writeSync, closeSync } from 'node:fs'
 import { ownedHome } from './support/fixtureGit'
+import { canCreateSymlinks } from './support/symlinks'
 
 const roots: string[] = []
 const owned: Array<() => void> = []
@@ -23,7 +24,11 @@ afterEach(() => {
 
 const git = (cwd: string, ...args: string[]): string => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
 const restored = (cwd: string, ref: string, path: string): Buffer => execFileSync('git', ['cat-file', 'blob', `${ref}:${path}`], { cwd, stdio: ['ignore', 'pipe', 'pipe'] })
-const registered = (cwd: string, path: string): boolean => git(cwd, 'worktree', 'list', '--porcelain').split('\n').includes(`worktree ${path}`)
+/** Git lists worktrees with forward slashes, on Windows too. */
+const registered = (cwd: string, path: string): boolean => git(cwd, 'worktree', 'list', '--porcelain').split('\n').includes(`worktree ${path.replace(/\\/g, '/')}`)
+/** A path as Git's config reads it: a backslash there starts an escape, so a Windows path is written with forward slashes. */
+const configPath = (path: string): string => path.replace(/\\/g, '/')
+const SYMLINKS = canCreateSymlinks()
 const preservedRefs = (cwd: string): string[] => git(cwd, 'for-each-ref', '--format=%(refname)', 'refs/mousse/preserved/').split('\n').filter(Boolean)
 const blobOf = (bytes: Buffer): string => createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex')
 const digestOf = (bytes: Buffer): string => createHash('sha256').update(bytes).digest('hex')
@@ -103,7 +108,8 @@ describe('the record of a cleanup under way', () => {
     const { info, deleting } = await crashed(f, 'proof-link')
     const outside = join(f.root, 'outside'), bytes = Buffer.from('outside the worktree\n')
     mkdirSync(outside); writeFileSync(join(outside, 'mine.txt'), bytes)
-    renameSync(deleting, `${deleting}-moved`); symlinkSync(outside, deleting)
+    // A junction on Windows: any process can make one there, while a symlink needs Developer Mode.
+    renameSync(deleting, `${deleting}-moved`); symlinkSync(outside, deleting, process.platform === 'win32' ? 'junction' : 'dir')
     const result = await f.manager.cleanupValidatedAgentWorktree(info, { safeCheckout: true, keepIgnored: { owner: f.owner } })
     expect(result.success).toBe(false)
     expect(existsSync(join(outside, '.git'))).toBe(false)
@@ -138,8 +144,11 @@ describe('what cleanup keeps', () => {
     expect(restored(f.cwd, result.copy!.ref, 'base.txt').equals(bytes)).toBe(true)
   })
 
-  it('makes no copy for a tracked link that is HEAD\'s', async () => {
+  // A link Git tracks is a symlink on disk, which Windows creates only with Developer Mode or admin rights.
+  it.skipIf(!SYMLINKS)(`makes no copy for a tracked link that is HEAD's${SYMLINKS ? '' : ' (skipped: this computer cannot create symlinks without a privilege)'}`, async () => {
     const f = setup()
+    // Git can default to checking out a tracked link as a plain file even where Windows can create symlinks.
+    git(f.cwd, 'config', 'core.symlinks', 'true')
     symlinkSync('base.txt', join(f.cwd, 'alias')); git(f.cwd, 'add', 'alias'); git(f.cwd, 'commit', '-qm', 'link')
     const info = await f.manager.createWorktree('proof-link-held', f.cwd)
     const result = await f.manager.cleanupValidatedAgentWorktree(info, { safeCheckout: true, keepIgnored: { owner: f.owner } })
@@ -154,7 +163,7 @@ describe('what cleanup keeps', () => {
     const clean = join(f.root, 'clean.sh'), smudge = join(f.root, 'smudge.sh')
     writeFileSync(clean, '#!/bin/sh\ncat >/dev/null\nprintf "pointer\\n"\n', { mode: 0o755 })
     writeFileSync(smudge, '#!/bin/sh\ncat >/dev/null\nprintf "real media bytes\\n"\n', { mode: 0o755 })
-    writeFileSync(config, `[filter "media"]\n\tclean = ${clean}\n\tsmudge = ${smudge}\n\trequired = true\n`)
+    writeFileSync(config, `[filter "media"]\n\tclean = ${configPath(clean)}\n\tsmudge = ${configPath(smudge)}\n\trequired = true\n`)
     vi.stubEnv('GIT_CONFIG_GLOBAL', config)
     writeFileSync(join(f.cwd, '.gitattributes'), 'media.dat filter=media\n'); writeFileSync(join(f.cwd, 'media.dat'), 'real media bytes\n')
     git(f.cwd, 'add', '.'); git(f.cwd, 'commit', '-qm', 'media')
@@ -200,7 +209,7 @@ describe('what Storage says of a cleanup that stopped', () => {
       const result = await f.manager.cleanupValidatedAgentWorktree(info, { safeCheckout: true, keepIgnored: { owner: f.owner }, beforeRemove: (path) => {
         if (wrote) return
         wrote = true
-        writeFileSync(join(/^(.*\/\.deleting-[a-f0-9]{16})/.exec(path)![1]!, 'late.bin'), bytes)
+        writeFileSync(join(/^(.*[\\/]\.deleting-[a-f0-9]{16})/.exec(path)![1]!, 'late.bin'), bytes)
       } })
       expect(result).toMatchObject({ success: false, kept: { code: 'cleanup_stopped', reason: expect.stringMatching(/1 file written into it is only in .*\(late\.bin\)/) } })
       left = result.kept!.path!
@@ -261,7 +270,7 @@ describe('a resume trusts what is on disk, not the record alone', () => {
     expect(result.late!.some((copy) => restored(f.cwd, copy.ref, 'ignored/out.bin').equals(saved))).toBe(true)
   })
 
-  it('a confirmed delete of ignored files, a link among them, resumes and finishes', async () => {
+  it.skipIf(!SYMLINKS)(`a confirmed delete of ignored files, a link among them, resumes and finishes${SYMLINKS ? '' : ' (skipped: this computer cannot create symlinks without a privilege)'}`, async () => {
     const f = setup()
     const { info, deleting } = await crashed(f, 'proof-confirmed-link', { deleteIgnored: true, prepare: (worktree) => symlinkSync('out.bin', join(worktree, 'ignored', 'alias')) })
     expect(lstatSync(join(deleting, 'ignored', 'alias')).isSymbolicLink()).toBe(true)
@@ -275,7 +284,7 @@ describe('a resume trusts what is on disk, not the record alone', () => {
     const f = setup()
     const marker = join(f.root, 'driver-ran'), driver = join(f.root, 'driver.sh'), config = join(f.root, 'gitconfig')
     writeFileSync(driver, `#!/bin/sh\nprintf ran >> '${marker}'\ncat\n`, { mode: 0o755 })
-    writeFileSync(config, `[filter "probe"]\n\tclean = ${driver}\n\tsmudge = ${driver}\n\trequired = true\n`)
+    writeFileSync(config, `[filter "probe"]\n\tclean = ${configPath(driver)}\n\tsmudge = ${configPath(driver)}\n\trequired = true\n`)
     vi.stubEnv('GIT_CONFIG_GLOBAL', config)
     // Under core.autocrlf=true a dispatch's checkout writes CRLF: the file is held by Git's form, which a resume reads.
     writeFileSync(join(f.cwd, 'notes.txt'), 'line one\nline two\n'); git(f.cwd, 'add', 'notes.txt'); git(f.cwd, 'commit', '-qm', 'notes')

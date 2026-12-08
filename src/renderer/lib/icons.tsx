@@ -28,6 +28,7 @@ import ArrowUpDoubleIcon from '@hugeicons/core-free-icons/ArrowUpDoubleIcon'
 import ArrowUpRight01Icon from '@hugeicons/core-free-icons/ArrowUpRight01Icon'
 import CircleArrowUp02Icon from '@hugeicons/core-free-icons/CircleArrowUp02Icon'
 import AtIcon from '@hugeicons/core-free-icons/AtIcon'
+import Key01Icon from '@hugeicons/core-free-icons/Key01Icon'
 import Attachment01Icon from '@hugeicons/core-free-icons/Attachment01Icon'
 import BookOpen01Icon from '@hugeicons/core-free-icons/BookOpen01Icon'
 import Brain01Icon from '@hugeicons/core-free-icons/Brain01Icon'
@@ -71,8 +72,17 @@ import Edit02Icon from '@hugeicons/core-free-icons/Edit02Icon'
 import File01Icon from '@hugeicons/core-free-icons/File01Icon'
 import File02Icon from '@hugeicons/core-free-icons/File02Icon'
 import FileAddIcon from '@hugeicons/core-free-icons/FileAddIcon'
+import FileArchiveIcon from '@hugeicons/core-free-icons/FileArchiveIcon'
+import FileBracesIcon from '@hugeicons/core-free-icons/FileBracesIcon'
+import FileCodeIcon from '@hugeicons/core-free-icons/FileCodeIcon'
+import FileCogIcon from '@hugeicons/core-free-icons/FileCogIcon'
+import FileDatabaseIcon from '@hugeicons/core-free-icons/FileDatabaseIcon'
+import FileEmpty02Icon from '@hugeicons/core-free-icons/FileEmpty02Icon'
 import FileExportIcon from '@hugeicons/core-free-icons/FileExportIcon'
+import FileImageIcon from '@hugeicons/core-free-icons/FileImageIcon'
 import FileScriptIcon from '@hugeicons/core-free-icons/FileScriptIcon'
+import FileSpreadsheetIcon from '@hugeicons/core-free-icons/FileSpreadsheetIcon'
+import FileTerminalIcon from '@hugeicons/core-free-icons/FileTerminalIcon'
 import FileVerifiedIcon from '@hugeicons/core-free-icons/FileVerifiedIcon'
 import Flag01Icon from '@hugeicons/core-free-icons/Flag01Icon'
 import FlashIcon from '@hugeicons/core-free-icons/FlashIcon'
@@ -85,6 +95,7 @@ import GitBranchIcon from '@hugeicons/core-free-icons/GitBranchIcon'
 import GitCommitHorizontalIcon from '@hugeicons/core-free-icons/GitCommitHorizontalIcon'
 import GitCompareIcon from '@hugeicons/core-free-icons/GitCompareIcon'
 import GitForkIcon from '@hugeicons/core-free-icons/GitForkIcon'
+import GithubIcon from '@hugeicons/core-free-icons/GithubIcon'
 import GitMergeIcon from '@hugeicons/core-free-icons/GitMergeIcon'
 import GitPullRequestIcon from '@hugeicons/core-free-icons/GitPullRequestIcon'
 import GitPullRequestClosedIcon from '@hugeicons/core-free-icons/GitPullRequestClosedIcon'
@@ -113,11 +124,18 @@ import Logout01Icon from '@hugeicons/core-free-icons/Logout01Icon'
 import MagicWand01Icon from '@hugeicons/core-free-icons/MagicWand01Icon'
 import MessageMultiple01Icon from '@hugeicons/core-free-icons/MessageMultiple01Icon'
 import Mic01Icon from '@hugeicons/core-free-icons/Mic01Icon'
+import MicOff01Icon from '@hugeicons/core-free-icons/MicOff01Icon'
+import AudioWave01Icon from '@hugeicons/core-free-icons/AudioWave01Icon'
 import MoreHorizontalIcon from '@hugeicons/core-free-icons/MoreHorizontalIcon'
 import MoreVerticalIcon from '@hugeicons/core-free-icons/MoreVerticalIcon'
 import NetworkIcon from '@hugeicons/core-free-icons/NetworkIcon'
 import Notification02Icon from '@hugeicons/core-free-icons/Notification02Icon'
+import NotificationOff02Icon from '@hugeicons/core-free-icons/NotificationOff02Icon'
+import Mail01Icon from '@hugeicons/core-free-icons/Mail01Icon'
+import MailOpen01Icon from '@hugeicons/core-free-icons/MailOpen01Icon'
 import PaletteIcon from '@hugeicons/core-free-icons/PaletteIcon'
+import NotebookPenIcon from '@hugeicons/core-free-icons/NotebookPenIcon'
+import PictureInPictureOnIcon from '@hugeicons/core-free-icons/PictureInPictureOnIcon'
 import TextFontIcon from '@hugeicons/core-free-icons/TextFontIcon'
 import TextWrapIcon from '@hugeicons/core-free-icons/TextWrapIcon'
 import AppWindowIcon from '@hugeicons/core-free-icons/AppWindowIcon'
@@ -220,6 +238,9 @@ export const ArrowUpRight = /* @__PURE__ */ createIcon('ArrowUpRight', ArrowUpRi
 export const CircleArrowUp = /* @__PURE__ */ createIcon('CircleArrowUp', CircleArrowUp02Icon)
 export const AtSign = /* @__PURE__ */ createIcon('AtSign', AtIcon)
 export const Bell = /* @__PURE__ */ createIcon('Bell', Notification02Icon)
+export const BellOff = /* @__PURE__ */ createIcon('BellOff', NotificationOff02Icon)
+export const Mail = /* @__PURE__ */ createIcon('Mail', Mail01Icon)
+export const MailOpen = /* @__PURE__ */ createIcon('MailOpen', MailOpen01Icon)
 export const BookOpen = /* @__PURE__ */ createIcon('BookOpen', BookOpen01Icon)
 export const Bot = /* @__PURE__ */ createIcon('Bot', Robot01Icon)
 export const Braces = /* @__PURE__ */ createIcon('Braces', SourceCodeIcon)
@@ -250,7 +271,16 @@ export const ExternalLink = /* @__PURE__ */ createIcon('ExternalLink', LinkSquar
 export const Eye = /* @__PURE__ */ createIcon('Eye', ViewIcon)
 export const EyeOff = /* @__PURE__ */ createIcon('EyeOff', ViewOffSlashIcon)
 export const File = /* @__PURE__ */ createIcon('File', File01Icon)
+export const FileArchive = /* @__PURE__ */ createIcon('FileArchive', FileArchiveIcon)
+export const FileBlank = /* @__PURE__ */ createIcon('FileBlank', FileEmpty02Icon)
+export const FileBraces = /* @__PURE__ */ createIcon('FileBraces', FileBracesIcon)
+export const FileCodePage = /* @__PURE__ */ createIcon('FileCodePage', FileCodeIcon)
+export const FileCog = /* @__PURE__ */ createIcon('FileCog', FileCogIcon)
+export const FileDatabase = /* @__PURE__ */ createIcon('FileDatabase', FileDatabaseIcon)
+export const FileImage = /* @__PURE__ */ createIcon('FileImage', FileImageIcon)
 export const FileOutput = /* @__PURE__ */ createIcon('FileOutput', FileExportIcon)
+export const FileSpreadsheet = /* @__PURE__ */ createIcon('FileSpreadsheet', FileSpreadsheetIcon)
+export const FileTerminal = /* @__PURE__ */ createIcon('FileTerminal', FileTerminalIcon)
 export const FileText = /* @__PURE__ */ createIcon('FileText', File02Icon)
 export const Folder = /* @__PURE__ */ createIcon('Folder', Folder01Icon)
 export const FolderKanban = /* @__PURE__ */ createIcon('FolderKanban', FolderLibraryIcon)
@@ -261,6 +291,7 @@ export const GitBranch = /* @__PURE__ */ createIcon('GitBranch', GitBranchIcon)
 export const GitCommitHorizontal = /* @__PURE__ */ createIcon('GitCommitHorizontal', GitCommitHorizontalIcon)
 export const GitCompare = /* @__PURE__ */ createIcon('GitCompare', GitCompareIcon)
 export const GitFork = /* @__PURE__ */ createIcon('GitFork', GitForkIcon)
+export const GitHub = /* @__PURE__ */ createIcon('GitHub', GithubIcon)
 export const GitMerge = /* @__PURE__ */ createIcon('GitMerge', GitMergeIcon)
 export const GitPullRequest = /* @__PURE__ */ createIcon('GitPullRequest', GitPullRequestIcon)
 export const GitPullRequestClosed = /* @__PURE__ */ createIcon('GitPullRequestClosed', GitPullRequestClosedIcon)
@@ -285,10 +316,12 @@ export const Unlink = /* @__PURE__ */ createIcon('Unlink', Unlink01Icon)
 export const ListTree = /* @__PURE__ */ createIcon('ListTree', Structure01Icon)
 export const Loader2 = /* @__PURE__ */ createIcon('Loader2', Loading03Icon)
 export const Lock = /* @__PURE__ */ createIcon('Lock', SquareLock01Icon)
+export const KeyRound = /* @__PURE__ */ createIcon('KeyRound', Key01Icon)
 export const MessageSquare = /* @__PURE__ */ createIcon('MessageSquare', BubbleChatIcon)
 export const MessageSquarePlus = /* @__PURE__ */ createIcon('MessageSquarePlus', BubbleChatAddIcon)
 export const MessagesSquare = /* @__PURE__ */ createIcon('MessagesSquare', MessageMultiple01Icon)
 export const Mic = /* @__PURE__ */ createIcon('Mic', Mic01Icon)
+export const MicOff = /* @__PURE__ */ createIcon('MicOff', MicOff01Icon)
 export const Milestone = /* @__PURE__ */ createIcon('Milestone', Flag01Icon)
 export const Minus = /* @__PURE__ */ createIcon('Minus', Remove01Icon)
 export const Monitor = /* @__PURE__ */ createIcon('Monitor', ComputerIcon)
@@ -298,6 +331,9 @@ export const MoreVertical = /* @__PURE__ */ createIcon('MoreVertical', MoreVerti
 export const MousePointer2 = /* @__PURE__ */ createIcon('MousePointer2', Cursor01Icon)
 export const Network = /* @__PURE__ */ createIcon('Network', NetworkIcon)
 export const Palette = /* @__PURE__ */ createIcon('Palette', PaletteIcon)
+export const NotebookPen = /* @__PURE__ */ createIcon('NotebookPen', NotebookPenIcon)
+/** The pill, a small window over other apps. */
+export const PictureInPicture = /* @__PURE__ */ createIcon('PictureInPicture', PictureInPictureOnIcon)
 export const TextFont = /* @__PURE__ */ createIcon('TextFont', TextFontIcon)
 export const WrapText = /* @__PURE__ */ createIcon('WrapText', TextWrapIcon)
 export const AppWindow = /* @__PURE__ */ createIcon('AppWindow', AppWindowIcon)
@@ -384,6 +420,7 @@ export const MessageQuestion = /* @__PURE__ */ createIcon('MessageQuestion', Bub
 export const Image = /* @__PURE__ */ createIcon('Image', Image01Icon)
 export const Stop = /* @__PURE__ */ createIcon('Stop', StopIcon)
 export const VolumeHigh = /* @__PURE__ */ createIcon('VolumeHigh', VolumeHighIcon)
+export const AudioWave = /* @__PURE__ */ createIcon('AudioWave', AudioWave01Icon)
 export const ArchiveRestore = /* @__PURE__ */ createIcon('ArchiveRestore', ArchiveRestoreIcon)
 export const ArrowShrink = /* @__PURE__ */ createIcon('ArrowShrink', ArrowShrink02Icon)
 export const Clean = /* @__PURE__ */ createIcon('Clean', CleanIcon)

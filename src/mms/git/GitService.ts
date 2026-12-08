@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs'
 import { access, copyFile, lstat, mkdir, mkdtemp, readdir, readFile, readlink, rm, stat, writeFile } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import { tmpdir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import type { RepositoryGit } from './repoPrograms'
 import { redactGitText } from '../../shared/gitText'
 import { holdsRepositoryMutation } from '../actions/GitOperationCoordinator'
@@ -804,8 +804,10 @@ export class GitService {
     // Remotes kept the old way (`remotes/`, `branches/` files) are left to `git remote`.
     const hasRemote = facts.remotes || (legacyRemotes && await this.gitFor(cwd).raw(['remote']).then((value) => Boolean(value.trim())).catch(() => false))
     const inProgress = IN_PROGRESS_ORDER.find((kind) => [...markers].some((marker) => IN_PROGRESS_KIND[marker] === kind)) ?? null
+    const folder = relative(head.top, resolve(cwd))
     return {
       isRepo: true,
+      ...(folder.startsWith('..') || isAbsolute(folder) ? {} : { folder: folder.split('\\').join('/') }),
       branch: status.branch,
       upstream: status.upstream,
       tracking: !status.born ? 'unborn' : !status.branch ? 'detached' : status.upstream ? 'tracked' : 'none',
@@ -827,7 +829,7 @@ export class GitService {
     const git = this.gitFor(cwd)
     // The reads do not depend on each other, so they run together: on Windows each Git process takes tens of
     // milliseconds to start, and the side card waits for this answer. The count fails, and is not used, without an upstream.
-    const [entries, branch, hasHead, foundUpstream, hasRemote, counts, inProgress] = await Promise.all([
+    const [entries, branch, hasHead, foundUpstream, hasRemote, counts, inProgress, prefix] = await Promise.all([
       this.statusEntries(cwd),
       // A detached HEAD answers nothing (no error); a failure to read HEAD is not a detached HEAD.
       git.raw(['symbolic-ref', '--quiet', '--short', 'HEAD']).then((value) => value.trim() || null),
@@ -835,7 +837,9 @@ export class GitService {
       this.upstream(git),
       git.raw(['remote']).then((value) => Boolean(value.trim())).catch(() => false),
       git.raw(['rev-list', '--left-right', '--count', '@{upstream}...HEAD']).catch(() => null),
-      this.inProgress(cwd)
+      this.inProgress(cwd),
+      // Where the folder sits in the repository ('' at its top, with a trailing slash below it).
+      this.read(cwd, ['rev-parse', '--show-prefix'])
     ])
     const upstream = branch && hasHead ? foundUpstream : null
     const changes = entries.flatMap(mapStatus)
@@ -848,7 +852,8 @@ export class GitService {
       ahead = Number(aheadStr) || 0
     }
 
-    return { isRepo: true, branch, upstream, tracking: !hasHead ? 'unborn' : !branch ? 'detached' : upstream ? 'tracked' : 'none', ahead, behind, changes, inProgress, hasRemote }
+    const folder = prefix === null ? undefined : prefix.trim().replace(/\/+$/, '')
+    return { isRepo: true, ...(folder !== undefined ? { folder } : {}), branch, upstream, tracking: !hasHead ? 'unborn' : !branch ? 'detached' : upstream ? 'tracked' : 'none', ahead, behind, changes, inProgress, hasRemote }
   }
 
   /** The merge, rebase, cherry-pick or revert Git is stopped in, found the way the checkpoint guard finds it. */
@@ -868,21 +873,28 @@ export class GitService {
     return git.raw(['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{upstream}']).then((value) => value.trim() || null).catch(() => null)
   }
 
+  /**
+   * The diff of one file, named relative to `cwd`. The name is a file name, never a pathspec (`:(literal)`): `:(top)`,
+   * `*` and the like match only themselves, so the diff never reaches past the file.
+   */
   async getDiff(cwd: string, filePath: string, staged: boolean): Promise<string> {
     if (!await this.isRepo(cwd)) return ''
     const git = this.gitFor(cwd)
+    const literal = `:(literal)${filePath}`
     if (staged) {
-      return git.raw(['diff', ...NO_DIFF_PROGRAMS, '--cached', '--', filePath])
+      return git.raw(['diff', ...NO_DIFF_PROGRAMS, '--cached', '--', literal])
     }
 
-    const normalized = normalizePath(filePath.replace(/\\/g, '/'))
+    // Status paths are relative to the repository's top; the file is named relative to `cwd`, which may sit below it.
+    const prefix = (await this.read(cwd, ['rev-parse', '--show-prefix']))?.trim() ?? ''
+    const normalized = normalizePath(`${prefix}${filePath.replace(/\\/g, '/')}`)
     const entry = (await this.statusEntries(cwd)).find((file) => file.path === normalized)
     if (entry && isUntracked(entry)) {
       const nullPath = process.platform === 'win32' ? 'NUL' : '/dev/null'
       return git.raw(['diff', ...NO_DIFF_PROGRAMS, '--no-index', nullPath, filePath]).catch(() => '')
     }
 
-    return git.raw(['diff', ...NO_DIFF_PROGRAMS, '--', filePath])
+    return git.raw(['diff', ...NO_DIFF_PROGRAMS, '--', literal])
   }
 
   async getLog(cwd: string, limit = 30): Promise<GitCommit[]> {

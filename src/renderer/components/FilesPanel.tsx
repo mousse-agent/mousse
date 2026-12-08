@@ -4,26 +4,34 @@ import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, use
 import Editor, { type BeforeMount, type OnMount } from '@monaco-editor/react'
 import type { Monaco } from '@monaco-editor/react'
 import type { editor } from 'monaco-editor'
-import { AlertTriangle, ArrowShrink, ChevronRight, Code2, Eye, Maximize, Search, WrapText, X } from '../lib/icons'
+import { AlertTriangle, ArrowShrink, ChevronRight, Code2, Eye, FolderOpen, Maximize, Search, WrapText, X } from '../lib/icons'
 import { profilePreferenceKey } from '../lib/profilePreferences'
 import { useCommand } from '../commands/commandRegistry'
-import { useFilesRoot } from '../hooks/useActiveProjectPath'
+import { remoteFilesRoot, useFilesRoot } from '../hooks/useActiveProjectPath'
+import { isQualifiedId } from '../../shared/threadRef'
+import { UNKNOWN_COMPUTER_NAME, useComputersStore } from '../lib/computers'
+import { ipcErrorLine, errorText } from '../lib/errorText'
 import { isNewEmptyThread, localWorkspaceFor } from '../lib/newThread'
 import type { FileGrepMatch, FileText } from '../../shared/types'
 import { useAppStore } from '../stores/appStore'
+import { selectOrSettle } from '../lib/threadActions'
 import { registerAutosaveFlush } from '../services/reloadWindow'
 import { registerFileLinkOpener } from '../services/fileLinks'
 import { useMonacoCodeFont } from '../lib/monacoCodeFont'
 import { fileTabTarget, fileWorkspaceScope, useFileWorkspaceStore, type FileTabTarget } from '../stores/filesStore'
 import { SerializedAutosave, normalizeWorkspacePath, reconcileExternalContent } from '../utils/fileWorkspace'
-import { isAssetView, isBinaryContent, languageForPath, viewKindForPath, type FileViewKind } from '../utils/fileEditor'
-import { applyEditorTheme, MOUSSE_EDITOR_THEME } from '../utils/monacoTheme'
+import { isAssetView, isBinaryContent, isDocumentView, languageForPath, viewKindForPath, type FileViewKind } from '../utils/fileEditor'
+import { DocumentViewer } from './documents/DocumentViewer'
+import { applyEditorTheme, MOUSSE_EDITOR_THEME, prepareFileEditor } from '../utils/monacoTheme'
 import { MarkdownDocumentEditor } from './editors/MarkdownDocumentEditor'
+import { clampReadingZoom, parseReadingMargin, parseReadingZoom, READING_MARGIN_SIZE, stepReadingZoom } from './editors/markdownReading'
+import { MarkdownReadingMenu } from './MarkdownReadingMenu'
 import type { MarkdownEditorViewMode } from './editors/markdownEditorState'
 import { FileTree, FileTreeToolbar } from './FileTree'
 import { FileTreeMemories } from './fileTreeState'
 import { FilesPathBar, type FilesPlaceItem } from './FilesPathBar'
 import { fileLocation, filesBrowseRoot, isAbsolutePath, joinFolder, normalizeFolderPath, pathInside, resolveTypedPath, samePath } from '../utils/filesBrowse'
+import { fileNameOf } from './bots/imageSources'
 import { absoluteFilesPath } from '../utils/fileReference'
 import { FilesSearchField, FilesSearchResults, useFilesSearch, type FilesSearchOpenRequest } from './FilesSearch'
 import { openLineDetail, type FilesSearchMode } from './filesSearchState'
@@ -56,6 +64,12 @@ interface OpenFileState {
   /** The last background refresh failed: `error` says so until a refresh reads the file again. */
   refreshFailed?: boolean
   assetUrl?: string
+  /** Raw bytes for lazy-loaded document viewers (PDF, Word, Excel, PowerPoint). */
+  assetData?: Uint8Array
+  /** True when `assetUrl` is a streamed `mousse-media://` handle (released via IPC, not `URL.revokeObjectURL`). */
+  assetIsMediaUrl?: boolean
+  /** Size and write time from `fs:assetStamp` / `fs:openMediaUrl` / `fs:readAsset`, avoiding whole-file re-reads on poll. */
+  assetStamp?: string
   assetSignature?: string
 }
 
@@ -67,8 +81,18 @@ interface OpenFileDetail {
   projectId?: string
 }
 
+/**
+ * A file of this computer's thread is saved only into the folder it was read from (`workspaceRoot`). A thread of
+ * another computer is not bound here: that computer keeps its reads and saves inside the thread's folder itself.
+ */
 function lacksWorkspaceBinding(file: OpenFileState): boolean {
-  return Boolean(file.threadId && !file.workspaceRoot && !file.target.root)
+  return Boolean(file.threadId && !isQualifiedId(file.threadId) && !file.workspaceRoot && !file.target.root)
+}
+
+/** A linked path that is not inside `root` once made relative to it: absolute elsewhere, or climbing out of it. */
+function outsideFolder(path: string, root: string): boolean {
+  const relative = normalizeWorkspacePath(path, root)
+  return isAbsolutePath(relative) || relative === '..' || relative.startsWith('../')
 }
 
 function basename(path: string): string {
@@ -83,8 +107,9 @@ function logicalFilePath(target: FileTabTarget): string {
   return target.root ? joinFolder(target.root, target.path) : target.path
 }
 
+/** A failure's own words, without the IPC prefix ("Mac mini is offline.", the size limit of a save). */
 function message(error: unknown): string {
-  return error instanceof Error ? error.message : String(error)
+  return ipcErrorLine(error) || errorText(error)
 }
 
 /** A refresh read the file again after one failed: its error goes, unless a failed save shows its own. */
@@ -103,6 +128,36 @@ function readAssetAt(target: FileTabTarget, threadId: string | null, details?: b
   return details
     ? window.mousse.fs.readAsset(target.path, undefined, threadId, target.root, true)
     : window.mousse.fs.readAsset(target.path, undefined, threadId, target.root)
+}
+function assetStampAt(target: FileTabTarget, threadId: string | null) {
+  return window.mousse.fs.assetStamp(target.path, undefined, threadId, target.root)
+}
+function openMediaAt(target: FileTabTarget, threadId: string | null, details?: boolean) {
+  return details
+    ? window.mousse.fs.openMediaUrl(target.path, undefined, threadId, target.root, true)
+    : window.mousse.fs.openMediaUrl(target.path, undefined, threadId, target.root)
+}
+function releaseAssetUrl(url: string | undefined, isMediaUrl?: boolean): void {
+  if (!url) return
+  if (isMediaUrl) {
+    void window.mousse.fs.releaseMediaUrl?.(url)?.catch(() => undefined)
+    return
+  }
+  URL.revokeObjectURL(url)
+}
+function assetStampKey(info: { size: number; mtimeMs?: number }): string {
+  return typeof info.mtimeMs === 'number' ? `${info.size}:${info.mtimeMs}` : `size:${info.size}`
+}
+function assetBytes(data: Uint8Array | ArrayLike<number>): Uint8Array {
+  return data instanceof Uint8Array
+    ? (data.buffer instanceof ArrayBuffer
+      ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
+      : new Uint8Array(data))
+    : Uint8Array.from(data)
+}
+function assetBlobUrl(data: Uint8Array | ArrayLike<number>, mimeType: string): string {
+  const bytes = assetBytes(data)
+  return URL.createObjectURL(new Blob([bytes as BlobPart], { type: mimeType }))
 }
 function writeText(target: FileTabTarget, content: string, threadId: string | null, expectedRoot?: string): Promise<void> {
   return window.mousse.fs.writeFile(target.path, content, undefined, threadId, target.root, expectedRoot)
@@ -129,16 +184,22 @@ function assetSignature(data: ArrayLike<number>, mimeType: string): string {
   return `${mimeType}:${data.length}:${hash}`
 }
 
-/** An on/off choice kept in this computer's storage under `key`; a new key reads its own stored value. */
-function useStoredFlag(key: string, fallback: boolean): [boolean, (value: boolean) => void] {
-  const [chosen, setChosen] = useState<Record<string, boolean>>({})
-  const stored = window.localStorage.getItem(key)
-  const value = chosen[key] ?? (stored === null ? fallback : stored === '1')
-  const set = useCallback((next: boolean) => {
-    window.localStorage.setItem(key, next ? '1' : '0')
+/** A choice kept in this computer's storage under `key`, or null when none is stored; a new key reads its own. */
+function useStoredText(key: string): [string | null, (value: string) => void] {
+  const [chosen, setChosen] = useState<Record<string, string>>({})
+  const value = chosen[key] ?? window.localStorage.getItem(key)
+  const set = useCallback((next: string) => {
+    window.localStorage.setItem(key, next)
     setChosen((current) => ({ ...current, [key]: next }))
   }, [key])
   return [value, set]
+}
+
+/** An on/off choice kept in this computer's storage under `key`. */
+function useStoredFlag(key: string, fallback: boolean): [boolean, (value: boolean) => void] {
+  const [stored, setStored] = useStoredText(key)
+  const set = useCallback((next: boolean) => setStored(next ? '1' : '0'), [setStored])
+  return [stored === null ? fallback : stored === '1', set]
 }
 
 /** The folders and name of an open file, from the thread's folder name down; an absolute path is named in full. */
@@ -189,7 +250,7 @@ export function FilesPanel({ showing = true }: FilesPanelProps) {
   const deactivateFile = useFileWorkspaceStore((s) => s.deactivateFile)
   const openPaths = workspace?.openPaths ?? []
   const selectedPath = workspace?.activePath ?? null
-  const { root: filesRoot, loading: filesRootLoading } = useFilesRoot()
+  const { root: filesRoot, loading: filesRootLoading, unavailable: filesRootUnavailable } = useFilesRoot(showing)
   // A thread of another computer shows its own folder; so does an app whose main process cannot browse others yet.
   const remote = Boolean(thread?.node) || typeof window.mousse.fs.listDrives !== 'function'
   // Where the person went in this panel, per thread; a thread they never moved in follows its own folder.
@@ -218,6 +279,15 @@ export function FilesPanel({ showing = true }: FilesPanelProps) {
   const [markdownViews, setMarkdownViews] = useState<Record<string, MarkdownEditorViewMode>>({})
   /** The file tree beside an open file. Off by default: the file gets the panel's whole width. */
   const [wordWrap, setWordWrap] = useStoredFlag(profilePreferenceKey(profileId, 'mousse:files-word-wrap'), true)
+  const [storedReadingZoom, setStoredReadingZoom] = useStoredText(profilePreferenceKey(profileId, 'mousse:files-markdown-zoom'))
+  const [storedReadingMargin, setStoredReadingMargin] = useStoredText(profilePreferenceKey(profileId, 'mousse:files-markdown-margin'))
+  const readingZoom = parseReadingZoom(storedReadingZoom)
+  const readingMargin = parseReadingMargin(storedReadingMargin)
+  const setReadingZoom = (zoom: number) => setStoredReadingZoom(String(clampReadingZoom(zoom)))
+  // Ctrl and the wheel step from the zoom of this render; one stable callback keeps the preview's listener in place.
+  const stepZoomRef = useRef<(direction: 1 | -1) => void>(() => {})
+  stepZoomRef.current = (direction) => setReadingZoom(stepReadingZoom(readingZoom, direction))
+  const onReadingZoomStep = useCallback((direction: 1 | -1) => stepZoomRef.current(direction), [])
   /** Images show at their own size instead of fitted to the panel. */
   const [imageActualSize, setImageActualSize] = useState(false)
   const [imageSizes, setImageSizes] = useState<Record<string, { width: number; height: number }>>({})
@@ -238,6 +308,7 @@ export function FilesPanel({ showing = true }: FilesPanelProps) {
   const queues = useRef(new Map<string, SerializedAutosave>())
   const saveBlockers = useRef(new Set<string>())
   const loadSequences = useRef(new Map<string, number>())
+  const revalidating = useRef(new Set<string>())
   const monacoRef = useRef<Monaco | null>(null)
   const editorRef = useRef<editor.IStandaloneCodeEditor | null>(null)
   const pendingPosition = useRef<{ path: string; line: number; column: number } | null>(null)
@@ -411,12 +482,42 @@ export function FilesPanel({ showing = true }: FilesPanelProps) {
       return true
     }
     try {
-      if (isAssetView(kind)) {
+      if (kind === 'video' && typeof window.mousse.fs.openMediaUrl === 'function') {
+        const media = await openMediaAt(target, threadId, true)
+        if (!finish(media.canonicalPath, {
+          loading: false,
+          binary: true,
+          assetUrl: media.url,
+          assetIsMediaUrl: true,
+          assetStamp: assetStampKey(media),
+          initialLoadFailed: false
+        })) {
+          releaseAssetUrl(media.url, true)
+        }
+      } else if (isDocumentView(kind)) {
         const asset = await readAssetAt(target, threadId, true)
-        const bytes = Uint8Array.from(asset.data)
-        const assetUrl = URL.createObjectURL(new Blob([bytes.buffer], { type: asset.mimeType }))
-        if (!finish(asset.canonicalPath, { loading: false, binary: true, assetUrl, assetSignature: assetSignature(asset.data, asset.mimeType), initialLoadFailed: false })) {
-          URL.revokeObjectURL(assetUrl)
+        finish(asset.canonicalPath, {
+          loading: false,
+          binary: true,
+          assetData: assetBytes(asset.data),
+          assetIsMediaUrl: false,
+          assetStamp: typeof asset.size === 'number' ? assetStampKey(asset) : undefined,
+          assetSignature: assetSignature(asset.data, asset.mimeType),
+          initialLoadFailed: false
+        })
+      } else if (isAssetView(kind)) {
+        const asset = await readAssetAt(target, threadId, true)
+        const assetUrl = assetBlobUrl(asset.data, asset.mimeType)
+        if (!finish(asset.canonicalPath, {
+          loading: false,
+          binary: true,
+          assetUrl,
+          assetIsMediaUrl: false,
+          assetStamp: typeof asset.size === 'number' ? assetStampKey(asset) : undefined,
+          assetSignature: assetSignature(asset.data, asset.mimeType),
+          initialLoadFailed: false
+        })) {
+          releaseAssetUrl(assetUrl, false)
         }
       } else {
         const { content, canonicalPath, workspaceRoot: boundRoot } = await readText(target, threadId, undefined, true)
@@ -484,37 +585,93 @@ export function FilesPanel({ showing = true }: FilesPanelProps) {
   }, [flushPath, selected?.loading, selectedKey])
 
   useEffect(() => {
+    if (!showing) return
     const interval = window.setInterval(() => {
-      if (useAppStore.getState().profileId !== profileId) return
+      if (document.hidden || useAppStore.getState().profileId !== profileId) return
       for (const path of openPaths) {
         const key = fileKey(path)
+        if (revalidating.current.has(key)) continue
         const file = filesRef.current[key]
         const queue = queues.current.get(key)
         if (!file || file.loading || file.initialLoadFailed || file.saveState === 'saving' || file.saveState === 'conflict' || queue?.isBusy()) continue
         const sequence = loadSequences.current.get(key) ?? 0
         const pollProfileId = profileId
+        const isCurrentPoll = () => loadSequences.current.get(key) === sequence && useAppStore.getState().profileId === pollProfileId
         if (isAssetView(file.kind)) {
+          // Only check the active preview tab for changes; offscreen asset tabs recheck once shown.
+          if (key !== selectedKeyRef.current) continue
+          if (typeof window.mousse.fs.assetStamp === 'function') {
+            revalidating.current.add(key)
+            void assetStampAt(file.target, file.threadId).then(async (stamp) => {
+              const current = filesRef.current[key]
+              if (!current || !isCurrentPoll()) return
+              const nextStamp = assetStampKey(stamp)
+              if (current.assetStamp === nextStamp) {
+                if (current.refreshFailed) patchFile(key, refreshRecovered(current))
+                return
+              }
+              if (current.kind === 'video' && typeof window.mousse.fs.openMediaUrl === 'function') {
+                const media = await openMediaAt(current.target, current.threadId)
+                const latest = filesRef.current[key]
+                if (!latest || !isCurrentPoll()) {
+                  releaseAssetUrl(media.url, true)
+                  return
+                }
+                releaseAssetUrl(latest.assetUrl, latest.assetIsMediaUrl)
+                patchFile(key, { assetUrl: media.url, assetIsMediaUrl: true, assetStamp: assetStampKey(media), error: null, refreshFailed: false })
+                return
+              }
+              const asset = await readAssetAt(current.target, current.threadId)
+              const latest = filesRef.current[key]
+              if (!latest || !isCurrentPoll()) return
+              const signature = assetSignature(asset.data, asset.mimeType)
+              const updatedStamp = typeof asset.size === 'number' ? assetStampKey(asset) : nextStamp
+              if (isDocumentView(latest.kind)) {
+                patchFile(key, { assetData: assetBytes(asset.data), assetStamp: updatedStamp, assetSignature: signature, error: null, refreshFailed: false })
+                return
+              }
+              if (latest.assetSignature === signature) {
+                patchFile(key, { assetStamp: updatedStamp, ...refreshRecovered(latest) })
+                return
+              }
+              const url = assetBlobUrl(asset.data, asset.mimeType)
+              releaseAssetUrl(latest.assetUrl, latest.assetIsMediaUrl)
+              patchFile(key, { assetUrl: url, assetIsMediaUrl: false, assetStamp: updatedStamp, assetSignature: signature, error: null, refreshFailed: false })
+            }).catch((error) => {
+              if (filesRef.current[key] && isCurrentPoll()) patchFile(key, { error: `Refresh failed: ${message(error)}`, refreshFailed: true })
+            }).finally(() => {
+              revalidating.current.delete(key)
+            })
+            continue
+          }
+          // Without `assetStamp`, never re-read an entire video or document file over IPC every 2 seconds.
+          if (file.kind === 'video' || isDocumentView(file.kind)) continue
+          revalidating.current.add(key)
           void readAssetAt(file.target, file.threadId).then((asset) => {
             const current = filesRef.current[key]
             const signature = assetSignature(asset.data, asset.mimeType)
-            if (!current || loadSequences.current.get(key) !== sequence || useAppStore.getState().profileId !== pollProfileId) return
+            if (!current || !isCurrentPoll()) return
             if (current.refreshFailed) patchFile(key, refreshRecovered(current))
             if (current.assetSignature === signature) return
-            const bytes = Uint8Array.from(asset.data)
-            const url = URL.createObjectURL(new Blob([bytes.buffer], { type: asset.mimeType }))
-            if (current.assetUrl) URL.revokeObjectURL(current.assetUrl)
-            patchFile(key, { assetUrl: url, assetSignature: signature, error: null })
+            const url = assetBlobUrl(asset.data, asset.mimeType)
+            releaseAssetUrl(current.assetUrl, current.assetIsMediaUrl)
+            patchFile(key, { assetUrl: url, assetIsMediaUrl: false, assetSignature: signature, error: null })
           }).catch((error) => {
-            if (filesRef.current[key] && loadSequences.current.get(key) === sequence && useAppStore.getState().profileId === pollProfileId) patchFile(key, { error: `Refresh failed: ${message(error)}`, refreshFailed: true })
+            if (filesRef.current[key] && isCurrentPoll()) patchFile(key, { error: `Refresh failed: ${message(error)}`, refreshFailed: true })
+          }).finally(() => {
+            revalidating.current.delete(key)
           })
           continue
         }
         if (file.binary) continue
+        // A file of another computer's thread is read there: only the tab on screen is checked, like a preview.
+        if (isQualifiedId(file.threadId) && key !== selectedKeyRef.current) continue
         const savedAtReadStart = file.savedContent
+        revalidating.current.add(key)
         void readText(file.target, file.threadId, file.workspaceRoot).then(({ content: diskContent }) => {
           const current = filesRef.current[key]
           // A save completed after this read began; its result is newer than this poll.
-          if (!current || loadSequences.current.get(key) !== sequence || useAppStore.getState().profileId !== pollProfileId || current.savedContent !== savedAtReadStart || queues.current.get(key)?.isBusy()) return
+          if (!current || !isCurrentPoll() || current.savedContent !== savedAtReadStart || queues.current.get(key)?.isBusy()) return
           if (current.refreshFailed) patchFile(key, refreshRecovered(current))
           const result = reconcileExternalContent(current.savedContent, current.content, diskContent)
           if (result.kind === 'replace') patchFile(key, { content: result.content, savedContent: result.content, error: null, saveState: 'saved' })
@@ -524,21 +681,30 @@ export function FilesPanel({ showing = true }: FilesPanelProps) {
             patchFile(key, { diskContent: result.diskContent, saveState: 'conflict', error: 'This file changed on disk. Your edits were kept.', refreshFailed: false })
           }
         }).catch((error) => {
-          if (filesRef.current[key] && loadSequences.current.get(key) === sequence && useAppStore.getState().profileId === pollProfileId) patchFile(key, { error: `Refresh failed: ${message(error)}`, refreshFailed: true })
+          if (filesRef.current[key] && isCurrentPoll()) patchFile(key, { error: `Refresh failed: ${message(error)}`, refreshFailed: true })
+        }).finally(() => {
+          revalidating.current.delete(key)
         })
       }
     }, REVALIDATE_MS)
     return () => window.clearInterval(interval)
-  }, [fileKey, openPaths, patchFile, profileId])
+  }, [fileKey, openPaths, patchFile, profileId, showing])
 
   useEffect(() => {
     // Resolves when this open has finished, or given way to a later one (services/fileLinks waits for it).
     const openLink = async (link: unknown): Promise<void> => {
       const detail = link as OpenFileDetail | undefined
       if (!detail?.path) return
+      const requestSequence = ++openRequestSequence.current
+      // A failed open says so, unless a later open has replaced it.
+      await openLinkNow(detail, requestSequence).catch((error: unknown) => {
+        if (openRequestSequence.current !== requestSequence) return
+        showToast({ key: 'file-link-failed', tone: 'error', message: 'Couldn’t open the file.', detail: ipcErrorLine(error) || undefined })
+      })
+    }
+    const openLinkNow = async (detail: OpenFileDetail, requestSequence: number): Promise<void> => {
       const store = useAppStore.getState()
       const ownerProfileId = store.profileId
-      const requestSequence = ++openRequestSequence.current
       let expectedThreadId = store.activeThreadId
       const stillCurrent = () => {
         const current = useAppStore.getState()
@@ -557,18 +723,39 @@ export function FilesPanel({ showing = true }: FilesPanelProps) {
       if (targetThreadId && targetThreadId !== store.activeThreadId) {
         expectedThreadId = targetThreadId
         useAppStore.getState().switchToThread(targetThreadId)
-        await window.mousse.threads.select(targetThreadId)
+        await selectOrSettle(targetThreadId)
         if (!stillCurrent()) return
       }
-      const targetRoot = await window.mousse.app.getFilesRoot(targetThreadId)
-      if (!stillCurrent()) return
       const linkedPath = detail.path.trim()
-      if (/^[\\/]{2}/.test(linkedPath) && pathInside(linkedPath, targetRoot) === null) {
-        showToast({ key: 'unc-file-link', tone: 'error', message: 'Map the share to a drive letter first' })
-        return
+      const remote = Boolean(targetThreadId && isQualifiedId(targetThreadId))
+      let targetRoot: string
+      if (remote) {
+        // A thread of another computer: its folder comes from that computer (`files.root` answers a window there only),
+        // which reads and saves files inside that folder only.
+        // A retired worktree comes back there only for a file inside it.
+        const found = await remoteFilesRoot(ownerProfileId, targetThreadId!, (folder) => !outsideFolder(linkedPath, folder))
+        if (!stillCurrent()) return
+        const computer = (targetThread?.node && useComputersStore.getState().byNode[targetThread.node]?.name) || UNKNOWN_COMPUTER_NAME
+        const refusal = !found.root
+          ? { message: `The thread’s folder on ${computer} is unavailable.`, detail: found.unavailable ? ipcErrorLine(found.unavailable) : undefined }
+          : outsideFolder(linkedPath, found.root)
+            ? { message: `${fileNameOf(linkedPath)} is outside the thread’s folder. Open it on ${computer}.`, detail: linkedPath }
+            : null
+        if (refusal) {
+          showToast({ key: 'remote-file-link', tone: 'error', ...refusal })
+          return
+        }
+        targetRoot = found.root
+      } else {
+        targetRoot = await window.mousse.app.getFilesRoot(targetThreadId)
+        if (!stillCurrent()) return
+        if (/^[\\/]{2}/.test(linkedPath) && pathInside(linkedPath, targetRoot) === null) {
+          showToast({ key: 'unc-file-link', tone: 'error', message: 'Map the share to a drive letter first' })
+          return
+        }
       }
       const targetScope = fileWorkspaceScope(ownerProfileId, targetThreadId, targetProjectId)
-      const localProject = Boolean(targetProjectId && !targetThread?.node && typeof window.mousse.fs.listDrives === 'function')
+      const localProject = Boolean(targetProjectId && !remote && !targetThread?.node && typeof window.mousse.fs.listDrives === 'function')
       const path = tabPathFor(linkedPath, targetRoot, targetScope, localProject)
       const currentStore = useAppStore.getState()
       currentStore.openSurfaceKind('files')
@@ -603,6 +790,7 @@ export function FilesPanel({ showing = true }: FilesPanelProps) {
     for (const queue of queues.current.values()) queue.dispose()
     queues.current.clear()
     saveBlockers.current.clear()
+    revalidating.current.clear()
     for (const key of loadSequences.current.keys()) {
       loadSequences.current.set(key, (loadSequences.current.get(key) ?? 0) + 1)
     }
@@ -618,7 +806,7 @@ export function FilesPanel({ showing = true }: FilesPanelProps) {
   }, [profileId, replaceFiles])
 
   useEffect(() => () => {
-    for (const file of Object.values(filesRef.current)) if (file.assetUrl) URL.revokeObjectURL(file.assetUrl)
+    for (const file of Object.values(filesRef.current)) releaseAssetUrl(file.assetUrl, file.assetIsMediaUrl)
   }, [])
 
   // The editor keeps a file's model when it unmounts; a closed file's model goes with it.
@@ -684,7 +872,8 @@ export function FilesPanel({ showing = true }: FilesPanelProps) {
     queues.current.get(key)?.dispose()
     queues.current.delete(key)
     saveBlockers.current.delete(key)
-    if (current?.assetUrl) URL.revokeObjectURL(current.assetUrl)
+    revalidating.current.delete(key)
+    releaseAssetUrl(current?.assetUrl, current?.assetIsMediaUrl)
     replaceFiles((all) => { const next = { ...all }; delete next[key]; return next })
     if (document.activeElement?.closest('.main-view-tabs')) closedFromStrip.current = path
     closeFileInStore(scope, path)
@@ -790,13 +979,7 @@ export function FilesPanel({ showing = true }: FilesPanelProps) {
   const beforeMount: BeforeMount = (monaco) => {
     monacoRef.current = monaco
     setAvailableLanguageIds(new Set(monaco.languages.getLanguages().map((language) => language.id)))
-    applyEditorTheme(monaco)
-    // The editor sees one file, not its project: every import and outside name would be marked as an error.
-    // Syntax errors still show.
-    const typescript = monaco.languages.typescript
-    for (const defaults of [typescript?.typescriptDefaults, typescript?.javascriptDefaults]) {
-      defaults?.setDiagnosticsOptions({ ...defaults.getDiagnosticsOptions(), noSemanticValidation: true })
-    }
+    prepareFileEditor(monaco)
   }
   const onMount: OnMount = (instance, monaco) => {
     editorRef.current = instance
@@ -845,11 +1028,20 @@ export function FilesPanel({ showing = true }: FilesPanelProps) {
     else setPreview((state) => ({ ...state, [selectedKey]: next }))
   }
   const showsSource = ready && rendered !== true && !isAssetView(selected!.kind)
+  const readsMarkdown = rendered === true && selected?.kind === 'markdown'
   const imageSize = selected?.kind === 'image' && selectedKey ? imageSizes[selectedKey] : undefined
   const selectedLocation = selected && !selected.target.root && isAbsolutePath(selected.target.path)
     ? selected.target.path : selectedPath
   const crumbPath = selectedLocation ? normalizeWorkspacePath(selectedLocation, filesRoot) : null
   const crumbs = crumbPath ? fileCrumbs(crumbPath, filesRoot) : []
+  const fullPath = selectedLocation && !isAbsolutePath(selectedLocation) && filesRoot ? absoluteFilesPath(selectedLocation, filesRoot) : selectedLocation
+  // Only a file of this computer can be shown in its folder.
+  const folderPath = !remote && fullPath && isAbsolutePath(fullPath) ? normalizeFolderPath(fullPath) : null
+  const showInFolder = () => {
+    if (!folderPath) return
+    void window.mousse.localFiles.showInFolder(folderPath).catch((error: unknown) =>
+      showToast({ key: 'files-show-in-folder', tone: 'error', message: ipcErrorLine(error) || 'Couldn’t show the file in its folder.' }))
+  }
 
   if (!showing) return null
 
@@ -877,9 +1069,12 @@ export function FilesPanel({ showing = true }: FilesPanelProps) {
       onOpenFile={searchHandlers.onOpenFile} onOpenLine={searchHandlers.onOpenLine} />}
     {/* Hidden, not unmounted, while results show: the tree keeps its open folders. */}
     <div className="files-browse" hidden={searchShowsResults}>
-      <FileTree key={`${navKey}|${browseRoot}`} memory={treeMemories.current.get(`${navKey}|${browseRoot}`)} filesRoot={browseRoot} listRoot={listRoot} threadId={activeThreadId}
+      {/* The lookup finished with no folder (another computer offline, a thread with none): say so, never load forever. */}
+      {!browseRoot && filesRootUnavailable && !(draftWorktree && !remote)
+        ? <div className="file-tree-empty" role="status" title={filesRootUnavailable}>The thread’s folder is unavailable.</div>
+        : <FileTree key={`${navKey}|${browseRoot}`} memory={treeMemories.current.get(`${navKey}|${browseRoot}`)} filesRoot={browseRoot} listRoot={listRoot} threadId={activeThreadId}
         selectedPath={treePathOf(selectedLocation)} refreshKey={refreshKey}
-        onSelectFile={(path) => openInPanel(joinFolder(browseRoot, path), browseRoot)} />
+        onSelectFile={(path) => openInPanel(joinFolder(browseRoot, path), browseRoot)} />}
     </div>
   </div>
 
@@ -911,7 +1106,7 @@ export function FilesPanel({ showing = true }: FilesPanelProps) {
       }}>
         {/* One row: where the file is, then its controls as small icon buttons. */}
         <div className="panel-toolbar files-editor-toolbar">
-          <div className="files-crumbs" title={selectedLocation && !isAbsolutePath(selectedLocation) && filesRoot ? absoluteFilesPath(selectedLocation, filesRoot) : selectedLocation ?? undefined}>
+          <div className="files-crumbs" title={fullPath ?? undefined}>
             {crumbs.map((crumb, index) => <Fragment key={index}>
               {index > 0 && <ChevronRight size={12} className="files-crumb-sep" aria-hidden="true" />}
               <span className={`files-crumb${index === crumbs.length - 1 ? ' current' : ''}`}>{crumb}</span>
@@ -926,9 +1121,12 @@ export function FilesPanel({ showing = true }: FilesPanelProps) {
             {rendered !== null && <BarButton label={rendered ? 'Show source' : 'Show preview'} onClick={() => setRendered(!rendered)}>
               {rendered ? <Code2 size={14} strokeWidth={2} /> : <Eye size={14} strokeWidth={2} />}
             </BarButton>}
-            {showsSource && <BarButton label="Wrap lines" pressed={wordWrap} onClick={() => setWordWrap(!wordWrap)}>
+            {readsMarkdown && <MarkdownReadingMenu zoom={readingZoom} margin={readingMargin}
+              onZoomChange={setReadingZoom} onMarginChange={setStoredReadingMargin} />}
+            {(showsSource || readsMarkdown) && <BarButton label="Wrap lines" pressed={wordWrap} onClick={() => setWordWrap(!wordWrap)}>
               <WrapText size={14} strokeWidth={2} />
             </BarButton>}
+            {folderPath && <BarButton label="Show in folder" onClick={showInFolder}><FolderOpen size={14} strokeWidth={2} /></BarButton>}
             <BarButton label="Close preview" shortcut="Esc" onClick={closePreview}><X size={14} strokeWidth={2} /></BarButton>
           </div>
         </div>
@@ -958,7 +1156,7 @@ export function FilesPanel({ showing = true }: FilesPanelProps) {
         </div>}
         {selected?.loading ? <DelayedLoader label={`Opening ${basename(selected.path)}`} className="files-editor-loader" />
           : selected?.initialLoadFailed ? <div className="files-editor-empty">Unable to read this file. Use Retry open above.</div>
-          : selected && selected.kind === 'pdf' && selected.assetUrl ? <iframe className="files-asset-preview files-pdf-preview" src={selected.assetUrl} title={`PDF preview: ${selected.path}`} />
+          : selected && isDocumentView(selected.kind) && selected.assetData ? <DocumentViewer key={selectedKey ?? selected.path} kind={selected.kind} path={selected.path} data={selected.assetData} />
           : selected && selected.kind === 'image' && selected.assetUrl ? <div className={`files-asset-preview files-image-preview${imageActualSize ? ' actual-size' : ''}`}>
             <img src={selected.assetUrl} alt={selected.path} onLoad={(event) => {
               const { naturalWidth: width, naturalHeight: height } = event.currentTarget
@@ -966,12 +1164,12 @@ export function FilesPanel({ showing = true }: FilesPanelProps) {
               if (key && width && height) setImageSizes((sizes) => sizes[key]?.width === width && sizes[key]?.height === height ? sizes : { ...sizes, [key]: { width, height } })
             }} />
           </div>
-          : selected && selected.kind === 'video' && selected.assetUrl ? <div className="files-asset-preview"><video src={selected.assetUrl} controls /></div>
+          : selected && selected.kind === 'video' && selected.assetUrl ? <div className="files-asset-preview files-video-preview"><video key={selected.assetUrl} src={selected.assetUrl} controls playsInline preload="metadata" /></div>
           : selected?.binary ? <div className="files-editor-empty">Binary files cannot be edited.</div>
-          : selected && selected.kind === 'markdown' && !(selectedKey && positions[selectedKey]) ? <MarkdownDocumentEditor key={selectedKey} path={selectedKey ?? selected.path} keepModel value={selected.content} readOnly={lacksWorkspaceBinding(selected)} onChange={updateContent} onSave={() => void flushPath(selectedKey)} onEditorMount={onMarkdownMount} showViewTabs={false} wordWrap={wordWrap} minimap={false} viewMode={(selectedKey && markdownViews[selectedKey]) || 'preview'} onViewModeChange={(mode) => selectedKey && setMarkdownViews((views) => ({ ...views, [selectedKey]: mode }))} aria-label={selected.path} />
+          : selected && selected.kind === 'markdown' && !(selectedKey && positions[selectedKey]) ? <MarkdownDocumentEditor key={selectedKey} path={selectedKey ?? selected.path} keepModel value={selected.content} readOnly={lacksWorkspaceBinding(selected)} onChange={updateContent} onSave={() => void flushPath(selectedKey)} onEditorMount={onMarkdownMount} showViewTabs={false} wordWrap={wordWrap} previewZoom={readingZoom} onPreviewZoomStep={onReadingZoomStep} previewMargin={READING_MARGIN_SIZE[readingMargin]} minimap={false} viewMode={(selectedKey && markdownViews[selectedKey]) || 'preview'} onViewModeChange={(mode) => selectedKey && setMarkdownViews((views) => ({ ...views, [selectedKey]: mode }))} aria-label={selected.path} />
           : selected && selected.kind === 'html' && selectedPreview ? <iframe className="files-asset-preview files-html-preview" srcDoc={selected.content} sandbox="" title={`HTML preview: ${selected.path}`} />
           : selected ? <div className="files-monaco-editor"><Editor path={selectedKey ?? selected.path} value={selected.content} language={languageForPath(selected.path, availableLanguageIds)} theme={MOUSSE_EDITOR_THEME} keepCurrentModel beforeMount={beforeMount} onMount={onMount} onChange={(value) => updateContent(value ?? '')} options={{ readOnly: lacksWorkspaceBinding(selected), automaticLayout: true, bracketPairColorization: { enabled: true }, matchBrackets: 'always', minimap: { enabled: false }, lineNumbers: 'on', scrollBeyondLastLine: false, fontFamily: codeFont, ariaLabel: selected.path, fontSize: 13, tabSize: 2, detectIndentation: true, wordWrap: wordWrap ? 'on' : 'off' }} /></div>
-          : !remote && projectId && !filesRoot && !filesRootLoading ? <div className="files-editor-empty">The thread’s folder is unavailable.</div>
+          : !filesRoot && !filesRootLoading && (filesRootUnavailable || (!remote && projectId)) ?<div className="files-editor-empty">The thread’s folder is unavailable.</div>
           : <DelayedLoader label={`Opening ${basename(selectedPath)}`} className="files-editor-loader" />}
       </div>}
     </div>

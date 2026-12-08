@@ -119,10 +119,23 @@ export function cut(text: string, max: number): string {
   return `${(space > max * 0.6 ? head.slice(0, space) : head).trimEnd()}…`
 }
 
-/** `[m12 · 3 Nov 2026] text (until 12 Nov 2026)`: the date is when it became true, else when it was learned. */
-export function memoryLine(entry: Pick<BotMemoryEntry, 'id' | 'version' | 'text' | 'since' | 'until'>, timeZone?: string): string {
+/** "7 Nov 2026, 14:05" in `timeZone`, on a 24-hour clock. */
+export function dayTimeLabel(at: number | string, timeZone?: string): string {
+  const parts = new Intl.DateTimeFormat('en-GB', {
+    day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23', ...(timeZone ? { timeZone } : {})
+  }).formatToParts(new Date(at))
+  const part = (type: Intl.DateTimeFormatPartTypes) => parts.find((p) => p.type === type)?.value ?? ''
+  return `${part('day')} ${part('month')} ${part('year')}, ${part('hour')}:${part('minute')}`
+}
+
+/**
+ * `[m12 · 3 Nov 2026, 14:05] text (until 12 Nov 2026)`: when it was learned, to the minute, on the owner's clock; an
+ * entry given a day it became true (`validFrom`) shows that day only.
+ */
+export function memoryLine(entry: Pick<BotMemoryEntry, 'id' | 'version' | 'text' | 'since' | 'until' | 'learnedAt'>, timeZone?: string): string {
   const until = entry.until ? ` (until ${dayLabel(entry.until, timeZone)})` : ''
-  return `[${memoryRef(entry.id, entry.version)} · ${dayLabel(entry.since, timeZone)}] ${entry.text ?? ''}${until}`
+  const when = entry.since === entry.learnedAt ? dayTimeLabel(entry.since, timeZone) : dayLabel(entry.since, timeZone)
+  return `[${memoryRef(entry.id, entry.version)} · ${when}] ${entry.text ?? ''}${until}`
 }
 
 /** Estimated tokens a kind's active entries use against its cap. */
@@ -130,8 +143,10 @@ export function usedTokens(entries: readonly Pick<BotMemoryEntry, 'text'>[]): nu
   return entries.reduce((sum, entry) => sum + estimateTokens(entry.text ?? ''), 0)
 }
 
+/** "core 1,241/2,000 (owner 597/600)": owner entries have their own cap inside core, so the bot sees when it is near full. */
 export function coreGauge(active: readonly Pick<BotMemoryEntry, 'kind' | 'text'>[]): string {
-  return memoryGauge('core', usedTokens(active.filter((entry) => entry.kind !== 'run_note')), BOT_CORE_MEMORY_TOKENS)
+  const core = memoryGauge('core', usedTokens(active.filter((entry) => entry.kind !== 'run_note')), BOT_CORE_MEMORY_TOKENS)
+  return `${core} (${memoryGauge('owner', usedTokens(active.filter((entry) => entry.kind === 'owner')), BOT_MEMORY_CAPS.owner)})`
 }
 
 export function runNotesGauge(active: readonly Pick<BotMemoryEntry, 'kind' | 'text'>[]): string {

@@ -292,7 +292,7 @@ export class MmsWorkflowAgents {
     if (request.threadId) {
       const thread = this.services.threads.getThread(request.threadId)
       const newExecutionThread = !parent && request.threadId === executionThreadId(request.profileId + '/workflow/' + request.requestId)
-      if ((!thread && !newExecutionThread) || (thread && (thread.settledAt || thread.projectId !== request.projectId))) throw new DomainRpcError('thread_unavailable', 'Workflow agent thread is unavailable')
+      if ((!thread && !newExecutionThread) || (thread && (thread.archivedAt || thread.projectId !== request.projectId))) throw new DomainRpcError('thread_unavailable', 'Workflow agent thread is unavailable')
     }
     // Preparation can be retried after its own durable write but before the
     // coordinator commits admission. Reuse the exact snapshot without discovery.
@@ -428,10 +428,13 @@ export class MmsWorkflowAgents {
     }
     settings.memory = { scope: 'thread' }
     settings.workspace = { mode: 'thread_worktree', permittedRoots: [] }
+    // What the runtime supports, as a new saved agent has it: scripts in the workspace. The browser stays off (a host
+    // without a browser runtime refuses the whole run); delegation at depth 0 and scripts off the network (the runtime
+    // refuses any other value).
     settings.browser = { mode: 'disabled', allowedDomains: [], traceRetention: 'none' }
     settings.delegation = { allowedChildDefinitionIds: [], maxConcurrentChildren: 0, maxDepth: 0 }
-    settings.script = { enabled: false, interpreters: [], executionMode: 'sandboxed', allowNetwork: false, allowFilesystem: false }
-    settings.approval = { askUser: true, policy: 'inherit', unattendedBehavior: 'pause' }
+    settings.script = { enabled: true, interpreters: [], executionMode: 'workspace', allowNetwork: false, allowFilesystem: true }
+    settings.approval = { askUser: true, policy: 'inherit', unattendedBehavior: 'skip' }
     settings.tools = { mode: 'inherit', allowlist: MOUSSE_BUILTIN_TOOLS.filter((tool) => tool.group !== 'devgui').map((tool) => tool.id) }
     settings.skills = { mode: 'inherit', selections: [] }
     settings.mcp = { mode: 'inherit', servers: [] }
@@ -818,7 +821,7 @@ export class MmsWorkflowAgents {
   private async scope(context: ExecutionContext, policy?: ExecutionPolicySnapshot) {
     const projectPath = this.project(context.profileId, context.projectId)
     const thread = this.services.threads.getThread(context.threadId)
-    if (!thread || thread.settledAt || thread.projectId !== context.projectId || !context.runId) throw new DomainRpcError('thread_unavailable', 'Workflow agent thread is unavailable')
+    if (!thread || thread.archivedAt || thread.projectId !== context.projectId || !context.runId) throw new DomainRpcError('thread_unavailable', 'Workflow agent thread is unavailable')
     const manifest = await this.run(context)
     if (
       manifest.profileId !== context.profileId || manifest.threadId !== context.threadId || manifest.projectId !== context.projectId

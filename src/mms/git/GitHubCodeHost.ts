@@ -1,4 +1,4 @@
-import type { UserAction } from './gitPolicy'
+import { rethrowGitPolicyError, type UserAction } from './gitPolicy'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -23,7 +23,7 @@ import {
   type RepositoryIdentity
 } from '../../shared/pullRequests'
 import { UNCHECKED_ASSOCIATION } from '../../shared/pullRequestSeed'
-import type { CodeHost } from './CodeHost'
+import type { CodeHost, LinkSubject, LinkSubjectQuery } from './CodeHost'
 import {
   classifyGhFailure,
   defaultRunner,
@@ -188,8 +188,63 @@ export function classifyPullRequestFailure(message: string): 'none' | 'not-githu
 }
 
 /**
+ * Projects a page of issue (conversation) comments to just their node id and timestamps, so edited
+ * conversation comments can be matched back to `gh pr view --json comments` without transferring bodies.
+ */
+export const CONVERSATION_COMMENT_EDITS_JQ = '[.[] | {id: .node_id, created_at, updated_at}]'
+const CONVERSATION_EDIT_MAX_PAGES = 5
+
+export interface PullRequestDetailMetadata {
+  authorAssociation?: string
+  commentEdits?: ReadonlyMap<string, string>
+  reviewEdits?: ReadonlyMap<string, string>
+}
+
+/** Returns the node ids of conversation comments in `gh pr view` JSON that GitHub marked as edited. */
+function editedConversationCommentIds(viewJson: string): Set<string> {
+  const ids = new Set<string>()
+  try {
+    const parsed = JSON.parse(viewJson) as { comments?: unknown }
+    if (!Array.isArray(parsed?.comments)) return ids
+    for (const entry of parsed.comments) {
+      if (!entry || typeof entry !== 'object') continue
+      const item = entry as Record<string, unknown>
+      const id = text(item.id)
+      if (id && item.includesCreatedEdit === true) ids.add(id)
+    }
+  } catch {
+    return ids
+  }
+  return ids
+}
+
+/** Parses one page of `CONVERSATION_COMMENT_EDITS_JQ` output; null when it is not a list. */
+export function parseConversationCommentEditsPage(stdout: string): Array<{ id: string; editedAt: string | null }> | null {
+  let data: unknown
+  try {
+    data = JSON.parse(stdout)
+  } catch {
+    return null
+  }
+  if (!Array.isArray(data)) return null
+  const entries: Array<{ id: string; editedAt: string | null }> = []
+  for (const entry of data) {
+    if (!entry || typeof entry !== 'object') continue
+    const item = entry as Record<string, unknown>
+    const id = text(item.id)
+    if (!id) continue
+    const created = text(item.created_at)
+    const updated = text(item.updated_at)
+    const edited = Boolean(created && updated && Number.isFinite(Date.parse(created)) && Number.isFinite(Date.parse(updated)) && Date.parse(updated) > Date.parse(created))
+    entries.push({ id, editedAt: edited ? updated : null })
+  }
+  return entries
+}
+
+/**
  * What `gh pr view` reads for a pull request in full. The author's association is not among them: gh 2.98 and later
- * refuse `authorAssociation` there ("Unknown JSON field"), so it is read from the REST API beside the view.
+ * refuse `authorAssociation` there ("Unknown JSON field"), so it is read from the REST API beside the view. Edit
+ * timestamps for edited conversation comments are also read from the REST issue-comments endpoint when needed.
  */
 const PULL_REQUEST_DETAIL_FIELDS = [
   'number', 'title', 'url', 'state', 'isDraft', 'body', 'author', 'baseRefName', 'headRefName', 'headRefOid',
@@ -288,7 +343,8 @@ export function parseCheckRuns(rollup: unknown): PullRequestCheck[] {
     const name = text(item.name) || text(item.context) || 'Check'
     const url = text(item.detailsUrl) || text(item.targetUrl)
     const workflowName = text(item.workflowName)
-    checks.push({ name, state: checkItemState(item), url: url || null, ...(workflowName ? { workflowName } : {}) })
+    const completedAt = text(item.completedAt)
+    checks.push({ name, state: checkItemState(item), url: url || null, ...(workflowName ? { workflowName } : {}), ...(completedAt && !completedAt.startsWith('0001-') ? { completedAt } : {}) })
   }
   return checks
 }
@@ -311,13 +367,14 @@ function reviewVerdict(value: unknown): PullRequestReviewVerdict {
   return 'commented'
 }
 
-function parseReviews(value: unknown, pullRequestUrl: string): PullRequestReview[] {
+function parseReviews(value: unknown, pullRequestUrl: string, edits?: ReadonlyMap<string, string>): PullRequestReview[] {
   const reviews: PullRequestReview[] = []
   for (const entry of Array.isArray(value) ? value : []) {
     if (!entry || typeof entry !== 'object') continue
     const item = entry as Record<string, unknown>
     const id = text(item.id)
     if (!id) continue
+    const editedAt = edits?.get(id) ?? (text(item.lastEditedAt) || null)
     reviews.push({
       id,
       author: login(item.author),
@@ -326,20 +383,22 @@ function parseReviews(value: unknown, pullRequestUrl: string): PullRequestReview
       body: text(item.body),
       bodyTruncated: item.bodyTruncated === true,
       submittedAt: text(item.submittedAt) || null,
-      edited: item.includesCreatedEdit === true,
+      edited: item.includesCreatedEdit === true || Boolean(editedAt),
+      ...(editedAt ? { editedAt } : {}),
       url: text(item.url) || pullRequestUrl
     })
   }
   return reviews
 }
 
-function parseConversationComments(value: unknown, pullRequestUrl: string): PullRequestComment[] {
+function parseConversationComments(value: unknown, pullRequestUrl: string, edits?: ReadonlyMap<string, string>): PullRequestComment[] {
   const comments: PullRequestComment[] = []
   for (const entry of Array.isArray(value) ? value : []) {
     if (!entry || typeof entry !== 'object') continue
     const item = entry as Record<string, unknown>
     const id = text(item.id)
     if (!id) continue
+    const editedAt = edits?.get(id) ?? (text(item.lastEditedAt) || null)
     comments.push({
       id,
       author: login(item.author),
@@ -347,7 +406,8 @@ function parseConversationComments(value: unknown, pullRequestUrl: string): Pull
       body: text(item.body),
       bodyTruncated: item.bodyTruncated === true,
       createdAt: text(item.createdAt),
-      edited: item.includesCreatedEdit === true,
+      edited: item.includesCreatedEdit === true || Boolean(editedAt),
+      ...(editedAt ? { editedAt } : {}),
       url: text(item.url) || pullRequestUrl,
       path: null,
       line: null,
@@ -380,6 +440,7 @@ export function parseLineCommentPage(stdout: string, pullRequestUrl = ''): PullR
     if (!rawId) continue
     const created = text(item.created_at)
     const updated = text(item.updated_at)
+    const edited = Boolean(created && updated && Date.parse(updated) > Date.parse(created))
     const parent = typeof item.in_reply_to_id === 'number' || typeof item.in_reply_to_id === 'string' ? String(item.in_reply_to_id) : null
     comments.push({
       id: rawId,
@@ -388,7 +449,8 @@ export function parseLineCommentPage(stdout: string, pullRequestUrl = ''): PullR
       body: text(item.body),
       bodyTruncated: item.body_truncated === true,
       createdAt: created,
-      edited: Boolean(created && updated && Date.parse(updated) > Date.parse(created)),
+      edited,
+      ...(edited ? { editedAt: updated } : {}),
       url: text(item.html_url) || pullRequestUrl,
       path: text(item.path) || null,
       line: numberOrNull(item.line),
@@ -417,11 +479,12 @@ export function parsePullRequestDetail(
   viewJson: string,
   commentPages: readonly string[],
   commentsTruncated = false,
-  authorAssociation?: string
+  metadata?: string | PullRequestDetailMetadata
 ): PullRequestDetail | null {
   const info = parsePullRequestJson(viewJson)
   if (!info) return null
   const value = JSON.parse(viewJson) as Record<string, unknown>
+  const meta: PullRequestDetailMetadata = typeof metadata === 'string' ? { authorAssociation: metadata } : (metadata ?? {})
   const line: PullRequestComment[] = []
   for (const page of commentPages) {
     const parsed = parseLineCommentPage(page, info.url)
@@ -430,7 +493,7 @@ export function parsePullRequestDetail(
   }
   // Pages come newest first; display is oldest first, with conversation comments in between by their time.
   line.reverse()
-  const comments = [...parseConversationComments(value.comments, info.url), ...line]
+  const comments = [...parseConversationComments(value.comments, info.url, meta.commentEdits), ...line]
     .map((comment, index) => {
       const at = Date.parse(comment.createdAt)
       return { comment, index, at: Number.isNaN(at) ? Infinity : at }
@@ -444,13 +507,13 @@ export function parsePullRequestDetail(
     identity,
     body: text(value.body),
     author: login(value.author),
-    authorAssociation: authorAssociation || text(value.authorAssociation) || 'NONE',
+    authorAssociation: meta.authorAssociation || text(value.authorAssociation) || 'NONE',
     headSha: text(value.headRefOid),
     headRepository: repositoryOf(value.headRepositoryOwner, value.headRepository),
     baseRepository: identity.nameWithOwner,
     isCrossRepository: value.isCrossRepository === true,
     reviewDecision: parseReviewDecision(value.reviewDecision),
-    reviews: parseReviews(value.reviews, info.url),
+    reviews: parseReviews(value.reviews, info.url, meta.reviewEdits),
     comments,
     commentsTruncated,
     checkRuns: parseCheckRuns(value.statusCheckRollup),
@@ -644,10 +707,13 @@ function isLastingFailure(message: string): boolean {
 /**
  * Reads shared between callers. A fresh value answers without a command; concurrent callers
  * join one read, `force` included, which only skips a fresh value. Failures are never kept.
+ * `notBefore` asks for what the host shows from that time on: a value whose read started before
+ * it is not reused, nor a read in flight that started before it.
  */
 class ReadCache<T> {
-  private readonly values = new Map<string, { at: number; ttlMs: number; result: { value: T } | { error: unknown } }>()
-  private readonly flights = new Map<string, Promise<T>>()
+  /** `from`: when the read that gave the value started. */
+  private readonly values = new Map<string, { at: number; from: number; ttlMs: number; result: { value: T } | { error: unknown } }>()
+  private readonly flights = new Map<string, { promise: Promise<T>; from: number }>()
 
   constructor(private readonly ttlMs: number, private readonly clock: () => number) {}
 
@@ -666,38 +732,43 @@ class ReadCache<T> {
       cacheError?: (error: unknown) => boolean
       /** A stored "nothing there" answer: a forced read never reuses one, since what it asks for may exist by now. Joining a read in flight is unchanged. */
       negative?: (value: T) => boolean
+      /** Only a read started at or after this time (by the cache's clock) answers. */
+      notBefore?: number
     } = {}
   ): Promise<T> {
+    const before = (from: number) => options.notBefore !== undefined && from < options.notBefore
     const hit = this.values.get(key)
     const staleNegative = options.force === true && hit !== undefined && 'value' in hit.result && options.negative?.(hit.result.value) === true
-    if (hit && !staleNegative) {
+    if (hit && !staleNegative && !before(hit.from)) {
       const age = this.clock() - hit.at
       if (age < (options.force ? Math.min(hit.ttlMs, FORCE_MIN_AGE_MS) : hit.ttlMs)) {
         return 'error' in hit.result ? Promise.reject(hit.result.error) : Promise.resolve(hit.result.value)
       }
     }
     const joined = this.flights.get(key)
-    if (joined) return joined
+    if (joined && !before(joined.from)) return joined.promise
+    const from = this.clock()
+    // A read that was invalidated, or overtaken by a later one, while it ran describes the state before it.
+    const current = () => this.flights.get(key)?.promise === started
     const started: Promise<T> = load().then(
       (value) => {
-        // A read that was invalidated while it ran describes the state before the change.
-        if (this.flights.get(key) === started) {
+        if (current()) {
           this.flights.delete(key)
           if (!options.cacheable || options.cacheable(value)) {
-            remember(this.values, key, { at: this.clock(), ttlMs: options.shortLived?.(value) ? NEGATIVE_TTL_MS : this.ttlMs, result: { value } })
+            remember(this.values, key, { at: this.clock(), from, ttlMs: options.shortLived?.(value) ? NEGATIVE_TTL_MS : this.ttlMs, result: { value } })
           }
         }
         return value
       },
       (error: unknown) => {
-        if (this.flights.get(key) === started) {
+        if (current()) {
           this.flights.delete(key)
-          if (options.cacheError?.(error)) remember(this.values, key, { at: this.clock(), ttlMs: NEGATIVE_TTL_MS, result: { error } })
+          if (options.cacheError?.(error)) remember(this.values, key, { at: this.clock(), from, ttlMs: NEGATIVE_TTL_MS, result: { error } })
         }
         throw error
       }
     )
-    this.flights.set(key, started)
+    this.flights.set(key, { promise: started, from })
     return started
   }
 
@@ -722,6 +793,7 @@ export class GitHubCodeHost implements CodeHost {
   private readonly details: ReadCache<PullRequestDetail>
   private readonly lists: ReadCache<PullRequestListItem[]>
   private readonly viewers: ReadCache<string>
+  private readonly linkSubjects: ReadCache<LinkSubject | null>
 
   constructor(
     private readonly runExecutable: ExecutableRunner = defaultRunner,
@@ -732,6 +804,52 @@ export class GitHubCodeHost implements CodeHost {
     this.details = new ReadCache(LOOKUP_TTL_MS, clock)
     this.lists = new ReadCache(LOOKUP_TTL_MS, clock)
     this.viewers = new ReadCache(IDENTITY_TTL_MS, clock)
+    this.linkSubjects = new ReadCache(LOOKUP_TTL_MS, clock)
+  }
+
+  /**
+   * Reads the title and body of a GitHub pull request or issue by explicit repository identity.
+   * Bounded by `timeoutMs`, cached for 30 seconds per link, and returns null on any failure or missing `gh`.
+   */
+  async readLinkSubject(link: LinkSubjectQuery, options: { cwd?: string; timeoutMs?: number } = {}): Promise<LinkSubject | null> {
+    if (!Number.isSafeInteger(link.number) || link.number < 1) return null
+    const host = link.host.trim().toLowerCase()
+    const nameWithOwner = link.nameWithOwner.trim()
+    const parts = nameWithOwner.split('/')
+    if (
+      !/^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?(?::\d{1,5})?$/i.test(host)
+      || parts.length !== 2
+      || parts.some((part) => !part || part.startsWith('-') || !/^[A-Za-z0-9._-]+$/.test(part))
+    ) {
+      return null
+    }
+    const probe = await this.probeGh()
+    if (!probe.ok) return null
+    const key = `${host}\u0000${nameWithOwner.toLowerCase()}\u0000${link.kind}\u0000${link.number}`
+    try {
+      return await this.linkSubjects.read(key, async () => {
+        const subcommand = link.kind === 'pull' ? 'pr' : 'issue'
+        const { stdout } = await this.runExecutable(
+          'gh',
+          [subcommand, 'view', String(link.number), '--repo', `${host}/${nameWithOwner}`, '--json', 'title,body'],
+          { ...(options.cwd ? { cwd: options.cwd } : {}), timeoutMs: options.timeoutMs ?? 3_000 }
+        )
+        const parsed = JSON.parse(stdout) as { title?: unknown; body?: unknown }
+        const title = typeof parsed?.title === 'string' ? parsed.title.trim() : ''
+        if (!title) return null
+        const body = typeof parsed?.body === 'string' ? parsed.body : ''
+        const segment = link.kind === 'pull' ? 'pull' : 'issues'
+        return {
+          url: `https://${host}/${nameWithOwner}/${segment}/${link.number}`,
+          kind: link.kind,
+          number: link.number,
+          title,
+          body
+        }
+      }, { cacheError: (error) => isLastingFailure(processMessage(error)) })
+    } catch {
+      return null
+    }
   }
 
   repositoryIdentity(cwd: string): Promise<RepositoryIdentity> {
@@ -815,8 +933,9 @@ export class GitHubCodeHost implements CodeHost {
    * One pull request with its reviews, comments and checks. The line comments are read newest first, at most
    * five pages of 100, so a busy pull request shows its latest ones; every read of them is projected and capped
    * by gh itself. Shared by every folder of the repository for 30 seconds; `force` only skips a value younger than that.
+   * `notBefore`: only a read started at or after that time answers (a wake's last read at its deadline).
    */
-  async getPullRequestDetail(cwd: string, number: number, options: { force?: boolean; lineComments?: boolean } = {}): Promise<PullRequestDetail> {
+  async getPullRequestDetail(cwd: string, number: number, options: { force?: boolean; lineComments?: boolean; notBefore?: number } = {}): Promise<PullRequestDetail> {
     if (!Number.isSafeInteger(number) || number < 1) throw new PullRequestReadError('Unsupported pull request number.', 'error')
     const probe = await this.probeGh()
     if (!probe.ok) throw new PullRequestReadError(probe.message, probe.reason)
@@ -836,21 +955,55 @@ export class GitHubCodeHost implements CodeHost {
         throw error instanceof PullRequestReadError ? error : await this.detailFailure(cwd, identity, number, error)
       }),
       // A failure that asking again would only repeat is kept briefly, so a signed-out or limited host is not hammered.
+      { force: options.force, notBefore: options.notBefore, cacheError: (error) => error instanceof PullRequestReadError && (error.kind === 'unauthenticated' || error.kind === 'not-github' || error.kind === 'rate-limited') }
+    )
+  }
+
+  async getPullRequestDetailByIdentity(
+    identity: PullRequestIdentity,
+    options: { force?: boolean; lineComments?: boolean } = {}
+  ): Promise<PullRequestDetail> {
+    if (!Number.isSafeInteger(identity.number) || identity.number < 1) throw new PullRequestReadError('Unsupported pull request number.', 'error')
+    const host = identity.host.trim().toLowerCase()
+    const nameWithOwner = identity.nameWithOwner.trim()
+    const parts = nameWithOwner.split('/')
+    if (
+      !/^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?(?::\d{1,5})?$/i.test(host)
+      || parts.length !== 2
+      || parts.some((part) => !part || part.startsWith('-') || !/^[A-Za-z0-9._-]+$/.test(part))
+    ) {
+      throw new PullRequestReadError('Unsupported pull request repository.', 'error')
+    }
+    const probe = await this.probeGh()
+    if (!probe.ok) throw new PullRequestReadError(probe.message, probe.reason)
+    const pullRequest: PullRequestIdentity = { host, nameWithOwner, number: identity.number }
+    const withLines = options.lineComments !== false
+    return this.details.read(
+      withLines ? pullRequestIdentityKey(pullRequest) : `${pullRequestIdentityKey(pullRequest)}\u0000view`,
+      () => this.readDetail(undefined, pullRequest, withLines, true).catch(async (error: unknown) => {
+        throw error instanceof PullRequestReadError ? error : await this.detailFailure(undefined, pullRequest, pullRequest.number, error)
+      }),
       { force: options.force, cacheError: (error) => error instanceof PullRequestReadError && (error.kind === 'unauthenticated' || error.kind === 'not-github' || error.kind === 'rate-limited') }
     )
   }
 
-  private async readDetail(cwd: string, pullRequest: PullRequestIdentity, withLines = true): Promise<PullRequestDetail> {
+  private async readDetail(cwd: string | undefined, pullRequest: PullRequestIdentity, withLines = true, explicitRepo = false): Promise<PullRequestDetail> {
     const [owner, repository] = pullRequest.nameWithOwner.split('/')
     const pull = `repos/${encodeURIComponent(owner)}/${encodeURIComponent(repository)}/pulls/${pullRequest.number}`
-    const [{ stdout: view }, association] = await Promise.all([
-      this.runExecutable(
-        'gh',
-        ['pr', 'view', String(pullRequest.number), '--json', PULL_REQUEST_DETAIL_FIELDS, '--jq', PULL_REQUEST_VIEW_JQ],
-        { cwd }
-      ),
+    const execOptions = cwd ? { cwd } : {}
+    const viewArgs = [
+      'pr', 'view', String(pullRequest.number),
+      ...(explicitRepo ? ['--repo', `${pullRequest.host}/${pullRequest.nameWithOwner}`] : []),
+      '--json', PULL_REQUEST_DETAIL_FIELDS, '--jq', PULL_REQUEST_VIEW_JQ
+    ]
+    const [{ stdout: view }, authorAssociation] = await Promise.all([
+      this.runExecutable('gh', viewArgs, execOptions),
       this.readAuthorAssociation(cwd, pullRequest.host, pull)
     ])
+    const editedConversationIds = editedConversationCommentIds(view)
+    const commentEdits = editedConversationIds.size > 0
+      ? await this.readConversationCommentEdits(cwd, pullRequest, editedConversationIds)
+      : new Map<string, string>()
     const endpoint = `${pull}/comments`
     const pages: string[] = []
     let lastCount = 0
@@ -862,7 +1015,7 @@ export class GitHubCodeHost implements CodeHost {
           `${endpoint}?sort=created&direction=desc&per_page=${LINE_COMMENT_PAGE_SIZE}&page=${page}`,
           '--jq', LINE_COMMENT_JQ
         ],
-        { cwd }
+        execOptions
       )
       const parsed = parseLineCommentPage(stdout)
       if (!parsed) throw new PullRequestReadError('GitHub CLI returned an unexpected comments response.', 'error')
@@ -871,7 +1024,7 @@ export class GitHubCodeHost implements CodeHost {
       if (lastCount < LINE_COMMENT_PAGE_SIZE) break
     }
     const truncated = pages.length === LINE_COMMENT_MAX_PAGES && lastCount === LINE_COMMENT_PAGE_SIZE
-    const detail = parsePullRequestDetail(pullRequest, view, pages, truncated, association)
+    const detail = parsePullRequestDetail(pullRequest, view, pages, truncated, { authorAssociation, commentEdits })
     if (!detail) throw new PullRequestReadError('GitHub CLI returned an unexpected pull request response.', 'error')
     return detail
   }
@@ -881,26 +1034,67 @@ export class GitHubCodeHost implements CodeHost {
    * A failed or unreadable answer (often GitHub's rate limit) is `UNCHECKED`: never trusted, as `NONE` is, but not
    * reported as the person being a stranger. A pull request must still open when it cannot be read.
    */
-  private async readAuthorAssociation(cwd: string, host: string, pull: string): Promise<string> {
+  private async readAuthorAssociation(cwd: string | undefined, host: string, pull: string): Promise<string> {
     try {
-      const { stdout } = await this.runExecutable('gh', ['api', '--hostname', host, pull, '--jq', '.author_association'], { cwd })
+      const { stdout } = await this.runExecutable('gh', ['api', '--hostname', host, pull, '--jq', '.author_association'], cwd ? { cwd } : {})
       const association = stdout.trim().toUpperCase()
       return /^[A-Z_]{1,40}$/.test(association) ? association : UNCHECKED_ASSOCIATION
-    } catch {
+    } catch (error) {
+      rethrowGitPolicyError(error)
       return UNCHECKED_ASSOCIATION
     }
   }
 
+  /**
+   * Reads `updated_at` timestamps for edited conversation comments through the REST issue-comments endpoint (pure GET),
+   * since `gh pr view --json comments` only exposes `includesCreatedEdit` and omits edit times. Stops as soon as every
+   * edited id has been matched or a page comes back short; a failure leaves edit times absent so the PR still opens.
+   */
+  private async readConversationCommentEdits(
+    cwd: string | undefined,
+    pullRequest: PullRequestIdentity,
+    wantedIds: ReadonlySet<string>
+  ): Promise<Map<string, string>> {
+    const edits = new Map<string, string>()
+    const [owner, repository] = pullRequest.nameWithOwner.split('/')
+    const endpoint = `repos/${encodeURIComponent(owner)}/${encodeURIComponent(repository)}/issues/${pullRequest.number}/comments`
+    const execOptions = cwd ? { cwd } : {}
+    const remaining = new Set(wantedIds)
+    try {
+      for (let page = 1; page <= CONVERSATION_EDIT_MAX_PAGES && remaining.size > 0; page++) {
+        const { stdout } = await this.runExecutable(
+          'gh',
+          [
+            'api', '--hostname', pullRequest.host,
+            `${endpoint}?per_page=${LINE_COMMENT_PAGE_SIZE}&page=${page}`,
+            '--jq', CONVERSATION_COMMENT_EDITS_JQ
+          ],
+          execOptions
+        )
+        const parsed = parseConversationCommentEditsPage(stdout)
+        if (!parsed) break
+        for (const entry of parsed) {
+          if (entry.editedAt) edits.set(entry.id, entry.editedAt)
+          remaining.delete(entry.id)
+        }
+        if (parsed.length < LINE_COMMENT_PAGE_SIZE) break
+      }
+    } catch (error) {
+      rethrowGitPolicyError(error)
+    }
+    return edits
+  }
+
   /** A failed detail read with the host's own message, plus where and as whom it failed when that explains it. */
-  private async detailFailure(cwd: string, identity: RepositoryIdentity | null, number: number, error: unknown): Promise<PullRequestReadError> {
+  private async detailFailure(cwd: string | undefined, identity: RepositoryIdentity | null, number: number, error: unknown): Promise<PullRequestReadError> {
     if (error instanceof PullRequestReadError) return error
     if (isMissingExecutable(error)) return new PullRequestReadError('GitHub CLI (gh) was not found. Install it to see pull requests.', 'gh-missing')
     const message = processMessage(error)
     const kind = classifyGhFailure(message)
     const first = message.split(/\r?\n/).map((line) => line.trim()).find(Boolean) ?? message
     if (kind === 'not-found') {
-      const viewer = identity ? await this.viewerLogin(cwd) : null
-      const where = identity ? `${identity.nameWithOwner} on ${identity.host}` : cwd
+      const viewer = identity ? await this.viewerLoginForHost(identity.host, cwd) : null
+      const where = identity ? `${identity.nameWithOwner} on ${identity.host}` : (cwd ?? 'this repository')
       const account = identity
         ? viewer
           ? `signed in to ${identity.host} as ${viewer}, which cannot see it`
@@ -909,9 +1103,11 @@ export class GitHubCodeHost implements CodeHost {
       return new PullRequestReadError(`${first} — pull request #${number} is not in ${where}, or ${account}.`, 'not-found')
     }
     if (kind === 'unauthenticated') {
-      return new PullRequestReadError(`${first} — not signed in${identity ? ` to ${identity.host}` : ''} for ${cwd}.`, 'unauthenticated')
+      const where = identity ? ` to ${identity.host}` : ''
+      const scope = cwd ? ` for ${cwd}` : ''
+      return new PullRequestReadError(`${first} — not signed in${where}${scope}.`, 'unauthenticated')
     }
-    if (kind === 'not-github') return new PullRequestReadError(`${first} — ${cwd} is not a GitHub repository.`, 'not-github')
+    if (kind === 'not-github') return new PullRequestReadError(`${first} — ${cwd ?? identity?.nameWithOwner ?? 'this repository'} is not a GitHub repository.`, 'not-github')
     return new PullRequestReadError(message, kind === 'none' ? 'error' : kind)
   }
 
@@ -1100,8 +1296,16 @@ export class GitHubCodeHost implements CodeHost {
   async viewerLogin(cwd: string): Promise<string | null> {
     try {
       const { host } = await this.repositoryIdentity(cwd)
+      return await this.viewerLoginForHost(host, cwd)
+    } catch {
+      return null
+    }
+  }
+
+  private async viewerLoginForHost(host: string, cwd?: string): Promise<string | null> {
+    try {
       return await this.viewers.read(hostWithoutPort(host), async () => {
-        const { stdout } = await this.runExecutable('gh', ['api', '--hostname', host, 'user', '--jq', '.login'], { cwd })
+        const { stdout } = await this.runExecutable('gh', ['api', '--hostname', host, 'user', '--jq', '.login'], cwd ? { cwd } : {})
         const login = stdout.trim()
         if (!login) throw new Error('GitHub CLI did not report the signed-in account.')
         return login

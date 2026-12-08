@@ -4,12 +4,13 @@
  */
 import { describe, expect, it } from 'vitest'
 import { MCP_RELAY_RUNTIMES, relayEnabledFor, type McpRelayRuntime } from '../../src/shared/integrations'
-import { PROVIDER_DRIVER_KINDS } from '../../src/shared/providerInstances'
+import { PROVIDER_DRIVER_KINDS, replacedDriverOf } from '../../src/shared/providerInstances'
 import { getDefaultSettings } from '../../src/shared/settings'
 
 describe('MCP relay settings', () => {
-  it('names every driver kind but pi', () => {
-    expect([...MCP_RELAY_RUNTIMES].sort()).toEqual(PROVIDER_DRIVER_KINDS.filter((kind) => kind !== 'pi').sort())
+  it('names every driver kind Mousse runs but pi, and is off for a kind it no longer runs', () => {
+    expect([...MCP_RELAY_RUNTIMES].sort()).toEqual(PROVIDER_DRIVER_KINDS.filter((kind) => kind !== 'pi' && !replacedDriverOf(kind)).sort())
+    expect(relayEnabledFor({ enabled: true, relay: { runtimes: {} } }, 'grok')).toBe(false)
   })
 
   it('defaults to on for every relay runtime', () => {
@@ -27,7 +28,7 @@ describe('MCP relay settings', () => {
     const runtimes: Partial<Record<McpRelayRuntime, boolean>> = { codex: false, cursor: true }
     const settings = { enabled: true, relay: { runtimes } }
     expect(Object.fromEntries(MCP_RELAY_RUNTIMES.map((runtime) => [runtime, relayEnabledFor(settings, runtime)]))).toEqual({
-      claude: true, codex: false, cursor: true, acp: true, antigravity: true, grok: true
+      claude: true, codex: false, cursor: true, acp: true, antigravity: true, opencode: true
     })
   })
 

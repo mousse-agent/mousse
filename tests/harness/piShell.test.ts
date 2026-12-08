@@ -203,4 +203,26 @@ describe.runIf(runs)('contained bash operations, against pinned Pi’s bash', ()
     expect(existsSync(marker)).toBe(false)
     expect(killed.length).toBeGreaterThan(0)
   })
+
+  it('a wrapped wrapper that exits before the group is recorded still hands back its exit code and output', async () => {
+    const dir = scratch()
+    const ops = containedBashOperations({
+      report: async () => {
+        // Give the failing wrapper time to exit first, as bwrap does before /pi/group verifies the pid.
+        await new Promise((done) => setTimeout(done, 150))
+        throw new Error('unverified group')
+      },
+      shell: bash,
+      gate: sh,
+      detached: !windows,
+      ...(windows ? { envPath: gitEnv } : {}),
+      wrap: () => ({ program: sh, args: ['-c', "echo \"bwrap: Can't find source path /gone: No such file or directory\" >&2; exit 1"] }),
+      killGroup: (pid) => { try { process.kill(windows ? pid : -pid, 'SIGKILL') } catch { /* gone */ } }
+    })
+    const chunks: Buffer[] = []
+    const err = await ops.exec('echo never', dir, { onData: (data) => chunks.push(data) }).catch((error: unknown) => error)
+    expect(err).toBeInstanceOf(Error)
+    expect((err as Error & { exitCode?: number }).exitCode).toBe(1)
+    expect(Buffer.concat(chunks).toString('utf8')).toContain("bwrap: Can't find source path /gone")
+  })
 })

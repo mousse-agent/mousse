@@ -1,10 +1,11 @@
 import type { ScheduledMissedRuns, TellMe } from '../../types'
 import type { NeutralTool } from '../../harness/tools'
 import type { ProviderSelection } from '../../harness/types'
-import type { BotMessageSender } from './botMessages'
+import type { BotMessageSender, BotOwnerBotMark } from './botMessages'
+import type { BotThreadSender } from './chat'
 import type { BotEscalationSummary } from './escalation'
 import type { BotLook } from './look'
-import type { PermissionMode } from '../../permissionMode'
+import { isPermissionMode, isStricter, type PermissionMode } from '../../permissionMode'
 
 /**
  * A personal bot (PR 6 §4): a role, the thread it works in on each activation, and the permissions
@@ -31,6 +32,13 @@ export interface BotManifest {
   budget: BotBudget
   /** Personal bots work for their owner only; bots for other people are not available yet. */
   audience: 'owner'
+  /**
+   * "Allow everything" (issue #1363), a bot's Full access: every capability a personal bot can be granted
+   * (`withFullTrust`), without asking. Only `true` is ever stored, so a grant without it hashes as before. It never
+   * passes the owner's switches, Settings and Labs, what each kind of turn may do, a subagent's narrower set, or asks
+   * first; limits stay as they are.
+   */
+  fullTrust?: true
 }
 
 export interface BotWorkspace {
@@ -221,10 +229,34 @@ export const MAX_BOT_NAME_CHARS = 60
 /** Longest description: the owner's sentence. */
 export const MAX_BOT_DESCRIPTION_CHARS = 500
 
+export type BuiltInBot = 'mousse' | 'meeting_notes'
+
+/**
+ * The most an owner's edit of Mousse's text for a bot holds (About → System instructions), in bytes of its JSON-encoded
+ * UTF-8 (otSystemTextSize): small enough that a call from another computer carries it either way in one message.
+ */
+export const MAX_BOT_SYSTEM_TEXT_BYTES = 40_000
+
+/** The size MAX_BOT_SYSTEM_TEXT_BYTES limits: the text's bytes as a JSON string in UTF-8. */
+export function botSystemTextSize(text: string): number {
+  return new TextEncoder().encode(JSON.stringify(text)).length
+}
+
+/**
+ * The owner's edit of Mousse's own text for a bot, by section. `chat`: the base and chat text of its chat turns, as one
+ * block; `from` is the short hash of Mousse's text the edit was made from, so a later build can say the edit is behind.
+ * Run, consult and subagent turns keep Mousse's text; a `run` section can join without a migration.
+ */
+export interface BotSystemText {
+  chat?: { text: string; from: string }
+}
+
 /** A personal bot, format 2 (Bot Phase 1 §5.1.1): made from a look and one sentence. */
 export interface BotDefinition {
   format: 2
   id: string
+  /** The bot Mousse made, independent of its name or look. */
+  builtIn?: BuiltInBot
   /** Content hash of the published revision (absent on a draft). */
   revision?: string
   /** At most `MAX_BOT_NAME_CHARS`. */
@@ -245,6 +277,8 @@ export interface BotDefinition {
   promptDefault?: { description: string; role: string }
   /** When the owner last edited or reset the prompt in About (ISO): replies written before it may follow older words. */
   promptChangedAt?: string
+  /** The owner's edit of Mousse's own text for this bot (About → System instructions). Absent: Mousse's text. */
+  systemText?: BotSystemText
   main: BotThreadSpec
   /** Context threads it consults (6c-2); at most `MAX_BOT_CONTEXT_THREADS`. */
   context: BotThreadSpec[]
@@ -301,9 +335,6 @@ export interface BotSchedule {
   prompt: string
 }
 
-/** Most schedules one bot may have: a ceiling no owner reaches, there only to stop a bot that adds them in a loop. */
-export const MAX_BOT_SCHEDULES = 1000
-
 /**
  * What started an activation: the Bots tab or a schedule occurrence. Activations saved by older
  * builds may carry other kinds (the removed Channels feature); they are read like these, by `input`.
@@ -321,16 +352,89 @@ export interface BotOwnerTurn {
    * ignore it.
    */
   node?: string
+  /**
+   * The other device takes offered messages for its own bots (`BOT_OFFERS_VERSION`, issue #2490): its window's router
+   * said so with the owner's message. A chat turn it started may offer it a message (`bot_offer`). `2`: it also reports
+   * what becomes of each (`BOT_OFFERS_REPORTED`). Older builds ignore it.
+   */
+  offers?: 1 | 2
+  /**
+   * The run token the device's router sent with the message, when its window holds a grant for this chat
+   * (`BOT_OFFER_RUN_KEY`): the turn's offers carry it back. Kept with `offers: 2` only.
+   */
+  run?: string
+  /**
+   * The device was saved but can't be read (a bad saved value): the turn, and what it sets up, only reads the owner's
+   * threads (`savedDevice`). `limit` is then the strictest, for builds that ignore this.
+   */
+  readOnly?: true
+}
+
+/** A device as it is saved (`BotOwnerTurn` with a known limit). */
+export type SavedDevice = { limit: PermissionMode; node?: string; readOnly?: true }
+
+/** What a device that is saved but can't be read is kept as: read-only here, the strictest limit for older builds. */
+export const UNREADABLE_DEVICE: SavedDevice = { limit: 'ask', readOnly: true }
+
+/**
+ * A saved device (a trigger's `owner`, a reminder's, a schedule's) as this build reads it: undefined when none was saved.
+ * One that is there but can't be read (not an object, `{}`, an unknown or empty limit) is read-only
+ * (`UNREADABLE_DEVICE`): a bad value never reads as this computer's own, held to no device.
+ */
+export function savedDevice(value: unknown): SavedDevice | undefined {
+  if (value === undefined || value === null) return undefined
+  const saved = (typeof value === 'object' && !Array.isArray(value) ? value : {}) as { limit?: unknown; node?: unknown; readOnly?: unknown }
+  const node = typeof saved.node === 'string' && saved.node ? { node: saved.node } : {}
+  if (!isPermissionMode(saved.limit) || saved.readOnly !== undefined) return { ...UNREADABLE_DEVICE, ...node }
+  return { limit: saved.limit, ...node }
+}
+
+/**
+ * The narrower of two saved devices, for what several turns took part in (a bot's job): none is the widest (this
+ * computer's own); between two, the lower limit and that device's node (the first's on a tie); read-only if either is.
+ */
+export function narrowerDevice(a: SavedDevice | undefined, b: SavedDevice | undefined): SavedDevice | undefined {
+  if (!a) return b
+  if (!b) return a
+  const pick = isStricter(b.limit, a.limit) ? b : a
+  if (a.readOnly || b.readOnly) return { ...UNREADABLE_DEVICE, ...(pick.node ? { node: pick.node } : {}) }
+  return { limit: pick.limit, ...(pick.node ? { node: pick.node } : {}) }
+}
+
+/** The device to write with what a turn sets up or starts (`savedDevice` reads it back); undefined for none. */
+export function deviceToSave(owner: BotOwnerTurn | undefined): SavedDevice | undefined {
+  if (!owner?.limit) return undefined
+  return { limit: owner.limit, ...(owner.node ? { node: owner.node } : {}), ...(owner.readOnly ? { readOnly: true as const } : {}) }
+}
+
+/**
+ * What a job's notice turn was issued for (issue #2541), fixed when the notice was delivered: the saved ask of its job and
+ * the attempt current then, the run whose end it reports, and whether a restart cut that run off (`recover`). The turn
+ * acts on that and nothing newer: a notice never adopts work its ask or thread took on since.
+ */
+export interface BotIssuedFor {
+  ask?: string
+  attempt?: string
+  run?: string
+  recover?: true
 }
 
 export type BotActivationTrigger =
   /**
    * `fromBot`: the turn was started by a message from another of the owner's bots (`bot_send`), never by the owner: who
-   * sent it and which turn in a row without the owner it is. `fast`: a notice that starts without waiting for others to
-   * settle (a thread the bot started waits on it, `NOTICE_SETTLE_MS`).
+   * sent it and which turn in a row without the owner it is. `fast`: a notice that starts before others that wait (a
+   * thread the bot started waits on it, `fastNotice`). `threadsReadOnly`: a held call's result
+   * (`action_result`) whose call a turn held that could only read the owner's threads: its own turn reads them only too.
+   * `threadMessageNodes`: every device whose access a tagged thread message depended on. Losing any of them while
+   * queued withdraws the message. `webhookRooted`: another bot's message sent from a chain a webhook request started
+   * (`BotEngine.webhookRooted`): this turn is held as that chain is. `ownerBot`: Mousse identified the sender as one of
+   * the owner's own bots (`BotOwnerBotMark`), never the model: while that still holds (`BotEngine.ownerBotTrusted`,
+   * read again each time the turn is read), the turn runs as its owner's own message. `relayNews`: news from a bot this
+   * bot messaged (`botnews:`): its own turn that sent the message, when known, and how far that exchange had come.
    */
-  | { kind: 'manual'; input: string; owner?: BotOwnerTurn; fromBot?: BotMessageSender; fast?: true }
-  | { kind: 'schedule'; input: string; scheduleId: string; occurrenceAt: string; missed?: ScheduledMissedRuns; removedTelling?: { tellMe: TellMe }; completed?: { why: string; name: string; tellMe?: TellMe; removed?: true } }
+  | { kind: 'manual'; input: string; owner?: BotOwnerTurn; fromBot?: BotMessageSender; webhookRooted?: true; ownerBot?: BotOwnerBotMark; relayNews?: { turn?: string; chain: number }; fromThread?: BotThreadSender; threadMessageNodes?: readonly string[]; fast?: true; threadsReadOnly?: 'not_owner'; spoken?: true; issued?: BotIssuedFor; workReply?: { workId: string; dispatch: number } }
+  /** `owner`: the other device the schedule was added for (`ScheduledJobBot.device`): the run is held to its limit. */
+  | { kind: 'schedule'; input: string; scheduleId: string; occurrenceAt: string; owner?: BotOwnerTurn; missed?: ScheduledMissedRuns; removedTelling?: { tellMe: TellMe }; completed?: { why: string; name: string; tellMe?: TellMe; removed?: true } }
   /**
    * Work the chat handed off (`work_start`) or a reminder started (docs/plans/bot-always-free.md): a run beside the
    * chat, whose report answers `replyTo`, the owner's message that asked for it. `from`: the chat activation or
@@ -340,7 +444,7 @@ export type BotActivationTrigger =
    * (`BotCustomSlot.name`) the bot routed this work to; it runs on that slot's pick while the slot exists, else on its
    * level's row.
    */
-  | { kind: 'work'; input: string; title: string; replyTo?: string; from: string; level?: BotWorkLevel; model?: BotWorkModelName; slot?: string }
+  | { kind: 'work'; input: string; title: string; replyTo?: string; from: string; managedAsk?: string; level?: BotWorkLevel; model?: BotWorkModelName; slot?: string }
 
 /** The model one piece of work was asked to run on, for the work line: its name, its entry's, and a reasoning level. */
 export interface BotWorkModelName {
@@ -448,6 +552,7 @@ export const BOT_SCHEDULE_SKIP_TEXT: Record<string, string> = {
   bot_waiting_for_owner: 'skipped: the bot is waiting for your answer',
   previous_run_still_queued: 'skipped: the previous run has not started yet',
   previous_run_still_running: 'skipped: the previous run is still going',
+  previous_run_waiting: 'skipped: the previous run waits for its time or event',
   dropped_queue_full: 'dropped: the bot had too much waiting',
   model_unavailable: 'skipped: the model picked for this work can\'t run; pick one in About → Runs on',
   usage_limited: 'skipped: waiting for a usage limit to reset'
@@ -463,7 +568,7 @@ export interface BotApprovalView {
 
 /** A permission of a manifest, as the approval dialog states it. */
 export interface BotPermissionLine {
-  kind: 'tool' | 'app_tool' | 'mcp' | 'skill' | 'workspace' | 'budget'
+  kind: 'tool' | 'app_tool' | 'mcp' | 'skill' | 'workspace' | 'budget' | 'full_trust'
   text: string
 }
 

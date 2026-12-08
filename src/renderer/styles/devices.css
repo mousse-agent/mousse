@@ -53,7 +53,7 @@
   white-space: pre-wrap;
 }
 
-/* Add device and remove dialogs. */
+/* Devices' add and remove dialogs. */
 .devices-dialog {
   display: flex;
   flex-direction: column;
@@ -259,11 +259,12 @@
 }
 
 /*
- * A phone asks to join, and another computer asks to open its editor here, over every screen, Settings and
- * floating dialogs (the quick action editor) included.
+ * A phone asks to join, and another computer asks to open its editor here or to use this computer, over every
+ * screen, Settings and floating dialogs (the quick action editor) included.
  */
 .modal-overlay.enrollment-prompt,
-.modal-overlay.editor-ask-prompt {
+.modal-overlay.editor-ask-prompt,
+.modal-overlay.access-ask-prompt {
   z-index: calc(var(--z-floating, 50000) + 1);
   /* The prompt renders outside .settings-page, so it carries the tokens its content and buttons use. */
   --space-4: 4px;
@@ -382,29 +383,6 @@
 .settings-group-rows .side-card-ssh-notice {
   margin: 0;
   padding: var(--space-8) 16px 12px;
-}
-
-/* A device that was asked for from elsewhere in the app: a background mark, no edge bar. */
-.devices-row-picked {
-  background: var(--ui-hover);
-}
-
-/* A device row opens its detail from anywhere on the row; the chevron button is the control. */
-.settings-item:has(> .settings-item-control > .devices-row-toggle) {
-  position: relative;
-  cursor: pointer;
-}
-
-.devices-row-toggle::after {
-  content: '';
-  position: absolute;
-  inset: 0;
-}
-
-/* A row's own button (Connect) stays above the click area that opens the detail. */
-.settings-item-control:has(> .devices-row-toggle) > .settings-btn {
-  position: relative;
-  z-index: 1;
 }
 
 /* A device's detail and the account's notes line up with the name, past the kind glyph (28px + 12px). */

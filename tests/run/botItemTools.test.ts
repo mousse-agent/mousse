@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import { botItemTools } from '../../src/mms/run/mcp/appTools/botItems'
+import { CLOSED_WITH_NOTE, botItemTools } from '../../src/mms/run/mcp/appTools/botItems'
 import type { BotMemoryToolHost } from '../../src/mms/run/mcp/appTools/botMemory'
 import { ToolRegistry } from '../../src/mms/run/mcp/appTools/registry'
 import type { AppToolTurn, ToolCallContext } from '../../src/mms/run/mcp/appTools/types'
@@ -28,7 +28,7 @@ const turn = (threadId: string, activationId?: string): AppToolTurn => ({
 
 function context(threadId: string, activationId?: string): ToolCallContext {
   return {
-    caller: { threadId, runId: 'r', provider: 'pi', modeCeiling: 'default', accessLevel: 'lineage' },
+    caller: { threadId, runId: 'r', provider: 'pi', accessLevel: 'lineage' },
     turn: turn(threadId, activationId),
     toolCallId: 'call-1',
     signal: new AbortController().signal,
@@ -53,8 +53,8 @@ describe('the open items tools', () => {
     const registry = new ToolRegistry({ activeRunId: () => null })
     for (const tool of tools.values()) {
       registry.register(tool)
-      expect(tool.listed?.({ readOnly: false, modeCeiling: 'default' })).toBe(false)
-      expect(tool.listed?.({ readOnly: false, modeCeiling: 'default', botRole: 'activation' })).toBe(true)
+      expect(tool.listed?.({ readOnly: false })).toBe(false)
+      expect(tool.listed?.({ readOnly: false, botRole: 'activation' })).toBe(true)
       expect(tool.available?.(turn('x'))).toBe('Only a bot has a memory.')
       expect(tool.available?.(turn('x', 'act'))).toBe(true)
     }
@@ -76,8 +76,13 @@ describe('the open items tools', () => {
     expect(moved.value.item).toContain('- i1 · building · Redesign the usage page (built, in the dev app, not shipped)')
     expect(moved.value.item).toContain('mousse://thread/t9')
 
-    await call('item_save', 'ada-home', { id: 'i1', state: 'done' })
+    const done = await call('item_save', 'ada-home', { id: 'i1', state: 'done' })
+    expect(done.value).not.toHaveProperty('closed')
     expect((await call('item_list', 'ada-home', {})).value).toMatchObject({ items: [], open: 0, closed: 1 })
+    // Closed with work left in its note: the bot is told the note tracks nothing, when it can still list that work.
+    await call('item_save', 'ada-home', { text: 'Speed up the chat' })
+    const leftover = await call('item_save', 'ada-home', { id: 'i2', state: 'done', note: 'turn-end freeze still needs a design' })
+    expect(leftover.text).toContain(CLOSED_WITH_NOTE)
     const closed = await call('item_list', 'ada-home', { state: 'closed', query: 'usage' })
     expect(closed.value.items).toHaveLength(1)
     expect(closed.value.items![0]).toContain('- i1 · done · Redesign the usage page')

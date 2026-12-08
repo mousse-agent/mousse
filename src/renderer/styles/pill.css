@@ -1,0 +1,867 @@
+/*
+ * The pill (src/renderer/pill/). The renderer builds one stylesheet for every page, so the main window loads these
+ * rules too: each is scoped under the pill page's root class and none styles a bare element.
+ *
+ * Parts and where they come from (docs/plans/mockups/pill-ui/README.md, "Design language"):
+ * - The bead and capsule: the bot composer's surface, top glint and sheen (bots.css), the shared specular ring, and the
+ *   toast's drop shadow, because the pill floats over other apps.
+ * - The buttons: the composer's 30 px round buttons, neutral hover.
+ * - The signs: the bot row's unread dot, the "needs" tone on the recorder dot's shape, the recorder's red dot, and the
+ *   bot face's Activity sticker.
+ * - The menus: the threads context menu with the Threads filter's check column and 16 px bot faces.
+ */
+
+/* The window is transparent around what the pill draws. `:root` outranks the themes' `html[data-theme] body`. */
+:root.pill-page,
+:root.pill-page body,
+:root.pill-page #root {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+  background: transparent;
+}
+
+.pill-page .pill-root {
+  --pill-surface: var(--ui-raised, var(--surface-strong));
+  --pill-glint: rgba(255, 255, 255, 0.13);
+  --pill-sheen: radial-gradient(125% 90% at 50% -20%, rgba(255, 255, 255, 0.035) 0%, transparent 60%);
+  /* The toast's drop, held within the bead's 8 px inset so the window's edge never cuts it. */
+  --pill-drop: 0 3px 8px -3px rgba(0, 0, 0, 0.6), 0 1px 3px rgba(0, 0, 0, 0.22);
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  font: 400 13px/1.35 var(--font-sans);
+  color: var(--text-primary);
+  user-select: none;
+}
+
+html.pill-page[data-theme='light'] .pill-root,
+html.pill-page[data-theme='high-contrast'] .pill-root {
+  --pill-glint: transparent;
+  --pill-sheen: none;
+  --pill-drop: 0 3px 8px -3px rgba(20, 16, 30, 0.3), 0 1px 3px rgba(20, 16, 30, 0.12);
+}
+
+@media (prefers-color-scheme: light) {
+  html.pill-page[data-theme='system'] .pill-root {
+    --pill-glint: transparent;
+    --pill-sheen: none;
+    --pill-drop: 0 3px 8px -3px rgba(20, 16, 30, 0.3), 0 1px 3px rgba(20, 16, 30, 0.12);
+  }
+}
+
+/* The parts of the pill's current state, laid out inside the window's fixed frame around the bead. */
+.pill-page .pill-stage {
+  position: absolute;
+}
+
+/* The bead's ring: dragging it moves the pill (through main, as the face does). */
+.pill-page .pill-drag {
+  position: absolute;
+}
+
+/* At rest the capsule is the bead: a circle of --pill-bead. Hovered it grows into a capsule of the same height. */
+.pill-page .pill-capsule {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  height: var(--pill-bead);
+  min-width: var(--pill-bead);
+  border-radius: calc(var(--pill-bead) / 2);
+}
+
+/* The bot composer's material, shared by the bead, the capsule and Quick chat's composer. */
+.pill-page .pill-capsule,
+.pill-page .pill-composer {
+  background-color: var(--pill-surface);
+  background-image: linear-gradient(90deg, transparent, var(--pill-glint), transparent), var(--pill-sheen);
+  background-size: 40% 1px, 100% 100%;
+  background-repeat: no-repeat;
+  background-position: 50% 0, center top;
+  box-shadow: var(--pill-drop);
+  -webkit-app-region: no-drag;
+}
+
+.pill-page .pill-capsule::after,
+.pill-page .pill-composer::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  padding: 1px;
+  border-radius: inherit;
+  background: var(--specular-ring);
+  pointer-events: none;
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+}
+
+.pill-page .pill-capsule[data-expanded='true'] {
+  padding-right: 5px;
+}
+
+.pill-page .pill-capsule[data-mirrored='true'] {
+  flex-direction: row-reverse;
+  padding-right: 0;
+  padding-left: 5px;
+}
+
+/* Faded at rest by Opacity at rest: the surface fully, the face about 0.6 as much, so it stays findable. */
+.pill-page .pill-root[data-faded='true'] .pill-capsule {
+  background-color: color-mix(in srgb, var(--pill-surface) calc(var(--pill-rest-opacity) * 100%), transparent);
+  box-shadow: none;
+}
+
+.pill-page .pill-root[data-faded='true'] .pill-capsule::after {
+  opacity: var(--pill-rest-opacity);
+}
+
+.pill-page .pill-root[data-faded='true'] .pill-bead-face {
+  opacity: calc(1 - (1 - var(--pill-rest-opacity)) * 0.6);
+}
+
+.pill-page .pill-face-hit {
+  display: block;
+  flex: none;
+}
+
+.pill-page .pill-bead {
+  position: relative;
+  display: block;
+  flex: none;
+  border-radius: 50%;
+}
+
+/* The head reaches a little past the bead: its top (ears, the Mousse's swirl) rises over the edge, and below its
+   middle the face stays inside the bead's circle. */
+.pill-page .pill-bead-face {
+  position: absolute;
+  left: calc(var(--pill-bead) * -0.03);
+  top: calc(var(--pill-bead) * -0.08);
+  -webkit-mask:
+    linear-gradient(#000, #000) 0 0 / 100% calc(var(--pill-bead) * 0.58) no-repeat,
+    radial-gradient(circle calc(var(--pill-bead) / 2) at calc(var(--pill-bead) * 0.53) calc(var(--pill-bead) * 0.58), #000 calc(100% - 0.5px), transparent 100%);
+  mask:
+    linear-gradient(#000, #000) 0 0 / 100% calc(var(--pill-bead) * 0.58) no-repeat,
+    radial-gradient(circle calc(var(--pill-bead) / 2) at calc(var(--pill-bead) * 0.53) calc(var(--pill-bead) * 0.58), #000 calc(100% - 0.5px), transparent 100%);
+}
+
+/* The top corner dot. Reply ready: the bot row's unread dot. */
+.pill-page .pill-bead-dot {
+  position: absolute;
+  top: 0;
+  right: 0;
+  z-index: 1;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 2px var(--pill-surface);
+}
+
+/* Waiting for you: the bot row's "needs" colour on the recorder dot's shape (7 px, 3 px halo). */
+.pill-page .pill-bead-dot[data-sign='waiting'] {
+  width: 7px;
+  height: 7px;
+  background: var(--warning);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--warning) 18%, transparent);
+}
+
+/* Recording: the composer's recording dot, which never pulses. */
+.pill-page .pill-bead-dot[data-sign='recording'] {
+  width: 7px;
+  height: 7px;
+  background: var(--danger);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--danger) 18%, transparent);
+}
+
+/* Working: the bot face's Activity sticker. */
+.pill-page .pill-bead-sticker {
+  position: absolute;
+  right: -5px;
+  bottom: -3px;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  color: var(--success);
+  background: var(--surface-elevated, var(--surface-strong));
+  box-shadow: 0 0 0 2px var(--pill-surface);
+}
+
+/* The composer's round buttons, neutral, and the narrow arrow beside the face. */
+.pill-page .pill-button,
+.pill-page .pill-arrow {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  height: 30px;
+  margin-left: 2px;
+  border-radius: 50%;
+  color: var(--text-secondary);
+  transition: background-color var(--dur-fast, 0.12s), color var(--dur-fast, 0.12s);
+}
+
+.pill-page .pill-capsule[data-mirrored='true'] .pill-button,
+.pill-page .pill-capsule[data-mirrored='true'] .pill-arrow {
+  margin-left: 0;
+  margin-right: 2px;
+}
+
+.pill-page .pill-button {
+  width: 30px;
+}
+
+.pill-page .pill-arrow {
+  width: 16px;
+  border-radius: 8px;
+}
+
+.pill-page .pill-button:hover,
+.pill-page .pill-arrow:hover,
+.pill-page .pill-button[aria-expanded='true'],
+.pill-page .pill-arrow[aria-expanded='true'] {
+  background: var(--ui-hover);
+  color: var(--text-primary);
+}
+
+.pill-page .pill-button:focus-visible,
+.pill-page .pill-arrow:focus-visible {
+  outline: none;
+  background-image: var(--ui-focus-layer);
+  color: var(--text-primary);
+}
+
+/* The menus: the app's context menu, placed in the pill's window instead of floating over the app. */
+.pill-page .pill-menu {
+  position: absolute;
+  min-width: 0;
+  box-sizing: border-box;
+  /* The menu's top light with the bead's drop, which fits the 8 px the window keeps around the menu. */
+  box-shadow: var(--ui-specular), var(--pill-drop);
+  -webkit-app-region: no-drag;
+}
+
+.pill-page .pill-menu-heading {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  box-sizing: border-box;
+  height: 26px;
+  padding-top: 0;
+  padding-bottom: 0;
+}
+
+/*
+ * Quick chat's composer: the bead grown into the bot composer, 360 px wide. The face keeps its place at rest (2 px in
+ * from the composer's edge); the field and Send follow it. Taller, the face and Send stay on the bead's line: the
+ * first one when it grows down, the last one when it grows up.
+ */
+.pill-page .pill-composer {
+  position: absolute;
+  display: flex;
+  align-items: flex-start;
+  box-sizing: border-box;
+  padding: 0 7px 0 2px;
+  border-radius: calc(var(--pill-composer-min) / 2);
+}
+
+.pill-page .pill-composer[data-align='end'] {
+  align-items: flex-end;
+}
+
+.pill-page .pill-composer[data-mirrored='true'] {
+  flex-direction: row-reverse;
+  padding: 0 2px 0 7px;
+}
+
+.pill-page .pill-composer-face {
+  position: relative;
+  display: block;
+  flex: none;
+  margin: calc((var(--pill-composer-min) - var(--pill-bead)) / 2) 0;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  cursor: pointer;
+}
+
+/* Keyboard focus is the app's focus fill, laid over the bead: the face covers the button, so a background would not show. */
+.pill-page .pill-composer-face:focus-visible {
+  outline: none;
+}
+
+.pill-page .pill-composer-face:focus-visible::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  border-radius: 50%;
+  background-image: var(--ui-focus-layer);
+  pointer-events: none;
+}
+
+/* The bot composer's field: 14.5/22 px, one line at the bead's height, then one line more per line, up to seven. */
+.pill-page .pill-composer-field {
+  flex: 1;
+  align-self: stretch;
+  min-width: 0;
+  box-sizing: border-box;
+  margin: 0;
+  padding: calc((var(--pill-composer-min) - 22px) / 2) 8px calc((var(--pill-composer-min) - 22px) / 2) 10px;
+  border: 0;
+  outline: none;
+  resize: none;
+  overflow-y: auto;
+  scrollbar-width: none;
+  background: none;
+  color: var(--text-primary);
+  font: 400 14.5px/22px var(--font-sans);
+  user-select: text;
+}
+
+.pill-page .pill-composer-field::placeholder {
+  color: var(--text-secondary);
+  opacity: 0.7;
+}
+
+/* Send: the composer's 30 px circle, lit with the accent once there is something to send. Stop takes its place while the
+   reply runs. */
+.pill-page .pill-send {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  margin: calc((var(--pill-composer-min) - 30px) / 2) 0;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: rgba(var(--accent-rgb), 0.16);
+  color: var(--accent);
+  transition: background-color var(--dur-fast, 0.12s), opacity var(--dur-fast, 0.12s);
+}
+
+.pill-page .pill-send:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.pill-page .pill-send:hover:not(:disabled) {
+  background-color: rgba(var(--accent-rgb), 0.26);
+}
+
+.pill-page .pill-send[data-ready='true'] {
+  background-image: var(--ui-sheen-accent), var(--gradient-accent);
+  color: var(--ui-on-accent);
+  box-shadow: var(--ui-specular-accent);
+}
+
+.pill-page .pill-send:focus-visible {
+  outline: none;
+  background-image: var(--ui-focus-layer);
+}
+
+/*
+ * The reply toast: the app's toast (toast.css), placed in the pill's window beside the composer or the bead instead
+ * of at the window's corner. One at a time, 360 px wide, with the pill's smaller drop so the window's edge never cuts
+ * it.
+ */
+.pill-page .pill-toaster {
+  right: auto;
+  bottom: auto;
+  z-index: 1;
+  transition: none;
+  --toast-drop: var(--pill-drop);
+  -webkit-app-region: no-drag;
+}
+
+.pill-page .pill-toast {
+  align-items: flex-start;
+  min-height: 0;
+  padding: 9px 8px 10px 14px;
+}
+
+.pill-page .pill-toast-body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+/* What was asked: one quiet line. */
+.pill-page .pill-toast-question {
+  overflow: hidden;
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  line-height: 18px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The reply at the bot chat's size. It stops at the toast's 168 px and scrolls; Open in Mousse shows all of it. */
+.pill-page .pill-toast-reply {
+  max-height: 168px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  font-size: 14px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.pill-page .pill-toast-error .ui-toast-title {
+  display: block;
+  font-size: 13px;
+  font-weight: 600;
+  white-space: normal;
+}
+
+/* A run paused at a usage limit: when it goes on, under the title. */
+.pill-page .pill-toast-paused .ui-toast-message {
+  display: block;
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  white-space: normal;
+}
+
+.pill-page .pill-toast .bot-typing-status {
+  font-size: 12.5px;
+}
+
+.pill-page .pill-ask {
+  gap: 8px;
+  margin-top: 2px;
+}
+
+/* The bot chat's ask line: the shield, then what the agent wants to do. */
+.pill-page .pill-ask-line {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  font-size: 13.5px;
+  line-height: 20px;
+  overflow-wrap: anywhere;
+}
+
+.pill-page .pill-ask-line > svg {
+  flex: none;
+  margin-top: 3px;
+  color: var(--text-secondary);
+}
+
+.pill-page .pill-toast-tools {
+  margin-bottom: -4px;
+}
+
+.pill-page .pill-toast-open {
+  margin-left: auto;
+}
+
+/*
+ * Voice chat's bar: the composer's shape, one line high. Where the field was, the wave and the words as they are heard
+ * (or what voice chat is doing); then Mute, End and Send now, which is Stop the voice while the reply is spoken.
+ */
+.pill-page .pill-voice {
+  align-items: center;
+}
+
+.pill-page .pill-voice-live {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding: 0 8px 0 10px;
+}
+
+.pill-page .pill-voice[data-mirrored='true'] .pill-voice-live {
+  padding: 0 10px 0 8px;
+}
+
+/* The microphone's wave in the text colour; the read-aloud wave in the accent while the reply is spoken. */
+.pill-page .pill-voice-wave {
+  flex: none;
+  width: 56px;
+  color: var(--text-secondary);
+}
+
+.pill-page .pill-voice[data-voice-state='hearing'] .pill-voice-wave {
+  color: var(--text-primary);
+}
+
+.pill-page .pill-voice-speaking-wave {
+  justify-content: center;
+  color: var(--accent);
+}
+
+.pill-page .pill-voice-words {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-primary);
+  font: 400 14.5px/22px var(--font-sans);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pill-page .pill-voice-words[data-tone='state'] {
+  color: var(--text-secondary);
+}
+
+.pill-page .pill-voice-words[data-tone='error'] {
+  color: var(--danger);
+  font-size: 13px;
+}
+
+.pill-page .pill-voice[data-mirrored='true'] .pill-button {
+  margin-left: 0;
+  margin-right: 2px;
+}
+
+.pill-page .pill-voice .pill-send {
+  margin: 0 0 0 2px;
+}
+
+.pill-page .pill-voice[data-mirrored='true'] .pill-send {
+  margin: 0 2px 0 0;
+}
+
+/* Muted: the soft "on" fill. */
+.pill-page .pill-voice-mute[aria-pressed='true'] {
+  background: var(--ui-hover);
+  color: var(--text-primary);
+}
+
+.pill-page .pill-voice .pill-button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+/*
+ * Dictation's recorder: the composer's shape, one line high, as voice chat's bar is. Where the field was, the
+ * composer's recorder (its still red dot, the time and the wave), or what dictation is doing; then Cancel and Done,
+ * the composer's filled circle with its check.
+ */
+.pill-page .pill-dictation {
+  align-items: center;
+}
+
+.pill-page .pill-dictation-live {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding: 0 8px 0 12px;
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+
+.pill-page .pill-dictation[data-mirrored='true'] .pill-dictation-live {
+  padding: 0 12px 0 8px;
+}
+
+.pill-page .pill-dictation-wave {
+  flex: 1;
+  min-width: 0;
+  color: var(--text-primary);
+}
+
+.pill-page .pill-dictation-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pill-page .pill-dictation[data-mirrored='true'] .pill-button {
+  margin-left: 0;
+  margin-right: 2px;
+}
+
+.pill-page .pill-dictation .pill-button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.pill-page .pill-dictation .pill-dictation-done {
+  margin: 0 0 0 2px;
+  background: var(--text-primary);
+  color: var(--ui-raised, var(--surface-strong));
+}
+
+.pill-page .pill-dictation[data-mirrored='true'] .pill-dictation-done {
+  margin: 0 2px 0 0;
+}
+
+.pill-page .pill-dictation .pill-dictation-done:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--text-primary) 86%, transparent);
+}
+
+.pill-page .pill-dictation .pill-dictation-done:disabled {
+  background: color-mix(in srgb, var(--text-primary) 10%, transparent);
+  color: var(--text-secondary);
+}
+
+/* How dictation ended: one line, its tools (Copy, Undo) at its end. */
+.pill-page .pill-dictation-result {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 22px;
+}
+
+.pill-page .pill-dictation-result .ui-toast-title {
+  flex: 1;
+  min-width: 0;
+}
+
+.pill-page .pill-dictation-tools {
+  margin: 0;
+}
+
+/* Why the text was copied and not typed, under the title. */
+.pill-page .pill-dictation-toast .pill-toast-error .ui-toast-message {
+  display: block;
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  white-space: normal;
+}
+
+/* The composer's recorder dot, which never pulses (the wave shows the microphone is live), and its time. */
+.pill-page .pill-dictation-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--danger);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--danger) 18%, transparent);
+}
+
+.pill-page .pill-dictation-time {
+  flex: none;
+  min-width: 30px;
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+}
+
+/*
+ * Meeting notes' start card: the menu surface beside the bead, 300 px wide. Its title, the sources it records (the
+ * shared switch for computer audio), where speech goes, the line to tell the others, then Cancel and Start recording,
+ * the card's one accent action.
+ */
+.pill-page .pill-meeting-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 12px 10px;
+  user-select: text;
+}
+
+.pill-page .pill-meeting-card-title {
+  font: 600 13.5px/18px var(--font-sans);
+}
+
+.pill-page .pill-meeting-card-sources {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.pill-page .pill-meeting-card-source {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 28px;
+  color: var(--text-primary);
+}
+
+.pill-page .pill-meeting-card-source > svg {
+  flex: none;
+  align-self: flex-start;
+  margin-top: 7px;
+  color: var(--text-secondary);
+}
+
+.pill-page .pill-meeting-card-source-name {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  padding: 5px 0;
+}
+
+/* Computer audio that cannot be captured here: dimmed, with why and what is recorded instead. */
+.pill-page .pill-meeting-card-source[data-unavailable='true'] .pill-meeting-card-source-name {
+  color: var(--text-secondary);
+}
+
+.pill-page .pill-meeting-card-note {
+  font-size: 12.5px;
+  line-height: 1.35;
+}
+
+.pill-page .pill-meeting-card-line {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  line-height: 1.4;
+}
+
+/* Speech sent to a provider: the warning tone names it before Start (rule 13). */
+.pill-page .pill-meeting-card-line[data-tone='provider'] {
+  color: var(--warning);
+}
+
+.pill-page .pill-meeting-card-error {
+  margin: 0;
+  color: var(--danger);
+  font-size: 12.5px;
+  line-height: 1.4;
+}
+
+.pill-page .pill-meeting-card-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.pill-page .pill-meeting-start:not(:disabled) {
+  border-color: transparent;
+  background-image: var(--ui-sheen-accent), var(--gradient-accent);
+  color: var(--ui-on-accent);
+  box-shadow: var(--ui-specular-accent);
+}
+
+/*
+ * The recording bar: the composer's shape, one line high, as voice chat's bar is. The composer's recording dot (it
+ * never pulses), the time and what it is doing; then Pause or Resume, and Stop. Paused, the dot turns grey.
+ */
+.pill-page .pill-meeting {
+  align-items: center;
+}
+
+.pill-page .pill-meeting-live {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 0 8px 0 12px;
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+
+.pill-page .pill-meeting[data-mirrored='true'] .pill-meeting-live {
+  padding: 0 12px 0 8px;
+}
+
+.pill-page .pill-meeting-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--danger);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--danger) 18%, transparent);
+}
+
+.pill-page .pill-meeting-dot[data-paused='true'] {
+  background: var(--text-secondary);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--text-secondary) 18%, transparent);
+}
+
+.pill-page .pill-meeting-time,
+.pill-page .pill-meeting-percent {
+  flex: none;
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+}
+
+.pill-page .pill-meeting-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* After Stop: the share transcribed, as a small ring in the accent. */
+.pill-page .pill-meeting-ring {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  transform: rotate(-90deg);
+}
+
+.pill-page .pill-meeting-ring circle {
+  fill: none;
+  stroke-width: 2.5;
+}
+
+.pill-page .pill-meeting-ring-track {
+  stroke: color-mix(in srgb, var(--text-secondary) 25%, transparent);
+}
+
+.pill-page .pill-meeting-ring-fill {
+  stroke: var(--accent);
+  stroke-linecap: round;
+}
+
+.pill-page .pill-meeting[data-mirrored='true'] .pill-button {
+  margin-left: 0;
+  margin-right: 2px;
+}
+
+.pill-page .pill-meeting .pill-button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+/* Stop: the composer's 30 px circle with a filled square, in the recording's red. */
+.pill-page .pill-meeting .pill-meeting-stop {
+  margin: 0 0 0 2px;
+  background: color-mix(in srgb, var(--danger) 16%, transparent);
+  color: var(--danger);
+}
+
+.pill-page .pill-meeting[data-mirrored='true'] .pill-meeting-stop {
+  margin: 0 2px 0 0;
+}
+
+.pill-page .pill-meeting .pill-meeting-stop:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--danger) 26%, transparent);
+}
+
+.pill-page .pill-meeting-stop-square {
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+  background: currentColor;
+}
+
+/* "Notes ready": the title and Open in Mousse on one line. */
+.pill-page .pill-meeting-notice-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 22px;
+}
+
+.pill-page .pill-meeting-notice-row .ui-toast-title {
+  flex: 1;
+  min-width: 0;
+}
+
+.pill-page .pill-meeting-notice .pill-toast-error .ui-toast-message {
+  display: block;
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  white-space: normal;
+}

@@ -3,6 +3,7 @@ import { visibleThreads } from '../../shared/threadLineage'
 import { isThreadStarted } from '../../shared/threadTitle'
 import type { Project, Thread, ThreadSearchResult } from '../../shared/types'
 import { nextPaletteIndex } from '../hooks/useMenuKeyboard'
+import { answeredAsLine } from '../lib/answeredAs'
 import { UNKNOWN_COMPUTER_NAME } from '../lib/computers'
 import { groupProjects } from '../lib/projectGroups'
 import { foldText, rankItems } from './paletteRank'
@@ -87,7 +88,7 @@ function searchableThreads(threads: readonly Thread[]): Thread[] {
 
 /** Threads the sidebar lists outside Archived. */
 function listedThreads(threads: readonly Thread[]): Thread[] {
-  return searchableThreads(threads).filter((thread) => !thread.settledAt)
+  return searchableThreads(threads).filter((thread) => !thread.archivedAt)
 }
 
 const byNewest = (a: Thread, b: Thread): number => (a.updatedAt < b.updatedAt ? 1 : a.updatedAt > b.updatedAt ? -1 : 0)
@@ -177,11 +178,11 @@ export function buildPaletteGroups({
   for (const chat of chats) if (chat.threadId) places.set(chat.threadId, { kind: 'chat', id: chat.id, title: chat.name, detail: chat.kind === 'group' ? 'Group' : 'Chat' })
   const notChats = (pool: readonly Thread[]) => pool.filter((thread) => !places.has(thread.id))
   const listed = notChats(listedThreads(threads))
-  const archivedIds = new Set(threads.filter((thread) => thread.settledAt).map((thread) => thread.id))
+  const archivedIds = new Set(threads.filter((thread) => thread.archivedAt).map((thread) => thread.id))
   const { groups: projectGroups, groupOf } = groupProjects(projects)
   const groupById = new Map(projectGroups.map((group) => [group.id, group]))
   const computerName = (node: string): string => computers?.[node]?.name ?? UNKNOWN_COMPUTER_NAME
-  // The bot that started it, where it is, and (outside the Archived group) that it is archived.
+  // The bot that started it (or "Quick chat with <bot>"), where it is, and (outside the Archived group) that it is archived.
   const where = (bot: string | undefined, projectName: string | undefined, node: string | undefined, archived = false): string | undefined =>
     [bot, projectName, node ? computerName(node) : undefined, archived ? 'Archived' : undefined].filter(Boolean).join(' · ') || undefined
   const threadItem = (thread: Thread, inArchived = false): Extract<PaletteItem, { kind: 'thread' }> => {
@@ -191,7 +192,7 @@ export function buildPaletteGroups({
       key: `thread:${thread.id}`,
       id: thread.id,
       title: thread.name,
-      detail: where(thread.startedByBot?.name, group?.project.name, thread.node, Boolean(thread.settledAt) && !inArchived)
+      detail: where(thread.answeredAs ? answeredAsLine(thread.answeredAs) : thread.startedByBot?.name, group?.project.name, thread.node, Boolean(thread.archivedAt) && !inArchived)
     }
   }
 
@@ -215,7 +216,7 @@ export function buildPaletteGroups({
   const open = rankThreads(listed)
   const yours = open.filter((thread) => !thread.startedByBot).map((thread) => threadItem(thread))
   const byBots = open.filter((thread) => thread.startedByBot).map((thread) => threadItem(thread))
-  const archived = rankThreads(notChats(searchableThreads(threads)).filter((thread) => thread.settledAt)).map((thread) => threadItem(thread, true))
+  const archived = rankThreads(notChats(searchableThreads(threads)).filter((thread) => thread.archivedAt)).map((thread) => threadItem(thread, true))
   const titled = new Set([...yours, ...byBots, ...archived].map((row) => row.id))
 
   const botRows = rankItems(text, bots.map((bot) => ({ bot, title: bot.name, terms: [bot.description, bot.last?.text ?? ''] }))).map(

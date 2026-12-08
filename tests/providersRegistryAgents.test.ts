@@ -6,7 +6,7 @@ import type { RegistryAgentView } from '../src/shared/harness/types'
 import { addChoices } from '../src/renderer/components/providers/AddProviderDialog'
 import type { InstanceActions } from '../src/renderer/components/providers/CliSections'
 import { AgentEditor } from '../src/renderer/components/providers/ProviderEditor'
-import { RegistryAgentRows, RegistryConfirmStep, RemoveProviderDialog } from '../src/renderer/components/providers/RegistryAgents'
+import { RegistryAgentRows, RegistryConfirmStep } from '../src/renderer/components/providers/RegistryAgents'
 import {
   UNVERIFIED_NOTE,
   checksumLabel,
@@ -123,7 +123,6 @@ describe('registry list and confirm panel', () => {
   it('lists name, version, licence, distribution and checksum; an unsupported agent is disabled with its reason', () => {
     const html = renderToStaticMarkup(createElement(RegistryAgentRows, {
       agents: [agent(), agent({ id: 'py', name: 'Py Agent', distribution: 'uvx', checksum: 'none', unsupported: 'Python (uvx) agents are not supported yet.' })],
-      iconId: 'acp',
       selectedId: null,
       disabled: false,
       onSelect: () => undefined
@@ -134,7 +133,6 @@ describe('registry list and confirm panel', () => {
     expect(html).toContain('Python (uvx) · No registry checksum')
     expect(html).toMatch(/<button[^>]*disabled=""[^>]*>(?:(?!<\/button>).)*Py Agent/)
     expect(html).toContain('Python (uvx) agents are not supported yet.')
-    expect(html).not.toMatch(/<img/)
   })
 
   const confirm = (view: RegistryAgentView) =>
@@ -204,10 +202,4 @@ describe('registry entry editor', () => {
     expect(buttons(html)).toContain('Reinstall')
   })
 
-  it('asks on remove whether to delete the downloaded files, unticked by default', () => {
-    const html = renderToStaticMarkup(createElement(RemoveProviderDialog, { snapshot: entry, bytes: 136_500_000, onRemove: noop, onClose: () => undefined }))
-    expect(html).toContain('Delete downloaded files (137 MB)')
-    expect(html).toMatch(/<input type="checkbox"\/>/)
-    expect(buttons(html)).toEqual(expect.arrayContaining(['Cancel', 'Remove']))
-  })
 })

@@ -7,15 +7,20 @@ import { useActiveFileWorkspace } from '../hooks/useActiveFileWorkspace'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { MainView } from '../../shared/types'
-import { BrowserTab, ChevronLeft, FileText, FolderOpen, GitCompare, GitPullRequest, Globe, MessagesSquare, Plus, Terminal, X } from '../lib/icons'
+import { BrowserTab, ChevronLeft, FileText, FolderOpen, GitCompare, GitPullRequest, Globe, MessagesSquare, Plus, RowSubagent, Terminal, X } from '../lib/icons'
 import { sideChatTitle, useOpenSideChat, useSideChatsStore } from '../stores/sideChatsStore'
-import { useAppStore } from '../stores/appStore'
+import { useShownBotThread } from '../lib/botThread'
+import { useOpenSubagent } from '../stores/sideThreadStore'
+import { closeSubagentSideTab } from '../lib/sideThreadActions'
+import { documentTabsForThread, shownDocumentTab, useAppStore } from '../stores/appStore'
 import { confirmNavigation } from '../services/navigationGuards'
-import { surfaceTabItems, type SurfaceTabItem } from '../lib/surfaces'
+import { surfaceTabItems, tabDevices, type SurfaceTabItem } from '../lib/surfaces'
+import { closeAttachedTerminal, terminalRoute } from '../lib/localTabs'
 import { focusInitialMenuItem, useMenuKeyboard } from '../hooks/useMenuKeyboard'
 import { terminalLocations } from '../lib/folderLabel'
 import { UNKNOWN_COMPUTER_NAME, useComputers } from '../lib/computers'
 import { SurfaceChoiceList } from './OpenSurfaceMenu'
+import { useThreadBrowserStore } from '../stores/threadBrowserStore'
 
 const TAB_ICONS = {
   browser: Globe,
@@ -24,24 +29,28 @@ const TAB_ICONS = {
   git: GitCompare,
   pullRequest: GitPullRequest,
   sideChats: MessagesSquare,
-  documents: FileText
+  documents: FileText,
+  subagent: RowSubagent
 } as const
 
 export function MainViewTabs() {
   const mainView = useAppStore((state) => state.mainView)
-  const setMainView = useAppStore((state) => state.setMainView)
+  const profileId = useAppStore((state) => state.profileId)
   const activeThreadId = useAppStore((state) => state.activeThreadId)
   const opened = useAppStore((state) => state.openedSurfaceKinds)
   const terminals = useAppStore((state) => state.projectTerminalTabs)
   const threads = useAppStore((state) => state.threads)
   const browsers = useAppStore((state) => state.browserTabs)
   const documentTabs = useAppStore((state) => state.documentTabs)
-  const documentsTabVisible = useAppStore((state) => state.documentsTabVisible)
-  const documents = documentsTabVisible ? documentTabs : []
+  const documents = documentTabsForThread(documentTabs, activeThreadId)
   const activeTerminalId = useAppStore((state) => state.activeProjectTerminalTabByThread[state.activeThreadId ?? '__standalone__'])
   const activeBrowserId = useAppStore((state) => state.browserActiveTabByThread[state.activeThreadId ?? '__standalone__'])
-  const activeDocumentId = useAppStore((state) => state.activeDocumentTabId)
+  // The thread agent's browser shows over the Browser view's tabs: none of the person's own tabs is the one on screen.
+  const agentView = useThreadBrowserStore((state) => activeThreadId !== null && state.pane === activeThreadId && Boolean(state.views[activeThreadId]))
+  const activeDocumentId = useAppStore((state) => shownDocumentTab(state)?.id)
   const openSideChat = useOpenSideChat(activeThreadId)
+  const openSubagent = useOpenSubagent(activeThreadId)
+  const subagentOnly = useShownBotThread() !== null
   const [menuOpen, setMenuOpen] = useState(false)
   const [menuPosition, setMenuPosition] = useState({ top: 0, left: 0 })
   const addRef = useRef<HTMLDivElement>(null)
@@ -59,12 +68,16 @@ export function MainViewTabs() {
   const visibleBrowsers = browsers.filter(
     (tab) => tab.ownerThreadId === activeThreadId || tab.ownerThreadId === null
   )
-  // A terminal runs on its thread's computer; its folder is the one the app started it in.
+  // A terminal runs on its thread's computer, unless it was opened as this computer's; its folder is the one the app
+  // started it in.
   const terminalNodes = visibleTerminals.map((tab) => ({
     tab,
-    node: tab.ownerThreadId ? threads.find((thread) => thread.id === tab.ownerThreadId)?.node : undefined
+    node: tab.ownerThreadId && !tab.local ? threads.find((thread) => thread.id === tab.ownerThreadId)?.node : undefined
   }))
-  const { byNode } = useComputers(terminalNodes.some((entry) => entry.node))
+  const threadNode = activeThreadId ? threads.find((thread) => thread.id === activeThreadId)?.node : undefined
+  const { byNode } = useComputers(Boolean(threadNode) || terminalNodes.some((entry) => entry.node))
+  const threadComputer = threadNode ? byNode[threadNode]?.name ?? UNKNOWN_COMPUTER_NAME : undefined
+  const devices = tabDevices({ threadId: activeThreadId, threadComputer, terminals: visibleTerminals, browsers: visibleBrowsers })
   const { scope, workspace } = useActiveFileWorkspace()
   const dirtyPaths = useFileTabStatus((s) => s.dirtyPaths[scope])
   const items = surfaceTabItems({
@@ -74,21 +87,23 @@ export function MainViewTabs() {
     browsers: visibleBrowsers,
     documents,
     ...(openSideChat ? { openSideChat: sideChatTitle(openSideChat) } : {}),
+    ...(openSubagent ? { openSubagent: { id: openSubagent.id, title: openSubagent.title } } : {}),
+    ...(devices ? { devices } : {}),
     terminalLocations: terminalLocations(terminalNodes.map(({ tab, node }) => ({
       id: tab.id,
       cwd: tab.cwd,
       node,
       computerName: node ? byNode[node]?.name ?? UNKNOWN_COMPUTER_NAME : undefined
     })))
-  })
+  }).filter((item) => !subagentOnly || item.view === 'subagent')
   const visibleViews = items.map((item) => item.view).join(',')
 
   useEffect(() => {
-    if (!visibleViews) return
+    if (!visibleViews || subagentOnly) return
     const views = visibleViews.split(',')
     if (views.includes(mainView)) return
-    setMainView(views[0] as SurfaceTabItem['view'])
-  }, [visibleViews, mainView, setMainView])
+    useAppStore.setState({ mainView: views[0] as SurfaceTabItem['view'] })
+  }, [visibleViews, mainView, subagentOnly])
 
   useEffect(() => {
     if (!menuOpen) return
@@ -121,7 +136,9 @@ export function MainViewTabs() {
     // Leaving the current view may discard an unsaved agent draft.
     if (item.view !== useAppStore.getState().mainView && !await confirmNavigation()) return
     const store = useAppStore.getState()
-    store.setMainView(item.view)
+    if (store.activeThreadId !== activeThreadId || store.profileId !== profileId) return
+    if (item.view === 'subagent') useAppStore.setState({ mainView: item.view })
+    else store.setMainView(item.view)
     store.setMainAreaOpen(true)
     if (item.view === 'files') {
       const files = useFileWorkspaceStore.getState()
@@ -132,6 +149,8 @@ export function MainViewTabs() {
       store.setActiveProjectTerminalTab(store.activeThreadId, item.resourceId)
     }
     if (item.view === 'browser' && item.resourceId) {
+      // Any tab, the one last shown too, comes out from under the agent's browser.
+      if (activeThreadId && useThreadBrowserStore.getState().pane === activeThreadId) useThreadBrowserStore.getState().closePane(activeThreadId)
       store.setActiveBrowserTab(store.activeThreadId, item.resourceId)
     }
     if (item.view === 'documents' && item.resourceId) {
@@ -143,14 +162,22 @@ export function MainViewTabs() {
     const store = useAppStore.getState()
     // Closing the last tab closes the panel with it.
     const last = items.length === 1
-    const closePanelIfLast = () => { if (last) useAppStore.getState().setMainAreaOpen(false) }
+    const closePanelIfLast = () => {
+      const current = useAppStore.getState()
+      if (last && current.activeThreadId === activeThreadId && current.profileId === profileId) current.setMainAreaOpen(false)
+    }
     if (item.view === 'files' && item.resourceId) {
       void closeFileTab(scope, item.resourceId).then((closed) => { if (closed) closePanelIfLast() })
       return
     }
     if (item.view === 'terminal' && item.resourceId) {
       const tab = store.projectTerminalTabs.find((entry) => entry.id === item.resourceId)
-      if (tab?.ptyId) void window.mousse.pty.kill(tab.ptyId, tab.ownerThreadId ?? undefined).catch(() => {})
+      // A terminal this window found running on the thread's computer is only let go of here: it keeps running there,
+      // and this computer stops reading it.
+      if (tab?.attached && tab.ptyId && tab.ownerThreadId) {
+        closeAttachedTerminal(tab.ownerThreadId, tab.ptyId)
+        void window.mousse.pty.detach(tab.ptyId, terminalRoute(tab)).catch(() => {})
+      } else if (tab?.ptyId) void window.mousse.pty.kill(tab.ptyId, terminalRoute(tab)).catch(() => {})
       store.closeProjectTerminalTab(item.resourceId)
       const remaining = store.projectTerminalTabs.filter(
         (tab) => tab.id !== item.resourceId && (tab.ownerThreadId === store.activeThreadId || tab.ownerThreadId === null)
@@ -173,6 +200,10 @@ export function MainViewTabs() {
       closePanelIfLast()
       return
     }
+    if (item.view === 'subagent') {
+      if (activeThreadId) closeSubagentSideTab(activeThreadId)
+      return
+    }
     store.closeSurfaceKind(item.view)
     closePanelIfLast()
   }
@@ -180,7 +211,7 @@ export function MainViewTabs() {
   const active = (item: SurfaceTabItem) => {
     if (item.view !== mainView) return false
     if (item.view === 'terminal') return item.resourceId === activeTerminalId || (!activeTerminalId && item === items.find((entry) => entry.view === 'terminal'))
-    if (item.view === 'browser') return item.resourceId === activeBrowserId || (!activeBrowserId && item === items.find((entry) => entry.view === 'browser'))
+    if (item.view === 'browser') return !agentView && (item.resourceId === activeBrowserId || (!activeBrowserId && item === items.find((entry) => entry.view === 'browser')))
     if (item.view === 'files') return (item.resourceId ?? null) === (workspace?.activePath ?? null)
     if (item.view === 'documents') return item.resourceId === activeDocumentId
     return true
@@ -205,7 +236,7 @@ export function MainViewTabs() {
         return (
           <div
             key={item.key}
-            className={`main-view-tab${selected ? ' active' : ''}${item.back ? ' is-side-chat' : ''}${item.view === 'browser' ? ' is-browser' : ''}`}
+            className={`main-view-tab${selected ? ' active' : ''}${item.back || item.view === 'subagent' ? ' is-side-chat' : ''}${item.view === 'browser' ? ' is-browser' : ''}`}
             onKeyDown={(event) => {
               if (item.view === 'files' && item.resourceId && event.key === 'Delete') {
                 event.preventDefault()
@@ -250,7 +281,7 @@ export function MainViewTabs() {
           </div>
         )
       })}
-      <div className="main-view-tab-add-wrap" ref={addRef}>
+      {!subagentOnly && <div className="main-view-tab-add-wrap" ref={addRef}>
         <button
           ref={addButtonRef}
           type="button"
@@ -273,11 +304,11 @@ export function MainViewTabs() {
         {menuOpen && createPortal(
           <div ref={menuRef} className="surface-menu-popover" role="menu" aria-label="Add panel"
             style={{ position: 'fixed', ...menuPosition }} onKeyDown={onMenuKeyDown}>
-            <SurfaceChoiceList menu openViews={openViews} onFocusOpen={focusOpen} onPick={() => setMenuOpen(false)} />
+            <SurfaceChoiceList menu openViews={openViews} threadComputer={threadComputer} onFocusOpen={focusOpen} onPick={() => setMenuOpen(false)} />
           </div>,
           document.body
         )}
-      </div>
+      </div>}
     </nav>
     </div>
   )

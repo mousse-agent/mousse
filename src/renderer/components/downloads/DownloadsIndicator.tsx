@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
-import { ArrowUp, Check, CircleAlert, CircleCheck, Copy, Download, Info, Loader2, Mic, RotateCcw, Settings, VolumeHigh, X, type LucideIcon } from '../../lib/icons'
+import { useEffect, useId, useRef, useState, type ReactNode, type RefObject } from 'react'
+import { ArrowUp, Check, CircleAlert, CircleCheck, Copy, Download, Info, Laptop, Loader2, Mic, RotateCcw, Server, Settings, VolumeHigh, X, type LucideIcon } from '../../lib/icons'
 import { FloatingPortal, useFloatingPosition, type FloatingPlacement } from '../../lib/floatingLayer'
 import { ProviderIcon } from '../../lib/providerIcons'
 import { turnable } from '../../lib/turning'
@@ -16,8 +16,12 @@ import {
   type DownloadsSummary
 } from '../../stores/downloadsStore'
 import { updateActions, useUpdateStore } from '../../stores/updateStore'
-import { InstallConfirm, ReleaseNotes } from '../updates/InstallConfirm'
+import { offersEverywhere, SELF_NODE, type RolloutRow } from '../../../shared/updateRollout'
+import { canRetryRow, readRollout, rolloutActions, rowName, rowReason, rowStatus, rowTone, useRolloutStore } from '../../lib/updateRollout'
+import type { ComputerUpdateRow } from '../../lib/updateEverywhere'
+import { InstallConfirm, ReleaseNotes, RolloutConfirm, restartToUpdate, useComputerUpdateRows } from '../updates/InstallConfirm'
 import { formatVersion, iconIdOf } from '../providers/providerView'
+import { ModalClose } from '../ui/Modal'
 import '../../styles/downloads.css'
 
 /**
@@ -66,8 +70,11 @@ export function DownloadsIndicator({ variant }: { variant: DownloadsIndicatorVar
   useEffect(() => subscribeToDownloads(), [])
   const entries = useDownloadsStore((s) => s.entries)
   const version = useUpdateStore((s) => s.availableVersion)
+  // The version Update everywhere brings every computer to: the one offered here, or this computer's own.
+  const target = useUpdateStore((s) => s.availableVersion ?? s.currentVersion)
   const [open, setOpen] = useState(false)
   const [confirming, setConfirming] = useState(false)
+  const [everywhere, setEverywhere] = useState<string | null>(null)
   const buttonRef = useRef<HTMLButtonElement>(null)
   const summary = summarizeDownloads(entries)
 
@@ -75,6 +82,8 @@ export function DownloadsIndicator({ variant }: { variant: DownloadsIndicatorVar
     setOpen(next)
     downloadsActions.setPinned(next)
   }
+  // Always the list: with other computers paired, it says how each one gets the version or why it can't.
+  const press = (): void => toggle(!open)
   // An open popover holds finished entries; release them if this indicator goes away.
   const openRef = useRef(open)
   openRef.current = open
@@ -97,7 +106,7 @@ export function DownloadsIndicator({ variant }: { variant: DownloadsIndicatorVar
           title={label}
           aria-haspopup="dialog"
           aria-expanded={open}
-          onClick={() => toggle(!open)}
+          onClick={press}
         >
           {rail ? (
             <>
@@ -122,31 +131,46 @@ export function DownloadsIndicator({ variant }: { variant: DownloadsIndicatorVar
           anchorRef={buttonRef}
           placement={rail ? 'right-end' : 'above-start'}
           entries={entries}
+          target={target}
           onClose={(refocus) => {
             toggle(false)
             if (refocus) buttonRef.current?.focus()
           }}
           onInstall={() => {
             toggle(false)
-            setConfirming(true)
+            void restartToUpdate(() => setConfirming(true))
+          }}
+          onEverywhere={() => {
+            toggle(false)
+            setEverywhere(target)
           }}
         />
       )}
       <InstallConfirm open={confirming} version={version ?? ''} onClose={() => setConfirming(false)} />
+      {everywhere && <RolloutConfirm version={everywhere} onClose={() => setEverywhere(null)} />}
     </>
   )
 }
 
-function DownloadsPopover({ anchorRef, placement, entries, onClose, onInstall }: {
+function DownloadsPopover({ anchorRef, placement, entries, target, onClose, onInstall, onEverywhere }: {
   anchorRef: RefObject<HTMLButtonElement | null>
   placement: FloatingPlacement
   entries: DownloadEntry[]
+  target: string
   onClose: (refocus: boolean) => void
   onInstall: () => void
+  onEverywhere: () => void
 }) {
   const contentRef = useRef<HTMLDivElement>(null)
   const [notesOpen, setNotesOpen] = useState(false)
-  const style = useFloatingPosition({ open: true, anchorRef, contentRef, placement, deps: [entries.length, notesOpen] })
+  const plan = useRolloutStore((s) => (s.planFor === target ? s.plan : undefined))
+  const computers = useComputerUpdateRows(target)
+  const style = useFloatingPosition({ open: true, anchorRef, contentRef, placement, deps: [entries.length, notesOpen, plan?.length, computers.length] })
+  // Which computers Update everywhere would reach, asked when the list opens with other computers paired.
+  const others = computers.length > 1 || entries.some((entry) => entry.kind === 'computers' || entry.kind === 'rollout')
+  useEffect(() => {
+    if (others && target) void readRollout(target)
+  }, [others, target])
 
   useEffect(() => {
     const dismiss = (event: PointerEvent): void => {
@@ -169,15 +193,21 @@ function DownloadsPopover({ anchorRef, placement, entries, onClose, onInstall }:
 
   return (
     <FloatingPortal>
-      <div ref={contentRef} className="downloads-popover" role="dialog" aria-label="Downloads" style={style}>
+      {/* With other computers listed it is the update dialog, on the shared modal surface (modal-surface.css). */}
+      <div ref={contentRef} className={`downloads-popover${computers.length > 1 ? ' computers ui-modal-surface' : ''}`} role="dialog" aria-label="Downloads" style={style}>
         <DownloadsList
           entries={entries}
+          target={target}
+          plan={plan}
+          computers={computers}
+          onEverywhere={onEverywhere}
+          onHide={() => onClose(true)}
           notesOpen={notesOpen}
           onToggleNotes={() => setNotesOpen((value) => !value)}
           onInstall={onInstall}
-          onOpen={() => {
+          onOpen={(section) => {
             onClose(false)
-            openSettingsSection('speech')
+            openSettingsSection(section)
           }}
         />
       </div>
@@ -185,24 +215,72 @@ function DownloadsPopover({ anchorRef, placement, entries, onClose, onInstall }:
   )
 }
 
-/** The popover's rows: one per download, the update first. */
-export function DownloadsList({ entries, notesOpen, onToggleNotes, onInstall, onOpen }: {
+export function DownloadsList({ entries, target, plan, computers, notesOpen, onToggleNotes, onInstall, onOpen, onEverywhere, onHide }: {
   entries: readonly DownloadEntry[]
+  /** The version Update everywhere would bring computers to. */
+  target?: string
+  /** The computers Update everywhere would update, when read. */
+  plan?: readonly RolloutRow[]
+  /** This computer and each paired one (`computerUpdateRows`). */
+  computers?: readonly ComputerUpdateRow[]
   notesOpen: boolean
   onToggleNotes: () => void
   onInstall: () => void
-  onOpen: () => void
+  /** Opens the Settings section an entry belongs to (`speech` for a model). */
+  onOpen: (section: 'speech') => void
+  onEverywhere?: () => void
+  /** Closes the list after its computers were hidden until a newer version. */
+  onHide?: () => void
 }) {
-  if (entries.length === 0) return <p className="downloads-empty">No downloads</p>
-  // "Update all": the app's download (its restart stays separate) and every agent Mousse can update.
-  const updates = updatableAgents(entries).length + (entries.some((entry) => entry.kind === 'update' && entry.phase === 'available') ? 1 : 0)
+  const rolloutItem = entries.find((entry) => entry.kind === 'rollout')
+  // An active rollout, or a done one for this target, stands for the computers while it shows.
+  const rollout = Boolean(rolloutItem && (rolloutItem.rollout?.step !== 'done' || !target || rolloutItem.rollout.version === target))
+  const own = entries.find((entry) => entry.kind === 'update')
+  const notApplied = useUpdateStore((s) => Boolean(s.notAppliedVersion && s.notAppliedVersion === s.availableVersion))
+  const section = !rollout && Boolean(computers && computers.length > 1)
+  const offline = section ? computers?.filter((row) => row.node !== SELF_NODE && row.state === 'blocked' && row.how === 'Offline') : undefined
+  if (entries.length === 0 && !section) return <p className="downloads-empty">No downloads</p>
+  const updates = updatableAgents(entries).length + (own?.phase === 'available' ? 1 : 0)
+  const everywhere = Boolean(onEverywhere) && !rollout && offersEverywhere(plan)
+  const behind = entries.find((entry) => entry.kind === 'computers')
+  const releaseAction = section && !notApplied && (
+    own?.phase === 'available'
+      ? <IconAction label="Download update" accent onClick={() => void updateActions.download()}><Download size={14} /></IconAction>
+      : own?.phase === 'ready' && !own.error
+        ? <button type="button" className="downloads-btn" onClick={onInstall}>Restart to update</button>
+        : undefined
+  )
+  const rest = entries.filter((entry) => entry.kind !== 'computers' && (entry.kind !== 'rollout' || rollout) && !(releaseAction && entry === own))
   return (
     <>
-      <ul className="downloads-list">
-        {entries.map((entry) => (
-          <DownloadRow key={entry.id} entry={entry} notesOpen={notesOpen} onToggleNotes={onToggleNotes} onInstall={onInstall} onOpen={onOpen} />
-        ))}
-      </ul>
+      {section && (
+        <>
+          <UpdateRelease
+            target={target}
+            notesOpen={notesOpen}
+            onToggleNotes={onToggleNotes}
+            action={releaseAction}
+            close={behind && <ModalClose label="Hide until a newer version" onClose={() => {
+              downloadsActions.dismiss(behind.id)
+              onHide?.()
+            }} />}
+          />
+          {offline && offline.length > 0 && <OfflineComputers rows={offline} />}
+          {everywhere && (
+            <div className="downloads-everywhere-row">
+              <button type="button" className="downloads-btn primary downloads-everywhere" onClick={onEverywhere}>Update everywhere…</button>
+            </div>
+          )}
+        </>
+      )}
+      {rest.length > 0 && (
+        <ul className="downloads-list">
+          {rest.map((entry) => entry.kind === 'rollout'
+            ? <RolloutRows key={entry.id} entry={entry} />
+            : <DownloadRow key={entry.id} entry={entry} releaseAbove={section} notesOpen={notesOpen} onToggleNotes={onToggleNotes} onInstall={onInstall} onOpen={onOpen} />
+          )}
+        </ul>
+      )}
       {updates > 1 && (
         <div className="downloads-footer">
           {updatableAgents(entries).length > 0 && <span className="downloads-footer-note">Agents update for new runs</span>}
@@ -213,8 +291,8 @@ export function DownloadsList({ entries, notesOpen, onToggleNotes, onInstall, on
   )
 }
 
-const KIND_ICON: Record<DownloadKind, LucideIcon> = { update: ArrowUp, 'dictation-model': Mic, 'voice-model': VolumeHigh, agent: Download }
-const KIND_LABEL: Record<DownloadKind, string> = { update: 'App update', 'dictation-model': 'Dictation model', 'voice-model': 'Read-aloud voice', agent: 'Coding agent' }
+const KIND_ICON: Record<DownloadKind, LucideIcon> = { update: ArrowUp, 'dictation-model': Mic, 'voice-model': VolumeHigh, agent: Download, computers: Laptop, rollout: Laptop }
+const KIND_LABEL: Record<DownloadKind, string> = { update: 'App update', 'dictation-model': 'Dictation model', 'voice-model': 'Read-aloud voice', agent: 'Coding agent', computers: 'Your other computers', rollout: 'Update everywhere' }
 
 /** "57 of 136 MB", in KB below a megabyte. */
 export function formatDownloadBytes(received: number, total: number): string {
@@ -236,9 +314,16 @@ export function versionChange(entry: Pick<DownloadEntry, 'fromVersion' | 'toVers
  */
 export function shortUpdateError(message: string): string {
   const output = message.replace(/^[^\n]*? failed \(exit [^)]*\):\s*/, '')
-  const lines = output.split(/\r?\n|(?= npm (?:ERR!|error) )/).map((part) => part.replace(/^\s*npm (?:ERR!|error)\s*/i, '').trim()).filter(Boolean)
-  // npm leads with bare fields ("code ECONNRESET"); the sentence after says more.
-  const line = lines.find((part) => !/^(code|errno|syscall)\s/.test(part)) ?? lines[0] ?? message
+  // A terminal-style installer (OpenCode's) leads each line with a status mark: "x  ", "•  ", "│  ".
+  const all = output.split(/\r?\n|(?= npm (?:ERR!|error) )/).map((part) => part.replace(/^\s*npm (?:ERR!|error)\s*/i, '').replace(/^\s*(?:[^\p{L}\p{N}\s]|x|T)\s{2,}/u, '').trim()).filter(Boolean)
+  // Output kept from its end starts mid-line ("…ages"): that piece says nothing.
+  const lines = all.filter((part, index) => index > 0 || !part.startsWith('…') || all.length === 1)
+  // npm leads with bare fields ("code ECONNRESET"), WinGet with its progress: the first line that
+  // reports a failure says more, else the first that is not such a field. "Upgrade failed" alone
+  // only repeats the row's own words: it shows only when no other line reports the failure.
+  const failures = lines.filter((part) => /\b(error|denied|failed|cannot|can't|could not|unable)\b/i.test(part) && !/:$/.test(part) && !/^(code|errno|syscall)\s/.test(part))
+  const failure = failures.find((part) => !/^(?:upgrade|update|install)\s+failed\.?$/i.test(part)) ?? failures[0]
+  const line = failure ?? lines.find((part) => !/^(code|errno|syscall)\s/.test(part)) ?? lines[0] ?? message
   return line.length > 90 ? `${line.slice(0, 89)}…` : line
 }
 
@@ -290,12 +375,39 @@ function CommandLine({ command }: { command: string }) {
   )
 }
 
-function DownloadRow({ entry, notesOpen, onToggleNotes, onInstall, onOpen }: {
+/**
+ * The version the computers update to, once, above them, with what it brings: the newest release's first items, the
+ * rest on request. Only an update offered here has notes. `close` sits in the header's top-right corner, as a dialog's.
+ */
+function UpdateRelease({ target, notesOpen, onToggleNotes, action, close }: { target?: string; notesOpen: boolean; onToggleNotes: () => void; action?: ReactNode; close?: ReactNode }) {
+  const offered = useUpdateStore((s) => Boolean(s.availableVersion))
+  const notes = useUpdateStore((s) => s.releaseNotes)
+  const omitted = useUpdateStore((s) => s.omittedReleaseCount)
+  const version = formatVersion(target)
+  return (
+    <section className="downloads-release" aria-label="Update">
+      {(version || action || close) && (
+        <header className="modal-header downloads-release-header">
+          {version && <h3 className="downloads-release-name">Mousse {version}</h3>}
+          {action}
+          {close}
+        </header>
+      )}
+      {offered && <ReleaseNotes state={{ releaseNotes: notes, omittedReleaseCount: omitted }} clip={RELEASE_CLIP} expanded={notesOpen} onToggle={onToggleNotes} />}
+    </section>
+  )
+}
+
+/** How many changes the list shows before "Show N more". */
+const RELEASE_CLIP = 4
+
+function DownloadRow({ entry, releaseAbove, notesOpen, onToggleNotes, onInstall, onOpen }: {
   entry: DownloadEntry
+  releaseAbove: boolean
   notesOpen: boolean
   onToggleNotes: () => void
   onInstall: () => void
-  onOpen: () => void
+  onOpen: (section: 'speech') => void
 }) {
   const update = entry.kind === 'update'
   const notApplied = useUpdateStore((s) => Boolean(update && s.notAppliedVersion && s.notAppliedVersion === s.availableVersion))
@@ -334,7 +446,7 @@ function DownloadRow({ entry, notesOpen, onToggleNotes, onInstall, onOpen }: {
   const actions: ReactNode[] = []
   if (update) {
     const hasNotes = Boolean(notes?.some((group) => group.items.length > 0))
-    if (hasNotes && entry.phase !== 'installing') {
+    if (hasNotes && !releaseAbove && entry.phase !== 'installing') {
       actions.push(
         <button key="notes" type="button" className={`downloads-icon-btn${notesOpen ? ' pressed' : ''}`}
           title="What's changed" aria-label="What's changed" aria-expanded={notesOpen} onClick={onToggleNotes}>
@@ -359,7 +471,7 @@ function DownloadRow({ entry, notesOpen, onToggleNotes, onInstall, onOpen }: {
     actions.push(<IconAction key="retry" label="Try again" onClick={() => downloadsActions.retry(entry)}><RotateCcw size={14} /></IconAction>)
     actions.push(<IconAction key="dismiss" label="Dismiss" onClick={() => downloadsActions.dismiss(entry.id)}><X size={14} /></IconAction>)
   } else if (entry.phase === 'done' && !offer) {
-    actions.push(<IconAction key="open" label="Open Speech settings" onClick={onOpen}><Settings size={14} /></IconAction>)
+    actions.push(<IconAction key="open" label="Open Speech settings" onClick={() => onOpen('speech')}><Settings size={14} /></IconAction>)
   } else if (entry.phase === 'cancelled') {
     actions.push(<IconAction key="again" label="Download again" onClick={() => downloadsActions.retry(entry)}><Download size={14} /></IconAction>)
   }
@@ -373,13 +485,110 @@ function DownloadRow({ entry, notesOpen, onToggleNotes, onInstall, onOpen }: {
           <span title={bad ? entry.error : undefined} className={`downloads-row-detail${bad ? ' downloads-bad' : ''}`} role={bad ? 'alert' : undefined}>
             {downloadDetail(entry, notApplied)}
           </span>
-          {offer?.untested && entry.phase === 'available' && <span className="downloads-row-note">Not yet tested with Mousse</span>}
           {offer?.manual && entry.phase === 'available' && <span className="downloads-row-note">Update manually</span>}
         </span>
         {actions.length > 0 && <span className="downloads-row-actions">{actions}</span>}
       </div>
       {offer?.manual && offer.command && entry.phase === 'available' && <CommandLine command={offer.command} />}
-      {update && notesOpen && notes && <ReleaseNotes state={{ releaseNotes: notes, omittedReleaseCount: omitted }} />}
+      {update && !releaseAbove && notesOpen && notes && <ReleaseNotes state={{ releaseNotes: notes, omittedReleaseCount: omitted }} />}
+    </li>
+  )
+}
+
+function OfflineComputers({ rows }: { rows: readonly ComputerUpdateRow[] }) {
+  const tooltipId = useId()
+  const anchorRef = useRef<HTMLDivElement>(null)
+  const contentRef = useRef<HTMLDivElement>(null)
+  const [hovered, setHovered] = useState(false)
+  const [focused, setFocused] = useState(false)
+  const [dismissed, setDismissed] = useState(false)
+  const open = !dismissed && (hovered || focused)
+  const names = rows.map((row) => row.name).join(', ')
+  const style = useFloatingPosition({ open, anchorRef, contentRef, placement: 'above-start', gap: 0, deps: [names] })
+
+  useEffect(() => {
+    if (!open) return
+    const dismiss = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return
+      event.preventDefault()
+      event.stopPropagation()
+      setDismissed(true)
+    }
+    window.addEventListener('keydown', dismiss, true)
+    return () => window.removeEventListener('keydown', dismiss, true)
+  }, [open])
+
+  return (
+    <div
+      ref={anchorRef}
+      className="downloads-offline"
+      tabIndex={0}
+      aria-describedby={open ? tooltipId : undefined}
+      onMouseEnter={() => { setHovered(true); setDismissed(false) }}
+      onMouseLeave={() => setHovered(false)}
+      onFocus={() => { setFocused(true); setDismissed(false) }}
+      onBlur={() => setFocused(false)}
+    >
+      <span className="downloads-offline-label">
+        <span className="downloads-offline-icon" aria-hidden="true"><Server size={14} /></span>
+        Offline
+      </span>
+      <span className="downloads-offline-names">{names}</span>
+      {open && (
+        <FloatingPortal>
+          <div ref={contentRef} id={tooltipId} role="tooltip" className="app-tooltip downloads-offline-tooltip" style={style}
+            onPointerDown={(event) => event.stopPropagation()}>
+            <strong>These devices have to be updated manually as they are offline</strong>
+            <ul>{rows.map((row) => <li key={row.node}>{row.name}</li>)}</ul>
+          </div>
+        </FloatingPortal>
+      )}
+    </div>
+  )
+}
+
+/** Update everywhere under way or finished: one compact row per computer, with retry on a failed one, until dismissed. */
+function RolloutRows({ entry }: { entry: DownloadEntry }) {
+  const rollout = entry.rollout!
+  const error = useRolloutStore((s) => s.error)
+  const active = entry.phase === 'downloading' || entry.phase === 'installing'
+  // Cancel stops the computers that have not started installing; nothing can be cancelled once this one restarts.
+  const cancellable = rollout.step === 'preparing' || rollout.step === 'installing'
+  return (
+    <li className="downloads-row-item">
+      <div className="downloads-row" data-phase={entry.phase}>
+        <span className="downloads-row-glyph">
+          {active ? <Loader2 size={15} strokeWidth={1.8} className="spin" aria-hidden="true" />
+            : entry.phase === 'failed' ? <CircleAlert size={15} strokeWidth={1.8} className="downloads-bad" aria-hidden="true" />
+              : entry.phase === 'done' ? <Check size={15} strokeWidth={2.2} className="downloads-ok" aria-hidden="true" />
+                : <Info size={15} strokeWidth={1.8} aria-hidden="true" />}
+        </span>
+        <span className="downloads-row-text" title={`Update everywhere to ${formatVersion(rollout.version)}`}>
+          <span className="downloads-row-name">{entry.label}</span>
+          <span className={`downloads-row-detail${error ? ' downloads-bad' : ''}`} title={error}>{error ?? formatVersion(rollout.version)}</span>
+        </span>
+        <span className="downloads-row-actions">
+          {cancellable && <IconAction label="Cancel" onClick={() => void rolloutActions.cancel()}><X size={14} /></IconAction>}
+          {!active && <IconAction label="Dismiss" onClick={() => downloadsActions.dismiss(entry.id)}><X size={14} /></IconAction>}
+        </span>
+      </div>
+      <ul className="downloads-rollout" aria-label="Computers">
+        {rollout.rows.map((row) => {
+          const tone = rowTone(row)
+          const reason = rowReason(row)
+          const detail = [row.from ? `${formatVersion(row.from)} → ${formatVersion(rollout.version)}` : undefined, row.error].filter(Boolean).join(' · ')
+          return (
+            <li key={row.node} className="downloads-rollout-row" data-tone={tone} title={detail || undefined}>
+              <span className="downloads-rollout-name">{rowName(row)}</span>
+              <span className="downloads-rollout-status">{rowStatus(row)}</span>
+              {canRetryRow(row) && rollout.confirmedAt
+                ? <IconAction label={`Try ${rowName(row)} again`} onClick={() => void rolloutActions.retry(row.node)}><RotateCcw size={13} /></IconAction>
+                : <span className="downloads-rollout-spacer" aria-hidden="true" />}
+              {reason && <span className="downloads-rollout-reason">{reason}</span>}
+            </li>
+          )
+        })}
+      </ul>
     </li>
   )
 }

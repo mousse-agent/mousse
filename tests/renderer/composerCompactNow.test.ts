@@ -303,6 +303,14 @@ describe('Compact now that fails, or that cannot run now', () => {
     expect(host.textContent).not.toContain('Error invoking remote method')
   })
 
+  it('offers to update a computer too old to compact, by the failure the window got', async () => {
+    const t = await mount()
+    await t.compactNow()
+    await t.fail({ name: 'AppError', code: 'computer_outdated', message: 'Update Mousse on Laptop to do this.', details: { node: 'node-laptop', name: 'Laptop' } } as never)
+    expect(host.textContent).toContain('Update Mousse on Laptop to do this.')
+    expect(host.textContent).toContain('Update Laptop…')
+  })
+
   it('says nothing more when the compaction started and failed: its row in the conversation says why', async () => {
     const t = await mount()
     await t.compactNow()

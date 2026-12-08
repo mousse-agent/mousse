@@ -1,6 +1,8 @@
 import type { BotReachPort } from '../../protocol/botReachPort'
-import { botDeviceAllowed, HIDDEN_BOT_NAME, type BotDeviceAccess } from '../../../shared/bots/personal/deviceAccess'
+import { botDeviceAllowed, HIDDEN_BOT_NAME, type StoredBotDeviceAccess } from '../../../shared/bots/personal/deviceAccess'
 import type { NodeDelegation, NodeId, Roster } from '../../../shared/net'
+import { isBotLevel, type BotLevel } from '../../../shared/net/local'
+import type { PermissionMode } from '../../../shared/permissionMode'
 import type { NetIdentityService } from '../../net/identity/NetIdentityService'
 import type { BotDeviceAccessStore } from '../../bots/definitions/BotDeviceAccessStore'
 
@@ -11,6 +13,30 @@ import type { BotDeviceAccessStore } from '../../bots/definitions/BotDeviceAcces
 export function accountDevices(
   identity: Pick<NetIdentityService, 'self' | 'pinnedRootKey' | 'roster' | 'verifySigned'>
 ): NodeId[] | undefined {
+  return accountDelegations(identity)?.map((node) => node.subject)
+}
+
+/**
+ * The phones among `accountDevices`: only those the authority recorded as phones (`NetService.recordedNodeKind`: its
+ * own record on the authority, what the authority last told this computer on the others). A device with no kind known
+ * is not taken as a phone, even without "Works on threads": a computer whose grant was taken away looks the same.
+ */
+export function accountPhones(
+  identity: Pick<NetIdentityService, 'self' | 'pinnedRootKey' | 'roster' | 'verifySigned'>,
+  kind: (node: NodeId) => 'computer' | 'phone' | undefined
+): NodeId[] | undefined {
+  try {
+    return accountDelegations(identity)
+      ?.filter((node) => kind(node.subject) === 'phone')
+      .map((node) => node.subject)
+  } catch {
+    return undefined
+  }
+}
+
+function accountDelegations(
+  identity: Pick<NetIdentityService, 'self' | 'pinnedRootKey' | 'roster' | 'verifySigned'>
+): NodeDelegation[] | undefined {
   try {
     const self = identity.self()
     const root = self && identity.pinnedRootKey(self.user)
@@ -23,23 +49,43 @@ export function accountDevices(
       const old = current.get(node.subject)
       if (!old || node.keyEpoch > old.keyEpoch || (node.keyEpoch === old.keyEpoch && node.issuedAt > old.issuedAt)) current.set(node.subject, node)
     }
-    return [...current.values()]
-      .filter((node) => node.subject !== self.node && !roster.revoked.some((row) => row.subject === node.subject && row.throughKeyEpoch >= node.keyEpoch))
-      .map((node) => node.subject)
+    return [...current.values()].filter(
+      (node) => node.subject !== self.node && !roster.revoked.some((row) => row.subject === node.subject && row.throughKeyEpoch >= node.keyEpoch)
+    )
   } catch {
     return undefined
   }
 }
 
 /**
- * The one test of which device reaches which bot here. `access` is the bot's Devices choice (About), `deviceOn` the
- * device's switch for bots (Settings, Devices), `devices` the account's other devices that may read this computer's
+ * `BotReachPort.turnLimit`: the most device `node` may run a bot turn of `botId` in here now, or null once it may not
+ * reach that bot at all: blocked here, gone from the account (`present`, when it can be read), or left out by its bot
+ * level or the bot's Devices (`canReach`).
+ */
+export function botTurnLimit(gate: {
+  blocked(node: string): boolean
+  present(): readonly string[] | undefined
+  canReach(botId: string, node: string): boolean
+  limit(node: string): PermissionMode
+}): (botId: string, node: string) => PermissionMode | null {
+  return (botId, node) => {
+    if (gate.blocked(node)) return null
+    const present = gate.present()
+    if (present && !present.includes(node)) return null
+    if (!gate.canReach(botId, node)) return null
+    return gate.limit(node)
+  }
+}
+
+/**
+ * The one test of which device reaches which bot here. `access` is the bot's Devices choice (About), `level` the
+ * device's bot level (Settings, Devices), `devices` the account's other devices that may read this computer's
  * streams (not blocked here). The device list is read again after any of `changes` fires.
  */
 export function createBotReach(options: {
-  access(botId: string): BotDeviceAccess
-  choices(): { others: BotDeviceAccess; bots: BotDeviceAccess[] }
-  deviceOn(node: string): boolean
+  access(botId: string): StoredBotDeviceAccess
+  choices(): { others: StoredBotDeviceAccess; bots: StoredBotDeviceAccess[] }
+  level(node: string): BotLevel
   devices(): readonly string[] | undefined
   changes: Array<(listener: () => void) => () => void>
 }): Omit<BotReachPort, 'devices'> & { close(): void } {
@@ -60,14 +106,16 @@ export function createBotReach(options: {
     }
   }
   const offs = options.changes.map((subscribe) => subscribe(changed))
-  const deviceOn = (node: string): boolean => {
+  const level = (node: string): BotLevel => {
     try {
-      return options.deviceOn(node)
+      const read = options.level(node)
+      return isBotLevel(read) ? read : 'off'
     } catch {
-      return false
+      return 'off'
     }
   }
-  const access = (botId: string): BotDeviceAccess => {
+  const deviceOn = (node: string): boolean => level(node) !== 'off'
+  const access = (botId: string): StoredBotDeviceAccess => {
     try {
       return options.access(botId)
     } catch {
@@ -81,18 +129,18 @@ export function createBotReach(options: {
   }
   /** Whether no stored choice holds a bot from `node` (from every device, without one): then nothing needs looking at. */
   const noneHeld = (node?: string): boolean => {
-    let choices: { others: BotDeviceAccess; bots: BotDeviceAccess[] }
+    let choices: { others: StoredBotDeviceAccess; bots: StoredBotDeviceAccess[] }
     try {
       choices = options.choices()
     } catch {
       return false
     }
-    const allows = (choice: BotDeviceAccess): boolean => (node === undefined ? choice.mode === 'all' : botDeviceAllowed(choice, node))
+    const allows = (choice: StoredBotDeviceAccess): boolean => (node === undefined ? choice.mode === 'all' : botDeviceAllowed(choice, node))
     return allows(choices.others) && choices.bots.every(allows)
   }
   return {
     canReach,
-    deviceOn,
+    level,
     everyone,
     hiddenFor: (reader) => {
       if (reader !== undefined) {
@@ -122,11 +170,11 @@ export function createBotReach(options: {
  */
 export function keepMakerInReach(
   store: Pick<BotDeviceAccessStore, 'saved' | 'set'>,
-  reach: Pick<BotReachPort, 'canReach' | 'deviceOn'>,
+  reach: Pick<BotReachPort, 'canReach' | 'level'>,
   changed?: (botId: string) => void
 ): (botId: string, node: string) => void {
   return (botId, node) => {
-    if (store.saved(botId) || reach.canReach(botId, node) || !reach.deviceOn(node)) return
+    if (store.saved(botId) || reach.canReach(botId, node) || reach.level(node) === 'off') return
     store.set(botId, { mode: 'chosen', nodes: [node] })
     changed?.(botId)
   }
@@ -140,11 +188,11 @@ const SKIPPED = new Set(['messages', 'content', 'text', 'images', 'scrollback'])
 /**
  * A thread one of the owner's bots started names the bot (`Thread.startedByBot`, and its launcher, the bot's chat thread,
  * `createdByThreadId`). Where `hidden` says the reader may not see that bot, the thread says "a bot" instead, with no
- * bot id and no launcher, so the app shows "Started by a bot". Everything else is left as it is; a value with nothing to
- * change is returned as it was.
+ * bot id and no launcher, so the app shows "Started by a bot". A bot of another computer (`startedByBot.node`) is always
+ * "a bot": this computer cannot tell which devices may see it (its own computer names it again, `MergedLists.withBot`).
+ * Everything else is left as it is; a value with nothing to change is returned as it was.
  */
-export function withHiddenBots<T>(value: T, hidden: ((botId: string) => boolean) | undefined): T {
-  if (!hidden) return value
+export function withHiddenBots<T>(value: T, hidden: ((botId: string) => boolean) | undefined, omitAnsweredAs = false): T {
   const walk = (item: Json, depth: number): Json => {
     if (depth > 32 || item === null || typeof item !== 'object') return item
     if (Array.isArray(item)) {
@@ -157,13 +205,22 @@ export function withHiddenBots<T>(value: T, hidden: ((botId: string) => boolean)
     }
     const record = item as Record<string, Json>
     let copy: Record<string, Json> | undefined
-    const started = record.startedByBot as { botId?: unknown } | undefined
-    if (started && typeof started === 'object' && typeof started.botId === 'string' && started.botId !== '' && hidden(started.botId)) {
+    const started = record.startedByBot as { botId?: unknown; node?: unknown } | undefined
+    if (started && typeof started === 'object' && typeof started.botId === 'string' && started.botId !== '' && (started.node !== undefined || hidden?.(started.botId))) {
       const { createdByThreadId: _launcher, ...rest } = record
       copy = { ...rest, startedByBot: { botId: '', name: HIDDEN_BOT_NAME } }
     }
+    const answer = record.answeredAs as { botId?: unknown } | undefined
+    if (answer && typeof answer.botId === 'string' && (omitAnsweredAs || hidden?.(answer.botId))) {
+      copy ??= { ...record }
+      delete copy.answeredAs
+    }
+    if (Object.hasOwn(record, 'answeredAsJournaled')) {
+      copy ??= { ...record }
+      delete copy.answeredAsJournaled
+    }
     for (const [key, entry] of Object.entries(record)) {
-      if (SKIPPED.has(key) || key === 'startedByBot') continue
+      if (SKIPPED.has(key) || key === 'startedByBot' || key === 'answeredAs') continue
       const next = walk(entry, depth + 1)
       if (next !== entry) (copy ??= { ...record })[key] = next
     }

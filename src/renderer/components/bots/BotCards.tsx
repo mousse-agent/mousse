@@ -5,7 +5,9 @@ import type { BotChecklistCard, BotChecklistState, BotChatGalleryCard, BotFactsC
 import { BotLink, KeyValueRows } from './BotFiles'
 import { BotReplyMedia } from './BotReplyMedia'
 import type { ReplyImage } from './botReplyImages'
-import { BotAutomationRow, BotWatcherRow } from './BotStartedCards'
+import { BotAutomationRow } from './BotStartedCards'
+import { BotOfferRow } from './BotOfferCard'
+import { BotSandboxCardRow } from './BotSandboxSettings'
 
 /**
  * The cards on a bot's message (`show_card`, issue #1123), each drawn from the app's own components: the bot sends text
@@ -68,30 +70,39 @@ function ProgressCard({ card }: { card: BotProgressCard }) {
 }
 
 function GalleryCard({ card }: { card: BotChatGalleryCard }) {
-  const images: ReplyImage[] = card.files.map((file) => ({ key: file.path, path: file.path, name: file.caption ?? file.name }))
+  // A picture of a bot of another computer is known by its place there (`remote`) until its copy here is read.
+  const images: ReplyImage[] = card.files.map((file) => ({ key: file.remote ?? file.path, path: file.path, name: file.caption ?? file.name, ...(file.remote ? { place: file.remote } : {}) }))
   return <section className="bot-card bot-gallery" aria-label={card.title ?? 'Pictures'}>
     {card.title && <p className="bot-card-title">{card.title}</p>}
     <BotReplyMedia images={images} />
   </section>
 }
 
-/** A message's cards, in the order the bot made them; an automation it created as its own row (`BotAutomationRow`). */
-export function BotCards({ cards, botId }: { cards: readonly BotChatCard[]; botId?: string }) {
-  if (!cards.length) return null
+/**
+ * A message's cards, in the order the bot made them; an automation it created as its own row (`BotAutomationRow`), and an
+ * offered message with its Send where it is for this computer (`BotOfferRow`; `messageId` and `seq` name its row, `at`
+ * when it was made, `remote` a bot of another computer).
+ */
+export function BotCards({ cards, botId, messageId, seq, at, remote = false }: { cards: readonly BotChatCard[]; botId?: string; messageId?: string; seq?: number; at?: string; remote?: boolean }) {
+  if (!cards.some((card) => card.type !== 'watcher')) return null
   return <div className="bot-cards">
     {cards.map((card, index) => {
       if (card.type === 'automation') return botId ? <BotAutomationRow key={index} botId={botId} card={card} /> : null
-      if (card.type === 'watcher') return botId ? <BotWatcherRow key={index} botId={botId} card={card} /> : null
       if (card.type === 'facts') return <FactsCard key={index} card={card} />
       if (card.type === 'checklist') return <ChecklistCard key={index} card={card} />
       if (card.type === 'progress') return <ProgressCard key={index} card={card} />
       if (card.type === 'gallery') return <GalleryCard key={index} card={card} />
+      if (card.type === 'sandbox') return botId ? <BotSandboxCardRow key={index} botId={botId} card={card} {...(messageId !== undefined ? { cardKey: `${messageId}#${index}` } : {})} /> : null
+      if (card.type === 'offer') return botId ? <BotOfferRow key={index} card={card} botId={botId} remote={remote} {...(messageId !== undefined ? { messageId } : {})} {...(seq !== undefined ? { seq } : {})} {...(at !== undefined ? { at } : {})} /> : null
       return null
     })}
   </div>
 }
 
-/** The paths a message's galleries show, which its own picture strip leaves to them. */
+/**
+ * The files a message's galleries show, which its own picture strip leaves to them: each by its path, or a bot of
+ * another computer's by its place there (`remote`).
+ */
 export function galleryPaths(cards: readonly BotChatCard[] | undefined): ReadonlySet<string> {
-  return new Set((cards ?? []).flatMap((card) => (card.type === 'gallery' ? card.files.map((file) => file.path) : [])))
+  return new Set((cards ?? []).flatMap((card) => (card.type === 'gallery' ? card.files.map((file) => file.remote ?? file.path) : [])))
 }

@@ -1,5 +1,8 @@
 import { getDefaultSettings } from '../../../src/shared/settings'
 import type { WarmStartView } from '../../../src/shared/warmStart'
+import { flushSync } from 'react-dom'
+import { applyChatWidth } from '../../../src/renderer/lib/chatWidth'
+import { setAnimationSpeed } from '../../../src/renderer/lib/motion'
 
 // The real window's code (main.tsx, App, the warm chat and the real chat) with the bridge stubbed: the warm start is
 // handed over synchronously, and the service answers only when the test says so (`qa.bind()`).
@@ -108,10 +111,42 @@ function sample() {
 }
 requestAnimationFrame(sample)
 
+function columnWidths() {
+  const chat = document.querySelector('.sidebar [data-mousse="chat"]')!
+  return {
+    transcript: chat.querySelector('.an-message-list > div')!.getBoundingClientRect().width,
+    composer: chat.querySelector('.chat-input-area')!.getBoundingClientRect().width
+  }
+}
+
 ;(window as any).qa = {
   bind: () => bind(),
   live: () => Boolean(document.querySelector('[data-mousse="chat"]:not([data-warm-start]) .an-message-list [data-turn-key]')),
   warm: () => Boolean(document.querySelector('[data-warm-start] .an-message-list [data-turn-key]')),
-  stop: () => { sampling = false; return { frames, errors } }
+  stop: () => { sampling = false; return { frames, errors } },
+  openSubagent: async () => {
+    const { openSubagentThread } = await import('../../../src/renderer/lib/sideThreadActions')
+    applyChatWidth('full')
+    await openSubagentThread('t-child')
+  },
+  closeSubagent: () => {
+    setAnimationSpeed('normal')
+    const before = columnWidths()
+    const close = document.querySelector<HTMLButtonElement>('button[aria-label="Close Subagent"]')!
+    const panel = close.closest<HTMLElement>('main')!
+    flushSync(() => close.click())
+    getComputedStyle(panel).marginRight
+    const slide = panel.getAnimations().find(animation => animation instanceof CSSTransition && animation.transitionProperty === 'margin-right')
+    if (!slide) throw new Error('Closing the tab did not start the panel slide')
+    slide.pause()
+    const duration = Number(slide.effect!.getComputedTiming().duration)
+    const during = [0.25, 0.5, 0.75, 0.99].map(progress => {
+      slide.currentTime = duration * progress
+      return columnWidths()
+    })
+    slide.finish()
+    return { before, during }
+  },
+  columnWidths
 }
 void import('../../../src/renderer/main')

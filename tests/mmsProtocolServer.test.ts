@@ -14,6 +14,7 @@ import { MMS_PROTOCOL_MAX_COMPLETED_REQUEST_IDS, MMS_PROTOCOL_MAX_COMPLETED_RESP
 import { ROUTED_METHODS } from '../src/shared/bridge/routed'
 import { parseEnvelope, asChatMode, asChatImages, asStringArray } from '../src/mms/protocol/validators'
 import { scriptTurns } from './net/bridge/hub/fixture'
+import { qualifyId } from '../src/shared/threadRef'
 
 /** Turns run on a scripted pi adapter that answers with `chatImpl` (or a short default reply). */
 function mockLlm(mms: MousseMainService, chatImpl?: () => Promise<string>): void {
@@ -51,6 +52,37 @@ describe('MmsProtocolServer + LocalMmsClient', () => {
     await mms.stop()
     rmSync(home, { recursive: true, force: true })
     delete process.env.MOUSSE_HOME
+  })
+
+  it.each([
+    ['pill recorder', { recorder: true }],
+    ['local client without a recorder flag', {}]
+  ])('publishes meeting state when a %s starts and disconnects', async (_name, options) => {
+    const client = new LocalMmsClient({ homeDir: home, ownerToken, endpoint, clientType: 'gui' })
+    const recorder = new LocalMmsClient({ homeDir: home, ownerToken, endpoint, clientType: 'gui' })
+    try {
+      await client.connect()
+      await recorder.connect()
+      const changes: unknown[] = []
+      client.onEvent(event => {
+        if (event.type === 'meetings.activeChanged' && event.profileId === mms.profileId) changes.push(event.data)
+      })
+      await client.subscribe(0)
+      await client.request('settings.set', { partial: { pill: { enabled: true } } })
+      const { id } = await recorder.request<{ id: string }>('meetings.start', { sources: ['microphone'], ...options })
+      await vi.waitFor(() => expect(changes).toEqual([{ active: true }]))
+      await expect(client.request('meetings.active')).resolves.toEqual({ active: true })
+
+      await recorder.close()
+      await vi.waitFor(() => expect(changes).toEqual([{ active: true }, { active: false }]))
+      await expect(client.request('meetings.active')).resolves.toEqual({ active: false })
+      await expect(client.request('meetings.get', { id })).resolves.toMatchObject({ state: 'interrupted' })
+      await expect(client.request('settings.set', { partial: { pill: { enabled: false } } }))
+        .resolves.toMatchObject({ settings: { pill: { enabled: false } } })
+    } finally {
+      await recorder.close()
+      await client.close()
+    }
   })
 
   it('a stop that arrives while start is still running leaves nothing listening', async () => {
@@ -432,6 +464,34 @@ describe('MmsProtocolServer + LocalMmsClient', () => {
     } finally {
       await back.close()
     }
+  })
+
+  it("sends a long thread's whole transcript as its newest page, and a turn's changed rows whole, each kept for replay", async () => {
+    const internal = server as unknown as { ringFor(profileId: string): EventSequenceRing }
+    const ring = internal.ringFor(mms.profileId)
+    const from = ring.currentSequence
+    const listsOf = (threadId: string) =>
+      ring.replayAfter(from).events.filter((event) => event.type === 'thread.messages' && event.threadId === threadId)
+    const all = Array.from({ length: 937 }, (_, index) => ({ id: `m${index}`, role: 'assistant', content: `${index}` }))
+    const ids = (event: { data: unknown } | undefined) => ((event?.data as { messages: Array<{ id: string }> }).messages).map((row) => row.id)
+
+    // An undo: the whole transcript, replacing. Windows are sent the newest 200, told where the older ones begin.
+    mms.orchestrator.emit('thread-messages', { threadId: 'long', messages: all, replace: true })
+    const [replaced] = listsOf('long')
+    expect(ids(replaced)).toEqual(all.slice(737).map((row) => row.id))
+    expect(replaced!.data).toMatchObject({ replace: true, earlier: { before: 'm737', count: 737 } })
+
+    // A turn ends: its two rows, whole, merged. They replace nothing, so the replacement before them stays for replay.
+    mms.orchestrator.emit('thread-messages', { threadId: 'long', messages: all.slice(-2), partial: true })
+    mms.orchestrator.emit('thread-messages', { threadId: 'long', messages: all.slice(-1), partial: true })
+    const lists = listsOf('long')
+    expect(lists).toHaveLength(3)
+    expect(ids(lists[1])).toEqual(['m935', 'm936'])
+    expect(lists[1]!.data).toEqual({ messages: all.slice(-2), partial: true })
+
+    // A short thread's whole transcript is all of it.
+    mms.orchestrator.emit('thread-messages', { threadId: 'short', messages: all.slice(0, 3) })
+    expect(listsOf('short')[0]!.data).toEqual({ messages: all.slice(0, 3) })
   })
 
   it('oversized subscribe replay requests a snapshot without closing the connection', async () => {
@@ -1048,6 +1108,47 @@ describe('MmsProtocolServer + LocalMmsClient', () => {
     } finally { await Promise.all(clients.map(c => c.close())) }
   })
 
+  it('delivers an attributed local bot reply before the window has received a bot summary', async () => {
+    const services = await mms.getProfileServices(mms.profileId)
+    const source = { botId: 'receiving-bot', botMessageActivationId: 'act_notice' }
+    const lookup = vi.spyOn(services.personalBots!, 'botMessageReplySource').mockImplementation((threadId, runId) =>
+      threadId === 'notices' && runId === 'run_notice' ? source : undefined)
+    const gui = new LocalMmsClient({ homeDir: home, ownerToken, endpoint, clientType: 'gui' })
+    try {
+      const replies: unknown[] = []
+      await gui.connect()
+      gui.onEvent((event) => { if (event.type === 'bots.reply') replies.push(event.data) })
+      await gui.subscribe(0)
+      const message = { id: 'msg', role: 'assistant', content: 'Starting my reply.', turnId: 'run_notice' }
+      services.orchestrator.emit('thread-message-updated', { threadId: 'notices', message })
+      services.orchestrator.emit('thread-message-updated', { threadId: 'notices', message: { ...message, turnId: 'run_wake' } })
+      await gui.request('capabilities')
+      expect(replies).toEqual([{ ...source, messageId: 'msg', role: 'assistant', text: 'Starting my reply.', added: false }])
+    } finally {
+      lookup.mockRestore()
+      await gui.close()
+    }
+  })
+
+  it('replays a chat with a bot of another computer to a window only, as it is delivered live', async () => {
+    const services = await mms.getProfileServices(mms.profileId)
+    const botId = qualifyId('nod_6h8qvnjq3drmygp263madh9dv7', 'bot_remote')
+    for (const type of ['bots.message', 'bots.changed', 'bots.activity'])
+      services.events.emit({ channel: 'protocol:event', data: { type, data: { botId, message: { id: 'm', text: 'away' } } } })
+    const cli = new LocalMmsClient({ homeDir: home, ownerToken, endpoint, clientType: 'cli' })
+    const gui = new LocalMmsClient({ homeDir: home, ownerToken, endpoint, clientType: 'gui' })
+    try {
+      await cli.connect()
+      await gui.connect()
+      const ofBot = (replay: Array<{ type: string; data?: unknown }>) =>
+        replay.filter((event) => (event.data as { botId?: unknown } | undefined)?.botId === botId).map((event) => event.type)
+      expect(ofBot((await cli.subscribe(0)).replay)).toEqual([])
+      expect(ofBot((await gui.subscribe(0)).replay)).toEqual(['bots.message', 'bots.changed', 'bots.activity'])
+    } finally {
+      await Promise.all([cli.close(), gui.close()])
+    }
+  })
+
   it('keeps legacy-only rows pending and consumes their receipts silently when a new window joins', async () => {
     const { botFixture, createBot } = await import('./bots/botFixture')
     const fixture = botFixture()
@@ -1228,15 +1329,15 @@ describe('MmsProtocolServer + LocalMmsClient', () => {
 
     // A change of chat mode alone leaves the message the agent's, with its limit.
     const moded = await client.request<{ item: { mode?: string; origin?: unknown; permissionMode?: string } }>('queue.edit', {
-      threadId: thread.id, itemId: a.id, mode: 'plan', expectedRevision: first.revision
+      threadId: thread.id, itemId: a.id, mode: 'build', expectedRevision: first.revision
     })
-    expect(moded.item).toMatchObject({ mode: 'plan', permissionMode: 'ask', origin: { kind: 'agent', threadId: 'other' } })
+    expect(moded.item).toMatchObject({ mode: 'build', permissionMode: 'ask', origin: { kind: 'agent', threadId: 'other' } })
     // New words from a person make it the person's message: no agent origin, but the limit it carried stays.
     const afterMode = await list()
     const edited = await client.request<{ item: { content: string; mode?: string; origin?: unknown; permissionMode?: string }; items: unknown[] }>('queue.edit', {
       threadId: thread.id, itemId: a.id, content: 'a, edited', expectedRevision: afterMode.revision
     })
-    expect(edited.item).toMatchObject({ content: 'a, edited', mode: 'plan', permissionMode: 'ask' })
+    expect(edited.item).toMatchObject({ content: 'a, edited', mode: 'build', permissionMode: 'ask' })
     expect(edited.item.origin).toBeUndefined()
     const second = await list()
     expect(second.revision).not.toBe(first.revision)

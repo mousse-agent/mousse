@@ -10,6 +10,8 @@
 //! ever needed (several hundred MB for long segments), while without it the engine returns to about the size of
 //! the model between requests.
 
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+mod glibc_compat;
 mod protocol;
 
 use std::{

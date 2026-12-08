@@ -6,6 +6,8 @@ import { ActionsSection } from './ActionsSection'
 import { DeviceSection } from './DeviceSection'
 import { GitSection } from './GitSection'
 import { LineageSection } from './LineageSection'
+import { ScheduledJobsSection } from './ScheduledJobsSection'
+import { StartedThreadsSection } from './StartedThreadsSection'
 import { TodoSection } from './TodoSection'
 import {
   sideCardFitsThreadWidth,
@@ -31,7 +33,9 @@ export function SideCardSections({ threadId, projectId }: SideCardSectionsProps)
       <TodoSection threadId={threadId} projectId={projectId} />
       <GitSection threadId={threadId} projectId={projectId} />
       <ActionsSection threadId={threadId} projectId={projectId} />
+      <ScheduledJobsSection threadId={threadId} projectId={projectId} />
       <LineageSection threadId={threadId} projectId={projectId} />
+      <StartedThreadsSection threadId={threadId} projectId={projectId} />
     </>
   )
 }
@@ -112,12 +116,16 @@ export function ThreadSideCard() {
   const columnWidth = chatColumnWidth(useChatWidth())
   const reservedWidth = !overlay && keepsRoom && threadWidth !== null ? sideCardReservedWidth(threadWidth, columnWidth) : 0
   useLayoutEffect(() => {
-    layerRef.current?.parentElement?.style.setProperty('--side-card-reserved', `${reservedWidth}px`)
-  }, [reservedWidth])
+    const pane = layerRef.current?.parentElement
+    if (!pane) return
+    pane.style.setProperty('--side-card-reserved', `${reservedWidth}px`)
+    pane.style.setProperty('--side-card-column-width', threadWidth !== null && reservedWidth > 0 ? `${threadWidth - reservedWidth}px` : '')
+  }, [reservedWidth, threadWidth])
   useLayoutEffect(() => {
     const pane = layerRef.current?.parentElement
     return () => {
       pane?.style.removeProperty('--side-card-reserved')
+      pane?.style.removeProperty('--side-card-column-width')
       pane?.removeAttribute('data-side-card-launch')
     }
   }, [])

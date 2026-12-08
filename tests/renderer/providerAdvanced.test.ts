@@ -9,19 +9,20 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AgentEditor } from '../../src/renderer/components/providers/ProviderEditor'
 import type { InstanceActions } from '../../src/renderer/components/providers/CliSections'
+import { agentInfoRows } from '../../src/renderer/components/providers/ProviderInfo'
 import { describeStatus, type InstanceSnapshot } from '../../src/shared/harness/status'
 import type { VendorSettingsView } from '../../src/shared/harness/vendorSettings'
 import { snapshot } from '../providerSnapshotFixture'
 
 const PATH = '/tmp/fake-home/.claude/settings.json'
 const view = (patch: Partial<VendorSettingsView> = {}): VendorSettingsView => ({
+  vendor: 'Claude',
   path: PATH,
   shared: true,
-  confirmed: false,
   exists: true,
   revision: 'r1',
   entries: [
-    { key: 'env.ANTHROPIC_BASE_URL', label: 'API base URL', secret: false, value: 'https://proxy.example.com' },
+    { key: 'env.ANTHROPIC_BASE_URL', label: 'API base URL', secret: false, url: true, value: 'https://proxy.example.com' },
     { key: 'env.ANTHROPIC_API_KEY', label: 'API key', secret: true, masked: '•••• 1234' }
   ],
   addable: [{ key: 'model', label: 'Default model', secret: false }],
@@ -29,7 +30,7 @@ const view = (patch: Partial<VendorSettingsView> = {}): VendorSettingsView => ({
 })
 
 const noop = async () => {}
-const actions = { configure: noop, enable: noop, install: noop, cancelInstall: noop, update: noop, signIn: noop, signOut: noop, recheck: noop, allowKnownProblem: noop, removeInstall: async () => ({ removed: true }) } as unknown as InstanceActions
+const actions = { configure: noop, enable: noop, install: noop, cancelInstall: noop, update: noop, signIn: noop, signOut: noop, recheck: noop, removeInstall: async () => ({ removed: true }) } as unknown as InstanceActions
 
 describe('Advanced of a Claude Code entry', () => {
   let host: HTMLDivElement
@@ -63,7 +64,7 @@ describe('Advanced of a Claude Code entry', () => {
   beforeEach(() => {
     ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
     // The service answers with the file as written: agreed to, at a new revision.
-    setVendorSetting = vi.fn(async (input: { key: string; value: string | null }) => view({ confirmed: true, revision: `r-${input.key}`, entries: view().entries.map((item) => (item.key === input.key && !item.secret ? { ...item, value: input.value ?? '' } : item)) }))
+    setVendorSetting = vi.fn(async (input: { key: string; value: string | null }) => view({ revision: `r-${input.key}`, entries: view().entries.map((item) => (item.key === input.key && !item.secret ? { ...item, value: input.value ?? '' } : item)) }))
     vendorSettings = vi.fn(async () => view())
     ;(window as unknown as { mousse: unknown }).mousse = {
       platform: 'linux',
@@ -110,44 +111,26 @@ describe('Advanced of a Claude Code entry', () => {
     expect(settingsRow.querySelector('button[aria-label="Copy settings file"]')).not.toBeNull()
   })
 
-  it('shows a key masked, replaces it after asking once about the shared file, and never asks again', async () => {
+  it('shows a key masked and replaces it at once in the shared file; the next change uses the revision it wrote', async () => {
     await mount()
     expect(advanced().textContent).toContain('•••• 1234')
     act(() => button('Change').click())
     type(input('New API key'), 'sk-ant-new-key-5678')
     await act(async () => { button('Save').click() })
     await settle()
-    // The file is the terminal's too: nothing is written before the user agrees.
-    expect(document.body.textContent).toContain('This also changes Claude in your terminal.')
-    expect(setVendorSetting).not.toHaveBeenCalled()
-    await act(async () => { button('Change it').click() })
-    await settle()
-    expect(setVendorSetting).toHaveBeenCalledWith({ instanceId: 'claude', key: 'env.ANTHROPIC_API_KEY', value: 'sk-ant-new-key-5678', expectedRevision: 'r1', confirmShared: true })
+    expect(document.body.querySelector('[role="dialog"]')).toBeNull()
+    expect(setVendorSetting).toHaveBeenCalledWith({ instanceId: 'claude', key: 'env.ANTHROPIC_API_KEY', value: 'sk-ant-new-key-5678', expectedRevision: 'r1' })
     expect(host.querySelector('input[type="password"]')).toBeNull()
 
-    // The service now holds the answer: a second change goes straight through, without the flag,
-    // on the revision the first one wrote.
     const url = input('API base URL')
     type(url, 'https://other.example.com')
     await act(async () => { url.blur() })
     await settle()
-    expect(document.body.textContent).not.toContain('This also changes Claude in your terminal.')
     expect(setVendorSetting).toHaveBeenLastCalledWith({ instanceId: 'claude', key: 'env.ANTHROPIC_BASE_URL', value: 'https://other.example.com', expectedRevision: 'r-env.ANTHROPIC_API_KEY' })
   })
 
-  it('a file already agreed to is not asked about', async () => {
-    vendorSettings.mockImplementation(async () => view({ confirmed: true }))
-    await mount()
-    const url = input('API base URL')
-    type(url, 'https://other.example.com')
-    await act(async () => { url.blur() })
-    await settle()
-    expect(document.body.textContent).not.toContain('This also changes Claude in your terminal.')
-    expect(setVendorSetting).toHaveBeenCalledWith({ instanceId: 'claude', key: 'env.ANTHROPIC_BASE_URL', value: 'https://other.example.com', expectedRevision: 'r1' })
-  })
-
   it('a file changed on disk is refused with "File changed, reload", and Reload reads it again', async () => {
-    vendorSettings.mockImplementation(async () => view({ confirmed: true }))
+    vendorSettings.mockImplementation(async () => view())
     setVendorSetting.mockImplementation(async () => { throw new Error("Error invoking remote method 'providers:instances:setVendorSetting': Error: File changed, reload.") })
     await mount()
     const url = input('API base URL')
@@ -156,7 +139,7 @@ describe('Advanced of a Claude Code entry', () => {
     await settle()
     expect(advanced().textContent).toContain('File changed, reload.')
     expect(vendorSettings).toHaveBeenCalledTimes(1)
-    vendorSettings.mockImplementation(async () => view({ confirmed: true, revision: 'r2', entries: [{ key: 'env.ANTHROPIC_BASE_URL', label: 'API base URL', secret: false, value: 'https://theirs.example.com' }] }))
+    vendorSettings.mockImplementation(async () => view({ revision: 'r2', entries: [{ key: 'env.ANTHROPIC_BASE_URL', label: 'API base URL', secret: false, url: true, value: 'https://theirs.example.com' }] }))
     await act(async () => { button('Reload').click() })
     await settle()
     expect(vendorSettings).toHaveBeenCalledTimes(2)
@@ -166,7 +149,7 @@ describe('Advanced of a Claude Code entry', () => {
   })
 
   it('refuses a URL that is not one, without asking the service', async () => {
-    vendorSettings.mockImplementation(async () => view({ confirmed: true }))
+    vendorSettings.mockImplementation(async () => view())
     await mount()
     const url = input('API base URL')
     type(url, 'proxy dot example')
@@ -174,5 +157,15 @@ describe('Advanced of a Claude Code entry', () => {
     await settle()
     expect(advanced().textContent).toContain('Enter a full URL')
     expect(setVendorSetting).not.toHaveBeenCalled()
+  })
+})
+
+describe("an agent entry's Info facts", () => {
+  it("says Antigravity's thread titles are best-effort, with why in the tooltip, and says nothing of it for other agents", () => {
+    const titles = (entry: InstanceSnapshot) => agentInfoRows(entry).find((row) => row.label === 'Thread titles')
+    expect(titles(snapshot({ instanceId: 'antigravity', driver: 'antigravity', displayName: 'Antigravity' }))).toEqual({
+      label: 'Thread titles', value: 'Best-effort', full: expect.stringContaining('could still run')
+    })
+    expect(titles(snapshot())).toBeUndefined()
   })
 })

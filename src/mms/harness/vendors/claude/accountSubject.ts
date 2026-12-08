@@ -85,6 +85,11 @@ const CLOUD_SIGN_IN_VARIABLES: ReadonlyArray<{ routes: readonly string[]; names:
   ]) }
 ]
 
+/** Whether `name` is one of a cloud's sign-in variables (AWS, Google, Azure) a Claude route may run on. */
+export function isClaudeCloudSignInVariable(name: string): boolean {
+  return CLOUD_SIGN_IN_VARIABLES.some(({ names }) => names instanceof RegExp ? names.test(name) : names.has(name))
+}
+
 /** Claude's own configuration families, kept as families so a new model or setting needs no Mousse update. */
 const CLAUDE_CONFIGURATION_VARIABLE = /^(ANTHROPIC_|CLAUDE_CODE_USE_|CLAUDE_.*CONFIG_DIR$|VERTEX_REGION_CLAUDE_|ENABLE_PROMPT_CACHING_)/
 const SIGN_IN_SUPPORT_VARIABLE = /^(NODE_EXTRA_CA_CERTS|SSL_CERT_FILE|(HTTPS?|ALL|NO)_PROXY|(https?|all|no)_proxy)$/
@@ -284,6 +289,29 @@ export function claudeChoosesCacheTtl(env: NodeJS.ProcessEnv, options: AccountSu
     const vars = settings.env
     return isRecord(vars) && CLAUDE_CACHE_TTL_VARIABLES.some((name) => typeof vars[name] === 'string' && (vars[name] as string).trim() !== '')
   })
+}
+
+/** A prompt cache lifetime Claude Code takes (`CLAUDE_CODE_PROMPT_CACHE_TTL`, `promptCacheTtl`). */
+export type ClaudeCacheTtl = '5m' | '1h'
+
+/**
+ * The prompt cache lifetime the user chose for Claude Code (`claudeChoosesCacheTtl`), in Claude Code's order:
+ * `CLAUDE_CODE_PROMPT_CACHE_TTL` (its environment, then the `env` of its settings), then `promptCacheTtl` (managed
+ * settings over the user's), then `ENABLE_PROMPT_CACHING_1H`. Undefined when none is set to a value it takes. A turn
+ * that loads no settings files (a bot's) carries it as a variable, so the user's choice still holds there.
+ */
+export function claudeCacheTtlChoice(env: NodeJS.ProcessEnv, options: AccountSubjectOptions = {}): ClaudeCacheTtl | undefined {
+  const ttl = (value: unknown): ClaudeCacheTtl | undefined => (value === '5m' || value === '1h' ? value : undefined)
+  const variable = ttl(claudeTurnVariable(env, 'CLAUDE_CODE_PROMPT_CACHE_TTL', options))
+  if (variable) return variable
+  const { json, home, configDir } = readClaudeSettings(env, options)
+  const managed = (options.managedFiles ?? managedSettingsPaths(options.platform ?? process.platform)).map(json)
+  const user = json(join(configDir || join(home, '.claude'), 'settings.json'))
+  for (const entry of [...managed, user]) {
+    const value = ttl(entry?.promptCacheTtl)
+    if (value) return value
+  }
+  return on(claudeTurnVariable(env, 'ENABLE_PROMPT_CACHING_1H', options)) ? '1h' : undefined
 }
 
 /**

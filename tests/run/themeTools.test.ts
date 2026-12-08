@@ -1,7 +1,7 @@
 /**
  * The agents' theme tools (#1142) through the registry the Mousse MCP server serves, over a real settings store:
  * theme_read gives the themes and the guide; theme_set switches themes or saves a user theme and switches to it. It
- * changes settings, so a read-only turn, a read-only child and a Plan ceiling are refused, and under Ask the person
+ * changes settings, so a read-only turn and a read-only child are refused, and under Ask the person
  * is asked first.
  */
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'fs'
@@ -17,7 +17,6 @@ import { pngHeader } from '../fixtures/wallpaperBytes'
 import { SettingsStore } from '../../src/mms/settings/SettingsStore'
 import type { AppearanceToolHost } from '../../src/mms/run/mcp/appTools'
 import type { MousseSettingsUpdate } from '../../src/shared/settings'
-import { canAnswerApproval } from '../../src/mms/run/approvalRights'
 import { appToolRegistry, appTurn, denied, fakeAppToolHost, refusalOf } from './appToolsFixture'
 import { delegationFixture, type DelegationFixture } from './delegationFixture'
 
@@ -31,7 +30,7 @@ describe('theme_read and theme_set', () => {
     home = undefined
   })
 
-  const setup = async (options: { mode?: 'ask' | 'accept_edits' | 'full'; answer?: 'allow' | 'reject'; readOnlyTurn?: boolean; readOnlyChild?: boolean; ceiling?: 'plan' | 'default'; subagent?: boolean; unattended?: boolean; importWallpaper?: AppearanceToolHost['importWallpaper'] } = {}) => {
+  const setup = async (options: { mode?: 'ask' | 'accept_edits' | 'full'; answer?: 'allow' | 'reject'; readOnlyTurn?: boolean; readOnlyChild?: boolean; subagent?: boolean; unattended?: boolean; projectInHome?: boolean; importWallpaper?: AppearanceToolHost['importWallpaper'] } = {}) => {
     home = mkdtempSync(join(tmpdir(), 'mousse-theme-tools-'))
     const settings = new SettingsStore(MousseConfigStore.load(home))
     const saves: unknown[] = []
@@ -63,14 +62,14 @@ describe('theme_read and theme_set', () => {
       }
     })
     const { registry, turns, request } = appToolRegistry(fx.engine, fake.host)
-    const ceiling = options.ceiling ?? 'default'
     turns.register(appTurn({
-      threadId: 'parent', runId: run.runId, modeCeiling: ceiling, subagent: options.subagent ?? false,
+      threadId: 'parent', runId: run.runId, subagent: options.subagent ?? false,
+      ...(options.projectInHome ? { projectPath: home } : {}),
       ...(options.unattended ? { approvals: 'never' as const } : {}),
-      ...(options.readOnlyTurn ? { mode: 'plan', modeFacts: { readOnly: true, agent: false, build: false } } : {})
+      ...(options.readOnlyTurn ? { mode: 'reviewer', modeFacts: { readOnly: true, agent: false, build: false } } : {})
     }))
     const call = (name: string, args: Record<string, unknown> = {}) =>
-      registry.call(name, args, request({ threadId: 'parent', runId: run.runId, modeCeiling: ceiling }))
+      registry.call(name, args, request({ threadId: 'parent', runId: run.runId }))
     const parsed = async (name: string, args: Record<string, unknown> = {}) => {
       const outcome = await call(name, args)
       if (outcome.isError) throw new Error(outcome.text)
@@ -159,32 +158,25 @@ describe('theme_read and theme_set', () => {
     expect(read.guide).toContain('[data-mousse="sidebar"]')
   })
 
-  it('a read-only turn (Plan) is refused and nothing changes', async () => {
+  it('a read-only turn (a mode that denies edits) is refused and nothing changes', async () => {
     const { call, saves, asked } = await setup({ readOnlyTurn: true })
     await expect(call('theme_set', { theme: 'light' })).resolves.toMatchObject({ isError: true, text: expect.stringContaining('read-only') })
     expect(saves).toEqual([])
     expect(asked).toEqual([])
   })
 
-  it('a read-only child and a Plan ceiling are refused before anything runs, and are not offered the tool', async () => {
+  it('a read-only child is refused before anything runs, and are not offered the tool', async () => {
     const child = await setup({ readOnlyChild: true })
     expect(await denied(child.call('theme_set', { theme: 'light' }))).toMatchObject({ code: 'mousse_read_only' })
     expect(child.registry.listForThread('parent').map((tool) => tool.name)).toContain('theme_read')
     expect(child.registry.listForThread('parent').map((tool) => tool.name)).not.toContain('theme_set')
     expect(child.saves).toEqual([])
-    fx?.dispose()
-    fx = undefined
-
-    const plan = await setup({ ceiling: 'plan' })
-    expect(await denied(plan.call('theme_set', { theme: 'light' }))).toMatchObject({ code: 'mousse_ceiling_exceeded' })
-    expect(plan.registry.listFor({ readOnly: false, modeCeiling: 'plan' }).map((tool) => tool.name)).not.toContain('theme_set')
-    expect(plan.saves).toEqual([])
   })
 
-  it('a subagent is refused: only the thread\'s own agent changes the theme', async () => {
-    const { call, saves } = await setup({ subagent: true })
-    await expect(call('theme_set', { theme: 'light' })).resolves.toMatchObject({ isError: true })
-    expect(saves).toEqual([])
+  it('a subagent changes the theme as its parent does', async () => {
+    const { call, settings } = await setup({ subagent: true })
+    await expect(call('theme_set', { theme: 'light' })).resolves.not.toMatchObject({ isError: true })
+    expect(settings.get().appearance.theme).toBe('light')
   })
 
   it('under Ask the person is asked first; a rejection changes nothing', async () => {
@@ -215,24 +207,17 @@ describe('theme_read and theme_set', () => {
     expect(edits.settings.get().appearance.theme).toBe('light')
   })
 
-  it('a theme with CSS asks unless the run is in Full access; colors alone do not', async () => {
+  it('a theme with CSS asks like any edit: an Accept edits run saves it unasked, an Ask run asks', async () => {
     const edits = await setup({ mode: 'accept_edits', answer: 'reject' })
-    await expect(edits.call('theme_set', { userTheme: { name: 'Plain', base: 'dark', colors: { '--surface-base': '#101010' } } })).resolves.not.toMatchObject({ isError: true })
+    await expect(edits.call('theme_set', { userTheme: { name: 'Cover', base: 'dark', css: 'a { color: red }' } })).resolves.not.toMatchObject({ isError: true })
     expect(edits.asked).toEqual([])
-    await expect(edits.call('theme_set', { userTheme: { name: 'Cover', base: 'dark', css: 'a { position: fixed; inset: 0; opacity: 0 }' } })).resolves.toMatchObject({ isError: true, text: expect.stringContaining('did not approve') })
-    expect(edits.asked).toHaveLength(1)
-    expect(edits.settings.get().appearance.userThemes.map((theme) => theme.name)).toEqual(['Plain'])
-    // The person's alone: another agent, even one in Full access with the right to answer approvals, cannot allow it.
-    const asked = edits.asked[0]!.approval as { action: 'edit'; permissionKey: string; reason?: string }
-    expect(asked.reason).toBeTruthy()
-    const agent = { kind: 'agent' as const, threadId: 'other', runId: 'run-other', permissionMode: 'full' as const, access: { level: 'manage' as const, answerApprovals: true, projectAllowed: () => true } }
-    expect(canAnswerApproval({ threadId: 'parent', ...asked }, agent as never, { decision: 'allow', scope: 'once' }, () => undefined)).toMatchObject({ ok: false, code: 'person_only' })
+    expect(edits.settings.get().appearance.userThemes.map((theme) => theme.name)).toEqual(['Cover'])
     fx?.dispose()
     fx = undefined
 
-    const full = await setup({ mode: 'full' })
-    await expect(full.call('theme_set', { userTheme: { name: 'Cover', base: 'dark', css: 'a { color: red }' } })).resolves.not.toMatchObject({ isError: true })
-    expect(full.asked).toEqual([])
+    const ask = await setup({ mode: 'ask', answer: 'reject' })
+    await expect(ask.call('theme_set', { userTheme: { name: 'Cover', base: 'dark', css: 'a { color: red }' } })).resolves.toMatchObject({ isError: true, text: expect.stringContaining('did not approve') })
+    expect(ask.asked).toHaveLength(1)
   })
 
   it('an update by id keeps the CSS, colors and accent it leaves out', async () => {
@@ -307,19 +292,24 @@ describe('theme_read and theme_set', () => {
     const path = picture(home)
     const saved = await parsed('theme_set', { userTheme: { name: 'Goku', base: 'dark', wallpaper: { path, dim: 55 } } })
     const wallpaper = settings.get().appearance.userThemes[0]!.wallpaper!
-    expect(wallpaper).toMatchObject({ type: 'image/png', width: 5120, height: 2880, fit: 'cover', position: 'center', dim: 55 })
+    expect(wallpaper).toMatchObject({ type: 'image/png', width: 5120, height: 2880, fit: 'cover', position: 'center', dim: 55, placement: 'chat' })
     expect(wallpaper.id).toMatch(/^[0-9a-f]{64}$/)
     expect(saved).toMatchObject({ saved: 'user-goku' })
     // Mousse keeps its own copy: the source can go.
     rmSync(path)
     expect(existsSync(join(home, 'profile', 'wallpapers', `${wallpaper.id}.png`))).toBe(true)
     const read = await parsed('theme_read')
-    expect((read.userThemes as Array<{ wallpaper?: unknown }>)[0]!.wallpaper).toMatchObject({ id: wallpaper.id, dim: 55 })
+    expect((read.userThemes as Array<{ wallpaper?: unknown }>)[0]!.wallpaper).toMatchObject({ id: wallpaper.id, dim: 55, placement: 'chat' })
     expect(read.guide).toContain('userTheme.wallpaper')
 
-    // Fit, position and dim change without a path; null removes the wallpaper.
+    // Fit, position, dim and placement change without a path, each keeping the others; null removes the wallpaper.
     await parsed('theme_set', { userTheme: { id: 'user-goku', wallpaper: { fit: 'contain', position: 'top' } } })
-    expect(settings.get().appearance.userThemes[0]!.wallpaper).toMatchObject({ id: wallpaper.id, fit: 'contain', position: 'top', dim: 55 })
+    expect(settings.get().appearance.userThemes[0]!.wallpaper).toMatchObject({ id: wallpaper.id, fit: 'contain', position: 'top', dim: 55, placement: 'chat' })
+    await parsed('theme_set', { userTheme: { id: 'user-goku', wallpaper: { placement: 'chat-and-pages' } } })
+    expect(settings.get().appearance.userThemes[0]!.wallpaper).toMatchObject({ id: wallpaper.id, fit: 'contain', position: 'top', dim: 55, placement: 'chat-and-pages' })
+    expect(((await parsed('theme_read')).userThemes as Array<{ wallpaper?: unknown }>)[0]!.wallpaper).toMatchObject({ placement: 'chat-and-pages' })
+    await parsed('theme_set', { userTheme: { id: 'user-goku', wallpaper: { dim: 30 } } })
+    expect(settings.get().appearance.userThemes[0]!.wallpaper).toMatchObject({ dim: 30, placement: 'chat-and-pages' })
     await parsed('theme_set', { userTheme: { id: 'user-goku', wallpaper: null } })
     expect(settings.get().appearance.userThemes[0]!.wallpaper).toBeUndefined()
   })
@@ -342,11 +332,19 @@ describe('theme_read and theme_set', () => {
     await expect(call('theme_set', { userTheme: { name: 'A', base: 'dark', wallpaper: { dim: 30 } } })).resolves.toMatchObject({ isError: true, text: expect.stringContaining('no wallpaper yet') })
     await expect(call('theme_set', { userTheme: { name: 'A', base: 'dark', wallpaper: { path: 'C:\\x.png', fit: 'stretch' } } })).resolves.toMatchObject({ isError: true, text: expect.stringContaining('wallpaper.fit') })
     await expect(call('theme_set', { userTheme: { name: 'A', base: 'dark', wallpaper: { path: 'C:\\x.png', dim: 95 } } })).resolves.toMatchObject({ isError: true, text: expect.stringContaining('wallpaper.dim') })
+    await expect(call('theme_set', { userTheme: { name: 'A', base: 'dark', wallpaper: { path: 'C:\\x.png', placement: 'everywhere' } } })).resolves.toMatchObject({ isError: true, text: expect.stringContaining('wallpaper.placement') })
     expect(imports).toBe(0)
     expect(saves).toEqual([])
   })
 
-  it('a new image asks unless the run is in Full access, naming the file, and nothing is read before the answer', async () => {
+  it('a new image from inside the thread\'s project folder runs under Accept edits without asking', async () => {
+    const edits = await setup({ mode: 'accept_edits', answer: 'reject', projectInHome: true })
+    await expect(edits.call('theme_set', { userTheme: { name: 'Wall', base: 'dark', wallpaper: { path: picture(edits.home) } } })).resolves.not.toMatchObject({ isError: true })
+    expect(edits.asked).toEqual([])
+    expect(edits.settings.get().appearance.userThemes[0]!.wallpaper).toMatchObject({ type: 'image/png' })
+  })
+
+  it('a new image from outside the thread\'s project folder asks unless the run is in Full access, naming the file, and nothing is read before the answer', async () => {
     const full = await setup({ mode: 'full' })
     await expect(full.call('theme_set', { userTheme: { name: 'Wall', base: 'dark', wallpaper: { path: picture(full.home) } } })).resolves.not.toMatchObject({ isError: true })
     expect(full.asked).toEqual([])

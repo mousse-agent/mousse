@@ -4,6 +4,7 @@ import type { LlmProviderOption } from '../../shared/settings'
 import { Check, Download, Loader2, Trash2, X } from '../lib/icons'
 import { onProviderListingsChanged } from '../lib/providerSnapshots'
 import '../styles/read-aloud.css'
+import { errorText } from '../lib/errorText'
 
 /**
  * Model choices shared by read aloud (text-to-speech) and dictation (speech-to-text): provider
@@ -80,6 +81,7 @@ export function useLocalModelStates(api: LocalModelApi): [LocalStates, (status: 
   const apply = (status: LocalModelStatus): void => setStates((current) => ({ ...current, [status.modelId]: status.state }))
   useEffect(() => {
     let disposed = false
+    setStates({})
     const merge = (status: LocalModelStatus): void => {
       if (!disposed) setStates((current) => ({ ...current, [status.modelId]: status.state }))
     }
@@ -243,7 +245,7 @@ function ProviderModelList<S extends SpeechSelection>({
 }
 
 function errorStatus(modelId: string, error: unknown): LocalModelStatus {
-  return { modelId, state: { status: 'error', message: error instanceof Error ? error.message : String(error) } }
+  return { modelId, state: { status: 'error', message: errorText(error) } }
 }
 
 /** Download, cancel and delete for one local model. Results and errors arrive through `onStatus`. */
@@ -265,7 +267,6 @@ export function useLocalModelActions(
     void api.cancelDownload(model.id).catch(() => undefined)
   }
   const remove = (): void => {
-    if (!window.confirm(`Delete ${model.label}? Its ${size} download is removed from this computer.`)) return
     setDeleting(true)
     api
       .remove(model.id)

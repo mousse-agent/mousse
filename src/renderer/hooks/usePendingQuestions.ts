@@ -1,3 +1,4 @@
+import { watchThreadQuestions } from './watchThreadQuestions'
 import { useCallback, useEffect, useState, type Dispatch, type SetStateAction } from 'react'
 import type { PendingUserQuestions } from '../../shared/types'
 import { permissionRequestOptions } from '../chat/components/agent-elements/tools/permission-request'
@@ -25,33 +26,26 @@ export function shownQuestion(list: readonly PendingUserQuestions[]): PendingUse
  * The setter acts on the shown question: `null` removes it (the next one shows), another value replaces it.
  */
 export function usePendingQuestions(
-  threadId: string | null | undefined
+  threadId: string | null | undefined,
+  readWaiting = false
 ): [PendingUserQuestions | null, Dispatch<SetStateAction<PendingUserQuestions | null>>] {
   const [list, setList] = useState<PendingUserQuestions[]>([])
 
   useEffect(() => {
     setList([])
-    const orchestrator = window.mousse.orchestrator
-    const offPending = orchestrator.onQuestionsPending((payload) => {
-      if (permissionRequestOptions(payload)) return
-      if (payload.threadId && payload.threadId !== threadId) return
-      const entry = { ...payload, threadId: payload.threadId || threadId || undefined }
-      setList((current) => {
-        const at = current.findIndex((each) => each.requestId === entry.requestId)
-        return at === -1 ? [...current, entry] : current.map((each, index) => (index === at ? entry : each))
-      })
-    })
-    const offCleared = orchestrator.onQuestionsCleared((payload) => {
-      if (payload.threadId && payload.threadId !== threadId) return
-      // The daemon settled this question without this window (answered elsewhere, dismissed, withdrawn, timed out, or
-      // rejected by a newer send): drop it so the message it led to is all that waits.
-      setList((current) => current.filter((each) => each.requestId !== payload.requestId))
-    })
-    return () => {
-      offPending()
-      offCleared()
-    }
-  }, [threadId])
+    return watchThreadQuestions(threadId, {
+      pending: (payload) => {
+        if (permissionRequestOptions(payload)) return
+        const entry = { ...payload, threadId: payload.threadId || threadId || undefined }
+        setList((current) => {
+          const at = current.findIndex((each) => each.requestId === entry.requestId)
+          return at === -1 ? [...current, entry] : current.map((each, index) => (index === at ? entry : each))
+        })
+      },
+      cleared: ({ requestId }) => setList((current) => current.filter((each) => each.requestId !== requestId)),
+      snapshot: (pending) => setList(pending.filter((entry) => !permissionRequestOptions(entry)))
+    }, readWaiting)
+  }, [threadId, readWaiting])
 
   const setShown = useCallback<Dispatch<SetStateAction<PendingUserQuestions | null>>>((action) => {
     setList((current) => {

@@ -2,24 +2,41 @@ import { useState, type ComponentProps } from "react";
 import { ImageLightbox } from "./image-lightbox";
 import { useImageGallery } from "./image-gallery";
 import { cn } from "./utils/cn";
+import { WebPictureNotShown } from "./picture-not-shown";
 
-type MessageImageProps = ComponentProps<"img"> & { node?: unknown };
+/** `framed`: it fills the box it is drawn in (a reply's picture box, `thread-images.tsx`), fitted whole. */
+type MessageImageProps = ComponentProps<"img"> & { node?: unknown; framed?: boolean };
+
+/**
+ * Whether the window may load `src` itself: bytes it already holds (`blob:`, `data:`) or its own pages. A picture on
+ * the web never is: the computer that has the reply fetches it (`webPictures.ts`), and Markdown without that rule shows
+ * a web picture as its link.
+ */
+export function isWindowImageSource(src: string): boolean {
+  try {
+    const url = new URL(src, window.location.href);
+    return url.protocol === "blob:" || url.protocol === "data:" || url.origin === window.location.origin;
+  } catch {
+    return false;
+  }
+}
 
 /**
  * An image in a reply. Clicking it, or Enter while focused, opens it large; Esc closes it. Inside a
  * conversation the preview steps through the conversation's other images; elsewhere it shows this one.
  */
-export function MessageImage({ src, alt, className, node: _node, ...props }: MessageImageProps) {
+export function MessageImage({ src, alt, className, node: _node, framed, ...props }: MessageImageProps) {
   const [open, setOpen] = useState(false);
   const gallery = useImageGallery();
   if (typeof src !== "string" || !src) return null;
   const label = alt?.trim() || undefined;
+  if (!isWindowImageSource(src)) return /^https?:\/\//i.test(src) ? <WebPictureNotShown label={label} href={src} /> : null;
   const image = { id: src, url: src, filename: label };
   return (
     <>
       <button
         type="button"
-        className="an-md-image my-2 inline-block max-w-full cursor-zoom-in rounded-lg align-top"
+        className={framed ? "an-md-image block h-full w-full cursor-zoom-in" : "an-md-image my-2 inline-block max-w-full cursor-zoom-in rounded-lg align-top"}
         aria-label={label ? `Open image: ${label}` : "Open image"}
         title={label}
         onClick={() => (gallery ? gallery.open(image) : setOpen(true))}
@@ -30,7 +47,7 @@ export function MessageImage({ src, alt, className, node: _node, ...props }: Mes
           alt={alt ?? ""}
           loading="lazy"
           decoding="async"
-          className={cn("block max-w-full rounded-lg", className)}
+          className={cn(framed ? "block h-full w-full object-contain" : "block max-w-full rounded-lg", className)}
         />
       </button>
       {!gallery && <ImageLightbox open={open} onClose={() => setOpen(false)} images={[image]} />}

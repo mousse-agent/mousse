@@ -4,6 +4,9 @@ import { resolveModelChoice } from '../../lib/modelChoice'
 import { isRunningSubagent, type SubagentSummary } from '../../../shared/subagents'
 import { formatAgo } from '../../lib/formatAgo'
 import type { SubagentCardModel } from '../../chat/adapters/subagentCards'
+import type { Thread } from '../../../shared/types'
+import { parseQualifiedId } from '../../../shared/threadRef'
+import { errorText } from '../../lib/errorText'
 
 /** Finished rows shown, once their group is open, before the list asks to be expanded. */
 export const LINEAGE_COLLAPSED_COUNT = 5
@@ -18,7 +21,7 @@ type LineageSubagent = Pick<SubagentSummary, 'childThreadId' | 'state' | 'create
  * Claude Code's `Agent`). A native one has no thread: `childThreadId` is the call's message id, and its row
  * shows its card in the conversation instead of opening a thread.
  */
-export type LineageEntry = Pick<SubagentSummary, 'childThreadId' | 'state' | 'createdAt' | 'updatedAt' | 'title' | 'provider' | 'model' | 'waitingOn' | 'computer'> & {
+export type LineageEntry = Pick<SubagentSummary, 'childThreadId' | 'state' | 'createdAt' | 'updatedAt' | 'title' | 'provider' | 'model' | 'waitingOn' | 'computer' | 'wakeSet'> & {
   native?: boolean
   launched?: boolean
   /** A native subagent's line under its name: its kind of agent in plain words and its model (`nativeSubagentLabel`). */
@@ -67,12 +70,12 @@ export function nativeSubagentLabel(native: { agentType: string | null; model?: 
 }
 
 /** The Lineage row of a native subagent's card: its kind of agent and model stand where a Mousse subagent's model would. */
-export function nativeLineageEntry(card: Pick<SubagentCardModel, 'toolCallId' | 'state' | 'title' | 'createdAt' | 'completedAt' | 'native'>): LineageEntry {
+export function nativeLineageEntry(card: Pick<SubagentCardModel, 'toolCallId' | 'state' | 'title' | 'createdAt' | 'completedAt' | 'provider' | 'native'>): LineageEntry {
   return {
     childThreadId: card.toolCallId,
     state: card.state,
     title: card.title,
-    provider: null,
+    provider: card.provider,
     model: null,
     nativeLabel: nativeSubagentLabel(card.native),
     ...(card.native?.acp?.launched ? { launched: true } : {}),
@@ -162,9 +165,10 @@ const FINISHED_LABELS: Record<string, string> = {
   interrupted: 'Interrupted'
 }
 
-/** What a subagent waits on: its own subagents when they are known, else just "subagents". */
-export function waitingLabel(subagent: Pick<SubagentSummary, 'waitingOn'>): string {
+/** What a subagent waits on: its own subagents when they are known, a wake-up it set, else just "subagents". */
+export function waitingLabel(subagent: Pick<SubagentSummary, 'waitingOn' | 'wakeSet'>): string {
   const count = subagent.waitingOn.length
+  if (count === 0 && subagent.wakeSet) return 'Waiting for a wake-up'
   return count > 0 ? `Waiting on ${count} ${count === 1 ? 'subagent' : 'subagents'}` : 'Waiting on subagents'
 }
 
@@ -172,7 +176,7 @@ export function waitingLabel(subagent: Pick<SubagentSummary, 'waitingOn'>): stri
  * Muted text on the right of a row: the state while running, otherwise how long ago it finished. A subagent on another
  * computer whose Stop has not reached that computer yet says so: its run there may still be going.
  */
-export function lineageStatusLabel(subagent: Pick<LineageEntry, 'state' | 'updatedAt' | 'waitingOn' | 'computer' | 'launched'>, now: number): string {
+export function lineageStatusLabel(subagent: Pick<LineageEntry, 'state' | 'updatedAt' | 'waitingOn' | 'computer' | 'launched' | 'wakeSet'>, now: number): string {
   if (subagent.computer?.stopRequested) return 'Stop requested'
   if (subagent.state === 'waiting') return waitingLabel(subagent)
   const running = RUNNING_LABELS[subagent.state]
@@ -204,7 +208,7 @@ function isUnknownMethod(error: unknown): boolean {
   const code = error && typeof error === 'object' ? (error as { code?: unknown }).code : undefined
   if (code === 'method_not_allowed' || code === 'method_not_found' || code === 'method_not_available' || code === 'unknown_method') return true
   // The daemon's own rejection is `Method not allowed: <method>`; over IPC it arrives inside a longer message.
-  return /(?:method[ _]not[ _](?:allowed|found|available)|unknown[ _]method)\W+subagents\.stopAll\b/i.test(error instanceof Error ? error.message : String(error))
+  return /(?:method[ _]not[ _](?:allowed|found|available)|unknown[ _]method)\W+subagents\.stopAll\b/i.test(errorText(error))
 }
 
 /**
@@ -228,4 +232,32 @@ export async function stopAllSubagents(
     }
     await Promise.allSettled(subagents.filter(isRunningSubagent).map((row) => api.abort(row.childThreadId)))
   }
+}
+
+/** What a row of Started threads reads from a thread. */
+export type LaunchedThread = Pick<Thread, 'id' | 'name' | 'updatedAt' | 'hidden' | 'archivedAt' | 'node' | 'createdByThreadId' | 'startedByBot' | 'startedFrom'>
+
+/**
+ * Whether `threadId` started `thread`: it names it as its launcher (`createdByThreadId`; on a row of another computer
+ * qualified with that computer, as `threadId` then is), or it is a row of another computer that an agent started from
+ * the computer of `threadId` (`startedFrom.agent`, whose thread is named by its id on that computer).
+ */
+function launchedBy(thread: LaunchedThread, threadId: string): boolean {
+  if (thread.createdByThreadId === threadId) return true
+  const agent = thread.startedFrom?.agent
+  if (!thread.node || !agent) return false
+  const launcher = parseQualifiedId(threadId)
+  return launcher ? launcher.node === thread.startedFrom!.node && launcher.id === agent.thread : agent.thread === threadId
+}
+
+/**
+ * The threads `threadId` started with `thread_create`, newest first: here (`createdByThreadId`), and on another computer
+ * (a row of that computer whose `startedFrom.agent` names this thread). The person reaches them here, since a thread an
+ * agent starts is out of the sidebar unless it was started as independent. The same on a computer that reads both from
+ * another: its launcher and its rows are both that computer's. Archived ones are left out, as in the sidebar.
+ */
+export function launchedThreadsOf<T extends LaunchedThread>(threads: readonly T[], threadId: string): T[] {
+  return threads
+    .filter((thread) => !thread.archivedAt && !thread.startedByBot && launchedBy(thread, threadId))
+    .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))
 }

@@ -2,9 +2,11 @@ import type { BotAuthority } from '../../../shared/bots/personal/authority'
 import type { BotLane } from '../../../shared/bots/personal/definition'
 import type { BrowserRuntimePort } from '../../../shared/browser/runtime'
 import type { BindPolicy, ProviderSelection } from '../../../shared/harness/types'
+import type { ChatImageAttachment } from '../../../shared/types'
 import type { BrowserExecutionBinding } from '../../orchestrator/browser/binding'
 import type { BotTurnPayload } from '../../run/types'
 import type { ProviderMetrics } from '../../harness/adapter'
+import type { CounterScope } from '../../../shared/harness/counters'
 
 /**
  * What the `turn.start` executor asks of the bot engine (PR 6 §4 "Execution"). The payload names
@@ -22,10 +24,13 @@ export interface BotTurnDispatcher {
    */
   refresh?(payload: BotTurnPayload): Promise<void>
   /** The dispatch's run ended (the executor saw it terminal); `text` is the final message, if any. */
+  /** `messageId`: the thread's message holding `text` (`OrchestratorResponse.messageId`). */
   /** `unanswered`: a steer cut the turn and the model wrote nothing after it (`TurnResult.steerUnanswered`). */
-  settle(payload: BotTurnPayload, outcome: { text?: string; unanswered?: boolean }): void
+  settle(payload: BotTurnPayload, outcome: { text?: string; messageId?: string; unanswered?: boolean }): void
   /** The bot's name when `threadId` is one of its threads: ordinary sends there are refused. */
   ownerOf(threadId: string): string | undefined
+  /** The chat thread (home) of the bot `threadId` is one of, if it is a bot's: its chat replies' events are filtered. */
+  homeOf?(threadId: string): string | undefined
 }
 
 export interface PreparedBotTurn {
@@ -33,6 +38,11 @@ export interface PreparedBotTurn {
   dispatchN: number
   /** The trigger's text, sent as the turn's user message. */
   prompt: string
+  /**
+   * Optional async loader for small owner-attached raster images on a chat turn: returns the images to send inline
+   * alongside the adjusted prompt text (keeping saved paths for tools/handoffs), or undefined when none are inlined.
+   */
+  inlineImages?(signal: AbortSignal): Promise<{ prompt: string; images: ChatImageAttachment[] } | undefined>
   /**
    * The bot's system text (who it is, its lane's rules, what its owner allows now): the turn's system prompt, which a
    * compaction keeps. Claude Code's is replaced by it; Codex takes it as developer instructions; Pi adds it to its own.
@@ -42,19 +52,33 @@ export interface PreparedBotTurn {
   /** The binding's policy (`bind(…, {policy})`). */
   policy: BindPolicy
   authority: BotAuthority
+  /**
+   * The activation's counts as the turn's runtime charges them (its budget): `authority.counters`, noting that the
+   * runtime counts its own model requests. Absent: the runtime charges `authority.counters`.
+   */
+  runtimeCounters?: CounterScope
   /** The activation's private scratch folder: the turn's working directory. */
   scratch: string
   /** The runtime produced model text, thinking or a tool call: its prompt reached the model. */
   modelOutput?(): void
   /**
    * The turn's runtime reported token usage (`TurnSink.usage`): one request, or the whole turn where the runtime sums
-   * them. Kept as a measurement in `bots.db` (`bot_turn_usage`); it never changes the turn.
+   * them. A main turn keeps it as a measurement in `bots.db` (`bot_turn_usage`); every turn (a consult's and a
+   * subagent's too) adds what its runtime records none of itself to its activation's counts and spend. It never changes
+   * the turn. `costUsd`: what the runtime says it cost, when it says; `requests`: how many requests it covers, when it
+   * says.
    */
-  usage?(usage: { input: number; output: number; cacheRead: number; cacheWrite: number }): void
+  usage?(usage: { input: number; output: number; cacheRead: number; cacheWrite: number; costUsd?: number; requests?: number }): void
   /** The turn's runtime reported its measurements (`TurnSink.providerMetrics`): context size, window, cache and plan use. */
   metrics?(metrics: ProviderMetrics): void
   /** Skill ids the turn may list and load. */
   skills: readonly string[]
+  /**
+   * Checked again right before the turn binds, after its runtime was set up: what was checked when it was prepared (its
+   * work running, its grant and revision, its delegation), with the policy compiled now. A refusal fails the turn before
+   * anything is sent. Set for a work's subagent.
+   */
+  beforeBind?(): { policy: BindPolicy } | { refused: string; code: string }
   /**
    * `none`: the first dispatch of a run, on a new thread that must have no history.
    * `cleared`: the first dispatch of a chat activation, on the home thread, whose context the engine
@@ -66,6 +90,11 @@ export interface PreparedBotTurn {
   lane?: BotLane
   /** The context pack (bot-context.md §5), frozen for the activation: placed in the turn's preamble. */
   preamble?: string
+  /**
+   * Whether the turn's conversation already holds this list of Mousse tools usable now (a later turn of a running chat
+   * epoch): the turn's preamble then leaves the list out. A list it does not hold is recorded as held for the next turn.
+   */
+  usableToolsHeld?(names: readonly string[]): boolean
   /** The bot's own browser, when its grant holds "use the browser": the turn's browser tools run on it. */
   browser?: BotTurnBrowser
   /**
@@ -113,10 +142,16 @@ export interface BotTurnBrowser {
 
 /** The engine's view of the bots' browsers (`BotBrowsers`). */
 export interface BotBrowserHost {
-  /** The browser of one dispatch; undefined when the bot's browser can't be offered here. */
-  turn(input: { botId: string; activationId: string; lane: BotLane; homeThreadId: string; runId: string; signal: AbortSignal }): BotTurnBrowser | undefined
-  /** The activation ended (done, failed or stopped): its tabs close, and an idle browser after them. */
-  activationEnded(input: { botId: string; activationId: string }): void
+  /**
+   * The browser of one dispatch; undefined when the bot's browser can't be offered here. `filesFolder`: the bot's files
+   * folder, where its screenshots are saved for its owner to see.
+   */
+  turn(input: { botId: string; activationId: string; lane: BotLane; homeThreadId: string; runId: string; signal: AbortSignal; filesFolder?: string }): BotTurnBrowser | undefined
+  /**
+   * The activation ended (done, failed or stopped) or let go of the browser to wait: its tabs close, and an idle browser
+   * after them; later when `waitingForOwner` (it waits for its owner's answer, who may check or take over the page).
+   */
+  activationEnded(input: { botId: string; activationId: string; waitingForOwner?: boolean }): void
   /** The bot was deleted: its browser closes; `purge` also erases its sign-ins and site data. */
   removeBot?(botId: string, purge: boolean): Promise<void> | void
 }

@@ -10,7 +10,7 @@
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { InputSequencer } from '../src/mms/browser/viewer/InputSequencer'
 import { inputForPage } from '../src/mms/browser/viewer/WatchedBrowser'
 import { BotBrowsers, HOLD_EXPIRED_NOTICE, type BotBrowserService } from '../src/mms/bots/browser/BotBrowsers'
@@ -185,7 +185,6 @@ function host(options: { results?: (input: BrowserHumanInput, entry: { spot?: Br
       viewerStop: async () => undefined,
       // A fresh picture of the tab (an older app asks for these), with where it was taken.
       frame: async () => ({ tabId: 'tab_1', url: 'https://a.test/', title: 'A', data: '/9j/', mimeType: 'image/jpeg', width: 960, height: 540, viewport: { width: 1280, height: 720 }, capturedAt: new Date(0).toISOString(), spot: { documentId: 'doc_page-a', scrollX: 0, scrollY: 0 } }),
-      retireViewerBudget: () => undefined,
       close: async () => { record.lifecycle = 'closed' }
     },
     tools: { invoke: async () => ({ ok: true, value: { session: { id: 'sess_1' }, observation: { tabId: 'tab_1' } } }) },
@@ -425,6 +424,28 @@ describe('the owner\'s hold of a bot\'s browser', () => {
     // Cancel: the picker is answered with none.
     expect((await bots.send('bot-hold', 'one', hold!.id, [{ seq: 3, input: { kind: 'files' } }])).acks[0]!.status).toBe('applied')
     expect(inputs(worker).at(-1)).toEqual({ kind: 'files', paths: [] })
+    await rm(folder, { recursive: true, force: true })
+  })
+
+  it('lets go of files kept only for a token that goes unused, never of ones the page was given', async () => {
+    const folder = await mkdtemp(join(tmpdir(), 'mousse-hold-files-'))
+    const chosen = join(folder, 'note.txt')
+    await writeFile(chosen, 'twelve bytes')
+    const update: BrowserViewerUpdate = { tabId: 'tab_1', url: 'https://a.test/', title: 'A', viewport: { width: 1280, height: 720 }, behind: false, frameSeq: 1, stateSeq: 1, chooser: { multiple: false, site: 'a.test' } }
+    const { bots, window } = host({ update })
+    await window('one')
+    const { hold } = await bots.open('bot-hold', undefined, { viewId: 'one' })
+    await expect.poll(async () => (await bots.view('bot-hold', { viewId: 'one', connectionId: 'local' })).chooser).toBeDefined()
+    // Rows: replaced by a later choice, given to the page, and still unused when the hold ends.
+    const replaced = vi.fn(), given = vi.fn(), unused = vi.fn()
+    await bots.chooseFiles('bot-hold', 'one', hold!.id, [chosen], 'local', replaced)
+    const { token } = await bots.chooseFiles('bot-hold', 'one', hold!.id, [chosen], 'local', given)
+    expect(replaced).toHaveBeenCalledOnce()
+    expect((await bots.send('bot-hold', 'one', hold!.id, [{ seq: 1, input: { kind: 'files', token } }])).acks[0]!.status).toBe('applied')
+    await bots.chooseFiles('bot-hold', 'one', hold!.id, [chosen], 'local', unused)
+    await bots.hold('bot-hold', 'one', { op: 'release', holdId: hold!.id })
+    expect(given).not.toHaveBeenCalled()
+    expect(unused).toHaveBeenCalledOnce()
     await rm(folder, { recursive: true, force: true })
   })
 })

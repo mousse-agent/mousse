@@ -24,10 +24,17 @@ import { homedir } from 'os'
 import { join } from 'path'
 import { fileURLToPath } from 'url'
 import { resolveDaemonHostInvocation } from '../../cli/daemonHost'
+import { endDaemonProcess } from '../../cli/daemonExitWatchdog'
 import { rotateStartupLogSync, STARTUP_LOG_CAP_ENV, STARTUP_LOG_FILE, STARTUP_LOG_MAX_BYTES } from '../../cli/startupLog'
 import { daemonCommand } from './daemonCommand'
+import { startLinuxSystemdService, systemdUnitRunsHome } from '../../mms/startup/linuxSystemd'
+import { prepareOwnMacKeychainItem } from '../../mms/providers/secretCodec'
+import { ensureWindowsGit, withWindowsGitPath } from './windowsGit'
+import { nativeGitEnvironment, nativeGitInstaller, installNativeGit, type NativeGitInstaller } from './nativeGit'
+import type { GitSetup } from '../../shared/gitSetup'
 import {
   canonicalizeHome,
+  clearStopRequest,
   DAEMON_OWNER_TOKEN_ENV,
   pollUntilRuntimeReady,
   readStopRequest,
@@ -45,8 +52,9 @@ import {
   resolveOwnerStatus,
   type MmsOwnerRecord
 } from '../../mms/ownership/MmsOwnerLease'
-import { LocalMmsClient } from '../../mms/protocol/client'
-import { FIRST_SEND_BINDING_CAPABILITY, THREAD_ROWS_CAPABILITY, type ProtocolEvent, type ProtocolHelloOk } from '../../mms/protocol/types'
+import { HELLO_TIMEOUT_CODE, HELLO_TIMEOUT_MS, LocalMmsClient } from '../../mms/protocol/client'
+import { MESSAGE_APPEND_CAPABILITY } from '../../mms/protocol/messageAppend'
+import { FIRST_SEND_BINDING_CAPABILITY, MMS_TRANSCRIPT_NEWEST_MESSAGES, PARTIAL_MESSAGES_CAPABILITY, THREAD_ROWS_CAPABILITY, type ProtocolEvent, type ProtocolHelloOk } from '../../mms/protocol/types'
 import { PROFILES_V1_CAPABILITY } from '../../shared/profiles/types'
 import { AGENT_DEFINITION_CAPABILITY } from '../../shared/agentPlatform'
 import { WORKFLOW_DEFINITIONS_CAPABILITY } from '../../shared/workflowPlatform'
@@ -57,11 +65,12 @@ import { NET_LOCAL_CAPABILITY } from '../../shared/net/local'
 import type { TrustedProfileBinding } from '../../mms/protocol/domainRegistry'
 import { resolveLocalEndpoint } from '../../mms/protocol/endpoint'
 import { isQualifiedId } from '../../shared/threadRef'
+import { localOnlyRefusal } from '../../shared/bridge/computerErrors'
 import type { TurnState } from '../../shared/types'
 import { describeLinkError, type GuiConnectionLogSink } from './guiConnectionLog'
 
 /** A window opens a thread at its newest messages; older ones load as it scrolls back (`thread.messages`). */
-const GUI_SNAPSHOT_NEWEST = 200
+const GUI_SNAPSHOT_NEWEST = MMS_TRANSCRIPT_NEWEST_MESSAGES
 
 /** First wait before a window's lost service connection is opened again; it doubles up to `WINDOW_REOPEN_MAX_MS`. */
 export const WINDOW_REOPEN_BASE_MS = 500
@@ -127,6 +136,29 @@ export const GUI_DAEMON_START_TIMEOUT_MS = 90_000
  * gone by then.
  */
 export const EXITING_SERVICE_WAIT_MS = 30_000
+/**
+ * A service that holds the home, with its process alive, but has not answered a single handshake for this long is
+ * stuck: its main thread does not run (a deadlock, a native hang, an endless loop). It is replaced
+ * (`replaceUnresponsiveService`). Counted from the start of the first unanswered handshake, and well above a slow
+ * start (7 s or more) or a briefly busy service.
+ */
+export const UNRESPONSIVE_SERVICE_MS = 60_000
+/** ...and only after at least this many handshakes in a row, all to that same service, went unanswered. */
+export const UNRESPONSIVE_SERVICE_ATTEMPTS = 3
+/**
+ * How long an unresponsive service asked to stop gets to exit before it is ended from here. Its own watchdog thread
+ * ends it 8 s after the stop request (`DAEMON_EXIT_DEADLINE_MS` plus the watchdog's slack), main thread or not; this
+ * is for a service whose watchdog cannot run either (the whole process is frozen) or that predates it.
+ */
+export const UNRESPONSIVE_STOP_GRACE_MS = 15_000
+/**
+ * A connected service that has sent nothing for this long is asked whether it still answers (`health`, a read every
+ * service version has; any reply counts, an error too). A connection with traffic is never asked. Probes left without
+ * a reply count toward `UNRESPONSIVE_SERVICE_MS` like unanswered handshakes.
+ */
+export const SERVICE_PROBE_IDLE_MS = 15_000
+/** How long a probe waits for the reply. */
+export const SERVICE_PROBE_TIMEOUT_MS = 10_000
 
 export interface GuiMmsControllerOptions {
   homeDir?: string
@@ -146,6 +178,47 @@ export interface GuiMmsControllerOptions {
   /** Base reconnect backoff ms. */
   reconnectBaseMs?: number
   requestTimeoutMs?: number
+  /** How long the service has to answer a handshake (`HELLO_TIMEOUT_MS`); tests shorten it. */
+  helloTimeoutMs?: number
+  /** When and how a service that never answers is replaced (`replaceUnresponsiveService`); tests shorten and script it. */
+  unresponsiveService?: {
+    /** `UNRESPONSIVE_SERVICE_MS` */
+    afterMs?: number
+    /** `UNRESPONSIVE_STOP_GRACE_MS` */
+    stopGraceMs?: number
+    /** Ends the service's process when it outlives the stop (`endDaemonProcess`). */
+    endProcess?: (pid: number) => Promise<void> | void
+    /** `SERVICE_PROBE_IDLE_MS` */
+    probeIdleMs?: number
+    /** `SERVICE_PROBE_TIMEOUT_MS` */
+    probeTimeoutMs?: number
+  }
+  /**
+   * Linux: the systemd user unit that runs this home's service (`mousse-cli service install`). When it does, a
+   * service that is not running is started through it rather than by this app; tests script it. Off Linux, none.
+   */
+  systemdService?: SystemdService | null
+}
+
+/** The systemd user unit, as the app sees it when no service runs (`startup/linuxSystemd.ts`). */
+export interface SystemdService {
+  /** Read at once (a small file), so a start with no unit goes on to its own service without waiting. */
+  runsHome(homeDir: string): boolean
+  start(): Promise<{ ok: boolean; detail?: string }>
+}
+
+const LINUX_SYSTEMD_SERVICE: SystemdService = {
+  runsHome: (homeDir) => systemdUnitRunsHome(homeDir),
+  start: () => startLinuxSystemdService()
+}
+
+/** The service whose handshakes or probes have gone unanswered, every attempt since `since` (`noteUnanswered`). */
+interface UnansweredService {
+  token: string
+  processInstanceId: string
+  pid: number
+  since: number
+  attempts: number
 }
 
 export interface ThreadSnapshotResult {
@@ -214,7 +287,11 @@ const GUI_PLATFORM_CAPABILITIES = [
   FIRST_SEND_BINDING_CAPABILITY,
   THREAD_ROWS_CAPABILITY,
   BOT_TELLING_CAPABILITY,
-  KEEP_AWAKE_CAPABILITY
+  KEEP_AWAKE_CAPABILITY,
+  // Streamed text comes as appends; the client rebuilds each into the whole message before main sees it.
+  MESSAGE_APPEND_CAPABILITY,
+  // A turn's end sends only its rows; the window, its side chats and the warm start file merge them.
+  PARTIAL_MESSAGES_CAPABILITY
 ] as const
 
 export class GuiMmsController extends EventEmitter {
@@ -228,6 +305,10 @@ export class GuiMmsController extends EventEmitter {
   private readonly windowEventUnsubs = new Map<number, () => void>()
   private baseBinding: TrustedProfileBinding | null = null
   private state: GuiMmsConnectionState = 'idle'
+  private gitSetup: GitSetup = null
+  private gitSetupAbort?: AbortController
+  private nativeInstaller?: NativeGitInstaller
+  private nativeInstall?: Promise<boolean>
   private quitting = false
   /**
    * Set while an update installs (`stopForInstall`) or when Mousse quits and stops its service (`stopForQuit`). Unlike
@@ -237,8 +318,8 @@ export class GuiMmsController extends EventEmitter {
    */
   private held: 'install' | 'quit' | null = null
   private reconnectAttempts = 0
-  /** The thread of this computer each window shows (`setShownThreadSource`). */
-  private shownThreadOf: ((senderId: number) => string | null) | null = null
+  /** The threads each window shows (`setShownThreadSource`). */
+  private shownThreadsOf: ((senderId: number) => readonly string[]) | null = null
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null
   /** The reconnect in progress; requests join it and `stop()` waits for it. */
   private reconnecting: Promise<boolean> | null = null
@@ -257,6 +338,20 @@ export class GuiMmsController extends EventEmitter {
   private readonly endpointOverride?: string
   private readonly ownerTokenOverride?: string
   private readonly requestTimeoutMs?: number
+  private readonly helloTimeoutMs: number
+  private readonly unresponsiveAfterMs: number
+  private readonly unresponsiveStopGraceMs: number
+  private readonly endServiceProcess: (pid: number) => Promise<void> | void
+  private readonly probeIdleMs: number
+  private readonly probeTimeoutMs: number
+  /** Handshakes or probes in a row that the same live service left unanswered (`noteUnanswered`). */
+  private unanswered: UnansweredService | null = null
+  /** A service found stuck, to be replaced before the next connection attempt (`connectToService`). */
+  private stuckService: { owner: MmsOwnerRecord; unanswered: UnansweredService; noticedBy: string } | null = null
+  /** The next look at whether the main connection's service still answers (`watchLiveness`). */
+  private probeTimer: ReturnType<typeof setTimeout> | null = null
+  /** The replacement of an unresponsive service in progress; a second connection attempt that decides the same waits. */
+  private replacing: Promise<void> | null = null
   /** The owner token of the service the last connection attempt went to. */
   private connectingToToken: string | null = null
   /** Where main writes what happens to its service connections (`<home>/logs/gui-connection.log`). */
@@ -272,6 +367,8 @@ export class GuiMmsController extends EventEmitter {
   private disconnectUnsub: (() => void) | null = null
   /** When the person last pressed a key or clicked in each window (`notePersonInput`). */
   private readonly personInput = new Map<number, number>()
+  /** Linux: the user unit that may run this home's service (`GuiMmsControllerOptions.systemdService`). */
+  private readonly systemdService: SystemdService | null
 
   constructor(opts: GuiMmsControllerOptions = {}) {
     super()
@@ -288,6 +385,14 @@ export class GuiMmsController extends EventEmitter {
     this.maxReconnect = opts.maxReconnectAttempts ?? 12
     this.reconnectBaseMs = opts.reconnectBaseMs ?? 500
     this.requestTimeoutMs = opts.requestTimeoutMs
+    this.helloTimeoutMs = opts.helloTimeoutMs ?? HELLO_TIMEOUT_MS
+    this.unresponsiveAfterMs = opts.unresponsiveService?.afterMs ?? UNRESPONSIVE_SERVICE_MS
+    this.unresponsiveStopGraceMs = opts.unresponsiveService?.stopGraceMs ?? UNRESPONSIVE_STOP_GRACE_MS
+    this.endServiceProcess = opts.unresponsiveService?.endProcess ?? endDaemonProcess
+    this.probeIdleMs = opts.unresponsiveService?.probeIdleMs ?? SERVICE_PROBE_IDLE_MS
+    this.probeTimeoutMs = opts.unresponsiveService?.probeTimeoutMs ?? SERVICE_PROBE_TIMEOUT_MS
+    this.systemdService =
+      opts.systemdService !== undefined ? opts.systemdService : process.platform === 'linux' ? LINUX_SYSTEMD_SERVICE : null
   }
 
   /** The owner token of a service this controller started whose process has not exited. */
@@ -311,6 +416,47 @@ export class GuiMmsController extends EventEmitter {
 
   get connectionState(): GuiMmsConnectionState {
     return this.state
+  }
+
+  get gitPrerequisite(): GitSetup {
+    return this.gitSetup
+  }
+
+  private setGitSetup(setup: GitSetup): void {
+    if (this.gitSetup === setup) return
+    this.gitSetup = setup
+    this.emit('git-setup', setup)
+  }
+
+  /** Start the native installer from the startup screen. Concurrent clicks share one request. */
+  installGit(): Promise<boolean> {
+    this.assertMayConnect()
+    if (this.nativeInstall) return this.nativeInstall
+    const installer = this.nativeInstaller
+    if (!installer || this.gitSetupAbort || this.gitSetup?.phase !== 'required') return Promise.resolve(false)
+
+    const setup = new AbortController()
+    this.gitSetupAbort = setup
+    this.setGitSetup({ phase: 'installing', native: true })
+    this.nativeInstall = installNativeGit(installer, setup.signal).then((finished) => {
+      if (!finished) {
+        this.setGitSetup({
+          phase: 'required',
+          canInstall: true,
+          message: 'Finish installing Command Line Tools in the macOS dialog, then click Retry.'
+        })
+      }
+      return finished
+    }).catch(() => {
+      if (!setup.signal.aborted) {
+        this.setGitSetup({ phase: 'required', canInstall: true, message: installer.failureMessage })
+      }
+      return false
+    }).finally(() => {
+      this.nativeInstall = undefined
+      this.gitSetupAbort = undefined
+    })
+    return this.nativeInstall
   }
 
   get connected(): boolean {
@@ -383,11 +529,15 @@ export class GuiMmsController extends EventEmitter {
    */
   async stop(): Promise<void> {
     this.quitting = true
+    this.gitSetupAbort?.abort()
     this.clearReconnectTimer()
     for (const reopen of this.windowReopens.values()) if (reopen.timer) clearTimeout(reopen.timer)
     this.windowReopens.clear()
+    await this.nativeInstall
     await this.startPromise?.catch(() => undefined)
     await this.reconnecting?.catch(() => undefined)
+    this.nativeInstaller = undefined
+    this.setGitSetup(null)
     await Promise.allSettled([...this.windowSessionOpenings.values()])
     await this.attachedBrowserHost?.shutdown()
     this.clearAllTimersAndListeners()
@@ -493,11 +643,11 @@ export class GuiMmsController extends EventEmitter {
    * schedules is the only thing that connects again. That reconnect tells the windows the service restarted, reads
    * their lists again and opens their connections again (`attemptReconnect`), so none of it can be skipped.
    */
-  private mainConnectionLost(noticedBy: string): void {
+  private mainConnectionLost(noticedBy: string, error?: Error): void {
     if (this.quitting || this.held) return
     const client = this.client
     if (this.state !== 'ready' || !client || client.connected) return
-    this.log('service.lost', { noticedBy, lastSequence: client.lastKnownSequence })
+    this.log('service.lost', { noticedBy, lastSequence: client.lastKnownSequence, ...(error ? { error: describeLinkError(error) } : {}) })
     this.scheduleReconnect('disconnect')
   }
 
@@ -568,14 +718,18 @@ export class GuiMmsController extends EventEmitter {
   async request<T = unknown>(method: string, params?: unknown, timeoutMs?: number, options?: { fresh?: boolean }): Promise<T> {
     const sender = this.senderAls.getStore()
     const transition = method === 'profiles.bind' && sender
+    // The profile the window asked under: a refusal is shown only while the window is still on it.
+    const asked = sender ? this.getWindowBindingForSender(sender.id) : null
     if (transition) {
       this.profileTransitions.set(sender.id, (this.profileTransitions.get(sender.id) ?? 0) + 1)
       this.emit('window-profile-changing', {senderId: sender.id})
     }
+    let result: T
+    let rebound = false
     try {
       const client = await this.clientForCurrentSender()
       if (transition) await this.attachedBrowserHost?.releaseWindow(sender)
-      const result = await client.request<T>(method, params, timeoutMs, options)
+      result = await client.request<T>(method, params, timeoutMs, options)
       if (transition) {
         const session = this.windowSessions.get(sender.id)
         const bound = result as unknown as {profile?:{id?:string};epoch?:number}
@@ -583,12 +737,19 @@ export class GuiMmsController extends EventEmitter {
           session.binding = {profileId:bound.profile.id,epoch:bound.epoch}
           const subscribed = await session.client.subscribe(0)
           this.afterWindowSubscribe(sender.id, session.client, subscribed, 'profile-bound')
-          await this.attachedBrowserHost?.acknowledgeClosed(sender)
-          // Only a switch that finished: after a failed one the window still shows the profile it had.
+          // Only a switch that finished: after a failed one the window keeps the profile the service has it on.
           this.rememberWindowProfile(sender, bound.profile.id)
+          rebound = true
         }
       }
-      return result
+    } catch (error) {
+      if (transition) await this.followServiceBinding(sender)
+      // A window's call that named a thread of another computer and reached a method that stays on the computer it is
+      // called on: the window says so, whatever the caller does with the failure (`window-local-only-refusal`). It
+      // carries the binding the call was made under, so a window that switched profile since is not told.
+      const refusal = localOnlyRefusal(error)
+      if (refusal && sender && asked) this.emit('window-local-only-refusal', { senderId: sender.id, binding: asked, refusal })
+      throw error
     } finally {
       if (transition) {
         this.emit('window-profile-changing', {senderId:sender.id})
@@ -596,6 +757,37 @@ export class GuiMmsController extends EventEmitter {
         if (remaining > 0) this.profileTransitions.set(sender.id, remaining)
         else this.profileTransitions.delete(sender.id)
       }
+    }
+    // The browser host reads the window's binding, which stays hidden until the switch has ended; a switch that
+    // overlaps another leaves this to the last one. The window is bound by now, so a closure proof that cannot be
+    // acknowledged stays for the next binding of that profile instead of failing a switch that already happened.
+    if (rebound && sender && this.getWindowBindingForSender(sender.id)) {
+      await this.attachedBrowserHost?.acknowledgeClosed(sender).catch((error: unknown) => {
+        this.log('window.browser-ack-failed', { window: sender.id, error: describeLinkError(error) })
+      })
+    }
+    return result
+  }
+
+  /**
+   * A switch failed here, but the service may still have bound the window (its answer timed out, or a step after it
+   * failed). The service answers a later request on that connection only once the bind is done, so its status says
+   * where the window really is; the window follows it, and a connection opened again binds that profile.
+   */
+  private async followServiceBinding(sender: WebContents): Promise<void> {
+    const session = this.windowSessions.get(sender.id)
+    if (!session?.client.connected || session.closing) return
+    try {
+      const status = await session.client.request<{ binding?: { profileId?: unknown; epoch?: unknown } | null }>('profiles.status')
+      const profileId = status.binding?.profileId, epoch = status.binding?.epoch
+      if (typeof profileId !== 'string' || typeof epoch !== 'number' || !Number.isSafeInteger(epoch)) return
+      if (this.windowSessions.get(sender.id) !== session || (session.binding?.profileId === profileId && session.binding.epoch === epoch)) return
+      session.binding = { profileId, epoch }
+      this.rememberWindowProfile(sender, profileId)
+      const subscribed = await session.client.subscribe(0)
+      this.afterWindowSubscribe(sender.id, session.client, subscribed, 'profile-bound')
+    } catch (error) {
+      this.log('window.binding-check-failed', { window: sender.id, error: describeLinkError(error) })
     }
   }
 
@@ -616,12 +808,12 @@ export class GuiMmsController extends EventEmitter {
   }
 
   /**
-   * Says which thread each window shows. Every new connection of a window (its first, and each one that replaces a
+   * Says which threads each window shows. Every new connection of a window (its first, and each one that replaces a
    * closed one after a daemon restart or a dropped connection) tells the daemon again, so the thread stays loaded
    * there (`threads.focus`); the daemon forgets a window's shown threads when its connection closes.
    */
-  setShownThreadSource(source: ((senderId: number) => string | null) | null): void {
-    this.shownThreadOf = source
+  setShownThreadSource(source: ((senderId: number) => readonly string[]) | null): void {
+    this.shownThreadsOf = source
   }
 
   getWindowBindingForSender(senderId: number): TrustedProfileBinding | null {
@@ -725,6 +917,7 @@ export class GuiMmsController extends EventEmitter {
       clientType: 'gui',
       requestedCapabilities: [...GUI_PLATFORM_CAPABILITIES, ...(this.attachedBrowserHost ? [BROWSER_ATTACHED_V1_CAPABILITY] : [])],
       requestTimeoutMs: this.requestTimeoutMs,
+      helloTimeoutMs: this.helloTimeoutMs,
       // Views of a window ask the same reads at the same moment; one request answers them all (#420).
       shareIdenticalReads: true
     })
@@ -768,10 +961,11 @@ export class GuiMmsController extends EventEmitter {
     // background, after subscribing so the window hears the results. Older daemons just read the snapshots.
     void windowClient.request('providers.snapshots', { scope: { kind: 'device' }, refreshStaleModels: true }).catch(() => undefined)
     await this.attachedBrowserHost?.acknowledgeClosed(sender)
-    // A thread of this computer the window already shows is shown again on this connection; nothing waits for it.
-    // Threads of other computers are focused through their router when they are selected.
-    const shown = this.shownThreadOf?.(sender.id)
-    if (shown && !isQualifiedId(shown)) void windowClient.request('threads.focus', { threadId: shown, focused: true }).catch(() => undefined)
+    // Hold the threads the window shows again. The service released the lost connection's leases, including streams
+    // from other computers, which would otherwise leave the window showing an old transcript.
+    for (const threadId of this.shownThreadsOf?.(sender.id) ?? []) {
+      void windowClient.request('threads.focus', { threadId, focused: true }).catch(() => undefined)
+    }
     // This connection replaces a lost one: the window is caught up, once, whether its reopen or one of its requests
     // (the person doing something) opened it.
     const replaced = this.windowReopens.get(sender.id)
@@ -1095,30 +1289,194 @@ export class GuiMmsController extends EventEmitter {
   /**
    * Finds or starts the service and connects to it. A service that still holds the home after its endpoint went away
    * (it is shutting down, or its server ended) can serve no one: it is asked to stop and waited for, and then the next
-   * service is found or started. Meanwhile the windows keep their loading state.
+   * service is found or started. So is one whose process is alive but has answered no handshake or probe for a minute
+   * (`noteUnanswered`). Meanwhile the windows keep their loading state.
    */
   private async connectToService(): Promise<ProtocolHelloOk> {
     // Tests may inject endpoint+token without a full runtime publication.
     const injected = Boolean(this.endpointOverride && this.ownerTokenOverride)
     const leaveBy = Date.now() + EXITING_SERVICE_WAIT_MS
     for (;;) {
+      const stuck = this.stuckService
+      if (stuck) {
+        this.stuckService = null
+        try {
+          await this.replaceUnresponsiveService(stuck.owner, stuck.unanswered, stuck.noticedBy)
+        } catch (err) {
+          if (!this.quitting && !this.held) this.enterFailed(err instanceof Error ? err : new Error(String(err)))
+          throw err
+        }
+      }
       if (!injected) await this.ensureDaemonReady()
       this.assertMayConnect()
       let gone: string | null
       try {
-        return await this.connectOnce()
+        const hello = await this.connectOnce()
+        this.unanswered = null
+        return hello
       } catch (err) {
         gone = injected ? null : this.unreachableOwner(err)
+        const timedOut = (err as { code?: unknown } | null)?.code === HELLO_TIMEOUT_CODE
+        // Any other outcome starts the count of unanswered attempts again.
+        if (!timedOut) this.unanswered = null
+        const unanswered = timedOut ? this.noteUnanswered(this.connectingToToken, Date.now() - this.helloTimeoutMs) : null
         // After stop, the failure is stop's doing: stay stopped.
-        if (!gone || Date.now() >= leaveBy || this.quitting || this.held) {
+        if ((!gone && !unanswered) || (gone && Date.now() >= leaveBy) || this.quitting || this.held) {
           if (!this.quitting && !this.held) this.enterFailed(err instanceof Error ? err : new Error(String(err)))
           throw err
         }
+        if (unanswered) {
+          this.stuckService = { ...unanswered, noticedBy: 'handshake' }
+          continue
+        }
         this.log('service.unreachable', { error: describeLinkError(err) })
       }
-      writeStopRequest(this.homeDir, gone, { shared: true })
-      await this.waitForServiceToLeave(gone, leaveBy)
+      writeStopRequest(this.homeDir, gone!, { shared: true })
+      await this.waitForServiceToLeave(gone!, leaveBy)
     }
+  }
+
+  /** Whether a service found unresponsive may be replaced from here: never one the dev script or a test runs. */
+  private get mayReplaceService(): boolean {
+    return !this.disableAutoStart && !this.managedDaemon && !this.endpointOverride && !this.ownerTokenOverride
+  }
+
+  /**
+   * Counts a handshake the service accepted but never answered, or a probe of a connected service left without a reply
+   * (`watchLiveness`), when it went to the live service that holds this home (`token`). `startedAt` is when that
+   * attempt began. Returns the service once it has left every attempt unanswered for `UNRESPONSIVE_SERVICE_MS`, at
+   * least `UNRESPONSIVE_SERVICE_ATTEMPTS` times in a row: it is stuck and is replaced. Anything answered, or a
+   * different service (one that restarted meanwhile has another token and process instance), starts the count again.
+   */
+  private noteUnanswered(token: string | null, startedAt: number): { owner: MmsOwnerRecord; unanswered: UnansweredService } | null {
+    if (!this.mayReplaceService) {
+      this.unanswered = null
+      return null
+    }
+    const status = resolveOwnerStatus(this.homeDir)
+    const owner = status.owned ? status.record : null
+    if (!owner || owner.token !== token || canonicalizeHome(owner.home) !== this.homeDir) {
+      this.unanswered = null
+      return null
+    }
+    const previous = this.unanswered
+    const same = previous !== null && previous.token === owner.token &&
+      previous.processInstanceId === owner.processInstanceId && previous.pid === owner.pid
+    const unanswered: UnansweredService = same
+      ? { ...previous, attempts: previous.attempts + 1 }
+      : { token: owner.token, processInstanceId: owner.processInstanceId, pid: owner.pid, since: startedAt, attempts: 1 }
+    this.unanswered = unanswered
+    if (unanswered.attempts < UNRESPONSIVE_SERVICE_ATTEMPTS || Date.now() - unanswered.since < this.unresponsiveAfterMs) return null
+    return { owner, unanswered }
+  }
+
+  /**
+   * While the main connection is ready, looks every `SERVICE_PROBE_IDLE_MS` at when the service last sent anything. A
+   * service that sent something since needs nothing more. One idle that long is sent a probe (`health`); anything
+   * arriving before the probe's timeout counts as the answer, even an error from a service without that method. A probe
+   * left without a reply counts toward replacing the service (`noteUnanswered`); once it is found stuck, the connection
+   * is closed and the reconnect replaces the service before it connects again.
+   */
+  private watchLiveness(client: LocalMmsClient, token: string): void {
+    this.clearProbeTimer()
+    if (!this.mayReplaceService) return
+    const watching = (): boolean => this.client === client && client.connected && !this.quitting && !this.held
+    /** When the last probe left without a reply was sent; anything that arrived after it starts the count again. */
+    let unansweredAt: number | null = null
+    const next = (delayMs: number): void => {
+      this.probeTimer = setTimeout(() => { this.probeTimer = null; void look() }, Math.max(1, delayMs))
+    }
+    const look = async (): Promise<void> => {
+      if (!watching()) return
+      if (unansweredAt !== null && client.lastReceivedAt >= unansweredAt) {
+        unansweredAt = null
+        this.unanswered = null
+      }
+      const idleMs = Date.now() - client.lastReceivedAt
+      if (idleMs < this.probeIdleMs) {
+        next(this.probeIdleMs - idleMs)
+        return
+      }
+      const sentAt = Date.now()
+      await client.request('health', undefined, this.probeTimeoutMs, { fresh: true }).catch(() => undefined)
+      if (!watching()) return
+      if (client.lastReceivedAt >= sentAt) {
+        unansweredAt = null
+        this.unanswered = null
+        next(this.probeIdleMs)
+        return
+      }
+      unansweredAt = sentAt
+      const stuck = this.noteUnanswered(token, sentAt)
+      if (!stuck) {
+        next(this.probeIdleMs)
+        return
+      }
+      this.stuckService = { ...stuck, noticedBy: 'probe' }
+      // The reconnect replaces the service first (`connectToService`), then starts the next one.
+      this.disconnectUnsub?.()
+      this.disconnectUnsub = null
+      await client.close().catch(() => undefined)
+      this.mainConnectionLost('probe')
+    }
+    next(this.probeIdleMs)
+  }
+
+  private clearProbeTimer(): void {
+    if (this.probeTimer) {
+      clearTimeout(this.probeTimer)
+      this.probeTimer = null
+    }
+  }
+
+  /**
+   * Replaces a service that holds the home but answers nothing (`noteUnanswered`). It is asked to stop the usual way,
+   * with a stop request, which its own watchdog thread acts on even while its main thread is stuck; one still there
+   * after `UNRESPONSIVE_STOP_GRACE_MS` is ended (`endDaemonProcess`), after checking it is still that same process.
+   * The next service then starts the usual way, and recovers the turns that were running, as after any restart.
+   */
+  private async replaceUnresponsiveService(owner: MmsOwnerRecord, unanswered: UnansweredService, noticedBy: string): Promise<void> {
+    if (!this.replacing) {
+      const replacing = this.endUnresponsiveService(owner, unanswered, noticedBy)
+      this.replacing = replacing
+      void replacing.finally(() => { if (this.replacing === replacing) this.replacing = null }).catch(() => undefined)
+    }
+    await this.replacing
+  }
+
+  private async endUnresponsiveService(owner: MmsOwnerRecord, unanswered: UnansweredService, noticedBy: string): Promise<void> {
+    const since = Date.now()
+    this.setState('connecting')
+    this.log('service.unresponsive', {
+      noticedBy,
+      pid: owner.pid,
+      attempts: unanswered.attempts,
+      unansweredMs: since - unanswered.since
+    })
+    writeStopRequest(this.homeDir, owner.token, { shared: true })
+    let endBy = since + this.unresponsiveStopGraceMs
+    let ended = false
+    while (this.ownerHolds(owner.token)) {
+      this.assertMayConnect()
+      if (Date.now() >= endBy) {
+        if (ended) {
+          throw linkError('service_unresponsive', 'The Mousse service stopped answering and could not be ended')
+        }
+        ended = true
+        endBy = Date.now() + this.unresponsiveStopGraceMs
+        // Only the very process that went unanswered: the lease is re-read, and the pid must still be its pid.
+        const current = resolveOwnerStatus(this.homeDir).record
+        if (current && current.token === owner.token && current.pid === owner.pid &&
+            current.processInstanceId === owner.processInstanceId) {
+          this.log('service.ending', { pid: owner.pid })
+          await this.endServiceProcess(owner.pid)
+        }
+      }
+      await sleepAsync(SERVICE_POLL_INTERVAL_MS)
+    }
+    clearStopRequest(this.homeDir, owner.token)
+    this.unanswered = null
+    this.log('service.replaced', { pid: owner.pid, ended, waitedMs: Date.now() - since })
   }
 
   /** The service the failed connection went to, when it still holds the home but its endpoint is gone. */
@@ -1161,7 +1519,10 @@ export class GuiMmsController extends EventEmitter {
       const runtime = resolveRuntimeStatus(this.homeDir)
       if (runtime.running && runtime.record) {
         // A service asked to stop keeps the home and its readiness until it exits: wait for it, then look again.
-        if (!readStopRequest(this.homeDir, runtime.record.token)) return runtime.record
+        if (!readStopRequest(this.homeDir, runtime.record.token)) {
+          this.setGitSetup(null)
+          return runtime.record
+        }
         await this.waitForServiceToLeave(runtime.record.token, leaveBy)
         continue
       }
@@ -1219,6 +1580,11 @@ export class GuiMmsController extends EventEmitter {
 
     this.assertMayConnect()
     this.setState('starting_daemon')
+    const unit = this.unitForHome()
+    if (unit) {
+      const viaUnit = await this.startThroughSystemd(unit)
+      if (viaUnit) return viaUnit
+    }
     const child = await this.spawnDaemon()
     const record = await this.waitForSpawnedDaemon(child)
     if (!record) {
@@ -1230,8 +1596,43 @@ export class GuiMmsController extends EventEmitter {
     return record
   }
 
+  /** The systemd user unit, when it runs this home's service (Linux). */
+  private unitForHome(): SystemdService | undefined {
+    const unit = this.systemdService
+    try {
+      return unit?.runsHome(this.homeDir) ? unit : undefined
+    } catch {
+      return undefined
+    }
+  }
+
+  /**
+   * Linux: when the systemd user unit runs this home, the service starts through it. Started by this app instead, it
+   * would run with this app's environment (an app relaunched by an update may have lost some of the desktop's
+   * variables, and with them the keyring that opens the network key) while the unit, which systemd starts too, fails
+   * on the home being taken. Undefined when there is no such unit, or `systemctl` refused: this app starts it.
+   */
+  private async startThroughSystemd(unit: SystemdService): Promise<MmsRuntimeRecord | undefined> {
+    const started = await unit.start()
+    this.log('service.systemd-start', { ok: started.ok, ...(started.detail ? { detail: started.detail } : {}) })
+    if (!started.ok) return undefined
+    const record = await pollUntilRuntimeReady(this.homeDir, {
+      timeoutMs: GUI_DAEMON_START_TIMEOUT_MS,
+      intervalMs: SERVICE_POLL_INTERVAL_MS,
+      isAborted: () => this.stopWaiting()
+    })
+    if (record) return record
+    this.assertMayConnect()
+    throw linkError('service_start_timeout',
+      `The Mousse service (systemd unit mousse-mms) did not become ready within ${GUI_DAEMON_START_TIMEOUT_MS}ms. ` +
+        'See journalctl --user -u mousse-mms.'
+    )
+  }
+
   private async spawnDaemon(): Promise<ChildProcess> {
     this.assertMayConnect()
+    // The service must find a signed Mac build's keychain item already made, rather than race to make it.
+    prepareOwnMacKeychainItem()
     // Prefer the CLI entry packaged next to main; fall back to source-layout path in dev.
     const candidates = [
       join(__dirname, '../cli/index.js'),
@@ -1257,6 +1658,48 @@ export class GuiMmsController extends EventEmitter {
       env: process.env,
       host
     })
+    if (this.nativeInstall) await this.nativeInstall
+    this.assertMayConnect()
+    const setup = new AbortController()
+    this.gitSetupAbort = setup
+    let gitEnv = env
+    try {
+      const gitPath = await ensureWindowsGit({
+        homeDir: this.homeDir,
+        env,
+        signal: setup.signal,
+        onSetup: (state) => this.setGitSetup(state)
+      })
+      gitEnv = withWindowsGitPath(env, gitPath)
+      if (!gitPath && (process.platform === 'linux' || process.platform === 'darwin')) {
+        const nativeGitEnv = await nativeGitEnvironment(process.platform, gitEnv, setup.signal)
+        if (!nativeGitEnv) {
+          this.nativeInstaller = await nativeGitInstaller(process.platform)
+          setup.signal.throwIfAborted()
+          if (this.gitSetup?.phase !== 'required' || this.gitSetup.canInstall !== Boolean(this.nativeInstaller)) {
+            this.setGitSetup({
+              phase: 'required',
+              canInstall: Boolean(this.nativeInstaller),
+              message: this.nativeInstaller?.readyMessage ??
+                'Install Git with your distribution’s package manager, then click Retry.'
+            })
+          }
+          throw new Error('Git is required to start the workspace.')
+        }
+        gitEnv = nativeGitEnv
+      }
+      this.nativeInstaller = undefined
+      this.setGitSetup(null)
+    } catch (error) {
+      if (!setup.signal.aborted && this.gitSetup?.phase !== 'required') {
+        this.setGitSetup({ phase: 'failed', message: error instanceof Error ? error.message : String(error) })
+      }
+      throw error
+    } finally {
+      this.gitSetupAbort = undefined
+      if (setup.signal.aborted) this.setGitSetup(null)
+    }
+    this.assertMayConnect()
     mkdirSync(this.homeDir, { recursive: true })
     const ownerToken = createOwnerToken()
     const logPath = join(this.homeDir, STARTUP_LOG_FILE)
@@ -1268,9 +1711,10 @@ export class GuiMmsController extends EventEmitter {
         command,
         [...argsPrefix, 'service', 'run', '--home', this.homeDir],
         {
+          // eslint-disable-next-line mousse/no-console-window -- The daemon outlives the app. Its host is Electron as Node, a GUI program with no console that starts plain spawns hidden.
           detached: true,
           stdio: ['ignore', logFd, logFd],
-          env: { ...env, MOUSSE_HOME: this.homeDir, [DAEMON_OWNER_TOKEN_ENV]: ownerToken,
+          env: { ...gitEnv, MOUSSE_HOME: this.homeDir, [DAEMON_OWNER_TOKEN_ENV]: ownerToken,
             [STARTUP_LOG_CAP_ENV]: String(STARTUP_LOG_MAX_BYTES)
           },
           windowsHide: true
@@ -1332,6 +1776,7 @@ export class GuiMmsController extends EventEmitter {
       clientType: 'gui',
       requestedCapabilities: [...GUI_PLATFORM_CAPABILITIES],
       requestTimeoutMs: this.requestTimeoutMs,
+      helloTimeoutMs: this.helloTimeoutMs,
       // Views of a window ask the same reads at the same moment; one request answers them all (#420).
       shareIdenticalReads: true
     })
@@ -1383,6 +1828,7 @@ export class GuiMmsController extends EventEmitter {
       }
 
       this.setState('ready')
+      this.watchLiveness(client, owner.token)
       return hello
     } catch (err) {
       try {
@@ -1406,8 +1852,8 @@ export class GuiMmsController extends EventEmitter {
     }
     this.disconnectUnsub?.()
     // The close is acted on at once; the one-second check stays for a close that raised nothing.
-    this.disconnectUnsub = client.onConnectionClosed(() => {
-      if (this.client === client) this.mainConnectionLost('closed')
+    this.disconnectUnsub = client.onConnectionClosed((error) => {
+      if (this.client === client) this.mainConnectionLost('closed', error)
     })
     this.disconnectTimer = setInterval(() => {
       if (this.quitting || this.held || this.client !== client) return
@@ -1492,6 +1938,7 @@ export class GuiMmsController extends EventEmitter {
   }
 
   private detachEventHandlers(): void {
+    this.clearProbeTimer()
     if (this.disconnectTimer) {
       clearInterval(this.disconnectTimer)
       this.disconnectTimer = null

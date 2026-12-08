@@ -16,6 +16,7 @@ import { SettingsStore } from '../../src/mms/settings/SettingsStore'
 import type { MousseSettingsUpdate, SettingsOptions } from '../../src/shared/settings'
 import { userThemeFile } from '../../src/shared/themes/userThemes'
 import { DIM_KEY_PEEK_MS } from '../../src/renderer/components/settings/WallpaperRows'
+import { WALLPAPER_SAVE_DELAY_MS } from '../../src/renderer/components/settings/UserThemeEditor'
 import { resetWallpapersForTests, showWallpaperLayerForTests, wallpaperLayerNow } from '../../src/renderer/lib/wallpaper'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -196,9 +197,9 @@ describe('wallpaper dim', () => {
   const slider = () => host.querySelector<HTMLInputElement>('#wallpaper-dim')!
   /** A theme in use with a wallpaper at 10% dim, whose image needs 50% for readable text. */
   const showWithWallpaper = () => {
-    store.set({ appearance: { userThemes: [{ id: 'user-w', name: 'W', base: 'dark', accent: '', colors: {}, css: '', wallpaper: { id: 'a'.repeat(64), type: 'image/webp', width: 10, height: 10, fit: 'cover', position: 'center', dim: 10 } }], userTheme: 'user-w' } } as MousseSettingsUpdate)
+    store.set({ appearance: { userThemes: [{ id: 'user-w', name: 'W', base: 'dark', accent: '', colors: {}, css: '', wallpaper: { id: 'a'.repeat(64), type: 'image/webp', width: 10, height: 10, fit: 'cover', position: 'center', dim: 10, placement: 'chat' } }], userTheme: 'user-w' } } as MousseSettingsUpdate)
     show()
-    act(() => showWallpaperLayerForTests({ url: 'blob:w', fit: 'cover', position: 'center', base: 'rgb(16 20 24)', opacity: 1, dim: 0.1, floor: 0.5, scrim: 0.5 }))
+    act(() => showWallpaperLayerForTests({ url: 'blob:w', fit: 'cover', position: 'center', placement: 'chat', base: 'rgb(16 20 24)', opacity: 1, dim: 0.1, floor: 0.5, scrim: 0.5 }))
   }
 
   afterEach(() => {
@@ -207,8 +208,10 @@ describe('wallpaper dim', () => {
     document.documentElement.removeAttribute('data-settings-peek')
   })
 
-  it('dragging changes the chat wallpaper at once with Settings aside, never below the readability floor, and Save keeps it', () => {
+  it('dragging changes the chat wallpaper at once with Settings aside, never below the readability floor, and saves it without Save', () => {
+    vi.useFakeTimers()
     showWithWallpaper()
+    typeInto(host.querySelector<HTMLTextAreaElement>('#user-theme-css')!, 'a { color: red }')
     // Below the floor the dim changes nothing, so the slider starts at the floor and says so.
     expect(slider().value).toBe('50')
     expect(host.querySelector('.wallpaper-dim-row')?.textContent).toContain('At least 50%')
@@ -225,8 +228,20 @@ describe('wallpaper dim', () => {
     act(() => window.dispatchEvent(new MouseEvent('pointerup')))
     expect(peeking()).toBe(false)
 
-    act(() => button('Save').click())
-    expect(store.get().appearance.userThemes[0]!.wallpaper?.dim).toBe(60)
+    act(() => { vi.advanceTimersByTime(WALLPAPER_SAVE_DELAY_MS) })
+    // The dim is saved on its own; the CSS edit stays a draft.
+    expect(store.get().appearance.userThemes[0]).toMatchObject({ css: '', wallpaper: { dim: 60 } })
+    expect(host.querySelector<HTMLTextAreaElement>('#user-theme-css')!.value).toBe('a { color: red }')
+    expect(slider().value).toBe('60')
+    expect(button('Save').disabled).toBe(false)
+  })
+
+  it('leaving Settings right after a move still saves the dim', () => {
+    vi.useFakeTimers()
+    showWithWallpaper()
+    typeInto(slider(), '70')
+    act(() => root.render(createElement('div')))
+    expect(store.get().appearance.userThemes[0]!.wallpaper?.dim).toBe(70)
   })
 
   it('an arrow key moves Settings aside for a moment', () => {
@@ -239,5 +254,19 @@ describe('wallpaper dim', () => {
     // Other keys leave Settings in place.
     act(() => slider().dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true })))
     expect(peeking()).toBe(false)
+  })
+
+  it('puts the wallpaper on Settings, Usage and Automations too, and back to chats only, saved without Save', () => {
+    vi.useFakeTimers()
+    showWithWallpaper()
+    const onPages = () => host.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Wallpaper on pages"]')!
+    expect(onPages().getAttribute('aria-checked')).toBe('false')
+    act(() => onPages().click())
+    act(() => { vi.advanceTimersByTime(WALLPAPER_SAVE_DELAY_MS) })
+    expect(store.get().appearance.userThemes[0]!.wallpaper).toMatchObject({ placement: 'chat-and-pages', dim: 10 })
+    expect(onPages().getAttribute('aria-checked')).toBe('true')
+    act(() => onPages().click())
+    act(() => { vi.advanceTimersByTime(WALLPAPER_SAVE_DELAY_MS) })
+    expect(store.get().appearance.userThemes[0]!.wallpaper?.placement).toBe('chat')
   })
 })

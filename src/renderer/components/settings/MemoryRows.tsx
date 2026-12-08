@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { appHintsLine, appMb, memorySource, memoryTable, serviceMb, type MemoryStatus, type MemoryTrendPoint } from '../../../shared/diagnostics/memory'
+import { appHintsLine, memorySource, memoryTable, memoryTotals, type MemoryStatus, type MemoryTrendPoint } from '../../../shared/diagnostics/memory'
 import { ExternalLink } from '../../lib/icons'
 import { openMemoryReport } from '../../hooks/useMemoryNotices'
 import { SettingsRow } from './SettingsRow'
@@ -16,14 +16,14 @@ function cell(n: number | undefined): string {
   return n === undefined ? '-' : String(Math.round(n))
 }
 
-/** The tooltip on the summary: the service's counts, growth and anything out of bounds. */
+/** The tooltip on the summary: the service's counts, growth and anything above target. */
 export function memoryBreakdown(status: MemoryStatus): string {
   const sample = status.sample
   if (!sample) return 'No sample yet'
   const c = sample.counts
   const lines = [`Loaded threads ${c.loadedThreads}, runtimes ${c.threadRuntimes}, SQLite ${c.sqliteConnections ?? '-'}, workers ${c.workerThreads}, terminals ${c.ptys}, providers ${c.providerProcesses}`]
   if (status.growthMbPerHour !== null) lines.push(`Growth ${status.growthMbPerHour} MB/h`)
-  for (const breach of status.breaches) lines.push(`Out of bounds: ${breach.summary}`)
+  for (const breach of status.breaches) lines.push(`Above target: ${breach.summary}`)
   lines.push(`Log: <Mousse home>/${status.logFile}`)
   return lines.join('\n')
 }
@@ -82,9 +82,9 @@ export function MemoryRows() {
   }, [])
 
   const sample = status?.sample
-  const app = sample ? appMb(sample) : null
-  const summary = sample
-    ? `Service ${mb(serviceMb(sample))}${app !== null ? `, app ${mb(app)}` : ''}${status!.breaches.length ? ', above expected' : ''}`
+  const totals = sample ? memoryTotals(sample) : null
+  const summary = totals
+    ? `Service working set ${mb(totals.serviceWorkingSetMb)}, ${totals.workloadWorkingSetMb === null ? 'measured workload' : 'total workload'} ${mb(totals.measuredWorkingSetMb)}${status!.breaches.length ? ', above expected' : ''}`
     : unavailable ? 'Starting…' : 'Measuring…'
   const trend = status?.trend ?? []
   return (
@@ -98,7 +98,7 @@ export function MemoryRows() {
           <span className="memory-row-controls">
             <Sparkline label="Service" values={series(trend, (point) => point.service)} />
             <Sparkline label="GPU" values={series(trend, (point) => point.gpu)} />
-            <Sparkline label="App" values={series(trend, (point) => point.app)} />
+            <Sparkline label="App alert" values={series(trend, (point) => point.app)} />
             <button
               type="button"
               className="settings-btn"

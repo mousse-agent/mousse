@@ -55,6 +55,22 @@ export interface SubagentRefusal {
   message: string
 }
 
+/**
+ * What a child starts with instead of a refusal: it runs, with part of the user's setup switched off for it, and the
+ * caller is told (`delegate_task`'s result says it).
+ */
+export interface ChildPreflightNotice {
+  notice: string
+}
+
+/** `ProviderAdapter.childPreflight`'s answer: why the child can't start, what it starts without, or nothing. */
+export type ChildPreflight = SubagentRefusal | ChildPreflightNotice | null
+
+/** Whether a preflight answer refuses the child. */
+export function isSubagentRefusal(answer: ChildPreflight): answer is SubagentRefusal {
+  return answer !== null && 'code' in answer
+}
+
 /** What `ProviderAdapter.childPreflight` is asked about: whether the child is read-only, and the parent's workspace path. */
 export interface ChildPreflightContext {
   readOnly: boolean
@@ -62,7 +78,7 @@ export interface ChildPreflightContext {
 }
 
 /**
- * Issue #142: a provider that cannot hold a child to read-only (it rejects plan mode) is refused as the target of a
+ * A provider that cannot hold a child to read-only (its child policy is not enforced) is refused as the target of a
  * read-only child (`delegate_task` `readOnly`). `label` names the provider for the message.
  */
 export function subagentTargetRefusal(caps: ProviderCapabilities, label: string, readOnly: boolean): SubagentRefusal | null {

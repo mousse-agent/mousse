@@ -7,18 +7,24 @@
 import { act, createElement, Fragment } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { useThreadQueue } from '../../src/renderer/hooks/useThreadQueue'
+import { useChatsStore } from '../../src/renderer/stores/chatsStore'
+import { MainViewPanel } from '../../src/renderer/components/MainViewPanel'
+import { ThreadChip } from '../../src/renderer/components/ThreadChip'
+import { setSidePanelSettings } from '../../src/renderer/lib/sidePanelSettings'
+import { useSideThreadStore } from '../../src/renderer/stores/sideThreadStore'
 import { MainViewTabs } from '../../src/renderer/components/MainViewTabs'
 import { SideChatsPanel } from '../../src/renderer/components/sideChats/SideChatsPanel'
 import { useAppStore } from '../../src/renderer/stores/appStore'
 import { useSideChatsStore } from '../../src/renderer/stores/sideChatsStore'
-import type { Thread, ThreadLineage } from '../../src/shared/types'
+import { useBotsStore } from '../../src/renderer/stores/botsStore'
+import { useComputersStore } from '../../src/renderer/lib/computers'
+import { openBotThread } from '../../src/renderer/lib/botThread'
+import { selectThread } from '../../src/renderer/lib/threadActions'
+import { getDefaultSettings } from '../../src/shared/settings'
+import { newId } from '../../src/shared/net'
+import type { ChatMessage, PendingUserQuestions, QueuedMessage, Thread, ThreadLineage } from '../../src/shared/types'
 
-// The transcript is not part of this check: the shell shows the composer.
-vi.mock('../../src/renderer/chat/components/MousseAgentChatShell', async () => {
-  const { createElement: create } = await import('react')
-  const { ComposerNoticeProvider } = await import('../../src/renderer/components/ComposerNotice')
-  return { MousseAgentChatShell: ({ composer }: { composer: never }) => create(ComposerNoticeProvider, null, composer) }
-})
 vi.mock('../../src/renderer/dictation/microphone', () => ({}))
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -51,6 +57,14 @@ const sideOf = (parentThreadId: string): ThreadLineage => ({ parentThreadId, roo
 const text = (node: Element | null | undefined) => node?.textContent?.trim()
 
 const newSideChat = vi.fn<(threadId: string) => Promise<{ threadId: string }>>()
+const focus = vi.fn<(threadId: string, focused: boolean) => Promise<void>>()
+const getMessages = vi.fn<(threadId: string) => Promise<unknown[]>>()
+const platformRequest = vi.fn<(method: string, params?: unknown) => Promise<unknown>>()
+const sendToThread = vi.fn<(threadId: string, request: { content: string }) => Promise<unknown>>()
+const listQueue = vi.fn<(threadId: string) => Promise<QueuedMessage[]>>()
+const removeQueued = vi.fn<(threadId: string, itemId: string) => Promise<void>>()
+const queueListeners = new Set<(event: { threadId: string; items: QueuedMessage[] }) => void>()
+const never = () => new Promise<never>(() => undefined)
 
 const ASKED = { id: 'u1', role: 'user' as const, content: 'Fix the build', timestamp: '2026-11-18T10:00:00.000Z' }
 
@@ -59,14 +73,32 @@ beforeEach(() => {
   document.body.append(host)
   root = createRoot(host)
   newSideChat.mockReset()
+  focus.mockReset().mockResolvedValue(undefined)
+  getMessages.mockReset().mockImplementation(never)
+  platformRequest.mockReset().mockImplementation(never)
+  sendToThread.mockReset().mockResolvedValue({})
+  listQueue.mockReset().mockResolvedValue([])
+  removeQueued.mockReset().mockResolvedValue(undefined)
+  vi.stubGlobal('IntersectionObserver', class { observe() {} unobserve() {} disconnect() {} })
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
-  ;(window as unknown as { mousse: unknown }).mousse = bridge({ threads: { newSideChat } })
+  ;(window as unknown as { mousse: unknown }).mousse = bridge({
+    threads: { newSideChat, focus, select: vi.fn(async () => undefined) },
+    queue: { list: listQueue, remove: removeQueued, onUpdated: (listener: Parameters<typeof queueListeners.add>[0]) => {
+      queueListeners.add(listener)
+      return () => queueListeners.delete(listener)
+    } },
+    orchestrator: { getMessages, sendToThread, pendingQuestions: async () => [] },
+    settings: { get: async () => getDefaultSettings(), getOptions: async () => ({ llmProviders: [] }) },
+    platformRequest: { request: platformRequest }
+  })
   useAppStore.setState({
     activeThreadId: 'parent',
+    profileReady: true,
+    workspaceReady: true,
     threads: [
       thread('parent', 'Fix the build'),
       thread('mine', 'Why is CI slow', sideOf('parent'), { lastReply: 'The cache misses.' } as Partial<Thread>),
-      thread('ended', 'Old question', sideOf('parent'), { settledAt: '2026-11-18T11:00:00.000Z' }),
+      thread('ended', 'Old question', sideOf('parent'), { archivedAt: '2026-11-18T11:00:00.000Z' }),
       thread('theirs', 'Elsewhere', sideOf('other'))
     ],
     // The thread's first run has ended: there is something to fork.
@@ -74,7 +106,7 @@ beforeEach(() => {
     openedSurfaceKinds: ['sideChats'],
     mainView: 'sideChats',
     mainAreaOpen: true,
-    documentsTabVisible: false
+    documentTabs: []
   })
 })
 
@@ -83,13 +115,214 @@ afterEach(() => {
   host.remove()
   document.body.innerHTML = ''
   useAppStore.setState(initialState, true)
-  useSideChatsStore.setState({ openByParent: {}, transcripts: {} })
+  useChatsStore.setState({ activeBotId: null, botThread: null })
+  queueListeners.clear()
+  useSideChatsStore.setState({ openByParent: {}, transcripts: {}, loaded: {}, loadErrors: {} })
+  useSideThreadStore.getState().clear()
+  setSidePanelSettings({ openBotThreadsInSidePanel: true, openSubagentsInSidePanel: true })
   vi.unstubAllGlobals()
 })
 
 const render = () => act(() => root.render(createElement(Fragment, null, createElement(MainViewTabs), createElement(SideChatsPanel))))
 const tab = () => [...host.querySelectorAll('.main-view-tab')].find((item) => item.querySelector('.main-view-tab-label'))!
 const rowNames = () => [...host.querySelectorAll('.side-chats-list .lineage-name')].map(text)
+
+it('opens a subagent chip beside its parent and restores full navigation when switched off', async () => {
+  act(() => useAppStore.setState((state) => ({
+    sidebarMode: 'projects',
+    threadsSidebarOpen: false,
+    threads: [...state.threads, thread('reviewer', 'Reviewer', {
+      parentThreadId: 'parent', rootThreadId: 'parent', relationship: 'subagent'
+    })]
+  })))
+  await act(async () => root.render(createElement(Fragment, null,
+    createElement(ThreadChip, { threadId: 'reviewer' }), createElement(MainViewTabs), createElement(MainViewPanel))))
+  const chip = host.querySelector<HTMLAnchorElement>('a[aria-label^="Open thread Reviewer"]')!
+  await act(async () => { chip.click() })
+  await vi.waitFor(() => expect(host.querySelector('[aria-label="Open in main view"]')).not.toBeNull())
+  expect(useAppStore.getState().activeThreadId).toBe('parent')
+  expect(getMessages).toHaveBeenCalledWith('reviewer')
+  await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="Close Reviewer"]')!.click() })
+  expect(host.querySelector('[aria-label="Open in main view"]')).toBeNull()
+
+  setSidePanelSettings({ openBotThreadsInSidePanel: true, openSubagentsInSidePanel: false })
+  await act(async () => { chip.click() })
+  expect(window.mousse.threads.select).toHaveBeenCalledWith('reviewer')
+})
+
+it('streams a reply in the open side thread while the parent transcript stays in place', async () => {
+  type Event = { threadId: string; message: ChatMessage }
+  let added!: (value: Event) => void
+  let updated!: (value: Event) => void
+  window.mousse = bridge({
+    threads: { focus },
+    orchestrator: {
+      getMessages,
+      pendingQuestions: async () => [],
+      onThreadMessage: (listener: typeof added) => { added = listener; return () => undefined },
+      onThreadMessageUpdated: (listener: typeof updated) => { updated = listener; return () => undefined }
+    }
+  }) as typeof window.mousse
+  getMessages.mockResolvedValue([])
+  useSideChatsStore.getState().open('parent', 'mine')
+  await act(async () => root.render(createElement(SideChatsPanel)))
+  const reply: ChatMessage = { id: 'live', role: 'assistant', content: 'Reading the log', timestamp: ASKED.timestamp, streaming: true }
+  await act(async () => added({ threadId: 'mine', message: reply }))
+  expect(host.textContent).toContain('Reading the log')
+  await act(async () => {
+    updated({ threadId: 'mine', message: { ...reply, content: 'Reading the log for errors' } })
+    await new Promise<void>((done) => requestAnimationFrame(() => done()))
+  })
+  expect(host.textContent).toContain('Reading the log for errors')
+  expect(useAppStore.getState().messages).toEqual([ASKED])
+  expect(useAppStore.getState().activeThreadId).toBe('parent')
+})
+
+it('answers an approval already waiting when the side chat opens and drops one cleared elsewhere', async () => {
+  const pending = (requestId: string): PendingUserQuestions => ({
+    requestId,
+    threadId: 'mine',
+    questions: [{
+      id: 'permission',
+      prompt: 'Allow the side chat to read a file?',
+      options: [
+        { id: 'allow', label: 'Allow once', decision: 'allow', scope: 'once' },
+        { id: 'reject', label: 'Reject', decision: 'reject' }
+      ]
+    }],
+    approval: { answerPath: 'live' }
+  })
+  const readPending = vi.fn(async () => [pending('waiting')])
+  const answer = vi.fn(async () => ({ ok: true }))
+  const asking = new Set<(value: PendingUserQuestions) => void>()
+  const clearing = new Set<(value: { threadId: string; requestId: string }) => void>()
+  const listen = <T,>(listeners: Set<(event: T) => void>) => (listener: (event: T) => void) => {
+    listeners.add(listener)
+    return () => listeners.delete(listener)
+  }
+  window.mousse = bridge({
+    threads: { focus },
+    orchestrator: {
+      getMessages,
+      pendingQuestions: readPending,
+      answerQuestionsDetailed: answer,
+      onQuestionsPending: listen(asking),
+      onQuestionsCleared: listen(clearing)
+    }
+  }) as typeof window.mousse
+  getMessages.mockResolvedValue([ASKED])
+  useSideChatsStore.getState().open('parent', 'mine')
+  await act(async () => root.render(createElement(SideChatsPanel)))
+  const allow = () => [...host.querySelectorAll<HTMLButtonElement>('button')].find((button) => button.textContent?.trim() === 'Approve')
+  expect(allow()).toBeDefined()
+  await act(async () => { allow()!.click() })
+  expect(answer).toHaveBeenCalledExactlyOnceWith('waiting', { permission: 'allow' }, 'mine')
+  expect(useAppStore.getState().activeThreadId).toBe('parent')
+  expect(allow()).toBeUndefined()
+
+  act(() => asking.forEach((listener) => listener(pending('live'))))
+  expect(allow()).toBeDefined()
+  act(() => clearing.forEach((listener) => listener({ threadId: 'mine', requestId: 'live' })))
+  expect(allow()).toBeUndefined()
+})
+
+it('shows the default model of a side chat and keeps a different pick in that chat', async () => {
+  const current = useAppStore.getState().threads.find((entry) => entry.id === 'mine')!
+  const provider = { id: 'codex', instanceId: 'codex', label: 'Codex', models: [
+    { id: 'first', label: 'First Model' }, { id: 'second', label: 'Second Model' }
+  ] }
+  let saved!: (thread: Thread) => void
+  const setModel = vi.fn((_id: string, _model: Thread['modelOverride']) => new Promise<Thread>((done) => { saved = done }))
+  window.mousse = bridge({
+    threads: { focus, setModel },
+    orchestrator: { getMessages, sendToThread, pendingQuestions: async () => [] },
+    queue: { list: listQueue },
+    settings: {
+      get: async () => ({ ...getDefaultSettings(), provider: { instanceId: 'codex', llmProvider: 'codex', model: 'first' } }),
+      getOptions: async () => ({ llmProviders: [provider] })
+    }
+  }) as typeof window.mousse
+  getMessages.mockResolvedValue([ASKED])
+  useSideChatsStore.getState().open('parent', 'mine')
+  await act(async () => root.render(createElement(SideChatsPanel)))
+  const modelButton = () => host.querySelector<HTMLButtonElement>('button[aria-label^="Model:"]')!
+  expect(modelButton().getAttribute('aria-label')).toBe('Model: First Model')
+  await act(async () => { modelButton().click() })
+  const second = [...document.body.querySelectorAll<HTMLElement>('[role="option"]')].find((option) => option.textContent?.includes('Second Model'))
+  expect(second).toBeDefined()
+  await act(async () => { second!.click() })
+  expect(setModel).toHaveBeenCalledExactlyOnceWith('mine', { instanceId: 'codex', llmProvider: 'codex', model: 'second' })
+  expect(modelButton().getAttribute('aria-label')).toBe('Model: Second Model')
+  await act(async () => {
+    useAppStore.getState().setComposerDraft('mine', 'Check the log')
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+  })
+  const send = host.querySelector<HTMLButtonElement>('button[aria-label="Send message"]')!
+  expect(send).not.toBeNull()
+  await act(async () => { send.click() })
+  expect(sendToThread).not.toHaveBeenCalled()
+  await act(async () => { saved({ ...current, modelOverride: { instanceId: 'codex', llmProvider: 'codex', model: 'second' } }) })
+  await vi.waitFor(() => expect(sendToThread).toHaveBeenCalledWith('mine', expect.objectContaining({ content: 'Check the log' })))
+  expect(useAppStore.getState().activeThreadId).toBe('parent')
+})
+
+it('takes an open panel from a bot thread only when returning to that thread', async () => {
+  const app = useAppStore.getState()
+  app.setActiveThreadId('bot-thread')
+  await act(async () => openBotThread('bot-1', 'bot-thread'))
+  useAppStore.setState({ mainAreaOpen: true, mainView: 'sideChats', messages: [] })
+  await act(async () => selectThread('agent-thread'))
+  expect(useAppStore.getState()).toMatchObject({ activeThreadId: 'agent-thread', sidebarMode: 'projects', mainAreaOpen: false })
+  expect(useChatsStore.getState().botThread).toBeNull()
+
+  await act(async () => openBotThread('bot-1', 'bot-thread'))
+  expect(useAppStore.getState()).toMatchObject({ activeThreadId: 'bot-thread', mainAreaOpen: true, mainView: 'sideChats' })
+})
+
+it('shows and removes the side thread’s queued follow-up', async () => {
+  listQueue.mockResolvedValue([{ id: 'queued-1', threadId: 'mine', content: 'Try again after the build',
+    enqueuedAt: ASKED.timestamp, order: 0, intent: 'normal', state: 'pending' }])
+  useSideChatsStore.getState().open('parent', 'mine')
+  render()
+  await vi.waitFor(() => expect(host.querySelector('[aria-label="Queued messages"]')?.textContent).toContain('Try again after the build'))
+  await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="Remove queued message"]')!.click() })
+  expect(removeQueued).toHaveBeenCalledWith('mine', 'queued-1')
+  expect(useAppStore.getState().activeThreadId).toBe('parent')
+})
+
+it('recovers parent and side queued edits in their own composers', async () => {
+  const recoverParent = vi.fn()
+  function ParentQueue() {
+    useThreadQueue({ threadId: 'parent', onDraftToComposer: recoverParent })
+    return null
+  }
+  useSideChatsStore.getState().open('parent', 'mine')
+  await act(async () => root.render(createElement(Fragment, null, createElement(ParentQueue), createElement(SideChatsPanel))))
+  const parentImage = { name: 'parent.png', mimeType: 'image/png', data: 'cGl4ZWw=' }
+  await act(async () => {
+    useAppStore.getState().setQueueEditDraft('parent', { itemId: 'p', base: 'Previous parent message', draft: 'Edited parent', width: 200, images: [parentImage] })
+    useAppStore.getState().setQueueEditDraft('mine', { itemId: 's', base: 'Previous side message', draft: 'Edited side', width: 200 })
+    for (const listener of queueListeners) {
+      listener({ threadId: 'parent', items: [] })
+      listener({ threadId: 'mine', items: [] })
+    }
+  })
+  expect(recoverParent).toHaveBeenCalledExactlyOnceWith('parent', expect.objectContaining({ text: 'Edited parent', images: [parentImage] }))
+  expect(useAppStore.getState().composerDrafts.mine).toBe('Edited side')
+  expect(host.textContent).not.toContain('parent.png')
+})
+
+it('only offers the subagent tab while the parent is in the bot chat pane', async () => {
+  useAppStore.setState({ sidebarMode: 'chats', mainView: 'subagent', openedSurfaceKinds: ['files'] })
+  useChatsStore.setState({ activeBotId: 'bot-1', botThread: { botId: 'bot-1', threadId: 'parent' } })
+  useSideThreadStore.getState().openSubagent('parent', 'guest')
+  await act(async () => root.render(createElement(MainViewTabs)))
+  expect(host.querySelector('nav')?.textContent?.trim()).toBe('Subagent')
+  expect(host.querySelector('[aria-label="Add panel"]')).toBeNull()
+  await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="Close Subagent"]')!.click() })
+  expect(useAppStore.getState().mainAreaOpen).toBe(false)
+  expect(useChatsStore.getState().botThread).toEqual({ botId: 'bot-1', threadId: 'parent' })
+})
 
 describe('the Side chats panel', () => {
   it('lists the open thread\'s live side chats, forks a new one and opens it under a titled tab that goes back', async () => {
@@ -139,5 +372,110 @@ describe('the Side chats panel', () => {
       host.querySelector<HTMLButtonElement>('.side-chats-new')!.click()
     })
     expect(text(host.querySelector('[role="alert"]'))).toBe('Nothing to fork yet: send this thread a message first.')
+  })
+
+  it('keeps the permission chip while a side chat turn is running or awaiting input, saying changes apply from the next turn', async () => {
+    useSideChatsStore.setState({ openByParent: { parent: 'mine' }, transcripts: { mine: [ASKED] } })
+    await act(async () => root.render(createElement(SideChatsPanel)))
+    const chip = host.querySelector<HTMLButtonElement>('.composer-permission-chip')!
+    expect(chip).not.toBeNull()
+    expect(chip.getAttribute('aria-description')).toBeNull()
+    // Main knows the side chat is shown while its transcript is open.
+    expect(getMessages).toHaveBeenCalledWith('mine')
+    expect(focus).toHaveBeenCalledWith('mine', true)
+
+    act(() => useAppStore.setState({ turnStates: { mine: { threadId: 'mine', turnId: 't1', phase: 'streaming', updatedAt: '' } } }))
+    expect(host.querySelector('.composer-permission-chip')).toBe(chip)
+    expect(chip.disabled).toBe(false)
+    expect(chip.getAttribute('aria-description')).toBe('Changes apply from the next turn.')
+    expect(host.querySelector('button[aria-label="Stop run"]')).not.toBeNull()
+
+    act(() => useAppStore.setState({ turnStates: { mine: { threadId: 'mine', turnId: 't1', phase: 'awaiting_input', updatedAt: '' } } }))
+    expect(host.querySelector('.composer-permission-chip')).toBe(chip)
+    expect(chip.getAttribute('aria-description')).toBe('Changes apply from the next turn.')
+    expect(host.querySelector('button[aria-label="Stop run"]')).not.toBeNull()
+
+    act(() => useAppStore.setState({ turnStates: { mine: { threadId: 'mine', turnId: 't1', phase: 'stopped', updatedAt: '' } } }))
+    expect(host.querySelector('.composer-permission-chip')).toBe(chip)
+    expect(chip.getAttribute('aria-description')).toBeNull()
+  })
+})
+
+describe('the Side chats panel of a thread on another computer', () => {
+  const NODE = newId('node')
+  const PARENT = `${NODE}:parent`
+  const SIDE = `${NODE}:side`
+  const there = (id: string, name: string, lineage?: ThreadLineage, over: Partial<Thread> = {}) => thread(id, name, lineage, { node: NODE, ...over })
+
+  it('forks the thread there, and holds an open side chat in view before reading it, on that computer\'s models', async () => {
+    // That computer's models; this computer has none of them.
+    platformRequest.mockImplementation((method) => method === 'bridge.hub.composerOptions'
+      ? Promise.resolve({ providers: [{ id: 'studio-pi', label: 'Pi on Studio', models: [{ id: 'big', label: 'Big Model' }] }], defaultModel: null })
+      : never())
+    useAppStore.setState({ activeThreadId: PARENT, threads: [there(PARENT, 'Fix the build')] })
+    useAppStore.getState().openSurfaceKind('sideChats')
+    render()
+    expect(text(host.querySelector('.side-chats-empty > p'))).toBe('Ask on the side. Nothing here joins this thread.')
+
+    newSideChat.mockResolvedValue({ threadId: SIDE })
+    let hold!: () => void
+    focus.mockImplementationOnce(() => new Promise<void>((resolve) => { hold = resolve }))
+    getMessages.mockResolvedValue([])
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>('.side-chats-new')!.click()
+    })
+    expect(newSideChat).toHaveBeenCalledWith(PARENT)
+    // It opens once that computer's list carries it.
+    await act(async () => useAppStore.setState((state) => ({
+      threads: [...state.threads, there(SIDE, 'New chat', sideOf(PARENT), { modelOverride: { llmProvider: 'studio-pi', model: 'big' } })]
+    })))
+    expect(host.querySelector('[data-side-chat]')).not.toBeNull()
+    expect(focus).toHaveBeenCalledWith(SIDE, true)
+    expect(getMessages).not.toHaveBeenCalled()
+    await act(async () => { hold() })
+    expect(getMessages).toHaveBeenCalledWith(SIDE)
+    expect(host.querySelector('.composer-model-btn')?.getAttribute('aria-label')).toBe('Model: Big Model')
+
+    // Back to the list: the side chat is let go.
+    act(() => tab().querySelector<HTMLButtonElement>('.main-view-tab-select')!.click())
+    expect(host.querySelector('[data-side-chat]')).toBeNull()
+    expect(focus).toHaveBeenLastCalledWith(SIDE, false)
+  })
+
+  it("tags the owner's bots with @ by the ids that name them on that computer, as a thread's composer does", async () => {
+    const SELF = 'nod_sidechatdesk00000000000000'
+    Element.prototype.scrollIntoView ??= () => undefined
+    const look = { colour: 'teal', accessory: 'cap' }
+    useBotsStore.setState({ bots: [
+      { id: 'alpha', name: 'Alpha', description: 'Reviews pull requests.', look },
+      { id: `${NODE}:far`, name: 'Comet', description: 'Plans trips.', look, lives: { node: NODE, name: 'Studio' } }
+    ] as never, loaded: true })
+    useComputersStore.setState({ devices: [{ node: SELF, name: 'Desk', self: true }] } as never)
+    getMessages.mockResolvedValue([])
+    useAppStore.setState({ activeThreadId: PARENT, threads: [there(PARENT, 'Fix the build'), there(SIDE, 'Why', sideOf(PARENT))] })
+    useSideChatsStore.setState({ openByParent: { [PARENT]: SIDE }, transcripts: { [SIDE]: [] } })
+    render()
+    await act(async () => undefined)
+    const composer = () => host.querySelector<HTMLTextAreaElement>('textarea.composer-input')!
+    const type = (value: string) => act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(composer(), value)
+      composer().setSelectionRange(value.length, value.length)
+      composer().dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    const press = (key: string) => act(async () => { composer().dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })) })
+    const rows = () => [...host.querySelectorAll('#composer-command-suggestions [role="option"] .composer-suggestion-text')].map((row) => row.textContent)
+
+    await type('ask @')
+    expect(host.querySelector('#composer-command-suggestions')?.getAttribute('aria-label')).toBe('Bots to tag')
+    expect(rows()).toEqual(['AlphaReviews pull requests.', 'CometStudio · Plans trips.'])
+    await type('ask @Alpha')
+    await press('Enter')
+    await type(`${composer().value}and @Comet`)
+    await press('Enter')
+    await type(`${composer().value}now`)
+    await press('Enter')
+    await act(async () => undefined)
+    // This computer's bot by this computer's node; the side chat's own computer's bot by its own id there.
+    expect(sendToThread).toHaveBeenCalledWith(SIDE, expect.objectContaining({ content: `ask [@Alpha](mousse://bot/${SELF}:alpha) and [@Comet](mousse://bot/${NODE}:far) now` }))
   })
 })

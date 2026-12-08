@@ -1,15 +1,19 @@
 import { botDayLabel, botGroupTime } from './messageGroups'
 import { Fragment, memo, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react'
 import { Activity, AppWindow, ArrowRight, Brain, ChevronDown, Circle, CircleAlert, CircleCheck, CircleDotDashed, CircleX, Clock, Eye, EyeOff, FileText, Globe, Moon, Pencil, Search, TerminalSquare, X } from '../../lib/icons'
-import type { BotChip, BotLaunchedThread, BotSummary, BotWatcherItem, BotWorkItem } from '../../../shared/bots/personal/chat'
+import type { BotChip, BotLaunchedThread, BotSummary, BotWorkItem } from '../../../shared/bots/personal/chat'
+import { isQualifiedId } from '../../../shared/threadRef'
 import { formatAgo } from '../../lib/formatAgo'
 import { setThreadHidden } from '../../lib/threadActions'
 import { openBotThread } from '../../lib/botThread'
+import { showBotSideThread } from '../../lib/sideThreadActions'
 import { useBotsStore } from '../../stores/botsStore'
 import { useAppStore } from '../../stores/appStore'
 import { botThreadCount, showBotThreads } from '../../lib/showBotThreads'
+import { launchedThreadBlock, useComputersStore, useSelfNode } from '../../lib/computers'
+import { ProviderIcon } from '../../lib/providerIcons'
+import { ThreadModelIcon } from '../ThreadRowDetails'
 import { launchedGroups, launchedLook, presenceOf, stickerOf, type BotStickerKind, type LaunchedTone } from './botChatShape'
-import { runningFor } from './BotStartedCards'
 import { useThreadRefMenu } from '../ThreadRefMenu'
 
 /** How long work has run, in plain words: "just now", "4 min", "1 h 20 min". */
@@ -73,21 +77,15 @@ const WorkLine = memo(function WorkLine({ botId, item }: { botId: string; item: 
   </li>
 })
 
-/** A background command in the header's list: its title and how long it has run; the command and its last line on hover; Stop. */
-const WatcherLine = memo(function WatcherLine({ botId, item, now }: { botId: string; item: BotWatcherItem; now: number }) {
-  return <li className="bot-work-line is-running" title={item.lastLine ? `${item.command}\n${item.lastLine}` : item.command}>
-    <span className="bot-work-title">{item.title}</span>
-    <span className="bot-work-doing">{runningFor(item.startedAt, now)}</span>
-    <button type="button" data-nav aria-label={`Stop ${item.title}`} title="Stop" onClick={() => void useBotsStore.getState().stopWork(botId, item.id)}><X size={13} aria-hidden /></button>
-  </li>
-})
-
 const TONE_ICONS: Record<LaunchedTone, typeof Circle> = { working: CircleDotDashed, waiting: CircleAlert, idle: Circle, done: CircleCheck, failed: CircleX }
 
 /**
  * A thread the bot started, in the header's list: its title, where it stands (an icon and a word, the row tinted to
- * match), its project and when it last changed. The whole row opens it in the bot's chat pane (`openBotThread`). Rows
- * that no longer work are dimmed. A thread the bot keeps out of the sidebar says "Hidden", and has Show in sidebar beside it.
+ * match), its project and when it last changed. The whole row opens the thread. Rows
+ * that no longer work are dimmed. A thread the bot keeps out of the sidebar says "Hidden", and has Show in sidebar beside it
+ * (the computer that runs the thread shows it: `threads.setHidden` routes there). A thread a bot of another computer
+ * started on a computer this one can't reach is listed dimmed, saying so in place of its project, and opens nothing; one
+ * on a further computer opens nothing either until this computer has read its computers (`launchedThreadBlock`).
  * `tooltip: false` (the hover card): no "Open …" tooltip, which would cover the row above.
  */
 export const BotThreadLine = memo(function BotThreadLine({ botId, thread, now, onOpen, tooltip = true }: { botId: string; thread: BotLaunchedThread; now: number; onOpen(): void; tooltip?: boolean }) {
@@ -96,21 +94,33 @@ export const BotThreadLine = memo(function BotThreadLine({ botId, thread, now, o
   const ago = formatAgo(Date.parse(thread.updatedAt), now)
   const [showing, setShowing] = useState(false)
   const refMenu = useThreadRefMenu(thread.threadId)
-  const meta: ReactNode[] = [
+  const modelThread = useAppStore((s) => s.threads.find((row) => row.id === thread.threadId))
+  const blocked = useComputersStore((s) => launchedThreadBlock(thread, botId, s))
+  const away = blocked || undefined
+  const fallback = <span className="threads-sidebar-model-icon" role="img" aria-label="Unknown provider">
+    <ProviderIcon providerId="" size={12} />
+  </span>
+  const meta: ReactNode[] = away ? [away, ...(ago ? [`updated ${ago}`] : [])] : [
     ...(thread.hidden ? [<span className="bot-thread-hidden" title="Not in your sidebar"><EyeOff size={11} aria-hidden />Hidden</span>] : []),
     ...(thread.project ? [thread.project] : []),
     ...(ago ? [`updated ${ago}`] : [])
   ]
   return <li className="bot-thread-item">
-    <button type="button" className="bot-thread-line" data-tone={tone} data-hidden={thread.hidden || undefined} data-nav title={tooltip ? `Open ${thread.title}` : undefined}
-      onClick={() => { onOpen(); void openBotThread(botId, thread.threadId) }} {...refMenu.bind}>
+    <button type="button" className="bot-thread-line" data-tone={tone} data-hidden={thread.hidden || undefined} data-away={away ? true : undefined} aria-disabled={blocked !== undefined || undefined} data-nav
+      title={tooltip && blocked === undefined ? `Open ${thread.title}` : undefined}
+      onClick={(event) => {
+        if (blocked !== undefined) return
+        onOpen()
+        if (!showBotSideThread(botId, thread.threadId, event)) void openBotThread(botId, thread.threadId)
+      }} {...refMenu.bind}>
       <span className="bot-thread-top">
+        {modelThread ? <ThreadModelIcon thread={modelThread} fallback={fallback} /> : fallback}
         <span className="bot-thread-title">{thread.title}</span>
         <span className="bot-thread-state"><Icon size={12} aria-hidden />{label}</span>
       </span>
       <span className="bot-thread-meta">{meta.map((part, index) => <Fragment key={index}>{index > 0 && ' · '}{part}</Fragment>)}</span>
     </button>
-    {thread.hidden && <button type="button" className="bot-thread-show" data-nav aria-label={`Show ${thread.title} in sidebar`} title="Show in sidebar" disabled={showing}
+    {thread.hidden && blocked === undefined && <button type="button" className="bot-thread-show" data-nav aria-label={`Show ${thread.title} in sidebar`} title="Show in sidebar" disabled={showing}
       onClick={() => { setShowing(true); void setThreadHidden(thread.threadId, false).finally(() => setShowing(false)) }}>
       <Eye size={13} aria-hidden />
     </button>}
@@ -166,14 +176,17 @@ export function BotActivitySticker({ bot, typing, offline }: { bot: BotSummary; 
  * its thread. Arrow keys move along the list; Escape or a click away closes it.
  */
 export function BotPresenceLine({ bot, typing, offline }: { bot: BotSummary; typing: boolean; offline: boolean }) {
-  const presence = presenceOf(bot, { typing, offline })
+  const presence = presenceOf({ ...bot, watchers: undefined }, { typing, offline })
   const work = bot.work ?? []
-  const watchers = bot.watchers ?? []
   const [now, setNow] = useState(() => Date.now())
   const { going, ended } = launchedGroups(bot.threads ?? [], now)
-  // Its threads not archived, listed in the sidebar by "See all".
-  const allThreads = useAppStore((s) => botThreadCount(s.threads, bot.id))
-  const listed = work.length + watchers.length + going.length + ended.length + allThreads
+  // Its threads not archived, listed in the sidebar by "See all". A bot of another computer (`lives`), and a bot here
+  // with threads on another computer, are matched to those rows by this computer's node; the computers read also tell
+  // which of its threads run on a computer this one can't reach.
+  const otherComputers = useAppStore((s) => s.threads.some((thread) => thread.node !== undefined))
+  const self = useSelfNode(Boolean(bot.lives) || otherComputers || Boolean(bot.threads?.some((thread) => isQualifiedId(thread.threadId))))
+  const allThreads = useAppStore((s) => botThreadCount(s.threads, bot.id, self))
+  const listed = work.length + going.length + ended.length + allThreads
   const [open, setOpen] = useState(false)
   // Recent unfolded by Show more; every opening starts folded.
   const [more, setMore] = useState(false)
@@ -204,7 +217,7 @@ export function BotPresenceLine({ bot, typing, offline }: { bot: BotSummary; typ
   const ordered = [...work.filter((item) => item.status !== 'queued'), ...work.filter((item) => item.status === 'queued')]
   const close = () => setOpen(false)
   // With nothing running, Recent is all there is, so it shows unfolded and has no Show more.
-  const folds = ordered.length + watchers.length + going.length > 0 && ended.length > 0
+  const folds = ordered.length + going.length > 0 && ended.length > 0
   const recentShown = !folds || more
   return <div className="bot-presence-root" ref={root}>
     <button type="button" ref={trigger} className="bot-presence is-button" data-kind={presence.kind} aria-expanded={open} aria-haspopup="dialog"
@@ -214,10 +227,6 @@ export function BotPresenceLine({ bot, typing, offline }: { bot: BotSummary; typ
     </button>
     {open && <div className="bot-work" ref={list} role="dialog" aria-label={`What ${bot.name} is running`} onKeyDown={moveFocus}>
       {ordered.length > 0 && <ul className="bot-work-list" aria-label="Work">{ordered.map((item) => <WorkLine key={item.id} botId={bot.id} item={item} />)}</ul>}
-      {watchers.length > 0 && <>
-        <p className="bot-work-heading">Background work</p>
-        <ul className="bot-work-list" aria-label="Background work">{watchers.map((item) => <WatcherLine key={item.id} botId={bot.id} item={item} now={now} />)}</ul>
-      </>}
       {going.length > 0 && <ul className="bot-work-list" aria-label="Threads it started">{going.map((thread) => <BotThreadLine key={thread.threadId} botId={bot.id} thread={thread} now={now} onOpen={close} />)}</ul>}
       {ended.length > 0 && <div className="bot-work-fold" id={`bot-recent-${bot.id}`} data-open={recentShown || undefined} inert={!recentShown}><div>
         <p className="bot-work-heading bot-thread-recent">Recent<span className="bot-thread-count">{ended.length}</span></p>
@@ -229,7 +238,7 @@ export function BotPresenceLine({ bot, typing, offline }: { bot: BotSummary; typ
           {more ? 'Show less' : <>Show more<span className="bot-thread-count">{ended.length}</span></>}
         </button>}
         {allThreads > 0 && <button type="button" className="bot-thread-all" data-nav
-          onClick={() => { close(); void showBotThreads(bot.id) }}>
+          onClick={() => { close(); showBotThreads(bot.id) }}>
           See all {allThreads === 1 ? '1 thread' : `${allThreads} threads`}<ArrowRight size={13} aria-hidden />
         </button>}
       </div>}

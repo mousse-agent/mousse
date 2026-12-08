@@ -1,35 +1,41 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import type { ComponentProps, ReactNode } from 'react'
-import { Mic, RefreshCw, Reply, X } from '../lib/icons'
+import { SECFORM_COMMAND } from '../../shared/secform'
+import type { ComponentProps, CSSProperties, ReactNode } from 'react'
+import { File as FileIcon, IconPhoto, MessageSquare, Mic, RefreshCw, Reply, X } from '../lib/icons'
+import { ComposerReplyBar, type ComposerReplyBarProps } from './ComposerReplyBar'
 import type {
   BrowserElementAttachment,
   FileSearchResponse,
   SkillChatMode
 } from '../../shared/types'
-import type { SkillDescriptor } from '../../shared/integrations'
 import {
   applyMentionPick,
   filterComposerCommandSuggestions,
   filterSkillSuggestions,
   findInlineSkillToken,
   findMentionQueryAtCaret,
+  findSlashQueryAtCaret,
+  findThreadTagQueryAtCaret,
   isImeComposing,
   isMentionResultCurrent,
+  fileMentionSuggestions,
   mentionItemReference,
-  mergeMentionSuggestions,
   moveSelection,
   parseSkillsPickerQuery,
   pickerKeyAction,
   removeInlineSkillToken,
+  slashSuggestions,
   type ComposerCommandDef,
-  type MentionItem
+  type ComposerSkill,
+  type FileMentionItem
 } from '../../shared/composerCommands'
-import { ComposerSuggestionList, MentionRowContent, type SuggestionRow } from './ComposerSuggestionList'
+import { CommandRowContent, ComposerSuggestionList, MarkedText, markQuery, MentionRowContent, SkillRowContent, type SuggestionRow } from './ComposerSuggestionList'
 import { ComposerFooter, STEER_BINDING, formatRecordingTime as formatDuration, isSteerKey, type ComposerRunProps } from './ComposerFooter'
 import { markSteerKey, steersOnEnter, type SendMode } from '../lib/steerKey'
 import { useThreadSendMode } from '../lib/sendMode'
 import { BrowserElementPill } from './BrowserElementPill'
 import { FileAttachment } from '../chat/components/agent-elements/input/file-attachment'
+import { viewKindForPath } from '../utils/fileEditor'
 import { ImageGalleryProvider } from '../chat/components/agent-elements/image-gallery'
 import { formatBrowserElementBlock } from '../utils/messageAttachments'
 import { collectFilesFromDataTransfer } from '../utils/imageAttachments'
@@ -40,15 +46,19 @@ import { formatAttachedFilesMarker } from '../../shared/attachedFilesMarker'
 import type { ChatReference } from '../../shared/chatReferences'
 import { formatChatReferences, MOUSSE_REFERENCE_MIME, parseChatReference, parseReferenceDragData } from '../../shared/chatReferences'
 import { ownFileDrop, startDragOut } from '../lib/fileDragOut'
-import { ChatReferencePill } from './ReferencePill'
-import { threadIdsInText } from '../lib/threadReference'
+import { ChatReferencePill, REFERENCE_ICONS, openChatReference, referenceTitle } from './ReferencePill'
+import { referenceIdOf, threadIdsInText } from '../lib/threadReference'
 import { insertTranscript } from '../dictation/insertTranscript'
 import { useDictation } from '../dictation/useDictation'
+import { useVoiceChat, type VoiceChat, type VoiceChatSource } from '../voice/useVoiceChat'
+import type { VoiceSessionState } from '../voice/VoiceSession'
 import { useCommand } from '../commands/commandRegistry'
 import { formatBinding } from '../../shared/commands'
 import { useAppStore } from '../stores/appStore'
 import { openSettingsSection } from '../lib/settingsNavigation'
 import { COMPOSER_SEND_EVENT } from '../lib/composerEvents'
+import { takesConnectingHandover, useServiceConnecting } from '../lib/serviceConnection'
+import { CONNECTING_TEXT, ConnectingDots } from './ConnectingDots'
 import { useComposerNotice } from './ComposerNotice'
 import { composerMarkdownSpans, listContinuation, type MarkdownKind } from '../lib/composerMarkdown'
 import {
@@ -63,8 +73,58 @@ import {
   registerQuote,
   type ComposerQuoteDetail
 } from '../lib/composerQuotes'
+import {
+  chipThreadLinks,
+  expandComposerThreadChips,
+  findThreadChips,
+  rangeOverChips,
+  registerThreadChip,
+  threadChipAround,
+  threadChipAtEdge,
+  threadChipLabel,
+  threadChipParts,
+  threadChipRegistry
+} from '../lib/composerThreadChips'
+import { threadLinkStatus } from '../../shared/threadAttention'
+import { threadLink } from '../../shared/threadLink'
+import { parseQualifiedId } from '../../shared/threadRef'
+import { threadComputerState, threadIdOfHere, useComputers } from '../lib/computers'
+import { threadTagDetail, threadTagFooter, threadTagRows, useThreadTagSearch, type ThreadTagRow } from '../lib/threadTags'
+import { openFileInPanel, openLinkedThread } from '../utils/chatLinks'
+import {
+  attachmentChipKey,
+  attachmentChipParts,
+  attachmentChipRegistry,
+  chipInsertion,
+  expandComposerAttachmentChips,
+  findAttachmentChips,
+  hasTextAround,
+  referenceChipKey,
+  registerAttachmentChip,
+  unregisterAttachmentChips,
+  wordEdge,
+  plainOrphanChips,
+  ATTACHMENT_CHIP_HEAD,
+  type AttachmentChipEntry,
+  type AttachmentChipSpan
+} from '../lib/composerAttachmentChips'
+import { formatSentChip } from '../../shared/inlineAttachments'
+import {
+  botChipParts,
+  botChipRegistry,
+  chipBotTags,
+  expandComposerBotChips,
+  findBotChips,
+  matchTaggableBots,
+  registerBotChip,
+  type TaggableBot
+} from '../lib/composerBotChips'
+import { DEFAULT_BOT_LOOK, BOT_COLOUR_HEX, normalizeBotLook, type BotLook } from '../../shared/bots/personal/look'
+import { BotFace } from './bots/face/BotFace'
 
 import { admitAttachments, type ChipStatus } from '../lib/attachmentPreparation'
+import { countRender } from '../chat/components/agent-elements/render-counts'
+import { errorText } from '../lib/errorText'
 
 export interface AttachedFile {
   id: string
@@ -99,9 +159,14 @@ export interface ComposerCommandSuggestion {
   fill: string
   /** Enter (or a click) on it sends the box when it already reads `fill`, so a finished command runs in one press. */
   complete: boolean
+  /** Why it can't run here: greyed, saying so, and picking it does nothing. */
+  disabled?: string
 }
 
 const NO_COMMAND_SUGGESTIONS: ComposerCommandSuggestion[] = []
+const NO_THREADS: never[] = []
+const NO_PROJECTS: never[] = []
+const NO_TAG_ROWS: ThreadTagRow[] = []
 
 export interface ChatComposerProps {
   input: string
@@ -113,13 +178,25 @@ export interface ChatComposerProps {
   browserElements?: BrowserElementAttachment[]
   onRemoveBrowserElement?: (id: string) => void
   references?: ChatReference[]
-  /** Without it the composer takes no references: a dragged chat or thread is not dropped here. */
+  /** Without it the composer takes no references: a dragged chat or thread is not dropped here (see `dropThreadsAsLinks`). */
   onAddReference?: (reference: ChatReference) => void | Promise<void>
+  /**
+   * A composer that takes no references but does take thread links (a bot of another computer): a thread dragged here
+   * goes into the text as its link's chip, as a `#` pick leaves it, named with this computer so the other one finds it.
+   */
+  dropThreadsAsLinks?: boolean
   onRemoveReference?: (id: string) => void
   onReferenceError?: (message: string) => void
   /** Why a pasted thread link may not go in this chat, else null; a refused paste is not inserted. */
   pastedThreadRefusal?: (threadId: string) => string | null
-  enabledSkills: SkillDescriptor[]
+  enabledSkills: ComposerSkill[]
+  /** Why the skills cannot be listed now (another computer's, not read): the skills list says it instead of "No skills". */
+  skillsUnavailable?: string
+  /**
+   * Where the skills list's Settings link goes: this computer's Integrations by default. Null shows no link (a chat on
+   * another computer, whose skills no page here sets up).
+   */
+  onOpenSkillsSettings?: (() => void) | null
   /**
    * The model picker and context ring (see `ComposerFooter`). A thread's composer has them; a bot's
    * has none, as a bot picks its own model.
@@ -157,6 +234,18 @@ export interface ChatComposerProps {
   disableSkillsPicker?: boolean
   /** A row above the input, such as a subagent asking a question; it brings its own layout. */
   banner?: ReactNode
+  /**
+   * Bots the `@` list offers to tag (a bot's chat: the owner's other bots; a thread: the owner's bots). A pick leaves the bot's chip, its face and
+   * name, which goes as the bot's tag (`lib/composerBotChips.ts`); a tag of one of them typed, pasted or brought back
+   * by Up becomes its chip too.
+   */
+  mentionBots?: readonly TaggableBot[]
+  /**
+   * Turns on `#` thread tags (agent threads and bot chats): `#` lists the owner's threads on every computer by title, and
+   * a pick leaves the thread's chip, its link naming the thread's computer. Says why a thread can't be tagged in this
+   * chat (the short line its row shows, greyed), else null.
+   */
+  threadTagRefusal?: (threadId: string) => string | null
   /** Searches the project's files and folders for an `@` mention; rejects when there is no project to search. */
   searchMentions?: (query: string) => Promise<FileSearchResponse>
   /**
@@ -166,8 +255,6 @@ export interface ChatComposerProps {
   mentionScope?: { scopeKey: string; threadId?: string; projectId?: string }
   /** The thread's permission mode and how to change it (see `ComposerFooter`). */
   permission?: ComponentProps<typeof ComposerFooter>['permission']
-  /** Dictation stays offered while a run can be stopped (see `ComposerFooter`): a bot's chat. */
-  dictateWhileStoppable?: boolean
   /** Buttons of the caller's own in the footer, left of Attach (see `ComposerFooter`). */
   extraActions?: ReactNode
   /**
@@ -184,10 +271,51 @@ export interface ChatComposerProps {
   sendBlocked?: string | null
   /**
    * Files attached here are checked as they come (`admitAttachments`): one the message can't take is not attached, and
-   * `onRefused` gets a line naming it. `remote`: the thread runs on another computer, which takes images only.
+   * `onRefused` gets a line naming it. `remote`: the thread runs on another computer, which takes the files it takes
+   * with a message and within one message's limits there.
    */
   attachRules?: { remote: boolean; onRefused: (line: string) => void }
+  /**
+   * Whether the composer says Connecting…; by default, while the app is not connected to its service
+   * (`useServiceConnecting`). Its placeholder says so, dots move behind its text and its toolbar's controls fade out;
+   * the draft stays and can be edited, and nothing is sent.
+   */
+  connecting?: boolean
+  /** Enter while connecting still reaches `onSend`: the parent keeps the message and sends it once connected. */
+  sendsWhenConnected?: boolean
+  /**
+   * The conversation voice chat talks to. With it, an empty box with no run offers Voice chat where Send was; while it
+   * runs, the footer is the voice bar and the words heard show in the box.
+   */
+  voiceChat?: VoiceChatSource
+  /**
+   * A voice chat the chat view runs in place of `voiceChat`, so it outlives this composer: a new chat's composer is
+   * mounted again on the thread its first spoken message made, and voice chat goes on there.
+   */
+  voiceSession?: VoiceChat
+  /** What voice chat is doing, or null when it is not running (a bot chat's face follows it). */
+  onVoiceChatStateChange?: (state: VoiceSessionState | null) => void
+  /**
+   * The message the next one replies to (`lib/composerReply.ts`): its opening shows above the text box, and × or
+   * Escape in the box cancels it.
+   */
+  reply?: ComposerReplyBarProps
+  /** Changes each time Reply is pressed on a message: the text box takes focus then. */
+  replyFocusKey?: number
 }
+
+/** A chip under the pointer: a thread chip (and whether on its remove mark) or an attachment chip, by its place in its list. */
+/** A row of the `@` list: a file or folder, or a bot to tag. Skills are offered by `/`, not here. */
+type ComposerMention = FileMentionItem | { kind: 'bot'; bot: TaggableBot }
+
+interface ChipHit {
+  kind: 'thread' | 'attachment'
+  index: number
+  close: boolean
+}
+
+/** What a copied selection with chips carries for this composer, so pasting it back keeps the chips. */
+const COMPOSER_TEXT_MIME = 'application/x-mousse-composer-text'
 
 const MENTION_SEARCH_DEBOUNCE_MS = 120
 const MENTION_INDEXING_RETRY_MS = 500
@@ -216,6 +344,8 @@ function isShown(input: HTMLElement | null): boolean {
   return !sideChat || sideChat.contains(document.activeElement)
 }
 
+const openIntegrations = () => openSettingsSection('integrations')
+
 function readCaret(node: HTMLTextAreaElement): number {
   return node.selectionStart === node.selectionEnd ? node.selectionStart : -1
 }
@@ -231,10 +361,14 @@ export function ChatComposer({
   onRemoveBrowserElement = () => {},
   references = [],
   onAddReference,
+  dropThreadsAsLinks = false,
   onRemoveReference = () => {},
   onReferenceError = () => {},
   pastedThreadRefusal,
+  threadTagRefusal,
   enabledSkills,
+  skillsUnavailable,
+  onOpenSkillsSettings = openIntegrations,
   run,
   slashCommands = true,
   commandSuggestions,
@@ -249,20 +383,42 @@ export function ChatComposer({
   lastPrompt,
   disableSkillsPicker = false,
   banner,
+  mentionBots,
   searchMentions,
   mentionScope,
   permission,
   sendModeThreadId,
-  dictateWhileStoppable = false,
   extraActions,
   messageLimit = Infinity,
   attachmentStatus,
   sendBlocked = null,
-  attachRules
+  attachRules,
+  connecting: connectingProp,
+  sendsWhenConnected = false,
+  voiceChat: voiceChatSource,
+  voiceSession,
+  onVoiceChatStateChange,
+  reply,
+  replyFocusKey
 }: ChatComposerProps) {
+  countRender('ChatComposer')
   const fileInputRef = useRef<HTMLInputElement>(null)
+  const attachmentsRowRef = useRef<HTMLDivElement>(null)
   const composerInputRef = useRef<HTMLTextAreaElement>(null)
   const platform = useAppStore((state) => state.appInfo?.platform) ?? ''
+  const serviceConnecting = useServiceConnecting()
+  // Taking the warm start composer's place, this one starts as that one ended (Connecting…) and fades to connected.
+  const [handover, setHandover] = useState(() => connectingProp === undefined && takesConnectingHandover())
+  useEffect(() => {
+    if (!handover) return
+    // Two frames: the first paints it as the warm start left it, so the fade starts from there.
+    let frame = requestAnimationFrame(() => { frame = requestAnimationFrame(() => setHandover(false)) })
+    return () => cancelAnimationFrame(frame)
+  }, [handover])
+  const connecting = connectingProp ?? (serviceConnecting || handover)
+  // A model menu left open when the connection dropped closes with the rest of the toolbar.
+  const closeModelMenu = run?.modelMenuOpen ? run.onModelMenuOpenChange : undefined
+  useEffect(() => { if (connecting) closeModelMenu?.(false) }, [connecting, closeModelMenu])
   // The send mode is a choice only while a reply runs: idle, Enter just sends. A card that takes the message (an open
   // question, a waiting approval: `sendLabel`) keeps Enter for itself.
   const [threadSendMode, setThreadSendMode] = useThreadSendMode(sendModeThreadId)
@@ -274,6 +430,14 @@ export function ChatComposer({
   const recalledRef = useRef<string | null>(null)
   // Two composers can be mounted at once (the local thread behind a remote one): the shown one answers.
   useCommand('composer.focus', () => composerInputRef.current?.focus(), () => !disabled && isShown(composerInputRef.current))
+  // Reply pressed on a message: the box takes focus, caret where it was, to write the reply.
+  // Only a press after this composer mounted counts: one mounted again later does not take focus for an earlier one.
+  const seenReplyFocusRef = useRef(replyFocusKey)
+  useEffect(() => {
+    if (replyFocusKey === undefined || replyFocusKey === seenReplyFocusRef.current) return
+    seenReplyFocusRef.current = replyFocusKey
+    composerInputRef.current?.focus()
+  }, [replyFocusKey])
   const backdropRef = useRef<HTMLDivElement>(null)
   const resizeDraft = useCallback(() => {
     const inputElement = composerInputRef.current
@@ -307,7 +471,24 @@ export function ChatComposer({
   const [suggestionsDismissed, setSuggestionsDismissed] = useState(false)
   const [selectedSuggestion, setSelectedSuggestion] = useState(0)
   // Caret of the text box, or -1 while a range is selected (a range is never a mention).
-  const [caret, setCaret] = useState(0)
+  // Moving the caret across ordinary text does not trigger a React re-render; state updates only
+  // when entering, moving within, or leaving an `@mention` or mid-message `/skill` query.
+  const caretRef = useRef(0)
+  const mentionCaretRef = useRef(0)
+  const [caret, setCaretState] = useState(0)
+  const threadTagsOnRef = useRef(false)
+  threadTagsOnRef.current = threadTagRefusal !== undefined
+  const setCaret = useCallback((next: number, value = inputValueRef.current) => {
+    caretRef.current = next
+    const inQuery = (at: number) =>
+      findMentionQueryAtCaret(value, at) !== null ||
+      findSlashQueryAtCaret(value, at) !== null ||
+      (threadTagsOnRef.current && findThreadTagQueryAtCaret(value, at) !== null)
+    if (!inQuery(next) && !inQuery(mentionCaretRef.current)) return
+    if (next === mentionCaretRef.current) return
+    mentionCaretRef.current = next
+    setCaretState(next)
+  }, [])
   // True between compositionstart and compositionend of an input method.
   const composingRef = useRef(false)
   const [mentionSearch, setMentionSearch] = useState<MentionSearchState | null>(null)
@@ -340,29 +521,54 @@ export function ChatComposer({
       target.setSelectionRange(inserted.caret, inserted.caret)
     })
   }
-  const dictation = useDictation({ disabled, loading, onTranscript: insertDictation })
+  const dictation = useDictation({ disabled, onTranscript: insertDictation })
   const { isRecording, recordingPending, transcribing, recordingDuration } = dictation
+  const ownVoiceChat = useVoiceChat(voiceSession ? undefined : voiceChatSource)
+  const voiceChat = voiceSession ?? ownVoiceChat
+  const voiceState = voiceChat.snapshot?.state ?? null
+  const voiceActive = voiceState !== null
+  const voiceStateListener = useRef(onVoiceChatStateChange)
+  voiceStateListener.current = onVoiceChatStateChange
+  useEffect(() => { voiceStateListener.current?.(voiceState) }, [voiceState])
+  useEffect(() => () => voiceStateListener.current?.(null), [])
+  // A composer hidden with its pane (another view in front, a kept-mounted pane put away) ends its voice chat.
+  const endVoiceChat = voiceChat.end
+  useEffect(() => {
+    const node = composerInputRef.current
+    if (!voiceActive || !node || typeof IntersectionObserver === 'undefined') return
+    const observer = new IntersectionObserver((entries) => {
+      if (entries.some((entry) => !entry.isIntersecting)) endVoiceChat()
+    })
+    observer.observe(node)
+    return () => observer.disconnect()
+  }, [voiceActive, endVoiceChat])
+  useComposerNotice(voiceChat.error ? { tone: 'error', title: voiceChat.error, onDismiss: voiceChat.dismissError } : null)
   const startDictation = () => {
     const node = composerInputRef.current
     dictationRangeRef.current = node ? { start: node.selectionStart, end: node.selectionEnd, value: node.value } : null
     dictation.start()
   }
-  // The dictation key starts recording where the microphone button is offered and finishes it (Done) while recording.
-  const dictationOffered = !stoppable || dictateWhileStoppable
+  // The dictation key starts recording, idle or while a run goes, and finishes it (Done) while recording.
   useCommand(
     'composer.dictate',
     () => (isRecording ? dictation.stop() : startDictation()),
-    () => !disabled && isShown(composerInputRef.current) && (isRecording || (dictationOffered && !recordingPending && !transcribing))
+    () => !disabled && !voiceActive && isShown(composerInputRef.current) && (isRecording || (!connecting && !recordingPending && !transcribing))
   )
   const [pendingReferences, setPendingReferences] = useState(0)
   // Dictation and reference progress share the composer's one notice line, so the composer never changes height.
   useComposerNotice(pendingReferences > 0 ? { tone: 'info', title: 'Attaching reference…' } : null)
   useComposerNotice(recordingPending ? { tone: 'info', title: 'Requesting microphone access…' } : null)
+  // The first use downloads the recommended local model, then records.
+  useComposerNotice(dictation.downloading ? {
+    tone: 'info',
+    title: `Downloading ${dictation.downloading}…`,
+    actions: [{ label: 'Cancel download', icon: <X size={14} strokeWidth={1.8} />, onClick: dictation.cancelDownload }]
+  } : null)
   useComposerNotice(dictation.notice ? { tone: 'info', title: dictation.notice } : null)
   useComposerNotice(dictation.error ? {
     tone: 'error',
     title: dictation.error.message,
-    actions: [{ label: 'Retry microphone', icon: <RefreshCw size={14} strokeWidth={1.8} />, disabled: loading || disabled || recordingPending || transcribing, onClick: startDictation }],
+    actions: [{ label: 'Retry microphone', icon: <RefreshCw size={14} strokeWidth={1.8} />, disabled: disabled || recordingPending || transcribing, onClick: startDictation }],
     onDismiss: dictation.dismissError
   } : null)
   // With the picker disabled, `/skills` stays literal text so it is sent to the agent as a prompt.
@@ -376,15 +582,49 @@ export function ChatComposer({
     : findInlineSkillToken(input, enabledSkills)
   // Reply pills: text quoted from the conversation, at their place in the typed text (`lib/composerQuotes.ts`).
   const quoteSpans = useMemo(() => findQuoteTokens(input, quoteRegistry()), [input])
+  // Thread chips: a thread's link shown as its chip at its place in the text (`lib/composerThreadChips.ts`). A thread
+  // this window does not list, or one this chat may not point at, stays a link.
+  const threadChips = useMemo(() => findThreadChips(input, threadChipRegistry()), [input])
+  // Attachment chips: an attachment or reference placed among the text, at its place (`lib/composerAttachmentChips.ts`).
+  const attachmentChips = useMemo(() => findAttachmentChips(input, attachmentChipRegistry()), [input])
+  // Bot chips: a bot tagged with `@`, its face and name at its place (`lib/composerBotChips.ts`).
+  const botChips = useMemo(() => findBotChips(input, botChipRegistry()), [input])
+  // Every chip that edits as one character: thread chips, attachment chips and bot chips.
+  const atomicChips = useMemo(
+    () => (attachmentChips.length || botChips.length ? [...threadChips, ...attachmentChips, ...botChips].sort((a, b) => a.index - b.index) : threadChips),
+    [threadChips, attachmentChips, botChips]
+  )
+  // Thread links become their chips, then the tags of the bots this composer offers become theirs.
+  const chipLinks = (text: string, within?: { start: number; end: number }) => {
+    const threads = chipThreadLinks(text, (threadId) => (pastedThreadRefusal?.(threadId) ? null : threadChipLabel(threadId)), registerThreadChip, within)
+    if (!mentionBots?.length) return threads
+    const range = within && { start: threads.map(within.start), end: threads.map(within.end) }
+    const bots = chipBotTags(threads.value, (botId) => mentionBots.find((bot) => bot.id === botId)?.name ?? null, registerBotChip, range)
+    return bots.value === threads.value ? threads : { value: bots.value, map: (offset: number) => bots.map(threads.map(offset)) }
+  }
+  const hasChipLinks = (text: string) => {
+    const lower = text.toLowerCase()
+    return lower.includes('mousse://thread/') || (Boolean(mentionBots?.length) && lower.includes('mousse://bot/'))
+  }
+  // The text box's value as its own typing last left it; any other `input` was set from outside (a draft, Up, a
+  // queued message given back), and its links become chips.
+  const nativeValueRef = useRef<string | null>(null)
+  // A link the last typing may have finished (a space or new line after it), or a drop, to turn into a chip.
+  const pendingChipRef = useRef<{ start: number; end: number } | null>(null)
+  // True while the composer edits the text box itself, so that edit is not looked at again.
+  const selfEditRef = useRef(false)
+  const [chipHover, setChipHover] = useState<ChipHit | null>(null)
+  const chipPressRef = useRef<ChipHit | null>(null)
 
   const hasAttachments = attachedFiles.length > 0 || voiceMessages.length > 0 || browserElements.length > 0 || references.length > 0
+  const rowHasImages = attachedFiles.some((attached) => attached.previewUrl !== undefined && !attachmentStatus?.get(attached.id)?.noPreview)
   const trimmedInput = removeInlineSkillToken(input, skillsPickerDisabled ? [] : enabledSkills).trim()
   const skillsPickerQuery = skillsPickerDisabled ? null : parseSkillsPickerQuery(input)
   const skillSuggestions =
     skillsPickerQuery !== null ? filterSkillSuggestions(enabledSkills, skillsPickerQuery) : []
   const showSkillsPicker = !disabled && !suggestionsDismissed && skillsPickerQuery !== null
 
-  // `@query` at the caret: skills, files and folders in one list. File rows show only while the
+  // `@query` at the caret: files and folders (and bots, where offered). File rows show only while the
   // stored search belongs to the current thread, project and query, so a pick can never choose a
   // row from an earlier query or another thread.
   const mentionQuery = !disabled && skillsPickerQuery === null ? findMentionQueryAtCaret(input, caret) : null
@@ -395,13 +635,14 @@ export function ChatComposer({
     isMentionResultCurrent(mentionSearch, { scopeKey: mentionScopeKey, query: mentionQuery.query })
       ? mentionSearch
       : null
-  const mentionItems: MentionItem<SkillDescriptor>[] = mentionQuery
-    ? mergeMentionSuggestions(
-        skillsPickerDisabled ? [] : enabledSkills,
-        mentionResult && !mentionResult.failed ? mentionResult.results : [],
-        { query: mentionQuery.query, limit: MENTION_ROW_LIMIT }
-      )
+  const fileMentions: FileMentionItem[] = mentionQuery && mentionResult && !mentionResult.failed
+    ? fileMentionSuggestions(mentionResult.results, { limit: MENTION_ROW_LIMIT })
     : []
+  // Bots to tag come first, when this composer offers any (a bot's chat, a thread's).
+  const botMentions = mentionQuery && mentionBots?.length ? matchTaggableBots(mentionBots, mentionQuery.query) : []
+  const mentionItems: ComposerMention[] = botMentions.length
+    ? [...botMentions.map((bot) => ({ kind: 'bot' as const, bot })), ...fileMentions]
+    : fileMentions
   const mentionFooter = mentionResult?.failed
     ? 'File search needs a project'
     : mentionResult?.indexing
@@ -413,13 +654,45 @@ export function ChatComposer({
   const showMentionPicker =
     !disabled && !suggestionsDismissed && mentionQuery !== null && (mentionItems.length > 0 || mentionFooter !== null)
 
-  const suggestions = !slashCommands || showSkillsPicker || showMentionPicker ? [] : filterComposerCommandSuggestions(input).filter((command) => !skillsPickerDisabled || command.name !== 'skills')
+  // `#query` at the caret: the owner's threads to tag, in the same list as `@`. The threads this window lists answer at
+  // once; the title search of every computer adds the rest as it comes, and names the computers it did not reach.
+  const tagQuery = threadTagRefusal && !disabled && skillsPickerQuery === null && mentionQuery === null ? findThreadTagQueryAtCaret(input, caret) : null
+  const tagListed = useAppStore((state) => (tagQuery ? state.threads : NO_THREADS))
+  const tagProjects = useAppStore((state) => (tagQuery ? state.projects : NO_PROJECTS))
+  const { byNode: tagComputers } = useComputers(tagQuery !== null)
+  const { search: tagSearch, pending: tagPending } = useThreadTagSearch(tagQuery?.query ?? null)
+  const tagExclude = mentionScope?.threadId
+  const tagRows = useMemo(
+    () => tagQuery
+      ? threadTagRows(tagQuery.query, { threads: tagListed, projects: tagProjects, computers: tagComputers, exclude: tagExclude, found: tagSearch?.results, refusal: threadTagRefusal })
+      : NO_TAG_ROWS,
+    [tagQuery?.query, tagListed, tagProjects, tagComputers, tagExclude, tagSearch, threadTagRefusal]
+  )
+  const tagFooter = !tagQuery ? null : tagPending && tagRows.length === 0 ? 'Searching your computers\u2026' : threadTagFooter(tagSearch?.skipped ?? [])
+  const showTagPicker = !disabled && !suggestionsDismissed && !showMentionPicker && tagQuery !== null && (tagRows.length > 0 || tagFooter !== null)
+
+  // `/` lists commands and matching skills at the start of a one-word message, and skills only after whitespace
+  // mid-message. With no match the list stays closed, so Enter sends the text as typed.
+  const slash = disabled || showSkillsPicker || showMentionPicker || showTagPicker
+    ? null
+    : slashSuggestions(input, caret, {
+        commands: slashCommands
+          ? filterComposerCommandSuggestions(input).filter((command) => !skillsPickerDisabled || command.name !== 'skills')
+          : [],
+        skills: skillsPickerDisabled ? [] : enabledSkills,
+        // A bot's composer leaves the start of the message to its own commands.
+        skillsAtStart: Boolean(slashCommands)
+      })
+  const suggestions = slash?.items ?? []
+  const slashQueryText = slash?.range ? input.slice(slash.range.index + 1, slash.range.end) : ''
   const showSuggestions = !disabled && !suggestionsDismissed && suggestions.length > 0
-  const ownSuggestions = commandSuggestions && !showSuggestions && !showSkillsPicker && !showMentionPicker ? commandSuggestions(input) : NO_COMMAND_SUGGESTIONS
+  const ownSuggestions = commandSuggestions && !showSuggestions && !showSkillsPicker && !showMentionPicker && !showTagPicker ? commandSuggestions(input) : NO_COMMAND_SUGGESTIONS
   const showOwnSuggestions = !disabled && !suggestionsDismissed && ownSuggestions.length > 0
-  const pickerOpen = showSuggestions || showSkillsPicker || showMentionPicker || showOwnSuggestions
+  const pickerOpen = showSuggestions || showSkillsPicker || showMentionPicker || showTagPicker || showOwnSuggestions
   const pickerItemCount = showMentionPicker
     ? mentionItems.length
+    : showTagPicker
+      ? tagRows.length
     : showSkillsPicker
       ? skillSuggestions.length
       : showOwnSuggestions
@@ -435,7 +708,12 @@ export function ChatComposer({
     pendingReferences === 0 &&
     !disabled &&
     !sendBlocked &&
-    skillsPickerQuery === null
+    (!connecting || sendsWhenConnected) &&
+    skillsPickerQuery === null &&
+    !voiceActive
+  // Voice chat is offered while the box holds nothing to send. The footer shows it only with no run going.
+  const voiceOffered = Boolean(voiceChatSource || voiceSession) && !voiceActive && input.trim() === '' && !hasAttachments &&
+    !isRecording && !recordingPending && !transcribing && pendingReferences === 0 && !connecting
 
   useEffect(() => {
     if (!pickerOpen) return
@@ -519,25 +797,179 @@ export function ChatComposer({
     [attachedFiles, onAttachedFilesChange, attachRules]
   )
 
-  const removeFile = (id: string) => {
-    const target = attachedFiles.find((f) => f.id === id)
-    if (target?.previewUrl) URL.revokeObjectURL(target.previewUrl)
+  // An attachment removed while it had chips, kept so an undo that brings a chip back brings the attachment back too.
+  const removedRef = useRef(new Map<string, { file: AttachedFile; at: number } | { reference: ChatReference }>())
+  useEffect(() => () => {
+    for (const removed of removedRef.current.values()) if ('file' in removed && removed.file.previewUrl) URL.revokeObjectURL(removed.file.previewUrl)
+  }, [])
+
+  // Removing an attachment takes its chips out of the text; `keepText` leaves the text to an undo that takes them out.
+  const removeFile = (id: string, keepText = false) => {
+    const at = attachedFiles.findIndex((f) => f.id === id)
+    const target = attachedFiles[at]
+    const key = attachmentChipKey(id)
+    // With `keepText` an undo of the edit that goes with this removal may bring a chip back.
+    if (target && (keepText || hasChips(key))) removedRef.current.set(key, { file: target, at })
+    else if (target?.previewUrl) URL.revokeObjectURL(target.previewUrl)
+    if (!keepText) dropChips(key)
     onAttachedFilesChange(attachedFiles.filter((f) => f.id !== id))
   }
 
+  const removeReference = (id: string) => {
+    const key = referenceChipKey(id)
+    const target = references.find((reference) => reference.id === id)
+    if (target && hasChips(key)) removedRef.current.set(key, { reference: target })
+    dropChips(key)
+    onRemoveReference(id)
+  }
+
+  const hasChips = (key: string) =>
+    findAttachmentChips(composerInputRef.current?.value ?? inputValueRef.current, attachmentChipRegistry()).some((span) => span.key === key)
+
+  // A chip back in the text (an undo) whose attachment was removed: the attachment goes back to the row.
+  useEffect(() => {
+    const removed = removedRef.current
+    if (!removed.size) return
+    const back = new Set(findAttachmentChips(input, attachmentChipRegistry()).map((span) => span.key).filter((key) => removed.has(key)))
+    if (!back.size) return
+    let files = attachedFiles
+    for (const key of back) {
+      const entry = removed.get(key)!
+      removed.delete(key)
+      if ('file' in entry) {
+        if (files.some((f) => f.id === entry.file.id)) continue
+        files = [...files.slice(0, entry.at), entry.file, ...files.slice(entry.at)]
+      } else if (!references.some((reference) => reference.id === entry.reference.id)) {
+        takeReference(entry.reference)
+      }
+    }
+    if (files !== attachedFiles) onAttachedFilesChange(files)
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- runs when the text changes
+  }, [input])
+
+  // Puts the text box at `next` as one edit undo can take back, replacing only the stretch that changed. Without focus
+  // in the box (a chip removed from elsewhere) the text is set as it is, and focus stays where it was.
+  const replaceText = (next: string) => {
+    const node = composerInputRef.current
+    const value = node?.value ?? inputValueRef.current
+    if (next === value) return
+    if (!node || document.activeElement !== node) {
+      onInputChange(next)
+      return
+    }
+    let head = 0
+    while (head < value.length && value[head] === next[head]) head += 1
+    let tail = 0
+    while (tail < value.length - head && tail < next.length - head && value[value.length - 1 - tail] === next[next.length - 1 - tail]) tail += 1
+    editRange(node, head, value.length - tail, next.slice(head, next.length - tail))
+  }
+
+  // Takes every chip of `key` out of the text, each with the space put in beside it; `forget` also forgets them, so one
+  // an undo brings back reads as its plain name.
+  const dropChips = (key: string, forget = false) => {
+    const value = composerInputRef.current?.value ?? inputValueRef.current
+    const spans = findAttachmentChips(value, attachmentChipRegistry()).filter((span) => span.key === key)
+    if (forget) unregisterAttachmentChips(key)
+    if (!spans.length) return
+    let next = ''
+    let from = 0
+    for (const span of spans) {
+      let start = span.index
+      let end = span.index + span.length
+      const spaceBefore = start - 1 >= from && value[start - 1] === ' '
+      if (value[end] === ' ' && (start === 0 || /\s/.test(value[start - 1]!))) end += 1
+      else if (spaceBefore && (end === value.length || /\s/.test(value[end]!))) start -= 1
+      next += value.slice(from, start)
+      from = end
+    }
+    replaceText(next + value.slice(from))
+  }
+
+  const attachmentEntry = (attached: AttachedFile): AttachmentChipEntry => ({
+    key: attachmentChipKey(attached.id),
+    name: attachedFileName(attached),
+    kind: attached.file.type.startsWith('image/') && !attached.pastedText ? 'image' : 'file'
+  })
+  const referenceEntry = (reference: ChatReference): AttachmentChipEntry => ({
+    key: referenceChipKey(reference.id),
+    name: reference.title,
+    kind: reference.kind === 'review-comment' ? 'file' : reference.kind
+  })
+
+  // Puts chips for `entries` over `start`..`end`, as typing would, when the text has words of its own besides: in an
+  // empty composer an attachment shows in the attachments row only. Returns whether they went in.
+  // Returns the text with the chips in, or null where none went in.
+  const placeChips = (start: number, end: number, entries: AttachmentChipEntry[]): string | null => {
+    const node = composerInputRef.current
+    if (!node || !entries.length || disabled) return null
+    const value = node.value
+    if (!hasTextAround(value, start, end)) return null
+    const range = rangeOverChips(atomicChips, Math.min(start, value.length), Math.min(end, value.length))
+    const insertion = chipInsertion(value, range.start, range.end, entries.map(registerAttachmentChip))
+    if (document.activeElement !== node) node.focus()
+    editRange(node, range.start, range.end, insertion.text)
+    const caretAt = range.start + insertion.caret
+    node.setSelectionRange(caretAt, caretAt)
+    setCaret(caretAt)
+    return value.slice(0, range.start) + insertion.text + value.slice(range.end)
+  }
+
+  // The reference already in the row for the same file, folder, thread or other target, which a chip can point at again.
+  const sameReference = (reference: ChatReference): ChatReference | undefined => {
+    const target = (item: ChatReference) => item.path ?? item.threadId ?? item.projectId ?? item.url ?? item.tabId
+    return references.find((item) => item.kind === reference.kind && target(item) !== undefined && target(item) === target(reference))
+  }
+
+  const openAttachmentChip = (span: AttachmentChipSpan) => {
+    if (span.key.startsWith('ref:')) {
+      const reference = references.find((item) => referenceChipKey(item.id) === span.key)
+      if (reference) openChatReference(reference)
+      return
+    }
+    const attached = attachedFiles.find((item) => attachmentChipKey(item.id) === span.key)
+    if (!attached) return
+    if (attached.pastedText) {
+      void previewPastedText(attached.id)
+      return
+    }
+    // An image or video opens the preview its tile in the row opens.
+    const tile = attachmentsRowRef.current?.querySelector<HTMLElement>(`[data-attachment-id="${CSS.escape(attached.id)}"]`)
+    const open = tile?.querySelector<HTMLButtonElement>('button[aria-label^="Open "], button[aria-label^="Preview "]')
+    if (open) open.click()
+    else if (attached.path) openFileInPanel({ path: attached.path })
+  }
+
+  const attachmentChipTitle = (span: AttachmentChipSpan): string => {
+    if (span.key.startsWith('ref:')) {
+      const reference = references.find((item) => referenceChipKey(item.id) === span.key)
+      return reference ? referenceTitle(reference) : span.name
+    }
+    const attached = attachedFiles.find((item) => attachmentChipKey(item.id) === span.key)
+    return attached?.path ?? (attached ? attachedFileName(attached) : span.name)
+  }
+
   // The long paste Undo takes back while the box is as the paste left it.
-  const pasteUndo = useRef<{ id: string; input: string } | null>(null)
+  // `chip`: the paste also put its chip in the text, which the box's own undo takes out.
+  const pasteUndo = useRef<{ id: string; input: string; chip: boolean } | null>(null)
   const [previewing, setPreviewing] = useState<{ id: string; name: string; text: string } | null>(null)
 
-  /** Puts a long paste back into the box as text, where the caret is, and drops its chip. */
+  /** Puts a long paste back into the box as text, where its chip is or else where the caret is, and drops its chip. */
   const insertPastedText = async (id: string) => {
     const attached = attachedFiles.find((f) => f.id === id)
     if (!attached) return
     const text = await attached.file.text()
     setPreviewing(null)
     pasteUndo.current = null
-    removeFile(id)
     const target = composerInputRef.current
+    const chip = target && findAttachmentChips(target.value, attachmentChipRegistry()).find((span) => span.key === attachmentChipKey(id))
+    if (target && chip) {
+      // One edit: Undo puts the chip back, and with it the attachment.
+      target.focus()
+      editRange(target, chip.index, chip.index + chip.length, text)
+      removeFile(id, true)
+      return
+    }
+    removeFile(id)
     if (!target) return
     target.focus()
     // Typed in, so Undo takes it out again.
@@ -582,8 +1014,22 @@ export function ChatComposer({
   // Pasted files (images, videos, any file) are attached; a paste without files pastes its text, unless the text is
   // long (`LONG_PASTE_BYTES`): then it goes on the message as a text file, which the chip can put back as text.
   const handlePaste = (event: React.ClipboardEvent<HTMLTextAreaElement>) => {
-    const files = collectFilesFromDataTransfer(event.clipboardData)
+    // Pasted screenshots are numbered after the message's images, never taking a name still here or kept for an undo.
+    const held = [...attachedFiles, ...[...removedRef.current.values()].flatMap((entry) => ('file' in entry ? [entry.file] : []))]
+    const files = collectFilesFromDataTransfer(event.clipboardData, {
+      images: attachedFiles.filter((attached) => attached.file.type.startsWith('image/') && !attached.pastedText).length,
+      names: held.map(attachedFileName)
+    })
+    const node = event.currentTarget
     if (files.length === 0) {
+      // Text copied from this composer with chips in it goes back with its chips, while their attachments are here.
+      const copied = event.clipboardData?.getData(COMPOSER_TEXT_MIME) ?? ''
+      if (copied && findAttachmentChips(copied, attachmentChipRegistry()).length > 0) {
+        event.preventDefault()
+        const range = rangeOverChips(atomicChips, node.selectionStart, node.selectionEnd)
+        editRange(node, range.start, range.end, copied)
+        return
+      }
       const text = event.clipboardData?.getData('text/plain') ?? ''
       // A thread link (Copy reference) is pasted as text, unless this chat may not point at that thread.
       const refused = pastedThreadRefusal ? threadIdsInText(text).map(pastedThreadRefusal).find(Boolean) : null
@@ -593,10 +1039,25 @@ export function ChatComposer({
         return
       }
       const selected = event.currentTarget.selectionEnd - event.currentTarget.selectionStart
-      if (!isLongPaste(text, messageLimit - ATTACHMENT_LINES_ROOM - (input.length - selected))) return
+      if (!isLongPaste(text, messageLimit - ATTACHMENT_LINES_ROOM - (input.length - selected))) {
+        // A paste replaces whole chips, never half of one; thread links in it go in as chips, in one undo step.
+        const range = rangeOverChips(atomicChips, node.selectionStart, node.selectionEnd)
+        const chipped = chipLinks(text)
+        if (chipped.value !== text) {
+          event.preventDefault()
+          editRange(node, range.start, range.end, chipped.value)
+        } else if (range.start !== node.selectionStart || range.end !== node.selectionEnd) {
+          node.setSelectionRange(range.start, range.end)
+        }
+        return
+      }
       event.preventDefault()
       const added = addFiles([{ file: longPasteFile(text), label: pastedTextName(text), pastedText: true }])
-      if (added?.[0]) pasteUndo.current = { id: added[0].id, input }
+      if (added?.[0]) {
+        const at = node.selectionEnd
+        const chipped = placeChips(at, at, [attachmentEntry(added[0])])
+        pasteUndo.current = { id: added[0].id, input: chipped ?? input, chip: chipped !== null }
+      }
       return
     }
     event.preventDefault()
@@ -604,7 +1065,9 @@ export function ChatComposer({
       if (filePasteKey.current.consumed) return
       filePasteKey.current.consumed = true
     }
-    addFiles(files)
+    // Among text, each pasted file also gets its chip at the caret (a selection stays: a file never replaces words).
+    const added = addFiles(files)
+    if (added?.length) placeChips(node.selectionEnd, node.selectionEnd, added.map(attachmentEntry))
   }
 
   const applySuggestion = (command: ComposerCommandDef) => {
@@ -624,7 +1087,7 @@ export function ChatComposer({
   // A row of the parent's own list: a finished command the box already reads is sent; otherwise the box takes the row's
   // text and the list follows it (after `/model ` it offers the slots).
   const pickOwnSuggestion = (row: ComposerCommandSuggestion | undefined, run = true) => {
-    if (!row) return
+    if (!row || row.disabled) return
     if (run && row.complete && input.trim().toLowerCase() === row.fill.trim().toLowerCase()) {
       submitRef.current()
       return
@@ -637,13 +1100,142 @@ export function ChatComposer({
   // Put the text box at `edit`: new value, caret after the inserted text, focus kept.
   const commitEdit = (edit: { value: string; caret: number }) => {
     onInputChange(edit.value)
-    setCaret(edit.caret)
+    setCaret(edit.caret, edit.value)
     requestAnimationFrame(() => {
       const target = composerInputRef.current
       if (!target) return
       target.focus()
       target.setSelectionRange(edit.caret, edit.caret)
     })
+  }
+
+  // Put `text` over `start`..`end` as typing would, so undo takes it back; without the editing command, as `commitEdit`.
+  const editRange = (node: HTMLTextAreaElement, start: number, end: number, text: string) => {
+    node.setSelectionRange(start, end)
+    selfEditRef.current = true
+    let done = false
+    try {
+      done = Boolean(text ? document.execCommand?.('insertText', false, text) : document.execCommand?.('delete'))
+    } finally {
+      selfEditRef.current = false
+    }
+    if (!done) commitEdit({ value: node.value.slice(0, start) + text + node.value.slice(end), caret: start + text.length })
+  }
+
+  // Text put in from outside (a draft kept across a restart) may hold chips whose attachments are gone: they read as
+  // their plain names.
+  useLayoutEffect(() => {
+    if (input === nativeValueRef.current || !input.includes(ATTACHMENT_CHIP_HEAD)) return
+    const plain = plainOrphanChips(input, attachmentChipRegistry())
+    if (plain !== input) onInputChange(plain)
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- runs when the text changes
+  }, [input])
+
+  // Links put in from outside the text box become chips; so does a link typing just finished, or one a drop brought.
+  useLayoutEffect(() => {
+    const node = composerInputRef.current
+    const pending = pendingChipRef.current
+    pendingChipRef.current = null
+    if (!node || !hasChipLinks(input)) {
+      nativeValueRef.current = input
+      return
+    }
+    if (input !== nativeValueRef.current) {
+      nativeValueRef.current = input
+      const chipped = chipLinks(input)
+      if (chipped.value === input) return
+      const focused = document.activeElement === node
+      const start = chipped.map(node.selectionStart)
+      const end = chipped.map(node.selectionEnd)
+      nativeValueRef.current = chipped.value
+      // A prompt Up brought back is still that prompt: Escape clears it.
+      if (recalledRef.current === input) recalledRef.current = chipped.value
+      onInputChange(chipped.value)
+      if (focused) requestAnimationFrame(() => composerInputRef.current?.setSelectionRange(start, end))
+      return
+    }
+    if (!pending) return
+    // After this commit, as an edit of its own: an editing command run while React commits would be undone by it.
+    requestAnimationFrame(() => {
+      const target = composerInputRef.current
+      if (!target || target.selectionStart !== target.selectionEnd) return
+      const value = target.value
+      const chipped = chipLinks(value, pending)
+      if (chipped.value === value) return
+      // Only the changed stretch is replaced, as one edit undo can take back.
+      let head = 0
+      while (head < value.length && value[head] === chipped.value[head]) head += 1
+      let tail = 0
+      while (tail < value.length - head && value[value.length - 1 - tail] === chipped.value[chipped.value.length - 1 - tail]) tail += 1
+      const caretAt = chipped.map(target.selectionStart)
+      editRange(target, head, value.length - tail, chipped.value.slice(head, chipped.value.length - tail))
+      target.setSelectionRange(caretAt, caretAt)
+    })
+    // Runs for a new `input` only: the helpers it calls are rebuilt every render.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [input])
+
+  // The chip under the pointer: a thread chip (and whether the pointer is on its remove mark) or an attachment chip.
+  const chipAt = (x: number, y: number): ChipHit | null => {
+    const backdrop = backdropRef.current
+    if (!backdrop || atomicChips.length === 0) return null
+    const holds = (rect: DOMRect) => x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom
+    for (const element of backdrop.querySelectorAll<HTMLElement>('[data-thread-chip], [data-attachment-chip]')) {
+      if (![...element.getClientRects()].some(holds)) continue
+      if (element.dataset.attachmentChip !== undefined) return { kind: 'attachment', index: Number(element.dataset.attachmentChip), close: false }
+      const close = element.querySelector('[data-thread-chip-close]')?.getBoundingClientRect()
+      return { kind: 'thread', index: Number(element.dataset.threadChip), close: Boolean(close && holds(close)) }
+    }
+    return null
+  }
+  const onChipPointer = (event: React.MouseEvent<HTMLTextAreaElement>) => {
+    const hit = event.buttons === 0 && !disabled ? chipAt(event.clientX, event.clientY) : null
+    if (hit?.kind !== chipHover?.kind || hit?.index !== chipHover?.index || hit?.close !== chipHover?.close) setChipHover(hit)
+  }
+  // A press on a chip opens its thread, or on its remove mark takes the chip out; it never moves the caret.
+  const onChipMouseDown = (event: React.MouseEvent<HTMLTextAreaElement>) => {
+    chipPressRef.current = null
+    if (event.button !== 0 || event.shiftKey || disabled) return
+    const hit = chipAt(event.clientX, event.clientY)
+    if (!hit) return
+    event.preventDefault()
+    chipPressRef.current = hit
+  }
+  const onChipClick = (event: React.MouseEvent<HTMLTextAreaElement>) => {
+    const pressed = chipPressRef.current
+    chipPressRef.current = null
+    if (!pressed) return
+    const hit = chipAt(event.clientX, event.clientY)
+    if (!hit || hit.kind !== pressed.kind || hit.index !== pressed.index) return
+    // An attachment chip opens what it stands for: an image or pasted text in its preview, a reference where it points.
+    if (hit.kind === 'attachment') {
+      const span = attachmentChips[hit.index]
+      if (span) openAttachmentChip(span)
+      return
+    }
+    const chip = threadChips[hit.index]
+    if (!chip) return
+    if (hit?.close) {
+      const node = event.currentTarget
+      node.focus()
+      editRange(node, chip.index, chip.index + chip.length, '')
+      setChipHover(null)
+    } else {
+      openLinkedThread(chip.threadId)
+    }
+  }
+  // A copied or cut selection holding chips carries their links and names; pasted back here, its attachment chips stay.
+  const copyChips = (event: React.ClipboardEvent<HTMLTextAreaElement>, cut: boolean) => {
+    if (atomicChips.length === 0) return
+    const node = event.currentTarget
+    const range = rangeOverChips(atomicChips, node.selectionStart, node.selectionEnd)
+    const selected = node.value.slice(range.start, range.end)
+    const text = expandComposerAttachmentChips(expandComposerBotChips(expandComposerThreadChips(selected)), (entry) => entry.name)
+    if (text === selected) return
+    event.preventDefault()
+    event.clipboardData.setData('text/plain', text)
+    if (findAttachmentChips(selected, attachmentChipRegistry()).length > 0) event.clipboardData.setData(COMPOSER_TEXT_MIME, selected)
+    if (cut && !disabled) editRange(node, range.start, range.end, '')
   }
 
   const applySkill = (skillId: string, range?: { index: number; end: number }) => {
@@ -682,11 +1274,15 @@ export function ChatComposer({
   }
 
   // Picks a row of the `@` list. Text from an input method that is still composing is never replaced.
-  const pickMention = (item: MentionItem<SkillDescriptor> | undefined) => {
+  const pickMention = (item: ComposerMention | undefined) => {
     if (!item || !mentionQuery || composingRef.current) return
     const range = { index: mentionQuery.index, end: Math.min(Math.max(caret, 0), input.length) }
-    if (item.kind === 'skill') {
-      applySkill(item.skill.id, range)
+    // A bot leaves its chip in place of the `@query`, and a space after it unless the text goes on with one.
+    if (item.kind === 'bot') {
+      const gap = /^[\s.,;:!?)\]}]/.test(input.slice(range.end)) ? '' : ' '
+      commitEdit(applyMentionPick(input, range, `${registerBotChip({ botId: item.bot.id, name: item.bot.name })}${gap}`))
+      setSuggestionsDismissed(true)
+      setSelectedSuggestion(0)
       return
     }
     if (
@@ -695,19 +1291,44 @@ export function ChatComposer({
       mentionResult.failed ||
       !isMentionResultCurrent(mentionResult, { scopeKey: mentionScope.scopeKey, query: mentionQuery.query })
     ) return
-    const reference = mentionItemReference(
+    const picked = mentionItemReference(
       item,
       mentionResult.root,
       { threadId: mentionScope.threadId, projectId: mentionScope.projectId },
       `${item.kind}:${crypto.randomUUID()}`
     )
-    commitEdit(applyMentionPick(input, range, ''))
+    // A file already in the row is pointed at again, not added twice. Among text the pick leaves its chip in place of
+    // the `@query`; alone in the box it goes to the row only.
+    const existing = sameReference(picked)
+    const reference = existing ?? picked
+    // A space after the chip, unless the text goes on with one or with punctuation.
+    const gap = /^[\s.,;:!?)\]}]/.test(input.slice(range.end)) ? '' : ' '
+    const chip = hasTextAround(input, range.index, range.end) ? `${registerAttachmentChip(referenceEntry(reference))}${gap}` : ''
+    commitEdit(applyMentionPick(input, range, chip))
     setSuggestionsDismissed(true)
     setSelectedSuggestion(0)
-    setPendingReferences((count) => count + 1)
-    void Promise.resolve().then(() => onAddReference?.(reference)).catch((error) => {
-      onReferenceError(error instanceof Error ? error.message : String(error))
-    }).finally(() => setPendingReferences((count) => count - 1))
+    if (!existing) takeReference(reference)
+  }
+
+  // Picks a row of the `#` list: the thread's chip goes in place of the `#query`, and a space after it unless the text
+  // goes on with one, as one edit undo takes back. A greyed row (a thread this chat may not point at) is not picked.
+  const pickThreadTag = (row: ThreadTagRow | undefined) => {
+    if (!row || row.refused || !tagQuery || composingRef.current) return
+    const end = Math.min(Math.max(caret, 0), input.length)
+    const gap = /^[\s.,;:!?)\]}]/.test(input.slice(end)) ? '' : ' '
+    const token = registerThreadChip(threadLink(row.linkId), { title: row.title, ...(row.computer ? { computer: row.computer } : {}) })
+    const node = composerInputRef.current
+    if (node && document.activeElement === node && node.value === input) editRange(node, tagQuery.index, end, `${token}${gap}`)
+    else commitEdit(applyMentionPick(input, { index: tagQuery.index, end }, `${token}${gap}`))
+    setSuggestionsDismissed(true)
+    setSelectedSuggestion(0)
+  }
+
+  // A skill picked from the `/` list becomes the same inline `@skill` token an `@` pick leaves, so it is never sent
+  // as an unknown command.
+  const pickSlashSkill = (skill: ComposerSkill) => {
+    if (!slash?.range || composingRef.current) return
+    applySkill(skill.id, slash.range)
   }
 
   const submit = (options?: { steer?: boolean }) => {
@@ -754,16 +1375,36 @@ export function ChatComposer({
   }
 
   // Skill and quote tokens are painted as pills behind the text that spells them.
-  const renderInputBackdrop = () => {
-    const chip = skillToken ? { start: skillToken.index, end: skillToken.index + skillToken.length } : null
+  const skillIndex = skillToken?.index
+  const skillLength = skillToken?.length
+  const inputBackdrop = useMemo(() => {
+    const chip = skillIndex !== undefined && skillLength !== undefined ? { start: skillIndex, end: skillIndex + skillLength } : null
     const quotes = quoteSpans.map((span) => ({ start: span.index, end: span.index + span.length }))
+    const threads = threadChips.map((span, index) => ({
+      start: span.index,
+      end: span.index + span.length,
+      threadId: span.threadId,
+      hover: chipHover?.kind === 'thread' && chipHover.index === index ? (chipHover.close ? 'close' as const : 'chip' as const) : null
+    }))
+    const attachments = attachmentChips.map((span, index) => ({
+      start: span.index,
+      end: span.index + span.length,
+      kind: span.kind,
+      hover: chipHover?.kind === 'attachment' && chipHover.index === index
+    }))
+    // A bot chip's face is the bot's look now, when this composer offers it; any other draws the default face.
+    const bots = botChips.map((span) => ({
+      start: span.index,
+      end: span.index + span.length,
+      look: mentionBots?.find((bot) => bot.id === span.botId)?.look
+    }))
     return (
       <>
-        {renderMarkdownBackdrop(input, chip, quotes)}
+        {renderMarkdownBackdrop(input, chip, quotes, threads, attachments, bots)}
         {input.endsWith('\n') ? '\u200B' : null}
       </>
     )
-  }
+  }, [input, skillIndex, skillLength, quoteSpans, threadChips, attachmentChips, botChips, mentionBots, chipHover])
 
   // Shift+Enter (or a picker-free new line) on a list item starts the next item, as the textarea's own
   // typing would: through insertText, so undo and the input event stay native.
@@ -789,6 +1430,11 @@ export function ChatComposer({
     if (undone && (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'z') {
       pasteUndo.current = null
       if (e.currentTarget.value === undone.input && attachedFiles.some((f) => f.id === undone.id)) {
+        // With a chip, the box's own undo takes the chip out of the text in the same step.
+        if (undone.chip) {
+          removeFile(undone.id, true)
+          return
+        }
         e.preventDefault()
         removeFile(undone.id)
         return
@@ -817,7 +1463,7 @@ export function ChatComposer({
 
     // One keyboard map for all three pickers: arrows, pages and Home/End move, Enter and Tab pick,
     // Escape closes. With no `@` rows Enter falls through and sends the text as typed.
-    const picker = showMentionPicker ? 'mention' : showSkillsPicker ? 'skills' : showSuggestions ? 'slash' : showOwnSuggestions ? 'own' : null
+    const picker = showMentionPicker ? 'mention' : showTagPicker ? 'tag' : showSkillsPicker ? 'skills' : showSuggestions ? 'slash' : showOwnSuggestions ? 'own' : null
     if (picker) {
       const action = pickerKeyAction(keyInfo, { count: pickerItemCount, swallowWhenEmpty: picker === 'skills' })
       if (action) {
@@ -829,6 +1475,8 @@ export function ChatComposer({
         } else if (action.type === 'pick') {
           if (picker === 'mention') {
             pickMention(mentionItems[selectedSuggestion])
+          } else if (picker === 'tag') {
+            pickThreadTag(tagRows[selectedSuggestion])
           } else if (picker === 'skills') {
             const skill = skillSuggestions[selectedSuggestion]
             if (skill) applySkill(skill.id)
@@ -836,11 +1484,15 @@ export function ChatComposer({
             // Tab only fills in; Enter also runs a finished command.
             pickOwnSuggestion(ownSuggestions[selectedSuggestion], e.key !== 'Tab')
           } else {
-            const suggestion = suggestions[selectedSuggestion]
-            if (suggestion) {
+            const item = suggestions[selectedSuggestion]
+            if (item?.kind === 'skill') {
+              pickSlashSkill(item.skill)
+            } else if (item) {
+              const suggestion = item.command
               // An exact command that needs no text is already complete: execute it instead of
               // making users press Enter twice (first to re-apply the same suggestion).
-              if (e.key === 'Enter' && suggestion.argument !== 'required' && input.trim().toLowerCase() === `/${suggestion.name}`) {
+              // `/secform for email, password` too: its row stays while its fields are typed, and Enter opens the form.
+              if (e.key === 'Enter' && suggestion.argument !== 'required' && (input.trim().toLowerCase() === `/${suggestion.name}` || (suggestion.name === SECFORM_COMMAND && /^\/secform\s/i.test(input)))) {
                 submit()
               } else {
                 applySuggestion(suggestion)
@@ -849,6 +1501,39 @@ export function ChatComposer({
           }
         }
         return
+      }
+    }
+    // A thread or attachment chip goes as one character would: Backspace after it or Delete before it removes all of it
+    // (undo brings it back; an attachment stays in the row), the arrows step over it, and typing over a selection that
+    // cuts into one replaces all of it.
+    if (atomicChips.length > 0) {
+      const node = e.currentTarget
+      const { selectionStart: start, selectionEnd: end } = node
+      if (start === end && (e.key === 'Backspace' || e.key === 'Delete')) {
+        const chip = threadChipAtEdge(atomicChips, start, e.key)
+        if (chip) {
+          e.preventDefault()
+          // An attachment chip goes with one of the spaces put in beside it.
+          const value = node.value
+          const end = chip.index + chip.length
+          const spaced = 'key' in chip && value[end] === ' ' && (chip.index === 0 || /\s/.test(value[chip.index - 1]!))
+          editRange(node, chip.index, spaced ? end + 1 : end, '')
+          return
+        }
+      } else if (start === end && (e.key === 'ArrowLeft' || e.key === 'ArrowRight') && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey) {
+        const chip = e.key === 'ArrowRight'
+          ? atomicChips.find((span) => span.index === start)
+          : atomicChips.find((span) => span.index + span.length === start)
+        if (chip) {
+          e.preventDefault()
+          const to = e.key === 'ArrowRight' ? chip.index + chip.length : chip.index
+          node.setSelectionRange(to, to)
+          setCaret(to)
+          return
+        }
+      } else if (start !== end && (e.key === 'Backspace' || e.key === 'Delete' || e.key === 'Enter' || (e.key.length === 1 && !e.ctrlKey && !e.metaKey))) {
+        const range = rangeOverChips(atomicChips, start, end)
+        if (range.start !== start || range.end !== end) node.setSelectionRange(range.start, range.end)
       }
     }
     // A Reply pill goes as one character would: Backspace after it or Delete before it removes all of it.
@@ -865,7 +1550,7 @@ export function ChatComposer({
     }
     if (e.key === 'Backspace' && input.length === 0 && references.length > 0) {
       e.preventDefault()
-      onRemoveReference(references[references.length - 1].id)
+      removeReference(references[references.length - 1].id)
       return
     }
     if (e.key === 'Backspace' && input.length === 0 && browserElements.length > 0) {
@@ -882,6 +1567,13 @@ export function ChatComposer({
         recalledRef.current = recalled
         commitEdit({ value: recalled, caret: recalled.length })
       }
+      return
+    }
+    // Escape cancels a reply first; the words typed (or brought back by Up) stay.
+    if (e.key === 'Escape' && plainKey && reply) {
+      e.preventDefault()
+      e.stopPropagation()
+      reply.onCancel()
       return
     }
     if (e.key === 'Escape' && recalledRef.current !== null && input === recalledRef.current) {
@@ -902,7 +1594,7 @@ export function ChatComposer({
       // Alt+Enter, the earlier steer key, still steers. With no run every Enter sends.
       // With nothing typed, the chord sends the next queued message now, as Send now on it does: also while an
       // approved command still runs (the turn can be stopped but does not count as running).
-      if ((loading || stoppable) && isSteerKey(e, platform) && trimmedInput.length === 0 && !hasAttachments && onSteerQueued?.()) {
+      if ((loading || stoppable) && !connecting && isSteerKey(e, platform) && trimmedInput.length === 0 && !hasAttachments && onSteerQueued?.()) {
         markSteerKey()
         return
       }
@@ -919,27 +1611,100 @@ export function ChatComposer({
 
   const handleDragOver = (event: React.DragEvent<HTMLDivElement>) => {
     if (disabled) return
-    if ((onAddReference && event.dataTransfer.types.includes(MOUSSE_REFERENCE_MIME)) || event.dataTransfer.types.includes('Files')) {
+    if (((onAddReference || dropThreadsAsLinks) && event.dataTransfer.types.includes(MOUSSE_REFERENCE_MIME)) || event.dataTransfer.types.includes('Files')) {
       event.preventDefault()
       event.dataTransfer.dropEffect = 'copy'
     }
   }
 
+  // Adds a reference to the row; a chip placed for it before it was added goes again if it can't be added.
   const takeReference = (reference: ChatReference) => {
     if (!onAddReference) return
     setPendingReferences((count) => count + 1)
     void Promise.resolve().then(() => onAddReference(reference)).catch((error) => {
-      onReferenceError(error instanceof Error ? error.message : String(error))
+      dropChips(referenceChipKey(reference.id), true)
+      onReferenceError(errorText(error))
     }).finally(() => setPendingReferences((count) => count - 1))
+  }
+
+  // A reference dropped on the text gets its chip at the drop point (one already in the row is pointed at again).
+  const dropReference = (reference: ChatReference, at: number | null) => {
+    const existing = sameReference(reference)
+    const target = existing ?? reference
+    if (at !== null) placeChips(at, at, [referenceEntry(target)])
+    if (!existing) takeReference(target)
+  }
+
+  // Where in the text a drop at the pointer lands, or null for a drop outside the text box.
+  const dropOffset = (event: React.DragEvent): number | null => {
+    const node = composerInputRef.current
+    if (!node || event.target !== node) return null
+    const position = document.caretPositionFromPoint?.(event.clientX, event.clientY)
+    const at = position && position.offsetNode === node
+      ? Math.min(position.offset, node.value.length)
+      : backdropOffsetAt(event.clientX, event.clientY) ?? node.selectionEnd
+    return wordEdge(node.value, at)
+  }
+
+  // The text offset under a point, read from the backdrop, which draws the box's text glyph for glyph.
+  const backdropOffsetAt = (x: number, y: number): number | null => {
+    const backdrop = backdropRef.current
+    if (!backdrop || typeof document.caretRangeFromPoint !== 'function') return null
+    const node = composerInputRef.current
+    const previous = { backdrop: backdrop.style.pointerEvents, input: node?.style.pointerEvents ?? '' }
+    backdrop.style.pointerEvents = 'auto'
+    if (node) node.style.pointerEvents = 'none'
+    let range: Range | null = null
+    try {
+      range = document.caretRangeFromPoint(x, y)
+    } finally {
+      backdrop.style.pointerEvents = previous.backdrop
+      if (node) node.style.pointerEvents = previous.input
+    }
+    if (!range || !backdrop.contains(range.startContainer)) return null
+    let offset = 0
+    const walker = document.createTreeWalker(backdrop, NodeFilter.SHOW_TEXT)
+    for (let text = walker.nextNode(); text; text = walker.nextNode()) {
+      if (text === range.startContainer) return Math.min(offset + range.startOffset, inputValueRef.current.length)
+      offset += text.textContent?.length ?? 0
+    }
+    return null
+  }
+
+  // A thread dropped where references are not taken goes in as its link's chip at the drop point, else at the caret,
+  // with a space either side unless the text has one; a thread this chat may not point at is refused as a paste is.
+  const dropThreadLink = (threadId: string, title: string, at: number | null) => {
+    const node = composerInputRef.current
+    if (!node) return
+    const linkId = referenceIdOf(threadId)
+    const refused = pastedThreadRefusal?.(linkId)
+    if (refused) return onReferenceError(refused)
+    const token = registerThreadChip(threadLink(linkId), threadChipLabel(linkId) ?? { title })
+    const value = node.value
+    const focused = document.activeElement === node
+    const start = at ?? (focused ? node.selectionStart : value.length)
+    const end = at ?? (focused ? node.selectionEnd : value.length)
+    const range = rangeOverChips(atomicChips, Math.min(start, value.length), Math.min(end, value.length))
+    const before = range.start > 0 && !/\s/.test(value[range.start - 1]!) ? ' ' : ''
+    const after = /^[\s.,;:!?)\]}]/.test(value.slice(range.end)) ? '' : ' '
+    if (!focused) node.focus()
+    editRange(node, range.start, range.end, `${before}${token}${after}`)
   }
 
   const handleDrop = (event: React.DragEvent<HTMLDivElement>) => {
     if (disabled) return
-    const reference = onAddReference ? parseReferenceDragData(event.dataTransfer) : null
+    const at = dropOffset(event)
+    const reference = onAddReference || dropThreadsAsLinks ? parseReferenceDragData(event.dataTransfer) : null
     if (reference && onAddReference) {
       event.preventDefault()
       event.stopPropagation()
-      takeReference(reference)
+      dropReference(reference, at)
+      return
+    }
+    if (reference?.kind === 'thread' && reference.threadId) {
+      event.preventDefault()
+      event.stopPropagation()
+      dropThreadLink(reference.threadId, reference.title, at)
       return
     }
     const files = Array.from(event.dataTransfer.files)
@@ -950,14 +1715,17 @@ export function ChatComposer({
     if (own?.kind === 'ignore') return
     if (own?.kind === 'reference') {
       const parsed = parseChatReference({ ...own.reference, id: own.reference.id ?? `${own.reference.kind}:${crypto.randomUUID()}` })
-      if (parsed) takeReference(parsed)
+      if (parsed && onAddReference) dropReference(parsed, at)
       return
     }
-    addFiles(files)
+    // Dropped on the text among words, each file also gets its chip at the drop point.
+    const added = addFiles(files)
+    if (added?.length && at !== null) placeChips(at, at, added.map(attachmentEntry))
   }
 
   return (
     <div data-mousse="composer" className="composer" onDragOver={handleDragOver} onDrop={handleDrop}>
+      <ConnectingDots shown={connecting} instant={handover} />
       {banner}
       {previewing && (
         <PastedTextPreview
@@ -967,28 +1735,37 @@ export function ChatComposer({
           onInsert={() => void insertPastedText(previewing.id)}
         />
       )}
+      {reply && <ComposerReplyBar text={reply.text} onCancel={reply.onCancel} onShow={reply.onShow} />}
       {hasAttachments && (
         <div className="composer-attachments">
-          <div className="composer-attachments-scroll">
+          <div ref={attachmentsRowRef} className="composer-attachments-scroll">
             {/* An attached image opens a preview that steps through the other attached images. */}
             <ImageGalleryProvider images={() => attachedFiles.flatMap(({ id, file, previewUrl }) => (previewUrl && !attachmentStatus?.get(id)?.noPreview ? [{ id, url: previewUrl, filename: file.name }] : []))}>
               {attachedFiles.map((attached) => {
                 const { id, file, path, pastedText } = attached
+                const status = attachmentStatus?.get(id)
                 // An image that can't be read here shows as a file chip, not a broken thumbnail.
-                const previewUrl = attachmentStatus?.get(id)?.noPreview ? undefined : attached.previewUrl
+                const previewUrl = status?.noPreview ? undefined : attached.previewUrl
+                const videoFile = !pastedText && !status?.noPreview && file.size > 0 &&
+                  (file.type.startsWith('video/') || (!file.type.startsWith('image/') && viewKindForPath(file.name) === 'video'))
+                  ? file
+                  : undefined
                 return (
                   <FileAttachment
                     key={id}
                     id={id}
+                    // Beside image thumbnails a file is a tile of the same size, so the row reads as one.
+                    display={previewUrl === undefined && rowHasImages ? 'tile' : 'chip'}
                     filename={attachedFileName(attached)}
                     size={path ? undefined : file.size}
                     title={pastedText ? 'Sent to the agent as a text file. Click to view.' : path}
                     isImage={previewUrl !== undefined}
                     url={previewUrl}
+                    videoFile={videoFile}
                     onOpen={pastedText ? () => void previewPastedText(id) : undefined}
                     onInsertText={pastedText ? () => void insertPastedText(id) : undefined}
                     className={pastedText ? 'max-w-[280px]' : undefined}
-                    status={attachmentStatus?.get(id)}
+                    status={status}
                     onRemove={() => removeFile(id)}
                     onDragStart={(event) => startDragOut(event, {
                       name: file.name,
@@ -1003,7 +1780,7 @@ export function ChatComposer({
               })}
             </ImageGalleryProvider>
             {references.map((reference) => (
-              <ChatReferencePill key={reference.id} reference={reference} onRemove={() => onRemoveReference(reference.id)} />
+              <ChatReferencePill key={reference.id} reference={reference} tile={rowHasImages} onRemove={() => removeReference(reference.id)} />
             ))}
             {browserElements.map((element) => (
               <BrowserElementPill
@@ -1032,22 +1809,41 @@ export function ChatComposer({
 
       <div className="composer-input-wrap">
         <div ref={backdropRef} className="composer-input-backdrop" aria-hidden="true">
-          {renderInputBackdrop()}
+          {inputBackdrop}
         </div>
         <textarea
           ref={composerInputRef}
-          className="composer-input composer-input-mirrored"
+          className={`composer-input composer-input-mirrored${chipHover ? ' composer-input-on-chip' : ''}`}
           value={input}
+          // On an attachment chip the pointer shows where its file is.
+          title={chipHover?.kind === 'attachment' && attachmentChips[chipHover.index] ? attachmentChipTitle(attachmentChips[chipHover.index]!) : undefined}
           onChange={(e) => {
             setSuggestionsDismissed(false)
             setSelectedSuggestion(0)
-            setCaret(readCaret(e.target))
+            setCaret(readCaret(e.target), e.target.value)
+            nativeValueRef.current = e.target.value
+            // A space or new line typed after a thread link, or a drop, may make a chip (see the effect above).
+            const typed = e.nativeEvent as InputEvent
+            if (!selfEditRef.current) {
+              const at = e.target.selectionStart - (typed.data?.length ?? 1)
+              if (typed.inputType === 'insertFromDrop') pendingChipRef.current = { start: 0, end: e.target.value.length }
+              else if (typed.inputType === 'insertLineBreak' || (typed.inputType === 'insertText' && typed.data && /^\s+$/.test(typed.data)))
+                pendingChipRef.current = { start: at, end: at }
+            }
             onInputChange(e.target.value)
           }}
+          onMouseMove={onChipPointer}
+          onMouseLeave={() => setChipHover(null)}
+          onMouseDown={onChipMouseDown}
+          onClick={onChipClick}
+          onCopy={(e) => copyChips(e, false)}
+          onCut={(e) => copyChips(e, true)}
           onSelect={(e) => {
             // The caret never rests inside a Reply pill, so typing can't split one.
             const node = e.currentTarget
-            const inside = node.selectionStart === node.selectionEnd ? quoteTokenAround(quoteSpans, node.selectionStart) : undefined
+            const inside = node.selectionStart === node.selectionEnd
+              ? quoteTokenAround(quoteSpans, node.selectionStart) ?? threadChipAround(atomicChips, node.selectionStart)
+              : undefined
             if (inside) {
               const end = inside.index + inside.length
               const next = node.selectionStart - inside.index < end - node.selectionStart ? inside.index : end
@@ -1065,12 +1861,17 @@ export function ChatComposer({
           onScroll={handleInputScroll}
           onPaste={handlePaste}
           onFocus={resizeDraft}
+          // During voice chat the box shows the words as they are heard; they are sent as the message, never left in the
+          // draft. It cannot be typed in until voice chat ends.
+          readOnly={voiceActive}
+          data-voice-words={voiceActive && voiceChat.snapshot?.partial ? '' : undefined}
           placeholder={
-            placeholder ?? (loading
+            voiceActive ? voiceChat.snapshot?.partial || (voiceState === 'muted' ? 'Muted' : 'Speak · Esc ends voice chat')
+            : connecting ? CONNECTING_TEXT : placeholder ?? (loading
               ? sendMode === 'steer'
                 ? `Steer the reply · ${formatBinding(STEER_BINDING, platform)} queues`
                 : `Queue a follow-up · ${formatBinding(STEER_BINDING, platform)} steers`
-              : 'Ask anything · @ files · / commands')
+              : 'Ask anything · / commands and skills · @ files')
           }
           rows={3}
           disabled={disabled}
@@ -1086,17 +1887,33 @@ export function ChatComposer({
 
       {showMentionPicker && (
         <ComposerSuggestionList
-          ariaLabel="File, folder and skill suggestions"
+          ariaLabel={botMentions.length && !fileMentions.length ? 'Bots to tag' : 'File and folder suggestions'}
           rows={mentionItems.map(
-            (item): SuggestionRow => ({
-              key: item.kind === 'skill' ? `skill:${item.skill.id}` : `${item.kind}:${item.path}`,
-              content: <MentionRowContent item={item} />
-            })
+            (item): SuggestionRow => item.kind === 'bot'
+              ? { key: `bot:${item.bot.id}`, content: <BotMentionRow bot={item.bot} query={mentionQuery?.query} /> }
+              : { key: `${item.kind}:${item.path}`, content: <MentionRowContent item={item} /> }
           )}
           selected={selectedSuggestion}
           onHover={setSelectedSuggestion}
           onPick={(index) => pickMention(mentionItems[index])}
           footer={mentionFooter}
+          registerRow={registerSuggestionRow}
+        />
+      )}
+
+      {showTagPicker && (
+        <ComposerSuggestionList
+          ariaLabel="Threads to tag"
+          rows={tagRows.map((row): SuggestionRow => ({
+            key: `thread:${row.linkId}`,
+            content: <ThreadTagRowContent row={row} query={tagQuery?.query ?? ''} />,
+            ...(row.refused ? { disabled: row.refused } : {}),
+            ...(row.state === 'offline' || row.state === 'not-shared' ? { muted: true } : {})
+          }))}
+          selected={selectedSuggestion}
+          onHover={setSelectedSuggestion}
+          onPick={(index) => pickThreadTag(tagRows[index])}
+          footer={tagFooter}
           registerRow={registerSuggestionRow}
         />
       )}
@@ -1107,12 +1924,7 @@ export function ChatComposer({
           rows={skillSuggestions.map(
             (skill): SuggestionRow => ({
               key: skill.id,
-              content: (
-                <>
-                  <span className="composer-command-suggestion-name">{skill.name}</span>
-                  <span className="composer-command-suggestion-description">{skill.description || skill.id}</span>
-                </>
-              )
+              content: <SkillRowContent skill={skill} query={skillsPickerQuery ?? ''} />
             })
           )}
           selected={selectedSuggestion}
@@ -1122,9 +1934,13 @@ export function ChatComposer({
             if (skill) applySkill(skill.id)
           }}
           emptyText={
-            enabledSkills.length === 0
-              ? <>No skills · <button type="button" className="composer-command-suggestion-empty-link" onClick={() => openSettingsSection('integrations')}>Settings</button></>
-              : 'No skills match that filter.'
+            skillsUnavailable
+              ? skillsUnavailable
+              : enabledSkills.length > 0
+                ? 'No skills match that filter.'
+                : onOpenSkillsSettings
+                  ? <>No skills · <button type="button" className="composer-command-suggestion-empty-link" onClick={onOpenSkillsSettings}>Settings</button></>
+                  : 'No skills'
           }
           registerRow={registerSuggestionRow}
         />
@@ -1132,26 +1948,30 @@ export function ChatComposer({
 
       {showSuggestions && (
         <ComposerSuggestionList
-          ariaLabel="Slash command suggestions"
+          ariaLabel={slash?.midMessage ? 'Skill suggestions' : 'Slash command suggestions'}
           rows={suggestions.map(
-            (command): SuggestionRow => ({
-              key: command.name,
-              content: (
-                <>
-                  <span className="composer-command-suggestion-name">
-                    /{command.name}{command.argsHint ? ` ${command.argsHint}` : ''}
-                  </span>
-                  <span className="composer-command-suggestion-description">{command.description}</span>
-                </>
-              )
-            })
+            (item): SuggestionRow =>
+              item.kind === 'skill'
+                ? { key: `skill:${item.skill.id}`, content: <SkillRowContent skill={item.skill} query={slashQueryText} /> }
+                : {
+                    key: item.command.name,
+                    content: (
+                      <CommandRowContent
+                        label={`/${item.command.name}${item.command.argsHint ? ` ${item.command.argsHint}` : ''}`}
+                        description={item.command.description}
+                        query={slashQueryText ? `/${slashQueryText}` : ''}
+                      />
+                    )
+                  }
           )}
           selected={selectedSuggestion}
           onHover={setSelectedSuggestion}
           onPick={(index) => {
-            const command = suggestions[index]
-            if (command) applySuggestion(command)
+            const item = suggestions[index]
+            if (item?.kind === 'skill') pickSlashSkill(item.skill)
+            else if (item) applySuggestion(item.command)
           }}
+          footer={slash?.midMessage ? 'Skills only mid-message' : undefined}
           registerRow={registerSuggestionRow}
         />
       )}
@@ -1162,12 +1982,8 @@ export function ChatComposer({
           rows={ownSuggestions.map(
             (row): SuggestionRow => ({
               key: row.key,
-              content: (
-                <>
-                  <span className="composer-command-suggestion-name">{row.label}</span>
-                  <span className="composer-command-suggestion-description">{row.description}</span>
-                </>
-              )
+              content: <CommandRowContent label={row.label} description={row.description} />,
+              ...(row.disabled ? { disabled: row.disabled } : {})
             })
           )}
           selected={selectedSuggestion}
@@ -1207,10 +2023,22 @@ export function ChatComposer({
         onCancelRecording={dictation.cancel}
         recordingDuration={recordingDuration}
         recordingLevels={dictation.levels}
+        {...(voiceOffered ? { onStartVoiceChat: voiceChat.start } : {})}
+        {...(voiceChat.snapshot ? {
+          voiceBar: {
+            state: voiceChat.snapshot.state,
+            levels: voiceChat.snapshot.levels,
+            onMute: voiceChat.setMuted,
+            onSendNow: voiceChat.sendNow,
+            onEnd: voiceChat.end,
+            onInterrupt: voiceChat.interrupt
+          }
+        } : {})}
         allowAttachWhileLoading
         permission={permission}
-        dictateWhileStoppable={dictateWhileStoppable}
         extraActions={extraActions}
+        connecting={connecting}
+        connectingNote={connecting && (input.length > 0 || hasAttachments) ? CONNECTING_TEXT : null}
         {...(sendModeShown ? { sendMode: { mode: sendMode, onSwitch: switchSendMode } } : {})}
       />
     </div>
@@ -1236,7 +2064,10 @@ export function buildComposerMessageContent(
   pastedTexts: ReadonlyArray<{ name: string; text: string }> = []
 ): string {
   const parts: string[] = []
-  const typed = expandComposerQuotes(input).trim()
+  const typed = expandComposerAttachmentChips(
+    expandComposerBotChips(expandComposerThreadChips(expandComposerQuotes(input))),
+    (entry) => sentChipText(entry, attachedFiles, references)
+  ).trim()
   if (typed) parts.push(typed)
   for (const pasted of pastedTexts) parts.push(pastedTextBlock(pasted.name, pasted.text))
 
@@ -1259,6 +2090,26 @@ export function buildComposerMessageContent(
   return parts.join('\n\n')
 }
 
+/**
+ * What an attachment chip says in the sent text (`shared/inlineAttachments.ts`): an image the agent gets inline with its
+ * place among the message's images, a file sent as a path by its name in the files marker, a reference by its kind and
+ * title. A chip whose attachment is not among these says what it was.
+ */
+function sentChipText(entry: AttachmentChipEntry, attachedFiles: readonly AttachedFile[], references: readonly ChatReference[]): string {
+  if (entry.key.startsWith('ref:')) {
+    const reference = references.find((item) => referenceChipKey(item.id) === entry.key)
+    if (reference?.kind === 'review-comment') return reference.title
+    if (reference) return formatSentChip({ kind: reference.kind, name: reference.title })
+    return formatSentChip({ kind: entry.kind, name: entry.name })
+  }
+  const attached = attachedFiles.find((item) => attachmentChipKey(item.id) === entry.key)
+  if (!attached) return formatSentChip({ kind: entry.kind, name: entry.name })
+  const asPath = new Set(fileAttachments(attachedFiles))
+  if (asPath.has(attached)) return formatSentChip({ kind: 'file', name: attachedFileName(attached) })
+  const images = attachedFiles.filter((item) => !asPath.has(item))
+  return formatSentChip({ kind: 'image', name: attachedFileName(attached), image: images.indexOf(attached) + 1 })
+}
+
 const MARKDOWN_CLASS: Record<MarkdownKind, string> = {
   marker: 'composer-md-marker',
   bold: 'composer-md-bold',
@@ -1279,16 +2130,43 @@ const MARKDOWN_CLASS: Record<MarkdownKind, string> = {
 function renderMarkdownBackdrop(
   text: string,
   chip: { start: number; end: number } | null,
-  quotes: Array<{ start: number; end: number }> = []
+  quotes: Array<{ start: number; end: number }> = [],
+  threads: Array<{ start: number; end: number; threadId: string; hover: 'chip' | 'close' | null }> = [],
+  attachments: Array<{ start: number; end: number; kind: AttachmentChipEntry['kind']; hover: boolean }> = [],
+  bots: Array<{ start: number; end: number; look?: BotLook }> = []
 ): ReactNode[] {
-  const cuts = [...(chip ? [chip.start, chip.end] : []), ...quotes.flatMap((quote) => [quote.start, quote.end])]
+  const cuts = [...(chip ? [chip.start, chip.end] : []), ...[...quotes, ...threads, ...attachments, ...bots].flatMap((token) => [token.start, token.end])]
   const nodes: ReactNode[] = []
   for (const span of composerMarkdownSpans(text)) {
     const bounds = [...new Set([span.start, ...cuts.filter((cut) => cut > span.start && cut < span.end), span.end])].sort((a, b) => a - b)
     for (let i = 0; i < bounds.length - 1; i += 1) {
       const start = bounds[i]
       const end = bounds[i + 1]
+      // A bot chip is drawn whole: the bot's face in the token's blank slot, then its name, in its colour.
+      const bot = bots.find((item) => start >= item.start && end <= item.end)
+      if (bot) {
+        if (start === bot.start) nodes.push(<ComposerBotChip key={start} token={text.slice(bot.start, bot.end)} look={bot.look} />)
+        continue
+      }
       // A Reply pill is drawn whole, without Markdown: its reply icon in the token's blank first slot, then the preview.
+      // A thread chip is drawn whole too: its icon and status dot in the token's blank slots.
+      const threadIndex = threads.findIndex((item) => start >= item.start && end <= item.end)
+      if (threadIndex >= 0) {
+        const thread = threads[threadIndex]
+        if (start === thread.start) {
+          nodes.push(<ComposerThreadChip key={start} index={threadIndex} token={text.slice(thread.start, thread.end)} threadId={thread.threadId} hover={thread.hover} />)
+        }
+        continue
+      }
+      // An attachment chip is drawn whole: its icon in the token's blank slot, then its name.
+      const attachmentIndex = attachments.findIndex((item) => start >= item.start && end <= item.end)
+      if (attachmentIndex >= 0) {
+        const attachment = attachments[attachmentIndex]
+        if (start === attachment.start) {
+          nodes.push(<ComposerAttachmentChip key={start} index={attachmentIndex} token={text.slice(attachment.start, attachment.end)} kind={attachment.kind} hover={attachment.hover} />)
+        }
+        continue
+      }
       const quote = quotes.find((item) => start >= item.start && end <= item.end)
       if (quote) {
         if (start === quote.start) {
@@ -1309,4 +2187,107 @@ function renderMarkdownBackdrop(
     }
   }
   return nodes
+}
+
+/** A bot chip as the input backdrop draws it, over the token's own glyphs: the bot's face in its blank slot, then its name. */
+function ComposerBotChip({ token, look }: { token: string; look?: BotLook }) {
+  const parts = botChipParts(token)
+  const shown = look ?? DEFAULT_BOT_LOOK
+  return (
+    <span className="composer-thread-chip composer-bot-chip" style={{ '--tag-colour': BOT_COLOUR_HEX[normalizeBotLook(shown).colour] } as CSSProperties}>
+      <span className="composer-chip-slot">{parts.head}<span className="composer-bot-chip-face"><BotFace look={shown} state="idle" size={14} view="head" still /></span></span>
+      {parts.rest}
+    </span>
+  )
+}
+
+/**
+ * A bot in the `@` list: its face, its name with the typed part marked, and what it does. A bot of another computer
+ * says which, and while that computer is offline its face is away and the line says so.
+ */
+function BotMentionRow({ bot, query = '' }: { bot: TaggableBot; query?: string }) {
+  const where = bot.computer ? (bot.offline ? `${bot.computer} · offline` : bot.computer) : undefined
+  const line = [where, bot.description].filter(Boolean).join(' · ')
+  return (
+    <span className="composer-suggestion-row" {...(bot.offline ? { 'data-offline': '' } : {})}>
+      <span className="composer-suggestion-icon composer-suggestion-bot" aria-hidden="true">
+        <BotFace look={bot.look} state="idle" size={18} view="head" still away={bot.offline === true} />
+      </span>
+      <span className="composer-suggestion-text">
+        <span className="composer-command-suggestion-name"><MarkedText segments={markQuery(bot.name, query)} /></span>
+        {line ? <span className="composer-command-suggestion-description">{line}</span> : null}
+      </span>
+    </span>
+  )
+}
+
+/** A thread in the `#` list: its title with the typed part marked, then "<project> · <computer>" and its state. */
+function ThreadTagRowContent({ row, query }: { row: ThreadTagRow; query: string }) {
+  const detail = threadTagDetail(row)
+  return (
+    <span className="composer-suggestion-row">
+      <span className="composer-suggestion-icon composer-suggestion-icon-thread" role="img" aria-label="Thread" title="Thread">
+        <MessageSquare size={14} strokeWidth={1.8} />
+      </span>
+      <span className="composer-suggestion-text">
+        <span className="composer-command-suggestion-name"><MarkedText segments={markQuery(row.title, query)} /></span>
+        {detail ? <span className="composer-command-suggestion-description">{detail}</span> : null}
+      </span>
+    </span>
+  )
+}
+
+/** An attachment chip as the input backdrop draws it, over the token's own glyphs: the icon in its blank slot, then the name. */
+function ComposerAttachmentChip({ index, token, kind, hover }: { index: number; token: string; kind: AttachmentChipEntry['kind']; hover: boolean }) {
+  const parts = attachmentChipParts(token)
+  const Icon = kind === 'image' ? IconPhoto : kind === 'file' ? FileIcon : REFERENCE_ICONS[kind]
+  return (
+    <span className="composer-thread-chip composer-attachment-chip" data-attachment-chip={index} {...(hover ? { 'data-hover': 'chip' } : {})}>
+      <span className="composer-chip-slot">{parts.head}<Icon size={12} strokeWidth={2} className="composer-thread-chip-icon" aria-hidden /></span>
+      {parts.rest}
+    </span>
+  )
+}
+
+/**
+ * A thread chip as the input backdrop draws it, over the token's own glyphs: the icon in the first blank slot, the
+ * title (and the computer for another computer's thread), and the thread's status dot in the last slot, which shows the
+ * remove mark while the pointer is on the chip.
+ */
+function ComposerThreadChip({ index, token, threadId: linked, hover }: { index: number; token: string; threadId: string; hover: 'chip' | 'close' | null }) {
+  const threadId = threadIdOfHere(linked)
+  const thread = useAppStore((state) => state.threads.find((entry) => entry.id === threadId))
+  const activity = useAppStore((state) => state.threadActivity[threadId])
+  const lastPhase = useAppStore((state) => state.turnStates[threadId]?.phase)
+  const node = thread?.node ?? parseQualifiedId(threadId)?.node
+  const { byNode } = useComputers(node !== undefined)
+  const computer = node ? byNode[node] : undefined
+  // A thread of another computer reads as that computer is: away (offline, not sharing), or, when this window does not
+  // list it (one found by the `#` search), quiet rather than gone.
+  const reach = node ? (thread ? threadComputerState(thread, computer) : computer && !computer.online ? 'offline' : 'online') : 'online'
+  const status = reach !== 'online'
+    ? reach
+    : thread
+      ? threadLinkStatus(activity, lastPhase, false, thread.setupFailure !== undefined, thread.lastRun)
+      : node ? 'quiet' : 'missing'
+  const parts = threadChipParts(token)
+  return (
+    <span
+      className="composer-thread-chip"
+      data-thread-chip={index}
+      data-status={status}
+      {...(thread?.archivedAt !== undefined ? { 'data-archived': '' } : {})}
+      {...(hover ? { 'data-hover': hover } : {})}
+    >
+      <span className="composer-chip-slot">{parts.head}<MessageSquare size={12} strokeWidth={2} className="composer-thread-chip-icon" aria-hidden /></span>
+      {parts.title}
+      {parts.computer && <span className="composer-thread-chip-computer">{parts.computer}</span>}
+      {parts.gap}
+      <span className="composer-chip-slot" data-thread-chip-close="">
+        {parts.dot}
+        {hover ? <X size={11} strokeWidth={2.4} className="composer-thread-chip-remove" aria-hidden /> : <span className="composer-thread-chip-dot" />}
+      </span>
+      {parts.tail}
+    </span>
+  )
 }

@@ -15,6 +15,7 @@ import { ProfileHost } from '../src/mms/profiles/ProfileHost'
 import { ProfileDatabase } from '../src/mms/run/db/ProfileDatabase'
 import { RunEngine } from '../src/mms/run/RunEngine'
 import { RunStore } from '../src/mms/run/RunStore'
+import { MeetingStore } from '../src/mms/meetings/MeetingStore'
 
 const fixture = mkdtempSync(join(realpathSync(tmpdir()), 'mousse-profile-injection-'))
 let sequence = 0
@@ -147,7 +148,8 @@ describe('explicit profile store roots', () => {
     expect(statsB.getSnapshot()).not.toEqual(statsA.getSnapshot())
   })
 
-  it.each(['undoRetention', 'scheduled'])('attempts every personal-service cleanup when %s stop fails', async (failed) => {
+  // The engine's row: the network it shares a database with still shuts down after the engine's stop throws.
+  it.each(['undoRetention', 'scheduled', 'netEngine'])('attempts every personal-service cleanup when %s stop fails', async (failed) => {
     const calls: string[] = []
     const service = Object.assign(Object.create(MmsProfileServices.prototype) as object, {
       stopped: false,
@@ -164,7 +166,7 @@ describe('explicit profile store roots', () => {
       scheduledWebhookServer: { stop: async () => { calls.push('webhooks') } },
       scheduled: { shutdown: () => { calls.push('scheduled'); if (failed === 'scheduled') throw new Error('scheduled failed') } },
       orchestrator: { holdApprovals: () => undefined, shutdown: async () => { calls.push('orchestrator') } },
-      netEngine: { stop: async () => { calls.push('netEngine') } },
+      netEngine: { stop: async () => { calls.push('netEngine'); if (failed === 'netEngine') throw new Error('netEngine failed') } },
       net: { shutdown: async () => { calls.push('net') } },
       requests: { waitForIdle: async () => { calls.push('requests') } },
       antigravity: { stop: () => { calls.push('antigravity') } },
@@ -180,7 +182,9 @@ describe('explicit profile store roots', () => {
       message: 'Failed to drain profile services',
       errors: [expect.objectContaining({ message: `${failed} failed` })]
     })
-    expect(calls).toEqual(['begin', 'undoRetention', 'pullRequestWatch', 'storageCleanup', 'storageUsage', 'lifecycle', 'platform', 'webhooks', 'scheduled', 'orchestrator', 'netEngine', 'net', 'requests', 'antigravity', 'claudeSubscription', 'codex', 'pty', 'mcp'])
+    // Every cleanup runs; the network shuts down only once its engine has stopped, so it comes later than the rest.
+    expect([...calls].sort()).toEqual(['begin', 'undoRetention', 'pullRequestWatch', 'storageCleanup', 'storageUsage', 'lifecycle', 'platform', 'webhooks', 'scheduled', 'orchestrator', 'netEngine', 'net', 'requests', 'antigravity', 'claudeSubscription', 'codex', 'pty', 'mcp'].sort())
+    expect(calls.indexOf('netEngine')).toBeLessThan(calls.indexOf('net'))
     expect(service.started).toBe(true)
   })
 
@@ -202,7 +206,7 @@ describe('explicit profile store roots', () => {
       scheduledWebhookServer: { stop: async () => undefined },
       // The scheduler and requests settle late: the clean epoch end must still come after them.
       scheduled: { shutdown: async () => { await new Promise((resolve) => setTimeout(resolve, 20)); calls.push('scheduled done'); if (failing === 'scheduled') throw new Error('scheduled failed') } },
-      orchestrator: { holdApprovals: () => undefined, shutdown: async () => { calls.push('orchestrator') }, setRunEngine: () => { calls.push('detach') }, setBotDispatcher: () => undefined, setBotThreads: () => undefined, setBotAppTools: () => undefined },
+      orchestrator: { holdApprovals: () => undefined, shutdown: async () => { calls.push('orchestrator') }, setRunEngine: () => { calls.push('detach') }, setBotDispatcher: () => undefined, setBotThreads: () => undefined, setBotSupervision: () => undefined, setBotComputer: () => undefined, setBotAppTools: () => undefined },
       netEngine: { stop: async () => { calls.push('netEngine') } },
       net: { shutdown: async () => { calls.push('net') } },
       requests: { waitForIdle: async () => { await new Promise((resolve) => setTimeout(resolve, 10)); calls.push('requests idle') } },
@@ -212,7 +216,7 @@ describe('explicit profile store roots', () => {
       ptyManager: { shutdown: async () => { calls.push('pty') } },
       mcpManager: { shutdown: async () => { calls.push('mcp') } },
       config: { stopWatching: () => { calls.push('config') } },
-      runEngine: { shutdown: () => { calls.push('epoch ended') }, store: { db: { close: () => { calls.push('db closed') } } } },
+      runEngine: { shutdown: () => { calls.push('epoch ended') }, setBotPort: () => undefined, store: { db: { close: () => { calls.push('db closed') } } } },
       getOwnedActivity: () => ({ platform: 0, scheduled: 0, orchestrator: 0, net: 0, requests: 0, ptys: 0, headless: 0, mcp: 0 })
     })
 
@@ -240,11 +244,14 @@ describe('profile start order (H4)', () => {
   it('recovers the run engine before scheduled jobs or the network can send a turn, and leaves the network engine for after readiness', async () => {
     const profileHome = home('start-order')
     const engine = new RunEngine({ store: new RunStore(new ProfileDatabase({ profileHome })) })
+    const meeting = new MeetingStore(profileHome).start(['microphone'])
+    const meetings = new MeetingStore(profileHome)
     const calls: string[] = []
     let netRunId = ''
     const service = Object.assign(Object.create(MmsProfileServices.prototype) as object, {
       started: false,
       requests: { assertAccepting: () => undefined },
+      meetings,
       config: { getScheduledSection: () => ({ enabled: true }) },
       pullRequestWatch: { start: () => undefined },
       storagePolicy: { initialize: () => undefined },
@@ -280,7 +287,7 @@ describe('profile start order (H4)', () => {
       undoRetention: { start: () => undefined },
       lifecycle: { cleanup: { start: () => undefined } },
       events: { emit: () => undefined },
-      projects: { listProjects: () => [] },
+      projects: { listProjects: () => [], watchFolders: () => () => undefined },
       threads: { listAllThreads: () => [], startSearchIndexSweep: () => undefined, startBackgroundImport: () => undefined },
       settings: { get: () => ({ appearance: { userThemes: [] } }) },
       wallpapers: { collect: async () => 0 }
@@ -289,6 +296,7 @@ describe('profile start order (H4)', () => {
       const startOwned = (MmsProfileServices.prototype as unknown as { startOwned: (this: typeof service) => Promise<void> }).startOwned
       await startOwned.call(service)
       expect(calls).toEqual(['recover', 'workers', 'scheduled', 'net'])
+      expect(meetings.get(meeting.id).state).toBe('interrupted')
       // Boot recovery ran first, so the remote send's live run was not interrupted as a leftover.
       expect(engine.getRun(netRunId)!.status).toBe('running')
     } finally {

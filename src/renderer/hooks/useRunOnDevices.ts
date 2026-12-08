@@ -1,9 +1,10 @@
-import { useEffect, useMemo, useState } from 'react'
-import type { NodeId } from '../../shared/net'
+import { useEffect, useMemo } from 'react'
+import { prefetchComputerModels } from '../lib/computerModels'
 import { notSharingNodes, refreshComputers, useComputers } from '../lib/computers'
 import type { Device } from '../lib/netDevices'
-import { cachedRemoteComposerOptions, onRemoteComposerOptionsRead, readRemoteComposerOptions, type RemoteComposerOptions } from '../lib/remoteComputers'
 import { useAppStore } from '../stores/appStore'
+
+const NO_NODES: ReadonlySet<string> = new Set()
 
 /**
  * The user's devices that a chat can be started on (none while threads of other computers are not routed), kept
@@ -12,61 +13,18 @@ import { useAppStore } from '../stores/appStore'
  */
 export function useRunOnDevices(): { devices: readonly Device[]; notSharing: ReadonlySet<string>; refresh: () => void } {
   const { devices } = useComputers()
-  const threads = useAppStore((state) => state.threads)
-  const projects = useAppStore((state) => state.projects)
-  const notSharing = useMemo(() => notSharingNodes([...threads, ...projects]), [threads, projects])
+  // Derive a primitive key inside the selector so unrelated thread touches/updates never re-render the chat.
+  const notSharingKey = useAppStore((state) => {
+    const nodes = notSharingNodes([...state.threads, ...state.projects])
+    return nodes.size === 0 ? '' : [...nodes].sort().join('\n')
+  })
+  const notSharing = useMemo(
+    () => (notSharingKey ? new Set(notSharingKey.split('\n')) : NO_NODES),
+    [notSharingKey]
+  )
   // Each computer's models are read once it is connected, so picking it shows them at once.
   useEffect(() => {
-    for (const device of devices)
-      if (device.state === 'open' && !cachedRemoteComposerOptions(device.node))
-        void readRemoteComposerOptions(device.node).catch(() => undefined)
+    for (const device of devices) if (device.state === 'open') prefetchComputerModels(device.node)
   }, [devices])
   return { devices, notSharing, refresh: () => void refreshComputers() }
-}
-
-/** The longest wait between attempts to read a computer's models while it does not answer. */
-const RETRY_MAX_MS = 15_000
-
-/**
- * The models another computer offers a chat that runs there (a new one, or a thread of it): its
- * last answer at once, then a fresh one. While it does not answer, it is asked again, sooner at
- * first; until it has answered once, `loaded` is false.
- */
-export function useRemoteComposerOptions(node: NodeId | undefined): RemoteComposerOptions & { loaded: boolean } {
-  const [state, setState] = useState<{ node: NodeId; options: RemoteComposerOptions } | undefined>()
-  useEffect(() => {
-    if (!node) return
-    let cancelled = false
-    let delay = 1000
-    let timer: ReturnType<typeof setTimeout> | undefined
-    const cached = cachedRemoteComposerOptions(node)
-    if (cached) setState({ node, options: cached })
-    const read = () => {
-      clearTimeout(timer)
-      if (cancelled) return
-      void readRemoteComposerOptions(node).then(
-        (options) => {
-          if (cancelled) return
-          delay = 1000
-          setState({ node, options })
-        },
-        () => {
-          if (cancelled) return
-          clearTimeout(timer)
-          timer = setTimeout(read, delay)
-          delay = Math.min(delay * 2, RETRY_MAX_MS)
-        }
-      )
-    }
-    read()
-    // What that computer lets this device do can change while the chat is open; coming back to the window asks again,
-    // and so does a send there refused because it changed.
-    window.addEventListener('focus', read)
-    const offRead = onRemoteComposerOptionsRead((readNode, options) => { if (!cancelled && readNode === node) setState({ node, options }) })
-    return () => { cancelled = true; clearTimeout(timer); window.removeEventListener('focus', read); offRead() }
-  }, [node])
-  const options = state && state.node === node ? state.options : node ? cachedRemoteComposerOptions(node) : undefined
-  return node && options
-    ? { ...options, loaded: true }
-    : { providers: [], defaultModel: null, loaded: false }
 }

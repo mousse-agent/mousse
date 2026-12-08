@@ -1,6 +1,7 @@
 import { isIP } from 'node:net'
 import {
   isAgentReach,
+  isBotLevel,
   NET_LOCAL_CAPABILITY,
   NET_LOCAL_METHODS,
   type NetLocalMethod
@@ -11,7 +12,9 @@ import {
 } from '../../shared/net/editorProxy'
 import { isId, NODE_CAPABILITIES, NET_ERRORS, NetError, type NodeId } from '../../shared/net'
 import type { NodePolicyChange } from './store/nodePolicy'
+import type { DeviceNicknames } from '../bridge/deviceNicknames'
 import { isJoinVia } from '../../shared/net/via'
+import { validateUpdateThere, type UpdateThereParams } from '../updates/askUpdate'
 import { AppError } from '../../shared/errors'
 import { isPermissionMode } from '../../shared/permissionMode'
 import { DomainHandlerRegistry, DomainRpcError, domainObject } from '../protocol/domainRegistry'
@@ -26,10 +29,13 @@ export interface NetLocalService {
  * service. Without it both go to NetService, as before the engine.
  */
 export interface NetBridgeRoutes {
-  peers: { nodes(): Promise<unknown> }
+  peers: { nodes(): Promise<unknown>; nicknameKey?(node: NodeId | 'self'): NodeId | 'self' }
+  /** The names given devices on this computer only (`bridge.nickname`, `bridge.nicknames`). */
+  nicknames?: Pick<DeviceNicknames, 'set' | 'view'>
   engine: {
     isEngine(node: NodeId): boolean
     setPolicy(node: NodeId, change: NodePolicyChange): unknown
+    updateThere(params: UpdateThereParams): Promise<unknown>
   }
 }
 const keys: Record<NetLocalMethod, readonly string[]> = {
@@ -96,6 +102,8 @@ const keys: Record<NetLocalMethod, readonly string[]> = {
   'bridge.nodes': [],
   'bridge.revoke': ['node'],
   'bridge.rename': ['node', 'name'],
+  'bridge.nickname': ['node', 'name'],
+  'bridge.nicknames': [],
   'bridge.setCaps': ['node', 'caps'],
   'bridge.setKind': ['node', 'kind'],
   'bridge.policy': ['node', 'blocked', 'maxPermissionMode', 'terminal', 'editor', 'bots', 'agentReach', 'work'],
@@ -103,8 +111,8 @@ const keys: Record<NetLocalMethod, readonly string[]> = {
   'bridge.disconnect': ['node'],
   'bridge.allow': ['node'],
   'bridge.access.there': ['node'],
+  'net.update.there': ['node', 'step', 'version', 'rollout', 'job', 'runningTurns'],
   'bridge.workOnThreads': ['enabled'],
-  'bridge.shareBots': ['enabled'],
   'bridge.editorServer': ['system']
 }
 const SSH_ID = /^[A-Za-z0-9_-]{1,64}$/u
@@ -223,7 +231,9 @@ function validate(method: NetLocalMethod, value: unknown): Record<string, unknow
       Buffer.from(params.passphrase, 'utf8').toString('utf8') !== params.passphrase)
   )
     throw new DomainRpcError('invalid_params', 'Passphrase is outside its bounds')
+  // A nickname may be empty or null: that clears it.
   if (
+    method !== 'bridge.nickname' &&
     params.name !== undefined &&
     (typeof params.name !== 'string' || !params.name.trim() || Array.from(params.name).length > 256)
   )
@@ -277,6 +287,7 @@ function validate(method: NetLocalMethod, value: unknown): Record<string, unknow
       'bridge.disconnect',
       'bridge.allow',
       'bridge.access.there',
+      'net.update.there',
       'net.editor.probe',
       'net.authority.transfer'
     ].includes(method) &&
@@ -288,7 +299,7 @@ function validate(method: NetLocalMethod, value: unknown): Record<string, unknow
   if (method === 'bridge.setCaps' && params.caps === undefined)
     throw new DomainRpcError('invalid_params', 'A capability list is required')
   if (
-    (method === 'bridge.workOnThreads' || method === 'bridge.shareBots') &&
+    method === 'bridge.workOnThreads' &&
     params.enabled !== undefined &&
     typeof params.enabled !== 'boolean'
   )
@@ -318,8 +329,8 @@ function validate(method: NetLocalMethod, value: unknown): Record<string, unknow
       throw new DomainRpcError('invalid_params', 'terminal must be boolean')
     if (params.editor !== undefined && typeof params.editor !== 'boolean')
       throw new DomainRpcError('invalid_params', 'editor must be boolean')
-    if (params.bots !== undefined && typeof params.bots !== 'boolean')
-      throw new DomainRpcError('invalid_params', 'bots must be boolean')
+    if (params.bots !== undefined && !isBotLevel(params.bots))
+      throw new DomainRpcError('invalid_params', 'bots must be off, use or full')
     if (params.maxPermissionMode !== undefined && !isPermissionMode(params.maxPermissionMode))
       throw new DomainRpcError('invalid_params', 'Unknown permission mode')
     if (params.agentReach !== undefined && !isAgentReach(params.agentReach))
@@ -345,6 +356,12 @@ function validate(method: NetLocalMethod, value: unknown): Record<string, unknow
     throw new DomainRpcError('invalid_params', 'A connect link is required')
   if (params.startOver !== undefined && typeof params.startOver !== 'boolean')
     throw new DomainRpcError('invalid_params', 'startOver must be boolean')
+  if (
+    method === 'bridge.nickname' &&
+    ((params.node !== 'self' && !isId('node', params.node)) ||
+      (params.name !== undefined && params.name !== null && (typeof params.name !== 'string' || params.name.length > 1024)))
+  )
+    throw new DomainRpcError('invalid_params', 'A node id (or self) and a name or nothing are required')
   if (method === 'bridge.rename' && params.name === undefined)
     throw new DomainRpcError('invalid_params', 'A node name is required')
   if (
@@ -526,10 +543,42 @@ export function registerNetMethods(
       async handle(_context, params, binding) {
         try {
           if (routes && method === 'bridge.nodes') return await (await routes(binding!.profileId)).peers.nodes()
+          if (method === 'bridge.nickname' || method === 'bridge.nicknames') {
+            const profile = routes && (await routes(binding!.profileId))
+            const nicknames = profile?.nicknames
+            if (!profile || !nicknames) throw new NetError('disabled')
+            if (method === 'bridge.nicknames') return nicknames.view()
+            const { node, name } = params as { node: NodeId | 'self'; name?: string | null }
+            // This computer's own id is kept as `self`, where every list looks for it.
+            return nicknames.set(profile.peers.nicknameKey?.(node) ?? node, name)
+          }
+          if (routes && method === 'net.update.there') {
+            const { engine } = await routes(binding!.profileId)
+            const p = validateUpdateThere(params as Record<string, unknown>)
+            if (engine.isEngine(p.node as NodeId)) return await engine.updateThere(p)
+          }
           if (routes && method === 'bridge.policy') {
             const { engine } = await routes(binding!.profileId)
             const { node, ...change } = params as { node: NodeId } & NodePolicyChange
-            if (engine.isEngine(node)) return engine.setPolicy(node, change)
+            if (engine.isEngine(node))
+              try {
+                return await engine.setPolicy(node, change)
+              } catch (error) {
+                // The engine words its failures for the window (a level saved but not applied yet).
+                if (error instanceof NetError) {
+                  const entry = NET_ERRORS[error.code]
+                  throw new AppError(
+                    {
+                      code: error.code,
+                      message: error.message || entry.message,
+                      ...(error.details === undefined ? {} : { details: error.details }),
+                      errorInfo: { category: entry.category, retryable: entry.retryable }
+                    },
+                    error
+                  )
+                }
+                throw error
+              }
           }
           return await (await forProfile(binding!.profileId)).request(method, params)
         } catch (error) {

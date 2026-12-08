@@ -7,8 +7,8 @@ import type { AutomationItem } from '../../../../shared/automations'
 import { useCommand } from '../../../commands/commandRegistry'
 import { ChevronRight, CircleAlert, LayoutGrid, Loader2, Search, Undo2, X } from '../../../lib/icons'
 import { useAppStore } from '../../../stores/appStore'
-import { answerAttention } from '../../../services/automationsClient'
 import { createPersonalBotsClient } from '../../../services/personalBotsClient'
+import { ChatWallpaper } from '../../ChatWallpaper'
 import { ownedWhenText, viewerTimeZone } from '../automationTime'
 import { DeleteConfirm } from '../AutomationDialogs'
 import { useAutomationLibrary } from '../WhoDoPickers'
@@ -26,6 +26,7 @@ import {
   useInboxShowsThread, useInboxStore, openEdit, openDrafts, type InboxFilter
 } from './inboxStore'
 import './inbox.css'
+import { errorText } from '../../../lib/errorText'
 
 /** How often the open page reads again, for what sends no change event (bots' runs, next runs). */
 const POLL_MS = 15_000
@@ -97,7 +98,6 @@ export function AutomationsInbox({ active }: { active: boolean }) {
   const automations = useMemo(() => automationsById(index?.items), [index])
   const jobs = useMemo(() => (index?.items ?? []).filter((item) => item.kind === 'job' && !item.draft), [index])
   const drafts = useMemo(() => (index?.items ?? []).filter((item) => item.kind === 'job' && item.draft), [index])
-  const asks = useMemo(() => (index?.items ?? []).filter((item) => item.kind === 'ask' && item.attention?.answer), [index])
   const runs = useMemo(() => inbox?.runs ?? [], [inbox])
   const groups = useMemo(() => inboxGroups(runs, filter, automations, folds), [runs, filter, automations, folds])
   const rows = useMemo(() => groups.flatMap((group) => group.rows), [groups])
@@ -170,7 +170,7 @@ export function AutomationsInbox({ active }: { active: boolean }) {
       else await window.mousse.scheduled.pause(item.id)
     }
     void work()
-      .catch((cause) => useInboxStore.setState({ actionError: cause instanceof Error ? cause.message : String(cause) }))
+      .catch((cause) => useInboxStore.setState({ actionError: errorText(cause) }))
       .then(() => refreshInbox())
       .finally(() => setToggling((current) => { const next = { ...current }; delete next[item.id]; return next }))
   }
@@ -178,7 +178,6 @@ export function AutomationsInbox({ active }: { active: boolean }) {
   const editItem = editJobId ? jobs.find((item) => item.id === editJobId) ?? drafts.find((item) => item.id === editJobId) : undefined
   const empty = Boolean(inbox && index) && runs.length === 0
   const lastResolved = inbox?.undo
-  const needsCount = groups.find((group) => group.key === 'needs_you')?.count ?? 0
   // The Drafts row shows while there are drafts, or while the person's words to the manager are pending or failed.
   const requestShows = Boolean(request && !request.draftId && request.status !== 'done')
   // Writing… only until the draft lands: the manager may still be replying, but the person has what they asked for.
@@ -219,16 +218,10 @@ export function AutomationsInbox({ active }: { active: boolean }) {
                 : request?.status === 'failed' ? <span className="inbox-drafts-row-note"><CircleAlert size={12} strokeWidth={2} aria-hidden="true" />Failed</span> : null}
             </button>
           ) : null}
-          {asks.length && !filter.automationId ? (
-            <div className="inbox-group" data-group="asks" role="group" aria-label="Asks">
-              {!needsCount ? <div className="inbox-group-head"><span>Needs you</span><span className="inbox-group-count">{asks.length}</span></div> : null}
-              {asks.map((item) => <AskRow key={item.key} item={item} />)}
-            </div>
-          ) : null}
           {groups.map((group) => (
             <div key={group.key} className="inbox-group" data-group={group.key} data-testid="inbox-group" role="group" aria-label={group.label}>
               {group.key !== 'live' && group.key !== 'quiet' && (
-                <div className="inbox-group-head"><span>{group.label}</span>{group.count + (group.key === 'needs_you' ? asks.length : 0) > 0 && <span className="inbox-group-count">{group.count + (group.key === 'needs_you' ? asks.length : 0)}</span>}</div>
+                <div className="inbox-group-head"><span>{group.label}</span>{group.count > 0 && <span className="inbox-group-count">{group.count}</span>}</div>
               )}
               {group.rows.map((row) => (
                 <InboxRow key={rowKey(row)} row={row} automation={row.kind === 'run' ? automations.get(row.run.jobId) : undefined} automations={automations} cursor={cursor === rowKey(row)} open={row.kind === 'run' && row.run.id === openRunId && pane === 'run'} folds={folds} now={now} onActivate={() => activate(row)} />
@@ -237,6 +230,11 @@ export function AutomationsInbox({ active }: { active: boolean }) {
           ))}
           {inbox && runs.length > 0 && rows.length === 0 ? <p className="inbox-note">No run matches.</p> : null}
           {empty && pane !== 'run' ? <p className="inbox-list-empty" data-testid="inbox-no-runs">No runs yet.</p> : null}
+          {inbox?.unavailable?.map((computer) => (
+            <p key={computer.node} className="inbox-unavailable" data-testid="inbox-unavailable">
+              {computer.reason === 'update' ? `Update Mousse on ${computer.name} to see its runs here.` : `${computer.name}’s runs can’t be read now.`}
+            </p>
+          ))}
         </div>
 
         {lastResolved ? (
@@ -249,6 +247,7 @@ export function AutomationsInbox({ active }: { active: boolean }) {
 
       {!showsThread ? (
         <section className="inbox-pane" aria-label={pane === 'manage' ? 'Manage automations' : pane === 'drafts' ? 'Drafts' : pane === 'edit' ? 'Edit details' : 'Run'}>
+          {active && <ChatWallpaper on="page" />}
           {pane === 'manage' ? (
             <ManageTable automations={jobs} inbox={inbox} expanded={manageExpanded} now={now} toggling={toggling} viewerZone={viewerZone} onToggle={toggleAutomation} onRunNow={(item) => void runAutomationNow(item.id)} onEdit={(item) => openEdit(item.id)} onDelete={setDeleting} />
           ) : pane === 'drafts' ? (
@@ -305,6 +304,7 @@ function InboxRow({ row, automation, automations, cursor, open, folds, now, onAc
     return (
       <div className="inbox-quiet-row" role="option" aria-selected={open} data-row-key={key} data-open={open || undefined} data-cursor={cursor || undefined} data-testid="inbox-run" data-run-id={run.id} onClick={onActivate}>
         <span className="inbox-quiet-name">{name}</span>
+        <RunComputer run={run} />
         <time>{runTime(run.startedAt, now)}</time>
       </div>
     )
@@ -326,6 +326,7 @@ function InboxRow({ row, automation, automations, cursor, open, folds, now, onAc
       <div className="inbox-row-body">
         <div className="inbox-row-top">
           <button type="button" className="inbox-row-name" title={`Only ${name}`} onClick={(event) => { event.stopPropagation(); setInboxFilter({ automationId: run.jobId }) }}>{name}</button>
+          <RunComputer run={run} />
           {run.pr ? <span className="inbox-row-chips"><RunPrChip run={run} /></span> : null}
           <time className="inbox-row-time" dateTime={run.startedAt}>{runTime(run.startedAt, now, run.state === 'running')}</time>
         </div>
@@ -339,25 +340,10 @@ function InboxRow({ row, automation, automations, cursor, open, folds, now, onAc
   )
 }
 
-/** An agent asks to add an automation: Allow makes it, Not now drops the ask (`automations.asks.answer`). */
-function AskRow({ item }: { item: AutomationItem }) {
-  const [busy, setBusy] = useState(false)
-  const answer = (allow: boolean) => {
-    const target = item.attention?.answer
-    if (!target) return
-    setBusy(true)
-    void answerAttention(target, allow, {
-      transport: window.mousse.platformRequest,
-      answerQuestions: (requestId, answers, threadId) => window.mousse.orchestrator.answerQuestionsDetailed(requestId, answers, threadId)
-    }).catch((cause) => useInboxStore.setState({ actionError: cause instanceof Error ? cause.message : String(cause) })).finally(() => { setBusy(false); void refreshInbox() })
-  }
-  return (
-    <div className="inbox-ask-row" data-testid="inbox-ask" data-mousse-decision="">
-      <span className="inbox-row-summary" title={item.attention?.text}>{item.attention?.text ?? item.name}</span>
-      <button type="button" className="inbox-text-btn" disabled={busy} onClick={() => answer(true)}>Allow</button>
-      <button type="button" className="inbox-text-btn muted" disabled={busy} onClick={() => answer(false)}>Not now</button>
-    </div>
-  )
+/** Another computer's run says which computer ran it (and keeps it); this computer's says nothing. */
+function RunComputer({ run }: { run: InboxRun }) {
+  if (!run.computer) return null
+  return <span className="inbox-row-computer" data-testid="inbox-run-computer" title={`Ran on ${run.computer.name}`}>{run.computer.name}</span>
 }
 
 /** The list scoped to one automation (its name and one line: when, next, where) or to one project group. */

@@ -1,11 +1,15 @@
 import type { NetStatus, NodeCapability, NodeId } from '../../shared/net'
-import type { AgentReach, BridgeAccessMine, BridgeNodeConnection, BridgeNodePolicy, NetAddonRecords, PlusStatus, SshRecordView } from '../../shared/net/local'
+import type { AgentReach, BotLevel, BridgeAccessMine,BridgeNodeConnection, BridgeNodePolicy, NetAddonRecords, PlusStatus, SshRecordView } from '../../shared/net/local'
 import type { PlatformRequestMethod } from '../../shared/platform'
+import type { ComputerStatus } from '../../shared/netEngine/computerStatus'
 import type { TransportManifest } from '../../mms/net/contracts'
 import { formatAgo } from './formatAgo'
 import { serviceFailureLine } from './errorText'
 import { describePermissionMode, type PermissionMode } from '../../shared/permissionMode'
-import { accessPreset, accessPresetOf } from '../../shared/net/accessPresets'
+import { accessPreset, shownPresetOf } from '../../shared/net/accessPresets'
+import { channelForVersion, type SelfUpdateReport } from '../../shared/updates'
+import { compareVersions, isDevBuild } from '../../shared/net/version'
+import { rolloutTargets, type RolloutRow } from '../../shared/updateRollout'
 
 /** One route this computer knows for a device and how its last attempt went. */
 export interface DeviceRouteHealth {
@@ -18,6 +22,8 @@ export interface DeviceRouteHealth {
 export interface Device {
   node: NodeId
   name: string
+  /** Its name on the roster or pairing, when a nickname given on this computer shows in `name` instead. */
+  realName?: string
   caps: NodeCapability[]
   keyEpoch: number
   expiresAt: number
@@ -42,8 +48,19 @@ export interface Device {
   /** Why the last attempt to reach the device failed. */
   error?: string
   lastSeenAt?: number
+  /**
+   * A computer of the new networking: its one status, as the row carried it. The computers store keeps the newest one
+   * it has (row or push) and derives `state` and `lastSeenAt` from it.
+   */
+  computerStatus?: ComputerStatus
   /** True for a device on an older version, including one too old to report its version. */
   olderThanThis?: boolean
+  /** True for a device on a newer version than this computer. */
+  newerThanThis?: boolean
+  /** On another update channel (nightly or stable) than this computer, so neither is simply behind. */
+  otherChannel?: boolean
+  /** Its update channel and whether it updates itself; absent from a computer that does not say. */
+  update?: SelfUpdateReport
   /** A route over SSH this device advertises and this computer has not approved yet. */
   sshOffer?: { endpoint: string }
   /** What this computer lets the device do here. Absent from a daemon that predates it. */
@@ -76,7 +93,7 @@ export function connectStep(device: Pick<Device, 'connection' | 'routeHeld' | 'n
 export const WORKS_ON_THREADS: NodeCapability = 'settings'
 
 /**
- * What pairing a computer opens, in both directions, said where a person pairs one (Add device, an SSH setup).
+ * What pairing a computer opens, in both directions, said where a person pairs one (Let a device in, Use another computer, an SSH setup).
  * The numbers are the defaults a new computer starts with; they are limits, not promises, and are changed per device.
  */
 export const PAIRING_DISCLOSURE =
@@ -147,6 +164,16 @@ export function isComputer(device: Pick<Device, 'kind'>): boolean {
   return device.kind !== 'phone'
 }
 
+/**
+ * The other computers whose providers Settings → Providers can manage: computers of the user's list, not revoked, that work on
+ * threads with this one (the `settings` grant the routed calls need).
+ */
+export function providerComputers(devices: readonly Device[]): Array<{ node: string; name: string; online: boolean }> {
+  return devices
+    .filter((device) => !device.self && !device.revoked && isComputer(device) && worksOnThreads(device))
+    .map((device) => ({ node: device.node, name: device.name, online: device.state === 'open' }))
+}
+
 /** Only a device recorded as a computer can be given "Works on threads". */
 export function canWorkOnThreads(device: Pick<Device, 'kind'>): boolean {
   return device.kind === 'computer'
@@ -180,6 +207,71 @@ const INCOMPATIBLE = new Set(['incompatible_peer', 'unsupported_version'])
 
 export function isIncompatible(device: Device): boolean {
   return device.state !== 'open' && !!device.error && INCOMPATIBLE.has(device.error)
+}
+
+/**
+ * "Behind" or "Newer" for a computer whose Mousse differs from this computer's, or its channel ("Nightly", "Stable")
+ * when it follows another one, with the details for its tooltip: both versions, its channel, and whether it updates
+ * itself. Undefined when they match or either is unknown.
+ */
+export function versionTag(
+  device: Pick<Device, 'name' | 'version' | 'olderThanThis' | 'newerThanThis' | 'otherChannel' | 'update'>,
+  current?: string
+): { label: 'Behind' | 'Newer' | 'Nightly' | 'Stable'; detail: string } | undefined {
+  const label = device.otherChannel
+    ? (device.update?.channel ?? (device.version ? channelForVersion(device.version) : undefined)) === 'nightly'
+      ? 'Nightly'
+      : 'Stable'
+    : device.olderThanThis
+      ? 'Behind'
+      : device.newerThanThis
+        ? 'Newer'
+        : undefined
+  if (!label) return undefined
+  const runs = device.version
+    ? `${device.name} runs ${device.version}${device.update ? ` (${device.update.channel})` : ''}`
+    : `${device.name} runs a Mousse too old to say its version`
+  const here = current ? `, this computer ${current}` : ''
+  const update = device.update
+  const how = !update
+    ? ''
+    : update.self
+      ? ' It updates itself.'
+      : ` It can't update itself${update.reason ? `: ${update.reason.replace(/\.$/, '')}` : ''}.`
+  return { label, detail: `${runs}${here}.${how}` }
+}
+
+/** The user's other computers that are online now and run an older Mousse than this one, each once. */
+export function computersBehind(devices: readonly Device[], target?: string): Device[] {
+  const seen = new Set<string>()
+  return devices.filter((device) => {
+    if (device.self || device.revoked || device.kind === 'phone' || device.state !== 'open' || device.otherChannel) return false
+    if (!isBehind(device, target)) return false
+    if (seen.has(device.node)) return false
+    seen.add(device.node)
+    return true
+  })
+}
+
+/**
+ * The computers behind (`computersBehind`) that Update everywhere can update from here, as the service's plan decides
+ * its targets: one whose app takes update requests now, or one the plan for `target` lists as a target (a machine this
+ * computer installed over SSH). The others are updated on themselves; they show their reason in the update list but
+ * never light the update button.
+ */
+export function computersToUpdate(devices: readonly Device[], target?: string, plan?: readonly RolloutRow[]): Device[] {
+  const targets = new Set(rolloutTargets(plan ?? []).map((row) => row.node))
+  return computersBehind(devices, target).filter((device) => device.update?.requests === true || targets.has(device.node))
+}
+
+/**
+ * Behind the version this computer updates to (the one offered to it, or its own when it is up to date), not only
+ * behind the version it runs now: a computer between the two is behind as well. One too old to report a version is
+ * behind when it is behind this one; a development build never is.
+ */
+export function isBehind(device: Pick<Device, 'version' | 'olderThanThis'>, target?: string): boolean {
+  if (!device.version || !target || isDevBuild(target)) return device.olderThanThis === true
+  return !isDevBuild(device.version) && compareVersions(device.version, target) === -1
 }
 
 /** The version as shown; a device too old to report one says so. */
@@ -257,7 +349,7 @@ export function allowDetail(name: string, side: 'maker' | 'joiner'): string {
 export function presetLabel(device: Device): string | undefined {
   const policy = device.policy
   if (!policy || policy.blocked || !connectedHere(device) || !isComputer(device) || !worksOnThreads(device)) return undefined
-  const preset = accessPresetOf(policy)
+  const preset = shownPresetOf(policy)
   if (!preset) return undefined
   return preset === 'custom' ? 'Custom' : accessPreset(preset).label
 }
@@ -292,22 +384,26 @@ export type DeviceAccess = Pick<BridgeAccessMine, 'threads' | 'work' | 'terminal
   /** Which threads its agents may change; a person's own calls are not limited by it. */
   agentReach?: AgentReach
 }
+/** A device's bot level, as the tooltip names it. */
+const BOT_LEVEL_WORDS: Record<BotLevel, string> = { off: 'off', use: 'use (chat, answers, reading)', full: 'full' }
 /** Which threads a device's agents may change, as Limits names it. */
 const AGENT_REACH_WORDS: Record<AgentReach, string> = { none: 'none', launched: 'only threads they started', all: 'all threads' }
 
 /**
  * What this computer lets `device` do here, from what it knows: connected here, the block, the grant, this computer's
- * own switches ("Let my other devices work here", Share bots) and the device's switches. A phone keeps the phone API.
+ * own switch ("Let my other devices work here") and the device's switches. A phone keeps the phone API.
  * A string says why it may do nothing; undefined for a daemon that sends no policy.
  */
-export function accessHere(device: Device, switches: { workOnThreads: boolean; shareBots: boolean }): DeviceAccess | 'not_connected' | 'blocked' | undefined {
+export function accessHere(device: Device, switches: { workOnThreads: boolean }): DeviceAccess | 'not_connected' | 'blocked' | undefined {
   const policy = device.policy
   if (!policy) return undefined
   if (!connectedHere(device)) return 'not_connected'
   if (policy.blocked) return 'blocked'
   // Each item also needs the signed grant its calls check: reads need read, sends chat, terminals write.
   const has = (cap: NodeCapability) => device.caps.includes(cap)
-  const bots = has('read') && policy.bots !== false && switches.shareBots
+  // As the gate allows: no bot call without read, and Full calls (setting bots up) need write too.
+  const level = policy.bots ?? 'off'
+  const bots: BotLevel = !has('read') ? 'off' : level === 'full' && !has('write') ? 'use' : level
   if (!isComputer(device)) {
     const threads = device.caps.includes('read')
     return { threads, work: threads && device.caps.includes('write') && policy.work !== false, terminal: false, editor: false, bots }
@@ -330,14 +426,14 @@ export function accessHere(device: Device, switches: { workOnThreads: boolean; s
  */
 export function accessWords(access: DeviceAccess, { phone = false }: { phone?: boolean } = {}): { line: string; detail: string } {
   const work = phone ? 'Uses threads' : 'Works on threads'
-  const parts = [access.work ? work : access.threads ? 'Reads threads' : '', access.terminal ? 'terminals' : '', access.editor ? 'editor' : '', access.bots ? 'bots' : ''].filter(Boolean)
+  const parts = [access.work ? work : access.threads ? 'Reads threads' : '', access.terminal ? 'terminals' : '', access.editor ? 'editor' : '', access.bots !== 'off' ? 'bots' : ''].filter(Boolean)
   const mode = access.work && access.maxPermissionMode ? `, up to ${describePermissionMode(access.maxPermissionMode)}` : ''
   const detail = [
     `Threads: ${access.work ? `${phone ? 'starts and sends to them' : 'works on them'}${mode}` : access.threads ? 'reads them' : 'none'}`,
     ...(access.work && access.agentReach ? [`Agents change: ${AGENT_REACH_WORDS[access.agentReach]}`] : []),
     `Terminals: ${access.terminal ? 'on' : 'off'}`,
     `Editor connections: ${access.editor ? 'on' : 'off'}`,
-    `Bots: ${access.bots ? 'on' : 'off'}`
+    `Bots: ${BOT_LEVEL_WORDS[access.bots]}`
   ].join('\n')
   // Agents that may change no thread is the one limit a person working there would not expect.
   if (access.work && access.agentReach === 'none') parts.push('agents read only')

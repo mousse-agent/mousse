@@ -1,5 +1,5 @@
 import { builtinProviders } from '@earendil-works/pi-ai/providers/all'
-import type { Provider } from '@earendil-works/pi-ai'
+import { validateToolArguments, type Provider } from '@earendil-works/pi-ai'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { PiBridge, type PiBridgeHandlers } from '../../src/mms/harness/pi/bridge'
 import { isGuarded } from '../../src/mms/harness/pi/extension/guard'
@@ -46,14 +46,14 @@ const TURN: PiTurnResponse = {
   sessionInstructions: 'Use Mousse tools.',
   tools: [
     { name: 'delegate_task', description: 'd', parameters: { type: 'object', properties: {} }, class: 'delegation' },
-    { name: 'ask_user', description: 'a', parameters: { type: 'object', properties: {} }, class: 'read' }
+    { name: 'question_ask', description: 'a', parameters: { type: 'object', properties: {} }, class: 'read' }
   ],
   activeBuiltins: ['read', 'grep'],
   mcp: { url: 'http://127.0.0.1:1/mcp', token: 'bearer' },
   catalogRevision: 1
 }
 
-async function loaded(gate: (request: PiGateRequest) => ReturnType<PiBridgeHandlers['gate']>) {
+async function loaded(gate: (request: PiGateRequest) => ReturnType<PiBridgeHandlers['gate']>, turn: PiTurnResponse = TURN) {
   const bridge = new PiBridge()
   await bridge.start()
   cleanups.push(() => bridge.stop())
@@ -65,7 +65,7 @@ async function loaded(gate: (request: PiGateRequest) => ReturnType<PiBridgeHandl
       return { provider: { id: 'openrouter', builtin: true, models: [] }, catalogRevision: 1, ...(first ? { apiKey: 'stored-key' } : {}) }
     },
     ready: (request) => void ready.push(request),
-    turn: async () => TURN,
+    turn: async () => turn,
     gate,
     request: async () => ({ ok: true }),
     quiesce: async () => ({ ok: true }),
@@ -133,14 +133,35 @@ describe('Mousse’s Pi extension', () => {
     expect(ready[0].aws).toEqual({ maxAttempts: process.env.AWS_MAX_ATTEMPTS ?? null, retryMode: process.env.AWS_RETRY_MODE ?? null })
   })
 
-  it('registers the turn’s tools (delegation sequential) and activates exactly the turn’s set', async () => {
+  it('registers the turn’s tools (delegation sequential), activates exactly the turn’s set, and renders Pi’s prompt with them and its text', async () => {
     const { handlers, tools, active } = await loaded(async () => ({ allow: true }))
-    const result = await handlers.get('before_agent_start')!({ systemPrompt: 'base' }) as { systemPrompt: string }
-    expect(result.systemPrompt).toBe('base\n\nUse Mousse tools.')
+    // As Pi's event does: the prompt rendered from the options when read; a new process's options hold Pi's default tools.
+    const systemPromptOptions = { selectedTools: ['read', 'bash', 'edit', 'write'], appendSystemPrompt: 'An addendum already set.' }
+    const event = { systemPromptOptions, get systemPrompt() { return `tools: ${systemPromptOptions.selectedTools.join(', ')}\n${systemPromptOptions.appendSystemPrompt}\n<cwd>` } }
+    const result = await handlers.get('before_agent_start')!(event) as { systemPrompt: string }
+    expect(result.systemPrompt).toBe('tools: read, grep, delegate_task, question_ask\nAn addendum already set.\n\nUse Mousse tools.\n<cwd>')
+    // Pi's own options are left as they were.
+    expect(systemPromptOptions).toEqual({ selectedTools: ['read', 'bash', 'edit', 'write'], appendSystemPrompt: 'An addendum already set.' })
     // Off Windows the contained `bash` tool is registered at load, before any turn's tools.
     const shell = process.platform === 'win32' ? [] : [['bash', undefined]]
-    expect(tools.map((tool) => [tool.name, tool.executionMode])).toEqual([...shell, ['delegate_task', 'sequential'], ['ask_user', undefined]])
-    expect(active.at(-1)).toEqual(['read', 'grep', 'delegate_task', 'ask_user'])
+    expect(tools.map((tool) => [tool.name, tool.executionMode])).toEqual([...shell, ['delegate_task', 'sequential'], ['question_ask', undefined]])
+    expect(active.at(-1)).toEqual(['read', 'grep', 'delegate_task', 'question_ask'])
+  })
+
+  it('drops a clientRequestId the model sends before Pi checks the arguments, unless the tool declares one', async () => {
+    const strict = { type: 'object', properties: { tool: { type: 'string' } }, required: ['tool'], additionalProperties: false }
+    const declared = { type: 'object', properties: { clientRequestId: { type: 'string' } } }
+    const { handlers, tools } = await loaded(async () => ({ allow: true }), { ...TURN, tools: [
+      { name: 'computer_use', description: 'c', parameters: strict, class: 'mutation' },
+      { name: 'GitHub__create_issue', description: 'g', parameters: declared, class: 'mutation' }
+    ] })
+    await handlers.get('before_agent_start')!({ systemPrompt: '', systemPromptOptions: { selectedTools: [], appendSystemPrompt: '' } })
+    const use =tools.find((tool) => tool.name === 'computer_use')! as { prepareArguments: (args: unknown) => unknown }
+    // Any value, a string or not, is gone; what remains passes Pi's own check of a schema that refuses unknown fields.
+    const prepared = use.prepareArguments({ tool: 'click', clientRequestId: { not: 'a string' } })
+    expect(prepared).toEqual({ tool: 'click' })
+    expect(validateToolArguments({ name: 'computer_use', description: '', parameters: strict } as never, { type: 'toolCall', id: 'c1', name: 'computer_use', arguments: prepared } as never)).toEqual({ tool: 'click' })
+    expect(tools.find((tool) => tool.name === 'GitHub__create_issue')!.prepareArguments).toBeUndefined()
   })
 
   it('asks the gate for every call with the attempt token, blocks a denial, and blocks when the gate is down', async () => {
@@ -152,7 +173,7 @@ describe('Mousse’s Pi extension', () => {
     const gate = handlers.get('tool_call')!
     // Before any turn: default deny without asking.
     expect(await gate({ toolCallId: 'c0', toolName: 'read', input: {} })).toEqual({ block: true, reason: GATE_REFUSALS.denied })
-    await handlers.get('before_agent_start')!({ systemPrompt: '' })
+    await handlers.get('before_agent_start')!({ systemPrompt: '', systemPromptOptions: { selectedTools: [], appendSystemPrompt: '' } })
     expect(await gate({ toolCallId: 'c1', toolName: 'read', input: { path: 'a' } })).toBeUndefined()
     expect(await gate({ toolCallId: 'c2', toolName: 'bash', input: { command: 'ls' } })).toEqual({ block: true, reason: GATE_REFUSALS.denied })
     expect(seen.map((request) => [request.attemptToken, request.toolName])).toEqual([['attempt-1', 'read'], ['attempt-1', 'bash']])

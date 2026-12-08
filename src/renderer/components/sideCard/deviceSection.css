@@ -120,6 +120,13 @@
   white-space: nowrap;
 }
 
+.side-card-device-item-note {
+  flex-shrink: 0;
+  margin-left: auto;
+  display: inline-flex;
+  color: var(--text-secondary);
+}
+
 .side-card-device-note {
   padding: 2px var(--ui-menu-row-x) 4px;
   color: var(--ui-faint);
@@ -338,7 +345,13 @@
 
 /* The card's header: one row with the project and computer, then the editor and file manager as icon buttons.
    The compact editor control's notes and errors wrap under the row. */
-.side-card-header {
+/* 55px tall, centred, so its line sits level with a bot thread's header beside it. */
+.side-card-section.side-card-header {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  box-sizing: border-box;
+  min-height: 55px;
   padding-top: 10px;
   padding-bottom: 10px;
 }

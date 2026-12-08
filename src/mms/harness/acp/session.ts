@@ -1,24 +1,30 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { methods, RequestError, type NewSessionResponse } from '@agentclientprotocol/sdk'
-import { ACTIVITY_DESCRIPTION_CHARS, isAcpSubagentTool, type ProviderToolEvent } from '../../../shared/agentActivity'
+import { ACTIVITY_DESCRIPTION_CHARS, capRecord, isAcpSubagentTool, type ActivityPatch, type ProviderToolEvent } from '../../../shared/agentActivity'
 import { recordSubagentCall, subagentToolName, toolResultText } from '../../../shared/subagentTools'
+import { classifyCuaCall, guardedInput, guardedOutput, guardedTitle, isGuardedCall, mousseToolOfName, USE_TOOL, useToolTargetOf } from '../../../shared/cuaActivity'
 import type { PermissionMode } from '../../../shared/permissionMode'
 import type { LlmModelOption } from '../../../shared/settings'
 import type { ChatImageAttachment } from '../../../shared/types'
+import { providerTaskCommand, type ProviderBackgroundTask } from '../../../shared/backgroundWork'
 import { IMAGE_MAX_DATA_CHARS } from '../../../shared/imageLimits'
 import type { UserQuestionService } from '../../orchestrator/UserQuestionService'
 import { harnessAppError } from '../../../shared/harness/types'
+import type { AppError } from '../../../shared/errors'
 import { compareVersions } from '../../../shared/net/version'
+import type { ContinuationInfo, LiveProcessHost } from '../driver'
 import { interruptWithDeadline, loadWithDeadline, SessionLoadTimeoutError } from '../supervise'
+import { DELEGATE_IDLE_CLOSE_MS, idleCloseFromEnv } from '../idleCloseFromEnv'
 import { isAuthRequired } from './auth'
 import { initializeAgent, sessionCapability, type AcpAgentInfo } from './capabilities'
-import { closeAcpConnection, type AcpClientHandlers, type AcpConnection, type AcpConnectionFactory, type AcpPurpose } from './connection'
+import { ACP_TERMINAL_METHODS, closeAcpConnection, type AcpClientHandlers, type AcpConnection, type AcpConnectionFactory, type AcpPurpose } from './connection'
 import { answerFormElicitation } from './elicitation'
 import { LoadGate } from './loadGate'
 import { sessionMcpServers } from './mcp'
 import { mousseServerToolOf } from '../../run/mcp/attachment'
 import type { McpAttachment } from '../../run/mcp/MousseMcpServer'
-import { AGENT_DEFAULT_MODEL, agentModels, agentModes, modelOptions, planModeId, type ModelControl } from './models'
+import { parseThinkingSuffixFromModelId } from '../../../shared/modelVariants'
+import { AGENT_DEFAULT_MODEL, agentModels, agentModes, mergeModelOptions, modelOptions, thoughtConfigOption, type ModelControl, type ThoughtConfig } from './models'
 import {
   answerPermission,
   classifyGenericOption,
@@ -26,28 +32,96 @@ import {
   readWorkspaceFile,
   writeWorkspaceFile,
   type AcpRequestScope,
+  type AllowsUnasked,
   type ClassifyOption,
   type PermissionPrompter
 } from './permissions'
 import type { AcpQuirks } from './quirks'
-import { acpAgentError, agentCancelledError, promptStopOutcome } from './stopReason'
-import { xaiHandlers, xaiStopFailure } from './xai'
+import { answerBotPermission, checkBotFileRequest } from './botApprovals'
+import type { BotAuthority } from '../../../shared/bots/personal/authority'
+import { acpAgentError, acpQuotaReply, agentCancelledError, promptStopOutcome } from './stopReason'
+import { ONE_SHOT_INSTRUCTION } from '../oneShot/runner'
+
+/** A subagent's role from its launch arguments; empty when they name none. */
+function subagentRole(rawInput: unknown): string {
+  const args = rawInput && typeof rawInput === 'object' ? rawInput as Record<string, unknown> : {}
+  return typeof args.Role === 'string' ? args.Role.trim() : ''
+}
 
 /** The title is generic on agy: its launch arguments name the role and describe the work. */
-function subagentActivity(rawInput: unknown, title: string | undefined) {
+function subagentActivity(rawInput: unknown, title: string | undefined, background = false) {
   const args = rawInput && typeof rawInput === 'object' ? rawInput as Record<string, unknown> : {}
-  const role = typeof args.Role === 'string' ? args.Role.trim() : ''
+  const role = subagentRole(rawInput)
   const agentType = typeof args.TypeName === 'string' ? args.TypeName.trim().slice(0, ACTIVITY_DESCRIPTION_CHARS) : ''
   const prompt = typeof args.Prompt === 'string' ? args.Prompt.trim() : ''
   return {
     kind: 'subagent' as const,
     description: (role || title || 'Task').slice(0, ACTIVITY_DESCRIPTION_CHARS),
     ...(agentType ? { agentType } : {}),
-    ...(prompt ? { prompt } : {})
+    ...(prompt ? { prompt } : {}),
+    ...(background ? { background: true as const } : {})
   }
 }
 
-/** Extracts text from an ACP `tool_call_update`'s `rawOutput` or `content` blocks (for subagent call records). */
+/** A shell tool's command line from its arguments; empty when they carry none. */
+function commandLine(rawInput: unknown): string {
+  const args = rawInput && typeof rawInput === 'object' ? rawInput as Record<string, unknown> : {}
+  return typeof args.CommandLine === 'string' ? args.CommandLine.trim()
+    : typeof args.command === 'string' ? args.command.trim()
+      : ''
+}
+
+/** What names a background command (its command line) or subagent (its role) in its arguments; empty when they carry none. */
+function backgroundTaskName(rawInput: unknown, subagent: boolean): string {
+  return subagent ? subagentRole(rawInput).slice(0, ACTIVITY_DESCRIPTION_CHARS) : commandLine(rawInput).slice(0, 1000)
+}
+
+/** Command activity for ACP shell tools (`run_command`), so backgrounded commands can settle in place. */
+function commandActivity(rawInput: unknown, title: string | undefined) {
+  return {
+    kind: 'command' as const,
+    command: (commandLine(rawInput) || title || 'command').slice(0, 1000)
+  }
+}
+
+/** The tool a bot's `use_tool` call runs, read from its arguments; undefined for any other call or before they arrive. */
+function acpUseToolTarget(name: string | undefined, rawInput: unknown): string | undefined {
+  return mousseToolOfName(name) === USE_TOOL ? useToolTargetOf(rawInput) : undefined
+}
+
+/**
+ * A computer use call's event, held to what a transcript keeps (`src/shared/cuaActivity.ts`): a title Mousse writes,
+ * and the allowlisted arguments and, once it `ended`, its bounded outcome. Undefined for any other call. A `use_tool`
+ * whose arguments have not said which tool it runs keeps only the title.
+ */
+function acpCuaFields(
+  name: string | undefined,
+  rawInput: unknown,
+  useToolTarget: string | undefined,
+  ended?: { output?: string; failed: boolean }
+): { title: string; activity?: ActivityPatch } | undefined {
+  const call = classifyCuaCall(name, { input: rawInput, useToolTarget })
+  if (!isGuardedCall(call)) return undefined
+  const input = rawInput !== undefined ? guardedInput(call, rawInput) : undefined
+  const output = ended ? guardedOutput(call, ended.output, ended.failed) : undefined
+  const activity: ActivityPatch = { ...(input ? { input } : {}), ...(output !== undefined ? { output } : {}) }
+  return { title: guardedTitle(call, input), ...(Object.keys(activity).length ? { activity } : {}) }
+}
+
+/**
+ * A call's arguments as its row keeps them, bounded the way Claude's rows are (`capRecord`); undefined while there are
+ * none (an agent may open a call with `{}` and send its arguments in a later update).
+ */
+function acpArgs(rawInput: unknown): Record<string, unknown> | undefined {
+  if (!rawInput || typeof rawInput !== 'object' || Array.isArray(rawInput) || Object.keys(rawInput).length === 0) return undefined
+  return capRecord(rawInput as Record<string, unknown>)
+}
+
+function isDaemonCommand(rawInput: unknown): boolean {
+  return Boolean(rawInput && typeof rawInput === 'object' && (rawInput as { IsDaemon?: unknown }).IsDaemon === true)
+}
+
+/** Extracts text from an ACP `tool_call_update`'s `rawOutput` or `content` blocks (for subagent call records and summaries). */
 function extractToolOutputText(event: { rawOutput?: unknown; content?: unknown }): string | undefined {
   const { rawOutput, content } = event
   if (typeof rawOutput === 'string' && rawOutput.trim()) return rawOutput
@@ -91,15 +165,78 @@ function extractToolOutputText(event: { rawOutput?: unknown; content?: unknown }
   return undefined
 }
 
+function extractToolSummary(event: { rawOutput?: unknown; content?: unknown }): string | undefined {
+  const text = extractToolOutputText(event)
+  if (!text) return undefined
+  const line = text.replace(/\s+/g, ' ').trim()
+  if (!line) return undefined
+  return line.length > 200 ? `${line.slice(0, 199)}…` : line
+}
+
+/** A background command or native subagent still running in the ACP process after a turn settled. */
+interface AcpBackgroundTask {
+  callId: string
+  kind: 'command' | 'subagent'
+  description: string
+  /** A command's whole command line (`providerTaskCommand`). */
+  command?: string
+  startedAt: number
+}
+
+/** A reactive turn an ACP agent started on its own after background work completed. */
+interface AcpContinuation {
+  id: string
+  info: ContinuationInfo
+  buffer: Array<{ update: unknown; sessionId?: string }>
+  claimed: boolean
+  discarded: boolean
+  settled: boolean
+  attachWaiters: Array<() => void>
+  done: Promise<void>
+  resolve: () => void
+  reject: (error: Error) => void
+  settleTimer?: ReturnType<typeof setTimeout>
+  quietTimer?: ReturnType<typeof setTimeout>
+  openTools: Map<string, string>
+  sawText: boolean
+  sawUsage: boolean
+  modelMovedPastOpenTools: boolean
+}
+
+/** How long a reactive continuation waits after `usage_update` (with no open tools/requests) before settling. */
+export const CONTINUATION_SETTLE_MS = 1_500
+/** Fallback quiet window for a reactive continuation that wrote text without sending `usage_update`. */
+export const CONTINUATION_QUIET_MS = 10_000
+/** Grace window after a background task finishes waiting for the agent's reactive wakeup to begin. */
+export const WAKE_GRACE_MS = 30_000
+/** Safety cap so a forgotten or silent background task cannot hold Waiting forever. */
+export const MAX_BACKGROUND_MS = 60 * 60_000
+/**
+ * How long a thread's agent process with no turn, background work or reactive continuation is kept before it is
+ * closed. Its saved session stays, so the next turn starts a new process and reopens it. `MOUSSE_ACP_IDLE_CLOSE_MS` sets it.
+ */
+export const ACP_IDLE_CLOSE_MS = idleCloseFromEnv('MOUSSE_ACP_IDLE_CLOSE_MS', 15 * 60_000)
+/**
+ * Idle ACP agent processes with no turn, background work or reactive continuation kept per instance. Past this cap,
+ * idle delegated children close first, then the least recently used idle processes (saved sessions stay resumable).
+ */
+export const ACP_MAX_IDLE_SESSIONS = 4
+
+/** Out-of-turn session updates that indicate a reactive continuation turn has started. */
+const CONTINUATION_START_UPDATES = new Set(['agent_message_chunk', 'agent_thought_chunk', 'tool_call', 'plan'])
+
 /**
  * The ACP session lifecycle shared by every ACP agent: one agent process per thread, kept between
- * turns while its saved session still matches the committed history; `session/new`, or the saved
+ * turns while its saved session still matches the committed history, and closed after
+ * {@link ACP_IDLE_CLOSE_MS} idle (the saved session stays for the next turn); `session/new`, or the saved
  * session reopened (resume, or load behind the load gate); the prompt loop with steer as
  * cancel-and-restart (or a second prompt into the running one, `steersNatively`); stop through the turn's signal or a native cancel.
  */
 
 /** A connection the core opened, with the turn state it carries. */
 export interface AcpProcess extends AcpConnection {
+  /** Whether the process was started with the bot's isolated launch settings. */
+  bot?: true
   sessionId?: string
   cwd?: string
   threadId?: string
@@ -116,6 +253,8 @@ export interface AcpProcess extends AcpConnection {
   info?: AcpAgentInfo
   /** How the session's model is chosen. */
   modelControl?: ModelControl
+  /** The session's `thought_level` select config option, when the active model offers one. */
+  thoughtConfig?: ThoughtConfig
   /** The session's modes, the one it started in and the one it is in. */
   modes?: Array<{ id: string; name: string }>
   defaultModeId?: string
@@ -134,11 +273,6 @@ export interface AcpProcess extends AcpConnection {
   generation: number
   /** Sign-in generation at launch; a process from before the latest sign-in cannot sign the profile out. */
   signInGeneration: number
-  /**
-   * Who waits for each tagged prompt's `prompt_complete` (`xaiExtensions`): one entry per prompt,
-   * removed when that prompt settles, so a late completion of an earlier prompt touches nothing.
-   */
-  promptWaiters?: Map<string, (params: Record<string, unknown>) => void>
   /** Requests of the agent that Mousse is answering now (permission, questions, files): its silence is not counted meanwhile. */
   openRequests?: number
   /** Called when the agent shows a sign of life or such a request starts or ends (the running turn's silence timer). */
@@ -151,9 +285,55 @@ export interface AcpProcess extends AcpConnection {
   nativeSteerRefused?: boolean
   /**
    * Set on a one-shot's process (`AcpSessions.oneShot`): every request of the agent to use a tool (a permission, a
-   * file read or write) is refused, and ends the request.
+   * file read or write, a terminal, a question, an unknown request) is refused, and ends the request.
    */
   refuseTools?: (what: string) => void
+  /** Settles once the process has ended (its factory's `onExit`). */
+  exited?: Promise<void>
+  /** Background commands/subagents still running in the agent process after a turn settled (`quirks.backgroundWork`). */
+  backgroundTasks?: Map<string, AcpBackgroundTask>
+  /** Background tasks that ended between turns before the reactive wakeup began. */
+  recentlyEnded?: Array<{ taskId: string; description: string; summary?: string }>
+  /** True once any background-capable call ran on this process, so late reactive wakeups are accepted. */
+  mayWake?: boolean
+  /** Grace timer holding `backgroundWork` briefly after a background command ends until wakeup starts. */
+  wakeGraceTimer?: ReturnType<typeof setTimeout>
+  /** Safety cap timer so background work never holds Waiting indefinitely. */
+  backgroundCapTimer?: ReturnType<typeof setTimeout>
+  /** Closes the process kept for its thread once it has been idle for `ACP_IDLE_CLOSE_MS`. */
+  idleCloseTimer?: ReturnType<typeof setTimeout>
+  /** Monotonic order when this process became idle, for LRU trimming past `ACP_MAX_IDLE_SESSIONS`. */
+  idleOrder?: number
+  /** True when this thread is a delegated child: shorter idle grace and evicted first under cap pressure. */
+  delegated?: boolean
+  /** Last value reported to `liveHost.backgroundWork(threadId, active)`. */
+  reportedBackground?: boolean
+  /** Last list reported to `liveHost.backgroundTasks(threadId, tasks)`, as JSON; absent while none was. */
+  reportedTasks?: string
+  /** In-flight reactive continuation started by the agent between turns. */
+  continuation?: AcpContinuation
+  /** The running turn is a bot's: its authority answers every permission and file request, and nobody is asked. */
+  turnBot?: Pick<BotAuthority, 'check' | 'sandbox'>
+  botMcp?: AcpChatInput['mcp']
+  /** An ACP permission request can refer to a tool by id alone. */
+  botToolName?(callId: string): string | undefined
+  /** What the bot's authority refused in the prompt running now, for the follow-up that tells the agent (`BOT_REFUSAL_FOLLOW_UPS`). */
+  botRefusals?: string[]
+}
+
+/**
+ * How many times one bot turn tells the agent what the bot's authority refused and lets it go on. Antigravity ends its
+ * prompt after a denied request, with no reply; the follow-up names the refusal and asks it to finish the rest.
+ */
+export const BOT_REFUSAL_FOLLOW_UPS = 3
+
+/** The follow-up prompt after refusals in a bot's turn. */
+export function botRefusalFollowUp(refusals: readonly string[]): string {
+  return [
+    "Mousse refused these tool calls because this bot isn't allowed to make them:",
+    ...refusals.map((refusal) => `- ${refusal}`),
+    "Don't retry them. Carry on with the rest of the request without them, and say in your reply what you could not do."
+  ].join('\n')
 }
 
 /** Whether a steer goes into `process`'s running prompt as a second prompt, with no cancel (`AcpQuirks.nativeSteerFrom`). */
@@ -163,10 +343,81 @@ export function steersNatively(quirks: AcpQuirks, process: Pick<AcpProcess, 'inf
   return version === 0 || version === 1
 }
 
+/** A client file request in a bot's turn, held to its authority; a refusal is noted for the follow-up (`botRefusals`). */
+function botFileCheck(process: AcpProcess, bot: Pick<BotAuthority, 'check'>, access: 'read' | 'write', path: string): void {
+  try {
+    checkBotFileRequest(bot, { access, path })
+  } catch (error) {
+    ;(process.botRefusals ??= []).push(`${access === 'read' ? 'reading' : 'writing'} ${path}: ${error instanceof Error ? error.message : String(error)}`)
+    throw error
+  }
+}
+
 /** A one-shot's file request: refused, and the request ends (`AcpProcess.refuseTools`). */
 function refuseFile(refuse: (what: string) => void, what: string): Promise<never> {
   refuse(what)
   return Promise.reject(new Error('This request runs no tools.'))
+}
+
+/** The first line of every one-shot prompt (`AcpSessions.oneShot`): the runner's (`oneShot/runner.ts`). */
+export { ONE_SHOT_INSTRUCTION }
+/** A one-shot ends past this, whatever the agent still sends (the gateway's inactivity bound comes first when it goes quiet). */
+export const ONE_SHOT_DEADLINE_MS = 180_000
+/** A one-shot's answer ends once it is longer than this many characters. */
+export const ONE_SHOT_OUTPUT_CAP = 128_000
+/** The agent mode a one-shot selects when the agent lists it: the one that asks before every edit. */
+const ONE_SHOT_MODE = 'default'
+/** How long a one-shot waits for its ended process to go (a kill follows the polite signal after 3 s). */
+const ONE_SHOT_REAP_MS = 8_000
+
+/** `AcpSessions.oneShot`. */
+export interface OneShotInput {
+  /** An empty folder of the request's own: the session's workspace and the process's working folder. */
+  cwd: string
+  model: string
+  system: string
+  prompt: string
+  /** Bounded inline images; sent unless the agent explicitly reports `promptCapabilities.image === false` (generic ACP is gated on `=== true` in `Harness.supportsOneShotImages`). */
+  images?: readonly ChatImageAttachment[]
+  signal: AbortSignal
+  onActivity(): void
+  /** Each part of the answer as it streams (the runner's cap). */
+  onText?(chunk: string): void
+  /** Right before the prompt is sent, after the launch and session: a throw stops the request unsent. */
+  beforePrompt?(): void
+  /** The session the agent opened, once it has: its files are this request's (`AntigravityProviderService.oneShotTransport`). */
+  onSession?(sessionId: string): void
+  /**
+   * The launch reads its sign-in somewhere turns do not (an added Antigravity entry's one-shot home): an
+   * "authentication required" answer fails the request without marking the profile signed out.
+   */
+  signInUnverified?: boolean
+  /** Tests: {@link ONE_SHOT_DEADLINE_MS} and {@link ONE_SHOT_OUTPUT_CAP}. */
+  deadlineMs?: number
+  outputCap?: number
+}
+
+/**
+ * A single request's quota notice (`acpQuotaReply`) as the model's limit (`rate_limited`, scope `model`): the request
+ * ran on that model only, so the entry's other models stay eligible. Keeps the reset the notice names.
+ */
+function oneShotQuota(quota: AppError | undefined, label: string): AppError | undefined {
+  if (!quota) return undefined
+  const details = (quota.details ?? {}) as { resetsAt?: unknown; estimated?: unknown }
+  const resetAt = details.estimated !== true && typeof details.resetsAt === 'string' ? details.resetsAt : undefined
+  return harnessAppError({ code: 'rate_limited', scope: 'model', ...(resetAt ? { resetAt } : {}), message: `${label}'s quota for this model is used up: ${quota.message}` })
+}
+
+/** Waits for `process` to end; one still running after {@link ONE_SHOT_REAP_MS} fails the request. */
+async function reaped(process: AcpProcess): Promise<void> {
+  if (!process.exited) return
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const gone = await Promise.race([
+    process.exited.then(() => true),
+    new Promise<false>((resolve) => { timer = setTimeout(() => resolve(false), ONE_SHOT_REAP_MS) })
+  ])
+  clearTimeout(timer)
+  if (!gone) throw harnessAppError({ code: 'protocol', message: 'The agent process did not end after its request.' })
 }
 
 /** Session updates that show the agent working on the prompt in flight (not session bookkeeping). */
@@ -195,8 +446,6 @@ function steerImageBlocks(steers: readonly DrainedSteer[]): Array<{ type: 'image
   return blocks
 }
 
-/** How long a steer waits for a cancelled prompt's own completion before sending the next one. */
-export const PROMPT_COMPLETE_WAIT_MS = 5_000
 
 /**
  * How long a prompt may get no reply and no update from the agent (and no request of the agent
@@ -272,6 +521,7 @@ export interface SavedAcpSession {
 
 export interface SessionSetup {
   modelControl?: ModelControl
+  thoughtConfig?: ThoughtConfig
   modes?: Array<{ id: string; name: string }>
   defaultModeId?: string
 }
@@ -363,13 +613,15 @@ export interface AcpChatInput {
   instanceId?: string
   cwd: string
   model: string
-  /** `plan`: the session runs in the agent's plan mode (only where the agent offers one). */
-  mode?: 'default' | 'plan'
   /**
    * The thread's permission mode for this turn: whether `session/request_permission` and client
    * file writes are answered without asking. Absent asks about everything.
    */
   permissionMode?: PermissionMode
+  /** True when claiming a reactive continuation turn the ACP agent started on its own. */
+  continuation?: boolean
+  /** The continuation id reported by `LiveProcessHost.continuationStarted`. */
+  continuationId?: string
   prompt: string
   /** Prefixed to every prompt: the turn's skills, mode, applet catalogue and usable Mousse tools. */
   turnPreamble?: string
@@ -385,7 +637,13 @@ export interface AcpChatInput {
    * history in its first prompt, as Codex starts a new thread.
    */
   bot?: true
+  /** The bot's authority (`AdapterHost.bot`): it answers the turn's permission and file requests (`botApprovals.ts`). */
+  botAuthority?: Pick<BotAuthority, 'check' | 'sandbox'>
+  /** True when the thread is a delegated child (`TurnInput.child`): shorter idle grace and evicted first under cap pressure. */
+  delegated?: true
   onText: (text: string) => void
+  /** Mousse put `sep` into the cumulative text at `atOffset` (between prompts' replies): not the agent's words. */
+  onTextSeparator?: (atOffset: number, sep: string) => void
   /** The agent's thoughts so far this turn (`agent_thought_chunk`), cumulative like `onText`. */
   onThinking?: (text: string) => void
   drainSteer?: () => string | undefined
@@ -409,8 +667,8 @@ export interface AcpChatInput {
   onProviderTurn?: () => void
   /** A person is asked about the call `callId` (a permission request); false once it is answered. */
   onToolAwaiting?: (callId: string, waiting: boolean) => void
-  /** A tool call started, changed or ended; `status` says how it ended (`unfinished`: the turn ended first). */
-  onTool?: (event: ProviderToolEvent & { status?: 'completed' | 'failed' | 'unfinished' }) => void
+  /** A tool call started, changed or ended; `status` says how it ended (`unfinished`: the turn ended first; `background`: still running after `end_turn`). */
+  onTool?: (event: ProviderToolEvent & { status?: 'completed' | 'failed' | 'unfinished' | 'background' }) => void
   /** Who answers this turn's permission requests (the turn bridge's `permission`). */
   prompter?: PermissionPrompter
   /** The agent's session id, once known (provider refs name it for interrupt and terminate). */
@@ -438,6 +696,11 @@ export interface AcpSessionsOptions {
   quirks: AcpQuirks
   /** How permission options are labelled and which are shown (default: the generic classes). */
   classifyOption?: ClassifyOption
+  /**
+   * Requests Mousse answers with the agent's allow-once option without asking anyone, in any mode and origin: an agent
+   * that asks before every tool still reads its folder as Claude Code and Codex do, unasked.
+   */
+  allowsUnasked?: AllowsUnasked
   /** Who answers permission requests (default: the thread's questions). */
   prompter?: PermissionPrompter
   /** `_meta` sent with `initialize`. */
@@ -448,6 +711,20 @@ export interface AcpSessionsOptions {
   loadIdleMs?: number
   /** Test seam: how long a prompt may get no sign of life before the turn fails (`PROMPT_SILENCE_MS`); 0 turns it off. */
   promptSilenceMs?: number
+  /** Test seam: settle wait after `usage_update` in a reactive continuation (`CONTINUATION_SETTLE_MS`). */
+  continuationSettleMs?: number
+  /** Test seam: fallback quiet window in a reactive continuation (`CONTINUATION_QUIET_MS`). */
+  continuationQuietMs?: number
+  /** Test seam: grace window after a background task completes waiting for wakeup (`WAKE_GRACE_MS`). */
+  wakeGraceMs?: number
+  /** Test seam: max duration a background task holds Waiting (`MAX_BACKGROUND_MS`). */
+  maxBackgroundMs?: number
+  /** Test seam: how long an idle thread's process is kept before it is closed (`ACP_IDLE_CLOSE_MS`). */
+  idleCloseMs?: number
+  /** Test seam: how long an idle delegated child's process is kept before it is closed (`DELEGATE_IDLE_CLOSE_MS`). */
+  delegateIdleCloseMs?: number
+  /** Test seam: how many idle thread processes stay open per instance (`ACP_MAX_IDLE_SESSIONS`). */
+  maxIdleSessions?: number
   /** Client capabilities added to `initialize` (ACP `auth`, `elicitation`). */
   clientCapabilities?: () => Record<string, unknown>
   /** Sign-in links may arrive as URL elicitations (else only through the preset's own channel). */
@@ -461,7 +738,7 @@ export interface AcpSessionsOptions {
   /** Bumped when a sign-in succeeds. */
   signInGeneration(): number
   /** The saved sign-in no longer works (the agent asked for sign-in). */
-  markSignedOut(): void
+  markSignedOut(process: AcpProcess): void
   /** What a turn says when the agent wants a sign-in. */
   signInRequiredMessage: string
   /** A line for the thread (a saved session could not be reopened, so its history was handed over). */
@@ -482,19 +759,449 @@ export class AcpSessions {
   private readonly turning = new Set<AcpProcess>()
   /** Per thread, the session a turn that did not finish left resumable, until `commitInterrupted` fingerprints it. */
   private readonly interrupted = new Map<string, string>()
+  /** Sessions whose live process closed due to idle cap eviction right before `commitConversation`. */
+  private readonly evictedForResume = new Map<string, string>()
+  private idleSeq = 0
   private stopped = false
+  private liveHost: LiveProcessHost | null = null
   private readonly prompter: PermissionPrompter
 
   constructor(private readonly options: AcpSessionsOptions) {
     this.prompter = options.prompter ?? questionsPrompter(options.questions)
   }
 
-  /** Opens a connection to the agent. `onAuthUrl` receives sign-in links; without it a link means the sign-in is gone. */
-  launch(purpose: AcpPurpose, onAuthUrl?: (url: string) => void): AcpProcess {
+  /** Where live processes report background work, task ends and reactive continuation turns. */
+  setLiveHost(host: LiveProcessHost | null): void {
+    this.liveHost = host
+  }
+
+  /** The reactive continuation `threadId`'s process started itself and is still running, if any. */
+  inFlightContinuation(threadId: string): { id: string; discarded: boolean } | undefined {
+    const cont = this.sessions.get(threadId)?.continuation
+    if (!cont || cont.settled) return undefined
+    return { id: cont.id, discarded: cont.discarded }
+  }
+
+  /** Whether `threadId`'s live process still holds a reactive continuation waiting to be claimed. */
+  hasContinuation(threadId: string, id?: string): boolean {
+    const cont = this.sessions.get(threadId)?.continuation
+    return Boolean(cont && !cont.discarded && !cont.claimed && (!id || cont.id === id))
+  }
+
+  /** Drops a reactive continuation held by `threadId`'s live process (only `id`, when given). */
+  discardContinuations(threadId: string, id?: string): void {
+    const active = this.sessions.get(threadId)
+    const cont = active?.continuation
+    if (!active || !cont || (id && cont.id !== id)) return
+    cont.discarded = true
+    this.clearContinuationTimers(cont)
+    this.wakeAttachWaiters(cont)
+    if (!cont.settled) {
+      cont.settled = true
+      cont.resolve()
+    }
+    if (!this.turning.has(active)) {
+      active.continuation = undefined
+      this.clearBackgroundState(active)
+      if (this.sessions.get(threadId) === active) {
+        this.sessions.delete(threadId)
+        this.forgetConversation(threadId)
+      }
+      setImmediate(() => { if (!this.turning.has(active)) closeAcpConnection(active) })
+    }
+  }
+
+  /** Stops any running turn, background work, or reactive continuation on `threadId`'s process. */
+  stopThread(threadId: string): 'stopped' | 'not_active' {
+    const active = this.sessions.get(threadId)
+    if (!active) return 'not_active'
+    const hadWork = this.turning.has(active) || this.hasBackgroundWork(active) || Boolean(active.continuation && !active.continuation.discarded)
+    if (!hadWork) return 'not_active'
+    if (active.backgroundTasks?.size) {
+      for (const task of active.backgroundTasks.values()) {
+        try {
+          this.liveHost?.taskEnded?.(threadId, {
+            toolUseId: task.callId,
+            taskId: task.callId,
+            status: 'stopped',
+            durationMs: Math.max(0, Date.now() - task.startedAt)
+          })
+        } catch { /* best effort */ }
+      }
+    }
+    this.clearBackgroundState(active)
+    this.failContinuation(active, new Error(`${this.options.label} was stopped`))
+    this.sessions.delete(threadId)
+    this.options.questions.autoRejectPendingForThread(threadId)
+    closeAcpConnection(active)
+    return 'stopped'
+  }
+
+  private hasBackgroundWork(process: AcpProcess): boolean {
+    return Boolean(process.backgroundTasks?.size) || Boolean(process.wakeGraceTimer)
+  }
+
+  private clearContinuationTimers(cont: AcpContinuation): void {
+    if (cont.settleTimer) { clearTimeout(cont.settleTimer); cont.settleTimer = undefined }
+    if (cont.quietTimer) { clearTimeout(cont.quietTimer); cont.quietTimer = undefined }
+  }
+
+  private wakeAttachWaiters(cont: AcpContinuation): void {
+    for (const wake of cont.attachWaiters.splice(0)) wake()
+  }
+
+  private settleContinuation(cont: AcpContinuation): void {
+    if (cont.settled) return
+    cont.settled = true
+    this.clearContinuationTimers(cont)
+    this.wakeAttachWaiters(cont)
+    cont.resolve()
+  }
+
+  private failContinuation(process: AcpProcess, error: Error): void {
+    const cont = process.continuation
+    if (!cont) return
+    cont.discarded = true
+    this.clearContinuationTimers(cont)
+    this.wakeAttachWaiters(cont)
+    if (!cont.settled) {
+      cont.settled = true
+      cont.reject(error)
+    }
+    if (process.continuation === cont) process.continuation = undefined
+  }
+
+  private syncBackgroundWork(process: AcpProcess): void {
+    const threadId = process.threadId
+    if (!threadId) return
+    this.reportBackgroundTasks(process)
+    const active = this.hasBackgroundWork(process)
+    if (active && !process.backgroundCapTimer) {
+      const capMs = this.options.maxBackgroundMs ?? MAX_BACKGROUND_MS
+      if (capMs > 0) {
+        process.backgroundCapTimer = setTimeout(() => {
+          process.backgroundCapTimer = undefined
+          if (!this.turning.has(process) && (!process.continuation || process.continuation.settled || process.continuation.discarded)) {
+            this.clearBackgroundState(process)
+            this.armIdleClose(process)
+          }
+        }, capMs)
+        process.backgroundCapTimer.unref?.()
+      }
+    } else if (!active && process.backgroundCapTimer) {
+      clearTimeout(process.backgroundCapTimer)
+      process.backgroundCapTimer = undefined
+    }
+    if (Boolean(process.reportedBackground) === active) return
+    process.reportedBackground = active
+    try {
+      this.liveHost?.backgroundWork?.(threadId, active)
+    } catch { /* host notification is best effort */ }
+    // The idle countdown starts again from the end of the background work.
+    if (!active && !this.turning.has(process)) this.armIdleClose(process)
+  }
+
+  /**
+   * Names each background command and subagent still running in the process (`liveHost.backgroundTasks`), when the list
+   * changed since it was last named: `[]` once none is. Only for display; `syncBackgroundWork` says whether any runs.
+   */
+  private reportBackgroundTasks(process: AcpProcess): void {
+    const threadId = process.threadId
+    if (!threadId) return
+    const tasks: ProviderBackgroundTask[] = [...(process.backgroundTasks?.values() ?? [])].map((task) => ({
+      id: task.callId,
+      kind: task.kind === 'command' ? 'shell' : 'agent',
+      description: task.description,
+      ...(task.command ? { command: task.command } : {}),
+      startedAt: new Date(task.startedAt).toISOString()
+    }))
+    const key = JSON.stringify(tasks)
+    if (key === (process.reportedTasks ?? '[]')) return
+    process.reportedTasks = key
+    try {
+      this.liveHost?.backgroundTasks?.(threadId, tasks)
+    } catch { /* host notification is best effort */ }
+  }
+
+  /** No turn, background work or live reactive continuation on the process. */
+  private isIdle(process: AcpProcess): boolean {
+    return !this.turning.has(process) && !this.hasBackgroundWork(process) && !(process.continuation && !process.continuation.discarded)
+  }
+
+  private disarmIdleClose(process: AcpProcess): void {
+    if (process.idleCloseTimer) { clearTimeout(process.idleCloseTimer); process.idleCloseTimer = undefined }
+  }
+
+  /**
+   * (Re)starts the countdown after which the process kept for its thread closes, unless it is busy then, when the
+   * countdown starts over. The saved session is kept (as `closeIdle`), so the thread's next turn reopens it.
+   */
+  private armIdleClose(process: AcpProcess): void {
+    this.disarmIdleClose(process)
+    const threadId = process.threadId
+    if (this.stopped || !threadId || this.sessions.get(threadId) !== process || process.connection.signal.aborted) return
+    process.idleOrder = ++this.idleSeq
+    const delay = process.delegated
+      ? (this.options.delegateIdleCloseMs ?? DELEGATE_IDLE_CLOSE_MS)
+      : (this.options.idleCloseMs ?? ACP_IDLE_CLOSE_MS)
+    process.idleCloseTimer = setTimeout(() => {
+      process.idleCloseTimer = undefined
+      if (this.sessions.get(threadId) !== process) return
+      if (!this.isIdle(process)) {
+        this.armIdleClose(process)
+        return
+      }
+      this.close(process)
+      this.sessions.delete(threadId)
+    }, delay)
+    process.idleCloseTimer.unref?.()
+    if (this.isIdle(process)) this.trimIdle()
+  }
+
+  /** Closes idle processes past `ACP_MAX_IDLE_SESSIONS`, evicting idle delegated children first, then oldest idle ones. */
+  private trimIdle(): void {
+    const cap = this.options.maxIdleSessions ?? ACP_MAX_IDLE_SESSIONS
+    if (this.stopped || !Number.isFinite(cap)) return
+    const idle: Array<[string, AcpProcess]> = []
+    for (const [threadId, active] of this.sessions) {
+      if (this.isIdle(active)) idle.push([threadId, active])
+    }
+    if (idle.length <= cap) return
+    idle.sort(([, a], [, b]) => {
+      if (Boolean(a.delegated) !== Boolean(b.delegated)) return a.delegated ? -1 : 1
+      return (a.idleOrder ?? 0) - (b.idleOrder ?? 0)
+    })
+    for (const [threadId, victim] of idle.slice(0, idle.length - cap)) {
+      this.disarmIdleClose(victim)
+      if (victim.sessionId && this.options.store.saved(threadId)?.sessionId === victim.sessionId) {
+        this.evictedForResume.set(threadId, victim.sessionId)
+      }
+      this.close(victim)
+      this.sessions.delete(threadId)
+    }
+  }
+
+  private clearBackgroundState(process: AcpProcess): void {
+    if (process.wakeGraceTimer) { clearTimeout(process.wakeGraceTimer); process.wakeGraceTimer = undefined }
+    if (process.backgroundCapTimer) { clearTimeout(process.backgroundCapTimer); process.backgroundCapTimer = undefined }
+    process.backgroundTasks?.clear()
+    process.recentlyEnded = undefined
+    this.reportBackgroundTasks(process)
+    if (process.reportedBackground && process.threadId) {
+      process.reportedBackground = false
+      try {
+        this.liveHost?.backgroundWork?.(process.threadId, false)
+      } catch { /* host notification is best effort */ }
+    }
+  }
+
+  private canSettleContinuationTools(cont: AcpContinuation): boolean {
+    if (cont.openTools.size === 0) return true
+    if (!cont.modelMovedPastOpenTools) return false
+    for (const name of cont.openTools.values()) if (name !== 'run_command') return false
+    return true
+  }
+
+  private continuationWaitingOnHost(process: AcpProcess): boolean {
+    if ((process.openRequests ?? 0) > 0) return true
+    return Boolean(process.threadId && this.options.questions.listPendingForThread(process.threadId).length > 0)
+  }
+
+  private scheduleContinuationSettle(process: AcpProcess, cont: AcpContinuation, kind: 'settle' | 'quiet'): void {
+    if (cont.settled || cont.discarded) return
+    const ms = kind === 'settle'
+      ? (this.options.continuationSettleMs ?? CONTINUATION_SETTLE_MS)
+      : (this.options.continuationQuietMs ?? CONTINUATION_QUIET_MS)
+    const arm = () => {
+      if (cont.settled || cont.discarded) return
+      if (this.continuationWaitingOnHost(process)) {
+        const retry = setTimeout(arm, Math.min(500, Math.max(20, ms)))
+        retry.unref?.()
+        if (kind === 'settle') cont.settleTimer = retry
+        else cont.quietTimer = retry
+        return
+      }
+      if (!this.canSettleContinuationTools(cont)) return
+      this.settleContinuation(cont)
+    }
+    if (kind === 'settle') {
+      if (cont.settleTimer) clearTimeout(cont.settleTimer)
+      cont.settleTimer = setTimeout(arm, ms)
+      cont.settleTimer.unref?.()
+    } else {
+      if (cont.quietTimer) clearTimeout(cont.quietTimer)
+      cont.quietTimer = setTimeout(arm, ms)
+      cont.quietTimer.unref?.()
+    }
+  }
+
+  private trackContinuationUpdate(process: AcpProcess, cont: AcpContinuation, update: unknown): void {
+    if (cont.settled || cont.discarded || !update || typeof update !== 'object') return
+    const event = update as { sessionUpdate?: string; content?: { type?: string; text?: string }; toolCallId?: string; name?: string; status?: string }
+    const kind = event.sessionUpdate
+    if (kind && (PROMPT_WORK_UPDATES.has(kind) || kind === 'usage_update')) {
+      this.clearContinuationTimers(cont)
+    }
+    if (kind === 'tool_call' && event.toolCallId) {
+      cont.openTools.set(event.toolCallId, event.name ?? '')
+      cont.modelMovedPastOpenTools = false
+      cont.sawUsage = false
+    } else if (kind === 'tool_call_update' && event.toolCallId && (event.status === 'completed' || event.status === 'failed')) {
+      cont.openTools.delete(event.toolCallId)
+    } else if (kind === 'agent_message_chunk' && event.content?.type === 'text' && event.content.text) {
+      cont.sawText = true
+      if (cont.openTools.size > 0) cont.modelMovedPastOpenTools = true
+    } else if (kind === 'agent_thought_chunk' && event.content?.type === 'text' && event.content.text) {
+      if (cont.openTools.size > 0) cont.modelMovedPastOpenTools = true
+    }
+    if (kind === 'usage_update') {
+      cont.sawUsage = true
+      if (this.canSettleContinuationTools(cont)) this.scheduleContinuationSettle(process, cont, 'settle')
+    } else if (cont.sawText && this.canSettleContinuationTools(cont)) {
+      this.scheduleContinuationSettle(process, cont, 'quiet')
+    }
+  }
+
+  private maybeRearmContinuation(process: AcpProcess): void {
+    const cont = process.continuation
+    if (!cont || cont.settled || cont.discarded) return
+    if (!this.canSettleContinuationTools(cont) || this.continuationWaitingOnHost(process)) return
+    if (cont.sawUsage && !cont.settleTimer) this.scheduleContinuationSettle(process, cont, 'settle')
+    else if (cont.sawText && !cont.quietTimer) this.scheduleContinuationSettle(process, cont, 'quiet')
+  }
+
+  /**
+   * A task that went to the background before its arguments came is named by them once an update brings its command
+   * line or role; an update that brings neither leaves its name.
+   */
+  private renameBackgroundTask(process: AcpProcess, update: unknown): void {
+    const event = update as { sessionUpdate?: string; toolCallId?: string; status?: string; rawInput?: unknown }
+    if (event.sessionUpdate !== 'tool_call_update' || !event.toolCallId || event.rawInput === undefined) return
+    if (event.status === 'completed' || event.status === 'failed') return
+    const task = process.backgroundTasks?.get(event.toolCallId)
+    const name = task ? backgroundTaskName(event.rawInput, task.kind === 'subagent') : ''
+    const command = task?.kind === 'command' ? providerTaskCommand(commandLine(event.rawInput)) : undefined
+    if (!task || ((!name || name === task.description) && (!command || command === task.command))) return
+    if (name) task.description = name
+    if (command) task.command = command
+    this.reportBackgroundTasks(process)
+  }
+
+  /** Handles `session/update` notifications while no turn is active on `process`. */
+  private handleRestingUpdate(process: AcpProcess, update: unknown, sessionId?: string): void {
+    noteCommands(process, update)
+    if (!this.options.quirks.backgroundWork || !update || typeof update !== 'object') return
+    this.renameBackgroundTask(process, update)
+    const existing = process.continuation
+    if (existing && !existing.settled && !existing.discarded) {
+      existing.buffer.push({ update, sessionId })
+      this.trackContinuationUpdate(process, existing, update)
+      return
+    }
+    const event = update as { sessionUpdate?: string; toolCallId?: string; status?: string; rawOutput?: unknown; content?: unknown; title?: string }
+    const threadId = process.threadId
+    if (!threadId) return
+    if (event.sessionUpdate === 'tool_call_update' && event.toolCallId && (event.status === 'completed' || event.status === 'failed')) {
+      const task = process.backgroundTasks?.get(event.toolCallId)
+      if (!task) return
+      process.backgroundTasks!.delete(event.toolCallId)
+      const summary = extractToolSummary(event)
+      try {
+        this.liveHost?.taskEnded?.(threadId, {
+          toolUseId: task.callId,
+          taskId: task.callId,
+          status: event.status,
+          ...(summary ? { summary } : {}),
+          durationMs: Math.max(0, Date.now() - task.startedAt)
+        })
+      } catch { /* best effort */ }
+      ;(process.recentlyEnded ??= []).push({ taskId: task.callId, description: task.description, ...(summary ? { summary } : {}) })
+      if (process.wakeGraceTimer) clearTimeout(process.wakeGraceTimer)
+      const graceMs = this.options.wakeGraceMs ?? WAKE_GRACE_MS
+      if (graceMs > 0) {
+        process.wakeGraceTimer = setTimeout(() => {
+          process.wakeGraceTimer = undefined
+          this.syncBackgroundWork(process)
+        }, graceMs)
+        process.wakeGraceTimer.unref?.()
+      }
+      this.syncBackgroundWork(process)
+      return
+    }
+    if (!process.mayWake || !event.sessionUpdate || !CONTINUATION_START_UPDATES.has(event.sessionUpdate)) return
+    this.startContinuation(process, threadId, { update, sessionId })
+  }
+
+  private startContinuation(process: AcpProcess, threadId: string, initial?: AcpContinuation['buffer'][number]): void {
+    if (process.wakeGraceTimer) { clearTimeout(process.wakeGraceTimer); process.wakeGraceTimer = undefined }
+    const ended = process.recentlyEnded?.splice(0) ?? []
+    const pendingSubagents = [...(process.backgroundTasks?.values() ?? [])].filter((t) => t.kind === 'subagent')
+    const tasks = [
+      ...ended.map((item) => ({ taskId: item.taskId, description: item.description })),
+      ...pendingSubagents.map((item) => ({ taskId: item.callId, description: item.description }))
+    ]
+    const summaries = ended.flatMap((item) => (item.summary ? [item.summary] : item.description ? [item.description] : []))
+    if (!summaries.length && pendingSubagents.length) {
+      summaries.push(...pendingSubagents.map((item) => item.description))
+    }
+    const id = randomUUID()
+    let resolveDone!: () => void
+    let rejectDone!: (error: Error) => void
+    const done = new Promise<void>((resolve, reject) => { resolveDone = resolve; rejectDone = reject })
+    // Prevent unhandled rejection if the process exits before `chat({ continuation: true })` awaits `done`.
+    done.catch(() => undefined)
+    const cont: AcpContinuation = {
+      id,
+      info: { id, taskIds: tasks.map((t) => t.taskId), summaries, ...(tasks.length ? { tasks } : {}) },
+      buffer: initial ? [initial] : [],
+      claimed: false,
+      discarded: false,
+      settled: false,
+      attachWaiters: [],
+      done,
+      resolve: resolveDone,
+      reject: rejectDone,
+      openTools: new Map(),
+      sawText: false,
+      sawUsage: false,
+      modelMovedPastOpenTools: false
+    }
+    process.continuation = cont
+    if (initial) this.trackContinuationUpdate(process, cont, initial.update)
+    if (!this.liveHost?.continuationStarted) {
+      this.discardContinuations(threadId, id)
+      return
+    }
+    try {
+      this.liveHost.continuationStarted(threadId, cont.info)
+    } catch {
+      this.discardContinuations(threadId, id)
+    }
+  }
+
+  /**
+   * Opens a connection to the agent. `onAuthUrl` receives sign-in links; without it a link means the sign-in is gone.
+   * `cwd`: a one-shot's own folder, where its process starts.
+   */
+  launch(purpose: AcpPurpose, onAuthUrl?: (url: string) => void, bot?: true, cwd?: string): AcpProcess {
     const { label, questions, quirks } = this.options
     if (this.stopped) throw new Error(`${label} provider is stopped`)
     let active: AcpProcess | undefined
     const inTurn = () => Boolean(active && this.turning.has(active))
+    // When a reactive continuation has started on `active` and is waiting for the orchestrator to attach its
+    // `provider-continuation` turn (`chat({ continuation: true })`), hold any permission, file or form request until the
+    // turn adopts the process (or the continuation is discarded/settled). Idle processes without an open continuation
+    // fail immediately below, preserving the idle-process isolation guard.
+    const waitForTurn = async (): Promise<boolean> => {
+      if (inTurn()) return true
+      const cont = active?.continuation
+      if (!cont || cont.discarded || cont.settled || cont.claimed) return false
+      await new Promise<void>((resolve) => {
+        if (inTurn() || cont.discarded || cont.settled) { resolve(); return }
+        cont.attachWaiters.push(resolve)
+      })
+      return inTurn()
+    }
     // An agent that wakes up on its own between turns (for instance, its own background shell task finishing) has no
     // running turn, transcript stream, lease or permission mode. Detach and close the idle process and drop its saved
     // session so it cannot keep acting unobserved or drift from Mousse's committed history; the next turn opens fresh
@@ -502,6 +1209,8 @@ export class AcpSessions {
     const stopIdle = () => {
       const idle = active
       if (!idle || this.turning.has(idle)) return
+      this.clearBackgroundState(idle)
+      this.failContinuation(idle, new Error(`${label} cannot act outside a turn`))
       if (idle.threadId && this.sessions.get(idle.threadId) === idle) {
         this.sessions.delete(idle.threadId)
         this.forgetConversation(idle.threadId)
@@ -528,9 +1237,34 @@ export class AcpSessions {
           active.refuseTools(request.toolCall?.title ?? 'a tool')
           return { outcome: { outcome: 'cancelled' } }
         }
-        if (!inTurn()) {
+        // A background wake can request permission before its first session update. Create the same
+        // continuation as a notification would, then let its bound turn answer the request.
+        if (!inTurn() && active?.threadId && active.sessionId === request.sessionId &&
+            this.sessions.get(active.threadId) === active && !active.connection.signal.aborted &&
+            !active.continuation && this.hasBackgroundWork(active)) {
+          this.startContinuation(active, active.threadId)
+        }
+        if (!(await waitForTurn())) {
           stopIdle()
           return { outcome: { outcome: 'cancelled' } }
+        }
+        if (active?.turnBot && scope.approvals !== 'never') {
+          if (scope.aborted() || active.sessionId !== request.sessionId) return { outcome: { outcome: 'cancelled' } }
+          const process = active
+          const answer = answerBotPermission(active.turnBot, request, classify, {
+            cwd: active.cwd!,
+            mcp: active.botMcp,
+            toolName: active.botToolName?.(request.toolCall.toolCallId),
+            onRefused: (reason) => (process.botRefusals ??= []).push(`${request.toolCall.title ?? 'Tool'}: ${reason}`)
+          })
+          if (answer.outcome.outcome === 'cancelled') active.cancelRequested = true
+          return answer
+        }
+        // A read confined to the turn's folder goes ahead unasked, as Claude Code's and Codex's do; a run that refuses
+        // approvals refuses it too.
+        if (scope.cwd && scope.approvals !== 'never' && !scope.aborted() && this.options.allowsUnasked?.(request, scope.cwd)) {
+          const allow = request.options.map(classify).find((option) => option?.kind === 'allow_once')
+          if (allow) return { outcome: { outcome: 'selected', optionId: allow.optionId } }
         }
         // While a person is asked, the call is not a foreground tool: a person's steer answers it rather than waiting.
         const callId = request.toolCall?.toolCallId
@@ -543,19 +1277,30 @@ export class AcpSessions {
         return answer
       },
       ...(quirks.clientFs ? {
-        readTextFile: (request) => {
+        readTextFile: async (request) => {
           if (active?.refuseTools) return refuseFile(active.refuseTools, 'a file read')
-          if (!inTurn()) {
+          if (!(await waitForTurn())) {
             stopIdle()
-            return Promise.reject(RequestError.invalidRequest(undefined, `${label} cannot read files outside a turn`))
+            throw RequestError.invalidRequest(undefined, `${label} cannot read files outside a turn`)
+          }
+          if (active?.turnBot) {
+            scope.throwIfAborted()
+            if (active.sessionId !== request.sessionId) throw RequestError.invalidRequest(undefined, 'File request belongs to another session')
+            botFileCheck(active, active.turnBot, 'read', request.path)
           }
           return readWorkspaceFile(scope, request)
         },
-        writeTextFile: (request) => {
+        writeTextFile: async (request) => {
           if (active?.refuseTools) return refuseFile(active.refuseTools, 'a file write')
-          if (!inTurn()) {
+          if (!(await waitForTurn())) {
             stopIdle()
-            return Promise.reject(RequestError.invalidRequest(undefined, `${label} cannot write files outside a turn`))
+            throw RequestError.invalidRequest(undefined, `${label} cannot write files outside a turn`)
+          }
+          if (active?.turnBot) {
+            scope.throwIfAborted()
+            if (active.sessionId !== request.sessionId) throw RequestError.invalidRequest(undefined, 'File request belongs to another session')
+            botFileCheck(active, active.turnBot, 'write', request.path)
+            return writeWorkspaceFile(questions, scope, request, label, true)
           }
           return writeWorkspaceFile(questions, scope, request, label)
         }
@@ -570,11 +1315,12 @@ export class AcpSessions {
           return { action: 'accept' }
         }
         if (mode === 'form' && this.options.formElicitation) {
+          if (active?.turnBot) return { action: 'cancel' }
           if (active?.refuseTools) {
             active.refuseTools('a question')
             return { action: 'cancel' }
           }
-          if (!inTurn()) {
+          if (!(await waitForTurn())) {
             stopIdle()
             return { action: 'cancel' }
           }
@@ -588,17 +1334,37 @@ export class AcpSessions {
           }
         }
         return { action: 'decline' }
-      } } : {}),
-      ...(quirks.xaiExtensions ? xaiHandlers({
-        questions,
-        scope,
-        awaiting: () => active?.turnToolAwaiting,
-        promptComplete: (promptId, params) => active?.promptWaiters?.get(promptId)?.(params),
-        onOutsideTurn: stopIdle
-      }) : {})
+      } } : {})
+    }
+    let markExited = () => {}
+    const exited = new Promise<void>((resolve) => { markExited = resolve })
+    if (purpose === 'one_shot') {
+      // A one-shot asks nobody and runs nothing: a question is declined, a terminal or unknown request refused, and
+      // each ends the request (`AcpProcess.refuseTools`, set before `initialize`).
+      handlers.createElicitation = async () => {
+        active?.refuseTools?.('a question')
+        return { action: 'decline' }
+      }
+      // From its output, beside the SDK: a tool reported while the process ends still refuses the answer.
+      handlers.observe = (message) => {
+        const sent = message as { method?: unknown; params?: { update?: { sessionUpdate?: unknown; title?: unknown } } } | null
+        const update = sent?.method === methods.client.session.update ? sent.params?.update : undefined
+        if (update?.sessionUpdate === 'tool_call' || update?.sessionUpdate === 'tool_call_update')
+          active?.refuseTools?.(typeof update.title === 'string' ? update.title : 'a tool')
+      }
+      handlers.refuseRequest = (method) => refuseFile(active?.refuseTools ?? (() => undefined), ACP_TERMINAL_METHODS.includes(method) ? `a terminal (${method})` : `an unknown request (${method})`)
+      // xAI's own requests (a question for the person, leaving plan mode) are tools a one-shot runs none of.
+      if (handlers.extRequests) {
+        handlers.extRequests = Object.fromEntries(Object.keys(handlers.extRequests).map((method) => [method, async () => {
+          active?.refuseTools?.(`an xAI request (${method})`)
+          return { outcome: 'cancelled' }
+        }]))
+      }
     }
     const connection = this.options.connect({
       purpose,
+      ...(bot ? { bot } : {}),
+      ...(cwd ? { cwd } : {}),
       handlers: attended(handlers, {
         begin: () => {
           if (!active) return
@@ -609,22 +1375,30 @@ export class AcpSessions {
           if (!active) return
           active.openRequests = Math.max(0, (active.openRequests ?? 0) - 1)
           active.activity?.()
+          this.maybeRearmContinuation(active)
         }
       }),
       onAuthUrl: onAuthUrl ?? (() => {
         // The agent wants a sign-in outside a sign-in: the saved sign-in is gone or was never valid.
         if (!active) return
-        if (active.signInGeneration === this.options.signInGeneration()) this.options.markSignedOut()
-        active.connection.close(new Error(this.options.signInRequiredMessage))
+        if (active.signInGeneration === this.options.signInGeneration()) this.options.markSignedOut(active)
+        active.connection.close(harnessAppError({ code: 'signed_out', message: this.options.signInRequiredMessage }))
       }),
       onExit: () => {
-        if (active) this.processes.delete(active)
+        // Nothing more is read from a process that has gone (a replay's connection may still be open).
+        active?.connection.close()
+        markExited()
+        if (!active) return
+        this.processes.delete(active)
+        this.clearBackgroundState(active)
+        this.failContinuation(active, new Error(`${label} exited`))
+        if (active.threadId && this.sessions.get(active.threadId) === active) this.sessions.delete(active.threadId)
       }
     })
-    active = Object.assign(connection, { generation: this.options.launchGeneration(), signInGeneration: this.options.signInGeneration() })
-    // Between turns, and while a session opens, the agent's command list is still kept.
+    active = Object.assign(connection, { bot, generation: this.options.launchGeneration(), signInGeneration: this.options.signInGeneration(), exited })
+    // Between turns, and while a session opens, keep the agent's command list and watch for background completions/wakeups.
     const resting = active
-    resting.onUpdate = (update) => noteCommands(resting, update)
+    resting.onUpdate = (update, sessionId) => this.handleRestingUpdate(resting, update, sessionId)
     this.processes.add(active)
     return active
   }
@@ -670,8 +1444,9 @@ export class AcpSessions {
    */
   authRequiredError(process: AcpProcess, error: unknown): Error | undefined {
     if (!isAuthRequired(error)) return undefined
-    if (process.signInGeneration === this.options.signInGeneration()) this.options.markSignedOut()
-    return new Error(this.options.signInRequiredMessage)
+    if (process.signInGeneration === this.options.signInGeneration()) this.options.markSignedOut(process)
+    // A known condition in its own words, never the generic "Something went wrong" a plain Error becomes.
+    return harnessAppError({ code: 'signed_out', message: this.options.signInRequiredMessage })
   }
 
   /**
@@ -713,6 +1488,19 @@ export class AcpSessions {
   }
 
   /**
+   * A saved session that an older build left in the agent's own plan mode (named `plan` or `architect`) goes back to
+   * the agent's default mode, so its turns run as they would in a new session.
+   */
+  private async leaveAgentPlanMode(active: AcpProcess): Promise<void> {
+    const current = active.currentModeId
+    if (!current || !active.defaultModeId || current === active.defaultModeId) return
+    const mode = (active.modes ?? []).find((entry) => entry.id === current)
+    if (!/^(plan|architect)$/i.test(current) && !(mode && /^(plan|architect)$/i.test(mode.name))) return
+    await active.connection.agent.request(methods.agent.session.setMode, { sessionId: active.sessionId!, modeId: active.defaultModeId })
+    active.currentModeId = active.defaultModeId
+  }
+
+  /**
    * Records a session's models and modes; returns them. `known` is what a reopened session said
    * when it opened: it stands in for what a load's missing reply would have said, and `currentModeId`
    * is the mode the replay left it in.
@@ -721,6 +1509,7 @@ export class AcpSessions {
     const { models, control } = agentModels(session, active.info?.meta)
     const modes = agentModes(session)
     active.modelControl = control.kind === 'none' && known?.modelControl ? known.modelControl : control
+    active.thoughtConfig = thoughtConfigOption(session) ?? known?.thoughtConfig
     active.modes = modes.modes.length ? modes.modes : known?.modes ?? []
     active.defaultModeId = known?.defaultModeId ?? modes.current
     active.currentModeId = modes.current ?? known?.currentModeId ?? active.defaultModeId
@@ -737,7 +1526,9 @@ export class AcpSessions {
   /** Record only the canonical history that the owning turn durably committed. */
   commitConversation(threadId: string, history: string): void {
     const saved = this.options.store.saved(threadId)
-    if (!saved || !this.sessions.has(threadId)) return
+    const evicted = this.evictedForResume.get(threadId)
+    this.evictedForResume.delete(threadId)
+    if (!saved || !(this.sessions.has(threadId) || evicted === saved.sessionId)) return
     this.options.store.setSaved(threadId, { ...saved, historyKey: this.historyKey(history) })
   }
 
@@ -751,6 +1542,7 @@ export class AcpSessions {
   commitInterrupted(threadId: string, history: string): void {
     const sessionId = this.interrupted.get(threadId)
     this.interrupted.delete(threadId)
+    this.evictedForResume.delete(threadId)
     const saved = this.options.store.saved(threadId)
     if (!sessionId || !saved || saved.sessionId !== sessionId) return
     this.options.store.setSaved(threadId, { ...saved, historyKey: this.historyKey(history) })
@@ -758,6 +1550,7 @@ export class AcpSessions {
 
   /** Drops the saved session of `threadId`; its next turn starts a new one with the history in the prompt. */
   forgetConversation(threadId: string): void {
+    this.evictedForResume.delete(threadId)
     if (!this.options.store.saved(threadId)) return
     this.options.store.setSaved(threadId, undefined)
   }
@@ -781,31 +1574,15 @@ export class AcpSessions {
     active.cancelRequested = true
     await active.connection.agent.notify(methods.agent.session.cancel, { sessionId: active.sessionId! })
     await active.prompting
-    // The agent may still count its task as running after the cancel's reply: its process ends,
-    // and the thread's next turn reopens the saved session on a new one.
-    if (this.options.quirks.xaiExtensions) closeAcpConnection(active)
     return 'interrupted'
-  }
-
-  /**
-   * Waits for the agent to report `promptId` complete (`xaiExtensions`): `done` settles with the
-   * completion's params and never rejects; `dispose` removes the waiter once the prompt settled.
-   */
-  private completionOf(active: AcpProcess, promptId: string): { done: Promise<Record<string, unknown>>; dispose(): void } {
-    const waiters = (active.promptWaiters ??= new Map<string, (params: Record<string, unknown>) => void>())
-    const done = new Promise<Record<string, unknown>>((resolve) => {
-      waiters.set(promptId, (params) => {
-        waiters.delete(promptId)
-        resolve(params)
-      })
-    })
-    return { done, dispose: () => waiters.delete(promptId) }
   }
 
   /** Kills the process of `sessionId`; the thread's next turn starts a new one with the history handed over. */
   terminate(sessionId: string | undefined): void {
     const active = this.bySession(sessionId)
     if (!active) return
+    this.clearBackgroundState(active)
+    this.failContinuation(active, new Error(`${this.options.label} was terminated`))
     closeAcpConnection(active)
     if (active.threadId) {
       this.sessions.delete(active.threadId)
@@ -859,36 +1636,88 @@ export class AcpSessions {
     return null
   }
 
-  /** Sets the session's model: a fixed option (preset), else the control the session offers. */
-  private async selectModel(active: AcpProcess, model: string): Promise<void> {
-    const { label, store, quirks } = this.options
-    if (quirks.modelConfigId) {
-      if (!store.models().some((entry) => entry.id === model)) throw new Error(`This ${label} model is unavailable for the signed-in account`)
-      await active.connection.agent.request(methods.agent.session.setConfigOption, { sessionId: active.sessionId!, configId: quirks.modelConfigId, value: model })
-      return
+  /**
+   * Resolves a requested model string (`gemini-4-neon:xhigh`, `gemini-4-neon`, or a legacy
+   * `gemini-4-neon-high` id) against the store's listed models, separating any reasoning level.
+   */
+  private resolveListedModel(model: string): { modelId: string; effort?: string; listed?: LlmModelOption } {
+    const listed = this.options.store.models()
+    const exact = listed.find((entry) => entry.id === model)
+    if (exact) return { modelId: exact.id, listed: exact }
+
+    const parsed = parseThinkingSuffixFromModelId(model)
+    if (parsed.effort) {
+      const byBase = listed.find((entry) => entry.id === parsed.baseId)
+      if (byBase) return { modelId: byBase.id, effort: parsed.effort, listed: byBase }
     }
-    if (model === AGENT_DEFAULT_MODEL) return
-    const listed = store.models()
-    if (listed.length && !listed.some((entry) => entry.id === model)) throw new Error(`This ${label} model is unavailable for the signed-in account`)
-    const control = active.modelControl ?? { kind: 'none' }
-    if (control.kind === 'config') await active.connection.agent.request(methods.agent.session.setConfigOption, { sessionId: active.sessionId!, configId: control.configId, value: model })
-    else if (control.kind === 'set_model') await active.connection.agent.request('session/set_model', { sessionId: active.sessionId!, modelId: model })
-    else throw new Error(`${label} offers no model choice; use its default model`)
+
+    // Legacy Antigravity selections stored the reasoning level in the model id (`gemini-4-neon-high`):
+    // map them onto the base model when the agent now lists base ids with separate `thought_level` efforts.
+    for (const entry of listed) {
+      if (!entry.efforts?.length || !model.startsWith(`${entry.id}-`)) continue
+      const suffix = model.slice(entry.id.length + 1)
+      if (entry.efforts.includes(suffix)) return { modelId: entry.id, effort: suffix, listed: entry }
+    }
+
+    return { modelId: parsed.baseId, ...(parsed.effort ? { effort: parsed.effort } : {}) }
   }
 
-  /** Puts the session in the agent's plan mode for a plan turn, and back for a normal one. */
-  private async selectMode(active: AcpProcess, mode: AcpChatInput['mode']): Promise<void> {
-    const plan = planModeId(active.modes ?? [])
-    if (mode === 'plan') {
-      if (!plan) throw new Error(`${this.options.label} has no plan mode`)
-      if (active.currentModeId === plan) return
-      await active.connection.agent.request(methods.agent.session.setMode, { sessionId: active.sessionId!, modeId: plan })
-      active.currentModeId = plan
-      return
+  /** Sets the session's model (and `thought_level` when advertised): a fixed option (preset), else the control the session offers. */
+  private async selectModel(active: AcpProcess, model: string): Promise<void> {
+    const { label, store, quirks } = this.options
+    const resolved = this.resolveListedModel(model)
+    const setModel = async (): Promise<unknown> => {
+      if (quirks.modelConfigId) {
+        if (!resolved.listed) throw new Error(`This ${label} model is unavailable for the signed-in account`)
+        return await active.connection.agent.request(methods.agent.session.setConfigOption, {
+          sessionId: active.sessionId!,
+          configId: quirks.modelConfigId,
+          value: resolved.modelId
+        })
+      }
+      if (resolved.modelId === AGENT_DEFAULT_MODEL) return undefined
+      const listed = store.models()
+      if (listed.length && !resolved.listed) throw new Error(`This ${label} model is unavailable for the signed-in account`)
+      const control = active.modelControl ?? { kind: 'none' }
+      if (control.kind === 'config') {
+        return await active.connection.agent.request(methods.agent.session.setConfigOption, {
+          sessionId: active.sessionId!,
+          configId: control.configId,
+          value: resolved.modelId
+        })
+      }
+      if (control.kind === 'set_model') {
+        await active.connection.agent.request('session/set_model', { sessionId: active.sessionId!, modelId: resolved.modelId })
+        return undefined
+      }
+      throw new Error(`${label} offers no model choice; use its default model`)
     }
-    if (plan && active.currentModeId === plan && active.defaultModeId && active.defaultModeId !== plan) {
-      await active.connection.agent.request(methods.agent.session.setMode, { sessionId: active.sessionId!, modeId: active.defaultModeId })
-      active.currentModeId = active.defaultModeId
+    const response = await setModel()
+    const responseOptions = (response as { configOptions?: unknown } | null)?.configOptions
+    if (Array.isArray(responseOptions) && responseOptions.length > 0) {
+      active.thoughtConfig = thoughtConfigOption({ configOptions: responseOptions })
+    }
+    active.turnSignal?.throwIfAborted()
+    const thought = active.thoughtConfig
+    if (!thought) return
+    const requested = resolved.effort && thought.values.includes(resolved.effort) ? resolved.effort : undefined
+    const fallback = !requested && resolved.listed?.defaultEffort &&
+      thought.values.includes(resolved.listed.defaultEffort) &&
+      thought.currentValue !== resolved.listed.defaultEffort
+      ? resolved.listed.defaultEffort
+      : undefined
+    const target = requested ?? fallback
+    if (!target) return
+    const thoughtResponse = await active.connection.agent.request(methods.agent.session.setConfigOption, {
+      sessionId: active.sessionId!,
+      configId: thought.configId,
+      value: target
+    })
+    const updatedOptions = (thoughtResponse as { configOptions?: unknown } | null)?.configOptions
+    if (Array.isArray(updatedOptions) && updatedOptions.length > 0) {
+      active.thoughtConfig = thoughtConfigOption({ configOptions: updatedOptions })
+    } else {
+      active.thoughtConfig = { ...thought, currentValue: target }
     }
   }
 
@@ -901,12 +1730,23 @@ export class AcpSessions {
     const { label, store, questions, quirks } = this.options
     input.signal?.throwIfAborted()
     this.interrupted.delete(input.threadId)
+    this.evictedForResume.delete(input.threadId)
     const historyKey = this.historyKey(input.history ?? '')
     const instanceId = input.instanceId ?? this.options.defaultInstanceId
     // A native session belongs to the instance that opened it; another instance starts fresh.
     const stored = store.saved(input.threadId)
     let saved = stored && (stored.instanceId ?? this.options.defaultInstanceId) === instanceId ? stored : undefined
     let active = this.sessions.get(input.threadId)
+    let claimedContinuation: AcpContinuation | undefined
+    let priorSubagentIds: string[] = []
+    if (input.continuation) {
+      const cont = active?.continuation
+      if (!active || active.connection.signal.aborted || !cont || cont.discarded || (input.continuationId && cont.id !== input.continuationId)) {
+        return ''
+      }
+      claimedContinuation = cont
+      priorSubagentIds = [...(active.backgroundTasks?.values() ?? [])].filter((task) => task.kind === 'subagent').map((task) => task.callId)
+    }
     const instructionsHash = input.orchestrationInstructions ? createHash('sha256').update(input.orchestrationInstructions).digest('hex').slice(0, 32) : undefined
     // A bot's session given other instructions is neither reused nor resumed (`AcpChatInput.bot`): a new one is opened.
     const opened = active ? active.instructionsHash : saved?.instructionsHash
@@ -915,14 +1755,16 @@ export class AcpSessions {
     const mcpToken = input.mcp?.token ?? null
     // A new relay catalogue reopens the session too: an agent reads its tool lists when the session opens.
     const relayKey = input.mcp?.relay ? `${input.mcp.relay.url}|${input.mcp.relay.revision}` : null
-    if (active && (botStale || active.connection.signal.aborted || active.generation !== this.options.launchGeneration() || active.cwd !== input.cwd || saved?.historyKey !== historyKey || (active.mcpToken ?? null) !== mcpToken || (active.relayKey ?? null) !== relayKey || (active.instanceId ?? this.options.defaultInstanceId) !== instanceId)) {
+    if (!claimedContinuation && active && (botStale || active.connection.signal.aborted || active.generation !== this.options.launchGeneration() || active.cwd !== input.cwd || saved?.historyKey !== historyKey || (active.mcpToken ?? null) !== mcpToken || (active.relayKey ?? null) !== relayKey || (active.instanceId ?? this.options.defaultInstanceId) !== instanceId)) {
+      this.clearBackgroundState(active)
+      this.failContinuation(active, new Error(`${label} session replaced`))
       this.close(active)
       this.sessions.delete(input.threadId)
       active = undefined
     }
     let freshProcess = !active
     if (!active) await this.options.beforeLaunch?.('turn')
-    active ??= this.launch('turn')
+    active ??= this.launch('turn', undefined, input.botAuthority ? true : undefined)
     let current = active
     const adopt = (next: AcpProcess) => {
       next.threadId = input.threadId
@@ -933,20 +1775,59 @@ export class AcpSessions {
       next.turnToolAwaiting = input.onToolAwaiting
       // Read per request, so a change applies from the next turn without restarting the agent.
       next.permissionMode = input.permissionMode ?? 'ask'
+      next.turnBot = input.botAuthority
+      next.botMcp = input.botAuthority ? input.mcp : undefined
+      next.botToolName = input.botAuthority ? (id) => openTools.get(id)?.name : undefined
+      next.botRefusals = undefined
+      next.delegated = Boolean(input.delegated)
+      this.disarmIdleClose(next)
       this.turning.add(next)
+      this.trimIdle()
       current = next
     }
     adopt(active)
     const abort = () => {
       questions.autoRejectPendingForThread(input.threadId)
+      this.failContinuation(current, new Error(`${label} was stopped`))
       // Closing also aborts setup RPCs; a lost startup abort must never dispatch a prompt.
       this.close(current)
     }
     input.signal?.addEventListener('abort', abort, { once: true })
     let text = ''
     let thinking = ''
+    // The blank line Mousse puts between prompts' replies is its own, not the agent's: a row it opens drops it.
+    const appendTextSeparator = (): void => {
+      if (!text) return
+      input.onTextSeparator?.(text.length, '\n\n')
+      text += '\n\n'
+    }
     let turnUsage: AcpTurnUsage | undefined
-    const openTools = new Map<string, { title: string; name?: string; rawInput?: unknown }>()
+    interface TrackedTool {
+      title: string
+      name?: string
+      rawInput?: unknown
+      /** A bot's use_tool call: the tool its arguments name, once they are in. */
+      useToolTarget?: string
+      startedAt: number
+      isDaemon: boolean
+      isInvokeSubagent: boolean
+      description: string
+      /** A command's whole command line, from whichever update brought it (`providerTaskCommand`). */
+      command?: string
+      /** Any call but a subagent, a command or a computer use call: its row shows its bounded arguments and result. */
+      plain: boolean
+      /** The row has its arguments. */
+      argsShown: boolean
+    }
+    interface LaunchedSubagent {
+      callId: string
+      description: string
+      startedAt: number
+      textResponses: number
+      sawTextInStep: boolean
+    }
+    const openTools = new Map<string, TrackedTool>()
+    const launchedSubagents = new Map<string, LaunchedSubagent>()
     let resumed = !freshProcess
     let steerTimer: ReturnType<typeof setInterval> | undefined
     let steerFailure: unknown
@@ -983,17 +1864,6 @@ export class AcpSessions {
       riding = undefined
       for (const entry of [...carried.splice(0), ...unconfirmed, ...pendingSteers.splice(0)]) if (entry.token) input.returnSteer?.(entry.text, entry.token)
     }
-    // The prompt in flight (xAI tags each one), and whether an earlier prompt of the turn may still send updates: one a
-    // steer cancelled whose own end never came within `PROMPT_COMPLETE_WAIT_MS`. Its late updates are not work on
-    // the prompt that carries the steers, so they never mark those read.
-    let promptInFlight: string | undefined
-    let earlierMayTrail = false
-    const ofPromptInFlight = (update: object): boolean => {
-      const meta = (update as { _meta?: unknown })._meta
-      const tagged = meta && typeof meta === 'object' ? (meta as { promptId?: unknown }).promptId : undefined
-      if (typeof tagged === 'string' && promptInFlight) return tagged === promptInFlight
-      return !earlierMayTrail
-    }
     const silenceMs = this.options.promptSilenceMs ?? PROMPT_SILENCE_MS
     let silenceTimer: ReturnType<typeof setTimeout> | undefined
     let silenceFailure: Error | undefined
@@ -1002,7 +1872,7 @@ export class AcpSessions {
       clearTimeout(silenceTimer)
       silenceTimer = undefined
       if (!prompting || !(silenceMs > 0) || (current.openRequests ?? 0) > 0) return
-      // Mousse's own tools (`ask_user`, approvals) ask the user through the thread's
+      // Mousse's own tools (`question_ask`, approvals) ask the user through the thread's
       // questions, not through the ACP connection, and may wait up to an hour: the agent is not
       // silent while one is open. The clock starts over (a full window) once the last one is answered.
       if (questions.listPendingForThread(input.threadId).length > 0) {
@@ -1032,13 +1902,25 @@ export class AcpSessions {
       const textContent = event.content && typeof event.content === 'object' && !Array.isArray(event.content) ? event.content as { type?: string; text?: string } : undefined
       // The agent works on the prompt that carries drained steers: they are read now, before what it writes.
       // An update that may be a cancelled prompt's late one does not count: the carrying prompt's reply reads them then.
-      if (prompting && event.sessionUpdate && PROMPT_WORK_UPDATES.has(event.sessionUpdate) && ofPromptInFlight(update)) {
+      if (prompting && event.sessionUpdate && PROMPT_WORK_UPDATES.has(event.sessionUpdate)) {
         worked = true
         readCarried()
       }
       if (event.sessionUpdate === 'agent_message_chunk' && textContent?.type === 'text') {
-        text += textContent.text ?? ''
-        input.onText(text)
+        const chunk = textContent.text ?? ''
+        if (chunk) for (const sub of launchedSubagents.values()) sub.sawTextInStep = true
+        if (chunk.length > 0) {
+          text += chunk
+          input.onText(text)
+        }
+      }
+      if (event.sessionUpdate === 'usage_update') {
+        for (const sub of launchedSubagents.values()) {
+          if (sub.sawTextInStep) {
+            sub.textResponses += 1
+            sub.sawTextInStep = false
+          }
+        }
       }
       // Agents such as Antigravity say what they are doing between tool calls as thoughts, not as message text.
       if (event.sessionUpdate === 'agent_thought_chunk' && textContent?.type === 'text' && textContent.text) {
@@ -1047,44 +1929,154 @@ export class AcpSessions {
       }
       if (event.sessionUpdate === 'tool_call' && event.toolCallId) {
         const subagent = isAcpSubagentTool(event.name)
-        const activity = subagent ? subagentActivity(event.rawInput, event.title) : undefined
-        const record = subagentToolName(event.name) ? (recordSubagentCall(event.name, event.rawInput, {}) ?? undefined) : undefined
-        const title = activity ? `${label} subagent: ${activity.description}` : event.title ?? event.name ?? `${label} tool`
-        openTools.set(event.toolCallId, { title, name: event.name, rawInput: event.rawInput })
+        const isInvokeSubagent = quirks.backgroundWork === true && event.name === 'invoke_subagent'
+        const isCommand = quirks.backgroundWork === true && event.name === 'run_command'
+        const activity = subagent
+          ? subagentActivity(event.rawInput, event.title, isInvokeSubagent && !input.bot)
+          : isCommand
+            ? commandActivity(event.rawInput, event.title)
+            : undefined
+        const record = recordSubagentCall(event.name, event.rawInput, {}) ?? undefined
+        // A start with a title only names a Mousse tool by it (`computer_use_request (mousse MCP Server)`): kept as that
+        // title, a form `mousseServerToolOf` reads, never made into another name.
+        const name = event.name ?? (event.title !== undefined && mousseServerToolOf(event.title)?.server === 'mousse' ? event.title : undefined)
+        // A computer use call (or a bot's use_tool, until its arguments say which tool it runs) never keeps the agent's
+        // own title: it may quote what the call types.
+        const useToolTarget = acpUseToolTarget(name, event.rawInput)
+        const cua = acpCuaFields(name, event.rawInput, useToolTarget)
+        const title = cua ? cua.title : subagent && activity?.kind === 'subagent' ? `${label} subagent: ${activity.description}` : event.title ?? event.name ?? `${label} tool`
+        const description = subagent && activity?.kind === 'subagent'
+          ? activity.description
+          : isCommand && activity?.kind === 'command'
+            ? activity.command
+            : title
+        // Any other call's row shows what it was called with (a search's query, a fetch's URL), as Claude's rows do.
+        const plain = !subagent && !isCommand && !subagentToolName(name, event.rawInput)
+        const args = plain && !cua ? acpArgs(event.rawInput) : undefined
+        openTools.set(event.toolCallId, {
+          title,
+          name,
+          rawInput: event.rawInput,
+          ...(useToolTarget ? { useToolTarget } : {}),
+          startedAt: Date.now(),
+          isDaemon: isCommand && isDaemonCommand(event.rawInput),
+          isInvokeSubagent,
+          description,
+          plain,
+          argsShown: args !== undefined
+        })
+        const startActivity = cua ? cua.activity : activity
         // A subagent call is never waited on by a held steer; any other call of an agent counts as foreground.
-        input.onTool?.({ phase: 'start', callId: event.toolCallId, title, toolName: event.name, ...(activity ? { activity } : {}), ...(record ? { record } : {}) })
+        input.onTool?.({
+          phase: 'start',
+          callId: event.toolCallId,
+          title,
+          toolName: name,
+          ...(useToolTarget ? { useToolTarget } : {}),
+          ...(startActivity ? { activity: startActivity } : {}),
+          ...(args ? { input: args } : {}),
+          ...(record ? { record } : {})
+        })
+      }
+      // A background command or subagent is named by its command line or role from whichever update brings them, its
+      // completion included: a call of this turn, a subagent it launched, or a task an earlier turn left running.
+      if (event.sessionUpdate === 'tool_call_update' && event.toolCallId && event.rawInput !== undefined) {
+        const tracked = openTools.get(event.toolCallId)
+        const launched = launchedSubagents.get(event.toolCallId)
+        if (tracked) {
+          const named = tracked.isInvokeSubagent || (quirks.backgroundWork === true && tracked.name === 'run_command')
+            ? backgroundTaskName(event.rawInput, tracked.isInvokeSubagent)
+            : ''
+          if (named) tracked.description = named
+          const command = tracked.isInvokeSubagent ? undefined : providerTaskCommand(commandLine(event.rawInput))
+          if (command) tracked.command = command
+        } else if (launched) {
+          const named = backgroundTaskName(event.rawInput, true)
+          if (named) launched.description = named
+        } else {
+          this.renameBackgroundTask(current, event)
+        }
       }
       // A running call's own progress (its output, a new status) is a tool event: it restarts the release window.
       if (event.sessionUpdate === 'tool_call_update' && event.toolCallId && openTools.has(event.toolCallId) && event.status !== 'completed' && event.status !== 'failed') {
         const tracked = openTools.get(event.toolCallId)!
-        if (event.rawInput !== undefined && tracked.rawInput === undefined) tracked.rawInput = event.rawInput
-        input.onTool?.({ phase: 'update', callId: event.toolCallId, title: tracked.title })
+        // A call opened with no arguments (or `{}`) gets them from its first update that has some.
+        if (event.rawInput !== undefined && acpArgs(tracked.rawInput) === undefined) tracked.rawInput = event.rawInput
+        // Arguments that arrive late say which tool a use_tool runs, and what a computer use call keeps of them.
+        tracked.useToolTarget ??= acpUseToolTarget(tracked.name, tracked.rawInput)
+        const cua = acpCuaFields(tracked.name, tracked.rawInput, tracked.useToolTarget)
+        if (cua) tracked.title = cua.title
+        // Any other call's row gets its late arguments once.
+        const lateArgs = !cua && tracked.plain && !tracked.argsShown ? acpArgs(tracked.rawInput) : undefined
+        if (lateArgs) tracked.argsShown = true
+        const updateActivity: ActivityPatch | undefined = cua?.activity ?? (lateArgs ? { input: lateArgs } : undefined)
+        input.onTool?.({
+          phase: 'update',
+          callId: event.toolCallId,
+          title: tracked.title,
+          ...(tracked.name ? { toolName: tracked.name } : {}),
+          ...(tracked.useToolTarget ? { useToolTarget: tracked.useToolTarget } : {}),
+          ...(updateActivity ? { activity: updateActivity } : {})
+        })
       }
       if (event.sessionUpdate === 'tool_call_update' && event.toolCallId && (event.status === 'completed' || event.status === 'failed')) {
         const tracked = openTools.get(event.toolCallId)
-        openTools.delete(event.toolCallId)
-        const toolName = tracked?.name ?? event.name
-        const rawInput = tracked?.rawInput ?? event.rawInput
-        const outputText = extractToolOutputText(event)
-        const record = subagentToolName(toolName)
-          ? (recordSubagentCall(toolName, rawInput, { text: outputText, isError: event.status === 'failed' }) ?? undefined)
-          : undefined
-        const served = toolName ? mousseServerToolOf(toolName) : undefined
-        const followUpOutput = !record && outputText && served?.server === 'mousse' && (served.tool === 'thread_send' || served.tool === 'thread_update')
-          ? { output: outputText }
-          : undefined
-        input.onTool?.({
-          phase: 'complete',
-          callId: event.toolCallId,
-          title: event.title ?? tracked?.title ?? `${label} tool`,
-          ...(toolName ? { toolName } : {}),
-          status: event.status as 'completed' | 'failed',
-          ...(record ? { record } : {}),
-          ...(followUpOutput ? { activity: followUpOutput } : {})
-        })
+        const bg = current.backgroundTasks?.get(event.toolCallId)
+        if (!tracked && bg) {
+          current.backgroundTasks?.delete(event.toolCallId)
+          this.reportBackgroundTasks(current)
+          const summary = extractToolSummary(event)
+          try {
+            this.liveHost?.taskEnded?.(input.threadId, {
+              toolUseId: bg.callId,
+              taskId: bg.callId,
+              status: event.status,
+              ...(summary ? { summary } : {}),
+              durationMs: Math.max(0, Date.now() - bg.startedAt)
+            })
+          } catch { /* best effort */ }
+        } else {
+          openTools.delete(event.toolCallId)
+          const isBackgroundLaunch = tracked?.isInvokeSubagent && event.status === 'completed' && !input.bot
+          if (tracked && isBackgroundLaunch) {
+            launchedSubagents.set(event.toolCallId, {
+              callId: event.toolCallId,
+              description: tracked.description,
+              startedAt: tracked.startedAt,
+              textResponses: 0,
+              sawTextInStep: false
+            })
+          }
+          const toolName = tracked?.name ?? event.name
+          const rawInput = tracked?.rawInput ?? event.rawInput
+          const outputText = extractToolOutputText(event)
+          const record = recordSubagentCall(toolName, rawInput, { text: outputText, isError: event.status === 'failed' }) ?? undefined
+          // Any other call's row keeps its result text (bounded where the row is kept), as Claude's rows do: a web
+          // search's row lists the sites it found from it.
+          const resultOutput = !record && outputText && (tracked?.plain ?? true) ? { output: outputText } : undefined
+          // A computer use call (directly or through a bot's use_tool) keeps only its allowlisted arguments and a bounded
+          // outcome: computer_use_request's outcome line, a fixed label for a failure, never the text it returned.
+          const cuaName = toolName ?? (event.title !== undefined && mousseServerToolOf(event.title)?.server === 'mousse' ? event.title : undefined)
+          const useToolTarget = tracked?.useToolTarget ?? acpUseToolTarget(cuaName, rawInput)
+          const cua = record ? undefined : acpCuaFields(cuaName, rawInput, useToolTarget, { output: outputText, failed: event.status === 'failed' })
+          input.onTool?.({
+            phase: 'complete',
+            callId: event.toolCallId,
+            title: cua ? cua.title : (event.title ?? tracked?.title ?? `${label} tool`),
+            ...(cuaName ? { toolName: cuaName } : {}),
+            ...(useToolTarget ? { useToolTarget } : {}),
+            status: isBackgroundLaunch ? 'background' : event.status,
+            ...(record ? { record } : {}),
+            ...(cua ? (cua.activity ? { activity: cua.activity } : {}) : resultOutput ? { activity: resultOutput } : {})
+          })
+        }
       }
       if (event.sessionUpdate === 'config_option_update' && event.configOptions) {
-        const updated = quirks.modelConfigId ? modelOptions({ configOptions: event.configOptions }) : agentModels({ configOptions: event.configOptions }).models
+        current.thoughtConfig = thoughtConfigOption({ configOptions: event.configOptions })
+        const raw = quirks.modelConfigId
+          ? modelOptions({ configOptions: event.configOptions })
+          : agentModels({ configOptions: event.configOptions }).models
+        const updated = mergeModelOptions(store.models(), raw, event.configOptions)
         if (updated.length) store.setModels(updated)
       }
       if (event.sessionUpdate === 'current_mode_update' && typeof event.currentModeId === 'string') current.currentModeId = event.currentModeId
@@ -1128,7 +2120,7 @@ export class AcpSessions {
                 saved = undefined
                 this.options.notice?.(input.threadId, `${label} did not reopen this chat's session in time, so the chat history was handed to a new session.`)
                 await this.options.beforeLaunch?.('turn')
-                adopt(this.launch('turn'))
+                adopt(this.launch('turn', undefined, input.botAuthority ? true : undefined))
                 freshProcess = true
                 continue
               }
@@ -1152,23 +2144,36 @@ export class AcpSessions {
         const instructions = current.instructionsHash ? { instructionsHash: current.instructionsHash } : {}
         store.setSaved(input.threadId, { sessionId: current.sessionId!, cwd: input.cwd, instanceId, ...instructions })
         if (quirks.modelConfigId) {
-          const models = modelOptions((session ?? {}) as Pick<NewSessionResponse, 'configOptions'>)
+          const models = modelOptions((session ?? {}) as Pick<NewSessionResponse, 'configOptions'> & Record<string, unknown>)
           if (models.length) store.setModels(models)
+          current.thoughtConfig = thoughtConfigOption(session)
         } else {
           this.observeSession(current, session ?? {}, known)
           store.setSaved(input.threadId, {
             sessionId: current.sessionId!, cwd: input.cwd, instanceId, ...instructions,
-            setup: { ...(current.modelControl ? { modelControl: current.modelControl } : {}), modes: current.modes ?? [], ...(current.defaultModeId ? { defaultModeId: current.defaultModeId } : {}) }
+            setup: {
+              ...(current.modelControl ? { modelControl: current.modelControl } : {}),
+              ...(current.thoughtConfig ? { thoughtConfig: current.thoughtConfig } : {}),
+              modes: current.modes ?? [],
+              ...(current.defaultModeId ? { defaultModeId: current.defaultModeId } : {})
+            }
           })
         }
         this.sessions.set(input.threadId, current)
       }
       active = current
-      active.onUpdate = onUpdate
+      active.onUpdate = claimedContinuation
+        ? (update) => {
+            onUpdate(update)
+            if (claimedContinuation && !claimedContinuation.settled) this.trackContinuationUpdate(active!, claimedContinuation, update)
+          }
+        : onUpdate
       if (!active.sessionId) throw new Error(`${label} session was not created`)
       input.onSession?.(active.sessionId)
-      await this.selectModel(active, input.model)
-      if (!quirks.modelConfigId) await this.selectMode(active, input.mode)
+      if (!claimedContinuation) {
+        await this.selectModel(active, input.model)
+        if (!quirks.modelConfigId) await this.leaveAgentPlanMode(active)
+      }
       input.signal?.throwIfAborted()
       const imageBlocks = (input.images ?? []).map((image) => {
         const block = acpImageBlock(image)
@@ -1197,6 +2202,11 @@ export class AcpSessions {
       const cut = (): void => {
         cancelSent = true
         questions.autoRejectPendingForThread(input.threadId)
+        if (claimedContinuation && !claimedContinuation.settled) {
+          void turnProcess.connection.agent.notify(methods.agent.session.cancel, { sessionId: turnProcess.sessionId! }).catch(() => undefined)
+          this.settleContinuation(claimedContinuation)
+          return
+        }
         // The same cancel and deadline as a stop: an agent that does not stop for the steer is
         // ended, and the turn fails rather than replaying a request whose outcome is unknown.
         void interruptWithDeadline({
@@ -1228,6 +2238,7 @@ export class AcpSessions {
         // A stop's cancel ends both prompts: it waits for the second one too.
         const running = turnProcess.prompting
         turnProcess.prompting = Promise.all([running, reply.then(() => undefined, () => undefined)]).then(() => undefined)
+        if (claimedContinuation && !claimedContinuation.settled) this.settleContinuation(claimedContinuation)
         reply.catch((error: unknown) => {
           // Only an error answer while the first prompt still runs is a refusal; a closed connection ends the turn anyway.
           const code = error && typeof error === 'object' ? (error as { code?: unknown }).code : undefined
@@ -1293,11 +2304,55 @@ export class AcpSessions {
       let attachments = imageBlocks
       // A native steer's prompt the agent took in: the loop waits on it next, and sends nothing.
       let adopted: Promise<unknown> | undefined
-      for (;;) {
+      let botFollowUps = 0
+      let runPromptLoop = true
+      if (claimedContinuation) {
+        claimedContinuation.claimed = true
+        prompting = true
+        promptSent = true
+        input.onProviderTurn?.()
+        active.activity = watchSilence
+        watchSilence()
+        for (const buffered of claimedContinuation.buffer.splice(0)) onUpdate(buffered.update)
+        this.wakeAttachWaiters(claimedContinuation)
+        // Re-check settle conditions in case a request or buffered update arrived before attach.
+        this.maybeRearmContinuation(active)
+        await claimedContinuation.done
+        if (active.continuation === claimedContinuation) active.continuation = undefined
+        if (riding) {
+          readCarried()
+          const taken = riding
+          riding = undefined
+          carried.push(...taken.steers.splice(0))
+          adopted = taken.reply
+          active.prompting ??= adopted.then(() => undefined, () => undefined)
+          input.onProviderTurn?.()
+          appendTextSeparator()
+          watchSilence()
+        } else {
+          prompting = false
+          watchSilence()
+          input.signal?.throwIfAborted()
+          if (steerFailure) throw steerFailure
+          input.onBoundary?.()
+          collectSteer()
+          if (steerFailure) throw steerFailure
+          if (pendingSteers.length) {
+            const steers = pendingSteers.splice(0)
+            carried.push(...steers)
+            blocks = [steers.map((entry) => entry.text).join('\n')]
+            commandTurn = false
+            attachments = steerImageBlocks(steers)
+            appendTextSeparator()
+          } else {
+            runPromptLoop = false
+          }
+        }
+      }
+      if (runPromptLoop) for (;;) {
         input.signal?.throwIfAborted()
         if (steerFailure) throw steerFailure
         let reply: Promise<unknown>
-        let promptId: string | undefined
         if (adopted) {
           reply = adopted
           adopted = undefined
@@ -1325,23 +2380,15 @@ export class AcpSessions {
             const { historyKey: _stale, ...rest } = accepted
             store.setSaved(input.threadId, rest)
           }
-          // xAI: the prompt is tagged, and ends at its reply or its `prompt_complete`, whichever is first.
-          promptId = quirks.xaiExtensions ? randomUUID() : undefined
-          promptInFlight = promptId
           promptSent = true
           reply = active.connection.agent.request(methods.agent.session.prompt, { sessionId: active.sessionId,
-            prompt: [...blocks.map((block) => ({ type: 'text' as const, text: block })), ...attachments], ...(promptId ? { _meta: { promptId } } : {}) })
+            prompt: [...blocks.map((block) => ({ type: 'text' as const, text: block })), ...attachments] })
         }
-        const completion = promptId ? this.completionOf(active, promptId) : undefined
-        const request: Promise<unknown> = completion ? Promise.race([reply, completion.done]) : reply
-        if (completion) reply.catch(() => undefined)
+        const request: Promise<unknown> = reply
         active.prompting ??= request.then(() => undefined, () => undefined)
         let outcome: unknown
         try {
           outcome = await request
-        } catch (error) {
-          completion?.dispose()
-          throw error
         } finally {
           // A steer's prompt that rides on is still the work a stop waits for.
           active.prompting = riding?.reply.then(() => undefined, () => undefined)
@@ -1361,9 +2408,8 @@ export class AcpSessions {
           carried.push(...taken.steers.splice(0))
           adopted = taken.reply
           active.prompting ??= adopted.then(() => undefined, () => undefined)
-          completion?.dispose()
           input.onProviderTurn?.()
-          if (text) text += '\n\n'
+          appendTextSeparator()
           watchSilence()
           continue
         }
@@ -1371,27 +2417,16 @@ export class AcpSessions {
         // The agent answered the prompt: it has the steers it carried, whatever it says of how it ended.
         readCarried()
         watchSilence()
-        if (completion) {
-          // A steer's cancel: the next prompt waits (briefly) for the cancelled task to report its end.
-          if (cancelSent) {
-            let timer: ReturnType<typeof setTimeout> | undefined
-            const ended = await Promise.race([completion.done.then(() => true), new Promise<boolean>((resolve) => { timer = setTimeout(() => resolve(false), PROMPT_COMPLETE_WAIT_MS) })])
-            clearTimeout(timer)
-            // Its end did not come: it may still send updates while the next prompt runs.
-            if (!ended) earlierMayTrail = true
-          }
-          completion.dispose()
-          // However the prompt ended, a refusal or an error is never a finished turn.
-          const failure = cancelSent || input.signal?.aborted ? undefined : xaiStopFailure(label, outcome)
-          if (failure) throw failure
-        }
         if (!cancelSent && !active.cancelRequested && !input.signal?.aborted) {
-          // The agent's own word on how the prompt ended (its reply, or xAI's `prompt_complete`): a
+          // The agent's own word on how the prompt ended (its reply): a
           // refusal or a limit is never a clean success, and a cancel Mousse did not ask for is an
           // interruption.
           const ended = promptStopOutcome(label, outcome)
           if (ended === 'cancelled') throw agentCancelledError(label)
           if (ended) throw ended
+          // agy ends a prompt normally whose reply is its quota notice: the turn failed, and the run pauses.
+          const quota = this.options.usageLimitProvider ? acpQuotaReply(text, this.options.usageLimitProvider) : undefined
+          if (quota) throw quota
         }
         input.signal?.throwIfAborted()
         if (steerFailure) throw steerFailure
@@ -1400,15 +2435,82 @@ export class AcpSessions {
         input.onBoundary?.()
         collectSteer()
         if (steerFailure) throw steerFailure
-        if (!pendingSteers.length) break
+        if (!pendingSteers.length) {
+          // A bot's turn whose authority refused something: the agent is told and goes on (it may have stopped there).
+          const refusals = active.turnBot ? active.botRefusals?.splice(0) ?? [] : []
+          if (!refusals.length || botFollowUps >= BOT_REFUSAL_FOLLOW_UPS) break
+          botFollowUps += 1
+          blocks = [botRefusalFollowUp(refusals)]
+          commandTurn = false
+          attachments = []
+          appendTextSeparator()
+          continue
+        }
         const steers = pendingSteers.splice(0)
         carried.push(...steers)
         blocks = [steers.map((entry) => entry.text).join('\n')]
         commandTurn = false
         attachments = steerImageBlocks(steers)
-        if (text) text += '\n\n'
+        appendTextSeparator()
       }
-      for (const [callId, tracked] of openTools) input.onTool?.({ phase: 'complete', callId, title: tracked.title, ...(tracked.name ? { toolName: tracked.name } : {}), status: 'unfinished' })
+      for (const sub of launchedSubagents.values()) {
+        if (sub.sawTextInStep) {
+          sub.textResponses += 1
+          sub.sawTextInStep = false
+        }
+      }
+      for (const [callId, tracked] of openTools) {
+        if (quirks.backgroundWork && !input.bot && tracked.name === 'run_command') {
+          input.onTool?.({ phase: 'complete', callId, title: tracked.title, toolName: tracked.name, status: 'background' })
+          active.mayWake = true
+          if (!tracked.isDaemon) {
+            const command = tracked.command ?? providerTaskCommand(commandLine(tracked.rawInput))
+            ;(active.backgroundTasks ??= new Map()).set(callId, { callId, kind: 'command', description: tracked.description, ...(command ? { command } : {}), startedAt: tracked.startedAt })
+          }
+        } else {
+          input.onTool?.({
+            phase: 'complete',
+            callId,
+            title: tracked.title,
+            ...(tracked.name ? { toolName: tracked.name } : {}),
+            ...(tracked.useToolTarget ? { useToolTarget: tracked.useToolTarget } : {}),
+            status: 'unfinished'
+          })
+        }
+      }
+      if (quirks.backgroundWork && !input.bot) {
+        for (const sub of launchedSubagents.values()) {
+          active.mayWake = true
+          if (sub.textResponses >= 2) {
+            try {
+              this.liveHost?.taskEnded?.(input.threadId, {
+                toolUseId: sub.callId,
+                taskId: sub.callId,
+                status: 'completed',
+                durationMs: Math.max(0, Date.now() - sub.startedAt)
+              })
+            } catch { /* best effort */ }
+          } else {
+            ;(active.backgroundTasks ??= new Map()).set(sub.callId, { callId: sub.callId, kind: 'subagent', description: sub.description, startedAt: sub.startedAt })
+          }
+        }
+        if (claimedContinuation) {
+          for (const callId of priorSubagentIds) {
+            const task = active.backgroundTasks?.get(callId)
+            if (!task) continue
+            active.backgroundTasks!.delete(callId)
+            try {
+              this.liveHost?.taskEnded?.(input.threadId, {
+                toolUseId: task.callId,
+                taskId: task.callId,
+                status: 'completed',
+                durationMs: Math.max(0, Date.now() - task.startedAt)
+              })
+            } catch { /* best effort */ }
+          }
+        }
+        this.syncBackgroundWork(active)
+      }
       if (turnUsage) input.onUsage?.(turnUsage)
       return text
     } catch (error) {
@@ -1424,6 +2526,8 @@ export class AcpSessions {
         this.interrupted.set(input.threadId, sessionId)
       // Drained steers no prompt delivered go back; they run as the follow-up.
       handBack()
+      this.clearBackgroundState(current)
+      this.failContinuation(current, error instanceof Error ? error : new Error(String(error)))
       this.close(current)
       this.sessions.delete(input.threadId)
       if (steerFailure) throw steerFailure
@@ -1435,101 +2539,169 @@ export class AcpSessions {
       current.activity = undefined
       if (steerTimer) clearInterval(steerTimer)
       input.signal?.removeEventListener('abort', abort)
-      current.onUpdate = (update) => noteCommands(current, update)
+      current.onUpdate = (update, sessionId) => this.handleRestingUpdate(current, update, sessionId)
       current.turnSignal = undefined
       current.turnPrompter = undefined
       current.turnToolAwaiting = undefined
       current.permissionMode = undefined
+      current.turnBot = undefined
+      current.botMcp = undefined
+      current.botToolName = undefined
+      current.botRefusals = undefined
       this.turning.delete(current)
+      // A bot's native command or helper may outlive its tool call. End the process tree with the turn.
+      if (input.botAuthority) this.close(current)
+      else this.armIdleClose(current)
     }
   }
 
   /**
-   * One request with no tools (`DriverRuntime.oneShot`): a chat title, a pull request draft or a commit message. A
-   * fresh agent process and session of its own in `cwd` (an empty folder the caller made for it), with no MCP
-   * server and no client file system; the system text and the prompt go as one prompt. Every permission or file
-   * request is refused, and any tool call the agent reports ends the request as refused. The answer is the agent's
-   * text. One attempt, never saved or resumed; `signal` stops it, and the process ends afterwards.
+   * One request with no tools (`acpOneShot`): a chat title, a pull request draft or a commit message. A
+   * fresh agent process and session of its own in `cwd` (an empty folder the caller made for it), where the process
+   * also starts, with no MCP server and no client file system, in the agent's `default` mode when it has one. The
+   * prompt is {@link ONE_SHOT_INSTRUCTION}, the system text and the prompt. Every permission, file, terminal or
+   * unknown request and every question is refused, and so is any tool call the agent reports; each ends the request
+   * as `one_shot_tool_refused`. The answer is the agent's text, ended past {@link ONE_SHOT_OUTPUT_CAP} characters or
+   * {@link ONE_SHOT_DEADLINE_MS}. One attempt, never saved or resumed; `signal` stops it. The process tree is ended
+   * while the refusals still listen, so a tool it reports while it ends refuses the answer too, and is waited for up
+   * to {@link ONE_SHOT_REAP_MS}: one still running then fails the request. A quota notice sent as the answer, or reported
+   * as the agent's error, fails it as a usage limit.
    */
-  async oneShot(input: { cwd: string; model: string; system: string; prompt: string; signal: AbortSignal; onActivity(): void }): Promise<string> {
+  async oneShot(input: OneShotInput): Promise<string> {
     const { label, quirks } = this.options
     input.signal.throwIfAborted()
-    // xAI's tagged prompts end on a notice this request does not wait for.
-    if (quirks.xaiExtensions) throw harnessAppError({ code: 'unsupported', message: `${label} cannot run a single request.` })
     await this.options.beforeLaunch?.('one_shot')
     input.signal.throwIfAborted()
-    const active = this.launch('one_shot')
+    const active = this.launch('one_shot', undefined, undefined, input.cwd)
     active.cwd = input.cwd
-    let refused: Error | undefined
-    active.refuseTools = (what) => {
-      refused ??= harnessAppError({ code: 'policy_unenforceable', message: `${label} tried to use a tool (${what}) in a request that runs none, so Mousse stopped it.` })
+    let failed: Error | undefined
+    const fail = (error: Error) => {
+      failed ??= error
       closeAcpConnection(active)
+    }
+    // Set before `initialize`: whatever the agent asks for from its start is refused.
+    active.refuseTools = (what) => fail(harnessAppError({ code: 'one_shot_tool_refused', message: `${label} tried to use a tool (${what}) in a request that runs none, so Mousse stopped it.` }))
+    const deadlineMs = input.deadlineMs ?? ONE_SHOT_DEADLINE_MS
+    const deadline = setTimeout(() => fail(harnessAppError({ code: 'timeout', message: `${label} did not answer within ${Math.round(deadlineMs / 1000)} seconds.` })), deadlineMs)
+    deadline.unref?.()
+    const cap = input.outputCap ?? ONE_SHOT_OUTPUT_CAP
+    let text = ''
+    let prompting = false
+    // From the start too: a tool call before any prompt is refused like one during it.
+    active.onUpdate = (update) => {
+      if (!update || typeof update !== 'object' || failed) return
+      const event = update as { sessionUpdate?: string; content?: { type?: string; text?: string }; title?: string; name?: string }
+      // A tool is refused before anything else runs, a slow activity callback included.
+      if (event.sessionUpdate === 'tool_call' || event.sessionUpdate === 'tool_call_update') {
+        active.refuseTools?.(event.title ?? event.name ?? 'a tool')
+        return
+      }
+      if (!prompting) return
+      input.onActivity()
+      if (event.sessionUpdate === 'agent_message_chunk' && event.content?.type === 'text') {
+        text += event.content.text ?? ''
+        if (event.content.text) input.onText?.(event.content.text)
+        if (text.length > cap) fail(harnessAppError({ code: 'protocol', message: `${label} wrote more than ${cap.toLocaleString('en-US')} characters, so Mousse stopped it.` }))
+      }
     }
     const abort = () => closeAcpConnection(active)
     input.signal.addEventListener('abort', abort, { once: true })
-    let text = ''
     try {
       await this.initialize(active)
       input.signal.throwIfAborted()
       input.onActivity()
       const session = await active.connection.agent.request(methods.agent.session.new, { cwd: input.cwd, mcpServers: [] })
       active.sessionId = session.sessionId
+      input.onSession?.(session.sessionId)
       input.signal.throwIfAborted()
       input.onActivity()
       // The session's model control, read without recording anything: this session is not the profile's.
+      active.thoughtConfig = thoughtConfigOption(session)
       if (!quirks.modelConfigId) active.modelControl = agentModels(session, active.info?.meta).control
       await this.selectModel(active, input.model)
       input.signal.throwIfAborted()
-      active.onUpdate = (update) => {
-        if (!update || typeof update !== 'object' || refused) return
-        const event = update as { sessionUpdate?: string; content?: { type?: string; text?: string }; title?: string; name?: string }
-        // A tool is refused before anything else runs, a slow activity callback included.
-        if (event.sessionUpdate === 'tool_call' || event.sessionUpdate === 'tool_call_update') {
-          active.refuseTools?.(event.title ?? event.name ?? 'a tool')
-          return
-        }
-        input.onActivity()
-        if (event.sessionUpdate === 'agent_message_chunk' && event.content?.type === 'text') text += event.content.text ?? ''
+      // The agent's `default` mode, where one is listed: it asks before it edits, and every ask is refused.
+      const modes = agentModes(session)
+      if (modes.current !== ONE_SHOT_MODE && modes.modes.some((mode) => mode.id === ONE_SHOT_MODE)) {
+        await active.connection.agent.request(methods.agent.session.setMode, { sessionId: active.sessionId, modeId: ONE_SHOT_MODE })
+        input.signal.throwIfAborted()
       }
-      const prompt = [input.system, input.prompt].filter((part) => part.trim()).join('\n\n')
-      const outcome = await active.connection.agent.request(methods.agent.session.prompt, { sessionId: active.sessionId, prompt: [{ type: 'text', text: prompt }] })
+      if (failed) throw failed
+      const prompt = [ONE_SHOT_INSTRUCTION, input.system, input.prompt].filter((part) => part.trim()).join('\n\n')
+      const promptCaps = active.info?.agentCapabilities.promptCapabilities as { image?: unknown } | undefined
+      const imageBlocks = promptCaps?.image === false ? [] : (input.images ?? []).flatMap((image) => acpImageBlock(image) ?? [])
+      input.beforePrompt?.()
+      prompting = true
+      const outcome: unknown = await active.connection.agent.request(methods.agent.session.prompt, { sessionId: active.sessionId, prompt: [{ type: 'text', text: prompt }, ...imageBlocks] })
       // What the agent wrote just before it answered is still on its way (see `chat`).
       await new Promise<void>((resolve) => setImmediate(resolve))
-      if (refused) throw refused
+      if (failed) throw failed
       input.signal.throwIfAborted()
       const ended = promptStopOutcome(label, outcome)
       if (ended === 'cancelled') throw agentCancelledError(label)
       if (ended) throw ended
+      // A quota notice sent as the answer ("Individual quota reached. … Resets in 3h45m30s.", as agy writes it) is never
+      // a title, whichever agent sent it: the model's limit, until the reset it names.
+      const quota = oneShotQuota(acpQuotaReply(text, this.options.usageLimitProvider), label)
+      if (quota) throw quota
       return text
     } catch (error) {
-      if (refused) throw refused
+      if (failed) throw failed
       if (input.signal.aborted) throw error
-      throw this.authRequiredError(active, error) ?? acpAgentError(error) ?? error
+      if (input.signInUnverified && isAuthRequired(error)) throw harnessAppError({ code: 'signed_out', message: `${label} answered that this request is not signed in.` })
+      // The agent asked for a sign-in: the entry is marked signed out, and the request fails as one.
+      const signIn = this.authRequiredError(active, error)
+      if (signIn) throw harnessAppError({ code: 'signed_out', message: signIn.message })
+      // A quota the agent reports as its error (`RESOURCE_EXHAUSTED (code 429): Individual quota reached…`) is a usage limit.
+      throw acpAgentError(error, this.options.usageLimitProvider) ?? error
     } finally {
-      // `refuseTools` stays: a request that arrives while the process ends is refused too.
+      clearTimeout(deadline)
       input.signal.removeEventListener('abort', abort)
+      // The tree ends first, while the connection still listens: `refuseTools` and `onUpdate` stay until it has gone,
+      // so a tool reported or requested while it ends still refuses the answer.
+      if (active.child.exitCode === null && active.child.signalCode === null) active.child.kill()
+      let gone: unknown
+      try {
+        await reaped(active)
+      } catch (error) {
+        gone = error
+        closeAcpConnection(active)
+      }
       active.onUpdate = undefined
-      this.close(active)
+      // A refusal seen while the process ended outranks the answer, and a process that did not end (`ONE_SHOT_REAP_MS`).
+      if (failed) throw failed
+      if (gone) throw gone
     }
   }
 
-  /** Whether any agent process runs a turn now. */
+  /** Whether any agent process runs a turn or holds active background work now. */
   busy(): boolean {
-    return this.turning.size > 0
+    if (this.turning.size > 0) return true
+    for (const active of this.sessions.values()) {
+      if (this.hasBackgroundWork(active) || (active.continuation && !active.continuation.discarded)) return true
+    }
+    return false
   }
 
-  /** Idle agent processes close now; a busy one is replaced on that thread's next turn. */
+  /** Idle agent processes close now; a busy one (or one with background work) is replaced on that thread's next turn. */
   closeIdle(): void {
     for (const [threadId, active] of this.sessions) {
-      if (this.turning.has(active)) continue
+      if (!this.isIdle(active)) continue
+      this.disarmIdleClose(active)
       this.close(active)
       this.sessions.delete(threadId)
     }
   }
 
   closeAll(): void {
-    for (const active of this.processes) closeAcpConnection(active)
+    for (const active of this.processes) {
+      this.disarmIdleClose(active)
+      this.clearBackgroundState(active)
+      this.failContinuation(active, new Error(`${this.options.label} provider closed`))
+      closeAcpConnection(active)
+    }
     this.sessions.clear()
+    this.evictedForResume.clear()
   }
 
   stop(): void {

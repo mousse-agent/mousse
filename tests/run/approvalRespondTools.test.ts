@@ -101,12 +101,12 @@ describe('approval_respond (SPEC §15.1)', () => {
       expect(host.answerApproval).not.toHaveBeenCalled()
     })
 
-    it('a plain question for the user: only the user answers it', async () => {
-      const { call, denied, host } = await world()
-      const error = await denied(call({ threadId: 'target', requestId: 'req-question', answers: { permission: 'allow' } }))
-      expect(error).toMatchObject({ code: 'mousse_scope_denied' })
-      expect(error!.message).toMatch(/not an approval; only the user answers it/)
-      expect(host.answerApproval).not.toHaveBeenCalled()
+    it('a plain question of another thread is passed to the host, and its answer is told as answered', async () => {
+      const { call, result, state, host } = await world()
+      state.outcome = { ok: true, answered: 'question', replayed: false }
+      expect(await result(call({ threadId: 'target', requestId: 'req-question', answers: { permission: 'Use the staging database' } })))
+        .toEqual({ ok: true, answered: 'question', threadId: 'target', requestId: 'req-question' })
+      expect(host.answerApproval).toHaveBeenCalledWith('target', 'req-question', { permission: 'Use the staging database' }, expect.anything())
     })
 
     it('"always for this thread", by its option or by its well-known id, before the settlement is asked', async () => {
@@ -124,12 +124,6 @@ describe('approval_respond (SPEC §15.1)', () => {
       expect((await call({ ...ANSWER, answers: { permission: 'reject' } })).isError).toBeUndefined()
     })
 
-    it('a request nobody asked is a value, not an error', async () => {
-      const { call, result, host } = await world()
-      expect(await result(call({ ...ANSWER, requestId: 'nope' }))).toMatchObject({ ok: false, reason: 'unknown' })
-      expect(host.answerApproval).not.toHaveBeenCalled()
-    })
-
     it.each([
       [{ threadId: 'target', requestId: 'req-1' }, /answers must be an object/],
       [{ ...ANSWER, answers: 'allow' }, /answers must be an object/],
@@ -138,7 +132,8 @@ describe('approval_respond (SPEC §15.1)', () => {
       [{ ...ANSWER, answers: { permission: 7 } }, /answers.permission must be an option id/],
       [{ ...ANSWER, answers: { permission: ['allow', 3] } }, /answers.permission must be an option id/],
       [{ ...ANSWER, answers: { permission: 'x'.repeat(501) } }, /at most 500 characters/],
-      [{ ...ANSWER, requestId: ' ' }, /requestId must be a non-empty string/]
+      // `request_answer` reads the kind from the id: a call without one is refused before any kind is picked.
+      [{ ...ANSWER, requestId: ' ' }, /needs the requestId of the request it answers/]
     ])('invalid input %#: a tool error and no settlement', async (args, message) => {
       const { call, host } = await world()
       const result = await call(args)
@@ -198,7 +193,7 @@ describe('approval_respond (SPEC §15.1)', () => {
       expect(await result(call())).toMatchObject({ ok: false, reason: 'unknown' })
     })
 
-    it.each<ApprovalRefusal>(['own_request', 'person_only', 'person_turn', 'not_parent', 'approvals_disabled', 'mode_forbids', 'agent_no_standing_grant', 'bridge_no_standing_grant', 'device_mode_forbids'])(
+    it.each<ApprovalRefusal>(['own_request', 'person_only', 'mode_forbids', 'agent_no_standing_grant', 'bridge_no_standing_grant', 'device_mode_forbids'])(
       'a refusal by the rule (%s) is an error result that says why and leaves the request for the user',
       async (code) => {
         const { call, state, ledger } = await world()
@@ -208,7 +203,7 @@ describe('approval_respond (SPEC §15.1)', () => {
         expect(refusalOf(outcome)).toMatchObject({
           message: describeApprovalRefusal(code),
           details: { ok: false, reason: code, threadId: 'target', requestId: 'req-1' },
-          refused: { code: 'not_granted', retry: code === 'approvals_disabled' ? 'after_change' : 'never' }
+          refused: { code: 'not_granted', retry: 'never' }
         })
         expect(ledger.failed).toHaveBeenCalledTimes(1)
       }

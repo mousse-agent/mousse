@@ -21,6 +21,8 @@ export interface WatchedBrowserFrame {
   at: number
   /** The picture's number (rising): input made on it names it, so it lands on what the person saw. */
   id?: number
+  /** The tab and navigation pictured in this frame. */
+  pageKey?: string
 }
 
 /** A page's open alert, confirm, prompt or leave-page question; its words are the page's own. */
@@ -118,6 +120,22 @@ export type WatchedBrowserHoldRequest =
 
 export type WatchedBrowserHoldEnd = 'expired' | 'taken' | 'closed' | 'tab-closed'
 
+/** One tab of the browser as a view lists it: its id (for the person's Show and Close), address and title. */
+export interface WatchedBrowserTab {
+  id: string
+  url: string
+  title: string
+}
+
+/** The person's tab operations in a view: show one, open a new one (theirs, taken over), close one. */
+export type WatchedBrowserTabRequest =
+  | { op: 'show'; tabId: string }
+  | { op: 'new'; url?: string; platform?: 'mac' | 'other' }
+  | { op: 'close'; tabId: string }
+
+/** The most tabs a view is told of; a browser with more lists its first ones. */
+export const MAX_WATCHED_BROWSER_TABS = 64
+
 /** What one view is told of the browser: whether it is open, who holds it, and the followed tab. */
 export interface WatchedBrowserView {
   /** Whether the browser is open now. A closed one keeps its last picture. */
@@ -125,7 +143,11 @@ export interface WatchedBrowserView {
   /** Who uses it: its agent, or the person after Take over. */
   control: 'bot' | 'owner'
   /** The tab the views follow: the tab the person took while they hold the browser, else the one its user follows. */
-  tab?: { url: string; title: string }
+  tab?: { url: string; title: string; pageKey?: string }
+  /** The followed tab's id, among `tabs`. */
+  tabId?: string
+  /** Every open tab, in the order they opened, while the browser lists them (a bot's). */
+  tabs?: WatchedBrowserTab[]
   /** The latest picture, when asked for (`frame: true`), or the last one once it closed. */
   frame?: WatchedBrowserFrame
   /** Where the agent acted last, while it is recent: drawn over the picture, never in the page. */
@@ -162,7 +184,7 @@ export interface WatchedBrowserView {
 export interface WatchedBrowserUpdate {
   watchId: string
   /** A new picture (`sharp`: taken at full quality once the page was still; `id`: its number, for input on it). */
-  frame?: { data: string; mimeType: 'image/jpeg'; width: number; height: number; at: number; sharp?: boolean; id?: number }
+  frame?: { data: string; mimeType: 'image/jpeg'; width: number; height: number; at: number; sharp?: boolean; id?: number; pageKey?: string }
   /** Who holds the browser now, as this view sees it (sent when it changes). */
   control?: 'bot' | 'owner'
   holder?: WatchedBrowserHolder
@@ -174,7 +196,11 @@ export interface WatchedBrowserUpdate {
   chooser?: WatchedBrowserChooser | null
   /** The page's size in CSS pixels, when it changed (and with the first picture). */
   viewport?: { width: number; height: number }
-  tab?: { url: string; title: string }
+  tab?: { url: string; title: string; pageKey?: string }
+  /** The followed tab's id, when it changed. */
+  tabId?: string
+  /** Every open tab, when the list changed (a tab opened, closed, or one's address or title changed). */
+  tabs?: WatchedBrowserTab[]
   /** Where the agent acts; null clears it. */
   cursor?: BrowserAgentCursor | null
   /** The followed tab went behind (true) or came to the front (false). */
@@ -195,6 +221,8 @@ export interface WatchedBrowserUpdate {
  * person holds the browser.
  */
 export const WATCHED_BROWSER_PANE = { maxWidth: 3840, fps: 15, heldFps: 30 } as const
+/** The small preview over a chat: 480 px wide (twice its width on screen), at most 5 pictures a second. */
+export const WATCHED_BROWSER_PREVIEW = { width: 480, fps: 5 } as const
 
 /**
  * The page's size, in CSS pixels, and its pixel ratio (`scale`): the default, and the bounds of the
@@ -244,6 +272,16 @@ export const WATCHED_BROWSER_RENEW_MS = 5_000
  */
 export const WATCHED_BROWSER_HOLD_BEAT_MS = 5_000
 export const WATCHED_BROWSER_HOLD_LEASE_MS = 2 * 60_000
+/**
+ * How long the browser stays the person's after their last input in a view (a press, a key, a wheel turn, text): then
+ * the view gives it back to its agent by itself. Not while it is open in a real window, nor while the agent asked for them.
+ */
+export const WATCHED_BROWSER_IDLE_GIVE_BACK_MS = 15_000
+/**
+ * How long an agent's action (one that acts, opens or loads) waits for a person who holds the browser before it is
+ * refused in plain words: a little over their idle time, so a person who stopped gives it back first.
+ */
+export const WATCHED_BROWSER_AGENT_WAIT_MS = WATCHED_BROWSER_IDLE_GIVE_BACK_MS + 5_000
 /** The most inputs in one call of a hold's channel. */
 export const MAX_WATCHED_BROWSER_SENT = 64
 

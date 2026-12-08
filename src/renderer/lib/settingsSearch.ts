@@ -4,7 +4,7 @@ import { shortcutAnchor, shortcutRowTitle } from '../commands/shortcutEditing'
 import { STORAGE_RULE_COPY } from './storageCopy'
 
 /** The Settings pages, in nav order. */
-export const SETTINGS_SECTION_IDS = ['general', 'appearance', 'chat', 'speech', 'shortcuts', 'providers', 'agents', 'integrations', 'computer', 'connections', 'storage', 'activity', 'labs'] as const
+export const SETTINGS_SECTION_IDS = ['general', 'appearance', 'chat', 'speech', 'pill', 'shortcuts', 'providers', 'agents', 'guardrails', 'integrations', 'computer', 'connections', 'this-computer', 'projects', 'source-control', 'storage', 'activity', 'labs'] as const
 export type SettingsSectionId = (typeof SETTINGS_SECTION_IDS)[number]
 
 /**
@@ -29,6 +29,8 @@ export interface SettingsSearchEntry {
 
 /** Every setting the search finds. Rows that exist once per item (a provider, a shortcut, a device) are found by their page. */
 export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
+  { title: 'Default permission mode', section: 'projects', anchor: 'projects-permission-mode', keywords: ['project', 'new threads', 'inherit', 'auto-accept', 'full access'] },
+  { title: 'Quick actions', section: 'projects', anchor: 'projects-quick-actions', keywords: ['project', 'actions', 'commands'] },
   { title: 'Color theme', section: 'appearance', anchor: 'appearance-theme', keywords: ['appearance', 'dark', 'light', 'high contrast', 'custom theme', 'import theme'] },
   { title: 'Wallpaper', section: 'appearance', anchor: 'appearance-wallpaper', keywords: ['image', 'picture', 'photo', 'backdrop', 'theme'] },
   { title: 'Custom CSS', section: 'appearance', anchor: 'appearance-custom-css', keywords: ['theme', 'css', 'stylesheet', 'custom theme'] },
@@ -49,13 +51,16 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
   { title: 'Composer', section: 'chat', anchor: 'chat-composer', keywords: ['context ring', 'frosted'] },
   { title: 'Context ring', section: 'chat', anchor: 'chat-context-ring', keywords: ['context', 'tokens', 'usage', 'gauge', 'window', 'composer'] },
   { title: 'Frosted composer', section: 'chat', anchor: 'chat-frosted-composer', keywords: ['glass', 'blur', 'translucent', 'transparent', 'opacity', 'color boost'] },
+  { title: 'Side panel', section: 'chat', anchor: 'chat-side-panel', keywords: ['split', 'beside', 'bot threads', 'subagents'] },
+  { title: 'Open bot threads beside the chat', section: 'chat', anchor: 'chat-bot-threads-side-panel', keywords: ['side panel', 'bot', 'threads', 'split', 'beside', 'chat'] },
+  { title: 'Open subagents beside the thread', section: 'chat', anchor: 'chat-subagents-side-panel', keywords: ['side panel', 'subagent', 'subagents', 'split', 'beside', 'thread'] },
+  { title: 'What bots call you', section: 'general', anchor: 'general-owner-name', keywords: ['your name', 'name', 'bots', 'nickname', 'call me', 'owner'] },
   { title: 'Default permission mode', section: 'general', anchor: 'general-permission-mode', keywords: ['permissions', 'approvals', 'ask'] },
   { title: 'Resume after usage limits reset', section: 'general', anchor: 'general-resume', keywords: ['rate limit', 'paused', 'continue'] },
   { title: 'Finished', section: 'general', anchor: 'general-notify-finished', keywords: ['notifications', 'when a thread finishes', 'completion sound', 'toast', 'system notification', 'done'] },
   { title: 'Needs you', section: 'general', anchor: 'general-notify-needs-you', keywords: ['notifications', 'when a thread needs you', 'question', 'approval', 'toast', 'sound'] },
   { title: 'Stopped', section: 'general', anchor: 'general-notify-stopped', keywords: ['notifications', 'when a thread stops', 'interrupted', 'failed', 'usage limit', 'toast', 'sound'] },
   { title: 'Keep computer awake', section: 'general', anchor: 'general-keep-awake', keywords: ['sleep', 'awake', 'power', 'caffeinate', 'suspend', 'idle', 'battery'] },
-  { title: 'Goal turn limit', section: 'general', anchor: 'general-goal-turns', keywords: ['goal', '/goal', 'turns', 'continue', 'keep working', 'limit', 'autonomous'] },
   { title: 'Pick a project for new threads', section: 'general', anchor: 'general-new-thread-picker', keywords: ['new thread', 'project picker', 'picker', 'grid', 'choose project', 'one click'] },
   { title: 'Archive private threads after', section: 'general', anchor: 'general-private-expiry', keywords: ['private', 'expire', 'expiry', 'auto archive', 'auto delete', 'timer', 'incognito', 'chats'] },
   { title: 'All threads on my other devices', section: 'general', anchor: 'general-remote-notifications', keywords: ['notifications', 'remote', 'computers'] },
@@ -67,16 +72,18 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
   { title: 'Your reports', section: 'general', anchor: 'general-your-reports', keywords: ['error reports', 'bug reports', 'revoke', 'filed issues'] },
 
   { title: 'Mousse ID', section: 'connections', anchor: 'account-mousse-id', keywords: ['sign in', 'login'] },
-  { title: 'Add a phone', section: 'connections', anchor: 'account-phones', keywords: ['phones', 'mobile', 'pair'] },
+  { title: 'Let a device in', section: 'connections', anchor: 'let-device-in', keywords: ['add a phone', 'phones', 'mobile', 'pair'] },
   { title: 'Activity', section: 'activity', anchor: 'account-activity', keywords: ['heatmap', 'line edits'] },
   { title: 'Token usage', section: 'activity', anchor: 'account-token-usage', keywords: ['tokens'] },
 
   { title: 'Telemetry', section: 'providers', anchor: 'providers-telemetry', keywords: ['privacy', 'tracking'] },
-  { title: 'Keep prompt cache 1 hour', section: 'providers', anchor: 'providers-prompt-cache-hour', keywords: ['cache', 'ttl', 'one hour', 'api key', 'claude code', 'when the cache expires', 'keep the prompt cache for 1 hour'] },
+  { title: 'Keep prompt cache 1 hour', section: 'providers', anchor: 'providers-prompt-cache-hour', keywords: ['cache', 'cache time', 'ttl', 'one hour', '5 minutes', 'api key', 'claude code', 'when the cache expires', 'keep the prompt cache for 1 hour'], needs: { anchor: 'providers-status', reason: 'Keep prompt cache 1 hour appears on a Claude Code provider that isn’t a confirmed subscription. A subscription always keeps the cache for 1 hour.' } },
   { title: 'Sign in', section: 'providers', anchor: 'providers-status', keywords: ['status', 'login', 'log in', 'account', 'sign out'] },
   { title: 'Update', section: 'providers', anchor: 'providers-update', keywords: ['cli update', 'upgrade', 'new version', 'update now'], needs: { anchor: 'providers-status', reason: 'Update appears when a newer version is available.' } },
+  { title: 'Roll back', section: 'providers', anchor: 'providers-rollback', keywords: ['rollback', 'downgrade', 'previous version', 'older version', 'undo update'], needs: { anchor: 'providers-status', reason: 'Roll back appears after an update replaced a version.' } },
   { title: 'Models', section: 'providers', anchor: 'providers-models', keywords: ['favorites', 'favourites', 'hidden', 'hide', 'custom model', 'model list'] },
   { title: 'Claude settings', section: 'providers', anchor: 'providers-claude-settings', keywords: ['settings.json', 'claude code settings'], needs: { anchor: 'providers-status', reason: 'Claude settings appear on a Claude Code provider.' } },
+  { title: 'Codex settings', section: 'providers', anchor: 'providers-codex-settings', keywords: ['config.toml', 'codex settings'], needs: { anchor: 'providers-status', reason: 'Codex settings appear on a Codex provider.' } },
   { title: 'API key', section: 'providers', anchor: 'providers-api-key', keywords: ['key'] },
   { title: 'Executable path', section: 'providers', anchor: 'providers-executable', keywords: ['binary', 'cli'] },
   { title: 'Launch arguments', section: 'providers', anchor: 'providers-arguments', keywords: ['flags', 'args'] },
@@ -91,20 +98,25 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
   { title: 'Context', section: 'agents', anchor: 'agents-context', keywords: ['compaction', 'prompt cache'] },
   { title: 'Compact context', section: 'agents', anchor: 'agents-context-compaction', keywords: ['compaction', 'tokens', 'summarize'] },
   { title: 'When the cache expires', section: 'agents', anchor: 'agents-idle-compaction', keywords: ['cache', 'idle', 'compact', 'suggest'] },
-  { title: 'Cache time', section: 'agents', anchor: 'agents-cache-time', keywords: ['prompt cache', 'ttl', 'one hour', '5 minutes', 'claude code'], needs: { anchor: 'agents-idle-compaction', reason: 'Cache time appears once a Claude Code provider is on.' } },
-  { title: 'Access', section: 'agents', anchor: 'agents-access', keywords: ['agent access', 'other threads'] },
-  { title: 'Answer approvals on other threads', section: 'agents', anchor: 'agents-access-approvals', keywords: ['permissions', 'agents may answer approvals'] },
   { title: 'Subagents', section: 'agents', anchor: 'agents-subagents', keywords: ['subagent'] },
-  { title: 'Let agents work on your other devices', section: 'agents', anchor: 'agents-remote-subagents', keywords: ['computers', 'remote', 'subagents on other devices', 'let agents start subagents on your other devices'] },
   { title: 'Worktree per subagent', section: 'agents', anchor: 'agents-subagent-worktrees', keywords: ['experimental', 'branch', 'give each subagent its own worktree'] },
+  { title: 'GitHub', section: 'source-control', anchor: 'source-control-github', keywords: ['gh', 'github cli', 'sign in', 'sign out', 'login', 'account', 'connect', 'clone'] },
   { title: 'Cua Driver', section: 'computer', anchor: 'computer-driver', keywords: ['computer use', 'cua', 'install', 'version', 'desktop', 'screen'] },
   { title: 'Driver', section: 'computer', anchor: 'computer-driver-path', keywords: ['computer use', 'cua driver', 'path', 'choose', 'executable'] },
   { title: 'Agents can use this computer', section: 'computer', anchor: 'computer-agents', keywords: ['computer use', 'desktop', 'apps', 'click', 'type', 'bots', 'permission'] },
   { title: 'Secrets', section: 'agents', anchor: 'agents-secrets', keywords: ['secret', 'secrets', 'api key', 'token', 'password', 'credential', 'saved keys', 'revoke'] },
-  { title: 'Automations', section: 'agents', anchor: 'agents-automations', keywords: ['automations agents add', 'schedule', 'scheduled tasks', 'agent jobs', 'limits', 'allow', 'keep'] },
-  { title: 'At most', section: 'agents', anchor: 'agents-automations-active', keywords: ['automations', 'limits', 'active', 'most active automations'] },
-  { title: 'At least', section: 'agents', anchor: 'agents-automations-interval', keywords: ['automations', 'limits', 'minutes apart', 'interval', 'fewest minutes between runs'] },
-  { title: 'End after', section: 'agents', anchor: 'agents-automations-lifetime', keywords: ['automations', 'limits', 'days', 'expire', 'lifetime'] },
+
+  { title: 'Goals & agent chains', section: 'guardrails', anchor: 'guardrails-goals', keywords: ['guardrails', 'limits', 'loops'] },
+  { title: 'Goal turn limit', section: 'guardrails', anchor: 'guardrails-goal-turns', keywords: ['goal', '/goal', 'turns', 'continue', 'keep working', 'limit', 'autonomous'] },
+  { title: 'Agent chain nudge', section: 'guardrails', anchor: 'guardrails-chain-nudge', keywords: ['agent messages', 'chain', 'loop', 'looping', 'reminder', 'thread_send', 'limit'] },
+  { title: 'Agent chain pause', section: 'guardrails', anchor: 'guardrails-chain-pause', keywords: ['agent messages', 'chain', 'hold', 'held', 'continue', 'stop', 'limit', '12 messages'] },
+  { title: 'Bot messaging', section: 'guardrails', anchor: 'guardrails-bots', keywords: ['bots', 'messages between bots', 'limits'] },
+  { title: 'Bot-to-bot exchange limit', section: 'guardrails', anchor: 'guardrails-bot-exchange', keywords: ['bots', 'ping-pong', 'exchange', 'held', 'continue', 'limit'] },
+  { title: 'Bot message length', section: 'guardrails', anchor: 'guardrails-bot-message-length', keywords: ['bots', 'characters', 'message_parent', 'bot_send', 'length', 'limit'] },
+  { title: 'Automations & schedules', section: 'guardrails', anchor: 'guardrails-automations', keywords: ['automations agents add', 'schedule', 'scheduled tasks', 'agent jobs', 'limits', 'allow', 'keep'] },
+  { title: 'At least', section: 'guardrails', anchor: 'guardrails-automations-interval', keywords: ['automations', 'limits', 'minutes apart', 'interval', 'fewest minutes between runs'] },
+  { title: 'Commands & watchers', section: 'guardrails', anchor: 'guardrails-commands', keywords: ['background commands', 'watchers', 'limits'] },
+  { title: 'Max background command time', section: 'guardrails', anchor: 'guardrails-command-time', keywords: ['background_run', 'watch_start', 'watcher', 'timeout', 'hours', 'days', 'time limit'] },
 
   { title: 'Skills', section: 'integrations', anchor: 'integrations-skills' },
   { title: 'MCP servers', section: 'integrations', anchor: 'integrations-mcp', keywords: ['tools'] },
@@ -116,21 +128,37 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
   { title: 'Built-in tools', section: 'integrations', anchor: 'integrations-tools', keywords: ['tools', 'mousse tools'] },
   ...builtInToolEntries(),
 
-  { title: 'Read aloud', section: 'speech', anchor: 'speech-read-aloud', keywords: ['text to speech'] },
+  { title: 'Read aloud', section: 'speech', anchor: 'speech-read-aloud', keywords: ['text to speech', 'tts', 'remote', 'service computer'] },
+  { title: 'Read aloud service computer', section: 'speech', anchor: 'speech-read-aloud-service', keywords: ['run on', 'read aloud', 'tts', 'remote', 'service computer'], needs: { anchor: 'speech-read-aloud', reason: 'Run on appears when another computer is connected.' } },
   { title: 'Voice', section: 'speech', anchor: 'speech-voice', keywords: ['read aloud'], needs: { anchor: 'speech-read-aloud', reason: 'Voice appears once you choose a read aloud model that has voices.' } },
   { title: 'Speed', section: 'speech', anchor: 'speech-speed', keywords: ['read aloud', 'rate'], needs: { anchor: 'speech-read-aloud', reason: 'Speed appears once you choose a read aloud model.' } },
-  { title: 'Dictation', section: 'speech', anchor: 'speech-dictation', keywords: ['microphone', 'speech to text'] },
+  { title: 'Dictation', section: 'speech', anchor: 'speech-dictation', keywords: ['microphone', 'speech to text', 'stt', 'remote', 'service computer'] },
+  { title: 'Dictation service computer', section: 'speech', anchor: 'speech-dictation-service', keywords: ['run on', 'dictation', 'stt', 'remote', 'service computer'], needs: { anchor: 'speech-dictation', reason: 'Run on appears when another computer is connected.' } },
   { title: 'Reduce background noise', section: 'speech', anchor: 'speech-noise', keywords: ['dictation', 'microphone'], needs: { anchor: 'speech-dictation', reason: 'Reduce background noise appears once you choose a dictation model.' } },
+  { title: 'Ignore other voices', section: 'speech', anchor: 'speech-isolate-voice', keywords: ['dictation', 'voice chat', 'microphone', 'speaker', 'background voices', 'people talking'], needs: { anchor: 'speech-dictation', reason: 'Ignore other voices appears once you choose a dictation model.' } },
   { title: 'Vocabulary', section: 'speech', anchor: 'speech-vocabulary', keywords: ['dictation', 'names', 'spelling'], needs: { anchor: 'speech-dictation', reason: 'Vocabulary appears once you choose a dictation model that uses it, such as Parakeet.' } },
+  { title: 'Speech service', section: 'speech', anchor: 'speech-service', keywords: ['serve speech', 'share speech', 'remote speech', 'tts', 'stt', 'computers'] },
+  { title: 'Serve speech to other devices', section: 'speech', anchor: 'speech-serve-remote', keywords: ['speech service', 'share speech', 'remote speech', 'tts', 'stt', 'devices', 'computers'] },
 
-  { title: 'Let my other devices work here', section: 'connections', anchor: 'devices-inbound', keywords: ['remote', 'sharing', 'computers', "let my other devices work on this device's threads"] },
-  { title: 'Share bots with other devices', section: 'connections', anchor: 'devices-bots', keywords: ['bots', 'phone', 'mobile', 'sharing', 'personal bots', 'mousse bot'], needs: { anchor: 'devices-list', reason: 'Appears while devices paired before this version are connected.' } },
+  { title: 'Bot for the pill', section: 'pill', anchor: 'pill-bot', keywords: ['mousse', 'face', 'quick chat', 'voice chat'] },
+  { title: 'Show the pill', section: 'pill', anchor: 'pill-show', keywords: ['floating window', 'always on top', 'turn on', 'turn off'] },
+  { title: 'Reply toast', section: 'pill', anchor: 'pill-toast', keywords: ['pill', 'quick chat', 'reply', 'seconds', 'how long'] },
+  { title: 'Size', section: 'pill', anchor: 'pill-size', keywords: ['pill', 'small', 'medium', 'large', 'bead'] },
+  { title: 'Opacity at rest', section: 'pill', anchor: 'pill-rest-opacity', keywords: ['pill', 'see-through', 'transparent', 'fade'] },
+  { title: 'Desktop shortcuts', section: 'pill', anchor: 'pill-shortcuts', keywords: ['global shortcuts', 'pill', 'quick chat', 'voice chat', 'dictate', 'show or hide the pill', 'meeting notes', 'wayland', 'keyboard'] },
+  { title: 'Pause before sending', section: 'pill', anchor: 'pill-voice-pause', keywords: ['voice chat', 'end of turn', 'silence', 'quiet', 'pill'] },
+  { title: 'Interrupt by voice', section: 'pill', anchor: 'pill-voice-interrupt', keywords: ['voice chat', 'barge in', 'stop reply', 'pill'] },
+  { title: 'Say when a reply is slow', section: 'pill', anchor: 'pill-voice-processing-cues', keywords: ['voice chat', 'filler', 'thinking', 'still working', 'pill'] },
+  { title: 'Record computer audio', section: 'pill', anchor: 'pill-meeting-computer-audio', keywords: ['meeting notes', 'system audio', 'call', 'sources', 'pill'] },
+
+  { title: 'Name of this computer', section: 'this-computer', anchor: 'devices-this-name', keywords: ['rename', 'nickname', 'computer name', 'device name'] },
+  { title: 'Let my other devices work here', section: 'this-computer', anchor: 'devices-inbound', keywords: ['remote', 'sharing', 'computers', "let my other devices work on this device's threads"] },
   { title: 'Unlock to reach older devices', section: 'connections', anchor: 'devices-passphrase', keywords: ['unlock', 'passphrase', 'network keys'], needs: { anchor: 'devices-list', reason: 'Appears only while the passphrase is needed after a restart.' } },
-  { title: 'My devices', section: 'connections', anchor: 'devices-list', keywords: ['networking', 'network', 'pair', 'add device', 'qr', 'scan', 'link', 'computers'] },
+  { title: 'Your devices', section: 'connections', anchor: 'devices-list', keywords: ['networking', 'network', 'pair', 'add device', 'my devices', 'use another computer', 'let a device in', 'scan', 'link', 'ssh', 'qr', 'code', 'access', 'phone', 'computers', 'both ways', 'bots', 'bots on this computer', 'personal bots'] },
   { title: 'Mousse Plus', section: 'connections', anchor: 'devices-plus', keywords: ['plus', 'relay', 'sign in', 'hosts'] },
-  { title: 'Reach this computer', section: 'connections', anchor: 'devices-engine-reach', keywords: ['same network', 'wi-fi', 'lan', 'tailscale', 'port forward', 'tunnel', 'relay', 'internet'] },
+  { title: 'Reach this computer', section: 'this-computer', anchor: 'devices-engine-reach', keywords: ['same network', 'wi-fi', 'lan', 'tailscale', 'port forward', 'tunnel', 'relay', 'internet'] },
   { title: 'Let my editor reach my other devices', section: 'connections', anchor: 'devices-editors', keywords: ['editors', 'ssh', 'computers'] },
-  { title: 'Tailscale Serve', section: 'connections', anchor: 'devices-tailscale-serve' },
+  { title: 'Tailscale Serve', section: 'this-computer', anchor: 'devices-tailscale-serve' },
 
   { title: 'Disk usage', section: 'storage', anchor: 'storage-usage', keywords: ['space', 'size'] },
   { title: 'Cleanup', section: 'storage', anchor: 'storage-cleanup', keywords: ['clean up', 'free space'] },
@@ -147,11 +175,10 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
   { title: 'Sidebar animations', section: 'labs', anchor: 'labs-sidebar-animations', keywords: ['performance', 'gpu', 'motion', 'threads'] },
   { title: 'New chat animations', section: 'labs', anchor: 'labs-new-chat-animations', keywords: ['performance', 'gpu', 'motion', 'logo', 'wave'] },
   { title: 'Shimmer animations', section: 'labs', anchor: 'labs-shimmer-animations', keywords: ['performance', 'gpu', 'motion', 'loading', 'activity'] },
-  { title: 'Profiler', section: 'labs', anchor: 'labs-profiler', keywords: ['memory', 'ram', 'cpu', 'diagnostics', 'leak', 'performance', 'experimental'] },
+  { title: 'Profiler', section: 'labs', anchor: 'labs-profiler', keywords: ['memory', 'ram', 'cpu', 'diagnostics', 'leak', 'performance', 'experimental', 'agent access', 'profiler tools'] },
   { title: 'Memory', section: 'labs', anchor: 'labs-profiler-memory', keywords: ['ram', 'diagnostics', 'report', 'leak', 'processes'], needs: { anchor: 'labs-profiler', reason: 'This appears once the profiler is on.' } },
   { title: 'Memory notices', section: 'labs', anchor: 'labs-memory-notices', keywords: ['ram', 'diagnostics', 'notification'], needs: { anchor: 'labs-profiler', reason: 'This appears once the profiler is on.' } },
-  { title: 'Heap snapshot', section: 'labs', anchor: 'labs-heap-snapshot', keywords: ['memory', 'diagnostics'], needs: { anchor: 'labs-profiler', reason: 'This appears once the profiler is on.' } },
-  { title: 'Agents can read the profiler', section: 'labs', anchor: 'labs-profiler-agents', keywords: ['agent access', 'tools', 'profiler tools'], needs: { anchor: 'labs-profiler', reason: 'This appears once the profiler is on.' } }
+  { title: 'Heap snapshot', section: 'labs', anchor: 'labs-heap-snapshot', keywords: ['memory', 'diagnostics'], needs: { anchor: 'labs-profiler', reason: 'This appears once the profiler is on.' } }
 ]
 
 /**
@@ -170,7 +197,7 @@ function builtInToolEntries(): SettingsSearchEntry[] {
 }
 
 /** Settings that exist only when this build has the Mousse ID service. */
-export const MOUSSE_ID_ANCHORS: readonly string[] = ['account-mousse-id', 'account-phones']
+export const MOUSSE_ID_ANCHORS: readonly string[] = ['account-mousse-id']
 
 /**
  * Every shortcut, built from the command table: found by its row name, its command's title and words,
@@ -203,12 +230,24 @@ export const SETTINGS_ANCHOR_ALIASES: Readonly<Record<string, string>> = {
   'appearance-turn-changed-files': 'chat-turn-changed-files',
   'appearance-composer': 'chat-composer',
   'appearance-context-ring': 'chat-context-ring',
-  'appearance-frosted-composer': 'chat-frosted-composer'
+  'appearance-frosted-composer': 'chat-frosted-composer',
+  // Moved from General and Agents to the Guardrails page.
+  'general-goal-turns': 'guardrails-goal-turns',
+  'agents-automations': 'guardrails-automations',
+  'agents-automations-interval': 'guardrails-automations-interval'
 }
 
 /** The anchor a setting has now: `anchor` itself, or where it moved to. */
 export function currentSettingsAnchor(anchor: string, aliases: Readonly<Record<string, string>> = SETTINGS_ANCHOR_ALIASES): string {
   return Object.hasOwn(aliases, anchor) ? aliases[anchor] : anchor
+}
+
+/**
+ * The page to open for `section` with `anchor`: the page the setting is on now, when the search knows the anchor (a
+ * setting that moved, asked for by its old page and anchor), otherwise `section`.
+ */
+export function settingsSectionFor(section: SettingsSectionId, anchor: string | undefined): SettingsSectionId {
+  return (anchor && settingsSearchEntry(anchor)?.section) || section
 }
 
 /** The index entry for an anchor (old anchors included), if the search knows it. */

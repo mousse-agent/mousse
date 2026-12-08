@@ -8,7 +8,7 @@ import { atomicWriteJsonSync } from '../data/AtomicFs'
 import { cacheSignature, sameFileIdentity, type FileIdentityStats } from '../data/FileSignature'
 import { isOwnerLive, PROCESS_INSTANCE_ID } from '../queue/processLiveness'
 import { canonicalizeAbsolutePath } from '../profiles/pathSafety'
-import { RESOURCE_LIFECYCLE_VERSION, RETENTION_CLAIM_KINDS, type LifecycleAdmission, type ResourceInventorySnapshot, type TaskLifecycleRecord } from '../../shared/resourceLifecycle'
+import { currentLifecycleOperation, RESOURCE_LIFECYCLE_VERSION, RETENTION_CLAIM_KINDS, type LifecycleAdmission, type ResourceInventorySnapshot, type TaskLifecycleRecord } from '../../shared/resourceLifecycle'
 import { isAcceptableThreadBranchName, isMousseOwnedRef } from '../../shared/mousseBranches'
 import { withCopiedUndoClaims } from './threadUndoClaims'
 
@@ -107,6 +107,9 @@ export function validateResourceInventory(value: ResourceInventorySnapshot): voi
 }
 
 /** Stable profile/task authority. No execution, data or queue lock lives in this directory. */
+/** One reading of every lifecycle record (`ResourceLifecycleStore.withListReading`), by task, in the folder's order. */
+interface ListReading { open: boolean; texts?: Map<string, string> }
+
 export class ResourceLifecycleStore {
   readonly profileId: string
   readonly profileHome: string
@@ -119,6 +122,9 @@ export class ResourceLifecycleStore {
    * process gives the file a new identity, and the next read takes it from disk.
    */
   private readonly checkedFiles = new Map<string, { signature: string; text: string }>()
+  /** The readings of `list()` open now (`withListReading`); this store's own writes keep each of them in step. */
+  private readonly listReadings = new Set<ListReading>()
+  private readonly listReadingScope = new AsyncLocalStorage<ListReading>()
   /** The manifest file last found compatible. */
   private compatibleManifest: string | undefined
 
@@ -246,10 +252,44 @@ export class ResourceLifecycleStore {
 
   list(): TaskLifecycleRecord[] {
     this.assertCompatibleCached()
+    const reading = this.listReadingScope.getStore()
+    if (reading?.open && reading.texts) return [...reading.texts.values()].map((text) => JSON.parse(text) as TaskLifecycleRecord)
     const path = join(this.root, 'tasks')
     assertLifecyclePath(this.root, path)
     if (!existsSync(path)) return []
-    return readdirSync(path).filter((name) => name.endsWith('.json')).map((name) => this.get(name.slice(0, -5))!)
+    const records = readdirSync(path).filter((name) => name.endsWith('.json')).map((name) => this.get(name.slice(0, -5))!)
+    if (reading?.open) reading.texts = new Map(records.map((record) => [record.taskId, JSON.stringify(record)]))
+    return records
+  }
+
+  /**
+   * Runs `work` with one reading of every record for `list()`: the first listing in it reads the folder, and the ones
+   * after answer from that reading. A delete lists the records several times (its family, what it owns, its checks), and
+   * each full read costs more the more threads a profile has. Every write this store makes (in `work` or not) updates
+   * the open readings, so they never miss this process's changes; one another process or store makes meanwhile is
+   * seen by the next reading, as when the list is read once at the start of a delete and passed down. A reading inside
+   * another reuses it; anything `work` leaves running after it ends lists the folder again.
+   */
+  async withListReading<T>(work: () => Promise<T>): Promise<T> {
+    if (this.listReadingScope.getStore()?.open) return work()
+    const reading: ListReading = { open: true }
+    this.listReadings.add(reading)
+    try { return await this.listReadingScope.run(reading, work) } finally {
+      reading.open = false
+      reading.texts = undefined
+      this.listReadings.delete(reading)
+    }
+  }
+
+  /** A record this store wrote (`record`) or removed: every open reading of the list sees it at once. */
+  private keepReadings(taskId: string, record?: TaskLifecycleRecord): void {
+    if (!this.listReadings.size) return
+    const text = record && JSON.stringify(record)
+    for (const reading of this.listReadings) {
+      if (!reading.texts) continue
+      if (text) reading.texts.set(taskId, text)
+      else reading.texts.delete(taskId)
+    }
   }
   findByLocation(path: string): TaskLifecycleRecord | undefined {
     // Include every historical path; missing former directories must never become unmanaged.
@@ -303,6 +343,7 @@ export class ResourceLifecycleStore {
         const record: TaskLifecycleRecord = { schemaVersion: 1, minimumWriterVersion: 1, profileId: this.profileId, taskId: input.taskId, generation: 1, state: 'active', originalLocation: location, location, locations: [location], operations: [], createdAt: now, updatedAt: now, ...(input.parentTaskId ? { parentTaskId: input.parentTaskId } : {}), ...(input.pendingFork ? { pendingFork: true } : {}) }
         this.writeLocationIndexes(record)
         atomicWriteJsonSync(this.recordPath(input.taskId), record)
+        this.keepReadings(input.taskId, record)
         return record
       })
     })
@@ -331,6 +372,7 @@ export class ResourceLifecycleStore {
         assertLifecyclePath(this.root, indexPath)
         if (existsSync(indexPath)) unlinkSync(indexPath)
         unlinkSync(this.recordPath(taskId))
+        this.keepReadings(taskId)
         return true
       })
     })
@@ -363,6 +405,7 @@ export class ResourceLifecycleStore {
         const record: TaskLifecycleRecord = { schemaVersion: 1, minimumWriterVersion: 1, profileId: this.profileId, taskId: input.taskId, generation: 1, state: 'trashed', originalLocation: resolve(input.originalLocation), location: resolve(input.location), locations: [resolve(input.originalLocation), resolve(input.location)], operations: [], createdAt: now, updatedAt: now }
         this.writeLocationIndexes(record)
         atomicWriteJsonSync(this.recordPath(input.taskId), record)
+        this.keepReadings(input.taskId, record)
         return record
       })
     })
@@ -426,7 +469,7 @@ export class ResourceLifecycleStore {
   /** Internal completion scope only; no serializable permit is issued to protocol callers. */
   withDrainWrites<T>(taskId: string, operationId: string, fn: () => T): T {
     const record = this.require(taskId)
-    const operation = record.operations.at(-1)
+    const operation = currentLifecycleOperation(record)
     if (record.state !== 'draining' || operation?.id !== operationId || operation.phase !== 'fenced') throw new ResourceLifecycleError('stale', 'Drain operation is no longer current')
     return drainScope.run({ root: this.root, taskId, operationId }, fn)
   }
@@ -434,7 +477,7 @@ export class ResourceLifecycleStore {
   /** Only the coordinator's quiescence hook may momentarily acquire movable locks while fenced. */
   withMutationSettlement<T>(taskId: string, operationId: string, fn: () => T): T {
     const record = this.require(taskId)
-    const operation = record.operations.at(-1)
+    const operation = currentLifecycleOperation(record)
     if (operation?.id !== operationId || !['fenced', 'drained', 'move-prepared'].includes(operation.phase)) throw new ResourceLifecycleError('stale', 'Settlement operation is no longer current')
     return drainScope.run({ root: this.root, taskId, operationId, settlement: true }, fn)
   }
@@ -442,7 +485,7 @@ export class ResourceLifecycleStore {
   /** Idempotent post-move persistence (for idle restore), while ordinary admission remains fenced. */
   withProjectionWrites<T>(taskId: string, operationId: string, fn: () => T): T {
     const record = this.require(taskId)
-    const operation = record.operations.at(-1)
+    const operation = currentLifecycleOperation(record)
     if (operation?.id !== operationId || !['moved', 'indexed'].includes(operation.phase)) throw new ResourceLifecycleError('stale', 'Projection operation is no longer current')
     return drainScope.run({ root: this.root, taskId, operationId, projection: true }, fn)
   }
@@ -450,7 +493,8 @@ export class ResourceLifecycleStore {
   /** Daemon-only settlement while an existing trash/purge fence rejects ordinary admission. */
   withCleanupSettlement<T>(taskId: string, fn: () => T): T {
     const record = this.require(taskId)
-    if (!['trashed', 'purge-started'].includes(record.state)) throw new ResourceLifecycleError('unavailable', 'Cleanup requires an existing durable trash fence')
+    if (!['trashed', 'purge-started'].includes(record.state) && !(record.state === 'purged' && record.conversationDeleted && record.cleanupOwner))
+      throw new ResourceLifecycleError('unavailable', 'Cleanup requires an existing durable trash fence')
     return drainScope.run({ root: this.root, taskId, operationId: record.purge?.operationId ?? '', cleanup: true }, fn)
   }
 
@@ -465,6 +509,7 @@ export class ResourceLifecycleStore {
       this.validateRecord(record, taskId)
       this.writeLocationIndexes(record)
       atomicWriteJsonSync(this.recordPath(taskId), record)
+      this.keepReadings(taskId, record)
       return record
     })
   }
@@ -616,10 +661,10 @@ export class ResourceLifecycleStore {
       return
     }
     const scope = drainScope.getStore()
-    if (scope?.cleanup && scope.root === this.root && scope.taskId === record.taskId && ['trashed', 'purge-started'].includes(record.state)) return
-    if (kind === 'write' && scope?.projection && scope.root === this.root && scope.taskId === record.taskId && scope.operationId === record.operations.at(-1)?.id && ['moved', 'indexed'].includes(record.operations.at(-1)!.phase)) return
-    if (scope?.settlement && scope.root === this.root && scope.taskId === record.taskId && scope.operationId === record.operations.at(-1)?.id && ['fenced', 'drained', 'move-prepared'].includes(record.operations.at(-1)!.phase)) return
-    if (kind === 'write' && record.state === 'draining' && scope?.root === this.root && scope.taskId === record.taskId && scope.operationId === record.operations.at(-1)?.id && record.operations.at(-1)?.phase === 'fenced') return
+    if (scope?.cleanup && scope.root === this.root && scope.taskId === record.taskId && (['trashed', 'purge-started'].includes(record.state) || record.state === 'purged' && record.conversationDeleted && record.cleanupOwner)) return
+    if (kind === 'write' && scope?.projection && scope.root === this.root && scope.taskId === record.taskId && scope.operationId === currentLifecycleOperation(record)?.id && ['moved', 'indexed'].includes(currentLifecycleOperation(record)!.phase)) return
+    if (scope?.settlement && scope.root === this.root && scope.taskId === record.taskId && scope.operationId === currentLifecycleOperation(record)?.id && ['fenced', 'drained', 'move-prepared'].includes(currentLifecycleOperation(record)!.phase)) return
+    if (kind === 'write' && record.state === 'draining' && scope?.root === this.root && scope.taskId === record.taskId && scope.operationId === currentLifecycleOperation(record)?.id && currentLifecycleOperation(record)?.phase === 'fenced') return
     throw new ResourceLifecycleError('unavailable', `Task is ${record.state}; admission is fenced`)
   }
   private validateRecord(record: TaskLifecycleRecord, taskId: string, checkPath = assertLifecyclePath): void {
@@ -628,6 +673,8 @@ export class ResourceLifecycleStore {
     if (record.profileId !== this.profileId || record.taskId !== taskId || !Number.isSafeInteger(record.generation) || record.generation < 1 || !Array.isArray(record.locations) || !Array.isArray(record.operations) || !['active', 'draining', 'trash-moving', 'trashed', 'restore-moving', 'blocked', 'purge-started', 'purged'].includes(record.state)) throw new ResourceLifecycleError('ambiguous', 'Invalid task lifecycle owner')
     if (!record.locations.some((path) => pathsEqual(path, record.location))) throw new ResourceLifecycleError('ambiguous', 'Lifecycle location is not registered')
     for (const location of new Set([record.originalLocation, ...record.locations])) checkTaskPath(location)
+    if (record.conversationDeleted !== undefined && (record.conversationDeleted !== true || record.state !== 'purged'))
+      throw new ResourceLifecycleError('ambiguous', 'Invalid deleted conversation record')
     if (record.pendingFork !== undefined && (record.pendingFork !== true || record.state !== 'active' || record.generation !== 1 || record.operations.length || record.locations.length !== 1)) throw new ResourceLifecycleError('ambiguous', 'Invalid pending fork ownership')
     if (record.parentTaskId === taskId) throw new ResourceLifecycleError('ambiguous', 'Task cannot own itself')
     if (record.cleanupOwner && (!Number.isSafeInteger(record.cleanupOwner.pid) || record.cleanupOwner.pid <= 0 || typeof record.cleanupOwner.processInstanceId !== 'string' || !/^[a-f0-9-]{36}$/i.test(record.cleanupOwner.token))) throw new ResourceLifecycleError('ambiguous', 'Invalid cleanup ownership reservation')
@@ -656,15 +703,23 @@ export class ResourceLifecycleStore {
       }
       if (purge.receiptReleasesSettled !== undefined && purge.receiptReleasesSettled !== true) throw new ResourceLifecycleError('ambiguous', 'Invalid purge reservation progress')
       if (purge.worktreeMoves !== undefined && (!Array.isArray(purge.worktreeMoves) || purge.worktreeMoves.some((id) => !purge.items.some((item) => item.id === id && item.kind === 'worktree' && item.manifestPath)))) throw new ResourceLifecycleError('ambiguous', 'Invalid purge worktree relocation')
-      const original = { schemaVersion: purge.schemaVersion, taskId: purge.taskId, generation: purge.generation, digest: '', items: purge.items.map(({ retainedReason: _retainedReason, ...item }) => ({ ...item, status: 'pending', ...(item.discardState ? { discardState: 'pending' } : {}) })), ownedTaskIds: purge.ownedTaskIds, blockers: purge.blockers, retained: purge.retained, exclusiveBytes: purge.exclusiveBytes, ...(purge.keepWork ? { keepWork: true } : {}) }
+      if (purge.chatOnly !== undefined && (purge.chatOnly !== true || !purge.keepWork || purge.expired || purge.items.some((item) => item.kind !== 'path')))
+        throw new ResourceLifecycleError('ambiguous', 'Invalid conversation purge plan')
+      const original = { schemaVersion: purge.schemaVersion, taskId: purge.taskId, generation: purge.generation, digest: '', items: purge.items.map(({ retainedReason: _retainedReason, ...item }) => ({ ...item, status: 'pending', ...(item.discardState ? { discardState: 'pending' } : {}) })), ownedTaskIds: purge.ownedTaskIds, blockers: purge.blockers, retained: purge.retained, exclusiveBytes: purge.exclusiveBytes, ...(purge.keepWork ? { keepWork: true } : {}), ...(purge.chatOnly ? { chatOnly: true } : {}) }
       if (createHash('sha256').update(JSON.stringify(original)).digest('hex') !== purge.digest) throw new ResourceLifecycleError('ambiguous', 'Purge intent digest does not match its immutable resource plan')
     }
     const ids = new Set<string>()
-    for (const operation of record.operations) {
+    if (record.chatDelete && record.chatDelete.chatOnly !== true) throw new ResourceLifecycleError('ambiguous', 'Invalid chat deletion fence')
+    if (record.chatDeleteHistory !== undefined && (!Array.isArray(record.chatDeleteHistory)
+      || record.chatDeleteHistory.some((operation) => operation?.chatOnly !== true || !['completed', 'rejected'].includes(operation.phase))))
+      throw new ResourceLifecycleError('ambiguous', 'Invalid chat deletion history')
+    for (const operation of [...record.operations, ...(record.chatDeleteHistory ?? []), ...(record.chatDelete ? [record.chatDelete] : [])]) {
       if (!operation.id || ids.has(operation.id) || !['trash', 'restore'].includes(operation.kind) || !['fenced', 'drained', 'move-prepared', 'moved', 'indexed', 'completed', 'rejected'].includes(operation.phase) || !Number.isSafeInteger(operation.expectedGeneration)) throw new ResourceLifecycleError('unsupported', 'Unknown lifecycle operation')
       ids.add(operation.id)
+      if (operation.chatOnly !== undefined && (operation.chatOnly !== true || !operation.keepWork || !pathsEqual(operation.from, operation.to)))
+        throw new ResourceLifecycleError('ambiguous', 'Invalid chat deletion fence')
       checkTaskPath(operation.from); checkTaskPath(operation.to)
-      if (!record.locations.some((path) => pathsEqual(path, operation.from)) || !record.locations.some((path) => pathsEqual(path, operation.to)) || operation.expectedGeneration < 1 || operation.expectedGeneration > record.generation || pathsEqual(operation.from, operation.to)) throw new ResourceLifecycleError('ambiguous', 'Lifecycle operation location or generation is not owned')
+      if (!record.locations.some((path) => pathsEqual(path, operation.from)) || !record.locations.some((path) => pathsEqual(path, operation.to)) || operation.expectedGeneration < 1 || operation.expectedGeneration > record.generation || (!operation.chatOnly && pathsEqual(operation.from, operation.to))) throw new ResourceLifecycleError('ambiguous', 'Lifecycle operation location or generation is not owned')
       if ((operation.kind === 'trash' && !pathsEqual(operation.from, record.originalLocation)) || (operation.kind === 'restore' && !pathsEqual(operation.to, record.originalLocation))) throw new ResourceLifecycleError('ambiguous', 'Lifecycle operation direction is invalid')
       if (operation.phase === 'completed') {
         const result = operation.result

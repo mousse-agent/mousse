@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import type { GuiMmsController } from '../src/main/mms/GuiMmsController'
 import { PresentationState } from '../src/main/mms/PresentationState'
 import { bootstrapPresentation } from '../src/main/mms/bootstrapPresentation'
+import { MmsProtocolError } from '../src/mms/protocol/client'
 
 function deferred<T>() {
   let resolve!: (value: T) => void
@@ -75,7 +76,7 @@ describe('subscribed window presentation bootstrap', () => {
     // The thread this profile's window showed last time (the warm start shows it before the service answers).
     it.each([
       ['opens it when it is still open', [{ id: 'newest' }, { id: 'last-shown' }], undefined, 'last-shown'],
-      ['opens the first thread when it was archived since', [{ id: 'newest' }, { id: 'last-shown', settledAt: '2026-11-20T00:00:00Z' }], undefined, 'newest'],
+      ['opens the first thread when it was archived since', [{ id: 'newest' }, { id: 'last-shown', archivedAt: '2026-11-20T00:00:00Z' }], undefined, 'newest'],
       ['opens the first thread when it was deleted since', [{ id: 'newest' }], undefined, 'newest'],
       ['opens the first thread rather than a subagent', [{ id: 'newest' }, { id: 'parent' }, subagent('last-shown', 'parent')], undefined, 'newest'],
       ['keeps the selection the window restored itself', [{ id: 'newest' }, { id: 'last-shown' }, { id: 'restored' }], 'restored', 'restored']
@@ -127,6 +128,25 @@ describe('subscribed window presentation bootstrap', () => {
     pending.resolve(snapshot)
     await boot
     expect(broadcast).not.toHaveBeenCalled()
+  })
+
+  it('opens on a thread of an offline computer, telling the window its transcript could not be read', async () => {
+    const remote = 'nod_0123456789abcdefghjkmnpqrs:thr_far'
+    const offline = new MmsProtocolError('computer_offline', 'Laptop is offline.')
+    const gui = controller(vi.fn(async () => { throw offline }))
+    gui.request.mockImplementation(async (method: string) => method === 'threads.list' ? { threads: [{ id: 'local' }, { id: remote }] } : method === 'projects.list' ? { projects: [] } : undefined)
+    const state = new PresentationState()
+    const sent: Array<[string, unknown]> = []
+    await bootstrapPresentation(gui as unknown as GuiMmsController, state, (channel, data) => { sent.push([channel, data]) }, { preferThreadId: remote })
+    expect(state.getActiveThreadId()).toBe(remote)
+    expect(sent.map(([channel]) => channel)).toEqual(['projects:updated', 'threads:updated', 'thread:selected', 'thread:view-failed'])
+    // The window gets the failure's kind with its words, so it says why without reading them.
+    expect(sent.at(-1)?.[1]).toEqual({ threadId: remote, reason: 'Laptop is offline.', kind: 'offline' })
+  })
+
+  it('still rejects a computer error for a thread of this computer', async () => {
+    const gui = controller(vi.fn(async () => { throw new MmsProtocolError('computer_offline', 'Laptop is offline.') }))
+    await expect(bootstrapPresentation(gui as unknown as GuiMmsController, new PresentationState(), vi.fn())).rejects.toThrow('Laptop is offline.')
   })
 
   it('rejects restoration failures so the renderer can offer a retry', async () => {

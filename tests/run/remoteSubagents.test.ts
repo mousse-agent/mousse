@@ -4,11 +4,14 @@
  * Bridge port that answers the routed calls the way an owner does. The service's background passes are
  * stopped, so each test moves the tasks along with `pass()`.
  */
-import { describe, expect, it } from 'vitest'
+import { mkdtempSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { describe, expect, it, vi } from 'vitest'
 import { DomainRpcError } from '../../src/mms/protocol/domainRegistry'
 import type { PermissionMode } from '../../src/shared/permissionMode'
 import type { RemoteComputer, RemoteComputersPort } from '../../src/mms/protocol/remoteComputersPort'
-import type { RemoteSubagents } from '../../src/mms/orchestrator/RemoteSubagents'
+import { finalAssistantText, type RemoteSubagents } from '../../src/mms/orchestrator/RemoteSubagents'
 import { useSubagentWorld, type Json } from './subagentWorld'
 import { waitFor } from './phase6Fixture'
 import { dispatchMethod, type HandlerContext } from '../../src/mms/protocol/handlers'
@@ -19,8 +22,11 @@ const MAC = 'node-mac'
 class FakeComputer implements RemoteComputersPort {
   readonly calls: Array<{ method: string; params: Record<string, unknown>; idem?: string }> = []
   online = true
-  allowed: RemoteComputer[] = [{ node: MAC, name: 'Studio Mac', online: true }]
+  allowed: RemoteComputer[] = [{ node: MAC, name: 'Studio Mac', status: 'online' }]
   farRun: Json = { status: 'running', userMessageId: 'far-user-1' }
+  /** What the thread there still runs (`threads.backgroundWork`), and its runs newest first (`runs.list`). */
+  farWork: Json = { items: [], providerWork: false, busy: false }
+  farRuns: Json[] = []
   pending: unknown[] = []
   finalText = 'All 40 tests pass on macOS.'
   match: { projectId: string; weak: boolean } | null = { projectId: 'far-project', weak: false }
@@ -40,7 +46,7 @@ class FakeComputer implements RemoteComputersPort {
   private runs = 0
 
   computers(): RemoteComputer[] {
-    return this.allowed.map((computer) => ({ ...computer, online: this.online && computer.online }))
+    return this.allowed.map((computer) => ({ ...computer, status: this.online ? computer.status : 'offline' }))
   }
 
   async matchProject(): Promise<{ projectId: string; weak: boolean } | null> {
@@ -57,6 +63,8 @@ class FakeComputer implements RemoteComputersPort {
 
   async versions(node: string): Promise<Record<string, number> | undefined> {
     expect(node).toBe(MAC)
+    // As the routed client: a computer it cannot reach is refused, never answered from a guess.
+    if (!this.online) throw new DomainRpcError('computer_offline', 'Studio Mac is offline.')
     return this.routedVersions
   }
 
@@ -72,7 +80,7 @@ class FakeComputer implements RemoteComputersPort {
         return { providers: [], defaultModel: null, permission: { defaultMode: 'accept_edits', limit: this.limit } }
       case 'threads.setPermissionMode':
       case 'threads.setModel':
-      case 'threads.settle':
+      case 'threads.archive':
       case 'threads.setExpiry':
         return {}
       case 'orchestrator.send':
@@ -82,6 +90,10 @@ class FakeComputer implements RemoteComputersPort {
         return { run: { runId: params.runId, ...this.farRun } }
       case 'orchestrator.pendingQuestions':
         return { pending: this.pending }
+      case 'threads.backgroundWork':
+        return { threadId: params.threadId, ...this.farWork }
+      case 'runs.list':
+        return { runs: this.farRuns.slice(0, Number(params.limit ?? 50)) }
       case 'thread.snapshot':
         return {
           messages: [
@@ -108,11 +120,10 @@ class FakeComputer implements RemoteComputersPort {
 describe('remote subagents (issue #469)', () => {
   const world = useSubagentWorld()
 
-  /** A world whose parent may start subagents on the fake Mac. */
-  const remoteWorld = (options: { on?: boolean; allow?: boolean } = {}) => {
+  /** A world whose parent starts subagents on the fake Mac. */
+  const remoteWorld = () => {
     const w = world()
     const mac = new FakeComputer()
-    w.d.settings.agentAccess = { level: 'lineage', projectIds: [], answerApprovals: false, remoteSubagents: options.on !== false, computers: options.allow === false ? [] : [MAC] }
     w.d.orch.setRemoteComputers(mac)
     const service = (w.d.orch as unknown as { remoteSubagents: RemoteSubagents }).remoteSubagents
     // The tests move the tasks along themselves.
@@ -134,7 +145,8 @@ describe('remote subagents (issue #469)', () => {
     expect(mac.calls[2].params).toMatchObject({ threadId: 'far-thread-1' })
     expect(['ask', 'accept_edits']).toContain(mac.calls[2].params.mode)
     const send = mac.calls[3].params
-    expect(send).toMatchObject({ threadId: 'far-thread-1', mode: 'agent' })
+    expect(send).toMatchObject({ threadId: 'far-thread-1' })
+    expect(send).not.toHaveProperty('mode')
     expect(String(send.content)).toContain('started by an agent on another of the user\'s computers')
     expect(String(send.content)).toContain('Review Mac tester')
 
@@ -166,14 +178,59 @@ describe('remote subagents (issue #469)', () => {
     expect(messages.map((message) => message.role)).toEqual(['user', 'assistant'])
   })
 
-  it('refuses before anything exists: the switch off, a computer the user did not allow, an unknown one, one that is offline', async () => {
-    const { d, parent, steps, out, say, mac, startOnMac } = remoteWorld({ on: false, allow: false })
+  it('wakes the parent once per usage pause, including after the remote run resumes', async () => {
+    const { d, adapter, parent, steps, out, say, mac, service, reconciler, startOnMac } = remoteWorld()
+    steps['go'] = async (tools) => { out.started = await startOnMac(tools, 'Mac tester') }
+    await say('go')
+    await waitFor(() => d.engine.getActiveRun(parent.id) === null, 'the parent turn to end')
+
+    const until = new Date(Date.now() + 3_600_000).toISOString()
+    const pause = { reason: 'usage_limit', until, estimated: false, autoResume: true }
+    mac.farRun = { status: 'paused', ordinal: 1, userMessageId: 'far-user-1', outcome: { pause } }
+    await service.pass()
+
+    expect(reconciler.runOnce().wakes.wakes).toHaveLength(1)
+    const parentTurns = () => adapter.turns.filter((turn) => turn.threadId === parent.id)
+    await waitFor(() => parentTurns().length === 2 && d.engine.getActiveRun(parent.id) === null, 'the parent to read the usage limit notice')
+    const prompt = parentTurns()[1]!.prompt
+    expect(prompt).toContain('"Mac tester" on Studio Mac paused after reaching a usage limit')
+    expect(prompt).toContain(until)
+    expect(prompt).toContain('thread_stop')
+    expect(prompt).toContain('thread_create')
+    expect(d.engine.delegations.get(out.started.delegationId)?.status).toBe('running')
+    expect(service.overlay(out.started.childThreadId)?.activity).toBe('paused')
+
+    await service.pass()
+    expect(reconciler.runOnce().wakes.wakes).toHaveLength(0)
+
+    mac.farRun = { ...mac.farRun, status: 'interrupted', outcome: { pause: { ...pause, endedBy: 'resume' } } }
+    const nextPause = { ...pause, until: new Date(Date.now() + 7_200_000).toISOString() }
+    const resumed = { runId: 'resumed', ordinal: 2, status: 'paused', outcome: { continuationOf: 'far-run-1', pause: nextPause } }
+    mac.farWork = { busy: true }
+    mac.farRuns = [{ runId: 'queued-message', ordinal: 3, status: 'queued' }, resumed]
+    await service.pass()
+    expect(reconciler.runOnce().wakes.wakes).toHaveLength(1)
+    await waitFor(() => parentTurns().length === 3 && d.engine.getActiveRun(parent.id) === null, 'the parent to read the second usage limit notice')
+    expect(parentTurns()[2]!.prompt).toContain(nextPause.until)
+    expect(service.overlay(out.started.childThreadId)?.activity).toBe('paused')
+
+    await service.pass()
+    expect(reconciler.runOnce().wakes.wakes).toHaveLength(0)
+
+    mac.farWork = { busy: false }
+    mac.farRuns = [
+      { runId: 'finished', ordinal: 4, status: 'completed', outcome: { continuationOf: 'resumed' } },
+      { ...resumed, status: 'interrupted', outcome: { ...resumed.outcome, pause: { ...nextPause, endedBy: 'resume_now' } } }
+    ]
+    await service.pass()
+    expect(reconciler.runOnce().wakes.wakes).toHaveLength(1)
+    await waitFor(() => parentTurns().length === 4, 'the parent to get the result after the pauses')
+    expect(parentTurns()[3]!.prompt).toContain(mac.finalText)
+  })
+
+  it('refuses before anything exists: an unknown computer, one that is offline, a model without its entry', async () => {
+    const { d, parent, steps, out, say, mac, startOnMac } = remoteWorld()
     steps['go'] = async (tools) => {
-      out.off = await startOnMac(tools, 'O')
-      out.offList = await tools.listComputers() as Json
-      d.settings.agentAccess = { ...d.settings.agentAccess, remoteSubagents: true }
-      out.notAllowed = await startOnMac(tools, 'A')
-      d.settings.agentAccess = { ...d.settings.agentAccess, computers: [MAC] }
       out.unknown = await startOnMac(tools, 'B', { computer: 'Windows box' })
       mac.online = false
       out.offline = await startOnMac(tools, 'C')
@@ -181,11 +238,6 @@ describe('remote subagents (issue #469)', () => {
       out.half = await startOnMac(tools, 'E', { model: 'opus' })
     }
     await say('go')
-    expect(out.off).toMatchObject({ started: false, code: 'remote_subagents_off' })
-    expect(out.off.message).toContain('Settings → Agents → Agent access')
-    expect(out.offList).toMatchObject({ computers: [] })
-    expect(out.notAllowed).toMatchObject({ started: false, code: 'computer_not_allowed' })
-    expect(out.notAllowed.message).toContain('Settings → Agents → Agent access')
     expect(out.unknown).toMatchObject({ started: false, code: 'unknown_computer' })
     expect(out.unknown.message).toContain('Studio Mac')
     expect(out.offline).toMatchObject({ started: false, code: 'computer_offline' })
@@ -194,6 +246,30 @@ describe('remote subagents (issue #469)', () => {
     expect(d.engine.delegations.listForParentThread(parent.id)).toEqual([])
   })
 
+  it('a computer the list shows offline that answers takes the task: the call decides, not the list', async () => {
+    const { steps, out, say, mac, startOnMac } = remoteWorld()
+    mac.allowed = [{ node: MAC, name: 'Studio Mac', status: 'offline' }]
+    steps['go'] = async (tools) => {
+      out.started = await startOnMac(tools, 'Listed offline')
+    }
+    await say('go')
+    expect(out.started).toMatchObject({ computer: 'Studio Mac', childThreadId: expect.any(String) })
+    expect(out.started.started).not.toBe(false)
+    expect(mac.calls.map((call) => call.method)).toContain('threads.create')
+  })
+
+  it('a list of computers that can\'t be read is named so, never taken as a refusal there', async () => {
+    const { steps, out, say, mac, startOnMac } = remoteWorld()
+    mac.computers = () => undefined as never
+    steps['go'] = async (tools) => {
+      out.started = await startOnMac(tools, 'Mac tester')
+      out.list = await tools.listComputers() as Json
+    }
+    await say('go')
+    expect(out.started).toMatchObject({ started: false, code: 'computers_unreadable' })
+    expect(out.list).toMatchObject({ code: 'computers_unreadable' })
+    expect(mac.calls).toEqual([])
+  })
   it('a refusal on the other computer is the tool result, and the parent gets no notice for it', async () => {
     const { d, parent, steps, out, say, mac, startOnMac } = remoteWorld()
     mac.refuse['threads.create'] = 'computer_forbidden'
@@ -228,7 +304,7 @@ describe('remote subagents (issue #469)', () => {
     const { d, parent, steps, out, say, mac, service, startOnMac } = remoteWorld()
     steps['go'] = async (tools) => { out.started = await startOnMac(tools, 'Mac tester') }
     steps['answer'] = async (tools) => {
-      out.answer = await tools.answerSubagent({ subagent: 'Mac tester', requestId: 'q-1', answers: { a: 'yes' } }) as Json
+      out.answer = await tools.answerSubagent({ subagent: 'Mac tester', requestId: 'q-1', answers: { a: 'yes' } }, { toolCallId: 'a1' }) as Json
       out.status = await tools.taskStatus({ subagent: 'Mac tester' }) as Json
       out.again = await tools.continueSubagent({ subagent: 'Mac tester', prompt: 'And iOS?' }, { toolCallId: 'c1' }) as Json
     }
@@ -258,6 +334,94 @@ describe('remote subagents (issue #469)', () => {
     const abort = mac.calls.find((call) => call.method === 'orchestrator.abort')
     expect(abort?.params).toMatchObject({ threadId: 'far-thread-1', runId: 'far-run-1' })
     expect(d.engine.remoteSubagents.get(out.started.delegationId)!.state).toBe('done')
+  })
+
+  describe('a run there that ended while the thread there still works for the task', () => {
+    /** The task's run there ended with an interim answer; its agent left a background command running there. */
+    const waiting = async (options: { maxMinutes?: number } = {}) => {
+      const w = remoteWorld()
+      if (options.maxMinutes) {
+        w.mac.marks = true
+        w.mac.routedVersions = { 'orchestrator.send': 8 }
+      }
+      w.steps['go'] = async (tools) => { w.out.started = await w.startOnMac(tools, 'Mac tester', options.maxMinutes ? { maxMinutes: options.maxMinutes } : {}) }
+      await w.say('go')
+      w.mac.farRun = { status: 'completed', userMessageId: 'far-user-1', ordinal: 1 }
+      w.mac.finalText = 'Verify is running in the background; I will continue when it reports back.'
+      w.mac.farWork = { items: [{ id: 'bg-1', kind: 'background', description: 'verify' }], providerWork: false, busy: true }
+      w.mac.farRuns = [{ runId: 'far-run-1', status: 'completed', ordinal: 1 }]
+      await w.service.pass()
+      const task = () => w.d.engine.delegations.get(w.out.started.delegationId)!
+      return { ...w, task }
+    }
+
+    it('the task waits, then publishes the answer of the turn that ended with nothing left', async () => {
+      const { d, parent, out, mac, service, task } = await waiting()
+      expect(task().status).toBe('running')
+      expect(d.engine.inbox.listForThread(parent.id).filter((row) => row.kind === 'child_result')).toEqual([])
+      expect(service.overlay(out.started.childThreadId)).toMatchObject({ activity: 'working' })
+
+      // The command ended there and woke the thread: its next turn runs, then ends with the final answer.
+      mac.farWork = { items: [], providerWork: false, busy: true }
+      mac.farRuns = [{ runId: 'far-run-2', status: 'running', ordinal: 2 }, ...mac.farRuns]
+      await service.pass()
+      expect(task().status).toBe('running')
+      mac.farWork = { items: [], providerWork: false, busy: false }
+      mac.farRuns[0] = { runId: 'far-run-2', status: 'completed', ordinal: 2 }
+      mac.finalText = 'Verify passed: 812 tests.'
+      await service.pass()
+      expect(task()).toMatchObject({ status: 'result_available', result: { runStatus: 'completed' } })
+      expect(task().result!.text).toContain('Verify passed: 812 tests.')
+      expect(task().result!.text).not.toContain('I will continue')
+      expect(d.engine.inbox.listForThread(parent.id).filter((row) => row.kind === 'child_result')).toHaveLength(1)
+    })
+
+    it('a computer too old to say busy is read by what it lists', async () => {
+      const { mac, service, task } = await waiting()
+      mac.farWork = { items: [{ id: 'mon-1', kind: 'command', description: 'CI' }], providerWork: false }
+      await service.pass()
+      expect(task().status).toBe('running')
+      // A wake-up set there is not work that runs: with nothing else, the run's end settles the task.
+      mac.farWork = { items: [{ id: 'wake-1', kind: 'wake', description: 'later' }], providerWork: false }
+      await service.pass()
+      expect(task()).toMatchObject({ status: 'result_available', result: { runStatus: 'completed' } })
+    })
+
+    it('a read that does not reach that computer settles nothing', async () => {
+      const { mac, service, task } = await waiting()
+      mac.farWork = { items: [], providerWork: false, busy: false }
+      mac.refuse['threads.backgroundWork'] = 'computer_offline'
+      await service.pass()
+      expect(task().status).toBe('running')
+      delete mac.refuse['threads.backgroundWork']
+      await service.pass()
+      expect(task().status).toBe('result_available')
+    })
+
+    it('Stop here stops the thread there, so what it left running ends too', async () => {
+      const { d, steps, out, mac, say, service } = await waiting()
+      steps['cancel'] = async (tools) => { out.cancelled = await tools.taskCancel({ subagent: 'Mac tester' }) as Json }
+      await say('cancel')
+      expect(d.engine.delegations.get(out.started.delegationId)!.status).toBe('cancelled')
+      await service.pass()
+      const abort = mac.calls.find((call) => call.method === 'orchestrator.abort')
+      expect(abort?.params).toMatchObject({ threadId: 'far-thread-1' })
+      expect(abort?.params).not.toHaveProperty('runId')
+    })
+
+    it('a limit that computer counted runs on here as wall time while the task waits, and stops the thread there', async () => {
+      const { d, mac, service, out, task } = await waiting({ maxMinutes: 5 })
+      expect(d.engine.remoteSubagents.get(out.started.delegationId)).toMatchObject({ limitMinutes: 5, deadlineAt: null })
+      expect(task().status).toBe('running')
+      ;(service as unknown as { deps: { now: () => number } }).deps.now = () => Date.now() + 6 * 60_000
+      await service.pass()
+      expect(task().result).toMatchObject({ runStatus: 'interrupted' })
+      expect(task().result!.error).toContain('5-minute limit on Studio Mac while it waited on its background work')
+      await service.pass()
+      const abort = mac.calls.find((call) => call.method === 'orchestrator.abort')
+      expect(abort?.params).toMatchObject({ threadId: 'far-thread-1' })
+      expect(abort?.params).not.toHaveProperty('runId')
+    })
   })
 
   it('the time limit ends the task here and stops it there', async () => {
@@ -425,7 +589,7 @@ describe('remote subagents (issue #469)', () => {
     expect(sends[0].params).not.toHaveProperty('refuseWhilePaused')
     expect(sends[1].params).toMatchObject({ refuseWhilePaused: true })
     expect(mac.methods().filter((method) => method === 'threads.create')).toHaveLength(1)
-    expect(out.merge).toMatchObject({ merged: false, note: expect.stringContaining('another computer') })
+    expect(out.merge).toMatchObject({ merged: false, note: expect.stringContaining('names the branch its work is on there') })
     expect(d.engine.remoteSubagents.get(out.more.delegationId)).toMatchObject({ remoteThreadId: 'far-thread-1', remoteRunId: 'far-run-2', state: 'running' })
   })
 
@@ -465,28 +629,60 @@ describe('remote subagents (issue #469)', () => {
   })
 
   // Issue #1160: the mode there is the narrowest of the parent thread's mode, its run and the limit that computer set
-  // for this one, with no fixed cap. A read-only task is still sent in Plan mode.
-  const MODE_ROWS: Array<{ name: string; parent: PermissionMode; limit: PermissionMode; workspace?: 'shared'; readOnly?: boolean; mode: PermissionMode; chatMode: 'agent' | 'plan' }> = [
-    { name: 'Full access when both sides allow it', parent: 'full', limit: 'full', mode: 'full', chatMode: 'agent' },
-    { name: 'the default device limit narrows a Full access parent', parent: 'full', limit: 'accept_edits', mode: 'accept_edits', chatMode: 'agent' },
-    { name: 'a lower device limit narrows it', parent: 'full', limit: 'ask', mode: 'ask', chatMode: 'agent' },
-    { name: 'a stricter parent narrows a Full access limit', parent: 'accept_edits', limit: 'full', mode: 'accept_edits', chatMode: 'agent' },
-    { name: 'a read-only task is still Plan', parent: 'full', limit: 'full', workspace: 'shared', readOnly: true, mode: 'full', chatMode: 'plan' },
-    { name: 'a shared task not asked read-only is Agent', parent: 'full', limit: 'full', workspace: 'shared', mode: 'full', chatMode: 'agent' }
+  // for this one, with no fixed cap. The task runs there as an ordinary agent turn.
+  const MODE_ROWS: Array<{ name: string; parent: PermissionMode; limit: PermissionMode; workspace?: 'shared'; mode: PermissionMode }> = [
+    { name: 'Full access when both sides allow it', parent: 'full', limit: 'full', mode: 'full' },
+    { name: 'the default device limit narrows a Full access parent', parent: 'full', limit: 'accept_edits', mode: 'accept_edits' },
+    { name: 'a lower device limit narrows it', parent: 'full', limit: 'ask', mode: 'ask' },
+    { name: 'a stricter parent narrows a Full access limit', parent: 'accept_edits', limit: 'full', mode: 'accept_edits' },
+    { name: 'a shared task not asked read-only', parent: 'full', limit: 'full', workspace: 'shared', mode: 'full' }
   ]
-  it.each(MODE_ROWS)('the mode there: $name', async ({ parent: parentMode, limit, workspace, readOnly, mode, chatMode }) => {
+  it.each(MODE_ROWS)('the mode there: $name', async ({ parent: parentMode, limit, workspace, mode }) => {
     const { d, parent, steps, out, say, mac, startOnMac } = remoteWorld()
     d.orch.setThreadPermissionMode(parent.id, parentMode)
     mac.limit = limit
     steps['go'] = async (tools) => {
-      out.started = await startOnMac(tools, 'Mac tester', workspace ? { workspace, role: 'research', ...(readOnly ? { readOnly } : {}) } : {})
+      out.started = await startOnMac(tools, 'Mac tester', workspace ? { workspace, role: 'research' } : {})
     }
     await say('go')
     expect(out.started).toMatchObject({ title: 'Mac tester', computer: 'Studio Mac' })
     expect(mac.calls.find((call) => call.method === 'threads.setPermissionMode')!.params.mode).toBe(mode)
-    expect(mac.calls.find((call) => call.method === 'orchestrator.send')!.params.mode).toBe(chatMode)
-    // Only a read-only task reads that computer's project folder itself; one that may edit gets a worktree there.
-    expect(mac.calls[0]!.params.worktreeEnabled).toBe(!readOnly)
+    expect(mac.calls.find((call) => call.method === 'orchestrator.send')!.params).not.toHaveProperty('mode')
+    expect(mac.calls[0]!.params.worktreeEnabled).toBe(true)
+  })
+
+  it('a read-only task goes only to a computer that holds it read-only, in its project folder; an older one refuses it and nothing is made there', async () => {
+    const { d, parent, steps, out, say, mac, startOnMac } = remoteWorld()
+    mac.marks = true
+    mac.routedVersions = { 'threads.create': 6, 'orchestrator.send': 8 }
+    // The parent is in a project here, whose repository that computer has.
+    const project = d.projects.openProject(mkdtempSync(join(tmpdir(), 'mousse-remote-reader-')))
+    const inProject = async (work: () => Promise<void>) => {
+      const real = d.store.getThread.bind(d.store)
+      const thread = vi.spyOn(d.store, 'getThread').mockImplementation((id) => id === parent.id ? { ...real(id)!, projectId: project.id } : real(id))
+      try { await work() } finally { thread.mockRestore() }
+    }
+    steps['old'] = (tools) => inProject(async () => { out.old = await startOnMac(tools, 'Old reader', { workspace: 'shared', role: 'research', readOnly: true }) })
+    steps['go'] = (tools) => inProject(async () => { out.started = await startOnMac(tools, 'Mac reader', { workspace: 'shared', role: 'research', readOnly: true }) })
+    await say('old')
+    expect(out.old).toMatchObject({ started: false, code: 'update_needed', message: expect.stringContaining('Update Mousse there') })
+    expect(mac.methods()).not.toContain('threads.create')
+
+    mac.routedVersions = { 'threads.create': 7, 'orchestrator.send': 8 }
+    await say('go')
+    expect(out.started).toMatchObject({ title: 'Mac reader', computer: 'Studio Mac', access: 'read-only' })
+    expect(d.engine.remoteSubagents.get(out.started.delegationId)).toMatchObject({ readOnly: true, worktree: false, legacyReadOnly: false })
+    expect(mac.calls.find((call) => call.method === 'threads.create')!.params).toMatchObject({ projectId: 'far-project', worktreeEnabled: false, subagent: true, readOnly: true })
+  })
+
+  it('a read-only task from a thread with no project is refused before anything is made there', async () => {
+    const { steps, out, say, mac, startOnMac } = remoteWorld()
+    mac.marks = true
+    mac.routedVersions = { 'threads.create': 7, 'orchestrator.send': 8 }
+    steps['go'] = async (tools) => { out.started = await startOnMac(tools, 'Mac reader', { readOnly: true }) }
+    await say('go')
+    expect(out.started).toMatchObject({ started: false, code: 'read_only_needs_folder' })
+    expect(mac.methods()).not.toContain('threads.create')
   })
 
   it('a follow-up runs no looser than the run that sends it', async () => {
@@ -512,18 +708,32 @@ describe('remote subagents (issue #469)', () => {
     await expect(d.orch.send('hello', false, { threadId: out.started.childThreadId, clientRequestId: 'person-1' })).rejects.toMatchObject({ code: 'runs_on_other_computer' })
   })
 
-  it('list_computers says which computers can take a subagent', async () => {
+  it('computer_list lists every computer, online or not, and whether it has this repository', async () => {
     const { steps, out, say, mac } = remoteWorld()
-    mac.allowed.push({ node: 'node-win', name: 'Windows box', online: false })
+    mac.allowed.push({ node: 'node-win', name: 'Windows box', status: 'offline' })
     steps['go'] = async (tools) => { out.list = await tools.listComputers() as Json }
     await say('go')
     expect(out.list.computers).toEqual([
-      { id: MAC, name: 'Studio Mac', online: true, allowed: true, repository: 'no_project' },
-      { id: 'node-win', name: 'Windows box', online: false, allowed: false, repository: 'no_project' }
+      { id: MAC, name: 'Studio Mac', online: true, status: 'online', repository: 'no_project' },
+      { id: 'node-win', name: 'Windows box', online: false, status: 'offline', repository: 'no_project' }
     ])
   })
 
-  it('list_models reads what that computer offers; a model it does not offer is refused before anything exists there, and a level travels with the model', async () => {
+  it('a computer paired one way (it uses this one, which never calls it) is left out of computer_list, and naming it says why without calling it', async () => {
+    const { steps, out, say, mac, startOnMac } = remoteWorld()
+    mac.allowed = [{ node: MAC, name: 'Studio Mac', status: 'not_used' }, { node: 'node-win', name: 'Windows box', status: 'online' }]
+    steps['go'] = async (tools) => {
+      out.list = await tools.listComputers() as Json
+      out.named = await startOnMac(tools, 'Mac tester')
+    }
+    await say('go')
+    expect(out.list.computers.map((computer: Json) => computer.name)).toEqual(['Windows box'])
+    // Never "offline, retry later": the other direction is off, and the words say where it is turned on.
+    expect(out.named).toMatchObject({ started: false, code: 'computer_not_used', message: expect.stringContaining('"Use Studio Mac from here…" on its row in Settings → Devices') })
+    expect(mac.methods()).toEqual([])
+  })
+
+  it('model_list reads what that computer offers; a model it does not offer is refused before anything exists there, and a level travels with the model', async () => {
     const { d, parent, steps, out, say, mac, startOnMac } = remoteWorld()
     mac.snapshots = [{
       instanceId: 'codex', driver: 'codex', displayName: 'Codex', builtIn: true, scope: { kind: 'device' },
@@ -537,8 +747,6 @@ describe('remote subagents (issue #469)', () => {
       out.typo = await startOnMac(tools, 'Typo', { instanceId: 'codex', model: 'gpt-7' })
       out.unknown = await startOnMac(tools, 'Unknown', { instanceId: 'claude', model: 'opus' })
       out.good = await startOnMac(tools, 'Mac reviewer', { instanceId: 'codex', model: 'gpt-6', effort: 'high' })
-      d.settings.agentAccess = { ...d.settings.agentAccess, computers: [] }
-      out.notAllowed = await tools.listModels!({ computer: 'studio mac' }) as Json
     }
     await say('go')
     expect(out.list).toMatchObject({ computer: 'Studio Mac', entries: [{ instanceId: 'codex', name: 'Codex', ready: true, models: [{ id: 'gpt-6', name: 'GPT-6', efforts: ['low', 'high'] }] }] })
@@ -549,16 +757,32 @@ describe('remote subagents (issue #469)', () => {
     expect(mac.methods().filter((method) => method === 'threads.create')).toHaveLength(1)
     expect(mac.calls.find((call) => call.method === 'threads.setModel')!.params.model).toEqual({ instanceId: 'codex', model: 'gpt-6:high' })
     expect(d.engine.delegations.listForParentThread(parent.id)).toHaveLength(1)
-    // A computer the user did not allow is not even asked what it offers.
-    expect(out.notAllowed).toMatchObject({ listed: false, code: 'computer_not_allowed' })
     expect(mac.methods().filter((method) => method === 'providers.snapshots')).toHaveLength(4)
   })
 
   it('without Bridge an agent is told how to connect its computers', async () => {
     const w = world()
-    w.d.settings.agentAccess = { level: 'lineage', projectIds: [], answerApprovals: false, remoteSubagents: true, computers: [MAC] }
     w.steps['go'] = async (tools) => { w.out.started = await w.start(tools, 'Mac tester', { computer: MAC, workspace: 'isolated', role: 'implement' }) }
     await w.say('go')
     expect(w.out.started).toMatchObject({ started: false, code: 'remote_unavailable' })
+  })
+})
+
+describe('a remote subagent\'s result', () => {
+  it('names an applet its reply published by one line, not the source its stored reply keeps', () => {
+    const reference = { appletId: 'applet_a', revisionId: 'rev_a', sourceHash: 'h', title: 'Costs', description: '' }
+    const messages = [
+      { id: 'u1', role: 'user', content: 'Chart it' },
+      { id: 'a1', role: 'assistant', content: 'Here.\n\n```mousse-applet\n{"schemaVersion":1,"title":"Costs","description":"","html":"<h1>big</h1>","css":"","js":""}\n```', presentationParts: [{ type: 'text', text: 'Here.\n\n' }, { type: 'applet', reference }] }
+    ]
+    expect(finalAssistantText(messages, 'u1')).toBe('Here.\n\n[Applet: Costs (appletId applet_a, revision rev_a)]')
+  })
+
+  it('names an applet that failed to publish too, never passing its source on', () => {
+    const fence = '```mousse-applet\n' + JSON.stringify({ schemaVersion: 1, title: 'Chart', description: '', html: '<h1>big</h1>', css: '', js: '' }) + '\n```\n'
+    // A publication that failed keeps the fence as the reply's text, with no applet part to name it.
+    const content = `Here.\n\n${fence}Done.`
+    const messages = [{ id: 'a1', role: 'assistant', content, presentationParts: [{ type: 'text', text: 'Here.\n\n' }, { type: 'text', text: `${fence}\nApplet unavailable: publication failed.\n` }, { type: 'text', text: 'Done.' }] }]
+    expect(finalAssistantText(messages, null)).toBe('Here.\n\n[Applet: Chart]\nDone.')
   })
 })

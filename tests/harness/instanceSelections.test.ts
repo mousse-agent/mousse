@@ -16,8 +16,9 @@ import type { ProviderAdapter } from '../../src/mms/harness/adapter'
 import { adapterDriver, testHarness } from '../../src/mms/run/testkit/harness'
 import { SettingsStore } from '../../src/mms/settings/SettingsStore'
 import { parseModelRef } from '../../src/shared/agents/schema'
-import { getDefaultSettings, oneShotProviderOptions, resolveModelForMode, type MousseSettings } from '../../src/shared/settings'
+import { getDefaultSettings, resolveModelForMode, type MousseSettings } from '../../src/shared/settings'
 import type { OneShotSpec } from '../../src/mms/harness/driver'
+import type { OneShotTransport } from '../../src/mms/harness/oneShot/route'
 
 const pi = new PiStubAdapter()
 const claude: ProviderAdapter = { driver: 'claude', capabilities: pi.capabilities, configured: () => true, startTurn: async () => { throw new Error('unused') }, interrupt: async () => 'not_active' }
@@ -60,11 +61,23 @@ async function titleProfile(options: { work?: boolean } = {}) {
     providerAuth: { getConfiguredLlmProviders: () => piProviders, credentials: { listProviderIds: () => ['openai'] } } as never
   })
   const claudeListing = { id: 'claude-subscription', label: 'Claude Code', models: [{ id: 'haiku', label: 'Haiku' }, { id: 'sonnet', label: 'Sonnet' }] }
-  // The pi runtime's one request (`DriverRuntime.oneShot`) is a spy.
+  // The pi runtime's one request is a spy behind its transport (`DriverRuntime.oneShotTransport`).
   const oneShot = vi.fn(async (_spec: OneShotSpec, _signal: AbortSignal) => ({ text: '"A title."' }))
+  const oneShotTransport = (spec: Omit<OneShotSpec, 'system' | 'prompt' | 'onActivity'>): OneShotTransport => ({
+    send: async (wire, events, signal) => (await oneShot({ ...spec, system: wire.system, prompt: wire.prompt, onActivity: () => events.activity() }, signal)).text
+  })
   // The pi runtime lists its provider (as the real one does while credentialed).
-  const piListing = adapterDriver(pi, { runtime: { oneShot } })
-  const piDriver = { ...piListing, create: (context: Parameters<typeof piListing.create>[0]) => ({ ...piListing.create(context), llmProvider: () => piProviders.find((provider) => `pi:${provider.id}` === context.instanceId) }) }
+  const piListing = adapterDriver(pi, { runtime: { oneShotTransport } })
+  // Signed in with an API key, listing its provider's models, as the real one does.
+  const piDriver = { ...piListing, create: (context: Parameters<typeof piListing.create>[0]) => {
+    const provider = piProviders.find((each) => `pi:${each.id}` === context.instanceId)
+    return {
+      ...piListing.create(context),
+      llmProvider: () => provider,
+      models: () => provider?.models ?? [],
+      auth: async () => ({ state: 'signed_in' as const, credential: 'api_key' as const })
+    }
+  } }
   const harness = testHarness({ drivers: [piDriver, adapterDriver(claude, { runtime: { llmProvider: () => claudeListing } })], instances })
   return { harness, instances, oneShot }
 }
@@ -85,11 +98,18 @@ function titleOrchestrator(profile: Awaited<ReturnType<typeof titleProfile>>, ti
 }
 
 describe('chat title model', () => {
-  it('Automatic (the default setting) names chats from their first line, with no model call', async () => {
-    const { orch, oneShot } = titleOrchestrator(await titleProfile(), getDefaultSettings().title)
-    // Even with an API provider connected, as on master.
-    expect(await orch.generateThreadTitle([{ role: 'user', content: 'hello there' }])).toBe('hello there')
-    expect(oneShot).not.toHaveBeenCalled()
+  it('Automatic (the default setting) names chats on the best connected model; First line only asks none', async () => {
+    const profile = await titleProfile()
+    // The providers' first checks have run: Automatic reads what they found and never waits for them.
+    await profile.harness.instances.snapshots({ kind: 'device' })
+    const automatic = titleOrchestrator(profile, getDefaultSettings().title)
+    expect(await automatic.orch.generateThreadTitle([{ role: 'user', content: 'Fix the login redirect' }])).toBe('A title')
+    // OpenAI's small model, the one instance here that runs single requests (Claude Code's runtime here has none).
+    expect(profile.oneShot).toHaveBeenCalledTimes(1)
+    expect(profile.oneShot.mock.calls[0]![0]).toMatchObject({ model: 'gpt-mini', task: 'title' })
+    const off = titleOrchestrator(profile, { ...getDefaultSettings().title, mode: 'off' })
+    expect(await off.orch.generateThreadTitle([{ role: 'user', content: 'hello there' }])).toBe('hello there')
+    expect(profile.oneShot).toHaveBeenCalledTimes(1)
   })
 
   it('passes the Regenerate action through to the selected provider', async () => {
@@ -126,16 +146,13 @@ describe('chat title model', () => {
     expect(hidden.oneShot).not.toHaveBeenCalled()
   })
 
-  it('the title picker offers only instances that run one request, without their Bedrock models', async () => {
+  it("the listing says per model whether it names threads: the test kit's Pi held on pi:direct, an agent without one-shots unavailable with why", async () => {
     const { harness } = await titleProfile()
     const listings = harness.listedLlmProviders({ kind: 'device' })
-    expect(listings.find((option) => option.instanceId === 'pi:openai')?.oneShot).toBe(true)
-    expect(listings.find((option) => option.instanceId === 'claude')?.oneShot).toBe(false)
-    const bedrock = { id: 'amazon-bedrock', instanceId: 'pi:amazon-bedrock', label: 'Bedrock', oneShot: true, models: [{ id: 'claude-on-aws', label: 'Claude on AWS', oneShot: false as const }] }
-    const mixed = { id: 'openrouter', instanceId: 'pi:openrouter', label: 'OpenRouter', oneShot: true, models: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B', oneShot: false as const }] }
-    const choices = oneShotProviderOptions([...listings, bedrock, mixed])
-    expect(choices.map((option) => option.instanceId)).toEqual(['pi:openai', 'pi:openrouter'])
-    expect(choices.find((option) => option.instanceId === 'pi:openrouter')?.models.map((model) => model.id)).toEqual(['a'])
+    const openai = listings.find((option) => option.instanceId === 'pi:openai')!
+    expect(openai.models.map((model) => model.title)).toEqual(openai.models.map(() => ({ state: 'held', route: 'pi:direct' })))
+    const agent = listings.find((option) => option.instanceId === 'claude')!
+    expect(agent.models.every((model) => model.title?.state === 'unavailable' && model.title.reason === 'Test claude cannot run a single request.')).toBe(true)
   })
 })
 

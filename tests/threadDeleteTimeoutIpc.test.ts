@@ -5,12 +5,13 @@
 import { beforeAll, expect, it, vi } from 'vitest'
 const h = vi.hoisted(() => ({ handlers: new Map<string, Function>(), request: (async () => ({})) as (method: string, params?: unknown) => Promise<unknown> }))
 vi.mock('electron', () => ({
-  ipcMain: { handle: (c: string, f: Function) => h.handlers.set(c, f), removeHandler() {}, on() {} },
+  ipcMain: { handle: (c: string, f: Function) => h.handlers.set(c, f), removeHandler() {}, removeAllListeners() {}, on() {} },
   BrowserWindow: { getAllWindows: () => [] },
   Notification: class { static isSupported() { return false } },
   powerMonitor: {}, app: { getPath: () => '', getVersion: () => 'test', on() {} }, shell: {}, dialog: {}, clipboard: {}, nativeTheme: { on() {} }, screen: { on() {}, getAllDisplays: () => [] }, session: {}, webContents: {}
 }))
 import { registerGuiIpc, type GuiIpcServices } from '../src/main/ipc/registerGuiIpc'
+import { WindowRoles } from '../src/main/windows/windowRoles'
 import { PresentationState } from '../src/main/mms/PresentationState'
 import { MmsProtocolError } from '../src/mms/protocol/client'
 import { DELETE_TOO_LONG } from '../src/shared/resourceLifecycle'
@@ -19,7 +20,7 @@ const inert = (base: object = {}): any => new Proxy(base, { get: (t, k) => k in 
 beforeAll(() => {
   const window = { isDestroyed: () => false, isFocused: () => false, webContents: { id: 1, send() {} } }
   const guiMms = inert({ runWithSender: (_sender: unknown, run: () => unknown) => run(), request: (method: string, params?: unknown) => h.request(method, params), on() {}, getWindowBindingForSender: () => ({ profileId: 'p' }) })
-  registerGuiIpc({ guiMms, presentation: new PresentationState(), settings: inert({ get: () => ({}) }), browserView: inert(), repoRoot: '' } as GuiIpcServices, () => window as any)
+  registerGuiIpc({ guiMms, presentation: new PresentationState(), settings: inert({ get: () => ({}) }), browserView: inert(), repoRoot: '' } as GuiIpcServices, new WindowRoles(window as any))
 })
 const remove = (threadId: string) => h.handlers.get('threads:delete')!({ sender: { id: 1 } }, threadId) as Promise<{ ok: boolean; error?: { code: string; message: string } }>
 

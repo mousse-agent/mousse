@@ -10,10 +10,24 @@
   opacity: 0.85;
 }
 
-.computer-badge[data-state='offline'],
-.computer-badge[data-state='not-shared'] {
-  color: var(--warning, var(--text-secondary));
-  opacity: 1;
+.computer-badge-icon {
+  position: relative;
+  display: inline-flex;
+  flex-shrink: 0;
+}
+
+/* A stroke across the icon. For projects it means the host is offline. */
+.computer-badge:is([data-state='offline'], [data-state='not-shared']:not([data-of='project'])) .computer-badge-icon::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: -2px;
+  right: -2px;
+  height: 1.5px;
+  border-radius: 1px;
+  background: currentColor;
+  box-shadow: 0 0 0 1px var(--sidebar-bg, var(--bg-primary, #000));
+  transform: translateY(-50%) rotate(-45deg);
 }
 
 .computer-badge-name {
@@ -22,12 +36,6 @@
   white-space: nowrap;
 }
 
-.computer-badge-state {
-  flex-shrink: 0;
-  font-size: 10px;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-}
 
 /* Top of the thread view. */
 .thread-computer-bar {
@@ -77,6 +85,17 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* A bar that names a cached copy wraps instead of cutting its end; the icon and Retry keep their size. */
+.thread-computer-bar[data-cached] .thread-computer-bar-text {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.thread-computer-bar[data-cached] > svg,
+.thread-computer-bar[data-cached] .thread-computer-bar-retry {
+  flex: none;
 }
 
 .thread-computer-bar-retry {
@@ -168,15 +187,14 @@
   font-weight: 600;
 }
 
-/* The computer a project of another computer is on, beside its name in the sidebar. */
+/* The computer a project of another computer is on, before its New thread in the sidebar. */
 .threads-sidebar-project-computer {
   flex: 0 1 auto;
-  max-width: 45%;
   font-size: 11px;
   font-weight: 400;
 }
 
-/* A project this computer has too, also held by another computer: its icon beside the name. */
+/* A project this computer has too, also held by another computer: its icon before New thread. */
 .threads-sidebar-project-also {
   flex: 0 0 auto;
   margin-left: 4px;

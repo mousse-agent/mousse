@@ -16,8 +16,16 @@ import type {
 } from '../../net/contracts'
 import { SubscriptionReceiver } from '../../net/sync/subscription'
 import { engineLimits } from '../limits'
+import { isBotNetMethod } from '../../../shared/bots/personal/methodTable'
 import type { EngineMessage } from './frame'
-import { Channel, fromWireError, type EngineConnection, type EngineLabel } from './transport'
+import {
+  Channel,
+  fromWireError,
+  GRANT_ROLE,
+  SESSION_FEATURES,
+  type EngineConnection,
+  type EngineLabel
+} from './transport'
 
 /** The part of a session that RoutedClient, RoutedStager and the Hub use; the peer directory hands one out per node. */
 export type BridgeClient = Pick<
@@ -32,7 +40,19 @@ export type BridgeClient = Pick<
   | 'state'
   | 'onClosed'
   | 'onEphemeral'
->
+> & {
+  /** The bulk write of a value sent with a message; only an engine session has it (`EngineClient.putStaged`). */
+  putStaged?(stage: string, offset: number, bytes: Uint8Array | StagedBytes, options?: { signal?: AbortSignal; onHeld?: (received: number) => void }): Promise<number>
+}
+
+/**
+ * The bytes of a value from an offset to its end, read a bounded range at a time as the bulk lane takes them (a large
+ * file), so only one range is in memory. `byteLength` is how many bytes `chunks` yields in all.
+ */
+export interface StagedBytes {
+  byteLength: number
+  chunks(): AsyncIterable<Uint8Array>
+}
 
 export interface EngineClientPort {
   store: StreamStore
@@ -41,7 +61,13 @@ export interface EngineClientPort {
    * client's pairing and the client is live. No signature or v1 author check: the pinned channel is the proof.
    */
   verify(stream: StreamId, record: StoredRecord, snapshot: boolean, client: EngineClient): void
+  /** The session features said in `hello` (`SESSION_FEATURES` without it). */
+  features?(): readonly string[]
 }
+
+/** The label a call rides on: a bot's on the bot label (its own places and credit), every other on the thread one. */
+const rpcLabel = (method: string | undefined): EngineLabel =>
+  method !== undefined && isBotNetMethod(method) ? 'mousse.botrpc' : 'mousse.rpc'
 
 const recordsOf = (message: EngineMessage): StoredRecord[] => {
   const rows = message.header.records
@@ -66,8 +92,11 @@ export class EngineClient implements BridgeClient {
   private readonly closedListeners = new Set<(error?: Error) => void>()
   private readonly ephemeralListeners = new Set<(message: EphemeralMessage) => void>()
   private readonly subscriptions = new Set<LiveSubscription>()
-  /** Exchanges still waiting for their answer, by the connection they were sent on (each one's way to fail). */
-  private readonly running = new Map<EngineConnection, Set<() => void>>()
+  /**
+   * Exchanges still waiting for their answer, by the connection they were sent on (each one's way to fail, given the
+   * helper's word for why the connection closed).
+   */
+  private readonly running = new Map<EngineConnection, Set<(reason: string) => void>>()
   private readonly settledListeners = new Set<() => void>()
   /** Old connections of path switches, kept until their calls are done. */
   private readonly previous = new Set<EngineConnection>()
@@ -87,9 +116,9 @@ export class EngineClient implements BridgeClient {
   }
 
   private watch(connection: EngineConnection): void {
-    connection.onClose(() => {
+    connection.onClose((reason) => {
       this.previous.delete(connection)
-      for (const fail of [...(this.running.get(connection) ?? [])]) fail()
+      for (const fail of [...(this.running.get(connection) ?? [])]) fail(reason)
       this.wake()
       // An old path of a switch closing ends nothing here: only the current one does.
       if (this.closed || connection !== this.current) return
@@ -117,13 +146,31 @@ export class EngineClient implements BridgeClient {
   async hello(
     name: string,
     deadlineMs = engineLimits().helloDeadlineMs
-  ): Promise<{ name: string }> {
-    const reply = await this.exchange('mousse.hello', { t: 'hello', proto: 1, name }, [], {
-      deadlineMs,
-      until: 'hello',
-      keepOpen: true
-    })
-    return { name: String(reply.header.name ?? '') }
+  ): Promise<{ name: string; features: string[]; role?: string }> {
+    const reply = await this.exchange(
+      'mousse.hello',
+      { t: 'hello', proto: 1, name, features: [...(this.port.features?.() ?? SESSION_FEATURES)] },
+      [],
+      { deadlineMs, until: 'hello', keepOpen: true }
+    )
+    const features = Array.isArray(reply.header.features)
+      ? reply.header.features.filter((feature): feature is string => typeof feature === 'string')
+      : []
+    // This computer's role there (§8.4), from an app that says it.
+    const role = typeof reply.header.role === 'string' && GRANT_ROLE.test(reply.header.role) ? reply.header.role : undefined
+    return { name: String(reply.header.name ?? ''), features, ...(role ? { role } : {}) }
+  }
+
+  /**
+   * Opens the one long-lived `access.*` exchange with the other computer (it said `access-ask` in its hello): a
+   * `mousse.hello` stream that starts with `access.open` and that both sides then write on. It ends with the
+   * connection it was opened on.
+   */
+  openAccess(): Channel {
+    if (this.state() !== 'open') throw new NetError('peer_offline')
+    const channel = new Channel(this.current.open('mousse.hello'))
+    channel.send({ t: 'access.open' })
+    return channel
   }
 
   /**
@@ -158,7 +205,7 @@ export class EngineClient implements BridgeClient {
     }
   ): Promise<unknown> {
     return this.exchange(
-      'mousse.rpc',
+      rpcLabel(method),
       {
         t: 'call',
         id: options.id,
@@ -172,18 +219,19 @@ export class EngineClient implements BridgeClient {
     ).then((reply) => reply.header.result)
   }
 
-  rpcResult(id: RpcId, options: { deadlineMs: number; signal?: AbortSignal }): Promise<unknown> {
+  /** `method`: the call's, so a bot call's result is asked for on the bot label, where it was made. */
+  rpcResult(id: RpcId, options: { deadlineMs: number; signal?: AbortSignal; method?: string }): Promise<unknown> {
     return this.exchange(
-      'mousse.rpc',
+      rpcLabel(options.method),
       { t: 'result.get', id, deadline: options.deadlineMs },
       [],
       options
     ).then((reply) => reply.header.result)
   }
 
-  async rpcCancel(id: RpcId): Promise<void> {
+  async rpcCancel(id: RpcId, method?: string): Promise<void> {
     const deadlineMs = engineLimits().cancelDeadlineMs
-    await this.exchange('mousse.rpc', { t: 'cancel', id, deadline: deadlineMs }, [], { deadlineMs })
+    await this.exchange(rpcLabel(method), { t: 'cancel', id, deadline: deadlineMs }, [], { deadlineMs })
   }
 
   async getBlob(
@@ -245,6 +293,58 @@ export class EngineClient implements BridgeClient {
         }
       }
     )
+  }
+
+  /**
+   * Sends the bytes of a value the other computer holds for a message (`routed.send.open`) on the bulk lane, from
+   * `offset`, which must be what it holds: `bytes` is the rest of the value. It saves as it goes and says how much it
+   * holds (`onHeld`); the wait ends only when it has said nothing for `uploadIdleMs`, so a slow link that keeps moving
+   * gets there. Answers what it holds at the end: the whole value.
+   */
+  async putStaged(
+    stage: string,
+    offset: number,
+    bytes: Uint8Array | StagedBytes,
+    options: { signal?: AbortSignal; onHeld?: (received: number) => void } = {}
+  ): Promise<number> {
+    const reply = await this.exchange(
+      'mousse.put',
+      { t: 'stage.put', stage, offset, bytes: bytes.byteLength },
+      [],
+      {
+        deadlineMs: engineLimits().uploadIdleMs,
+        idle: true,
+        signal: options.signal,
+        until: 'stored',
+        onMessage: (message) => {
+          if (message.header.t === 'held') options.onHeld?.(Number(message.header.received))
+        },
+        after: async (channel) => {
+          const chunk = engineLimits().blobChunkBytes
+          let sent = 0
+          // Bytes in memory go as they are; bytes read a range at a time are read only as the link takes them.
+          // A stream refused while a read was pending is no longer this put's: a newer one sends instead.
+          for await (const read of bytes instanceof Uint8Array ? [bytes] : bytes.chunks()) {
+            if (!channel.isOpen()) return
+            for (let at = 0; at < read.byteLength; at += chunk) {
+              const part = read.subarray(at, at + chunk)
+              sent += part.byteLength
+              if (sent > bytes.byteLength) throw new NetError('bad_request')
+              channel.send({ t: 'bytes' }, [part])
+              // A slow link holds the next chunk back here, not in memory.
+              await channel.drained()
+              if (!channel.isOpen()) return
+            }
+          }
+          if (!channel.isOpen()) return
+          if (sent !== bytes.byteLength) throw new NetError('bad_request')
+          channel.send({ t: 'commit' })
+        }
+      }
+    )
+    const received = Number(reply.header.received)
+    if (!Number.isSafeInteger(received)) throw new NetError('bad_request')
+    return received
   }
 
   subscribe(stream: StreamId, handlers: SubscriptionHandlers): { close(): void } {
@@ -354,7 +454,7 @@ export class EngineClient implements BridgeClient {
 
   /**
    * Opens a stream, sends one request and waits for its answer (`result`, or the message named in `until`).
-   * A lost connection is `peer_offline`, the deadline `deadline_exceeded`, the signal `cancelled`.
+   * A lost connection is `peer_offline` (`linkLost`), the deadline `deadline_exceeded`, the signal `cancelled`.
    */
   private exchange(
     label: EngineLabel,
@@ -368,6 +468,8 @@ export class EngineClient implements BridgeClient {
       until?: string
       keepOpen?: boolean
       after?: (channel: Channel) => void | Promise<void>
+      /** The deadline counts from the last message the other computer sent, not from the start. */
+      idle?: boolean
     }
   ): Promise<EngineMessage> {
     if (this.state() !== 'open') return Promise.reject(new NetError('peer_offline'))
@@ -375,9 +477,14 @@ export class EngineClient implements BridgeClient {
     return new Promise<EngineMessage>((resolve, reject) => {
       const method = typeof header.method === 'string' ? header.method : undefined
       const on = this.current
-      const channel = new Channel(on.open(label, method))
-      const lost = (): void => finish(new NetError('peer_offline'))
-      const running = this.running.get(on) ?? new Set<() => void>()
+      let channel: Channel | undefined
+      // How many times the other computer refused the stream unread, and whether the exchange waits to open it again.
+      let refusals = 0
+      let firstRefusal: number | undefined
+      let waitingToReopen = false
+      let reopen: ReturnType<typeof setTimeout> | undefined
+      const lost = (reason: string): void => finish(linkLost(reason))
+      const running = this.running.get(on) ?? new Set<(reason: string) => void>()
       running.add(lost)
       this.running.set(on, running)
       let settled = false
@@ -388,48 +495,110 @@ export class EngineClient implements BridgeClient {
         if (!running.size && this.running.get(on) === running) this.running.delete(on)
         this.wake()
         clearTimeout(timer)
+        clearTimeout(reopen)
         options.signal?.removeEventListener('abort', abort)
         if (error) {
-          channel.reset(error.code)
+          channel?.reset(error.code)
           reject(error)
         } else {
-          if (!options.keepOpen) channel.end()
+          if (!options.keepOpen) channel?.end()
           resolve(message!)
         }
       }
       const abort = (): void => finish(new NetError('cancelled'))
-      const timer = setTimeout(() => finish(new NetError('deadline_exceeded')), options.deadlineMs)
+      // Still refused when the time runs out: the other computer is busy, not offline, and nothing ran there.
+      const expire = (): void => finish(new NetError(waitingToReopen ? 'rate_limited' : 'deadline_exceeded'))
+      let timer = setTimeout(expire, options.deadlineMs)
       options.signal?.addEventListener('abort', abort, { once: true })
-      channel.onEnd(() => finish(new NetError('peer_offline')))
-      channel.onMessage((message) => {
-        const t = message.header.t
-        if (t === 'error') return finish(fromWireError(message.header.error))
-        if (t === 'progress') {
-          try {
-            options.onProgress?.(message.header.data)
-          } catch {
-            /* A progress listener does not end the call. */
-          }
-          return
-        }
-        if (t === (options.until ?? 'result')) return finish(undefined, message)
-        try {
-          options.onMessage?.(message)
-        } catch (error) {
-          finish(error instanceof NetError ? error : new NetError('internal'))
-        }
-      })
       const failed = (error: unknown): void =>
         finish(error instanceof NetError ? error : new NetError('internal'))
+      const open = (): void => {
+        waitingToReopen = false
+        const openedAt = Date.now()
+        const opened = new Channel(on.open(label, method))
+        channel = opened
+        let answered = false
+        opened.onEnd((reason) => {
+          if (settled || opened !== channel) return
+          // Refused before it was read (no room for another stream there yet, or here: it waited for a place on this
+          // side as long as it may): the connection is fine and nothing ran, so the same request opens again after a
+          // short wait, for at most `refusedStreamWaitMs` from the first try, within the deadline. Still refused then:
+          // the other computer is busy.
+          if (!answered && REFUSED_STREAM.has(reason ?? '') && on.isOpen()) {
+            const limits = engineLimits()
+            const now = Date.now()
+            firstRefusal ??= openedAt
+            const left = firstRefusal + limits.refusedStreamWaitMs - now
+            if (left <= 0) return finish(new NetError('rate_limited'))
+            waitingToReopen = true
+            const backoff = Math.min(limits.refusedStreamRetryMaxMs, limits.refusedStreamRetryFirstMs * 2 ** refusals++)
+            reopen = setTimeout(() => {
+              if (settled) return
+              try {
+                open()
+              } catch (error) {
+                failed(error)
+              }
+            }, Math.min(backoff, left))
+            return
+          }
+          // Ended with its connection, which may say the other computer stopped answering (`linkLost`).
+          finish(linkLost(reason ?? ''))
+        })
+        opened.onMessage((message) => {
+          answered = true
+          if (options.idle && !settled) {
+            clearTimeout(timer)
+            timer = setTimeout(expire, options.deadlineMs)
+          }
+          const t = message.header.t
+          if (t === 'error') return finish(fromWireError(message.header.error))
+          if (t === 'progress') {
+            try {
+              options.onProgress?.(message.header.data)
+            } catch {
+              /* A progress listener does not end the call. */
+            }
+            return
+          }
+          if (t === (options.until ?? 'result')) return finish(undefined, message)
+          try {
+            options.onMessage?.(message)
+          } catch (error) {
+            finish(error instanceof NetError ? error : new NetError('internal'))
+          }
+        })
+        opened.send(header, parts)
+        // What follows on a stream since refused (waiting to open again, or opened again) or ended no longer decides the exchange.
+        void Promise.resolve(options.after?.(opened)).catch((error: unknown) => {
+          if (opened === channel && opened.isOpen()) failed(error)
+        })
+      }
       try {
-        channel.send(header, parts)
-        void Promise.resolve(options.after?.(channel)).catch(failed)
+        open()
       } catch (error) {
         failed(error)
       }
     })
   }
 }
+
+/**
+ * The error of an exchange whose connection closed under it: `peer_offline`, with `details.reason: 'unresponsive'` when
+ * the helper closed it because the other computer stopped answering (`isUnresponsive`). It is a link loss either way.
+ */
+function linkLost(reason: string): NetError {
+  return reason === 'unresponsive'
+    ? new NetError('peer_offline', 'The other computer stopped answering.', { details: { reason } })
+    : new NetError('peer_offline')
+}
+
+/**
+ * The reset words of a stream the other computer refused before reading anything (`HelperConnection.incoming` with no
+ * room on the connection yet): `refused` as the app says it, `refused_stream` as it crosses the wire. An open that
+ * found no place on this side for `refusedStreamWaitMs` (`HelperConnection.open`) ends `refused` too.
+ */
+const REFUSED_STREAM: ReadonlySet<string> = new Set(['refused', 'refused_stream'])
 
 /** A subscription subscribed again on a renewed connection, waiting to move there. */
 interface Prepared {
@@ -449,12 +618,14 @@ class LiveSubscription {
   private snapshotHead?: StreamHead
   private readonly offClosed: () => void
   private readonly receiver: SubscriptionReceiver
+  private readonly lane?: 'bot'
   constructor(
     private readonly client: EngineClient,
     readonly stream: StreamId,
     handlers: SubscriptionHandlers,
     private readonly gone: () => void
   ) {
+    if (handlers.lane === 'bot') this.lane = 'bot'
     const { port } = client
     this.offClosed = client.onClosed(() => this.fail('peer_offline'))
     this.receiver = new SubscriptionReceiver(
@@ -466,8 +637,13 @@ class LiveSubscription {
     )
   }
 
+  /** A bot stream (the bots feed, a bot's chat) rides on the bot label; every other on the thread one. */
+  private get label(): EngineLabel {
+    return this.lane === 'bot' ? 'mousse.botsub' : 'mousse.sub'
+  }
+
   start(): void {
-    const channel = new Channel(this.client.connection.open('mousse.sub'))
+    const channel = new Channel(this.client.connection.open(this.label))
     this.channel = channel
     channel.onEnd((reason) => this.ended(channel, reason))
     channel.onMessage((message) => {
@@ -483,7 +659,7 @@ class LiveSubscription {
   prepare(next: EngineConnection, deadlineMs: number): Promise<Prepared | undefined> {
     if (this.stopped) return Promise.resolve(undefined)
     return new Promise<Prepared | undefined>((resolve, reject) => {
-      const channel = new Channel(next.open('mousse.sub'))
+      const channel = new Channel(next.open(this.label))
       const early: EngineMessage[] = []
       let phase: 'waiting' | 'ready' | 'moved' | 'dropped' = 'waiting'
       let endedWith: { reason?: string } | undefined
@@ -491,12 +667,7 @@ class LiveSubscription {
         if (phase === 'moved' || phase === 'dropped') return
         phase = 'dropped'
         clearTimeout(timer)
-        try {
-          channel.send({ t: 'unsubscribe' })
-          channel.end()
-        } catch {
-          channel.reset('cancelled')
-        }
+        this.closeChannel(channel)
       }
       const refuse = (error: NetError): void => {
         if (phase !== 'waiting') return
@@ -531,12 +702,7 @@ class LiveSubscription {
         phase = 'moved'
         const old = this.channel
         this.channel = channel
-        try {
-          old?.send({ t: 'unsubscribe' })
-          old?.end()
-        } catch {
-          old?.reset('cancelled')
-        }
+        this.closeChannel(old)
         if (this.stopped) return drop()
         // From the head the owner gave here: what the old channel already stored is skipped as a repeat.
         this.receiver.close()
@@ -560,11 +726,35 @@ class LiveSubscription {
     this.offClosed()
     this.gone()
     this.receiver.close()
+    this.closeChannel(this.channel)
+  }
+
+  /**
+   * Ends a subscription's stream cleanly (`unsubscribe` + FIN) and resets it after a short linger if an older peer
+   * leaves its half open, so it never leaks a connection stream slot.
+   */
+  private closeChannel(channel: Channel | undefined): void {
+    if (!channel) return
+    const alreadyEnded = !channel.isOpen()
+    let peerEnded = alreadyEnded
+    const timer = alreadyEnded
+      ? undefined
+      : setTimeout(() => {
+          if (!peerEnded) channel.reset('cancelled')
+        }, engineLimits().tunnelCloseLingerMs)
+    timer?.unref?.()
+    if (!alreadyEnded) {
+      channel.onEnd(() => {
+        peerEnded = true
+        clearTimeout(timer)
+      })
+    }
     try {
-      this.channel?.send({ t: 'unsubscribe' })
-      this.channel?.end()
+      channel.send({ t: 'unsubscribe' })
+      channel.end()
     } catch {
-      this.channel?.reset('cancelled')
+      clearTimeout(timer)
+      channel.reset('cancelled')
     }
   }
 
@@ -596,7 +786,8 @@ class LiveSubscription {
 
   private ended(channel: Channel, reason: string | undefined): void {
     if (this.channel !== channel) return
-    this.fail(reason === undefined ? 'cancelled' : 'peer_offline')
+    // Refused before it opened (no place for it, here or there): the connection is fine and the other computer busy.
+    this.fail(reason === undefined ? 'cancelled' : REFUSED_STREAM.has(reason) ? 'rate_limited' : 'peer_offline')
   }
 
   private fail(code: ErrorCode): void {

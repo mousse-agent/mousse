@@ -12,6 +12,22 @@ import type {
   RepositoryIdentity
 } from '../../shared/pullRequests'
 
+/** Minimal title and description of a linked pull request or issue, used as reference context when naming a thread. */
+export interface LinkSubject {
+  readonly url: string
+  readonly kind: 'pull' | 'issue'
+  readonly number: number
+  readonly title: string
+  readonly body: string
+}
+
+export interface LinkSubjectQuery {
+  readonly host: string
+  readonly nameWithOwner: string
+  readonly kind: 'pull' | 'issue'
+  readonly number: number
+}
+
 /**
  * Everything Mousse asks a code hosting service about pull requests. GitHub through `gh` is
  * the only implementation; callers depend on this interface, never on `gh`. `cwd` only picks the
@@ -20,15 +36,26 @@ import type {
 export interface CodeHost {
   /** Host and `owner/repo` of the folder's repository; cached for 10 minutes per folder. */
   repositoryIdentity(cwd: string): Promise<RepositoryIdentity>
+  /**
+   * Reads a pull request or issue's title and description by explicit host, `owner/repo`, kind and number.
+   * Cached briefly per link and returns null on any error, timeout, or missing `gh` CLI (never throws).
+   */
+  readLinkSubject?(link: LinkSubjectQuery, options?: { cwd?: string; timeoutMs?: number }): Promise<LinkSubject | null>
   /** The pull request for a branch, by default the folder's current one. Cached for 30 seconds per repository and branch. */
   lookupPullRequest(cwd: string, branch?: string, options?: { force?: boolean }): Promise<GitPullRequestLookup>
   /**
    * One pull request of the folder's repository with its reviews, comments and each check. Cached for 30
    * seconds per pull request and shared by every folder of the repository. A failure throws a
    * `PullRequestReadError` carrying the host's own message. With `lineComments: false` the line comments are not read (`comments` holds
-   * the conversation only): a watch reads them itself, a page at a time, and keeps its own cache entry.
+   * the conversation only): a watch reads them itself, a page at a time, and keeps its own cache entry. With `notBefore`
+   * (ms) only a read started at or after that time answers: no value cached, nor a read in flight, from before it.
    */
-  getPullRequestDetail(cwd: string, number: number, options?: { force?: boolean; lineComments?: boolean }): Promise<PullRequestDetail>
+  getPullRequestDetail(cwd: string, number: number, options?: { force?: boolean; lineComments?: boolean; notBefore?: number }): Promise<PullRequestDetail>
+  /**
+   * One pull request identified explicitly by host, `owner/repo` and number (no local folder required).
+   * Shares the same per-pull-request 30-second cache as `getPullRequestDetail`.
+   */
+  getPullRequestDetailByIdentity?(identity: PullRequestIdentity, options?: { force?: boolean; lineComments?: boolean }): Promise<PullRequestDetail>
   /** `userRequested` is the user's Create pull request action; the central Git check (`gitPolicy`) needs it for any change on the host. */
   createPullRequest(cwd: string, input: CreatePullRequestInput, userRequested: UserAction): Promise<GitPullRequestInfo>
   listBaseBranches(cwd: string): Promise<PullRequestBaseBranches>

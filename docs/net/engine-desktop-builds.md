@@ -10,8 +10,8 @@ from the engine commit in `native/net-helper/ENGINE_COMMIT`. This is what the ow
 | windows-arm64 | `aarch64-pc-windows-msvc` | `windows-11-arm` (GitHub-hosted) | `win-arm64-unpacked` |
 | macos-arm64 | `aarch64-apple-darwin` | `macos-15` | `mac-arm64/Mousse.app` |
 | macos-x64 | `x86_64-apple-darwin` | `macos-15-intel` | `mac/Mousse.app` |
-| linux-x64 | `x86_64-unknown-linux-gnu` | `ubuntu-24.04` | `linux-unpacked` |
-| linux-arm64 | `aarch64-unknown-linux-gnu` | `ubuntu-24.04-arm` | `linux-arm64-unpacked` |
+| linux-x64 | `x86_64-unknown-linux-gnu` | `ubuntu-22.04` | `linux-unpacked` |
+| linux-arm64 | `aarch64-unknown-linux-gnu` | `ubuntu-22.04-arm` | `linux-arm64-unpacked` |
 
 ## Building
 
@@ -26,6 +26,12 @@ computer's architecture; electron-builder's targets follow it too, or `--x64` / 
   `CARGO_TARGET_DIR`. A target other than the computer's own needs `rustup target add <triple>`.
 - On Linux the helper keeps its keys in the OS keyring over D-Bus, so its build needs `libdbus-1-dev` and
   `pkg-config` (on Debian or Ubuntu: `sudo apt-get install libdbus-1-dev pkg-config`).
+- A Linux helper links the glibc of the computer that builds it and needs at least that version to start, so the
+  Linux packages build on Ubuntu 22.04 (glibc 2.35, the floor in `scripts/glibc-floor.mjs`). The package job fails
+  when `mousse-helper`, `mousse-input` or `mousse-voice` needs a newer glibc; check a file with
+  `node scripts/glibc-floor.mjs <file>`. The voice engine's prebuilt ONNX Runtime needs GCC 14's C++ runtime, so
+  the job installs `g++-14` from the toolchain PPA and links that runtime into `mousse-voice`. On a computer with an
+  older glibc, networking says "Networking needs glibc X.Y or newer" and does not restart the helper.
 - The helper names its build in `--version` (`mousse-helper <version> build <commit>+release control none`), from
   the commit it was built from. The script does not pass `MOUSSE_BUILD_ID` to the build, and stops when a helper it
   can run here names anything else.
@@ -52,7 +58,93 @@ computer's architecture; electron-builder's targets follow it too, or `--x64` / 
 
 The `stale-helper` control sets `MOUSSE_BUILD_ID=0000000+release`, which this check fails as `stale_helper`.
 
+## Who the operating system sees listening
+
+The helper never opens a socket that faces the LAN, and never opens mDNS. The service runs it as `serve --app
+--front`: the helper listens on loopback only, and the service opens every socket the helper's listen plan puts beyond
+loopback, on the helper's port, and passes each connection to the helper's loopback front listener after one line
+naming the real peer (`src/mms/netEngine/helper/front.ts`). The service also runs the mDNS advertising and browsing
+the helper asks for (`frontMdns.ts`), on each network this computer is on. The service always runs as one program:
+`Mousse.exe --cli service run` on Windows, whether the app, the CLI (`mousse-cli service start` or `service run`)
+or the login entry starts it, and the app bundle's executable on macOS.
+
+What Mousse decides:
+
+- With LAN, Tailnet and port forwarding off in Settings → Reach, nothing listens beyond loopback and no multicast
+  socket opens, so a first run causes no prompt. This is the default until Reach is saved; a saved Reach is kept.
+- Turning one of them on is the opt-in: only then does the service listen beyond loopback.
+- mDNS names the helper's port only while a socket listens on it. A kept port another program holds on a LAN address
+  moves to a free one, which the helper keeps from then on; a port set by hand never moves.
+- Mousse never adds or changes firewall rules, and needs no administrator rights.
+
+What the operating system decides:
+
+- Windows Defender Firewall asks the first time a program with no rule listens beyond loopback, and keeps the answer as
+  rules for that program's path. Allowing may need an administrator (a UAC prompt). Cancelling leaves block rules, so
+  Windows does not ask again, and LAN connections in then fail while the other routes carry the pair. Since the service
+  is always `Mousse.exe` at the same path, which an update keeps, that is one ask, once. An administrator's policy can
+  turn the prompt off or block the program; Mousse follows whatever the firewall allows.
+- On macOS the login agent names the app bundle (`AssociatedBundleIdentifiers`), so Login Items and the local network
+  prompt name Mousse. A login agent installed by an older version gains the key at the next service start, and loads
+  again at once when it started that service, so it is credited from then on.
+- Outgoing connections (dialing a paired computer, relays, Plus, Test on a route) stay in the helper: they need no
+  listening socket.
+
+The Windows builds are not Authenticode-signed yet: the firewall rule names the program by its path only, and a prompt
+shows no publisher.
+
 An installed app also checks its helper: when the helper's hello names a build other than `ENGINE_COMMIT` beside it,
 the switch turns off and reads "Networking helper doesn't match this app".
 
 Mousse Plus over the engine (Phase 4) is off by default and stays on the old networking; `MOUSSE_NET_ENGINE_PLUS=1` turns it on.
+
+## Native phones
+
+Pair a phone through **Settings → Devices → Let a device in**. The phone sends
+`deviceKind: "phone"` in its `mousse.hello` request after the host allows the
+pairing. This is an optional app-session field. Missing or unfamiliar values
+keep the existing computer behavior. Phones use the host's services over
+their own connection.
+
+After hello, the host offers **Use my bots on this phone**, on by default.
+Saving adds the phone to the current bots' Devices choices. Each bot's
+choice can be changed later. A bot call held while the owner picks returns
+`forbidden` with reason `bots_off`. A denied or unknown bot returns
+`stream_unknown` with reason `bot_unavailable`. An empty `mousse.bots` feed
+includes `emptyReason: "no_bots_shared"`.
+
+### Files a paired device sends to a thread
+
+A paired phone or computer with chat access can send documents with a thread
+message, not only pictures. `net.info` advertises it as `threadFiles`:
+`{ v: 1, maxFiles: 10, maxBytes: 18874368, extensions: [...] }`, with
+`routed["orchestrator.send"] >= 11` and `routed["queue.enqueue"] >= 4`.
+From `routed["orchestrator.send"] >= 12` and `routed["queue.enqueue"] >= 5`
+the files may also be short videos (`mp4`, `m4v`, `mov`, `webm`, `ogv`), within
+the same limits; there is no streaming. An older computer refuses a video as
+`file_unsupported`.
+The message carries `files: [{ name, data }]` (`data` is base64), inline or
+staged as one value on `routed.send.open` like `images`. Each file is checked by
+its extension and its first bytes (a PDF must start like a PDF, a `.txt` must be
+text, never SVG, an `.mp4` must start with an MP4 box that fits in the file, a
+`.webm` must have a WebM header), written to the thread's attachment folder
+(`<temp>/mousse-attachments/<threadId>/<unique>-<name>`, kept a week, as a
+file pasted into the composer here), and named in the message's
+`[Attached files: …]` line, so the thread's agent reads it as a file. Nothing
+opens or runs it. A refused message keeps no file; a device that may only read
+cannot send one. The desktop composer sends a remote thread's files this way
+(picked, pasted or dropped, and a long paste as a `.txt`), checking the types and
+the per-message limits when a file is attached. Before a send it asks this
+computer's service what the other computer takes (`computers.threadFiles`
+`{ node }` → `{ files, videos }`, from the versions it advertises): to one that
+lacks `files` a long paste goes in the message as text, and any other file, like a
+video to one without videos, is refused with "Update Mousse on <computer> to send
+it files." before any setting is applied or byte uploaded. An answer to a remote
+thread's question carries no files yet.
+
+`routed.thread.attachedFile` with `{ threadId, path, offset? }` reads a file
+in that folder back in 40 KiB pages (`name`, `mime`, `size`, `offset`,
+`dataB64`, and `mtimeMs`, when the file was written), for a device that can
+read the thread. Files the user picked from elsewhere on this computer are not
+served by it. Bot chats already take and
+serve files on their own route (`bots.send.open`, `bots.chat.file`).

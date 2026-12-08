@@ -245,16 +245,14 @@ const HOSTING_TURN = Symbol('hostingTurn')
 const delegableViews = new WeakMap<AppToolTurn, AppToolTurn>()
 
 /**
- * The hosting run's turn as a helper's call holds it: delegable authority only (§1.3 "Subagents"), as a Mousse subagent
- * of the run would. Owner-level tools (theme, applets, questions to the person, secrets, tasks, goals, quick actions)
- * refuse as they do for a subagent. One view per turn, so a check that compares turns still finds the live one
- * (`hostingTurn`).
+ * The hosting run's turn as a helper's call holds it: what a Mousse subagent of the run would hold (§1.3 "Subagents"),
+ * which is what the run holds, applets included. One view per turn, so a check that compares turns still finds the live
+ * one (`hostingTurn`).
  */
 export function delegableTurn(turn: AppToolTurn): AppToolTurn {
   let view = delegableViews.get(turn)
   if (!view) {
-    const { onPublishApplet: _applet, ...rest } = turn
-    view = Object.assign({ ...rest, subagent: true }, { [HOSTING_TURN]: turn }) as AppToolTurn
+    view = Object.assign({ ...turn, subagent: true }, { [HOSTING_TURN]: turn }) as AppToolTurn
     delegableViews.set(turn, view)
   }
   return view

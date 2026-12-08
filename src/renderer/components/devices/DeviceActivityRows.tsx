@@ -3,6 +3,7 @@ import { SettingsRow } from '../settings/SettingsRow'
 import { useDaemonCall } from './useDaemonCall'
 import { isThreadShownOrOpening, openThread } from '../../lib/openThread'
 import { formatAgo } from '../../lib/formatAgo'
+import { ChevronDown, ChevronRight } from '../../lib/icons'
 import { activityHeadline, readsLine, ruleLine, rulesLine, showsActivity } from '../../lib/deviceActivity'
 import { useAppStore } from '../../stores/appStore'
 import { describeActivityEntry, type DeviceActivity, type DeviceRulesCleared, type DeviceRuleView } from '../../../shared/bridge/deviceActivity'
@@ -34,24 +35,28 @@ export interface DeviceActivityViewProps {
 }
 
 /**
- * What one other computer did on this one, under its row in Devices: a line of plain words, the recent actions
+ * What one other computer did on this one, under its row in Devices: action totals, recent actions
  * with links to the threads they were about, what it read, and the "Always" rules it made with Clear. The
  * device's Block and limits sit in the same row, so what it did and what it may do are read together.
  */
 export function DeviceActivityView({ name, activity, now, open, busy, blocked, onToggle, onOpenThread, onClearRule, onClearAll, onLimits, onBlock }: DeviceActivityViewProps) {
+  const detailsLabel = open ? 'Hide details' : 'Show details'
+  const Chevron = open ? ChevronDown : ChevronRight
   return <>
     <SettingsRow
       indent
-      title="Recent activity"
-      description={activityHeadline(activity)}
+      title="Activity"
       control={<>
-        <button type="button" className="settings-btn" aria-expanded={open} onClick={onToggle}>{open ? 'Hide details' : 'Show details'}</button>
+        <button type="button" className="settings-icon-btn" aria-label={detailsLabel} title={detailsLabel} aria-expanded={open} onClick={onToggle}>
+          <Chevron size={14} aria-hidden="true" />
+        </button>
         {onLimits && <button type="button" className="settings-btn" disabled={busy} onClick={onLimits}>Limits…</button>}
         {onBlock && <button type="button" className={blocked ? 'settings-btn' : 'settings-btn devices-block-btn'} disabled={busy} onClick={() => onBlock(!blocked)}>{blocked ? 'Unblock' : 'Block'}</button>}
       </>}
     >
       {open && (
         <div className="devices-activity" aria-label={`What ${name} did on this computer`}>
+          <p className="settings-muted devices-note">{activityHeadline(activity)}</p>
           {activity.entries.length ? (
             <ul className="devices-activity-list">
               {activity.entries.map((entry, index) => (

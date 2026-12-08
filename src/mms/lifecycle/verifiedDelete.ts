@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { lstatSync, readdirSync, readFileSync, readlinkSync, rmdirSync, unlinkSync, type BigIntStats, type Stats } from 'node:fs'
+import { closeSync, lstatSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, rmdirSync, unlinkSync, type BigIntStats, type Stats } from 'node:fs'
 import { access, lstat, open, readdir, readFile, readlink } from 'node:fs/promises'
 import { basename, dirname, join, relative, resolve } from 'node:path'
 import { assertLifecyclePathAsync } from './ResourceLifecycleStore'
@@ -118,6 +118,17 @@ function kindOf(stat: { isSymbolicLink(): boolean; isDirectory(): boolean; isFil
   return stat.isSymbolicLink() ? 'link' : stat.isDirectory() ? 'directory' : stat.isFile() ? 'file' : 'unknown'
 }
 
+function fileDigestSync(path: string): string {
+  const digest = createHash('sha256')
+  const file = openSync(path, 'r')
+  try {
+    const chunk = Buffer.alloc(1024 * 1024)
+    for (let count = readSync(file, chunk); count > 0; count = readSync(file, chunk))
+      digest.update(chunk.subarray(0, count))
+    return digest.digest('hex')
+  } finally { closeSync(file) }
+}
+
 /** A file's SHA-256, read in pieces so a large file is never held in memory whole. */
 export async function fileDigestAsync(path: string): Promise<string> {
   const digest = createHash('sha256')
@@ -187,7 +198,7 @@ export function assertFrozenEntryUnchanged(proof: FrozenEntryProof): void {
   const stat = lstatSync(proof.path, { bigint: true })
   if (statSignature(stat) !== proof.signature) throw new Error('Frozen content changed before mutation')
   if (!proof.coarse || proof.entry.kind === 'directory') return
-  const current = proof.entry.kind === 'link' ? hash(readlinkSync(proof.path)) : hash(readFileSync(proof.path))
+  const current = proof.entry.kind === 'link' ? hash(readlinkSync(proof.path)) : fileDigestSync(proof.path)
   if (current !== proof.entry.digest) throw new Error('Frozen content changed before mutation')
 }
 
@@ -348,6 +359,8 @@ function blobIdOf(bytes: Buffer, objectFormat: 'sha1' | 'sha256'): string {
 export async function walkOwnedContentAsync(root: string, skipRootGit = false, options: WalkOptions & {
   /** False: files are not read, and their digest is empty; only their kind, size and mode are listed. */
   digests?: boolean
+  /** Paths below `root` (`a/b`) that are neither listed nor entered: rebuildable folders the caller deletes as they are. */
+  skip?: ReadonlySet<string>
   /** Filled with the identity (`identityOf`) of every folder walked, by `resolve`d path. */
   folders?: Map<string, string>
 } = {}): Promise<ContentEntry[]> {
@@ -381,9 +394,10 @@ export async function walkOwnedContentAsync(root: string, skipRootGit = false, o
     reading.add(task)
   }
   const walk = async (path: string, stat: Stats, depth: number): Promise<void> => {
+    const rel = relative(root, path).split('\\').join('/')
+    if (rel && options.skip?.has(rel)) return
     if (depth > 64 || entries.length >= limits.entries) throw new Error('Owned content exceeds bounded inventory limits')
     if (stat.dev !== rootStat.dev) throw new Error('Owned content crosses a filesystem boundary')
-    const rel = relative(root, path).split('\\').join('/')
     if (stat.isSymbolicLink()) {
       const target = Buffer.from(await readlink(path, { encoding: 'buffer' }))
       const entry: ContentEntry = { path: rel, kind: 'link', digest: hash(target.toString('utf8')), bytes: stat.size, mode: stat.mode, ...(options.objectFormat ? { blob: blobIdOf(target, options.objectFormat) } : {}) }

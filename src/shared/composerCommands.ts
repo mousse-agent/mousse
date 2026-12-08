@@ -1,4 +1,6 @@
 import type { ChatReference } from './chatReferences'
+import type { SkillDescriptor } from './integrations'
+import { parseSecform, SECFORM_COMMAND } from './secform'
 
 /** Whether a command takes text after its name: never, if given, or always. */
 export type ComposerCommandArgument = 'none' | 'optional' | 'required'
@@ -30,8 +32,21 @@ export const COMPOSER_COMMANDS: ComposerCommandDef[] = [
   { name: 'stop', description: 'Stop the running turn', category: 'Session', argument: 'optional' },
   { name: 'goal', description: 'Keep working until a goal is met', category: 'Session', argument: 'optional', argsHint: '[what done looks like | clear]', desktopOnly: true },
   { name: 'steer', description: 'Inject guidance mid-turn (after the next tool call)', category: 'Session', argument: 'required', argsHint: '<prompt>' },
-  { name: 'skills', description: 'Pick a skill to use as the chat mode', category: 'Session', argument: 'optional', argsHint: '[filter]' }
+  { name: 'skills', description: 'Pick a skill to use as the chat mode', category: 'Session', argument: 'optional', argsHint: '[filter]' },
+  { name: SECFORM_COMMAND, description: 'Share secrets securely', category: 'Session', argument: 'optional', argsHint: '[n]', desktopOnly: true }
 ]
+
+/** `/secform`'s row while its fields are typed: it says what the form will open with, read here, never by a model. */
+export function secformSuggestion(input: string): ComposerCommandDef | null {
+  if (!/^\/secform\s/i.test(input) || input.includes('\n')) return null
+  const command = COMPOSER_COMMANDS.find((entry) => entry.name === SECFORM_COMMAND)!
+  const fields = parseSecform(input)?.fields ?? []
+  const labels = fields.map((field) => field.label).filter(Boolean)
+  const description = labels.length
+    ? `Opens a form for ${labels.join(', ')}`
+    : fields.length > 1 ? `Opens a form with ${fields.length} fields` : command.description
+  return { ...command, description }
+}
 
 /** A composer value that names a known command: `/name` and the text after it, trimmed. */
 export interface ParsedComposerCommand {
@@ -55,6 +70,8 @@ function matchesCommandQuery(command: ComposerCommandDef, query: string): boolea
 
 /** Commands matching the incomplete slash token at the start of a composer value. */
 export function filterComposerCommandSuggestions(input: string): ComposerCommandDef[] {
+  const secform = secformSuggestion(input)
+  if (secform) return [secform]
   if (!input.startsWith('/') || /\s/.test(input)) return []
   const query = input.slice(1).toLowerCase()
   return COMPOSER_COMMANDS.filter((command) => matchesCommandQuery(command, query))
@@ -133,7 +150,7 @@ export function filterSkillSuggestions<T extends { id: string; name: string; des
 }
 
 // ---------------------------------------------------------------------------
-// `@` mentions: one picker for skills, files and folders
+// `@` mentions: files and folders (and bots where the composer offers them); skills are in `/`
 // ---------------------------------------------------------------------------
 
 /** Characters a mention query may contain; `(` and friends end it, so `@Injectable(` stops matching. */
@@ -167,46 +184,151 @@ export function findMentionQueryAtCaret(text: string, caret: number): MentionQue
   return { index, query: text.slice(index + 1, end) }
 }
 
+// ---------------------------------------------------------------------------
+// `#` thread tags: the owner's threads, on every computer
+// ---------------------------------------------------------------------------
+
+/** Characters a `#` query may contain: a space or another `#` ends it, so `# Heading` and `## Title` never open it. */
+const THREAD_TAG_CHAR = /[^\s#()[\]{}<>"'`;:,@]/
+/** What `#` stands for when it is not a thread: an issue or PR number, or a colour. */
+const THREAD_TAG_LITERAL = /^(?:\d+|(?=\S*\d)[0-9a-f]{3,4}|([0-9a-f])\1\1|[0-9a-f]{6}|[0-9a-f]{8})$/i
+
+/**
+ * The `#query` the caret is at the end of, or null: the thread tag being typed. The `#` must start the text or follow
+ * whitespace or an opening bracket or quote, so `C#`, `page#top` and `file.ts#L42` are ordinary text. An issue number
+ * (`#123`), a colour (`#fff`, `#1a2b3c`), a heading (`# Title`) and anything in code (an unclosed ``` fence, or inline
+ * code on the same line) never open the list. Nor does a `/` command's text: its arguments may be secrets, and what the
+ * list is given is searched on every computer.
+ */
+export function findThreadTagQueryAtCaret(text: string, caret: number): MentionQuery | null {
+  if (!Number.isInteger(caret) || caret < 0) return null
+  if (/^\s*\//.test(text)) return null
+  const end = Math.min(caret, text.length)
+  let start = end
+  while (start > 0 && THREAD_TAG_CHAR.test(text[start - 1])) start--
+  if (start === 0 || text[start - 1] !== '#') return null
+  const index = start - 1
+  const before = index === 0 ? ' ' : text[index - 1]
+  if (!MENTION_BEFORE_OK.test(before)) return null
+  const query = text.slice(index + 1, end)
+  if (THREAD_TAG_LITERAL.test(query)) return null
+  const head = text.slice(0, index)
+  if ((head.split('```').length - 1) % 2 === 1) return null
+  const line = head.slice(head.lastIndexOf('\n') + 1)
+  if ((line.split('`').length - 1) % 2 === 1) return null
+  return { index, query }
+}
+
+// ---------------------------------------------------------------------------
+// `/` for skills: at the start with the commands, mid-message skills only
+// ---------------------------------------------------------------------------
+
+/** Characters a `/` skill query may contain: no `/`, so a path never reads as one. */
+const SLASH_QUERY_CHAR = /[^\s/()[\]{}<>"'`;,@]/
+
+export interface SlashQuery {
+  /** Index of the `/` in the text; 0 when it starts the message. */
+  index: number
+  /** Text between the `/` and the caret. */
+  query: string
+}
+
+/**
+ * The `/query` the caret is at the end of, or null. The `/` must start the text or follow
+ * whitespace, so `src/re` and `and/or` are ordinary text; a `/` just after the caret
+ * (`/usr|/bin`) means a path is being edited. Nothing opens inside an unclosed ``` fence.
+ */
+export function findSlashQueryAtCaret(text: string, caret: number): SlashQuery | null {
+  if (!Number.isInteger(caret) || caret < 0) return null
+  const end = Math.min(caret, text.length)
+  if (text[end] === '/') return null
+  let start = end
+  while (start > 0 && SLASH_QUERY_CHAR.test(text[start - 1])) start--
+  if (start === 0 || text[start - 1] !== '/') return null
+  const index = start - 1
+  if (index > 0 && !/\s/.test(text[index - 1])) return null
+  const fences = text.slice(0, end).split('```').length - 1
+  if (fences % 2 === 1) return null
+  return { index, query: text.slice(index + 1, end) }
+}
+
+/**
+ * Skills a `/query` offers: names and ids that contain it (descriptions are not searched, so
+ * an ordinary `/word` mid-message rarely opens a list), an exact name first, then prefixes.
+ */
+export function filterSlashSkills<T extends { id: string; name: string }>(skills: T[], query: string, limit = 8): T[] {
+  const normalized = query.trim().toLowerCase()
+  const rank = (skill: T): number => {
+    const names = [skill.name.toLowerCase(), skill.id.toLowerCase()]
+    if (!normalized) return 2
+    if (names.includes(normalized)) return 0
+    if (names.some((name) => name.startsWith(normalized))) return 1
+    if (names.some((name) => name.includes(normalized))) return 2
+    return -1
+  }
+  return skills
+    .map((skill, order) => ({ skill, order, rank: rank(skill) }))
+    .filter((entry) => entry.rank >= 0)
+    .sort((a, b) => a.rank - b.rank || a.order - b.order)
+    .slice(0, Math.max(0, limit))
+    .map((entry) => entry.skill)
+}
+
+/** One row of the `/` list: a command (only at the start of the message) or a skill. */
+export type SlashItem<S> = { kind: 'command'; command: ComposerCommandDef } | { kind: 'skill'; skill: S }
+
+/**
+ * What the `/` list shows for the box and caret. At the start of a one-word message it lists
+ * matching commands, then matching skills; after whitespace mid-message it lists skills only.
+ * `range` is the text a picked skill replaces; null when the list is closed. `skillsAtStart: false`
+ * leaves the start of the message to the commands alone.
+ */
+export function slashSuggestions<S extends { id: string; name: string }>(
+  text: string,
+  caret: number,
+  options: { commands: ComposerCommandDef[]; skills: S[]; skillsAtStart?: boolean }
+): { items: SlashItem<S>[]; midMessage: boolean; range: { index: number; end: number } | null } {
+  // `/secform` keeps its row while its fields are typed after it (`secformSuggestion`).
+  const secform = options.commands.length === 1 && options.commands[0]!.name === SECFORM_COMMAND && /^\/secform\s/i.test(text)
+  if (secform) return { items: [{ kind: 'command', command: options.commands[0]! }], midMessage: false, range: null }
+  if (text.startsWith('/') && !/\s/.test(text)) {
+    const query = text.slice(1)
+    const items: SlashItem<S>[] = [
+      ...options.commands.map((command): SlashItem<S> => ({ kind: 'command', command })),
+      ...(options.skillsAtStart === false ? [] : filterSlashSkills(options.skills, query)).map(
+        (skill): SlashItem<S> => ({ kind: 'skill', skill })
+      )
+    ]
+    return { items, midMessage: false, range: items.length ? { index: 0, end: text.length } : null }
+  }
+  const slash = findSlashQueryAtCaret(text, caret)
+  if (!slash || slash.index === 0) return { items: [], midMessage: false, range: null }
+  const items = filterSlashSkills(options.skills, slash.query).map((skill): SlashItem<S> => ({ kind: 'skill', skill }))
+  return { items, midMessage: true, range: items.length ? { index: slash.index, end: Math.min(caret, text.length) } : null }
+}
+
 export interface MentionSkill {
   id: string
   name: string
   description: string
 }
 
-export type MentionItem<S extends MentionSkill = MentionSkill> =
-  | { kind: 'skill'; skill: S }
-  | { kind: 'file' | 'directory'; path: string; positions: number[] }
-
-export type FileMentionItem = Extract<MentionItem, { kind: 'file' | 'directory' }>
-
-function rankSkillForMention(skill: MentionSkill, query: string): number {
-  if (!query) return 2
-  if (skill.name.toLowerCase() === query || skill.id.toLowerCase() === query) return 0
-  if (skill.name.toLowerCase().includes(query) || skill.id.toLowerCase().includes(query)) return 1
-  return 2
-}
-
 /**
- * Skills first (an exact name first of all, then name matches before description matches),
- * then the daemon's file results in the order it ranked them.
+ * A skill as the composer offers it: this computer's (`SkillDescriptor`), or one another computer's composer lists for
+ * a chat that runs there (`composer.options`), with where it comes from when that computer says.
  */
-export function mergeMentionSuggestions<S extends MentionSkill>(
-  skills: S[],
+export type ComposerSkill = MentionSkill & Partial<Pick<SkillDescriptor, 'scope' | 'source' | 'managed'>>
+
+/** A file or folder row of the `@` list. Skills are not offered there; they come from `/`. */
+export type FileMentionItem = { kind: 'file' | 'directory'; path: string; positions: number[] }
+
+/** The daemon's file and folder results as `@` rows, in the order it ranked them, at most `limit`. */
+export function fileMentionSuggestions(
   files: Array<{ path: string; kind: 'file' | 'directory'; positions: number[] }>,
-  options: { query?: string; maxSkills?: number; limit?: number } = {}
-): MentionItem<S>[] {
-  const { query = '', maxSkills = 5, limit = 20 } = options
-  const normalized = query.trim().toLowerCase()
-  const matching = filterSkillSuggestions(skills, query)
-    .map((skill, order) => ({ skill, order, rank: rankSkillForMention(skill, normalized) }))
-    .sort((a, b) => a.rank - b.rank || a.order - b.order)
-    .slice(0, Math.max(0, maxSkills))
-  const items: MentionItem<S>[] = matching.map(({ skill }) => ({ kind: 'skill', skill }))
-  for (const file of files) {
-    if (items.length >= limit) break
-    items.push({ kind: file.kind, path: file.path, positions: file.positions })
-  }
-  return items.slice(0, Math.max(0, limit))
+  options: { limit?: number } = {}
+): FileMentionItem[] {
+  const { limit = 20 } = options
+  return files.slice(0, Math.max(0, limit)).map((file) => ({ kind: file.kind, path: file.path, positions: file.positions }))
 }
 
 /**

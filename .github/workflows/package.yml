@@ -1,6 +1,6 @@
 name: Package
 
-# Builds the Windows and Linux installers and CLIs, and the macOS disk images, for one
+# Builds the Windows and Linux installers and CLIs, and the macOS disk images and update zips, for one
 # version, on x64 and arm64. Called by the nightly and stable release workflows, which publish
 # the uploaded artifacts. Each architecture packages on a runner of its own architecture: the
 # build packages the Electron and the native modules npm installed there.
@@ -11,6 +11,22 @@ on:
         description: Version stamped into package.json before building, such as 0.1.2-nightly.20261022.17
         type: string
         required: true
+    secrets:
+      CSC_LINK:
+        description: Base64-encoded macOS Developer ID Application .p12 certificate
+        required: false
+      CSC_KEY_PASSWORD:
+        description: Password for the macOS Developer ID .p12 certificate
+        required: false
+      APPLE_API_KEY:
+        description: App Store Connect API private key (.p8 PEM or base64) for notarization
+        required: false
+      APPLE_API_KEY_ID:
+        description: App Store Connect API Key ID for notarization
+        required: false
+      APPLE_API_ISSUER:
+        description: App Store Connect API Issuer ID for notarization
+        required: false
 
 permissions:
   contents: read
@@ -26,17 +42,19 @@ env:
   ONNXRUNTIME_NODE_INSTALL_CUDA: skip
 
 jobs:
+  # Ubuntu 22.04 runners: the native helpers link the runner's glibc, and Ubuntu 22.04 LTS (glibc 2.35) must run
+  # them. scripts/glibc-floor.mjs fails the job when one needs more.
   linux:
     name: Package Linux (${{ matrix.arch }})
     strategy:
       matrix:
         include:
           - arch: x64
-            runner: ubuntu-24.04
+            runner: ubuntu-22.04
             unpacked: linux-unpacked
             artifact: mousse-linux
           - arch: arm64
-            runner: ubuntu-24.04-arm
+            runner: ubuntu-22.04-arm
             unpacked: linux-arm64-unpacked
             artifact: mousse-linux-arm64
     runs-on: ${{ matrix.runner }}
@@ -54,11 +72,26 @@ jobs:
           node-version: '24.20.0'
           cache: npm
       # The network helper keeps its keys in the OS keyring over D-Bus, so its build links libdbus
-      # (found with pkg-config); xvfb runs the packaged CLI's version check.
-      - name: Install the network helper's build libraries and xvfb
+      # (found with pkg-config); xvfb runs the packaged CLI's version check. The voice engine links
+      # GCC 14's C++ runtime in (scripts/build-voice-engine.mjs): ONNX Runtime's prebuilt library needs
+      # it, and Ubuntu 22.04 has GCC 14 only from the toolchain PPA. bots' command sandbox builds bubblewrap with meson
+      # and ninja and links libcap's archive in (scripts/build-sandbox-helpers.mjs).
+      - name: Install the helpers' build libraries, GCC 14 and xvfb
         run: |
-          sudo apt-get update
-          sudo apt-get install --yes --no-install-recommends libdbus-1-dev pkg-config xvfb xauth
+          # Ubuntu's mirrors and the toolchain PPA fail now and then (a 503, a mirror mid-sync).
+          # Try each apt step a few times before failing the job. --error-on=any makes apt-get update
+          # fail when an index does not download; otherwise it exits 0 and installs from stale indexes.
+          retry() {
+            for attempt in 1 2 3 4; do
+              "$@" && return 0
+              [ "$attempt" = 4 ] && return 1
+              echo "::warning::$1 $2 failed (attempt $attempt of 4); retrying in $((attempt * 30))s"
+              sleep $((attempt * 30))
+            done
+          }
+          retry sudo add-apt-repository --yes ppa:ubuntu-toolchain-r/test
+          retry sudo apt-get update --error-on=any
+          retry sudo apt-get install --yes --no-install-recommends libdbus-1-dev pkg-config xvfb xauth gcc-14 g++-14 meson ninja-build libcap-dev
       - run: npm ci
       - run: npm version "$VERSION" --no-git-tag-version --allow-same-version
       # Nightlies get their own icon so they are easy to tell apart from stable.
@@ -82,11 +115,29 @@ jobs:
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             native/voice-engine/target
-          key: voice-engine-${{ runner.os }}-${{ runner.arch }}-rust-1.96.0-${{ hashFiles('native/voice-engine/Cargo.lock', 'native/voice-engine/Cargo.toml', 'native/voice-engine/build.rs', 'native/voice-engine/src/**') }}
-          restore-keys: voice-engine-${{ runner.os }}-${{ runner.arch }}-rust-1.96.0-
+          key: voice-engine-${{ matrix.runner }}-gcc14-${{ runner.arch }}-rust-1.96.0-${{ hashFiles('native/voice-engine/Cargo.lock', 'native/voice-engine/Cargo.toml', 'native/voice-engine/build.rs', 'native/voice-engine/src/**') }}
+          restore-keys: voice-engine-${{ matrix.runner }}-gcc14-${{ runner.arch }}-rust-1.96.0-
+      # The pinned source archives of bubblewrap and socat, checked against their SHA-256 at every build.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: native/sandbox-helpers/target/downloads
+          key: sandbox-helper-sources-${{ hashFiles('scripts/build-sandbox-helpers.mjs') }}
       - run: npm run dist:linux
+      - name: Check the package carries the input helper
+        run: test -x "$UNPACKED/resources/input-helper/mousse-input"
       - name: Check the package carries the voice engine
         run: test -x "$UNPACKED/resources/voice-engine/mousse-voice"
+      # The network helper's own check below does the same for it.
+      - name: Check the input helper and the voice engine load on the oldest supported glibc
+        run: node scripts/glibc-floor.mjs "$UNPACKED/resources/input-helper/mousse-input" "$UNPACKED/resources/voice-engine/mousse-voice"
+      # bubblewrap, socat and the relay of bots' command sandbox, in the app and the CLI (which runs bots on servers and WSL).
+      - name: Check the packages carry the sandbox helpers, which load on the oldest supported glibc
+        run: |
+          for app in "$UNPACKED" "$CLI_UNPACKED"; do
+            for helper in bwrap/bwrap socat/socat relay/mousse-sandbox-relay; do test -x "$app/resources/sandbox-helpers/$helper"; done
+            ls "$app/resources/sandbox-helpers/sources/"bubblewrap-*.tar.xz "$app/resources/sandbox-helpers/sources/"socat-*.tar.gz
+          done
+          node scripts/glibc-floor.mjs "$UNPACKED/resources/sandbox-helpers/bwrap/bwrap" "$UNPACKED/resources/sandbox-helpers/socat/socat" "$UNPACKED/resources/sandbox-helpers/relay/mousse-sandbox-relay"
       # The release helper of the engine commit the app pins (phase1b.desktop-builds).
       - name: Check the package carries the network helper of the pinned engine commit
         run: node scripts/check-packaged-net-helper.mjs "$UNPACKED"
@@ -237,6 +288,10 @@ jobs:
       - name: Check the package carries the SSH helper
         run: |
           if (-not (Test-Path "$env:UNPACKED\resources\editor-ssh\sshd.exe")) { throw "$env:UNPACKED has no resources\editor-ssh\sshd.exe" }
+      - name: Check the package carries the input helper
+        if: matrix.part == 'app'
+        run: |
+          if (-not (Test-Path "$env:UNPACKED\resources\input-helper\mousse-input.exe")) { throw "$env:UNPACKED has no resources\input-helper\mousse-input.exe" }
       - name: Check the package carries the voice engine
         if: matrix.part == 'app'
         run: |
@@ -319,8 +374,13 @@ jobs:
     timeout-minutes: 45
     env:
       ARCH: ${{ matrix.arch }}
-      # No Developer ID certificate: the app is ad-hoc signed, as Apple silicon requires.
-      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      # When signing secrets are set, scripts/package-mac.mjs signs with Developer ID + Hardened
+      # Runtime and notarizes the app and DMG; otherwise it falls back to ad-hoc signing.
+      CSC_LINK: ${{ secrets.CSC_LINK }}
+      CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+      APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+      APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+      APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -351,26 +411,85 @@ jobs:
           key: voice-engine-${{ runner.os }}-${{ runner.arch }}-rust-1.96.0-${{ hashFiles('native/voice-engine/Cargo.lock', 'native/voice-engine/Cargo.toml', 'native/voice-engine/build.rs', 'native/voice-engine/src/**') }}
           restore-keys: voice-engine-${{ runner.os }}-${{ runner.arch }}-rust-1.96.0-
       - run: npm run dist:mac -- "--$ARCH"
+        env:
+          # The Intel runner's default Node heap is too small for the packaging typecheck.
+          NODE_OPTIONS: --max-old-space-size=4096
       - name: Check the signature and that the bundled CLI reports the version
         run: |
           app=$(echo release/mac*/Mousse.app)
           codesign --verify --deep --strict "$app"
+          if [ -n "$CSC_LINK" ]; then
+            info=$(codesign -dv --verbose=4 "$app" 2>&1)
+            echo "$info"
+            echo "$info" | grep -q 'Authority=Developer ID Application:'
+            echo "$info" | grep -q 'runtime'
+            if [ -n "$APPLE_API_KEY" ]; then
+              spctl --assess --type execute --verbose=4 "$app"
+              xcrun stapler validate "$app"
+              xcrun stapler validate "release/Mousse-$VERSION-$ARCH.dmg"
+            fi
+          fi
           out=$("$app/Contents/Resources/mousse-cli" --version)
           echo "$out"
           test "$out" = "mousse-cli $VERSION"
+      - name: Check the package carries the input helper
+        run: test -x release/mac*/Mousse.app/Contents/Resources/input-helper/mousse-input
       - name: Check the package carries the voice engine
         if: matrix.arch == 'arm64'
         run: test -x release/mac*/Mousse.app/Contents/Resources/voice-engine/mousse-voice
       # The release helper of the engine commit the app pins (phase1b.desktop-builds).
       - name: Check the package carries the network helper of the pinned engine commit
         run: node scripts/check-packaged-net-helper.mjs "$(echo release/mac*/Mousse.app)"
-      # macOS builds are not covered by in-app updates, so no update manifest is attached.
+      # In-app updates download the zip (and only its changed blocks, from the .blockmap). Each architecture's
+      # latest-mac.yml goes to the mac-feed job, which joins both into the one feed the release carries; it is
+      # not a release file itself, so its artifact is not named mousse-*.
       - name: Collect the release files
         run: |
-          mkdir upload
-          cp "release/Mousse-$VERSION-$ARCH.dmg" upload/
+          mkdir upload feed
+          zip="Mousse-$VERSION-$ARCH-mac.zip"
+          cp "release/Mousse-$VERSION-$ARCH.dmg" "release/$zip" "release/$zip.blockmap" upload/
+          grep -q "provider: github" release/mac*/Mousse.app/Contents/Resources/app-update.yml
+          grep -qx "path: $zip" release/latest-mac.yml
+          node scripts/mac-update-feed.mjs to-json release/latest-mac.yml "feed/mac-feed-$ARCH.json"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: mousse-mac-${{ matrix.arch }}
+          if-no-files-found: error
+          path: upload/*
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mac-feed-${{ matrix.arch }}
+          if-no-files-found: error
+          path: feed/*
+
+  # The in-app updater reads latest-mac.yml on stable releases and nightly-mac.yml on nightlies, one feed
+  # naming both architectures' zips.
+  mac-feed:
+    name: macOS update feed
+    needs: mac
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/mac-update-feed.mjs
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: '24.20.0'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: mac-feed-*
+          path: feed
+          merge-multiple: true
+      - name: Join the architectures' feeds
+        run: |
+          mkdir upload
+          channel=latest; case "$VERSION" in *-nightly.*) channel=nightly ;; esac
+          node scripts/mac-update-feed.mjs merge "upload/$channel-mac.yml" feed/*.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mousse-mac-feed
           if-no-files-found: error
           path: upload/*

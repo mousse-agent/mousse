@@ -10,7 +10,7 @@
  * Undo is pressed for real and the files' bytes compared.
  *
  * Cases: a queued message; the settle's wake for a notice that came in during the turn; a wake the reconciler deferred;
- * an Undo between the turn and its wake; an idle Send after an edit; each mismatch that reads the files (the retained
+ * an Undo between the turn and its wake; an idle Send after an edit, also with Git's per-worktree settings on; each mismatch that reads the files (the retained
  * ref removed, HEAD detached, a branch switched by hand, the worktree made again); Undo after a branch switch by hand
  * keeps the switch; Undo of a first turn that changed only line endings; Undo after a seeded fork, a restore of the
  * worktree, a Stop, a failure and a crash; the project folder; the placements that never start this way.
@@ -77,11 +77,13 @@ class WritingAdapter implements ProviderAdapter {
   async interrupt(): Promise<'interrupted' | 'not_active'> { return 'not_active' }
 }
 
-function gitProject(home: string, autocrlf = false): string {
+function gitProject(home: string, autocrlf = false, worktreeConfig = false): string {
   const projectDir = join(home, 'project')
   mkdirSync(projectDir)
   const git = (...args: string[]) => execFileSync('git', args, { cwd: projectDir, stdio: 'ignore' })
-  git('init', '-q'); git('config', 'user.email', 'test@example.test'); git('config', 'user.name', 'Test'); git('config', 'core.autocrlf', 'false')
+  git('init', '-q')
+  if (worktreeConfig) git('config', 'extensions.worktreeConfig', 'true')
+  git('config', 'user.email', 'test@example.test'); git('config', 'user.name', 'Test'); git('config', 'core.autocrlf', 'false')
   writeFileSync(join(projectDir, 'README.md'), 'hello\n')
   git('add', '.'); git('commit', '-qm', 'init')
   if (autocrlf) git('config', 'core.autocrlf', 'true')
@@ -135,12 +137,12 @@ describe('a turn in the thread\'s own worktree', () => {
   })
 
   /** A daemon over a Git project, its turns' start lines, and the thread's records. `holdWakes`: a wake turn waits for `releaseWakes`. */
-  async function setup(options: { holdWakes?: boolean; placement?: Placement; autocrlf?: boolean } = {}) {
+  async function setup(options: { holdWakes?: boolean; placement?: Placement; autocrlf?: boolean; worktreeConfig?: boolean } = {}) {
     const placement = options.placement ?? 'worktree'
     home = mkdtempSync(join(tmpdir(), 'mousse-own-start-'))
     previousHome = process.env.MOUSSE_HOME
     process.env.MOUSSE_HOME = home
-    const projectDir = placement === 'no-git' ? join(home, 'project') : gitProject(home, options.autocrlf)
+    const projectDir = placement === 'no-git' ? join(home, 'project') : gitProject(home, options.autocrlf, options.worktreeConfig)
     if (placement === 'no-git') mkdirSync(projectDir)
     // Every Git process Mousse starts from here on writes a line to this trace.
     const trace = join(home, 'git-trace.jsonl')
@@ -220,9 +222,14 @@ describe('a turn in the thread\'s own worktree', () => {
     expect(existsSync(join(worktreeOf(), 'second.txt'))).toBe(false)
   })
 
-  it('an idle Send runs no Git process from the Send to the provider, and an edit made since is the turn\'s', async () => {
-    const { adapter, threadDir, starts, actionOf, worktreeOf, turn, gitCount, undo } = await setup()
+  it.each([
+    ['', false],
+    [', with Git\'s per-worktree settings on in the repository', true]
+  ] as const)('an idle Send runs no Git process from the Send to the provider, and an edit made since is the turn\'s%s', async (_name, worktreeConfig) => {
+    const { adapter, threadDir, starts, actionOf, worktreeOf, turn, gitCount, undo } = await setup({ worktreeConfig })
     const first = await turn('write one')
+    // The first turn starts from the snapshot its worktree was made with, without taking another.
+    expect(starts.find((line) => line.runId === first)!.phases.ownWorktree).toBeDefined()
     const before = filesOf(worktreeOf())
     writeFileSync(join(worktreeOf(), 'README.md'), 'edited by the person\n')
     const atSend = gitCount()

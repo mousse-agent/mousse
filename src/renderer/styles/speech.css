@@ -68,11 +68,13 @@
   will-change: auto;
 }
 
-/* Threads sidebar: the thread whose message is being read aloud. */
+/* Threads sidebar: the thread whose message is being read aloud. Its mark (the wave) takes its status's place, and
+   Pause and Stop take its time's and model's place: on a two-line tree row the lower line, on a one-line row the end of
+   the title's line, on a card its top line. The title keeps its room. */
 .threads-sidebar-speech {
   position: absolute;
   top: 50%;
-  right: 6px;
+  right: calc(var(--ui-row-x, 9px) - 4px);
   display: inline-flex;
   align-items: center;
   gap: 3px;
@@ -80,8 +82,23 @@
   transform: translateY(-50%);
 }
 
-.threads-sidebar-thread-container:has(.threads-sidebar-card) .threads-sidebar-speech {
+.threads-sidebar-speech-mark {
+  display: inline-flex;
+  align-items: center;
+  color: var(--accent);
+}
+
+.threads-sidebar-thread-container:not(:has(> .threads-sidebar-card)) > .threads-sidebar-speech {
+  top: calc(50% + 9.5px);
+}
+
+.threads-sidebar-thread-container:has(> .threads-sidebar-thread > .threads-sidebar-thread-text > .threads-sidebar-thread-sub[data-single]) > .threads-sidebar-speech {
+  top: 50%;
+}
+
+.threads-sidebar-thread-container:has(> .threads-sidebar-card) > .threads-sidebar-speech {
   top: 9px;
+  right: 6px;
   transform: none;
 }
 
@@ -102,37 +119,151 @@
   background: var(--ui-pressed, rgba(127, 127, 127, 0.18));
 }
 
-/* Room for the indicator: the row's content and the hover actions sit left of it. */
+/* What Pause and Stop cover: the time and the model's logo give way to them, and the row keeps their room. */
 .app .threads-sidebar-thread-container.speaking {
-  --sidebar-speech-wave-room: 17px;
-  /* The Stop button beside Pause. */
-  --sidebar-speech-stop-room: 21px;
-  --thread-actions-room: calc(97px + var(--sidebar-speech-stop-room) + var(--sidebar-speech-wave-room));
+  --sidebar-speech-room: 40px;
 }
 
-.app[data-sidebar-motion='off'] .threads-sidebar-thread-container.speaking {
-  --sidebar-speech-wave-room: 0px;
+.app .threads-sidebar-thread-container.speaking:has(> .threads-sidebar-card) {
+  /* The wave before Pause, on a card. */
+  --sidebar-speech-room: 58px;
 }
 
-.app .threads-sidebar-thread-container.speaking .threads-sidebar-thread {
-  padding-right: calc(27px + var(--sidebar-speech-stop-room) + var(--sidebar-speech-wave-room));
+.app .threads-sidebar-thread-container.speaking > .threads-sidebar-thread > .threads-sidebar-thread-text > .threads-sidebar-thread-sub > :not(.threads-sidebar-branch),
+.app .threads-sidebar-thread-container.speaking .threads-sidebar-card-meta > :is(.threads-sidebar-card-status, .threads-sidebar-card-age, .threads-sidebar-model-icon) {
+  display: none;
 }
 
-.app .threads-sidebar-thread-container.speaking .threads-sidebar-thread:not(.threads-sidebar-card) {
-  padding-right: var(--thread-actions-room);
+.app .threads-sidebar-thread-container.speaking > .threads-sidebar-thread > .threads-sidebar-thread-text > .threads-sidebar-thread-sub,
+.app .threads-sidebar-thread-container.speaking .threads-sidebar-card-meta {
+  padding-right: var(--sidebar-speech-room);
 }
 
-.app .threads-sidebar-thread-container.speaking > .threads-sidebar-thread > .threads-sidebar-thread-trailing {
-  right: calc(29px + var(--sidebar-speech-stop-room) + var(--sidebar-speech-wave-room));
+/* Where Pause and Stop share the actions' line (a one-line row, a card), the actions sit left of them. */
+.app .threads-sidebar-thread-container.speaking:is(:has(> .threads-sidebar-card), :has(> .threads-sidebar-thread > .threads-sidebar-thread-text > .threads-sidebar-thread-sub[data-single])) {
+  --thread-actions-room: calc(76px + var(--sidebar-speech-room));
 }
 
-.app .threads-sidebar-thread-container.speaking .threads-sidebar-thread-actions {
-  right: calc(25px + var(--sidebar-speech-stop-room) + var(--sidebar-speech-wave-room));
+.app .threads-sidebar-thread-container.speaking:is(:has(> .threads-sidebar-card), :has(> .threads-sidebar-thread > .threads-sidebar-thread-text > .threads-sidebar-thread-sub[data-single])) > .threads-sidebar-thread-actions {
+  right: calc(4px + var(--sidebar-speech-room));
+}
+
+/* Chats sidebar: the bot whose chat is being read aloud, as a card shows it. The wave, Pause and Stop take its time's
+   place on the name's line, the pin shown on hover sits left of them, and the name keeps clear of both. */
+.bot-hover-anchor:has(> .threads-sidebar-speech) {
+  --sidebar-speech-room: 58px;
+}
+
+.bot-hover-anchor > .threads-sidebar-speech {
+  top: 6px;
+  right: 5px;
+  transform: none;
+}
+
+.bot-hover-anchor:has(> .threads-sidebar-speech) .bot-row-time {
+  display: none;
+}
+
+.bot-hover-anchor:has(> .threads-sidebar-speech) .bot-row-head {
+  padding-right: calc(var(--sidebar-speech-room) + 25px);
+}
+
+.bot-hover-anchor:has(> .threads-sidebar-speech) .bot-row-actions {
+  right: calc(5px + var(--sidebar-speech-room));
 }
 
 .speech-settings-error,
 .speech-models-error {
   color: var(--danger);
+}
+
+.speech-settings-warn {
+  color: var(--warning);
+}
+
+/* Settings, Speech: per-computer sub-tabs. Follows Mousse's specular pill selection with no heavy chrome. */
+.speech-computer-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-4, 4px);
+  padding: 3px;
+  width: fit-content;
+  max-width: 100%;
+  border-radius: calc(var(--ui-control-radius) + 2px);
+  background: var(--settings-surface);
+  box-shadow: var(--settings-surface-edge);
+}
+
+/* The tabs already separate the first group from the page title, like `.settings-section > .settings-group:first-child`. */
+.speech-computer-panel > .settings-group:first-child {
+  padding-top: var(--space-16);
+}
+
+.speech-computer-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-8, 8px);
+  height: var(--settings-control-h, 28px);
+  max-width: 220px;
+  padding: 0 var(--space-12, 12px);
+  border: none;
+  border-radius: var(--ui-control-radius);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--settings-fs-small, 12.5px);
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 0.15s, color 0.15s;
+}
+
+.speech-computer-tab:hover {
+  color: var(--text-primary);
+  background: var(--ui-hover);
+}
+
+.speech-computer-tab.active {
+  color: var(--text-primary);
+  background: var(--ui-selected-fill);
+  box-shadow: var(--ui-specular);
+}
+
+.speech-computer-tab:focus-visible {
+  outline: none;
+  background-image: var(--ui-focus-layer);
+}
+
+.speech-computer-tab-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.speech-computer-dot {
+  flex-shrink: 0;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+}
+
+.speech-computer-dot.online {
+  background: var(--success);
+}
+
+.speech-computer-dot.offline {
+  background: var(--ui-faint);
+  opacity: 0.5;
+}
+
+.speech-remote-loading {
+  display: flex;
+  align-items: center;
+  min-height: 80px;
+}
+
+.speech-remote-banner {
+  margin: 0 0 var(--space-16, 16px);
+  font-size: var(--settings-fs-small, 12.5px);
 }
 
 /* The model select while its models load: the shared small spinner, no words. */

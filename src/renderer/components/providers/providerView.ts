@@ -1,7 +1,7 @@
-import type { BinarySource, InstallOwner, InstanceSnapshot } from '../../../shared/harness/status'
+import { nextEntryName } from '../../../shared/providerInstances'
+import { INSTALL_OWNER_LABELS, type BinarySource, type InstanceSnapshot } from '../../../shared/harness/status'
 import type {
   HarnessDriverKind,
-  ProviderScope,
   RegistryAgentView,
   RegistryChecksum,
   RegistrySourcePatch,
@@ -35,7 +35,7 @@ export interface DriverInfo {
   customCommand?: boolean
   addLabel?: string
   /**
-   * Runs on what ships with Mousse (Cursor's SDK): there is no executable to find, and no
+   * Runs on what ships with Mousse (Grok Build's SDK): there is no executable to find, and no
    * arguments or variables to set. Its sign-in is a key Mousse keeps.
    */
   bundled?: boolean
@@ -45,13 +45,29 @@ export interface DriverInfo {
   addHint?: string
   /** The Sign out tooltip, when signing out reaches beyond Mousse. */
   signOutHint?: string
+  /** Its thread titles and other single requests are best-effort: why, as a tooltip. */
+  bestEffortNaming?: string
   /** Also added from the ACP registry: the Add dialog offers it as its own choice ("More ACP agents…"). */
   registry?: { addLabel: string; description: string }
+  /**
+   * Each entry runs an agent of its own: its logo is the registry agent's it runs, else its own id
+   * (`acp:opencode`), never `iconId`.
+   */
+  iconPerEntry?: boolean
   /**
    * Added as Mousse-managed (its own download and sign-in, `setup: managed`) or on the user's own
    * CLI (`setup: existing`); the Add dialog asks which (Codex).
    */
   setups?: boolean
+  /** A Mousse-managed entry still takes the entry's variables (Codex); its arguments stay Mousse's own. */
+  managedTakesEnv?: boolean
+  /**
+   * The Add dialog's sign-in path, when the agent signs in from Mousse: its label. It adds the entry
+   * with its defaults and starts that sign-in at once; Configure manually stays beside it.
+   */
+  signInLabel?: string
+  /** Mousse no longer runs it: saved entries stay, turned off, and the Add dialog never offers it. */
+  replaced?: boolean
 }
 
 /** The entry runs Mousse's own Codex download with Sign in with ChatGPT. */
@@ -67,10 +83,11 @@ export const DRIVER_INFO: Record<HarnessDriverKind, DriverInfo> = {
     description: "Anthropic's Claude Code, signed in through its own sign-in.",
     multiInstance: true,
     customModels: true,
-    homeHint: '~/.claude'
+    homeHint: '~/.claude',
+    signInLabel: 'Continue with Claude'
   },
   codex: {
-    label: 'ChatGPT subscription',
+    label: 'Codex',
     iconId: 'openai',
     family: 'agent',
     description: 'Use your ChatGPT plan through Codex.',
@@ -78,45 +95,66 @@ export const DRIVER_INFO: Record<HarnessDriverKind, DriverInfo> = {
     multiInstance: true,
     customModels: true,
     homeHint: '~/.codex',
-    setups: true
+    setups: true,
+    managedTakesEnv: true,
+    signInLabel: 'Continue with ChatGPT'
   },
   antigravity: {
     label: 'Antigravity',
     iconId: 'google',
     family: 'agent',
     description: "Google's Antigravity CLI (agy), signed in with your Google account.",
-    multiInstance: false,
+    // A further entry is another Google account, kept in a home of its own.
+    multiInstance: true,
     customModels: false,
     executableHint: "agy, or Google's 1.1.1 ACP server",
     addHint: 'Mousse uses agy on this computer, or installs it after adding.',
-    signOutHint: 'Also signs out agy on this computer'
+    // The first entry only: an entry with a home of its own signs out of that home alone.
+    signOutHint: 'Also signs out agy on this computer',
+    bestEffortNaming: 'Antigravity is told not to use tools; a few native actions could still run before Mousse stops them.',
+    signInLabel: 'Continue with Google'
   },
   cursor: {
-    label: 'Cursor',
-    iconId: 'cursor',
-    family: 'agent',
-    description: "Cursor's agent, signed in with your Cursor account or an API key. Cursor approves its tools itself.",
-    multiInstance: true,
-    customModels: false,
-    bundled: true
-  },
-  grok: {
-    label: 'Grok',
+    label: 'Grok Build',
     iconId: 'xai',
     family: 'agent',
-    description: "xAI's Grok CLI, signed in with your Grok account or an xAI API key. Grok asks Mousse before it runs a tool.",
+    description: 'The Grok Build agent (formerly Cursor), signed in with your Grok Build account or an API key. Grok Build approves its tools itself.',
     multiInstance: true,
     customModels: false,
-    homeHint: '~/.grok'
+    bundled: true,
+    signInLabel: 'Continue with Grok Build'
+  },
+  // The Grok CLI, which ran over ACP until Grok Build replaced it: saved entries only.
+  grok: {
+    label: 'Grok CLI',
+    iconId: 'xai',
+    family: 'agent',
+    description: 'Replaced by Grok Build.',
+    multiInstance: true,
+    customModels: false,
+    homeHint: '~/.grok',
+    replaced: true
+  },
+  opencode: {
+    label: 'OpenCode',
+    iconId: 'opencode',
+    family: 'agent',
+    description: 'The open-source OpenCode agent, with the model providers you signed in to in OpenCode.',
+    // OpenCode keeps one sign-in per computer (its XDG folders): a second entry would share it.
+    multiInstance: false,
+    customModels: false,
+    addHint: 'Mousse uses opencode on this computer, or installs it after adding.'
   },
   acp: {
     label: 'ACP agent',
     iconId: 'acp',
     family: 'agent',
     description: 'Any agent that speaks the Agent Client Protocol, started from a command you enter.',
+    bestEffortNaming: 'The agent is told not to use tools and runs in an empty folder; its own tools could still run before Mousse stops it.',
     multiInstance: true,
     customModels: false,
     customCommand: true,
+    iconPerEntry: true,
     addLabel: 'Custom command',
     registry: { addLabel: 'More ACP agents…', description: 'Agents listed in the ACP registry. Mousse downloads and installs them.' }
   },
@@ -134,9 +172,18 @@ export function isApiInstance(snapshot: Pick<InstanceSnapshot, 'driver'>): boole
   return DRIVER_INFO[snapshot.driver].family === 'api'
 }
 
-/** Logo for an instance: API instances by provider (`pi:openai` → OpenAI), agents by driver. */
-export function iconIdOf(snapshot: Pick<InstanceSnapshot, 'driver' | 'instanceId'>): string {
-  return isApiInstance(snapshot) ? snapshot.instanceId : DRIVER_INFO[snapshot.driver].iconId
+/**
+ * Logo for an instance: API instances by provider (`pi:openai` → OpenAI), ACP agents by the
+ * registry agent they run (whatever the entry is called) or else by their id (`acp:opencode`),
+ * other agents by driver.
+ */
+export function iconIdOf(snapshot: Pick<InstanceSnapshot, 'driver' | 'instanceId'> & { config?: Pick<NonNullable<InstanceSnapshot['config']>, 'source'> }): string {
+  const info = DRIVER_INFO[snapshot.driver]
+  if (info.iconPerEntry) {
+    const source = snapshot.config?.source
+    return source?.kind === 'registry' ? source.agentId : snapshot.instanceId
+  }
+  return isApiInstance(snapshot) ? snapshot.instanceId : info.iconId
 }
 
 const ANTIGRAVITY_TAG_PREFIX = 'agy_acp_server_'
@@ -172,18 +219,9 @@ const SOURCE_LABELS: Record<BinarySource, string> = {
   bundled: 'Bundled with Mousse'
 }
 
-const OWNER_LABELS: Partial<Record<InstallOwner, string>> = {
-  npm: 'npm',
-  pnpm: 'pnpm',
-  bun: 'Bun',
-  brew: 'Homebrew',
-  winget: 'winget',
-  standalone: 'its own installer'
-}
-
 /** "Found on PATH · installed with npm": where the executable came from. */
 export function binarySourceLabel(binary: NonNullable<InstanceSnapshot['binary']>): string {
-  const owner = binary.owner ? OWNER_LABELS[binary.owner] : undefined
+  const owner = binary.owner ? INSTALL_OWNER_LABELS[binary.owner] : undefined
   return owner ? `${SOURCE_LABELS[binary.source]} · installed with ${owner}` : SOURCE_LABELS[binary.source]
 }
 
@@ -198,6 +236,8 @@ export interface InstanceConfigView {
   binaryPath?: string
   args: string[]
   env: Record<string, string>
+  /** Another computer that hides its launch arguments and variable values from this one (no terminal access there). */
+  launchHidden?: true
   movedTo?: string
 }
 
@@ -218,36 +258,19 @@ export function instanceConfigOf(snapshot: InstanceSnapshot): InstanceConfigView
     ...(typeof raw.binaryPath === 'string' && raw.binaryPath ? { binaryPath: raw.binaryPath } : {}),
     args: Array.isArray(raw.args) ? raw.args.filter((arg): arg is string => typeof arg === 'string') : [],
     env,
+    ...(raw.launchHidden === true ? { launchHidden: true as const } : {}),
     ...(typeof raw.movedTo === 'string' && raw.movedTo ? { movedTo: raw.movedTo } : {})
   }
 }
+
+/** The tooltip of launch settings another computer hides from this one. */
+export const LAUNCH_HIDDEN_TITLE = 'Hidden: needs terminal access to that computer'
 
 /** The executable override: from the config when reported, else from an override binary. */
 export function binaryOverrideOf(snapshot: InstanceSnapshot): string | undefined {
   const config = instanceConfigOf(snapshot)
   if (config) return config.binaryPath
   return snapshot.binary?.source === 'override' ? snapshot.binary.path : undefined
-}
-
-/** The switch: the device setting is a ceiling, and a project can only narrow it. */
-export interface SwitchState {
-  checked: boolean
-  /** The device has it off, so a project cannot turn it on. */
-  locked: boolean
-  /** The project sets its own value ("Overridden for this project"). */
-  overridden: boolean
-  deviceEnabled: boolean
-}
-
-export function switchStateOf(snapshot: Pick<InstanceSnapshot, 'enabled'>, scope: ProviderScope): SwitchState {
-  const { enabled } = snapshot
-  if (scope.kind === 'device') return { checked: enabled.device, locked: false, overridden: false, deviceEnabled: enabled.device }
-  return {
-    checked: enabled.effective,
-    locked: !enabled.device,
-    overridden: enabled.project !== undefined,
-    deviceEnabled: enabled.device
-  }
 }
 
 /** How fresh a provider's model list is, for the editor's Models tooltip: when it was updated, or that it is a cached list. */
@@ -280,11 +303,7 @@ export function lastCheckedAt(snapshots: readonly InstanceSnapshot[]): number | 
 
 /** A label for a new instance that no other instance uses ("Claude Code 2"). */
 export function nextInstanceLabel(base: string, snapshots: readonly InstanceSnapshot[]): string {
-  const taken = new Set(snapshots.map((snapshot) => snapshot.displayName.trim().toLowerCase()))
-  for (let n = 2; ; n += 1) {
-    const label = `${base} ${n}`
-    if (!taken.has(label.toLowerCase())) return label
-  }
+  return nextEntryName(base, snapshots.map((snapshot) => snapshot.displayName))
 }
 
 /** `NAME=value` lines; blank lines and lines without a name are skipped. */

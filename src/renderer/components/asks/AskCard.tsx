@@ -5,8 +5,8 @@ import { RowMenu, type RowMenuItem } from '../integrations/RowMenu'
 
 /**
  * The one Needs you ask: something asks for a right, and the person answers Allow or Not now. Every ask renders
- * through it: a bot's ask (in its chat and in Needs you), a thread's permission request, a workflow step's approval
- * and an agent's first-creation ask. `card` is the ask in a conversation (the line, its note, Not now and Allow); `row`
+ * through it: a bot's ask (in its chat and in Needs you), a thread's permission request and a workflow step's approval.
+ * `card` is the ask in a conversation (the line, its note, Not now and Allow); `row`
  * is its Needs you row (the line, Allow as the one action, Not now in "…"). Once answered it is one line.
  */
 export interface AskCardProps {
@@ -24,16 +24,21 @@ export interface AskCardProps {
   /** An answered ask shows `answered` as its one line. */
   answered?: { text: string; allowed: boolean }
   layout?: 'card' | 'row'
-  onAnswer(answer: 'allow' | 'not_now'): Promise<void> | void
+  /** One destructive command's ask: Allow once (this command, now) is the main action, and Allow gives Full commands. */
+  once?: boolean
+  onAnswer(answer: AskAnswer): Promise<void> | void
   /** The row: its automation's name, key and what else "…" offers (Open thread). */
   row?: { name: string; key: string; kind: string; menu?: RowMenuItem[]; onOpen?: () => void }
   /** The card's group label ("Pip asks"). */
   label?: string
 }
 
-export function AskCard({ line, lineText, note, tip, details, allowOff, answered, layout = 'card', onAnswer, row, label }: AskCardProps) {
+/** Allow, Not now, or Allow once (a command's ask only). */
+export type AskAnswer = 'allow' | 'allow_once' | 'not_now'
+
+export function AskCard({ line, lineText, note, tip, details, allowOff, answered, layout = 'card', once = false, onAnswer, row, label }: AskCardProps) {
   const [busy, setBusy] = useState(false)
-  const answer = async (choice: 'allow' | 'not_now') => {
+  const answer = async (choice: AskAnswer) => {
     setBusy(true)
     try { await onAnswer(choice) } finally { setBusy(false) }
   }
@@ -47,8 +52,8 @@ export function AskCard({ line, lineText, note, tip, details, allowOff, answered
         <span className="automation-row-name">{row.name}</span>
         <span className="automation-row-meta"><span className="automation-row-seg tone-warn" data-meta="attention">{line}</span></span>
       </button>
-      <button type="button" className="settings-btn automation-primary primary" data-primary="allow" data-testid="automation-ask-allow" title={allowOff ?? lineText} disabled={busy || allowOff !== undefined} onClick={() => void answer('allow')} aria-label={`Allow: ${row.name}`}>Allow</button>
-      <RowMenu label={`More actions for ${row.name}`} items={[{ label: 'Not now', testId: 'automation-ask-not-now', onSelect: () => void answer('not_now') }, ...(row.menu ?? [])]} />
+      <button type="button" className="settings-btn automation-primary primary" data-primary="allow" data-testid="automation-ask-allow" title={allowOff ?? lineText} disabled={busy || allowOff !== undefined} onClick={() => void answer(once ? 'allow_once' : 'allow')} aria-label={`: ${row.name}`}>{once ? 'Allow once' : 'Allow'}</button>
+      <RowMenu label={`More actions for ${row.name}`} items={[...(once ? [{ label: 'Allow Full commands', testId: 'automation-ask-allow-full', onSelect: () => void answer('allow') }] : []), { label: 'Not now', testId: 'automation-ask-not-now', onSelect: () => void answer('not_now') }, ...(row.menu ?? [])]} />
     </div>
   }
   return <div className="ask-card" role="group" aria-label={label ?? lineText}>
@@ -61,7 +66,8 @@ export function AskCard({ line, lineText, note, tip, details, allowOff, answered
     </details>}
     <div className="ask-card-actions" data-mousse-decision="">
       <button type="button" className="bot-ghost-button" disabled={busy} onClick={() => void answer('not_now')}>Not now</button>
-      <button type="button" className="chat-primary-button" disabled={busy || allowOff !== undefined} title={allowOff} onClick={() => void answer('allow')}>Allow</button>
+      {once && <button type="button" className="bot-ghost-button" disabled={busy || allowOff !== undefined} title="Run any command without asking" onClick={() => void answer('allow')}>Allow Full commands</button>}
+      <button type="button" className="chat-primary-button" disabled={busy || allowOff !== undefined} title={allowOff} onClick={() => void answer(once ? 'allow_once' : 'allow')}>{once ? 'Allow once' : 'Allow'}</button>
     </div>
   </div>
 }
@@ -72,6 +78,7 @@ export function AskCard({ line, lineText, note, tip, details, allowOff, answered
  */
 export function askAnswerLine(ask: BotAskData, fromRun = false): string {
   if (ask.status === 'allowed') {
+    if (ask.allowedOnce) return `Allowed once: ${ask.title}`
     if (ask.kind === 'export_memory') return 'Saved its memory to the folder you picked'
     if (ask.carriesOn) return (ask.carried ?? 0) > 1 ? `Allowed: ${ask.title}. ${ask.carried} pieces of work carry on now.` : `Allowed: ${ask.title}. It carries on with this now.`
     if (!fromRun) return `Allowed: ${ask.title}`
@@ -87,7 +94,7 @@ export function BotAsk({ botName, ask, fromRun = false, onAnswer, onExport }: {
   ask: BotAskData
   /** A run's ask (a notice row): its answered line says what Allow did for the run (`askAnswerLine`). */
   fromRun?: boolean
-  onAnswer(answer: 'allow' | 'not_now'): Promise<void> | void
+  onAnswer(answer: AskAnswer): Promise<void> | void
   /** `export_memory`: Allow picks a folder and saves the memory there, then closes the card. */
   onExport?(): Promise<void> | void
 }) {
@@ -99,6 +106,7 @@ export function BotAsk({ botName, ask, fromRun = false, onAnswer, onExport }: {
     {...(ask.tip ? { tip: ask.tip } : {})}
     {...(ask.details ? { details: ask.details } : {})}
     {...(ask.loading ? { allowOff: 'Its tools are still loading' } : {})}
+    {...(ask.once ? { once: true } : {})}
     {...(ask.status !== 'open' ? { answered: { text: askAnswerLine(ask, fromRun), allowed: ask.status === 'allowed' } } : {})}
     onAnswer={(answer) => (answer === 'allow' && ask.kind === 'export_memory' && onExport ? onExport() : onAnswer(answer))}
   />

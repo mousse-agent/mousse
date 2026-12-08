@@ -30,7 +30,14 @@ import {
 } from '../../../shared/net/limits'
 import { canonicalJson, parseProtocolJson, encodeMessage } from '../sync/codec'
 import type { Clock, IdentityService, KeyStore, VerifiedAuthor } from '../contracts'
-import { decodeBase64, signedDocument, verifyBytes, verifyDocument } from './crypto'
+import {
+  BoundedResults,
+  copyProtocolValue,
+  decodeBase64,
+  signedDocument,
+  verifyBytes,
+  verifyDocument
+} from './crypto'
 
 type WriterState = 'follower' | 'authority' | 'retired' | 'transferring'
 interface UserState {
@@ -123,6 +130,10 @@ export class NetIdentityService implements IdentityService {
   private readonly clock: Clock
   private readonly coordinator?: IdentityTransactionCoordinator
   private readonly listeners = new Set<(user: UserId) => void>()
+  /** Exact roster inputs whose delegation checks passed; see rosterDocument. */
+  private readonly checkedRosters = new BoundedResults<true>(64, 2 * 1024 * 1024)
+  /** Last parsed state and the exact stored text it came from; see load. */
+  private loaded?: { raw: string; state: IdentityState }
 
   constructor(options: NetIdentityServiceOptions) {
     this.database = options.database
@@ -1573,6 +1584,10 @@ export class NetIdentityService implements IdentityService {
   }
   private rosterDocument(signed: Signed, root: string): Roster {
     const roster = verifyDocument<Roster>(signed, root, 'roster')
+    // The checks below read only the roster and the root, so exact inputs that passed once pass again.
+    const checked = JSON.stringify([root, signed.sig, signed.payload])
+    // `get` marks it used, so a roster checked on every message is the last one dropped.
+    if (this.checkedRosters.get(checked)) return roster
     if (roster.rootKey !== root)
       throw new NetError('bad_delegation', 'Roster root does not match the pinned signer.')
     const delegations = this.delegations(roster)
@@ -1607,6 +1622,7 @@ export class NetIdentityService implements IdentityService {
       roster.revoked.some((row) => row.revokedAt > roster.issuedAt)
     )
       throw new NetError('bad_delegation', 'Invalid revocation evidence.')
+    this.checkedRosters.set(checked, true)
     return roster
   }
   private keyContinuity(user: UserState, incoming: Roster, advancing = true): void {
@@ -1787,6 +1803,8 @@ export class NetIdentityService implements IdentityService {
       .prepare('SELECT value FROM net_identity_state WHERE singleton=1')
       .get() as { value: string } | undefined
     if (!row) return empty()
+    // The row is read every time, so a write from any connection is seen at once; only the parse is reused.
+    if (this.loaded?.raw === row.value) return copyProtocolValue(this.loaded.state)
     try {
       const value = parseProtocolJson(Buffer.from(row.value)) as IdentityState
       if (
@@ -1796,6 +1814,7 @@ export class NetIdentityService implements IdentityService {
       )
         throw new Error('Invalid state.')
       if (value.self) this.ids(value.self)
+      this.loaded = { raw: row.value, state: copyProtocolValue(value) }
       return value
     } catch (cause) {
       throw new NetError('storage_corrupt', 'Identity state failed integrity checks.', { cause })

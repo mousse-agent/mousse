@@ -5,8 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { MousseConfigStore } from '../src/mms/config/MousseConfigStore'
 import { missedWhileOffline, recordTickerHeartbeat, ScheduledJobStore } from '../src/mms/scheduled/ScheduledJobStore'
 import { ScheduledJobService } from '../src/mms/scheduled/ScheduledJobService'
-import { askText, botRun, buildAutomationIndex, jobEffectiveMay, type AutomationIndexSources } from '../src/mms/automations/AutomationIndex'
-import { AgentJobAskStore } from '../src/mms/automations/AgentJobAsks'
+import { botRun, buildAutomationIndex, jobEffectiveMay, type AutomationIndexSources } from '../src/mms/automations/AutomationIndex'
 import type { BotAutomationFacts } from '../src/mms/bots/chat/BotChatService'
 import { asCreateScheduledJobInput, asScheduledJobPatch } from '../src/mms/protocol/validators'
 import {
@@ -183,6 +182,17 @@ describe('the automation index', () => {
     const index = buildAutomationIndex({ ...sources({ jobs: [job({}), botJob] }), bot: () => { throw new Error('bots.db is locked') } })
     expect(index.unavailable).toEqual(['bots'])
     expect(index.items.map((item) => item.key)).toEqual(['job:j1'])
+  })
+
+  it('a bot\'s automation with a request URL carries its address and log, as any automation that takes requests', () => {
+    const botJob = job({ id: 'b--s', schedule: { kind: 'manual' }, trigger: { webhook: { scheme: 'mousse', secretRef: 'scheduled-webhook-b--s', createdAt: PAST } }, bot: { botId: 'b', scheduleId: 's', createdBy: 'owner' } })
+    const pip: BotAutomationFacts = { botName: 'Pip', look: { colour: 'cream', accessory: 'none' }, paused: false, runs: [] }
+    const index = buildAutomationIndex({
+      ...sources({ jobs: [botJob], bots: { b: pip } }),
+      requestUrl: (id) => `http://127.0.0.1:4000/hooks/${id}`,
+      deliveries: () => [{ occurrenceId: 'd1', receivedAt: PAST, outcome: 'completed', bodyBytes: 2 }]
+    })
+    expect(index.items[0]).toMatchObject({ trigger: 'request', request: { url: 'http://127.0.0.1:4000/hooks/b--s', deliveries: [{ occurrenceId: 'd1', outcome: 'completed' }] } })
   })
 
   it('a bot paused by itself shows its rows paused, resumed from the bot; a deleted bot takes its rows away', () => {
@@ -395,50 +405,6 @@ describe('the scheduler', () => {
   })
 })
 
-describe('the first-creation ask', () => {
-  let home: string
-  beforeEach(() => { home = mkdtempSync(join(tmpdir(), 'mousse-agent-asks-')) })
-  afterEach(() => { rmSync(home, { recursive: true, force: true }) })
-  const job = { name: 'Check PR #42', prompt: 'Check PR #42 for new review comments', schedule: { kind: 'interval' as const, minutes: 30 }, createdBy: { threadId: 't1', requestId: 'k1' } }
-
-  it('is durable, asked once per call, and Allow makes the automation and lets the thread add more', () => {
-    const store = new AgentJobAskStore(home)
-    const ask = store.ask({ threadId: 't1', requestKey: 'k1', job })
-    expect(store.ask({ threadId: 't1', requestKey: 'k1', job }).id).toBe(ask.id)
-    // Another store over the same folder (a daemon restart) still has it.
-    const again = new AgentJobAskStore(home)
-    expect(again.open().map((entry) => entry.id)).toEqual([ask.id])
-    expect(again.threadAllowed('t1')).toBe(false)
-    const created: string[] = []
-    const answered = again.answer(ask.id, 'allow', (entry) => { created.push(entry.input.name); return { id: 'job-1' } })
-    expect(answered).toMatchObject({ state: 'allowed', jobId: 'job-1' })
-    expect(created).toEqual(['Check PR #42'])
-    expect(again.threadAllowed('t1')).toBe(true)
-    expect(again.open()).toEqual([])
-    expect(() => again.answer(ask.id, 'allow', () => ({ id: 'x' }))).toThrow(/already answered/)
-  })
-
-  it('Not now closes it and allows nothing; a refused Allow (a limit) leaves it open', () => {
-    const store = new AgentJobAskStore(home)
-    const ask = store.ask({ threadId: 't1', requestKey: 'k1', job })
-    expect(() => store.answer(ask.id, 'allow', () => { throw new Error('Agents already have 10 active automations') })).toThrow(/10 active/)
-    expect(store.open()).toHaveLength(1)
-    expect(store.answer(ask.id, 'not_now', () => { throw new Error('not called') })).toMatchObject({ state: 'declined' })
-    expect(store.threadAllowed('t1')).toBe(false)
-  })
-
-  it('is one Needs you item that says who wants what, and when', () => {
-    const store = new AgentJobAskStore(home)
-    store.ask({ threadId: 't1', requestKey: 'k1', job })
-    const reviewer = { id: 't1', name: 'Reviewer' } as unknown as Thread
-    const index = buildAutomationIndex({ ...sources({ threads: [reviewer] }), asks: () => store.open() })
-    expect(index.items).toHaveLength(1)
-    expect(index.items[0]).toMatchObject({ kind: 'ask', name: 'Check PR #42', attention: { kind: 'ask', threadId: 't1' }, link: { kind: 'ask', threadId: 't1' } })
-    expect(index.items[0]!.attention!.text).toBe(askText(store.open()[0]!, 'Reviewer', new Date('2026-11-08T10:00:00.000Z')))
-    expect(index.items[0]!.attention!.text).toMatch(/^Reviewer wants to check PR #42 for new review comments every 30 min$/i)
-  })
-})
-
 it('C11 a held schedule stays live and shows why later occurrences are skipped', () => {
   const pip: BotAutomationFacts = { botName: 'Pip', look: { colour: 'cream', accessory: 'none' }, paused: false, runs: [{ id: 'held', status: 'blocked', endReason: 'approval', at: PAST }] }
   const scheduled = job({ id: 'b--s', bot: { botId: 'b', scheduleId: 's', createdBy: 'owner' }, botSkip: { at: PAST, reason: 'bot_waiting_for_owner' } })
@@ -452,6 +418,29 @@ it.each([false, true])('C11 an answered run never asks for another answer, previ
   const scheduled = job({ id: 'b--s', bot: { botId: 'b', scheduleId: 's', createdBy: 'owner' }, ...(skipped ? { botSkip: { at: PAST, reason: 'bot_waiting_for_owner' as const } } : {}) })
   const item = buildAutomationIndex(sources({ jobs: [scheduled], bots: { b: pip } })).items[0]!
   expect(item.active).toMatchObject({ state: 'running', detail: 'Carrying on with your answer' })
+})
+
+// A scheduled run parked as work parks (#1360): a question waits for the owner, a wait carries on by itself; only a
+// run stopped at a wall reads as a missing permission.
+it.each([
+  ['question', false, { state: 'running', detail: 'Waiting for your answer' }],
+  ['question', true, { state: 'running', detail: 'Later runs skipped: the bot is waiting for your answer' }],
+  ['question_answered', false, { state: 'running', detail: 'Carrying on with your answer' }],
+  ['waiting', false, { state: 'waiting', detail: 'Until its time or event' }],
+  ['wait_ready', false, { state: 'running', detail: 'Carrying on' }]
+] as const)('C11 a scheduled run parked on %s (later runs skipped: %s) shows as live', (endReason, skipped, active) => {
+  const pip: BotAutomationFacts = { botName: 'Pip', look: { colour: 'cream', accessory: 'none' }, paused: false, runs: [{ id: 'parked', status: 'blocked', endReason, at: PAST }] }
+  const scheduled = job({ id: 'b--s', bot: { botId: 'b', scheduleId: 's', createdBy: 'owner' }, ...(skipped ? { botSkip: { at: PAST, reason: 'bot_waiting_for_owner' as const } } : {}) })
+  const item = buildAutomationIndex(sources({ jobs: [scheduled], bots: { b: pip } })).items[0]!
+  expect(item.active).toMatchObject(active)
+  expect(item.last).toBeUndefined()
+})
+
+it('C11 a run stopped at a wall reads as a missing permission', () => {
+  const pip: BotAutomationFacts = { botName: 'Pip', look: { colour: 'cream', accessory: 'none' }, paused: false, runs: [{ id: 'wall', status: 'blocked', endReason: 'escalation_expired', at: PAST }] }
+  const scheduled = job({ id: 'b--s', bot: { botId: 'b', scheduleId: 's', createdBy: 'owner' } })
+  const item = buildAutomationIndex(sources({ jobs: [scheduled], bots: { b: pip } })).items[0]!
+  expect(item.last).toMatchObject({ state: 'incomplete', detail: 'Stopped at a missing permission' })
 })
 
 it.each(['withdrawn', 'expired'])('C6 a request that was %s does not claim an owner answer', status => {

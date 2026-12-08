@@ -19,7 +19,8 @@ import type { AdapterHost, ProviderAdapter, ProviderCapabilities, TurnControl, T
 import type { ProviderDriverKind } from '../../src/shared/providerInstances'
 import { acquireRepositoryLease, type RepositoryLeaseHandle } from '../../src/mms/git/RepositoryLease'
 import { resolveRepositoryIdentity } from '../../src/mms/git/RepositoryIdentity'
-import { inTurnBoundary, turnBoundaryMark } from '../../src/mms/diagnostics/turnBoundary'
+import { inTurnBoundary, turnBoundaryMark, turnBoundaryPromptSent } from '../../src/mms/diagnostics/turnBoundary'
+import { adapterDriver } from '../../src/mms/run/testkit/harness'
 import { phase6Daemon, waitFor, type Phase6Daemon } from './phase6Fixture'
 
 // Each Git command can take a second on a loaded Windows machine, and a boundary runs dozens.
@@ -73,7 +74,7 @@ function gitProject(home: string): string {
 interface BoundaryLine {
   threadId: string
   runId?: string
-  edge: 'start' | 'end'
+  edge: 'start' | 'provider' | 'end'
   ended?: string
   ms: number
   git: number
@@ -138,6 +139,9 @@ describe('turn boundary timing for an ordinary thread', () => {
     const project = d.projects.openProject(projectDir)
     const thread = d.store.createThread('Timed thread', project.id)
     d.orch.setThreadModelOverride(thread.id, { llmProvider: 'claude-subscription', model: 'vendor-model' })
+    // Resolved before tracing starts: the test's own Git commands must not land in the traces. Run just before the
+    // first turn's end, their last one can start within the end boundary's rounding margin and be counted as its own.
+    const identity = resolveRepositoryIdentity(projectDir)
     const traces = join(home, 'git-trace')
     mkdirSync(traces)
     // From here every Git process Mousse starts writes its own trace file: Mousse's Git environment keeps this variable.
@@ -146,7 +150,7 @@ describe('turn boundary timing for an ordinary thread', () => {
     const first = await d.orch.send('write first', false, { threadId: thread.id, clientRequestId: 'first', awaitMode: 'ack' })
     await waitFor(() => adapter.turns.length === 1, 'the first turn to reach the provider', 180_000)
     // Another thread's checkpoint holds the repository: the first turn's end waits for it, and the next message waits too.
-    held = await acquireRepositoryLease(resolveRepositoryIdentity(projectDir))
+    held = await acquireRepositoryLease(identity)
     adapter.answer()
     await waitFor(() => d.engine.getRun(first.runId!)?.status === 'finalizing', 'the first turn to wait for its checkpoint', 180_000)
     const second = await d.orch.send('write second', false, { threadId: thread.id, clientRequestId: 'second', awaitMode: 'ack' })
@@ -198,5 +202,46 @@ describe('turn boundary timing for an ordinary thread', () => {
     expect(line).toMatchObject({ edge: 'start', ended: 'beforeProvider' })
     expect(line.phases.checkpoint.leaseMs).toBeGreaterThanOrEqual(250)
     expect(line.phases.before.leaseMs).toBeUndefined()
+  })
+
+  // A provider is told the turn's thread as its setup begins (`DriverRuntime.warm`), so it can start its own checks
+  // (Claude's sign-in) while the workspace and snapshots are prepared; one that says when its prompt went out gets a
+  // line of its own between the turn's start and end.
+  it('warms the provider with the thread before the workspace, and logs the provider line up to its prompt', async () => {
+    home = mkdtempSync(join(tmpdir(), 'mousse-turn-boundary-provider-'))
+    previousHome = process.env.MOUSSE_HOME
+    process.env.MOUSSE_HOME = home
+    const projectDir = gitProject(home)
+    const lines: BoundaryLine[] = []
+    vi.spyOn(console, 'info').mockImplementation((...args: unknown[]) => {
+      const text = String(args[0])
+      if (text.startsWith('[turn-boundary] ')) lines.push({ ...JSON.parse(text.slice('[turn-boundary] '.length)), at: Date.now() })
+    })
+    const events: string[] = []
+    class PromptingAdapter extends WritingAdapter {
+      override async startTurn(input: TurnInput, sink: TurnSink, ctl: TurnControl, host: AdapterHost): Promise<TurnResult> {
+        turnBoundaryMark(input.threadId, 'signIn')
+        turnBoundaryPromptSent(input.threadId, 'prompt')
+        events.push('startTurn')
+        return super.startTurn(input, sink, ctl, host)
+      }
+    }
+    const adapter = new PromptingAdapter('claude', CLAUDE_SUBSCRIPTION_CAPABILITIES)
+    const d = phase6Daemon(home, [], { drivers: [adapterDriver(adapter, { runtime: { warm: (threadId) => { events.push(`warm:${threadId}`) } } })] })
+    daemon = d
+    const project = d.projects.openProject(projectDir)
+    const thread = d.store.createThread('Timed thread', project.id)
+    d.orch.setThreadModelOverride(thread.id, { llmProvider: 'claude-subscription', model: 'vendor-model' })
+
+    await d.orch.send('write one', false, { threadId: thread.id, clientRequestId: 'one', awaitMode: 'ack' })
+    await waitFor(() => lines.length === 3, 'the turn to log its start, its provider and its end', 180_000)
+      .catch((error: Error) => { throw new Error(`${error.message}: ${JSON.stringify(lines)}`) })
+
+    expect(events).toEqual([`warm:${thread.id}`, 'startTurn'])
+    expect(lines.map((line) => line.edge)).toEqual(['start', 'provider', 'end'])
+    // The start line still ends at the provider's call; the provider line runs from there to the prompt.
+    expect(Object.keys(lines[0].phases).at(-1)).toBe('harness')
+    expect(Object.keys(lines[1].phases)).toEqual(expect.arrayContaining(['signIn', 'prompt']))
+    expect(Object.keys(lines[1].phases).at(-1)).toBe('prompt')
   })
 })

@@ -1,6 +1,7 @@
 import type { LifecycleAdmission } from '../../shared/resourceLifecycle'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { existsSync } from 'node:fs'
+import { finishBackgroundSaveAt } from '../data/backgroundSaves'
 
 /** Structural port keeps low-level filesystem helpers independent of the lifecycle store. */
 export interface ThreadLifecycleGate {
@@ -56,8 +57,12 @@ function gateFor(path: string): ThreadLifecycleGate | undefined {
   return undefined
 }
 
-/** The gate is held only for synchronous filesystem work, never across an await. */
+/**
+ * The gate is held only for synchronous filesystem work, never across an await. A background save of the thread on its
+ * way is finished first (`backgroundSaves.ts`), so no work in its folder runs around it.
+ */
 export function withThreadLifecyclePath<T>(path: string, kind: 'execution' | 'write', work: () => T): T {
+  finishBackgroundSaveAt(path)
   const gate = gateFor(path)
   return gate ? gate.withPathAdmission(path, kind, work) : work()
 }
@@ -65,6 +70,7 @@ export function withThreadLifecyclePath<T>(path: string, kind: 'execution' | 'wr
 /** `withThreadLifecyclePath` for several paths of one profile: their gates are taken in a loop, not nested. */
 export function withThreadLifecyclePaths<T>(paths: readonly string[], kind: 'execution' | 'write', work: () => T): T {
   if (paths.length === 0) return work()
+  for (const path of paths) finishBackgroundSaveAt(path)
   const gate = gateFor(paths[0]!)
   if (!gate) {
     if (paths.every((path) => !gateFor(path))) return work()

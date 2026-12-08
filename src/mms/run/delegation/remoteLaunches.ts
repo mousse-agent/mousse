@@ -1,4 +1,4 @@
-import type { RoutedAgentMark } from '../../../shared/bridge/routed'
+import type { RoutedAgentBot, RoutedAgentMark } from '../../../shared/bridge/routed'
 import { isPermissionMode, type PermissionMode } from '../../../shared/permissionMode'
 import { int, str, type Row } from '../db/rows'
 import type { RunStore } from '../RunStore'
@@ -28,18 +28,31 @@ export interface RemoteLaunchRecord {
   computerName: string
   /** The thread's name there. */
   title: string
-  /** The project there that is the same repository as the launcher's. */
-  remoteProjectId: string
+  /** The project there that is the same repository as the launcher's; null for a thread in no project there. */
+  remoteProjectId: string | null
   worktree: boolean
+  /**
+   * The `hidden` the create sends that computer: whether it keeps the thread out of its sidebar. Null sends none (a
+   * launch from before it, or a bot's), which that computer takes as shown, as it always did.
+   */
+  hidden: boolean | null
   instanceId: string | null
   model: string | null
   /** The most the thread may run in there, before that computer's limit narrows it: the launcher's own mode. */
   permissionMode: PermissionMode
-  /** The mode it was set to there, once set. */
+  /** This launch asks the receiving computer to apply its default at creation. Kept beside the mark. */
+  inheritDefault?: true
+  /** The mode the receiving computer assigned, once known. */
   remoteMode: PermissionMode | null
-  firstMessage: { content: string; mode: 'agent' | 'plan' } | null
+  firstMessage: { content: string } | null
   /** The agent mark every write of the launch carries, fixed at launch (the launcher's run, title, hops and mode). */
   mark: RoutedAgentMark
+  /**
+   * The personal bot the first message is sent as (`ROUTED_AGENT_BOT_KEY`), fixed at launch and kept in the mark's column,
+   * never sent in the mark. Absent for an agent's launch, one stored before it, or one to a computer that does not take
+   * it, so every attempt sends the same message.
+   */
+  senderBot?: RoutedAgentBot
   /** The thread's id there (unqualified); null until that computer created it. */
   remoteThreadId: string | null
   /** The run the first message started there; null before, or when it was queued or refused. */
@@ -68,20 +81,35 @@ export interface RemoteLaunchStop {
 
 const STATES: ReadonlySet<string> = new Set(['starting', 'created', 'launched', 'abandoned'])
 const FIRST: ReadonlySet<string> = new Set(['none', 'pending', 'sent', 'failed', 'uncertain'])
+const UNFINISHED_LAUNCH = "state IN ('starting', 'created') OR (state = 'launched' AND first_message_state IN ('pending', 'uncertain'))"
 
-function parseMark(raw: unknown): RoutedAgentMark {
+function parseMark(raw: unknown): RoutedAgentMark & { inheritDefault?: true } {
   try {
-    const value = JSON.parse(String(raw)) as Partial<RoutedAgentMark>
+    const value = JSON.parse(String(raw)) as Partial<RoutedAgentMark> & { inheritDefault?: unknown }
     return {
       thread: String(value.thread ?? ''),
       run: String(value.run ?? ''),
       title: String(value.title ?? ''),
       hops: Number.isSafeInteger(value.hops) ? value.hops! : 1,
       // A mark that cannot be read narrows to the strictest mode.
-      mode: isPermissionMode(value.mode) ? value.mode : 'ask'
+      mode: isPermissionMode(value.mode) ? value.mode : 'ask',
+      ...(value.inheritDefault === true ? { inheritDefault: true as const } : {})
     }
   } catch {
     return { thread: '', run: '', title: '', hops: 1, mode: 'ask' }
+  }
+}
+
+/** The bot kept beside the mark (`RemoteLaunchRecord.senderBot`); undefined when there is none or it cannot be read. */
+function parseSenderBot(raw: unknown): RoutedAgentBot | undefined {
+  try {
+    const bot = (JSON.parse(String(raw)) as { bot?: unknown }).bot
+    if (!bot || typeof bot !== 'object') return undefined
+    const { id, name, look } = bot as Record<string, unknown>
+    if (typeof id !== 'string' || typeof name !== 'string') return undefined
+    return { id, name, ...(look && typeof look === 'object' ? { look: look as RoutedAgentBot['look'] } : {}) }
+  } catch {
+    return undefined
   }
 }
 
@@ -105,6 +133,7 @@ function fromRow(row: Row): RemoteLaunchRecord {
   const state = String(row.state)
   const first = String(row.first_message_state)
   const content = str(row.first_message)
+  const { inheritDefault, ...mark } = parseMark(row.mark)
   return {
     creationKey: String(row.creation_key),
     launcherThreadId: String(row.launcher_thread_id),
@@ -112,14 +141,18 @@ function fromRow(row: Row): RemoteLaunchRecord {
     node: String(row.node),
     computerName: String(row.computer_name),
     title: String(row.title),
-    remoteProjectId: String(row.remote_project_id),
+    remoteProjectId: str(row.remote_project_id) || null,
     worktree: int(row.worktree) === 1,
+    hidden: row.hidden === null || row.hidden === undefined ? null : int(row.hidden) === 1,
     instanceId: str(row.instance_id),
     model: str(row.model),
     permissionMode: isPermissionMode(mode) ? mode : 'ask',
     remoteMode: remoteMode && isPermissionMode(remoteMode) ? remoteMode : null,
-    firstMessage: content === null ? null : { content, mode: row.first_message_mode === 'plan' ? 'plan' : 'agent' },
-    mark: parseMark(row.mark),
+    // A row's first_message_mode is retired (Plan mode is gone): a first message always runs as an agent turn.
+    firstMessage: content === null ? null : { content },
+    mark,
+    ...(inheritDefault ? { inheritDefault } : {}),
+    ...(parseSenderBot(row.mark) ? { senderBot: parseSenderBot(row.mark) } : {}),
     remoteThreadId: str(row.remote_thread_id),
     remoteRunId: str(row.remote_run_id),
     state: (STATES.has(state) ? state : 'abandoned') as RemoteLaunchState,
@@ -132,7 +165,7 @@ function fromRow(row: Row): RemoteLaunchRecord {
 }
 
 /** What a caller may change on a row; `undefined` keeps a field, `null` clears a nullable one. */
-export type RemoteLaunchPatch = Partial<Pick<RemoteLaunchRecord, 'remoteThreadId' | 'remoteRunId' | 'remoteMode' | 'state' | 'firstMessageState' | 'lastError'>>
+export type RemoteLaunchPatch = Partial<Pick<RemoteLaunchRecord, 'remoteThreadId' | 'remoteRunId' | 'remoteMode' | 'state' | 'firstMessageState' | 'lastError' | 'hidden'>>
 
 const COLUMNS: Record<keyof RemoteLaunchPatch, string> = {
   remoteThreadId: 'remote_thread_id',
@@ -140,7 +173,8 @@ const COLUMNS: Record<keyof RemoteLaunchPatch, string> = {
   remoteMode: 'remote_mode',
   state: 'state',
   firstMessageState: 'first_message_state',
-  lastError: 'last_error'
+  lastError: 'last_error',
+  hidden: 'hidden'
 }
 
 export type NewRemoteLaunch = Omit<RemoteLaunchRecord, 'remoteThreadId' | 'remoteRunId' | 'remoteMode' | 'state' | 'firstMessageState' | 'lastError' | 'stop' | 'createdAt' | 'updatedAt'>
@@ -154,9 +188,9 @@ export class RemoteLaunchRecords {
     this.store.db
       .statement(
         `INSERT INTO remote_launches(creation_key, launcher_thread_id, launcher_run_id, node, computer_name, title,
-           remote_project_id, worktree, instance_id, model, permission_mode, first_message, first_message_mode, mark,
+           remote_project_id, worktree, hidden, instance_id, model, permission_mode, first_message, first_message_mode, mark,
            state, first_message_state, created_at, updated_at)
-         VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'starting', ?, ?, ?)`
+         VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'starting', ?, ?, ?)`
       )
       .run(
         input.creationKey,
@@ -165,14 +199,16 @@ export class RemoteLaunchRecords {
         input.node,
         input.computerName,
         input.title,
-        input.remoteProjectId,
+        // The column is NOT NULL: a thread in no project there is stored as ''.
+        input.remoteProjectId ?? '',
         input.worktree ? 1 : 0,
+        input.hidden === null ? null : input.hidden ? 1 : 0,
         input.instanceId,
         input.model,
         input.permissionMode,
         input.firstMessage?.content ?? null,
-        input.firstMessage?.mode ?? null,
-        JSON.stringify(input.mark),
+        input.firstMessage ? 'agent' : null,
+        JSON.stringify({ ...input.mark, inheritDefault: input.inheritDefault, ...(input.senderBot ? { bot: input.senderBot } : {}) }),
         input.firstMessage ? 'pending' : 'none',
         now,
         now
@@ -202,7 +238,7 @@ export class RemoteLaunchRecords {
   /** Every launch nobody has finished yet, oldest first. */
   listOpen(): RemoteLaunchRecord[] {
     return this.store.db
-      .statement(`SELECT * FROM remote_launches WHERE state IN ('starting', 'created') OR first_message_state IN ('pending', 'uncertain') ORDER BY created_at, rowid`)
+      .statement(`SELECT * FROM remote_launches WHERE ${UNFINISHED_LAUNCH} ORDER BY created_at, rowid`)
       .all()
       .map(fromRow)
   }
@@ -210,7 +246,7 @@ export class RemoteLaunchRecords {
   hasOpen(): boolean {
     return Boolean(
       this.store.db
-        .statement(`SELECT 1 FROM remote_launches WHERE state IN ('starting', 'created') OR first_message_state IN ('pending', 'uncertain') LIMIT 1`)
+        .statement(`SELECT 1 FROM remote_launches WHERE ${UNFINISHED_LAUNCH} LIMIT 1`)
         .get()
     )
   }
@@ -259,7 +295,7 @@ export class RemoteLaunchRecords {
       const value = patch[key]
       if (value === undefined) continue
       sets.push(`${column} = ?`)
-      values.push(value)
+      values.push(typeof value === 'boolean' ? (value ? 1 : 0) : value)
     }
     if (sets.length === 0) return this.get(creationKey)
     sets.push('updated_at = ?')

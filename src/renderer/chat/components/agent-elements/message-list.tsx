@@ -27,14 +27,17 @@ import { AfterTurnsLayoutProvider, type AfterTurnsLayout } from "./after-turns";
 import { ImageGalleryProvider } from "./image-gallery";
 import { collectThreadImages } from "./image-sources";
 import { AppletCard, isAppletPart } from "../../../components/applets/AppletCard";
+import { HandedFileChips, isHandedFilesPart } from "../../../components/handedFiles/HandedFileChips";
 import { holdReplyPacing } from "../../../lib/replyPacingSetting";
 import { LiveMarkdown } from "./live-markdown";
-import { THREAD_IMAGES, threadImageUrl } from "./thread-images";
+import { ReplyImageMessage, TranscriptThread, THREAD_IMAGES, threadImageUrl } from "./thread-images";
 import { ErrorMessage } from "./error-message";
+import { errorAction, offersRollback } from "../../adapters/mousseToUI";
 import { useTurnActions } from "./turn-actions";
+import { sentMessageWords } from "../../../lib/composerReply";
 import type { CustomToolRendererProps } from "./types";
 import { ToolRowBase } from "./tools/tool-row-base";
-import { ArrowShrink, CircleCheck, GitFork, History, ThinkingIcon, IconChevronDown, IconChevronRight, IconInfoCircle, IconX, MessageSquare, RefreshCw, RowTools, Square } from "../../../lib/icons";
+import { ArrowShrink, CircleCheck, GitFork, History, ThinkingIcon, IconChevronDown, IconChevronRight, IconInfoCircle, IconX, MessageSquare, RefreshCw, Reply, RowSubagent, RowTools, Square } from "../../../lib/icons";
 import {
   formatResponseTime,
   formatTokens,
@@ -53,14 +56,17 @@ import {
   isWaitingPermissionRequest,
 } from "./tools/permission-request";
 import { SubagentCardGroup } from "./tools/SubagentCard";
+import { isCardRunning } from "./tools/subagent-card-logic";
+import type { SubagentCardModel } from "../../adapters/subagentCards";
 import { SecretRequestInline, isSecretRequestPart, isWaitingSecretRequest } from "../../../components/secrets/secretRequestPart";
-import { BackgroundNotice, SettleNotice, SubagentNotice } from "./tools/SubagentNotice";
+import { SecretShareChip } from "../../../components/secrets/SecretShareChip";
+import { BackgroundNotice, SettleNotice, SubagentNotice, WakeNoticeGroup } from "./tools/SubagentNotice";
 import { SteerGroup } from "./steer-group";
 import { isRunningSubagent } from "../../../../shared/subagents";
 import { useSubagentCards } from "./tools/subagent-cards-context";
-import { readSubagentNotice } from "../../adapters/subagentNotice";
+import { collapseMonitorRepeats, isMonitorOnlyNotice, readSubagentNotice } from "../../adapters/subagentNotice";
 import { readSettleNoticeMeta } from "../../adapters/settleNotice";
-import { readBackgroundNotice } from "../../adapters/nativeSubagents";
+import { collapseBackgroundRepeats, readBackgroundNotice } from "../../adapters/nativeSubagents";
 import { openThread } from "../../../lib/openThread";
 import { normalizeAssistantToolParts } from "./utils/tool-part-normalizer";
 import { getToolStatus } from "./utils/format-tool";
@@ -82,9 +88,10 @@ import {
   isCompactionRow,
   isProviderRetryRow,
   settleFinishedTurn,
-  turnAnswerText,
+  turnAnswer,
   type AssistantToolItem,
   turnFoldParts,
+  wakeNoticeRuns,
   partWorkTimes,
   turnWaitSpans,
   activeMs,
@@ -111,6 +118,7 @@ import {
   RENDER_ALL_THRESHOLD,
   estimateTurnHeight,
   lastIndexAtOrBefore,
+  holdLeadTurnKey,
   resolveTurnKey,
   shouldGlide,
   windowRowItems,
@@ -134,6 +142,10 @@ import "../../../styles/prompt-visibility.css";
 export type MessageListProps = {
   messages: UIMessage[];
   status: ChatStatus;
+  /** Active run opening a new transcript turn whose prompt may not be saved yet (`TurnState.opensTurn`). */
+  openingTurn?: import("./types").OpeningTurn | null;
+  /** When an optimistically starting empty thread began, before the daemon reports a turn state. */
+  startingSince?: string;
   /** The thread shown: the folds, rows and groups the person opens stay open for it while the app runs. */
   threadId?: string | null;
   className?: string;
@@ -225,7 +237,7 @@ function getLastAssistantHasContent(messages: UIMessage[]) {
       if (isTextPart(part)) return part.text.trim().length > 0;
       if (isRecord(part) && part.type === "data-applet-pending") return true;
       if (isPermissionRequestPart(part) || isSecretRequestPart(part)) return true;
-      return isV5ToolPart(part) || isAppletPart(part);
+      return isV5ToolPart(part) || isAppletPart(part) || isHandedFilesPart(part);
     });
   }
   return false;
@@ -293,6 +305,7 @@ function TurnWorkStatus({
   endYieldsToNotice = false,
   fold,
   foldedReplies = 0,
+  foldedSubagents = 0,
   waits,
   continued = false,
 }: {
@@ -312,6 +325,8 @@ function TurnWorkStatus({
   fold?: { open: boolean; onToggle: () => void; hiddenRuns?: readonly string[] };
   /** How many replies with text the fold hides, said on a finished turn's line so an earlier answer is not missed. */
   foldedReplies?: number;
+  /** How many distinct subagents the fold hides, said on a finished turn's line beside the reply count. */
+  foldedSubagents?: number;
   /** While the turn runs: when it waited on the person, which its time does not count. */
   waits?: readonly WaitSpan[];
   /** The line after a steered message: "Continued for …", the time of the work that answered it. */
@@ -329,7 +344,6 @@ function TurnWorkStatus({
     return (
       <div className="turn-work" data-find-ignore>
         <LiveWorkLabel startedAt={startedAt ?? null} waits={waits ?? NO_WAITS} waitingLabel={waitingLabel} />
-        <div className="turn-work-rule" aria-hidden="true" />
       </div>
     );
   }
@@ -341,7 +355,7 @@ function TurnWorkStatus({
   // A turn with work to open always has its line, even when it has no time to show.
   if (durationMs == null && !end && !fold) return null;
   return (
-    <div className="turn-work" data-find-ignore>
+    <div className="turn-work turn-work-finished" data-find-ignore>
       {fold ? (
         <button
           ref={foldToggleRef}
@@ -352,12 +366,12 @@ function TurnWorkStatus({
         >
           {finished}
           {foldedReplies > 0 ? <FoldedRepliesCount count={foldedReplies} /> : null}
+          {foldedSubagents > 0 ? <FoldedSubagentsCount count={foldedSubagents} /> : null}
           <IconChevronRight className="turn-work-chevron" data-open={fold.open || undefined} aria-hidden="true" />
         </button>
       ) : (
         <div className="turn-work-label">{finished}</div>
       )}
-      <div className="turn-work-rule" aria-hidden="true" />
     </div>
   );
 }
@@ -370,25 +384,23 @@ const STARTING_TURN_ID = "__starting__";
 type WorkClock = { turnId: string; startedAt: number; endedAt: number | null };
 
 /**
- * A turn already under way whose first message has not been written yet (such as a newly started
- * subagent setting up its worktree): the same Working header and Starting… progress row that a
- * turn with a prompt shows before its first output arrives. Its start goes on the list's work clock,
- * so the turn row that takes over when the prompt is saved keeps counting from it.
+ * A turn already under way whose prompt has not been saved yet (a newly started subagent setting up
+ * its worktree, or a queued / remote turn whose run was admitted before setup saved its message):
+ * the same Working header and Starting… progress row that a turn with a prompt shows before its
+ * first output arrives. The list's work clock owns the timer and hands it off when the prompt lands.
  */
-function StartingTurnRow({ clockRef }: { clockRef: React.MutableRefObject<WorkClock | null> }) {
+function StartingTurnRow({ startedAt }: { startedAt: number | null }) {
   const state = useTurnProgressState();
-  const startedAt = useMemo(() => {
+  const resolvedStart = useMemo(() => {
+    if (startedAt != null) return startedAt;
     if (!state?.startedAt) return null;
     const ms = Date.parse(state.startedAt);
     return Number.isFinite(ms) ? ms : null;
-  }, [state?.startedAt]);
-  useEffect(() => {
-    if (startedAt != null) clockRef.current = { turnId: STARTING_TURN_ID, startedAt, endedAt: null };
-  }, [clockRef, startedAt]);
+  }, [startedAt, state?.startedAt]);
   return (
     <div data-turn-key="__starting__" className="relative space-y-2">
       <div className="group/assistant-turn">
-        <TurnWorkStatus active startedAt={startedAt} durationMs={null} />
+        <TurnWorkStatus active startedAt={resolvedStart} durationMs={null} />
         <div data-mousse="assistant-message" className="turn-answer flex flex-col gap-3">
           <TurnProgressRow messages={EMPTY_UI_MESSAGES} standalone />
         </div>
@@ -413,9 +425,29 @@ function FoldedRepliesCount({ count }: { count: number }) {
   );
 }
 
+/**
+ * " · (subagent icon) 4" after a finished turn's time: how many distinct subagents its fold hides. Only the icon and
+ * number show; the tooltip and screen readers get "4 subagents inside".
+ */
+function FoldedSubagentsCount({ count }: { count: number }) {
+  const label = `${count} ${count === 1 ? "subagent" : "subagents"} inside`;
+  return (
+    <span className="turn-work-replies" title={label}>
+      <span aria-hidden="true">·</span>
+      <RowSubagent className="turn-work-replies-icon" aria-hidden="true" />
+      <span aria-hidden="true">{count}</span>
+      <span className="sr-only">, {label}</span>
+    </span>
+  );
+}
+
+/** A crash whose reason was a full disk (`TurnEnd.reason`). */
+const DISK_FULL_WORDS = { word: "Interrupted", detail: "Mousse stopped during this turn because the disk was full." };
+
 const TURN_END_WORDS: Record<TurnEnd["cause"], { word: string; detail: string }> = {
   user: { word: "Stopped", detail: "You stopped this turn before it finished." },
   agent: { word: "Stopped", detail: "An agent in another thread stopped this turn." },
+  launcher: { word: "Stopped", detail: "The thread that started this one was stopped, which stopped this turn." },
   daemon_restart: { word: "Interrupted", detail: "Mousse restarted during this turn." },
   crash: { word: "Interrupted", detail: "Mousse quit during this turn." },
 };
@@ -431,7 +463,7 @@ function FinishedLabel({ durationMs, continued = false, end }: { durationMs: num
     const text = durationMs == null ? (continued ? "Continued" : "Worked") : continued ? formatContinuedFor(durationMs) : formatWorkedFor(durationMs);
     return <span title={long}>{text}</span>;
   }
-  const { word, detail } = TURN_END_WORDS[end.cause] ?? TURN_END_WORDS.user;
+  const { word, detail } = end.cause === "crash" && end.reason === "disk_full" ? DISK_FULL_WORDS : TURN_END_WORDS[end.cause] ?? TURN_END_WORDS.user;
   const why = end.tools?.length ? `${detail} May have run: ${end.tools.join(", ")}` : detail;
   return (
     <span className="turn-work-end" data-turn-end={end.cause} title={why}>
@@ -563,6 +595,32 @@ function ForkFromTurnButton({ turnId }: { turnId: string }) {
       )}
     >
       <GitFork className="w-3.5 h-3.5 text-an-foreground-muted" />
+    </button>
+  );
+}
+
+/** What Reply on a message quotes: the message to show again and its words. */
+type ReplyTarget = { messageId: string; text: string };
+
+/** Reply: this message becomes the composer's reply (`lib/composerReply.ts`), and the composer takes focus. */
+function ReplyToMessageButton({ target }: { target: ReplyTarget }) {
+  const turnActions = useTurnActions();
+  const reply = turnActions?.reply;
+  if (!reply) return null;
+  return (
+    <button
+      type="button"
+      onClick={() => reply(target)}
+      onPointerDown={(event) => event.stopPropagation()}
+      onMouseDown={(event) => event.stopPropagation()}
+      title="Reply"
+      aria-label="Reply"
+      className={cn(
+        "size-6 flex items-center justify-center rounded-md active:scale-[0.97] transition-[background-color,opacity,transform] duration-150 ease-out",
+        "opacity-50 bg-transparent hover:opacity-100 hover:bg-an-foreground/10",
+      )}
+    >
+      <Reply className="w-3.5 h-3.5 text-an-foreground-muted" />
     </button>
   );
 }
@@ -735,6 +793,7 @@ function MessageToolbar({
   speechKey,
   speechText,
   repeatText,
+  replyTarget,
 }: {
   text?: string;
   timestamp?: string;
@@ -756,6 +815,8 @@ function MessageToolbar({
   speechText?: string;
   /** A prompt the person wrote: its menu offers Repeat this… (an automation that sends it again). */
   repeatText?: string;
+  /** The message Reply answers; without it, or where nothing can be sent, there is no Reply. */
+  replyTarget?: ReplyTarget;
 }) {
   const [metadataOpen, setMetadataOpen] = useState(false);
   const reading = useIsReadingAloud(speechKey);
@@ -785,6 +846,7 @@ function MessageToolbar({
         <ReadAloudButton speechKey={speechKey} markdown={speechText ?? text} />
       )}
       {text && <CopyButton text={text} onCopied={onCopied} />}
+      {replyTarget && <ReplyToMessageButton target={replyTarget} />}
       {forkTurnId && <ForkFromTurnButton turnId={forkTurnId} />}
       {repeatText && <RepeatThisMenu text={repeatText} />}
       {metadata && (
@@ -808,6 +870,8 @@ export type Turn = { userMsg?: UIMessage; assistantMsgs: UIMessage[]; end?: Turn
 export type TurnEndMark = {
   messageId: string;
   cause: TurnEnd["cause"];
+  /** With `crash`: what brought Mousse down, when known (`disk_full`). */
+  reason?: TurnEnd["reason"];
   tools?: string[];
   /**
    * When a Stop ended the turn: its line is written as the turn stops. A restart's or a crash's line can be written at
@@ -828,10 +892,11 @@ const turnEndMarks = new WeakMap<UIMessage, TurnEndMark>();
 function turnEndMark(marker: UIMessage, end: TurnEnd): TurnEndMark {
   let mark = turnEndMarks.get(marker);
   if (!mark) {
-    const stoppedAt = end.cause === "user" || end.cause === "agent" ? readCreatedAt(marker) : null;
+    const stoppedAt = end.cause === "user" || end.cause === "agent" || end.cause === "launcher" ? readCreatedAt(marker) : null;
     mark = {
       messageId: marker.id,
       cause: end.cause,
+      ...(end.reason ? { reason: end.reason } : {}),
       ...(end.tools?.length ? { tools: end.tools } : {}),
       ...(stoppedAt != null ? { endedAt: stoppedAt } : {}),
     };
@@ -972,7 +1037,11 @@ function reuseTurns(previous: Turn[], next: Turn[]): Turn[] {
   return reused === next.length && next.length === previous.length ? previous : merged;
 }
 
-type PromptMarker = { id: string; offset: number; preview: string; responsePreview: string };
+/**
+ * A tick on the prompt rail: a turn's prompt, or a message steered into its reply (`steer`, with the prompt of its
+ * turn as `turnId`). A steered message has no reply of its own, so its `responsePreview` is empty.
+ */
+type PromptMarker = { id: string; offset: number; preview: string; responsePreview: string; steer?: boolean; turnId?: string };
 
 /**
  * What the overlay needs from a windowed list, where most prompts are not in
@@ -980,7 +1049,8 @@ type PromptMarker = { id: string; offset: number; preview: string; responsePrevi
  */
 export type PromptMarkerLayout = {
   offsetOf: (id: string) => number | undefined;
-  scrollTo: (id: string) => void;
+  /** Settles once the row has landed; with `false` when another jump took over first. */
+  scrollTo: (id: string) => Promise<unknown> | void;
   subscribe: (listener: () => void) => () => void;
 };
 
@@ -989,7 +1059,7 @@ export type PromptMarkerLayout = {
 const PROMPT_RAIL_WIDTH = 40;
 const PROMPT_RAIL_EDGE = 12;
 const PROMPT_RAIL_GAP = 8;
-/** The rail shows once the thread has this many prompts to move between, however short the thread is. */
+/** The rail shows once the thread has this many messages to move between (prompts and steers), however short the thread is. */
 const PROMPT_RAIL_MIN_PROMPTS = 2;
 
 /**
@@ -1029,6 +1099,23 @@ function markerPreview(turn: Turn): { preview: string; responsePreview: string }
     markerPreviews.set(turn, cached);
   }
   return cached;
+}
+
+/** A steered message's tick tooltip text, kept per message object. */
+const steerPreviews = new WeakMap<UIMessage, string>();
+
+function steerPreview(message: UIMessage): string {
+  let cached = steerPreviews.get(message);
+  if (cached === undefined) {
+    cached = cappedWords(markdownPreviewText(getTextFromParts(message.parts ?? [], "\n")), 10);
+    steerPreviews.set(message, cached);
+  }
+  return cached;
+}
+
+/** The messages steered into a turn's reply, in the order sent. */
+function steeredMessagesOf(turn: Turn): UIMessage[] {
+  return turn.assistantMsgs.flatMap((message) => readSteerGroup(message) ?? []);
 }
 
 /**
@@ -1081,11 +1168,13 @@ export const PromptMarkersOverlay = memo(function PromptMarkersOverlay({
   );
   const turnsRef = useRef(turns);
   turnsRef.current = turns;
-  // The prompts the ticks stand for. A streamed delta leaves it unchanged, so it does not place the ticks again.
+  // The messages the ticks stand for. A streamed delta leaves it unchanged, so it does not place the ticks again.
   const promptKey = useMemo(
     () =>
       turns
-        .map((turn) => (turn.userMsg && !isResultNotice(turn.userMsg) ? turn.userMsg.id : ""))
+        .map((turn) =>
+          [turn.userMsg && !isResultNotice(turn.userMsg) ? turn.userMsg.id : "", ...steeredMessagesOf(turn).map((message) => message.id)].join(" "),
+        )
         .join("\n"),
     [turns],
   );
@@ -1133,26 +1222,38 @@ export const PromptMarkersOverlay = memo(function PromptMarkersOverlay({
           : (id: string) => id.replace(/["\\]/g, "\\$&");
       const next: PromptMarker[] = [];
       const containerRect = container.getBoundingClientRect();
+      // Rect-based so nested `relative` wrappers / transforms can't skew it.
+      const measured = (id: string) => {
+        const target = content.querySelector(`[data-prompt-id="${escapeId(id)}"]`);
+        return target instanceof HTMLElement
+          ? target.getBoundingClientRect().top - containerRect.top + container.scrollTop
+          : undefined;
+      };
+      const previous = (id: string) => markerPositionsRef.current.find((marker) => marker.id === id)?.offset;
       for (const turn of turnsRef.current) {
         const userMsg = turn.userMsg;
-        // A message that delivers subagent results is not a prompt the user wrote.
-        if (!userMsg || isResultNotice(userMsg)) continue;
-        const target: Element | null = layout
-          ? null
-          : content.querySelector(`[data-prompt-id="${escapeId(userMsg.id)}"]`);
-        // Rect-based so nested `relative` wrappers / transforms can't skew it.
-        const y = layout
-          ? layout.offsetOf(userMsg.id) ?? Infinity
-          : target instanceof HTMLElement
-            ? target.getBoundingClientRect().top - containerRect.top + container.scrollTop
-            : markerPositionsRef.current.find((marker) => marker.id === userMsg.id)?.offset ?? Infinity;
-        const { preview, responsePreview } = markerPreview(turn);
-        next.push({
-          id: userMsg.id,
-          offset: y,
-          preview: preview || "Your prompt",
-          responsePreview: responsePreview || "No response yet",
-        });
+        // A message that delivers subagent results is not a prompt the user wrote; messages steered into its reply are.
+        if (userMsg && !isResultNotice(userMsg)) {
+          const { preview, responsePreview } = markerPreview(turn);
+          next.push({
+            id: userMsg.id,
+            offset: (layout ? layout.offsetOf(userMsg.id) : measured(userMsg.id) ?? previous(userMsg.id)) ?? Infinity,
+            preview: preview || "Your prompt",
+            responsePreview: responsePreview || "No response yet",
+          });
+        }
+        for (const steered of steeredMessagesOf(turn)) {
+          // A steered message sits inside its turn's row: a windowed list knows only where that row starts.
+          const y = measured(steered.id) ?? (layout ? (userMsg ? layout.offsetOf(userMsg.id) : undefined) : previous(steered.id));
+          next.push({
+            id: steered.id,
+            offset: y ?? Infinity,
+            preview: steerPreview(steered) || "Your message",
+            responsePreview: "",
+            steer: true,
+            turnId: userMsg?.id,
+          });
+        }
       }
       markerPositionsRef.current = next;
       markerOffsetsRef.current = next.map((marker) => marker.offset);
@@ -1171,7 +1272,8 @@ export const PromptMarkersOverlay = memo(function PromptMarkersOverlay({
             (m, i) =>
               m.id === next[i]!.id &&
               m.preview === next[i]!.preview &&
-              m.responsePreview === next[i]!.responsePreview,
+              m.responsePreview === next[i]!.responsePreview &&
+              m.turnId === next[i]!.turnId,
           )
         ) {
           return prev;
@@ -1286,12 +1388,26 @@ export const PromptMarkersOverlay = memo(function PromptMarkersOverlay({
       const targetTop = Math.max(0, y - 16);
       const start = container.scrollTop;
       const distance = targetTop - start;
+      const steer = markerPositionsRef.current.find((marker) => marker.id === id && marker.steer);
       // A prompt that is not mounted, or is far away, lands instantly and is
       // corrected against the real DOM; gliding across rows that are still
       // being measured would aim at an estimate.
       if (layout && (!(el instanceof HTMLElement) || !shouldGlide(distance, container.clientHeight))) {
         cancelScroll();
-        layout.scrollTo(id);
+        if (!steer) {
+          void layout.scrollTo(id);
+          return;
+        }
+        // A steered message sits inside its turn's row: land the row, then the message in it.
+        if (!steer.turnId) return;
+        void Promise.resolve(layout.scrollTo(steer.turnId)).then((settled) => {
+          // `false`: another jump took over before the row landed.
+          if (settled === false) return;
+          const landed = content.querySelector(`[data-prompt-id="${escapeId}"]`);
+          if (!(landed instanceof HTMLElement)) return;
+          markProgrammatic();
+          container.scrollTop = Math.max(0, landed.getBoundingClientRect().top - container.getBoundingClientRect().top + container.scrollTop - 16);
+        });
         return;
       }
       if (Math.abs(distance) < 4) {
@@ -1319,8 +1435,9 @@ export const PromptMarkersOverlay = memo(function PromptMarkersOverlay({
           scrollAnimRef.current = requestAnimationFrame(step);
         } else {
           scrollAnimRef.current = 0;
-          // Rows measured on the way may have moved the target.
-          layout?.scrollTo(id);
+          // Rows measured on the way may have moved the target (a steered message's row is its turn's,
+          // so landing that row would move off the message).
+          if (!steer) void layout?.scrollTo(id);
         }
       };
       scrollAnimRef.current = requestAnimationFrame(step);
@@ -1340,6 +1457,7 @@ export const PromptMarkersOverlay = memo(function PromptMarkersOverlay({
   if (markers.length === 0 || railLeft === null) return null;
   const previewMarker = markers.find((marker) => marker.id === previewId);
   const highlightedIndex = markers.findIndex((marker) => marker.id === previewId);
+  let promptNumber = 0;
 
   return (
     <div
@@ -1361,11 +1479,15 @@ export const PromptMarkersOverlay = memo(function PromptMarkersOverlay({
       <div className="chat-prompt-column">
       {onFind && <FindRailButton onOpen={onFind} />}
       <nav className="chat-prompt-ticks" aria-label="Conversation turns">
-      {markers.map((marker, index) => (
+      {markers.map((marker, index) => {
+        // Prompts count among themselves; a steered message's tick is shorter, as it is part of its prompt's turn.
+        if (!marker.steer) promptNumber += 1;
+        const width = highlightedIndex < 0 ? 12 : Math.max(12, 36 - Math.abs(index - highlightedIndex) * 8);
+        return (
         <button
           key={marker.id}
           type="button"
-          aria-label={`Jump to prompt ${index + 1}: ${marker.preview}`}
+          aria-label={marker.steer ? `Jump to steered message: ${marker.preview}` : `Jump to prompt ${promptNumber}: ${marker.preview}`}
           aria-current={marker.id === activeId ? "location" : undefined}
           data-visible={visiblePromptIds.has(marker.id) ? "true" : undefined}
           data-prompt-marker-id={marker.id}
@@ -1377,15 +1499,17 @@ export const PromptMarkersOverlay = memo(function PromptMarkersOverlay({
           }}
           className="chat-prompt-tick"
         >
-          <span style={{ width: `${highlightedIndex < 0 ? 12 : Math.max(12, 36 - Math.abs(index - highlightedIndex) * 8)}px` }} />
+          <span style={{ width: `${marker.steer ? Math.round((width * 2) / 3) : width}px` }} />
         </button>
-      ))}
+        );
+      })}
       </nav>
       </div>
       {previewMarker && (
         <div className="chat-prompt-preview" aria-hidden="true">
           <strong>{previewMarker.preview}</strong>
-          <p>{previewMarker.responsePreview}</p>
+          {/* A steered message has no reply of its own: its card is the message alone. */}
+          {previewMarker.responsePreview && <p>{previewMarker.responsePreview}</p>}
         </div>
       )}
     </div>
@@ -1395,6 +1519,8 @@ export const PromptMarkersOverlay = memo(function PromptMarkersOverlay({
 export const MessageList = memo(function MessageList({
   messages,
   status,
+  openingTurn = null,
+  startingSince,
   className,
   showCopyToolbar = true,
   lastTurnNotice,
@@ -1450,6 +1576,13 @@ export const MessageList = memo(function MessageList({
   // are the thread's (`openMemory`): the turn keeps that key after the list
   // remounts, and so do the folds opened under it.
   const turnKeyAliasRef = useRef<Map<string, string>>(openMemory.turnKeys);
+  // A turn's key: its prompt's alias (a prompt sent here, or a turn that showed without its prompt first), its prompt's
+  // id, or the key of a first turn that has no prompt yet (`holdLeadTurnKey`, called on each render below).
+  const [turnKeyNames] = useState(() => ({
+    get: (id: string) => turnKeyAliasRef.current.get(id) ?? openMemory.lead.aliases.get(id),
+  }));
+  const keyOfTurn = (turn: Turn, index: number) =>
+    resolveTurnKey(turn, index, turnKeyNames, openMemory.lead.held?.key);
   const replyHoldRef = useRef<{ sawStreaming: boolean } | null>(null);
   const liveOptimisticKeyRef = useRef<string | null>(null);
 
@@ -1647,6 +1780,12 @@ export const MessageList = memo(function MessageList({
   followerRef.current ??= createEndFollower({
     container: () => chatContainerRef.current,
     after: () => afterTurnsRef.current,
+    tailAnchor: () => {
+      const row = rowsRef.current?.lastElementChild;
+      if (!row) return null;
+      const prompt = row.firstElementChild;
+      return { row, prompt: prompt?.hasAttribute("data-prompt-id") ? prompt : null };
+    },
     mode: () => followModeRef.current,
     onProgrammaticScroll: () => {
       programmaticScrollAtRef.current = performance.now();
@@ -1818,15 +1957,33 @@ export const MessageList = memo(function MessageList({
     previousTurnsRef.current = next;
     return next;
   }, [normalizedMessages]);
+  const lastTurn = turns[turns.length - 1];
+  const trailingUser = lastTurn?.userMsg;
+  const trailingHasAssistant = (lastTurn?.assistantMsgs.length ?? 0) > 0;
+  const trailingOptimistic = Boolean(
+    trailingUser?.id.startsWith("optimistic:"),
+  );
   // The message that started the reply in progress. Subagent results that
   // join that reply do not start a new one.
-  const lastUserMessageId = turns[turns.length - 1]?.userMsg?.id ?? null;
+  const lastUserMessageId = trailingUser?.id ?? null;
+  // A run admitted to open a new transcript turn whose prompt has not been saved yet: the previous
+  // turn stays finished while a Starting row stands in for the new turn. An optimistic prompt sent
+  // from this window already represents that turn and counts from the click.
+  const hasOpeningPrompt = Boolean(
+    openingTurn &&
+      normalizedMessages.some(
+        (message) => message.role === "user" && messageTurnId(message) === openingTurn.runId,
+      ),
+  );
+  const pendingTurn =
+    isStreaming && openingTurn && !trailingOptimistic && !hasOpeningPrompt
+      ? openingTurn
+      : null;
   // The last reply launched subagents that are still working: their results
   // continue it, so it is still in progress while the thread waits for them.
   const awaitingSubagents = useMemo(() => {
-    const last = turns[turns.length - 1];
-    if (!last?.userMsg) return false;
-    return last.assistantMsgs.some((message) =>
+    if (!lastTurn?.userMsg) return false;
+    return lastTurn.assistantMsgs.some((message) =>
       (message.parts ?? []).some((part: unknown) => {
         if (!isV5ToolPart(part) || !part.toolCallId) return false;
         const card = subagentCards.get(part.toolCallId);
@@ -1834,52 +1991,88 @@ export const MessageList = memo(function MessageList({
         return card != null && !card.pending && isRunningSubagent(card);
       }),
     );
-  }, [turns, subagentCards]);
+  }, [lastTurn, subagentCards]);
   const replyActive = isStreaming || awaitingSubagents;
+  const lastTurnStreaming = isStreaming && !pendingTurn;
+  const lastTurnLive = replyActive && !pendingTurn;
+  const startingShown = Boolean(pendingTurn || (turns.length === 0 && isStreaming));
+  const startingStartedAt = useMemo(() => {
+    const raw = pendingTurn?.startedAt ?? startingSince;
+    if (!raw) return null;
+    const ms = Date.parse(raw);
+    return Number.isFinite(ms) ? ms : null;
+  }, [pendingTurn?.startedAt, startingSince]);
+  const liveClockId = startingShown
+    ? STARTING_TURN_ID
+    : lastTurnLive
+      ? lastUserMessageId
+      : null;
 
   useEffect(() => {
-    const turnId = lastUserMessageId;
-    if (!turnId) {
-      // A start that ended before its prompt was saved (stopped while setting up) times nothing later.
-      if (!replyActive && workClockRef.current?.turnId === STARTING_TURN_ID) workClockRef.current = null;
-      return;
-    }
-    if (replyActive) {
-      const clock = workClockRef.current;
-      if (clock && clock.turnId !== turnId && clock.endedAt == null) {
-        // The same reply, still running, under a new prompt id: the service's saved copy of the prompt took the place of
-        // the one shown on send (a later time, another id), or a steer joined the reply. Its time keeps its start.
-        clock.turnId = turnId;
-      } else if (clock?.turnId !== turnId) {
-        const user = normalizedMessages.find((message) => message.id === turnId);
-        workClockRef.current = {
-          turnId,
-          startedAt: sentAtOf(user, openMemory) ?? Date.now(),
-          endedAt: null,
-        };
-      } else if (clock.endedAt != null) {
-        // The same reply goes on after a pause (an answered approval or
-        // question): its time runs to where it really ends.
-        clock.endedAt = null;
-      }
-      return;
-    }
     const clock = workClockRef.current;
-    if (clock && clock.turnId === turnId && clock.endedAt == null) {
-      // A window that learns of the end late (it caught up with the service, #1042) shows when the work really ended,
-      // which the reply saved, not when the window heard of it.
-      const saved = savedWorkEndedAt(turns[turns.length - 1]?.assistantMsgs ?? []);
-      const now = Date.now();
-      const endedAt = saved != null && saved >= clock.startedAt && saved <= now ? saved : now;
-      clock.endedAt = endedAt;
-      const durationMs = Math.max(0, endedAt - clock.startedAt);
-      setSettledWork((current) =>
-        current[turnId] === durationMs
-          ? current
-          : { ...current, [turnId]: durationMs },
-      );
+
+    if (clock && clock.endedAt == null && clock.turnId !== liveClockId) {
+      const replaced = !normalizedMessages.some((message) => message.id === clock.turnId);
+      if (liveClockId && liveClockId !== STARTING_TURN_ID && replaced) {
+        // The same turn under a new prompt id: StartingTurnRow handed off to its saved prompt, or
+        // the service's saved copy replaced the optimistic prompt shown on send. Keep its start.
+        clock.turnId = liveClockId;
+      } else if (clock.turnId === STARTING_TURN_ID) {
+        // Setup ended (stopped, failed, or requeued) before its prompt was saved: times nothing later.
+        workClockRef.current = null;
+      } else {
+        // A saved turn finished (idle, or a new turn took over). On a handover (`liveClockId != null`),
+        // only record a settled duration from the turn's own saved end and never overwrite an earlier
+        // settle, so setup time for the next turn never inflates the previous turn's "Worked for".
+        const prevTurn = turns.find((turn) => turn.userMsg?.id === clock.turnId);
+        const saved = prevTurn ? savedWorkEndedAt(prevTurn.assistantMsgs) : null;
+        const now = Date.now();
+        const validSaved = saved != null && saved >= clock.startedAt && saved <= now ? saved : null;
+        if (liveClockId === null || validSaved != null) {
+          const endedAt = validSaved ?? now;
+          clock.endedAt = endedAt;
+          const durationMs = Math.max(0, endedAt - clock.startedAt);
+          const prevId = clock.turnId;
+          setSettledWork((current) =>
+            (liveClockId !== null && prevId in current) || current[prevId] === durationMs
+              ? current
+              : { ...current, [prevId]: durationMs },
+          );
+        } else {
+          clock.endedAt = now;
+        }
+      }
     }
-  }, [replyActive, lastUserMessageId, normalizedMessages, turns, openMemory]);
+
+    if (!liveClockId) {
+      if (workClockRef.current?.turnId === STARTING_TURN_ID) workClockRef.current = null;
+      return;
+    }
+
+    const current = workClockRef.current;
+    if (current?.turnId === liveClockId) {
+      if (current.endedAt != null) {
+        // The same reply goes on after a pause (an answered approval or question, or a subagent
+        // result wake): its time runs to where it really ends.
+        current.endedAt = null;
+      } else if (liveClockId === STARTING_TURN_ID && startingStartedAt != null && startingStartedAt < current.startedAt) {
+        current.startedAt = startingStartedAt;
+      }
+    } else if (liveClockId === STARTING_TURN_ID) {
+      workClockRef.current = {
+        turnId: STARTING_TURN_ID,
+        startedAt: startingStartedAt ?? Date.now(),
+        endedAt: null,
+      };
+    } else {
+      const user = normalizedMessages.find((message) => message.id === liveClockId);
+      workClockRef.current = {
+        turnId: liveClockId,
+        startedAt: sentAtOf(user, openMemory) ?? Date.now(),
+        endedAt: null,
+      };
+    }
+  }, [liveClockId, startingStartedAt, normalizedMessages, turns, openMemory]);
 
   const lastUserMessageIdRef = useRef(lastUserMessageId);
   // The last turn ended with messages still queued: the next prompt to arrive is the queue's next turn.
@@ -1905,12 +2098,6 @@ export const MessageList = memo(function MessageList({
     }
   }, [lastUserMessageId, dispatchFollow]);
 
-  const lastTurn = turns[turns.length - 1];
-  const trailingUser = lastTurn?.userMsg;
-  const trailingHasAssistant = (lastTurn?.assistantMsgs.length ?? 0) > 0;
-  const trailingOptimistic = Boolean(
-    trailingUser?.id.startsWith("optimistic:"),
-  );
   // The queue's next turn: its prompt arrives a moment before its run's status does. It is starting
   // already, so it waits for its reply from this render on, as a prompt sent here does: its header
   // renders with the row (no hop of the queue a frame later).
@@ -1923,16 +2110,16 @@ export const MessageList = memo(function MessageList({
   } else if (
     trailingOptimistic ||
     queuedTurnArrived ||
-    isStreaming ||
+    lastTurnStreaming ||
     replyHoldRef.current
   ) {
     const sawStreaming = Boolean(
-      replyHoldRef.current?.sawStreaming || isStreaming,
+      replyHoldRef.current?.sawStreaming || lastTurnStreaming,
     );
     const settledWithoutReply =
       (status === "error" || (status === "ready" && sawStreaming)) &&
       !trailingOptimistic &&
-      !isStreaming;
+      !lastTurnStreaming;
     replyHoldRef.current = settledWithoutReply ? null : { sawStreaming };
   }
   const showAwaitingReply = Boolean(
@@ -1970,10 +2157,11 @@ export const MessageList = memo(function MessageList({
     );
     liveOptimisticKeyRef.current = null;
   }
-  // Not memoized: the alias map is a ref that the block above mutates.
-  const turnKeys = turns.map((turn, index) =>
-    resolveTurnKey(turn, index, turnKeyAliasRef.current),
-  );
+  // A first turn without its prompt (a long thread shows its newest messages first) keeps one key while earlier
+  // pages fill it in from above and bring its prompt: a new key would mount it again and lose the reader's place.
+  holdLeadTurnKey(turns, openMemory.lead);
+  // Not memoized: the alias maps are mutated by the blocks above.
+  const turnKeys = turns.map((turn, index) => keyOfTurn(turn, index));
   // Long threads mount only the turns near the viewport; short ones (and any
   // render without a window) keep every row.
   const windowed =
@@ -1982,12 +2170,12 @@ export const MessageList = memo(function MessageList({
   // The reply just ended and its work is about to fold: a reader up in the thread keeps their place
   // (virtual/fold-hold.ts). Measured now, while the rows on screen are still the running turn's. A windowed thread's
   // own holder stands down while the hold runs; a thread that follows the end has the follower.
-  const replyActiveSeenRef = useRef(replyActive);
+  const replyActiveSeenRef = useRef(lastTurnLive);
   const foldHoldRef = useRef<FoldHold | null>(null);
-  if (replyActiveSeenRef.current !== replyActive) {
-    replyActiveSeenRef.current = replyActive;
+  if (replyActiveSeenRef.current !== lastTurnLive) {
+    replyActiveSeenRef.current = lastTurnLive;
     foldHoldRef.current =
-      !replyActive && followModeRef.current !== "following-end"
+      !lastTurnLive && followModeRef.current !== "following-end"
         ? captureFoldHold(chatContainerRef.current, rowsRef.current)
         : null;
   }
@@ -2018,7 +2206,7 @@ export const MessageList = memo(function MessageList({
   const findTurns = useMemo(
     () =>
       turns.map((turn, index) => ({
-        key: resolveTurnKey(turn, index, turnKeyAliasRef.current),
+        key: keyOfTurn(turn, index),
         userMsg: turn.userMsg,
         // A Steer block's messages are found as themselves, in the order they were sent.
         assistantMsgs: turn.assistantMsgs.flatMap((message) => readSteerGroup(message) ?? [message]),
@@ -2046,11 +2234,11 @@ export const MessageList = memo(function MessageList({
         ? {
             offsetOf: (id: string) =>
               virtualizationRef.current?.offsetOf(
-                turnKeyAliasRef.current.get(id) ?? id,
+                turnKeyNames.get(id) ?? id,
               ),
             scrollTo: (id: string) =>
-              void virtualizationRef.current?.scrollToKey(
-                turnKeyAliasRef.current.get(id) ?? id,
+              virtualizationRef.current?.scrollToKey(
+                turnKeyNames.get(id) ?? id,
                 { align: "start", offset: 16 },
               ),
             subscribe: (listener: () => void) =>
@@ -2086,7 +2274,7 @@ export const MessageList = memo(function MessageList({
     dispatchFollow({ type: "navigate" });
     const navigation = virtualization.beginNavigation();
     void revealMessage(
-      { turnKey: resolveTurnKey(turns[index]!, index, turnKeyAliasRef.current), messageId },
+      { turnKey: keyOfTurn(turns[index]!, index), messageId },
       navigation,
       {
         container,
@@ -2123,13 +2311,37 @@ export const MessageList = memo(function MessageList({
     const rows = rowsRef.current;
     const virtualization = virtualizationRef.current;
     if (index < 0 || !messageId || !container || !rows || !virtualization) return;
+    const turnKey = keyOfTurn(turns[index]!, index);
+    const escaped = typeof CSS !== "undefined" && CSS.escape ? CSS.escape(toolCallId) : toolCallId.replace(/["\\]/g, "\\$&");
+    // A finished turn folds settled subagent cards behind "Worked for": open that part's fold first so the card mounts.
+    if (!rows.querySelector(`[data-native-subagent="${escaped}"]`)) {
+      let part = 0;
+      let seen = false;
+      for (const message of turns[index]!.assistantMsgs) {
+        if (message.id === messageId) break;
+        if (readSteerGroup(message)) {
+          if (seen) part += 1;
+        } else if (!isResultNotice(message)) {
+          seen = true;
+        }
+      }
+      const key = foldKey(turnKey, part);
+      if (!openWorkRef.current.has(key)) {
+        openMemory.folds.add(key);
+        setOpenWork((current) => {
+          const next = new Set(current);
+          next.add(key);
+          return next;
+        });
+        return;
+      }
+    }
     takenSubagentRef.current = seq;
     dispatchFollow({ type: "navigate" });
     const navigation = virtualization.beginNavigation();
-    const escaped = typeof CSS !== "undefined" && CSS.escape ? CSS.escape(toolCallId) : toolCallId.replace(/["\\]/g, "\\$&");
     void revealMessage(
       {
-        turnKey: resolveTurnKey(turns[index]!, index, turnKeyAliasRef.current),
+        turnKey,
         messageId,
         element: (root) => root.querySelector<HTMLElement>(`[data-native-subagent="${escaped}"]`),
       },
@@ -2146,17 +2358,17 @@ export const MessageList = memo(function MessageList({
       flashLocated(element);
       element.querySelector<HTMLButtonElement>("button.subagent-card")?.focus({ preventScroll: true });
     });
-  }, [subagentRequest, turns, windowed, dispatchFollow, markProgrammaticScroll]);
+  }, [subagentRequest, turns, windowed, dispatchFollow, markProgrammaticScroll, openMemory, openWork]);
 
   const showPlanning = useMemo(() => {
-    if (!isStreaming) return false;
+    if (!lastTurnStreaming) return false;
     const lastMessage = normalizedMessages[normalizedMessages.length - 1];
     if (!lastMessage) return false;
     const lastTurn = turns[turns.length - 1];
     const hasAssistant = Boolean(lastTurn && lastTurn.assistantMsgs.length > 0);
     if (lastMessage.role === "user" && !hasAssistant) return true;
-    return isStreaming && !getLastAssistantHasContent(normalizedMessages);
-  }, [isStreaming, normalizedMessages, turns]);
+    return lastTurnStreaming && !getLastAssistantHasContent(normalizedMessages);
+  }, [lastTurnStreaming, normalizedMessages, turns]);
   // A small, fixed gap under the reply in progress (REPLY_GAP_CLASS), so the
   // newest text sits about three lines above the composer, never a share of the
   // viewport. The last turn's toolbar takes its place when the reply ends; a
@@ -2177,11 +2389,16 @@ export const MessageList = memo(function MessageList({
   }, [dispatchFollow]);
 
   const showJumpButton = !isPinned && normalizedMessages.length > 0;
-  // When the reply in progress started, as the work clock saw it (the clock is set in an effect). A clock still running
-  // is the reply's even before the effect moves it to a new prompt id (see above), so the time never jumps back.
+  // When the reply in progress started, as the work clock saw it (the clock is set in an effect). An open clock whose
+  // prompt id left the transcript (`__starting__`, or a swapped optimistic copy) carries into the new id on render,
+  // before the effect moves it, so the time never jumps back — while a previous saved turn's clock never carries over.
   const workClock = workClockRef.current;
   const liveStartedAt =
-    lastUserMessageId != null && workClock && (workClock.turnId === lastUserMessageId || (workClock.endedAt == null && replyActive))
+    lastTurnLive &&
+    lastUserMessageId != null &&
+    workClock &&
+    (workClock.turnId === lastUserMessageId ||
+      (workClock.endedAt == null && !normalizedMessages.some((message) => message.id === workClock.turnId)))
       ? workClock.startedAt
       : null;
   // Tick position and active-turn state live in PromptMarkersOverlay so
@@ -2190,10 +2407,14 @@ export const MessageList = memo(function MessageList({
   // An image opened anywhere in the thread steps through all of the thread's images (subagent results joined
   // to a reply show none of their own).
   const threadImages = () =>
-    collectThreadImages(normalizedMessages.filter((message) => !isResultNotice(message)), threadImageUrl);
+    collectThreadImages(
+      normalizedMessages.filter((message) => !isResultNotice(message)),
+      (src, messageId) => threadImageUrl(src, messageId, threadId),
+    );
 
   return (
     <ToolOpenContext.Provider value={toolOpenStore}>
+    <TranscriptThread.Provider value={threadId ?? null}>
     <ImageGalleryProvider images={threadImages}>
     <div
       className="an-message-list-wrap relative flex-1 min-h-0 flex flex-col"
@@ -2244,12 +2465,13 @@ export const MessageList = memo(function MessageList({
             return (
               <TurnRow
                 key={turnKey}
+                threadId={threadId}
                 turn={turn}
                 turnKey={turnKey}
                 rowRef={windowed ? virtualization.rowRef(turnKey) : undefined}
                 isLastTurn={isLastTurn}
-                replyActive={isLastTurn && replyActive}
-                isStreaming={isLastTurn && isStreaming}
+                replyActive={isLastTurn && lastTurnLive}
+                isStreaming={isLastTurn && lastTurnStreaming}
                 showPlanning={isLastTurn && showPlanning}
                 showAwaitingReply={isLastTurn && showAwaitingReply}
                 lastTurnNotice={isLastTurn ? lastTurnNotice : undefined}
@@ -2270,6 +2492,7 @@ export const MessageList = memo(function MessageList({
                 suppressQuestionTool={suppressQuestionTool}
                 cardedSubagents={cardedSubagents}
                 cardedThreads={cardedThreads}
+                subagentCards={subagentCards}
                 subagentCardIds={subagentCardIds}
                 spawningCardIds={spawningCardIds}
                 openFolds={openFoldsOf(openWork, turnKey)}
@@ -2277,7 +2500,7 @@ export const MessageList = memo(function MessageList({
               />
             );
           })}
-          {turns.length === 0 && isStreaming && <StartingTurnRow clockRef={workClockRef} />}
+          {startingShown && <StartingTurnRow startedAt={startingStartedAt} />}
         </div>
         {afterTurns != null && (
           // Clear of the last turn's toolbar, which reaches into the space below the rows.
@@ -2324,6 +2547,7 @@ export const MessageList = memo(function MessageList({
     )}
     </div>
     </ImageGalleryProvider>
+    </TranscriptThread.Provider>
     </ToolOpenContext.Provider>
   );
 });
@@ -2374,6 +2598,7 @@ function useFoldingIn(running: boolean): boolean {
 }
 
 type TurnRowProps = {
+  threadId?: string | null;
   turn: Turn;
   turnKey: string;
   rowRef?: (el: HTMLDivElement | null) => void;
@@ -2406,6 +2631,7 @@ type TurnRowProps = {
   suppressQuestionTool: boolean;
   cardedSubagents: Set<string>;
   cardedThreads: Set<string>;
+  subagentCards: ReadonlyMap<string, SubagentCardModel>;
   subagentCardIds: Set<string>;
   spawningCardIds: Set<string>;
   /** Which parts of this finished turn (see `turnFoldParts`) have their work open, as part numbers ("0,2"). */
@@ -2413,6 +2639,17 @@ type TurnRowProps = {
   /** Opens or closes the work of a finished turn's part, by turn key and part number. */
   onToggleWork: (turnKey: string, part: number) => void;
 };
+
+/** A subagent card that stays visible outside a finished turn's fold: still going, or failed without being continued. */
+function cardStaysOut(card: SubagentCardModel | undefined): boolean {
+  if (!card) return false;
+  return isCardRunning(card) || (card.state === "failed" && !card.continued);
+}
+
+/** Stable identity of a subagent across tasks so continuations count once in a fold's summary. */
+function subagentIdentity(card: SubagentCardModel): string {
+  return card.childThreadId ?? card.removedThreadId ?? card.native?.taskId ?? card.delegationId ?? card.toolCallId;
+}
 
 /** A failed call the agent did not get past: it stays in view when the turn's work folds. */
 function isUnrecoveredFailure(part: unknown): boolean {
@@ -2430,8 +2667,12 @@ function foldRowOf(msg: UIMessage, toolsOnly: boolean, suppressQuestionTool: boo
   if (readSteerGroup(msg)) return { kind: "message", steer: true };
   if (toolsOnly) return { kind: "message", toolsOnly: true, keep: (msg.parts ?? []).some(isUnrecoveredFailure) };
   const metadata = (msg.metadata ?? {}) as Record<string, unknown>;
+  // What this thread's monitors and background commands reported, and the provider's own background tasks that
+  // finished, is the work's own bookkeeping: it folds with the work (the composer shows what still runs).
+  const notice = readSubagentNotice(msg);
+  if ((notice && isMonitorOnlyNotice(notice)) || (!notice && readBackgroundNotice(msg))) return { kind: "message" };
   if (
-    readSubagentNotice(msg) || readBackgroundNotice(msg) || readSettleNoticeMeta(msg) || isThreadNotice(msg) || isCompactionRow(msg) || isProviderRetryRow(msg) ||
+    notice || readSettleNoticeMeta(msg) || isThreadNotice(msg) || isCompactionRow(msg) || isProviderRetryRow(msg) ||
     metadata.contextHandoff != null || metadata.contextCleared || metadata.scheduledRun != null
   ) {
     return { kind: "message", keep: true };
@@ -2444,7 +2685,7 @@ function foldRowOf(msg: UIMessage, toolsOnly: boolean, suppressQuestionTool: boo
       if (part.text.trim()) text = true;
       continue;
     }
-    if (isErrorPart(part) || isPermissionRequestPart(part) || isSecretRequestPart(part) || isAppletPart(part)) return { kind: "message", keep: true };
+    if (isErrorPart(part) || isPermissionRequestPart(part) || isSecretRequestPart(part) || isAppletPart(part) || isHandedFilesPart(part)) return { kind: "message", keep: true };
     if (isRecord(part) && part.type === "data-applet-pending") return { kind: "message", keep: true };
     if (isV5ToolPart(part)) {
       if (suppressQuestionTool && part.type === "tool-Question") continue;
@@ -2466,6 +2707,7 @@ function foldRowOf(msg: UIMessage, toolsOnly: boolean, suppressQuestionTool: boo
  * every other turn keeps its props and is not rendered again.
  */
 const TurnRow = memo(function TurnRow({
+  threadId,
   turn,
   turnKey,
   rowRef,
@@ -2492,6 +2734,7 @@ const TurnRow = memo(function TurnRow({
   suppressQuestionTool,
   cardedSubagents,
   cardedThreads,
+  subagentCards,
   subagentCardIds,
   spawningCardIds,
   openFolds,
@@ -2518,6 +2761,7 @@ const TurnRow = memo(function TurnRow({
         speechKey={key}
         // Like a prompt: an agent's or a bot's steer is not the person's to repeat.
         repeatText={agentOriginOfMessage(steered) !== undefined ? undefined : text}
+        replyTarget={text.trim() ? { messageId: steered.id, text: sentMessageWords(text) } : undefined}
       />
     );
   }, [showCopyToolbar, isMounted, copyActive, markCopied]);
@@ -2614,6 +2858,7 @@ const TurnRow = memo(function TurnRow({
                   onEdit={promptTurnId && editPrompt ? () => setEditingPromptId(turn.userMsg!.id) : undefined}
                   speechKey={userCopyKey}
                   repeatText={fromAgent ? undefined : text}
+                  replyTarget={text.trim() ? { messageId: turn.userMsg.id, text: sentMessageWords(text) } : undefined}
                 />
               )}
             </div>
@@ -2627,8 +2872,11 @@ const TurnRow = memo(function TurnRow({
           // the same elements in the same places, so when the first output arrives the live row stays the same
           // element and only rows above it are added.
           const liveBeforeOutput = isLastTurn && (showAwaitingReply || showPlanning);
-          const hasOutput = turn.assistantMsgs.length > 0 && !(isLastTurn && showPlanning);
-          if (!hasOutput) {
+          // Steer bubbles belong to the reply even before the model writes anything.
+          const replyMessages = isLastTurn && showPlanning
+            ? turn.assistantMsgs.filter(readSteerGroup)
+            : turn.assistantMsgs;
+          if (replyMessages.length === 0) {
             if (!liveBeforeOutput) return null;
             return (
               <div className="group/assistant-turn">
@@ -2670,8 +2918,10 @@ const TurnRow = memo(function TurnRow({
             finishedTurnHasToolbar(turn.assistantMsgs, showCopyToolbar);
           const copyKey = `assistant-${turnKey}-all`;
           const toolbarText = showCopyToolbar ? assistantText : "";
-          // Read aloud reads the answer, not the notes the agent wrote while it worked.
-          const speechText = turnAnswerText(turn.assistantMsgs);
+          // Read aloud reads the answer, not the notes the agent wrote while it worked; Reply quotes it, once written.
+          const answer = turnAnswer(turn.assistantMsgs);
+          const speechText = answer?.text ?? "";
+          const replyTarget = answer && !isTurnStreaming ? { messageId: answer.id, text: answer.text } : undefined;
           // A finished turn of this thread can be forked from; a fork's copies of its source name no turn.
           const forkTurnId = isTurnStreaming ? undefined : (turn.userMsg as { turnId?: string } | undefined)?.turnId;
 
@@ -2681,15 +2931,18 @@ const TurnRow = memo(function TurnRow({
 
           // Subagent results whose subagents have a card in the thread show there, as the card's state: the
           // results add no line of their own. A thought with anything after it in the turn is done (the
-          // provider closes it only later).
-          const turnMsgs = settleEarlierThoughts(turn.assistantMsgs.flatMap((msg) => {
-            const background = readBackgroundNotice(msg);
+          // provider closes it only later). Identical monitor and command rows collapse into one with a count.
+          const collapsedNotices = collapseMonitorRepeats(replyMessages.map((msg) => readSubagentNotice(msg)));
+          const collapsedBackground = collapseBackgroundRepeats(replyMessages.map((msg) =>
+            readBackgroundNotice(msg)?.filter((item) => !cardedSubagents.has(item.taskId)) ?? null,
+          ));
+          const turnMsgs = settleEarlierThoughts(replyMessages.flatMap((msg, msgIndex) => {
+            const background = collapsedBackground[msgIndex];
             if (background) {
-              const rest = background.filter((item) => !cardedSubagents.has(item.taskId));
-              if (rest.length === 0) return [];
-              return [{ ...msg, metadata: { ...(msg.metadata as object | undefined), backgroundNotice: rest } }];
+              if (background.length === 0) return [];
+              return [{ ...msg, metadata: { ...(msg.metadata as object | undefined), backgroundNotice: background } }];
             }
-            const notice = readSubagentNotice(msg);
+            const notice = collapsedNotices[msgIndex];
             if (!notice) return [msg];
             const rest = notice.filter((item) =>
               item.event === "note" || item.event === "monitor" || item.event === "wake" ? true
@@ -2776,20 +3029,30 @@ const TurnRow = memo(function TurnRow({
               rows: liveRunItems.map((item, k) => renderTool(item.part, item.nestedTools, keyOf(item, k))),
             };
           })();
-          const rows = segments.map((segment, segmentIndex): { node: React.ReactNode; fold: FoldRow } => {
+          const wakeNotices = segments.map((segment) => {
+            if (segment.kind !== "message") return null;
+            const message = answerMsgs[segment.msgIndex]!;
+            const items = readSubagentNotice(message);
+            return items?.every((item) => item.event === "wake") ? { id: message.id, items } : null;
+          });
+          const rows = segments.map((segment, segmentIndex): { node: React.ReactNode; fold: FoldRow; subagentIds?: string[] } => {
             if (segment.kind === "cards") {
               // A card still starting is not drawn: the progress line says "Starting subagent…".
               const cardParts = segment.msgIndices.flatMap(
                 (msgIndex) => analyses[msgIndex]!.cardParts,
               ).filter((part) => !spawningCardIds.has(part.toolCallId!));
               if (cardParts.length === 0) return { node: null, fold: { kind: "cards" } };
+              const models = cardParts.map((part) => subagentCards.get(part.toolCallId!));
+              const keep = models.some(cardStaysOut);
+              const subagentIds = models.filter((card): card is SubagentCardModel => card !== undefined).map(subagentIdentity);
               const cardNested = new Map(
                 segment.msgIndices.flatMap((msgIndex) => [
                   ...(analyses[msgIndex]!.cardNestedTools ?? new Map()),
                 ]),
               );
               return {
-                fold: { kind: "cards" },
+                fold: { kind: "cards", keep },
+                subagentIds,
                 node: (
                   <SubagentCardGroup
                     key={`${answerMsgs[segment.msgIndices[0]!]!.id}-subagents`}
@@ -2922,16 +3185,28 @@ const TurnRow = memo(function TurnRow({
           const parts = turnFoldParts(foldRows);
           const folded = isTurnStreaming ? rows.map(() => false) : foldTurnWork(foldRows);
           const open = new Set(openFolds ? openFolds.split(",").map(Number) : []);
+          // Wake-ups with nothing in view between them draw as one collapsed row: in a finished turn the work each
+          // one started folds away, so they stay one row until that fold is opened.
+          const shownOpen = parts.flatMap(({ from, to }, k) => Array.from({ length: to - from }, () => open.has(k) || foldingIn));
+          const hiddenRows = rows.map((row, index) => row.node == null || (folded[index]! && !shownOpen[index]));
+          for (const run of wakeNoticeRuns(wakeNotices.map(Boolean), hiddenRows)) {
+            const group = run.map((index) => wakeNotices[index]!);
+            if (group.length === 1 && group[0]!.items.length === 1) continue;
+            rows[run[0]!]!.node = <WakeNoticeGroup key={group[0]!.id} notices={group} />;
+            for (const index of run.slice(1)) rows[index]!.node = null;
+          }
           const partFolds = parts.map(({ from, to }) => {
             let has = false;
             let replies = 0;
+            const subagents = new Set<string>();
             for (let index = from; index < to; index += 1) {
               if (!folded[index] || rows[index]!.node == null) continue;
               has = true;
               // Replies the fold hides, narration as well as answers that closed an earlier run, so none is missed.
               if (rows[index]!.fold.text) replies += 1;
+              for (const id of rows[index]!.subagentIds ?? []) subagents.add(id);
             }
-            return { has, replies };
+            return { has, replies, subagents: subagents.size };
           });
           // Each part's own time: from its prompt or steered message to where its last message ended.
           const msgsOfRow = (index: number) => {
@@ -3021,6 +3296,7 @@ const TurnRow = memo(function TurnRow({
                     endYieldsToNotice={isLastTurn && Boolean(turn.userMsg)}
                     fold={foldOf(k)}
                     foldedReplies={partFolds[k]!.replies}
+                    foldedSubagents={partFolds[k]!.subagents}
                   />,
                 );
               }
@@ -3047,6 +3323,7 @@ const TurnRow = memo(function TurnRow({
                 endYieldsToNotice={isLastTurn && Boolean(turn.userMsg)}
                 fold={foldOf(0)}
                 foldedReplies={partFolds[0]!.replies}
+                foldedSubagents={partFolds[0]!.subagents}
               />
               <div data-mousse="assistant-message" className="turn-answer flex flex-col gap-3">
                 <TurnIdContext.Provider value={(turn.userMsg as { turnId?: string } | undefined)?.turnId}>
@@ -3056,14 +3333,14 @@ const TurnRow = memo(function TurnRow({
                   <TurnProgressRow
                     messages={turn.assistantMsgs}
                     awaitingSubagents={isTurnStreaming && !isStreaming}
-                    standalone={!isTurnStreaming}
+                    standalone={liveBeforeOutput || !isTurnStreaming}
                     thought={runThought}
                     run={liveRun}
                   />
                 )}
               </div>
               {!isTurnStreaming && (
-                <TurnEditSummary messages={turn.assistantMsgs} turnId={(turn.userMsg as { turnId?: string } | undefined)?.turnId} />
+                <TurnEditSummary threadId={threadId} messages={turn.assistantMsgs} turnId={(turn.userMsg as { turnId?: string } | undefined)?.turnId} />
               )}
               {showToolbar ? (
                 <MessageToolbar
@@ -3077,6 +3354,7 @@ const TurnRow = memo(function TurnRow({
                   speechKey={copyKey}
                   speechText={speechText}
                   forkTurnId={forkTurnId}
+                  replyTarget={replyTarget}
                 />
               ) : copyActive === copyKey ? (
                 <MessageToolbar
@@ -3090,6 +3368,7 @@ const TurnRow = memo(function TurnRow({
                   speechKey={copyKey}
                   speechText={speechText}
                   forkTurnId={forkTurnId}
+                  replyTarget={replyTarget}
                 />
               ) : null}
             </div>
@@ -3110,12 +3389,20 @@ type HandoffMarker = {
 
 /**
  * What a handoff marker says happened: a thread transfer names its source ("Forked from Draft"),
- * a switch that rebuilt the context for the new model is a context handoff, any other switch a
- * plain model change.
+ * any model switch is "Model changed".
  */
 function handoffStatus(handoff: HandoffMarker, text: string): string {
   if (handoff.transfer) return text || (handoff.transfer === "fork" ? "Forked" : "Merged back");
-  return handoff.strategy && handoff.strategy !== "native_resume" ? "Context handoff" : "Model changed";
+  return "Model changed";
+}
+
+/**
+ * The marker's tooltip when Mousse sent the conversation to the new model itself, because the
+ * model could not pick up its own session: only what it missed (`delta`), or the chat so far.
+ */
+function handoffDetail(handoff: HandoffMarker): string | undefined {
+  if (handoff.transfer || !handoff.strategy || handoff.strategy === "native_resume") return undefined;
+  return handoff.strategy === "delta" ? "Sent the new model the messages it missed" : "Sent the new model the chat so far";
 }
 
 /** Where `/clear` started the model context again: a quiet rule across the thread with its label. */
@@ -3146,9 +3433,10 @@ function ContextHandoffMarker({ handoff, text }: { handoff: HandoffMarker; text:
       <span>{reasoning.to}</span>
     </div>;
   }
+  // Each side shows its provider's logo, whatever model it ran (Claude on Antigravity shows Antigravity's).
   const iconId = (selection: HandoffSelection) => {
-    const brand = inferModelBrand(selection.model, undefined, selection.provider).brandId;
-    // An unknown model falls back to its provider's id, which ProviderIcon maps to the vendor logo.
+    if (selection.provider) return selection.provider;
+    const brand = inferModelBrand(selection.model).brandId;
     return brand === 'anthropic' ? 'claude' : brand;
   };
   const status = handoffStatus(handoff, text);
@@ -3157,7 +3445,7 @@ function ContextHandoffMarker({ handoff, text }: { handoff: HandoffMarker; text:
   // A transfer that kept the model names it once.
   const sameModel = handoff.from.provider === handoff.to.provider && handoff.from.model === handoff.to.model;
   return <div role="status" aria-label={sameModel ? `${status}: ${to}` : `${status}: ${from} to ${to}`}
-    className="flex w-full flex-col items-center gap-1 py-1.5 text-xs text-muted-foreground">
+    title={handoffDetail(handoff)} className="flex w-full flex-col items-center gap-1 py-1.5 text-xs text-muted-foreground">
     <span className="text-[11px] opacity-70">{status}</span>
     <span className="flex items-center gap-2">
       {!sameModel && <>
@@ -3195,6 +3483,7 @@ function CompactionRow({ text, metadata }: { text: string; metadata: CompactionM
 /**
  * A turn's retries of a failed provider request: a spinner and the count while they run (what failed in its tooltip),
  * then that the provider recovered, or that a Stop ended them. When they run out the row becomes the turn's error.
+ * Its label stays still while it runs: only the count changes, once per retry.
  */
 function ProviderRetryRow({ text, state }: { text: string; state: ProviderRetryState }) {
   const retrying = state.status === "retrying";
@@ -3204,6 +3493,7 @@ function ProviderRetryRow({ text, state }: { text: string; state: ProviderRetryS
     shimmerLabel={label}
     completeLabel={label}
     isAnimating={retrying}
+    shimmer={false}
   /></div>;
 }
 
@@ -3234,6 +3524,8 @@ const AssistantParts = memo(function AssistantParts({
   const retryTitle =
     retryPromptId && turnActions ? turnActions.retryTitle(retryPromptId) : null;
   const retry = retryPromptId && turnActions ? turnActions.retry : undefined;
+  // Rolling back to the version before the last update: on the last turn's error only, like Retry.
+  const rollback = retryPromptId ? turnActions?.rollback : undefined;
 
   const { elements } = useMemo(() => {
     const elems: React.ReactNode[] = [];
@@ -3282,6 +3574,11 @@ const AssistantParts = memo(function AssistantParts({
         i++;
         continue;
       }
+      if (isHandedFilesPart(part)) {
+        elems.push(<HandedFileChips key={`${msg.id}-handed-files`} files={part.data} messageId={part.id ?? msg.id} />);
+        i++;
+        continue;
+      }
       if (isPermissionRequestPart(part)) {
         elems.push(<PermissionRequestRow key={`${msg.id}-permission`} data={part.data} />);
         i++;
@@ -3304,15 +3601,17 @@ const AssistantParts = memo(function AssistantParts({
               data-message-id={msg.id}
               data-part-index={i}
             >
-              <LiveMarkdown
-                messageId={msg.id}
-                images={THREAD_IMAGES}
-                content={text}
-                className="leading-relaxed [&_p]:leading-relaxed"
-                streaming={isLast && isStreaming}
-                // Text followed by a tool call or more text is finished: it shows whole.
-                paced={isLast && isStreaming && !parts.slice(i + 1).some((later) => isTextPart(later) || isV5ToolPart(later))}
-              />
+              <ReplyImageMessage.Provider value={msg.id}>
+                <LiveMarkdown
+                  messageId={msg.id}
+                  images={THREAD_IMAGES}
+                  content={text}
+                  className="leading-relaxed [&_p]:leading-relaxed"
+                  streaming={isLast && isStreaming}
+                  // Text followed by a tool call or more text is finished: it shows whole.
+                  paced={isLast && isStreaming && !parts.slice(i + 1).some((later) => isTextPart(later) || isV5ToolPart(later))}
+                />
+              </ReplyImageMessage.Provider>
             </div>,
           );
         }
@@ -3326,6 +3625,8 @@ const AssistantParts = memo(function AssistantParts({
             key={`${msg.id}-error-${i}`}
             title={part.title}
             message={part.message}
+            action={errorAction(part.code)}
+            rollback={rollback && offersRollback(part.code) ? rollback : undefined}
             onRetry={
               retry && retryPromptId && retryTitle !== null
                 ? () => retry(retryPromptId)
@@ -3381,12 +3682,17 @@ const AssistantParts = memo(function AssistantParts({
     retryPromptId,
     retry,
     retryTitle,
+    rollback,
     suppressQuestionTool,
     ToolRendererComponent,
     toolRenderers,
   ]);
 
-  if (isThreadNotice(msg)) return <ThreadNotice text={parts.filter(isTextPart).map((part) => part.text).join('')} />;
+  if (isThreadNotice(msg)) {
+    const share = (msg.metadata as { secretShare?: { shareId: string; names: string[] } } | undefined)?.secretShare;
+    if (share) return <SecretShareChip shareId={share.shareId} names={share.names} />;
+    return <ThreadNotice text={parts.filter(isTextPart).map((part) => part.text).join('')} />;
+  }
   const handoff = (msg.metadata as { contextHandoff?: HandoffMarker } | undefined)?.contextHandoff;
   if (handoff) return <ContextHandoffMarker handoff={handoff} text={parts.filter(isTextPart).map((part) => part.text).join('')} />;
   if ((msg.metadata as { contextCleared?: boolean } | undefined)?.contextCleared)

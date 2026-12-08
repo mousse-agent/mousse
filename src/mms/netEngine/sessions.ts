@@ -17,6 +17,10 @@ export interface EngineSessionHooks {
   onPathInUse?(connection: EngineConnection): void
   /** An inbound connection of this pairing came up or closed (whether it can reach this computer). */
   onServingChanged?(node: NodeId): void
+  /** The other computer's hello said this computer's role there (§8.4), on a connection made now. */
+  onRoleThere?(node: NodeId, role: string): void
+  /** An outbound connection of this pairing came up (its hello pending) or a client of it closed: `outbound(node)` may differ. */
+  onOutboundChanged?(node: NodeId): void
 }
 
 /**
@@ -28,6 +32,8 @@ export class EngineSessions {
   private readonly ready = new Map<NodeId, EngineClient>()
   private readonly clients = new Map<NodeId, Set<EngineClient>>()
   private readonly hosts = new Set<EngineHost>()
+  /** What each pairing's app said it understands, in the last hello a client of it heard. */
+  private readonly said = new Map<NodeId, string[]>()
   /** Each client's generation: the order its connection came up in, so the newest wins the slot. */
   private readonly generations = new WeakMap<EngineClient, number>()
   private generation = 0
@@ -61,7 +67,7 @@ export class EngineSessions {
     // The client's current connection closing (not an old path of a switch) ends it.
     client.onClosed(() => {
       held.delete(client)
-      if (this.ready.get(node) !== client) return
+      if (this.ready.get(node) !== client) return void this.options.hooks.onOutboundChanged?.(node)
       // The slot still holds this generation: hand it to the newest other open, handoff-ready one, if any.
       const next = [...held]
         .filter((other) => other.state() === 'open' && this.handoffReady.has(other))
@@ -71,9 +77,13 @@ export class EngineSessions {
         this.ready.delete(node)
         this.options.hooks.onClientClosed(node)
       }
+      this.options.hooks.onOutboundChanged?.(node)
     })
-    await client.hello(this.options.name())
+    this.options.hooks.onOutboundChanged?.(node)
+    const said = await client.hello(this.options.name())
     if (client.state() !== 'open') throw new NetError('peer_offline')
+    this.said.set(node, said.features)
+    if (said.role) this.options.hooks.onRoleThere?.(node, said.role)
     this.handoffReady.add(client)
     const current = this.ready.get(node)
     if (current && current !== client && current.state() === 'open') {
@@ -128,6 +138,21 @@ export class EngineSessions {
 
   online(node: NodeId): boolean {
     return this.ready.get(node)?.state() === 'open'
+  }
+
+  /** This computer's own connection to `node`: ready for calls, open and saying hello, or none. */
+  outbound(node: NodeId): 'ready' | 'opening' | 'down' {
+    if (this.online(node)) return 'ready'
+    for (const client of this.clients.get(node) ?? []) if (client.state() === 'open') return 'opening'
+    return 'down'
+  }
+
+  /**
+   * Whether the other computer's app said `feature` in the last `hello` this computer's client heard; undefined
+   * before any hello answered in this run.
+   */
+  says(node: NodeId, feature: string): boolean | undefined {
+    return this.said.get(node)?.includes(feature)
   }
 
   /**
@@ -185,6 +210,20 @@ export class EngineSessions {
         host.endSubscriptions()
         host.connection.close(reason)
       }
+    for (const client of [...(this.clients.get(node) ?? [])]) client.close(reason)
+  }
+
+  /** Closes only what this computer serves to a pairing (one direction removed): its own clients stay. */
+  closeHosts(node: NodeId, reason: string): void {
+    for (const host of [...this.hosts])
+      if (host.connection.peer === node) {
+        host.endSubscriptions()
+        host.connection.close(reason)
+      }
+  }
+
+  /** Closes only this computer's clients of a pairing (it no longer uses that computer). */
+  closeClients(node: NodeId, reason: string): void {
     for (const client of [...(this.clients.get(node) ?? [])]) client.close(reason)
   }
 

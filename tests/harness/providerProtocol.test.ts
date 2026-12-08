@@ -42,10 +42,34 @@ describe('harness provider protocol', () => {
 
     expect(await dispatchMethod(ctx, 'providers.snapshots', { scope: { kind: 'project', projectId: 'p1' } }))
       .toEqual({ scope: { kind: 'project', projectId: 'p1' }, snapshots: [] })
-    await dispatchMethod(ctx, 'providers.instances.setEnabled', { instanceId: 'claude', scope: { kind: 'project', projectId: 'p1' }, enabled: null })
-    expect(setEnabled).toHaveBeenCalledWith('claude', { kind: 'project', projectId: 'p1' }, null)
+    await dispatchMethod(ctx, 'providers.instances.setEnabled', { instanceId: 'claude', enabled: false })
+    expect(setEnabled).toHaveBeenCalledWith('claude', false)
+    // A provider is on or off for the whole computer: a project's switch, or none at all, is refused.
+    await expect(dispatchMethod(ctx, 'providers.instances.setEnabled', { instanceId: 'claude', scope: { kind: 'project', projectId: 'p1' }, enabled: false }))
+      .rejects.toMatchObject({ code: 'invalid_params' })
+    await expect(dispatchMethod(ctx, 'providers.instances.setEnabled', { instanceId: 'claude', enabled: null }))
+      .rejects.toMatchObject({ code: 'invalid_params' })
+    expect(setEnabled).toHaveBeenCalledTimes(1)
     expect(await dispatchMethod(ctx, 'providers.instances.signIn', { instanceId: 'claude' }))
       .toEqual({ operation: { operationId: 'op-1', instanceId: 'claude', kind: 'sign_in' } })
+  })
+
+  it('answers or cancels a sign-in as one from another computer only on a routed connection', async () => {
+    const respondSignIn = vi.fn(async () => true)
+    const cancelInstall = vi.fn(async () => true)
+    const base = context({ respondSignIn, cancelInstall } as unknown as Partial<HarnessInstances>)
+    const on = (clientType: string) => ({ ...base, connection: { id: clientType, clientType, capabilities: new Set(), binding: { profileId: 'p', epoch: 1 } } }) as unknown as HandlerContext
+    const response = { promptId: 'p1', kind: 'input', value: 'x' }
+    await dispatchMethod(on('bridge'), 'providers.instances.respondSignIn', { operationId: 'op-1', response })
+    await dispatchMethod(on('bridge'), 'providers.instances.cancelInstall', { operationId: 'op-1' })
+    expect(respondSignIn.mock.calls.at(-1)).toEqual(['op-1', response, { remote: true }])
+    expect(cancelInstall.mock.calls.at(-1)).toEqual(['op-1', { remote: true }])
+    for (const clientType of ['gui', 'cli']) {
+      await dispatchMethod(on(clientType), 'providers.instances.respondSignIn', { operationId: 'op-1', response })
+      await dispatchMethod(on(clientType), 'providers.instances.cancelInstall', { operationId: 'op-1' })
+      expect(respondSignIn.mock.calls.at(-1)).toEqual(['op-1', response])
+      expect(cancelInstall.mock.calls.at(-1)).toEqual(['op-1'])
+    }
   })
 
   it('refreshes the models of every instance in one call and returns each result', async () => {

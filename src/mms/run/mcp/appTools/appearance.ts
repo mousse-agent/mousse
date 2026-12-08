@@ -1,3 +1,4 @@
+import { isAbsolute, relative, resolve } from 'node:path'
 import { PERMISSION_KEYS } from '../../../../shared/permissionKeys'
 import { THEME_OPTIONS, type AppearanceSettings, type ThemeId } from '../../../../shared/settings'
 import { themeCssTooLong, withoutExternalLoads } from '../../../../shared/themes/cssSafety'
@@ -15,6 +16,7 @@ import {
   WALLPAPER_DEFAULT_DIM,
   WALLPAPER_FITS,
   WALLPAPER_MAX_DIM,
+  WALLPAPER_PLACEMENTS,
   WALLPAPER_POSITIONS,
   type ThemeWallpaper,
   type UserTheme
@@ -144,14 +146,14 @@ function state(appearance: AppearanceSettings): Record<string, unknown> {
 }
 
 /**
- * Refused where settings may not change: read-only and Plan turns, and a bot's subagents and consults. A Mousse
- * subagent never holds the owner's `themes` (the authority compiler refuses it). A bot's own turn may, once its owner
+ * Refused where settings may not change: read-only turns, and a bot's subagents and consults. A Mousse
+ * subagent may, as its parent may. A bot's own turn may, once its owner
  * allowed "change how Mousse looks" (the registry holds every call to that).
  */
 function mayChangeSettings(turn: AppToolTurn): Availability {
   if (!turn.settingsEnabled(THEME_SET_TOOL)) return disabledInSettings(THEME_SET_TOOL)
-  if (turn.modeFacts.readOnly || turn.modeCeiling === 'plan')
-    return 'Changing the theme changes Mousse\'s settings, which a read-only turn cannot do. Ask the person to switch to Agent mode.'
+  if (turn.modeFacts.readOnly)
+    return 'Changing the theme changes Mousse\'s settings, which a read-only turn cannot do. Ask the person to change it.'
   if (turn.bot && turn.bot.role !== 'activation') return 'Only the bot itself can change how Mousse looks, not a subagent or a consult.'
   return true
 }
@@ -169,6 +171,13 @@ function wallpaperPath(args: Record<string, unknown>): string | undefined {
   return typeof path === 'string' && path.trim() ? path.trim() : undefined
 }
 
+/** Whether `path` names a file inside `folder` (both absolute; `..` and another drive are outside). */
+export function insideFolder(folder: string | undefined, path: string): boolean {
+  if (!folder || !isAbsolute(folder) || !isAbsolute(path)) return false
+  const rel = relative(resolve(folder), resolve(path))
+  return rel !== '' && !rel.startsWith('..') && !isAbsolute(rel)
+}
+
 /**
  * An agent's path as the approval shows it: one line, no control or direction-changing characters (which could make it
  * read as another path), at most 200 characters with the end kept, where the file name is.
@@ -183,6 +192,7 @@ function wallpaperFieldsError(wallpaper: Record<string, unknown>): string | null
   if (wallpaper.fit !== undefined && !(WALLPAPER_FITS as readonly unknown[]).includes(wallpaper.fit)) return `wallpaper.fit must be ${WALLPAPER_FITS.join(' or ')}.`
   if (wallpaper.position !== undefined && !(WALLPAPER_POSITIONS as readonly unknown[]).includes(wallpaper.position)) return `wallpaper.position must be one of ${WALLPAPER_POSITIONS.join(', ')}.`
   if (wallpaper.dim !== undefined && !(typeof wallpaper.dim === 'number' && wallpaper.dim >= 0 && wallpaper.dim <= WALLPAPER_MAX_DIM)) return `wallpaper.dim must be a number from 0 to ${WALLPAPER_MAX_DIM}.`
+  if (wallpaper.placement !== undefined && !(WALLPAPER_PLACEMENTS as readonly unknown[]).includes(wallpaper.placement)) return `wallpaper.placement must be ${WALLPAPER_PLACEMENTS.join(' or ')}.`
   if (wallpaper.path !== undefined && (typeof wallpaper.path !== 'string' || !wallpaper.path.trim())) return 'wallpaper.path must be an absolute path.'
   return null
 }
@@ -206,7 +216,8 @@ function nextWallpaper(
     ...(image ? { id: image.id, type: image.type, width: image.width, height: image.height } : {}),
     ...(input.fit !== undefined ? { fit: input.fit } : {}),
     ...(input.position !== undefined ? { position: input.position } : {}),
-    ...(input.dim !== undefined ? { dim: input.dim } : {})
+    ...(input.dim !== undefined ? { dim: input.dim } : {}),
+    ...(input.placement !== undefined ? { placement: input.placement } : {})
   })
 }
 
@@ -256,7 +267,7 @@ export function appearanceTools(host: AppToolHost): MousseTool[] {
     {
       name: THEME_SET_TOOL,
       description:
-        `Change how Mousse looks. Either theme: switch to a built-in theme (${builtIns}; "system" follows the computer's light or dark mode) or an existing user theme id. Or userTheme: create a user theme (no id) or update one (its id; fields left out keep their values) and switch to it. Or restore: true: put back the theme from before agents changed it, user themes they edited included, and remove the ones they made. Theme CSS asks the person unless the run is in Full access. Read theme_read first for the tokens and selectors. CSS that could load anything from outside Mousse is dropped.`,
+        `Change how Mousse looks. Either theme: switch to a built-in theme (${builtIns}; "system" follows the computer's light or dark mode) or an existing user theme id. Or userTheme: create a user theme (no id) or update one (its id; fields left out keep their values) and switch to it. Or restore: true: put back the theme from before agents changed it, user themes they edited included, and remove the ones they made. It asks like any edit; a wallpaper from outside this thread's project folder asks unless the run is in Full access. Read theme_read first for the tokens and selectors. CSS that could load anything from outside Mousse is dropped.`,
       botDescription:
         `Change how Mousse looks for your owner. Either theme: switch to a built-in theme (${builtIns}; "system" follows the computer's light or dark mode) or an existing user theme id. Or userTheme: create a user theme (no id) or update one (its id; fields left out keep their values) and switch to it. Or restore: true: put back the theme from before agents changed it, user themes they edited included, and remove the ones they made. Your owner allowed this, so nothing asks first. Read theme_read first for the tokens and selectors. CSS that could load anything from outside Mousse is dropped.`,
       inputSchema: {
@@ -276,12 +287,13 @@ export function appearanceTools(host: AppToolHost): MousseTool[] {
               css: { type: 'string', description: `Extra CSS, using the stable selectors from theme_read; at most ${USER_THEME_LIMITS.css} characters. The only url() allowed is a quoted data: address.` },
               wallpaper: {
                 type: ['object', 'null'],
-                description: 'An image behind the chat; null removes it. Give path to use a new image (Mousse checks it and keeps its own copy); leave path out to change only how the current one shows.',
+                description: 'An image behind threads and chats; null removes it. Give path to use a new image (Mousse checks it and keeps its own copy); leave path out to change only how the current one shows.',
                 properties: {
                   path: { type: 'string', description: 'Absolute path of a PNG, JPEG or WebP on the computer Mousse runs on (not a network share); at most 32 MB, 16,384 px a side and 40 megapixels.' },
                   fit: { type: 'string', enum: [...WALLPAPER_FITS], description: 'cover crops the image to fill the chat (default); contain shows all of it.' },
                   position: { type: 'string', enum: [...WALLPAPER_POSITIONS], description: 'The part that stays in view when cropped. Default center.' },
-                  dim: { type: 'number', minimum: 0, maximum: WALLPAPER_MAX_DIM, description: `How much the theme's background covers the image, in percent (default ${WALLPAPER_DEFAULT_DIM}). Mousse dims more when needed to keep text readable.` }
+                  dim: { type: 'number', minimum: 0, maximum: WALLPAPER_MAX_DIM, description: `How much the theme's background covers the image, in percent (default ${WALLPAPER_DEFAULT_DIM}). Mousse dims more when needed to keep text readable.` },
+                  placement: { type: 'string', enum: [...WALLPAPER_PLACEMENTS], description: 'chat: behind threads and chats only, so Settings, Usage and Automations stay plain (default). chat-and-pages: behind those pages too.' }
                 }
               }
             },
@@ -289,8 +301,6 @@ export function appearanceTools(host: AppToolHost): MousseTool[] {
         }
       },
       access: 'changesSettings',
-      // The owner's own look: it never passes down to a subagent.
-      capabilities: ['themes'],
       permissionKey: PERMISSION_KEYS.mousseAppearance,
       class: 'mutation',
       approvalPrompt: (args) => {
@@ -298,14 +308,12 @@ export function appearanceTools(host: AppToolHost): MousseTool[] {
         const path = wallpaperPath(args)
         return path ? `Allow this agent to use ${shownPath(path)} as the wallpaper and change how Mousse looks?` : 'Allow this agent to change how Mousse looks?'
       },
-      // CSS can lay anything over the window (an invisible link or control under every click), and a new wallpaper makes
-      // Mousse read a file the agent named: both ask unless the run is in Full access. Switching themes, colors and how a
-      // wallpaper shows ask like any edit.
-      runsWithoutAsking: (args) => {
-        // Restoring only puts back what the profile had before, so it asks like a switch.
-        if (args.restore === true) return 'edit'
-        const css = args.userTheme && typeof args.userTheme === 'object' ? (args.userTheme as Record<string, unknown>).css : undefined
-        return (typeof css === 'string' && css.trim()) || wallpaperPath(args) ? 'full' : 'edit'
+      // Themes, colors, CSS (external loads are dropped) and a wallpaper from a file inside the thread's own project folder,
+      // which the agent can already read, ask like any edit. A wallpaper from anywhere else makes Mousse read a file the
+      // agent could not: it asks unless the run is in Full access.
+      runsWithoutAsking: (args, turn) => {
+        const path = wallpaperPath(args)
+        return path && !insideFolder(turn.projectPath, path) ? 'full' : 'edit'
       },
       // A bot's turn asks nobody: its owner allowing "change how Mousse looks" is its Full access for this tool, CSS and
       // new wallpapers included, with the same checks (CSS that loads from outside dropped, the picture checked, never a

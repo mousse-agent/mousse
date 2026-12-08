@@ -11,6 +11,7 @@ import type { ChatImageAttachment } from '../../src/shared/types'
 import { isRetriesExhausted } from '../../src/shared/harness/types'
 import { SteerHold, type PendingSteerFacts } from '../../src/mms/orchestrator/steerHold'
 import { cleanBase, scratchDir } from './piRpcFixture'
+import { transcriptSink } from '../support/transcriptSink'
 
 // The engine's process lifecycle against a stand-in for Pi's RPC mode (`fixtures/pi-rpc-stub.mjs`):
 // stalls, crashes with a helper that holds Pi's output, warm Stop, failed turns, refs during cold
@@ -31,7 +32,7 @@ function alive(pid: number): boolean {
   }
 }
 
-function setup(options: { warmMs?: number; promptDeadlineMs?: number; commandDeadlineMs?: number; interruptDeadlineMs?: number; apiKey?: () => string; sweepHook?: () => Promise<void>; onCommand?: (type: string) => void } = {}) {
+function setup(options: { warmMs?: number; delegateWarmMs?: number; maxIdleSessions?: number; promptDeadlineMs?: number; commandDeadlineMs?: number; interruptDeadlineMs?: number; apiKey?: () => string; sweepHook?: () => Promise<void>; onCommand?: (type: string) => void } = {}) {
   const scratch = scratchDir('mousse-pi-life-')
   cleanups.push(() => scratch.cleanup())
   const stateDir = join(scratch.dir, 'state')
@@ -48,6 +49,8 @@ function setup(options: { warmMs?: number; promptDeadlineMs?: number; commandDea
     ...(options.promptDeadlineMs ? { promptDeadlineMs: options.promptDeadlineMs } : {}),
     ...(options.interruptDeadlineMs ? { interruptDeadlineMs: options.interruptDeadlineMs } : {}),
     ...(options.warmMs ? { warmMs: options.warmMs } : {}),
+    ...(options.delegateWarmMs !== undefined ? { delegateWarmMs: options.delegateWarmMs } : {}),
+    ...(options.maxIdleSessions !== undefined ? { maxIdleSessions: options.maxIdleSessions } : {}),
     onSpawn: (pid, threadId) => spawned.push({ pid, threadId }),
     ...(options.apiKey ? { apiKey: options.apiKey } : {}),
     ...(options.sweepHook ? { sweepHook: options.sweepHook } : {}),
@@ -130,6 +133,28 @@ describe('Pi RPC engine lifecycle (stub Pi)', () => {
     await vi.waitFor(() => expect(alive(pid)).toBe(false), { timeout: 10_000, interval: 100 })
   }, 30_000)
 
+  it('bounds idle processes per instance (evicting delegated children first) and closes delegated children after the shorter grace', async () => {
+    const { engine, spawned, project } = setup({ warmMs: 60_000, delegateWarmMs: 300, maxIdleSessions: 2 })
+    const cwd = project('p', { events: [{ type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: 'ok' }], stopReason: 'stop' } }] })
+    await run(engine, turn(cwd, { threadId: 'i1' }))
+    await run(engine, turn(cwd, { threadId: 'child-1', child: { readOnly: false } }))
+    await run(engine, turn(cwd, { threadId: 'i2' }))
+    const [pidI1, pidChild1, pidI2] = spawned.map((entry) => entry.pid)
+    // Exceeding the cap of 2 evicts the idle delegated child before the older interactive thread i1.
+    await vi.waitFor(() => expect(alive(pidChild1)).toBe(false), { timeout: 10_000, interval: 100 })
+    expect(alive(pidI1)).toBe(true)
+    expect(alive(pidI2)).toBe(true)
+
+    // A second delegated child under a higher cap still closes after its shorter delegate grace while interactive stays warm.
+    const grace = setup({ warmMs: 60_000, delegateWarmMs: 250, maxIdleSessions: 4 })
+    const graceCwd = grace.project('g', { events: [{ type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: 'ok' }], stopReason: 'stop' } }] })
+    await run(grace.engine, turn(graceCwd, { threadId: 'interactive' }))
+    await run(grace.engine, turn(graceCwd, { threadId: 'child-2', child: { readOnly: true } }))
+    const [pidInteractive, pidChild2] = grace.spawned.map((entry) => entry.pid)
+    await vi.waitFor(() => expect(alive(pidChild2)).toBe(false), { timeout: 10_000, interval: 100 })
+    expect(alive(pidInteractive)).toBe(true)
+  }, 40_000)
+
   it('flags retriesExhausted only when the last allowed attempt failed; an early refusal keeps its own error', async () => {
     const { engine, project } = setup()
     const refused = project('refused', { events: [
@@ -188,6 +213,37 @@ describe('Pi RPC engine lifecycle (stub Pi)', () => {
     await run(engine, t)
     // Every output reports progress, the retried reply's included: one before the retry, three after it.
     expect(order).toEqual(['progress', 'progress', 'retry', 'progress', 'progress', 'progress'])
+  }, 30_000)
+
+  it('streams the reply into a row at its first words, closes it at a tool call, and the next step\'s words open a row as written', async () => {
+    const { engine, project } = setup()
+    const assistant = { type: 'message_start', message: { role: 'assistant' } }
+    const textStart = { type: 'message_update', assistantMessageEvent: { type: 'text_start', contentIndex: 0 } }
+    const delta = (text: string) => ({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', contentIndex: 0, delta: text } })
+    const call = { type: 'toolCall', id: 'c1', name: 'bash', arguments: { command: 'ls' } }
+    const cwd = project('p', { events: [
+      { type: 'turn_start' },
+      assistant,
+      // Pi starts a text block before its first words: no row opens for it.
+      textStart,
+      delta('old'),
+      { type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: 'old' }, call], stopReason: 'toolUse' } },
+      { type: 'tool_execution_start', toolCallId: 'c1', toolName: 'bash', args: { command: 'ls' } },
+      { type: 'tool_execution_end', toolCallId: 'c1', toolName: 'bash', result: { content: [{ type: 'text', text: 'a.ts' }] }, isError: false },
+      { type: 'turn_start' },
+      assistant,
+      textStart,
+      // The next step's words, indented as the model wrote them; the reply joins the steps with a blank line of its own.
+      delta('    next'),
+      { type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: '    next' }], stopReason: 'stop' } }
+    ] })
+    const t = turn(cwd)
+    const transcript = transcriptSink()
+    t.sink.text = transcript.sink.text
+    t.sink.tool = transcript.sink.tool
+    const result = await run(engine, t)
+    expect(result.text).toBe('old\n\n    next')
+    expect(transcript.rows().map(({ kind, content }) => kind === 'tool' ? kind : `${kind}:${content}`)).toEqual(['text:old', 'tool', 'text:    next'])
   }, 30_000)
 
   it('reports the prompt cache lifetime where Pi says how much it wrote for an hour, and none where it does not', async () => {
@@ -1333,7 +1389,7 @@ describe('Pi cuts in (stub Pi)', () => {
       const pending = run(engine, t)
       await vi.waitFor(() => expect(promptsIn(cwd)).toEqual(['hi']), { timeout: 10_000 })
       await sleep(200)
-      // A Mousse tool's question (an `ask_user`) is pending on the thread; Pi asks nothing.
+      // A Mousse tool's question (an `question_ask`) is pending on the thread; Pi asks nothing.
       h.steer('use pnpm')
       const result = await pending
       expect(result.aborted).toBeFalsy()

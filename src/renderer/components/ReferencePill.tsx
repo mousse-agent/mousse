@@ -3,11 +3,13 @@ import type { ChatReference } from '../../shared/chatReferences'
 import { formatMousseFileLink, parseChatReference } from '../../shared/chatReferences'
 import { openProjectReference, routeLink } from '../utils/chatLinks'
 import { useAppStore } from '../stores/appStore'
+import { openAndSelect, selectOrSettle } from '../lib/threadActions'
 import { useChangesStore } from '../stores/changesStore'
 import { openSurface } from '../lib/surfaces'
 import { scopeFromKey } from './review/reviewComments'
 
-const ICONS = {
+/** The icon each kind of reference shows with, on its pill and on its chip in the text. */
+export const REFERENCE_ICONS = {
   file: File,
   folder: FolderOpen,
   project: Folder,
@@ -38,14 +40,14 @@ export function openChatReference(reference: ChatReference): void {
     return
   }
   if (reference.kind === 'thread' && reference.threadId) {
-    store.switchToThread(reference.threadId)
-    void window.mousse.threads.select(reference.threadId)
+    // As a click on its row: a thread slow to open says so, and one that cannot be read offers Retry.
+    void openAndSelect(reference.threadId).catch(() => undefined)
     return
   }
   if (reference.kind === 'terminal' && reference.tabId) {
     if (reference.threadId && reference.threadId !== store.activeThreadId) {
       store.switchToThread(reference.threadId)
-      void window.mousse.threads.select(reference.threadId)
+      void selectOrSettle(reference.threadId).catch(() => undefined)
     }
     store.openSurfaceKind('terminal')
     store.setActiveProjectTerminalTab(reference.threadId ?? store.activeThreadId, reference.tabId)
@@ -55,14 +57,14 @@ export function openChatReference(reference: ChatReference): void {
     // There is no Agents tab any more; an old agent reference opens the thread that owns it.
     if (reference.threadId !== store.activeThreadId) {
       store.switchToThread(reference.threadId)
-      void window.mousse.threads.select(reference.threadId)
+      void selectOrSettle(reference.threadId).catch(() => undefined)
     }
     return
   }
   if (reference.kind === 'folder' && reference.path) {
     if (reference.threadId && reference.threadId !== store.activeThreadId) {
       store.switchToThread(reference.threadId)
-      void window.mousse.threads.select(reference.threadId)
+      void selectOrSettle(reference.threadId).catch(() => undefined)
     }
     store.openSurfaceKind('files')
     return
@@ -82,13 +84,14 @@ export function openChatReference(reference: ChatReference): void {
   }
 }
 
-export function ChatReferencePill({ reference: candidate, onRemove }: { reference: ChatReference; onRemove?: () => void }) {
+/** `tile`: beside image thumbnails the pill is a tile of their size, the name at its foot and the × in its corner. */
+export function ChatReferencePill({ reference: candidate, onRemove, tile = false }: { reference: ChatReference; onRemove?: () => void; tile?: boolean }) {
   const reference = parseChatReference(candidate)
   if (!reference) return null
-  const Icon = ICONS[reference.kind]
+  const Icon = REFERENCE_ICONS[reference.kind]
   const open = () => openChatReference(reference)
   return (
-    <span className="composer-attachment-pill composer-reference-pill">
+    <span className={`composer-attachment-pill composer-reference-pill${tile ? ' composer-reference-tile' : ''}`}>
       <button type="button" className="composer-reference-link" onClick={open} title={referenceTitle(reference)}>
         <Icon size={12} strokeWidth={2} />
         <span>{reference.title}</span>

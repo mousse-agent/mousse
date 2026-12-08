@@ -5,6 +5,7 @@
 import { describe, expect, it } from 'vitest'
 import { MmsRemoteBackend } from '../../../../src/mms/bridge/remote/MmsBackend'
 import { MmsListsSource } from '../../../../src/mms/bridge/remote/MmsListsSource'
+import { threadRow } from '../../../../src/mms/bridge/routed/listRows'
 import { REMOTE_LISTS_CACHE_MAX_BYTES } from '../../../../src/mms/net/store/remoteLists'
 import {
   canonicalJson,
@@ -79,7 +80,7 @@ describe('the snapshot an owner sends', () => {
     const old = new Date(Date.now() - 60 * day).toISOString()
     const recent = new Date(Date.now() - 2 * day).toISOString()
     const threads: Thread[] = Array.from({ length: 2000 }, (_, n) =>
-      row(n, n < 1500 ? { settledAt: old } : n < 1600 ? { settledAt: recent } : {})
+      row(n, n < 1500 ? { archivedAt: old } : n < 1600 ? { archivedAt: recent } : {})
     )
     // A subagent under a dropped parent goes with it; one under a kept parent stays.
     threads.push(
@@ -167,7 +168,7 @@ describe('the snapshot an owner sends', () => {
     await expect(backend.stop(bot.id)).rejects.toMatchObject({ code: 'stream_unknown' })
   })
 
-  it('lists no thread a bot keeps out of the sidebar, nor a subagent below one, on a phone or another computer, and still opens it by id', async () => {
+  it('lists a thread a bot keeps out of the sidebar on another computer, marked hidden, with its state; a phone leaves it out; both open it by id', async () => {
     const shown = row(1)
     const hidden = row(2, { hidden: true, startedByBot: { botId: 'b1', name: 'Alpha' }, name: 'Quick check' })
     const below = row(3, { lineage: { parentThreadId: hidden.id, rootThreadId: hidden.id, relationship: 'subagent' } } as Partial<Thread>)
@@ -179,13 +180,51 @@ describe('the snapshot an owner sends', () => {
       questions: { listPendingForThread: () => [] },
       platform: { chats: { snapshot: () => ({ chats: [] }), onChange: () => () => undefined } }
     } as never
-    for (const options of [{}, { private: true }]) {
-      const snapshot = new MmsListsSource(fake, undefined, options).snapshot()
-      expect(snapshot.threads.map((thread) => thread.id), JSON.stringify(options)).toEqual([shown.id])
-      expect(Object.keys(snapshot.status)).toEqual([shown.id])
-    }
+    // Another computer lists it and the subagent below it, with its lineage.
+    const own = new MmsListsSource(fake, undefined, { private: true }).snapshot()
+    expect(own.threads.map((thread) => thread.id)).toEqual([shown.id, hidden.id, below.id])
+    expect(own.threads.find((thread) => thread.id === hidden.id)).toMatchObject({ hidden: true, startedByBot: { botId: 'b1', name: 'Alpha' } })
+    expect(Object.keys(own.status)).toEqual([shown.id, hidden.id, below.id])
+    // A phone may not read the mark: its list leaves out the thread and the subagent below it, and their state.
+    const phone = new MmsListsSource(fake, undefined, {}).snapshot()
+    expect(phone.threads.map((thread) => thread.id)).toEqual([shown.id])
+    expect(Object.keys(phone.status)).toEqual([shown.id])
     // Hidden is not private: the bot's chat on any device opens it by id.
     expect(new MmsRemoteBackend(fake).snapshot(hidden.id)).toMatchObject({ thread: { id: hidden.id } })
+  })
+
+  it('gives the person\'s other computers a thread an agent keeps out of the sidebar, marked hidden, with its subagents; a phone gets neither', () => {
+    const shown = row(1)
+    const launched = row(2, { hidden: true, startedFrom: { node: 'n-far', agent: { thread: 't-launcher', run: 'r', title: 'Launcher', hops: 1, mode: 'auto' } }, name: 'Agent check' } as Partial<Thread>)
+    const below = row(3, { lineage: { parentThreadId: launched.id, rootThreadId: launched.id, relationship: 'subagent' } } as Partial<Thread>)
+    const all = [shown, launched, below]
+    const fake = {
+      projects: { listProjects: () => [] },
+      threads: { listAllThreads: () => all, getThread: (id: string) => all.find((thread) => thread.id === id) },
+      orchestrator: { getTurnSnapshot: () => ({}), getTurnState: () => ({}), getMessages: () => [], listQueue: () => [], isTurnActive: () => false, isActiveTurnRunning: () => false },
+      threadRuntimes: { getActivitySnapshot: () => ({}) },
+      questions: { listPendingForThread: () => [] },
+      platform: { chats: { snapshot: () => ({ chats: [] }), onChange: () => () => undefined } }
+    } as never
+    const own = new MmsListsSource(fake, undefined, { private: true }).snapshot().threads as Array<Record<string, unknown>>
+    expect(own.map((thread) => thread.id)).toEqual([shown.id, launched.id, below.id])
+    expect(own.find((thread) => thread.id === launched.id)).toMatchObject({ hidden: true, startedFrom: { agent: { thread: 't-launcher' } } })
+    expect(own.find((thread) => thread.id === shown.id)).not.toHaveProperty('hidden')
+    // The computer that reads it keeps the mark on its row.
+    expect(threadRow(own.find((thread) => thread.id === launched.id)!, 0, { node: 'n-far', offline: false })).toMatchObject({ hidden: true, startedFrom: { agent: { thread: 't-launcher' } } })
+    expect(threadRow(own.find((thread) => thread.id === shown.id)!, 0, { node: 'n-far', offline: false })).not.toHaveProperty('hidden')
+    // A phone may not read the mark: its list leaves it out, as a bot's.
+    expect(new MmsListsSource(fake, undefined, {}).snapshot().threads.map((thread) => thread.id)).toEqual([shown.id])
+  })
+
+  it('gives the person\'s other computers a title still being named, so its row is dimmed there; a phone does not read it', () => {
+    const naming = row(1, { name: 'Fix the login', titleSource: 'provisional' })
+    const named = row(2, { name: 'Fix the login page', titleSource: 'auto' })
+    const own = new MmsListsSource(services([naming, named]), undefined, { private: true }).snapshot().threads as Array<Record<string, unknown>>
+    expect(threadRow(own[0]!, 0, { node: 'n-far', offline: false })).toMatchObject({ name: 'Fix the login', titleSource: 'provisional' })
+    expect(threadRow(own[1]!, 1, { node: 'n-far', offline: false })).not.toHaveProperty('titleSource')
+    const phone = new MmsListsSource(services([naming]), undefined, {}).snapshot().threads as Array<Record<string, unknown>>
+    expect(phone[0]).not.toHaveProperty('titleSource')
   })
 
   it('gives a phone its whole list past the wire bound: a phone parses it with plain JSON.parse', () => {

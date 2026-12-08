@@ -160,9 +160,12 @@ describe('Settings > Appearance and General', () => {
     const about = host.querySelector('[data-settings-anchor="general-updates"]')!
     expect(about.textContent).toContain('Mousse 1.2.3')
     expect(about.textContent).toContain('Updates are not available in this build.')
-    expect(about.querySelector('button')).toBeNull()
+    // Only the version's copy button: no update button that cannot work.
+    expect([...about.querySelectorAll('button')].map((button) => button.getAttribute('aria-label'))).toEqual(['Copy version'])
     act(() => useUpdateStore.setState({ phase: 'up-to-date' }))
-    expect(about.querySelector('button')?.textContent).toContain('Check for updates')
+    expect(about.querySelector('.settings-item-control button')?.textContent).toContain('Check for updates')
+    // Up to date is a quiet status, not a coloured one.
+    expect(about.querySelector('[role="status"]')!.className).toBe('')
   })
 })
 
@@ -372,5 +375,33 @@ describe('the settings model picker', () => {
     act(() => low.click())
     expect(onSelect).toHaveBeenCalledWith('claude-subscription', { model: 'opus', effort: 'low' }, undefined)
     expect(document.querySelector('.model-picker-run-settings')).toBeNull()
+  })
+
+  it('shows the instance badge on the button when two accounts share a logo', () => {
+    const neon: LlmModelOption = { id: 'gemini-4-neon', label: 'Gemini 4 Neon', efforts: ['low', 'high'], defaultEffort: 'high' }
+    const providers = [
+      { id: 'antigravity', instanceId: 'antigravity', label: 'Antigravity', models: [neon] },
+      { id: 'antigravity:work', instanceId: 'antigravity:work', label: 'Antigravity Work', models: [neon] }
+    ] as unknown as LlmProviderOption[]
+
+    act(() => root.render(createElement(SettingsModelPicker, {
+      providers,
+      providerId: 'antigravity:work',
+      instanceId: 'antigravity:work',
+      modelId: 'gemini-4-neon',
+      ariaLabel: 'Default model',
+      onSelect: vi.fn()
+    })))
+    expect(host.querySelector('.settings-model-btn .provider-icon-badge')?.textContent).toBe('W')
+
+    act(() => root.render(createElement(SettingsModelPicker, {
+      providers,
+      providerId: 'antigravity',
+      instanceId: 'antigravity',
+      modelId: 'gemini-4-neon',
+      ariaLabel: 'Default model',
+      onSelect: vi.fn()
+    })))
+    expect(host.querySelector('.settings-model-btn .provider-icon-badge')).toBeNull()
   })
 })

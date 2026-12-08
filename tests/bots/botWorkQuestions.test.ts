@@ -1,19 +1,20 @@
 /**
- * Work that asks its owner a question and waits for the answer (`ask_owner` in work, issue #1123), over a real engine and
+ * Work that asks its owner a question and waits for the answer (`question_ask` in work, issue #1123), over a real engine and
  * a real `bots.db`: the question's bubble is posted at once under the owner's message, the rest of the turn is refused so
  * it ends, the work waits without a run slot (`blocked`, `question`), and the answer carries it on in its own thread
  * (`question_answered`, `resumeWork`).
  *
  * What each case covers, by what can happen to work that waits on a question:
  * - answers: a tap, a reply in the owner's words on the bubble, the chat passing on what they wrote there
- *   (`question_answer`, only from a chat turn their own message started), a second answer from another device
+ *   (`question_answer`, from a chat turn their own message or tapped answer started), a second answer from another device
  * - ends: Stop, the grant revoked, a full queue, the question's bubble forgotten; each withdraws the question and says so
  * - Forget of the answer: before the work read it (it waits again), after (it stays with the work, and its copies in the
  *   work's prompt, the captured continuation and the chat's relay call go); of the bubble while the asking turn still
  *   runs, or before a restart (the work ends); a relay of words the owner forgot is refused
- * - restarts: while it waits, between the answer and the resume, right after `ask_owner` with its dispatch cut
+ * - restarts: while it waits, between the answer and the resume, right after `question_ask` with its dispatch cut
  * - several pieces each waiting: an answer wakes only its own
- * - where it is never offered: a scheduled run, a consult (subagents: botWorkSubagents.test.ts)
+ * - a scheduled run asks and waits the same way (#1360); a run started by hand and a consult are never offered it
+ *   (subagents: botWorkSubagents.test.ts)
  * - what a tap never does: widen the grant, or let the work act on threads or models
  */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -24,11 +25,13 @@ import { DomainHandlerRegistry } from '../../src/mms/protocol/domainRegistry'
 import type { HandlerContext } from '../../src/mms/protocol/handlers'
 import { botTools } from '../../src/mms/run/mcp/appTools/bots'
 import type { MousseTool, ToolCallContext } from '../../src/mms/run/mcp/appTools/types'
-import type { PreparedBotTurn } from '../../src/mms/bots/activation/dispatcher'
+import type { BotBrowserHost, PreparedBotTurn } from '../../src/mms/bots/activation/dispatcher'
 import type { NormalisedCall } from '../../src/shared/bots/personal/authority'
 import type { BotChatMessage } from '../../src/shared/bots/personal/chat'
-import { QUESTION_ANSWER_FORGOTTEN_TEXT, QUESTION_END_TURN_TEXT, QUESTION_NOT_OFFERED_TEXT, QUESTION_WORK_ASKED_TEXT, QUESTION_WORK_WAITING_TEXT, QUESTIONS_ENOUGH_TEXT, questionGoneText } from '../../src/shared/bots/personal/questions'
+import { QUESTION_ANSWER_FORGOTTEN_TEXT, QUESTION_END_TURN_TEXT, QUESTION_NOT_OFFERED_TEXT, QUESTION_WORK_ASKED_TEXT, QUESTION_WORK_WAITING_TEXT, questionGoneText } from '../../src/shared/bots/personal/questions'
 import { capturedRows } from '../../src/mms/bots/memory/capture'
+import { keepToolImages, resetToolImages } from '../../src/mms/bots/chat/toolImages'
+import { remoteBotMessage } from '../../src/mms/bridge/remote/RemoteBots'
 import type { ChatMessage } from '../../src/shared/types'
 import { botFixture, chatOf, createBot, finish, flush, payloadOf, start, type BotFixture } from './botFixture'
 
@@ -45,23 +48,28 @@ beforeEach(async () => {
   registerPersonalBotMethods(domains, () => f.bots.service)
   botId = (await createBot(f, { name: 'Pip', reply: 'Hi, I find flats.' })).botId
 })
-afterEach(() => f.close())
+afterEach(() => {
+  f.close()
+  resetToolImages()
+})
 
 const call = <T = unknown>(method: string, params: Record<string, unknown>): Promise<T> => domains.dispatch(context, method, params) as Promise<T>
 
 const tools = new Map(botTools(() => ({ host: f.bots.tools })).map((tool) => [tool.name, tool]))
 /** One of the bot's tools, called from a running turn as its runtime would. */
-async function tool(name: string, prepared: PreparedBotTurn, threadId: string, args: Record<string, unknown>): Promise<{ text: string; isError?: boolean }> {
+async function tool(name: string, prepared: PreparedBotTurn, threadId: string, args: Record<string, unknown>, toolCallId = `call-${Math.random()}`): Promise<{ text: string; isError?: boolean }> {
   const ctx = {
-    caller: { threadId, runId: 'r', provider: 'pi', modeCeiling: 'default', accessLevel: 'lineage' },
+    caller: { threadId, runId: 'r', provider: 'pi', accessLevel: 'lineage' },
     turn: { threadId, bot: prepared.authority },
-    toolCallId: `call-${Math.random()}`,
+    toolCallId,
     signal: new AbortController().signal,
     transport: 'mcp'
   } as unknown as ToolCallContext
   return (tools.get(name) as MousseTool).handler(args, ctx)
 }
 
+/** A one-pixel PNG, as a screenshot hands it over. */
+const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='
 const FLATS = { question: 'Which flat should I book a viewing for?', choices: [{ label: 'Flat A', detail: '2 bed, Hackney' }, 'Flat B'] }
 const app = (name: string): NormalisedCall => ({ kind: 'app', tool: name, args: {} })
 /** A call every bot's work may make (the starter grant's web). */
@@ -82,12 +90,12 @@ async function handOff(title: string, key: string) {
   return { workId, asked: turn.message }
 }
 
-/** Work that runs, asks `args` with `ask_owner`, and ends its turn; its question's bubble. */
+/** Work that runs, asks `args` with `question_ask`, and ends its turn; its question's bubble. */
 async function workThatAsks(title = 'Flat hunt', key = 'w1', args: Record<string, unknown> = FLATS) {
   const { workId, asked } = await handOff(title, key)
   const work = await start(f, workId)
-  const answer = await tool('ask_owner', work.prepared, work.payload.threadId, args)
-  expect(JSON.parse(answer.text)).toEqual({ asked: true, note: QUESTION_WORK_ASKED_TEXT })
+  const answer = await tool('question_ask', work.prepared, work.payload.threadId, args)
+  expect(JSON.parse(answer.text)).toEqual({ asked: true, questionId: expect.stringMatching(/^q_/), note: QUESTION_WORK_ASKED_TEXT })
   const bubble = chatOf(f, botId).find((message) => message.question && message.activationId === workId)!
   expect(f.store.message(bubble.id)?.tell).toBe('soon')
   return { workId, work, asked, bubble, questionId: bubble.question!.questionId }
@@ -141,6 +149,7 @@ describe('work that asks', () => {
     const { workId, work, asked, bubble } = await workThatAsks()
     // The bubble is the bot's own words from its work, under the message that asked for the work, with its answers.
     expect(bubble).toMatchObject({ kind: 'notice', author: 'bot', replyTo: { id: asked.id }, question: { status: 'open', choices: [{ label: 'Flat A' }, { label: 'Flat B' }] } })
+    expect(bubble.fromThread).toMatchObject({ threadId: work.payload.threadId, title: 'Flat hunt' })
     expect(bubble.text.slice(0, bubble.plainFrom)).toBe(FLATS.question)
     // Every later call of that turn is refused (never a wall), so the turn ends; the same call is allowed once it carries
     // on (below), and in work that asked nothing.
@@ -188,7 +197,7 @@ describe('work that asks', () => {
     expect(resumed.prepared.authority.check(web)).toEqual({ ok: true })
     await finish(f, resumed.payload, 'completed', { text: 'I booked a viewing of Flat B for Saturday.' })
     expect(f.store.activation(workId)?.status).toBe('done')
-    expect(chatOf(f, botId).at(-1)).toMatchObject({ kind: 'run_report', text: 'I booked a viewing of Flat B for Saturday.', replyTo: { id: asked.id } })
+    expect(chatOf(f, botId).at(-1)).toMatchObject({ kind: 'run_report', text: 'I booked a viewing of Flat B for Saturday.', replyTo: { id: asked.id }, fromThread: { threadId: resumed.payload.threadId, title: 'Flat hunt' } })
   })
 
   it('a reply in the owner’s words on its bubble answers it; any other message leaves the work waiting', async () => {
@@ -222,9 +231,8 @@ describe('work that asks', () => {
     expect(summary()).toMatchObject({ state: 'needs_you', stateText: `Asked: ${FLATS.question}` })
   })
 
-  it('a second answer is refused before anything is written, and one piece of work asks one question at a time', async () => {
+  it('a second answer is refused before anything is written', async () => {
     const { work, questionId } = await workThatAsks()
-    expect(await tool('ask_owner', work.prepared, work.payload.threadId, { question: 'And which day?', yesNo: true })).toEqual({ text: QUESTIONS_ENOUGH_TEXT, isError: true })
     await endTurn(work)
     await tap(questionId, 'Flat A', 'tap-1')
     const rows = chatOf(f, botId).length
@@ -237,29 +245,26 @@ describe('work that asks', () => {
 })
 
 describe('the chat passes on an answer (question_answer)', () => {
-  it('only from a chat turn the owner’s own message started: never from one a tap started', async () => {
+  it('from a chat turn the owner’s message or (#1360) tapped answer started', async () => {
     const { workId, work, bubble, questionId } = await workThatAsks()
     await endTurn(work)
     // The chat knows what its work waits on, with the id to pass an answer on with.
-    expect(f.bots.questionLines(botId)).toEqual([`"Flat hunt" waits for the owner's answer to your question "${FLATS.question}" (Flat A · Flat B · Something else) [${questionId}]. If the owner answers it in the chat, pass it on with question_answer.`])
-    // A chat question the owner taps: the turn it starts is not their own words, so it can't pass anything on.
+    expect(f.bots.questionLines(botId)).toEqual([`"Flat hunt" waits for the owner's answer to your question "${FLATS.question}" (Flat A · Flat B · Something else) [${questionId}]. If the owner answers it in the chat, pass it on with request_answer.`])
+    // A chat question the owner taps: the turn it starts carries their answer, so it may pass one on too.
     const asking = await chat('Anything else?', 'c1')
-    await tool('ask_owner', asking.prepared, asking.payload.threadId, { question: 'Shall I also look at parking?', yesNo: true })
+    await tool('question_ask', asking.prepared, asking.payload.threadId, { question: 'Shall I also look at parking?', yesNo: true })
     await finish(f, asking.payload, 'completed', { text: 'One thing.' })
     const chatBubble = chatOf(f, botId).find((message) => message.question && message.activationId === asking.activation.id)!
     await tap(chatBubble.question!.questionId, 'Yes')
     const tapped = f.store.laneActivations(botId, 'chat', ['running'])[0]!
     const tappedTurn = await start(f, tapped.id)
     expect(tappedTurn.prepared.authority.appTools.has('question_answer')).toBe(true)
-    expect(await tool('question_answer', tappedTurn.prepared, tappedTurn.payload.threadId, { questionId, answer: 'Flat A' })).toMatchObject({ isError: true })
-    await finish(f, tappedTurn.payload, 'completed', { text: 'OK.' })
-    expect(f.store.question(questionId)?.status).toBe('open')
-    // The owner's own words in the chat are passed on, and the bubble says it was answered in the chat.
-    const own = await chat('Go with the second one', 'c2')
-    expect(JSON.parse((await tool('question_answer', own.prepared, own.payload.threadId, { questionId, answer: 'The second one, Flat B' })).text)).toMatchObject({ ok: true })
-    expect(f.store.question(questionId)).toMatchObject({ status: 'answered', answer: { text: 'The second one, Flat B', by: 'chat' }, answerMessage: own.message.id })
+    const tappedRow = f.store.get("SELECT id FROM bot_messages WHERE activation_id = ? AND author = 'owner' ORDER BY seq DESC LIMIT 1", tapped.id)!.id
+    expect(JSON.parse((await tool('question_answer', tappedTurn.prepared, tappedTurn.payload.threadId, { questionId, answer: 'The second one, Flat B' })).text)).toMatchObject({ ok: true })
+    // The answer keeps the owner's row the tap wrote, so Forget reaches it; the bubble says it was answered in the chat.
+    expect(f.store.question(questionId)).toMatchObject({ status: 'answered', answer: { text: 'The second one, Flat B', by: 'chat' }, answerMessage: tappedRow })
+    await finish(f, tappedTurn.payload, 'completed', { text: 'Got it, carrying on with the flats.' })
     expect(chatOf(f, botId).find((message) => message.id === bubble.id)?.question).toMatchObject({ status: 'answered', by: 'chat', answer: 'The second one, Flat B' })
-    await finish(f, own.payload, 'completed', { text: 'Got it, carrying on with the flats.' })
     await flush()
     expect(mainDispatches(workId).at(-1)!.prompt.text).toBe(`[Mousse] Your owner answered your question "${FLATS.question}" in the chat: The second one, Flat B. Carry on where you left off.`)
     // Once answered, it can't be answered again.
@@ -281,6 +286,26 @@ describe('the chat passes on an answer (question_answer)', () => {
     await finish(f, own.payload, 'completed', { text: 'OK.' })
     const kept = await chat('Go with the second one', 'c2')
     expect(JSON.parse((await tool('question_answer', kept.prepared, kept.payload.threadId, { questionId, answer: 'The second one' })).text)).toMatchObject({ ok: true })
+  })
+
+  it('a retried relay replays what it did, and never answers the question again once Forget opened it again', async () => {
+    const memory = memoryStore()
+    const { work, questionId } = await workThatAsks()
+    await endTurn(work)
+    const own = await chat('Go with the second one', 'c1')
+    // The work does not read the answer yet.
+    f.store.setError(botId, { code: 'bot_journal_failed', error: BOT_JOURNAL_ERROR })
+    const relay = () => tool('question_answer', own.prepared, own.payload.threadId, { questionId, answer: 'The second one' }, 'mcp:relay-1')
+    expect(JSON.parse((await relay()).text)).toMatchObject({ ok: true })
+    expect(JSON.parse((await relay()).text)).toMatchObject({ ok: true, replayed: true })
+    expect(f.store.question(questionId)).toMatchObject({ status: 'answered', answer: { text: 'The second one', by: 'chat' } })
+    // The owner forgets their message before the work read the answer: the question is open again, and a retry of the
+    // call that passed it on passes nothing on.
+    memory.forget(botId, { refs: [journaled(memory, own.message, 'owner_msg', 'chat')], by: 'owner_ui' })
+    expect(f.store.question(questionId)).toMatchObject({ status: 'open', answer: null })
+    expect(await relay()).toEqual({ text: QUESTION_ANSWER_FORGOTTEN_TEXT, isError: true })
+    expect(f.store.question(questionId)).toMatchObject({ status: 'open', answer: null })
+    f.store.setError(botId, null)
   })
 })
 
@@ -386,7 +411,7 @@ describe('Forget', () => {
     expect(journalText(report!).text).toBe('I booked a viewing of Flat B for Saturday.')
   })
 
-  it('of the owner’s words the chat passed on: the chat’s question_answer call and the work’s copy go; of the question’s bubble: its ask_owner call and the line that quoted it', async () => {
+  it('of the owner’s words the chat passed on: the chat’s relay call and the work’s copy go; of the question’s bubble: its question_ask call and the line that quoted it', async () => {
     const memory = memoryStore()
     const { workId, work, questionId, bubble } = await workThatAsks()
     await endTurn(work)
@@ -395,23 +420,29 @@ describe('Forget', () => {
     await finish(f, own.payload, 'completed', { text: 'Got it.' })
     await flush()
     const resumed = mainDispatches(workId).at(-1)!
-    const [askCall] = captured(memory, { threadId: mainDispatches(workId)[0]!.threadId, lane: 'run', activationId: workId }, [
-      { id: 'ask', role: 'assistant', kind: 'tool_call', content: '', timestamp: f.store.now(), toolCall: { title: 'ask_owner', summary: '', details: [], status: 'complete', toolName: 'mcp__mousse__ask_owner', input: { question: FLATS.question, choices: FLATS.choices } } } as ChatMessage
-    ])
-    const [relayCall] = captured(memory, { threadId: own.payload.threadId, lane: 'chat', activationId: own.activation.id }, [
-      { id: 'relay', role: 'assistant', kind: 'tool_call', content: '', timestamp: f.store.now(), toolCall: { title: 'question_answer', summary: '', details: [], status: 'complete', toolName: 'mcp__mousse__question_answer', input: { questionId, answer: 'The second one, Flat B' } } } as ChatMessage
-    ])
+    // Recorded under the tool's name now, and under its old name (`ask_owner`) by a turn before the rename.
+    const [askCall, oldAskCall] = captured(memory, { threadId: mainDispatches(workId)[0]!.threadId, lane: 'run', activationId: workId }, ['question_ask', 'ask_owner'].map((name) =>
+      ({ id: `ask-${name}`, role: 'assistant', kind: 'tool_call', content: '', timestamp: f.store.now(), toolCall: { title: name, summary: '', details: [], status: 'complete', toolName: `mcp__mousse__${name}`, input: { question: FLATS.question, choices: FLATS.choices } } } as ChatMessage)
+    ))
+    // The relay, under its name now and under its old name (`question_answer`, which named the question `questionId`).
+    const [relayCall, oldRelayCall] = captured(memory, { threadId: own.payload.threadId, lane: 'chat', activationId: own.activation.id }, [
+      ['request_answer', { requestId: questionId }], ['question_answer', { questionId }]
+    ].map(([name, id]) => ({ id: `relay-${name}`, role: 'assistant', kind: 'tool_call', content: '', timestamp: f.store.now(), toolCall: { title: name, summary: '', details: [], status: 'complete', toolName: `mcp__mousse__${name}`, input: { ...(id as object), answer: 'The second one, Flat B' } } } as ChatMessage)))
     const [copy] = captured(memory, { threadId: resumed.threadId, lane: 'run', activationId: workId }, [{ id: 'cont', role: 'user', content: resumed.prompt.text, timestamp: f.store.now() } as ChatMessage])
     memory.forget(botId, { refs: [journaled(memory, own.message, 'owner_msg', 'chat')], by: 'owner_ui' })
-    expect(journalText(relayCall!)).toMatchObject({ redacted_at: expect.any(String) })
-    expect(journalText(relayCall!).text).not.toContain('Flat B')
+    for (const call of [relayCall, oldRelayCall]) {
+      expect(journalText(call!)).toMatchObject({ redacted_at: expect.any(String) })
+      expect(journalText(call!).text).not.toContain('Flat B')
+    }
     expect(f.store.dispatch(workId, resumed.n)!.prompt.text).not.toContain('Flat B')
     expect(journalText(copy!).text).not.toContain('Flat B')
-    // The question itself is not forgotten yet: its ask_owner call stays.
+    // The question itself is not forgotten yet: its question_ask call stays.
     expect(journalText(askCall!).redacted_at).toBeNull()
     memory.forget(botId, { refs: [journaled(memory, bubble, 'notice')], by: 'owner_ui' })
-    expect(journalText(askCall!)).toMatchObject({ redacted_at: expect.any(String) })
-    expect(journalText(askCall!).text).not.toMatch(/flat/i)
+    for (const call of [askCall, oldAskCall]) {
+      expect(journalText(call!)).toMatchObject({ redacted_at: expect.any(String) })
+      expect(journalText(call!).text).not.toMatch(/flat/i)
+    }
   })
 
   it('of the bubble while the work’s asking turn still runs: the work ends with its line when the turn ends, and never reports', async () => {
@@ -501,7 +532,7 @@ describe('restarts', () => {
     expect(mainDispatches(workId)).toHaveLength(2)
   })
 
-  it('right after ask_owner, its turn cut by the restart: it waits for the answer instead of carrying on', async () => {
+  it('right after question_ask, its turn cut by the restart: it waits for the answer instead of carrying on', async () => {
     const { workId, work } = await workThatAsks()
     f.runs.markTerminal(work.payload.runId, 'interrupted', { interruptedBy: 'daemon_restart' })
     await restart()
@@ -517,33 +548,115 @@ describe('restarts', () => {
   })
 })
 
-describe('where it is never offered', () => {
-  it('a scheduled run is not offered it, and is told to ask in its report', async () => {
-    const scheduled = f.bots.runScheduledOccurrence({ botId, scheduleId: 'sched-1', prompt: 'Check new listings.', occurrenceAt: new Date(f.clock.now).toISOString() })
+describe('a scheduled run that asks (#1360)', () => {
+  it('waits for the answer holding no slot, skips its next occurrence meanwhile, and a tap carries it on in its own thread', async () => {
+    const { scheduleId } = f.bots.addSchedule(botId, { when: { kind: 'interval', minutes: 60 }, prompt: 'Check new listings.' }, 'owner')
+    const scheduled = f.bots.runScheduledOccurrence({ botId, scheduleId, prompt: 'Check new listings.', occurrenceAt: new Date(f.clock.now).toISOString() })
     if (scheduled.kind !== 'started') throw new Error(scheduled.kind)
     await flush()
     const run = await start(f, scheduled.activationId)
-    expect(run.prepared.authority.appTools.has('ask_owner')).toBe(false)
-    expect(f.bots.askOwner(botId, scheduled.activationId, { question: 'Which?', choices: [{ label: 'A' }, { label: 'B' }], other: true })).toEqual({ asked: false, text: QUESTION_NOT_OFFERED_TEXT })
-    expect(f.store.countQuestions(botId, {})).toBe(0)
+    expect(run.prepared.authority.appTools.has('question_ask')).toBe(true)
+    expect(JSON.parse((await tool('question_ask', run.prepared, run.payload.threadId, FLATS)).text)).toEqual({ asked: true, questionId: expect.stringMatching(/^q_/), note: QUESTION_WORK_ASKED_TEXT })
+    await endTurn(run)
+    expect(f.store.activation(scheduled.activationId)).toMatchObject({ status: 'blocked', endReason: 'question' })
+    const bubble = chatOf(f, botId).find((message) => message.question && message.activationId === scheduled.activationId)!
+    // While it waits, the schedule's next occurrence is skipped, not stacked.
+    f.clock.now += 60 * 60_000
+    expect(f.bots.runScheduledOccurrence({ botId, scheduleId, prompt: 'Check new listings.', occurrenceAt: new Date(f.clock.now).toISOString() })).toEqual({ kind: 'skipped', reason: 'bot_waiting_for_owner' })
+    await tap(bubble.question!.questionId, 'Flat B')
+    await flush()
+    expect(f.store.activation(scheduled.activationId)).toMatchObject({ status: 'running', threadId: run.payload.threadId })
+    expect(mainDispatches(scheduled.activationId).at(-1)!.prompt.text).toContain('Flat B')
   })
 
-  it('work is offered ask_owner but not question_answer; a consult is offered neither', async () => {
+  // Its parked run would be cancelled with the schedule (`cancelRemovedScheduleRun`), so a question or a wait set after
+  // the owner removed the schedule could never carry it on: both are refused, and the run ends with its report.
+  it('removed while it runs: it may not ask or wait, nothing is left open, and it ends with its report', async () => {
+    const { scheduleId } = f.bots.addSchedule(botId, { when: { kind: 'interval', minutes: 60 }, prompt: 'Check new listings.' }, 'owner')
+    const scheduled = f.bots.runScheduledOccurrence({ botId, scheduleId, prompt: 'Check new listings.', occurrenceAt: new Date(f.clock.now).toISOString() })
+    if (scheduled.kind !== 'started') throw new Error(scheduled.kind)
+    await flush()
+    const run = await start(f, scheduled.activationId)
+    expect(f.bots.removeSchedule(botId, scheduleId)).toBe(true)
+    expect(f.store.activation(scheduled.activationId)?.status).toBe('running')
+    const asked = await tool('question_ask', run.prepared, run.payload.threadId, FLATS)
+    expect(asked.text).toContain('removed this schedule')
+    await expect(f.bots.tools.wakes!.wait!(botId, scheduled.activationId, { brief: 'Check again.', dueAt: new Date(f.clock.now + 60 * 60_000).toISOString() })).rejects.toThrow('removed this schedule')
+    expect(f.store.countQuestions(botId, {})).toBe(0)
+    expect(f.store.workWait(scheduled.activationId)).toBeUndefined()
+    await endTurn(run)
+    expect(f.store.activation(scheduled.activationId)?.status).toBe('done')
+    expect(chatOf(f, botId).filter((message) => message.question)).toEqual([])
+  })
+
+  it('a run started by hand is not offered it, and is told to ask in its report', async () => {
+    const manual = await f.bots.activate({ botId, input: 'Check new listings.', clientRequestId: 'by-hand' })
+    await flush()
+    const run = await start(f, manual.id)
+    expect(run.prepared.authority.appTools.has('question_ask')).toBe(false)
+    expect(f.bots.askOwner(botId, manual.id, [{ spec: { question: 'Which?', choices: [{ label: 'A' }, { label: 'B' }], other: true } }])).toEqual({ asked: false, text: QUESTION_NOT_OFFERED_TEXT })
+    expect(f.store.countQuestions(botId, {})).toBe(0)
+  })
+})
+
+describe('where it is never offered', () => {
+
+  it('work is offered question_ask but not question_answer; a consult is offered neither', async () => {
     const definitions = f.host.definitions
     const current = definitions.revision(botId, f.store.registry(botId)!.revision!)!
     const published = definitions.publishRevision({ ...current, context: [{ key: 'docs', title: 'Docs expert', agent: { instructions: 'You know the docs.' }, model: { mode: 'auto', depth: 'normal' } }] })
     f.store.setPublished(botId, published.revision!)
     const { workId } = await handOff('Flat hunt', 'w1')
     const work = await start(f, workId)
-    expect(work.prepared.authority.appTools.has('ask_owner')).toBe(true)
+    expect(work.prepared.authority.appTools.has('question_ask')).toBe(true)
     expect(work.prepared.authority.appTools.has('question_answer')).toBe(false)
     const asked = work.prepared.authority.consult!({ context: 'docs', question: 'What does it say?' })
     await flush()
     const consultN = f.store.dispatches(workId).find((dispatch) => dispatch.kind === 'consult')!.n
     const consult = f.bots.prepare(payloadOf(f, workId, consultN))
     if ('refused' in consult) throw new Error(consult.refused)
-    expect(consult.authority.appTools.has('ask_owner')).toBe(false)
+    expect(consult.authority.appTools.has('question_ask')).toBe(false)
     expect(consult.authority.appTools.has('question_answer')).toBe(false)
     void asked.catch(() => undefined)
+  })
+})
+
+describe("the bot's browser", () => {
+  it('is let go of for its owner while the work waits on its question, and as usual once the work ends', async () => {
+    const ended: Array<Parameters<BotBrowserHost['activationEnded']>[0]> = []
+    f.host.browser = { turn: () => undefined, activationEnded: (input) => { ended.push(input) } }
+    const { workId, work, questionId } = await workThatAsks()
+    await endTurn(work)
+    // It waits for its owner, who may check the page or take it over: the browser stays open longer.
+    expect(ended.filter((input) => input.activationId === workId)).toEqual([{ botId, activationId: workId, waitingForOwner: true }])
+    await tap(questionId, 'Flat B')
+    await flush()
+    const resumed = await start(f, workId, mainDispatches(workId).at(-1)!.n)
+    await finish(f, resumed.payload, 'completed', { text: 'I booked a viewing of Flat B for Saturday.' })
+    expect(f.store.activation(workId)?.status).toBe('done')
+    // Done: no owner to wait for, so the ordinary wait.
+    const last = ended.filter((input) => input.activationId === workId).at(-1)
+    expect(last).toMatchObject({ botId, activationId: workId })
+    expect(last!.waitingForOwner).toBeFalsy()
+  })
+  it("shows the screenshot its work took with the question's bubble, before the owner answers, and not again in its report", async () => {
+    const { workId } = await handOff('Flat hunt', 'w1')
+    const work = await start(f, workId)
+    // The work takes a screenshot of the page (botBrowserScreenshot.test.ts: what browser_screenshot keeps), then asks.
+    expect(keepToolImages({ activationId: workId, filesFolder: work.prepared.authority.workspace!.files!, source: 'browser-screenshot', images: [{ data: PNG }] })).toContain('Your owner sees')
+    await tool('question_ask', work.prepared, work.payload.threadId, FLATS)
+    const bubble = chatOf(f, botId).find((message) => message.question && message.activationId === workId)!
+    expect(bubble.attachments).toEqual([expect.objectContaining({ name: expect.stringMatching(/^browser-screenshot-.+\.png$/) })])
+    expect(f.bots.service.attachmentFile(botId, bubble.id, 0).name).toBe(bubble.attachments![0]!.name)
+    // In the bot's files folder, so another device reads it there.
+    expect(remoteBotMessage(bubble, botId).attachments?.[0]?.path).toMatch(/\/browser-screenshot-.+\.png$/)
+    await endTurn(work)
+    await tap(bubble.question!.questionId, 'Flat B')
+    await flush()
+    const resumed = await start(f, workId, mainDispatches(workId).at(-1)!.n)
+    await finish(f, resumed.payload, 'completed', { text: 'I booked a viewing of Flat B for Saturday.' })
+    const report = chatOf(f, botId).at(-1)!
+    expect(report).toMatchObject({ kind: 'run_report', text: 'I booked a viewing of Flat B for Saturday.' })
+    expect(report.attachments ?? []).toEqual([])
   })
 })

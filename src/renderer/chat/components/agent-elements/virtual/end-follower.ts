@@ -33,6 +33,8 @@ export function createEndFollower(options: {
   container: () => HTMLElement | null;
   /** What is drawn after the turns (the queued messages); null or empty when nothing is queued. */
   after?: () => HTMLElement | null;
+  /** The end of the last prompt (or the start of its turn without one). Changes above it are not held. */
+  tailAnchor?: () => { row: Element; prompt: Element | null } | null;
   mode: () => FollowMode;
   onProgrammaticScroll: () => void;
 }) {
@@ -52,6 +54,7 @@ export function createEndFollower(options: {
   let collapseFrame = 0;
   /** The person folded something near the end away (`closeNext`): the next shrink is not held. */
   let closing = false;
+  let lastAnchor: { row: Element; prompt: Element | null; rowTop: number; promptBottom: number } | null = null;
 
   const setReserve = (px: number) => {
     const next = Math.max(0, Math.round(px));
@@ -60,8 +63,8 @@ export function createEndFollower(options: {
     if (reserveEl) reserveEl.style.height = next ? `${next}px` : "";
   };
 
-  const offsetIn = (container: HTMLElement, el: Element) =>
-    el.getBoundingClientRect().top - container.getBoundingClientRect().top - container.clientTop + container.scrollTop;
+  const offsetIn = (container: HTMLElement, el: Element, edge: "top" | "bottom" = "top") =>
+    el.getBoundingClientRect()[edge] - container.getBoundingClientRect().top - container.clientTop + container.scrollTop;
 
   /** Where the content ends: the top of the space under it. */
   const contentHeight = (container: HTMLElement) =>
@@ -148,8 +151,31 @@ export function createEndFollower(options: {
     else setReserve(held(container));
   };
 
+  /**
+   * How far the anchor moved since the space was last sized. Replacing estimated rows with real ones or folding
+   * the last prompt moves the reply and everything below it together, so neither should leave space under the reply.
+   */
+  const shiftAbove = (container: HTMLElement): number => {
+    const anchor = options.tailAnchor?.();
+    const previous = lastAnchor;
+    lastAnchor = anchor ? {
+      ...anchor,
+      rowTop: offsetIn(container, anchor.row),
+      promptBottom: anchor.prompt ? offsetIn(container, anchor.prompt, "bottom") : 0,
+    } : null;
+    if (!lastAnchor || previous?.row !== lastAnchor.row) return 0;
+    return lastAnchor.prompt && lastAnchor.prompt === previous.prompt
+      ? lastAnchor.promptBottom - previous.promptBottom
+      : lastAnchor.rowTop - previous.rowTop;
+  };
+
   const updateReserve = (container: HTMLElement) => {
     const content = contentHeight(container);
+    // Content that left above the reply is not held: a held space would push the end, and the view standing on
+    // it, below everything there is to see.
+    const moved = shiftAbove(container);
+    lastContent += moved;
+    if (holdTotal !== null) holdTotal += moved;
     sizeReserve(container, content);
     // The fold is committed in the same task as `closeNext`, so the first size after it is the one.
     closing = false;
@@ -234,6 +260,7 @@ export function createEndFollower(options: {
           holdTotal = Math.max(content, lastContent) + reserve;
         }
         lastContent = content;
+        shiftAbove(container);
         holdTimer = setTimeout(() => {
           releaseHold();
           const current = options.container();

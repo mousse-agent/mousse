@@ -256,6 +256,23 @@ describe('the window before the service answers', () => {
     expect(sends()).toHaveLength(1)
   })
 
+  it('says Connecting… in its composer, with its controls out of reach, until the live chat takes its place', async () => {
+    stubBridge(warmView)
+    await launch()
+    const buttons = () => [...host.querySelectorAll<HTMLButtonElement>('[data-mousse="chat"] [data-mousse="composer"] button')]
+    // Out of reach is inert (no focus, no click) or disabled; aria-hidden alone still takes both.
+    const usable = () => buttons().filter((button) => !button.closest('[inert]') && !button.disabled).map((button) => button.getAttribute('aria-label'))
+    expect(composer().placeholder).toBe('Connecting…')
+    expect(buttons().map((button) => button.getAttribute('aria-label'))).toEqual(expect.arrayContaining(['Send message', 'Attach files']))
+    for (const label of ['Send message', 'Attach files']) expect(usable()).not.toContain(label)
+
+    await connect(WARM_PROFILE, { threads: freshThreads, messages: freshMessages })
+    expect(host.querySelector('[data-warm-start]')).toBeNull()
+    await vi.waitFor(() => expect(composer().placeholder).not.toBe('Connecting…'))
+    // An empty box offers Voice chat where Send was (`ComposerFooter`'s send slot).
+    expect(usable()).toEqual(expect.arrayContaining(['Voice chat', 'Attach files']))
+  })
+
   it('keeps showing it behind the error when the service never answers, and Retry asks again', async () => {
     stubBridge(warmView)
     await launch()
@@ -271,6 +288,36 @@ describe('the window before the service answers', () => {
     await settle()
     expect(calls.filter((call) => call.method === 'profiles.list').length).toBe(asked + 1)
     expect(chatText()).toContain('Ship the warm start')
+  })
+
+  it('opens normally on a thread of an offline computer, which says it could not reach that computer, with Retry', async () => {
+    const node = 'nod_0123456789abcdefghjkmnpqrs'
+    const far = `${node}:thr_far`
+    const farThread = { ...thread(far, 'Work on the laptop'), node, offline: true }
+    stubBridge({ ...warmView, threads: [...warmView.threads, farThread] as never, activeThreadId: far, messages: [] })
+    await launch()
+    const { useComputersStore } = await import('../../src/renderer/lib/computers')
+    useComputersStore.setState({ loaded: true, routed: true, byNode: { [node]: { node, name: 'Laptop', online: false } as never }, devices: [] })
+    await bind(WARM_PROFILE)
+    // As main does when the thread's computer is offline: it is selected, its read fails, and the load finishes.
+    await act(async () => {
+      listeners['projects.onUpdated']!([])
+      listeners['threads.onUpdated']!([...freshThreads, farThread], { epoch: 'service', seq: 1, generation: 1 })
+      listeners['threads.onSelected']!({ id: far })
+      listeners['threads.onViewFailed']!({ threadId: far, reason: 'Laptop is offline.' })
+    })
+    initialize.resolve()
+    await settle(20)
+
+    expect(useAppStore.getState().workspaceReady).toBe(true)
+    expect(host.textContent).not.toContain('Could not connect to workspace')
+    const alert = host.querySelector('[data-mousse="chat"] [role="alert"]')
+    expect(alert?.textContent).toContain("Couldn't reach Laptop")
+    expect(host.querySelector('.chat--empty')).toBeNull()
+    const retry = [...alert!.querySelectorAll('button')].find((button) => button.textContent?.includes('Retry'))!
+    await act(async () => retry.click())
+    await settle()
+    expect(calls.some((call) => call.method === 'threads.select' && call.args[0] === far)).toBe(true)
   })
 
   it('shows the loading skeleton as before when nothing was kept', async () => {
@@ -347,7 +394,7 @@ describe('the handover', () => {
       realThread('t-lead', 'Limits review lead', 'p-mousse', -6),
       subagent('t-sub-1', 'Limits e2e tester', 't-lead', -5),
       subagent('t-sub-2', 'Worktree pause fixer', 't-lead', -4),
-      realThread('t-old', 'Archived audit', 'p-mousse', -3, { settledAt: T, lastRun: 'done' }),
+      realThread('t-old', 'Archived audit', 'p-mousse', -3, { archivedAt: T, lastRun: 'done' }),
       realThread('t-site', 'Pricing page copy', 'p-site', 0)
     ]
     // Main keeps only Done and Input: here every Done the service had, the subagents' included.

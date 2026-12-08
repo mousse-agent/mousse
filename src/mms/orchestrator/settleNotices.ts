@@ -2,6 +2,7 @@ import { SETTLE_NOTICE_RESULT_CHARS, SETTLE_WATCH_TTL_MS, type SettleNoticeItem 
 import { notice, quoted, type NoticePart } from '../../shared/mousseContext'
 import { threadLink } from '../../shared/threadLink'
 import { qualifyId } from '../../shared/threadRef'
+import { chainIdOf } from '../run/AgentChains'
 import type { RunEngine } from '../run/RunEngine'
 import { followMessage, type WatchTarget } from '../run/settle/follow'
 import { ThreadWatches, type ThreadWatchRecord } from '../run/settle/ThreadWatches'
@@ -18,6 +19,8 @@ export interface PlannedSettleNotice {
   text: string
   /** The count of agent messages in a row of the run the notice is about; the turn it starts carries it. */
   hops: number
+  /** The chain of the message sent with notify (its sender's run); the turn it starts stays in it (issue #1442). */
+  chain?: string
 }
 
 export interface SettleNoticeHost {
@@ -33,8 +36,6 @@ export interface SettleNoticeHost {
   resultText(threadId: string, runId: string): string | undefined
   stopGeneration(threadId: string): number
   isSubagent(threadId: string): boolean
-  /** The thread's person works in Plan (its latest message is a plan turn). */
-  inPlan(threadId: string): boolean
   /** Puts the notice in the sender's queue; `held`: it must not start a turn by itself. Throws when it cannot. */
   deliver(watcherThreadId: string, notice: PlannedSettleNotice, held: boolean): void
   /** The sender's queue already carries this notice (a delivery repeated after a restart). */
@@ -117,7 +118,7 @@ export class SettleNotices {
    * Watches the message `messageKey` an agent just sent (once: a retry of the same send keeps its watch). The message is
    * read at once, so a run that ended before the watch existed is still told.
    */
-  watch(input: { messageKey: string; watcherThreadId: string; watcherRunId: string; targetThreadId: string; runId: string; targetNode?: string }): ThreadWatchRecord {
+  watch(input: { messageKey: string; watcherThreadId: string; watcherRunId: string; targetThreadId: string; runId: string; targetNode?: string; watcherStopGeneration?: number }): ThreadWatchRecord {
     if (input.targetNode) return this.watchRemote({ ...input, targetNode: input.targetNode })
     // A queued message keeps its queue item through an edit, a steer and a hand-back; its run may not.
     const queued = this.host.target.queueItemForRun(input.targetThreadId, input.runId)
@@ -138,11 +139,12 @@ export class SettleNotices {
    * Watches a message sent to a thread on another computer (`targetNode`, `targetThreadId` its id there). The follower
    * finds its queue item there itself, on its first read.
    */
-  private watchRemote(input: { messageKey: string; watcherThreadId: string; watcherRunId: string; targetThreadId: string; runId: string; targetNode: string }): ThreadWatchRecord {
+  private watchRemote(input: { messageKey: string; watcherThreadId: string; watcherRunId: string; targetThreadId: string; runId: string; targetNode: string; watcherStopGeneration?: number }): ThreadWatchRecord {
     if (!this.remote) throw new Error('Mousse cannot watch threads on other computers here.')
     const { watch, created } = this.watches.create({
       ...input,
-      watcherStopGeneration: this.host.stopGeneration(input.watcherThreadId),
+      // A watch made later for a message sent earlier (one held there until Continue) counts a Stop from when it was sent.
+      watcherStopGeneration: input.watcherStopGeneration ?? this.host.stopGeneration(input.watcherThreadId),
       ttlMs: SETTLE_WATCH_TTL_MS
     })
     if (created) {
@@ -217,7 +219,7 @@ export class SettleNotices {
         this.remoteDetails.delete(`${watch.watchId}:${which}`)
         return
       }
-      const notice = this.plan(watch, event)
+      const notice = { ...this.plan(watch, event), ...(this.host.engine.store.getRun(watch.watcherRunId) ? { chain: chainIdOf(this.host.engine.store, watch.watcherRunId) } : {}) }
       this.host.deliver(watch.watcherThreadId, notice, this.held(watch, event))
       this.watches.markSent(watch.watchId, which)
       this.remoteDetails.delete(`${watch.watchId}:${which}`)
@@ -228,13 +230,12 @@ export class SettleNotices {
 
   /**
    * A notice never starts a turn (it waits in the queue) in a subagent's thread, whose result is its parent's; in a
-   * sender a person stopped after it subscribed; in a sender kept in Plan; and when it only says Mousse stopped watching.
+   * sender a person stopped after it subscribed; and when it only says Mousse stopped watching.
    */
   private held(watch: ThreadWatchRecord, event: SettleNoticeItem['event']): boolean {
     if (event === 'expired') return true
     if (this.host.isSubagent(watch.watcherThreadId)) return true
-    if (this.host.stopGeneration(watch.watcherThreadId) > watch.watcherStopGeneration) return true
-    return this.host.inPlan(watch.watcherThreadId)
+    return this.host.stopGeneration(watch.watcherThreadId) > watch.watcherStopGeneration
   }
 
   private plan(watch: ThreadWatchRecord, event: SettleNoticeItem['event']): PlannedSettleNotice {
@@ -320,7 +321,7 @@ function unreachablePhrase(status: string, computer: string): string {
     case 'computer_outdated':
       return `can no longer be followed from here: Mousse on ${computer} is too old to report on it. Update Mousse there; until then Mousse does not watch it.`
     case 'computer_not_allowed':
-      return `is no longer followed: the user turned off agents of this computer working on ${computer} (Settings → Agents → Agent access), so Mousse stopped watching it.`
+      return `is no longer followed: ${computer} no longer lets this computer's agents read it (Settings → Devices on ${computer}), so Mousse stopped watching it.`
     default:
       return `can no longer be followed from here (${code ?? 'refused'}). ${stopped}`
   }
@@ -335,7 +336,8 @@ function endPhrase(status: string, error: string | undefined, computer?: string)
     case 'uncertain': return error ? `failed: ${error.replace(/\s+/g, ' ').trim().slice(0, 300)}` : 'failed'
     case 'interrupted': return 'was stopped before it finished'
     case 'cancelled': return 'was cancelled before it finished'
-    case 'deleted': return 'ended: that thread was deleted'
+    // A thread on another computer that it no longer shares (`remote_thread_gone`): deleted there, or made private.
+    case 'deleted': return computer ? `ended: ${computer} no longer shares that thread with this computer (it was deleted there, or made private)` : 'ended: that thread was deleted'
     case 'removed': return 'never ran: your message left that thread\'s queue first (a person removed it, or stopped the thread)'
     default: return `ended (${status})`
   }

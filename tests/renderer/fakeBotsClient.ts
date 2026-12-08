@@ -6,7 +6,15 @@ import { vi } from 'vitest'
 import type { BotChatMessage, BotChip, BotDetail, BotSummary } from '../../src/shared/bots/personal/chat'
 import type { BotMemoryEntry } from '../../src/shared/bots/personal/memory'
 import type { BotDevicesView } from '../../src/shared/bots/personal/deviceAccess'
+import type { BotChatGrantView } from '../../src/shared/bots/personal/offers'
+import type { BotComputerChoice, BotElsewhereComputer, BotReplyEvent } from '../../src/shared/bots/personal/methods'
+import type { BotTransferResult } from '../../src/shared/bots/personal/transfer'
+import type { BotTalkUsageEvent } from '../../src/shared/bots/personal/talkUsage'
+import type { BotSandboxView } from '../../src/shared/bots/personal/sandbox'
+import type { BotFileAccessView } from '../../src/shared/bots/personal/fileAccess'
+import { noMarks, withMark, type BotMarksByRef } from '../../src/shared/bots/personal/marks'
 import type { PersonalBotsClient, PersonalBotsEvents } from '../../src/renderer/services/personalBotsClient'
+import type { SecretShareView } from '../../src/shared/secform'
 
 export const AT = '2026-11-07T09:00:00.000Z'
 
@@ -30,21 +38,47 @@ export interface FakeBots {
   live: Record<string, { activationId: string; chip?: BotChip; status?: string }>
   /** Each bot's memory entries, as `bots.memory.list` returns them. */
   memory: Record<string, BotMemoryEntry[]>
-  /** Each bot's Devices (`bots.devices.get`); a bot without one reaches every device and has none to pick. */
+  /** Each bot's Devices (`bots.devices.get`); a bot without one reaches this computer alone and has no other device to pick. */
   devices: Record<string, BotDevicesView>
+  /** The marks this computer keeps on bots (`bots.marks.list`), by bot ref. */
+  marks: BotMarksByRef
+  /** The other computers where this one has Full bot access (`bots.remote.list`'s `computers`): New bot's Lives on. */
+  remoteComputers: BotElsewhereComputer[]
+  /** Every paired other computer with online and Full-bot-access state (`bots.remote.list`'s `allComputers`). */
+  allComputers?: BotComputerChoice[]
+  /** Each bot's edit of Mousse's text (About → System instructions); absent: Mousse's text, `FAKE_MOUSSE_TEXT`. */
+  systemText: Record<string, string>
+  /** Each bot's command sandbox (`bots.sandbox.get`); absent: the service has no sandbox switch (an older one). */
+  sandboxes: Record<string, BotSandboxView>
+  /** Each bot's file access on its computer (`bots.fileAccess.get`); absent: the service has none (an older one). */
+  fileAccess: Record<string, BotFileAccessView>
+  /** What Install what's missing answers (`bots.sandbox.install`). */
+  installCommand?: string
+  /** Each bot of another computer's chat grant ("Allow for this chat") as this window sees it; absent: none, never one. */
+  grants: Record<string, BotChatGrantView>
   calls: Array<[string, ...unknown[]]>
   emit: {
     changed(botId: string): void
-    /** The window's service connection was opened again (`bots:changed` with `reread`). */
-    reread(): void
+    /** The marks changed (`bots:changed` with `marks`), from another window of this computer. */
+    marks(): void
+    /** The window's service connection was opened again (`bots:changed` with `reread`); with a bot, its chat stream did. */
+    reread(botId?: string): void
+    /** The other computers' bots changed (`bots:changed` with `remote`). */
+    remote(): void
+    /** A chat's grant opened or ended (`bots:changed` with `remote` and `grant`, the bot's qualified id). */
+    grant(botId: string): void
+    /** A bot of another computer writing its reply (`bots:reply`). */
+    reply(event: BotReplyEvent): void
+    /** What a bot of another computer's computer told of the provider it talks on (`bots:usage`). */
+    usage(event: BotTalkUsageEvent): void
     message(botId: string, message: BotChatMessage): void
     /** `status`: what the activation said it is doing now; absent clears it. */
     activity(botId: string, chip: BotChip | null, activationId?: string, status?: string): void
   }
 }
 
-export function fakeBots(initial: { bots?: BotSummary[]; chats?: Record<string, BotChatMessage[]>; details?: Record<string, BotDetail>; memory?: Record<string, BotMemoryEntry[]> } = {}): FakeBots {
-  const listeners = { changed: new Set<(e: { botId?: string; reread?: boolean }) => void>(), message: new Set<(e: { botId: string; message: BotChatMessage }) => void>(), activity: new Set<(e: { botId: string; activationId: string; chip: BotChip | null; status?: string }) => void>() }
+export function fakeBots(initial: { bots?: BotSummary[]; chats?: Record<string, BotChatMessage[]>; details?: Record<string, BotDetail>; memory?: Record<string, BotMemoryEntry[]>; marks?: BotMarksByRef } = {}): FakeBots {
+  const listeners = { changed: new Set<(e: { botId?: string; reread?: boolean; remote?: boolean; marks?: boolean; grant?: string }) => void>(), message: new Set<(e: { botId: string; message: BotChatMessage }) => void>(), activity: new Set<(e: { botId: string; activationId: string; chip: BotChip | null; status?: string }) => void>(), reply: new Set<(e: BotReplyEvent) => void>(), usage: new Set<(e: BotTalkUsageEvent) => void>() }
   const fake: FakeBots = {
     bots: [...(initial.bots ?? [])],
     chats: { ...(initial.chats ?? {}) },
@@ -52,18 +86,31 @@ export function fakeBots(initial: { bots?: BotSummary[]; chats?: Record<string, 
     live: {},
     memory: { ...(initial.memory ?? {}) },
     devices: {},
+    marks: { ...(initial.marks ?? {}) },
+    remoteComputers: [],
+    systemText: {},
+    sandboxes: {},
+    fileAccess: {},
+    grants: {},
     calls: [],
     client: undefined as unknown as PersonalBotsClient,
     events: {
       onChanged: (cb) => { listeners.changed.add(cb); return () => listeners.changed.delete(cb) },
       onMessage: (cb) => { listeners.message.add(cb); return () => listeners.message.delete(cb) },
       onActivity: (cb) => { listeners.activity.add(cb); return () => listeners.activity.delete(cb) },
+      onReply: (cb) => { listeners.reply.add(cb); return () => listeners.reply.delete(cb) },
+      onUsage: (cb) => { listeners.usage.add(cb); return () => listeners.usage.delete(cb) },
       // The preload's path for a composer file: a picked or dropped file's own, a temporary copy of a pasted one.
-      attachmentPath: vi.fn(async (file: File) => (file.name.startsWith('paste-') ? `/tmp/mousse-bot-attachments/1/${file.name}` : `/home/me/Desktop/${file.name}`))
+      attachmentPath: vi.fn(async (file: File) => (file.name.startsWith('image-') ? `/tmp/mousse-bot-attachments/1/${file.name}` : `/home/me/Desktop/${file.name}`))
     },
     emit: {
       changed: (botId) => { for (const cb of listeners.changed) cb({ botId }) },
-      reread: () => { for (const cb of listeners.changed) cb({ reread: true }) },
+      marks: () => { for (const cb of listeners.changed) cb({ marks: true }) },
+      reread: (botId) => { for (const cb of listeners.changed) cb({ reread: true, ...(botId ? { botId } : {}) }) },
+      remote: () => { for (const cb of listeners.changed) cb({ remote: true }) },
+      grant: (botId) => { for (const cb of listeners.changed) cb({ remote: true, grant: botId }) },
+      reply: (event) => { for (const cb of listeners.reply) cb(event) },
+      usage: (event) => { for (const cb of listeners.usage) cb(event) },
       message: (botId, row) => { for (const cb of listeners.message) cb({ botId, message: row }) },
       activity: (botId, chip, activationId = 'act1', status) => { for (const cb of listeners.activity) cb({ botId, activationId, chip, ...(status ? { status } : {}) }) }
     }
@@ -77,8 +124,29 @@ export function fakeBots(initial: { bots?: BotSummary[]; chats?: Record<string, 
   const detail = (botId: string): BotDetail => fake.details[botId] ?? { summary: find(botId), permissions: [], runs: [] }
   const record = <T>(name: string, args: unknown[], result: () => T) => { fake.calls.push([name, ...args]); return Promise.resolve().then(result) }
   let seq = 1000
+  const shared: SecretShareView[] = []
   fake.client = {
-    list: vi.fn(() => record('list', [], () => fake.bots.map((bot) => ({ ...bot })))),
+    // A bot with `lives` is one of another computer's: listed by `bots.remote.list`, never by this computer's own list.
+    list: vi.fn(() => record('list', [], () => fake.bots.filter((bot) => !bot.lives).map((bot) => ({ ...bot })))),
+    remoteList: vi.fn(() => record('remoteList', [], () => ({
+      bots: fake.bots.filter((bot) => bot.lives).map((bot) => ({ ...bot })),
+      computers: fake.remoteComputers.map((computer) => ({ ...computer })),
+      ...(fake.allComputers ? { allComputers: fake.allComputers.map((computer) => ({ ...computer })) } : {})
+    }))),
+    transfer: vi.fn((botId: string, targetNode: string) => record('transfer', [botId, targetNode], (): BotTransferResult => {
+      const existing = find(botId)
+      const rawId = botId.includes(':') ? botId.slice(botId.indexOf(':') + 1) : botId
+      const targetChoice = (fake.allComputers ?? []).find((c) => c.id === targetNode)
+        ?? fake.remoteComputers.find((c) => c.node === targetNode)
+      const moved: BotSummary = targetNode === 'this_computer'
+        ? { ...existing, id: rawId, lives: undefined }
+        : { ...existing, id: `${targetNode}:${rawId}`, lives: { node: targetNode, name: targetChoice?.name ?? targetNode, level: 'full' } }
+      fake.bots = [...fake.bots.filter((entry) => entry.id !== botId && entry.id !== moved.id), moved]
+      if (fake.chats[botId]) { fake.chats[moved.id] = fake.chats[botId]!; delete fake.chats[botId] }
+      if (fake.details[botId]) { fake.details[moved.id] = { ...fake.details[botId]!, summary: moved }; delete fake.details[botId] }
+      return { bot: moved, previousBotId: botId, targetNode }
+    })),
+    focus: vi.fn((botId, focused) => record('focus', [botId, focused], () => undefined)),
     create: vi.fn((input) => record('create', [input], () => {
       const bot = summary(`new${fake.bots.length + 1}`, { name: input.name ?? 'Inbox helper', description: input.description, look: input.look, state: 'working', stateText: 'Working…' })
       fake.bots.push(bot)
@@ -95,13 +163,24 @@ export function fakeBots(initial: { bots?: BotSummary[]; chats?: Record<string, 
       return { messages: before.slice(-(page.limit ?? 100)), ...(fake.live[botId] ? { live: fake.live[botId] } : {}) }
     })),
     send: vi.fn((botId, text, clientRequestId, attachments, replyTo) => record('send', [botId, text, clientRequestId, attachments, ...(replyTo ? [replyTo] : [])], () => {
-      // The service saves the files in the bot's files folder; the row names the copies.
-      const saved = attachments?.map((file) => ({ name: file.name, path: `/home/me/.mousse/bots/files/${botId}/attachments/2026-11-08/${file.name}` }))
+      // The service saves the files in the bot's files folder; the row names the copies: by full path on this
+      // computer, by their place in the bot's files folder (`bots.chat.file`) for another computer's bot.
+      const remote = fake.bots.some((bot) => bot.id === botId && bot.lives)
+      const saved = attachments?.map((file) => ({ name: file.name, path: `${remote ? '' : `/home/me/.mousse/bots/files/${botId}/`}attachments/2026-11-08/${file.name}` }))
       const quoted = replyTo ? (fake.chats[botId] ?? []).find((entry) => entry.id === replyTo) : undefined
       const row = message(++seq, { id: `sent:${clientRequestId}`, author: 'owner', text, clientRequestId, ...(saved?.length ? { attachments: saved } : {}), ...(quoted ? { replyTo: { id: quoted.id, author: quoted.author, text: quoted.text } } : {}) })
       fake.chats[botId] = [...(fake.chats[botId] ?? []), row]
       return row
     })),
+    // A file of another computer's bot, copied to this computer (`bots.remote.file`).
+    remoteFile: vi.fn((botId, path, hash, width) => record('remoteFile', width ? [botId, path, hash, width] : hash ? [botId, path, hash] : [botId, path], () => {
+      const name = path.split('/').pop() ?? path
+      return { path: `/home/me/.mousse/bots/remote-files/${name}`, name, size: 1 }
+    })),
+    // A picture from the web another computer's bot's message shows, kept here by its hash (`bots.remote.webPicture`).
+    remoteWebPicture: vi.fn((botId, messageId, src, hash, width) => record('remoteWebPicture', [botId, messageId, src, hash, width], () => ({ path: `/home/me/.mousse/bots/remote-files/web-${(hash ?? 'f'.repeat(16)).slice(0, 16)}.png`, name: `web-${(hash ?? 'f'.repeat(16)).slice(0, 16)}.png`, size: 3 }))),
+    // A picture from the web a bot's message shows, as the bot's computer hands it over (`bots.chat.webPicture`): three bytes.
+    webPicture: vi.fn((botId, messageId, src, offset) => record('webPicture', [botId, messageId, src, offset], () => ({ mime: 'image/png', size: 3, offset, dataB64: 'AQID' }))),
     stop: vi.fn((botId) => record('stop', [botId], () => undefined)),
     stopWork: vi.fn((botId, workId) => record('stopWork', [botId, workId], () => undefined)),
     markRead: vi.fn((botId, at) => record('markRead', [botId, at], () => undefined)),
@@ -121,7 +200,8 @@ export function fakeBots(initial: { bots?: BotSummary[]; chats?: Record<string, 
       fake.chats[botId] = rows.map((entry) => (entry.id === row.id ? next : entry))
       return next
     })),
-    // A tap: the owner's reply (the label) to the question's bubble, and the bubble answered.
+    // A tap: the owner's reply (the label) to the question's bubble, and the bubble answered. An answer to a question
+    // work asked belongs to that work (its activation), as the service records it.
     answerAction: vi.fn(async () => ({ status: 'done' })),
     answerQuestion: vi.fn((botId, questionId, choice, clientRequestId) => record('answerQuestion', [botId, questionId, choice], () => {
       const rows = fake.chats[botId] ?? []
@@ -129,12 +209,12 @@ export function fakeBots(initial: { bots?: BotSummary[]; chats?: Record<string, 
       if (!bubble?.question) throw Object.assign(new Error('This bot has no such question.'), { code: 'question_not_found' })
       if (bubble.question.status === 'answered') throw Object.assign(new Error('This was already answered.'), { code: 'question_answered' })
       const next = { ...bubble, question: { ...bubble.question, status: 'answered' as const, answer: choice, answeredWith: 'choice' as const } }
-      const reply = message(++seq, { id: `sent:${clientRequestId}`, author: 'owner', text: choice, clientRequestId, replyTo: { id: bubble.id, author: 'bot', text: bubble.text.slice(0, bubble.plainFrom).trim() }, answers: { questionId, tapped: true } })
+      const reply = message(++seq, { id: `sent:${clientRequestId}`, author: 'owner', text: choice, clientRequestId, replyTo: { id: bubble.id, author: 'bot', text: bubble.text.slice(0, bubble.plainFrom).trim() }, answers: { questionId, tapped: true }, ...(bubble.activationId ? { activationId: bubble.activationId } : {}) })
       fake.chats[botId] = [...rows.map((entry) => (entry.id === bubble.id ? next : entry)), reply]
       return { message: reply, question: next }
     })),
     setPermission: vi.fn((botId, permissionId, enabled) => record('setPermission', [botId, permissionId, enabled], () => {
-      const next = { ...detail(botId), permissions: detail(botId).permissions.map((item) => item.id === permissionId ? { ...item, enabled } : item) }
+      const next = permissionId === 'full_trust' ? { ...detail(botId), fullTrust: enabled } : { ...detail(botId), permissions: detail(botId).permissions.map((item) => item.id === permissionId ? { ...item, enabled } : item) }
       fake.details[botId] = next
       return next
     })),
@@ -161,7 +241,7 @@ export function fakeBots(initial: { bots?: BotSummary[]; chats?: Record<string, 
       fake.memory[botId] = []
       return detail(botId).summary
     })),
-    modelChoices: vi.fn(() => record('modelChoices', [], () => ({ models: [{ model: 'sonnet', label: 'Claude · sonnet' }], computer: 'this_computer', computers: [{ id: 'this_computer', name: 'Desk' }] }))),
+    modelChoices: vi.fn((node?: string) => record('modelChoices', node ? [node] : [], () => ({ models: [{ model: 'sonnet', label: 'Claude · sonnet' }], computer: 'this_computer', computers: [{ id: 'this_computer', name: 'Desk' }] }))),
     removeSchedule: vi.fn((botId, scheduleId) => record('removeSchedule', [botId, scheduleId], () => {
       const next = { ...detail(botId), runs: detail(botId).runs.filter((item) => item.id !== scheduleId) }
       fake.details[botId] = next
@@ -183,7 +263,14 @@ export function fakeBots(initial: { bots?: BotSummary[]; chats?: Record<string, 
       fake.memory[botId]![at] = entry
       return { ...entry }
     })),
-    devices: vi.fn((botId) => record('devices', [botId], () => fake.devices[botId] ?? { access: { mode: 'all' as const }, devices: [] })),
+    marks: vi.fn(() => record('marks', [], () => structuredClone(fake.marks))),
+    setMark: vi.fn((botId, mark, on) => record('setMark', [botId, mark, on], () => {
+      const next = withMark(fake.marks[botId] ?? {}, mark, on, AT)
+      if (noMarks(next)) delete fake.marks[botId]
+      else fake.marks[botId] = next
+      return structuredClone(fake.marks)
+    })),
+    devices: vi.fn((botId) => record('devices', [botId], () => fake.devices[botId] ?? { access: { mode: 'this_computer' as const }, devices: [] })),
     setDevices: vi.fn((botId, access) => record('setDevices', [botId, access], () => {
       const next = { ...(fake.devices[botId] ?? { devices: [] }), access }
       delete (next as { unreadable?: true }).unreadable
@@ -191,10 +278,145 @@ export function fakeBots(initial: { bots?: BotSummary[]; chats?: Record<string, 
       // The list says it too, as the service's own summaries do on the home computer.
       fake.bots = fake.bots.map((bot) => (bot.id === botId && bot.reach !== undefined ? { ...bot, reach: access.mode } : bot))
       return next
+    })),
+    // Whether a bot here takes offered messages (issue #2490): open unless set closed.
+    setOffers: vi.fn((botId, open) => record('setOffers', [botId, open], () => {
+      const next = { ...(fake.devices[botId] ?? { access: { mode: 'this_computer' as const }, devices: [] }), offers: open }
+      fake.devices[botId] = next
+      return next
+    })),
+    // An offered message's Send and state, as this computer's daemon answers them; a test replaces them to script one.
+    offerSend: vi.fn((input) => record('offerSend', [input], () => ({ state: 'delivered' as const, delivered: { to: { botId: input.to, name: fake.bots.find((bot) => bot.id === input.to)?.name ?? input.to }, at: '2026-12-01T10:00:00.000Z' } }))),
+    offerState: vi.fn((botId, offerIds) => record('offerState', [botId, offerIds], () => ({
+      recipients: fake.bots.filter((bot) => !bot.lives && fake.devices[bot.id]?.offers !== false).map((bot) => ({ botId: bot.id, name: bot.name })),
+      delivered: {}
+    }))),
+    // A chat's grant, as this computer's daemon keeps it for this window: open for this window, ended by it, or read.
+    grantState: vi.fn((botId) => record('grantState', [botId], () => fake.grants[botId] ?? { active: false, recipients: [] })),
+    grantOpen: vi.fn((botId, recipients) => record('grantOpen', [botId, recipients], () => {
+      const at = Date.parse('2026-12-01T10:00:00.000Z')
+      const grant = {
+        active: true,
+        mine: true as const,
+        recipients: recipients.map((id) => ({ botId: id, name: fake.bots.find((bot) => bot.id === id)?.name ?? id })),
+        openedAt: new Date(at).toISOString(),
+        endsAt: new Date(at + 10 * 60_000).toISOString()
+      }
+      fake.grants[botId] = grant
+      return grant
+    })),
+    grantEnd: vi.fn((botId) => record('grantEnd', [botId], () => {
+      const grant = { active: false, recipients: [], ended: 'ended' as const }
+      fake.grants[botId] = grant
+      return grant
+    })),
+    systemInstructions: vi.fn((botId) => record('systemInstructions', [botId], () => systemOf(botId))),
+    sandbox: vi.fn((botId, recheck) => record('sandbox', [botId, ...(recheck ? [recheck] : [])], () => structuredClone(sandboxOf(botId)))),
+    // A change as the bot's computer keeps it: the revision goes up; turned off, commands run on the owner's path.
+    setSandbox: vi.fn((botId, change) => record('setSandbox', [botId, change], () => {
+      const before = sandboxOf(botId)
+      if (change.expectedRevision !== undefined && change.expectedRevision !== before.setting.revision)
+        throw Object.assign(new Error('This setting changed. Showing it as it is now.'), { code: 'stale' })
+      const allowances = change.removeAllowance ? (before.setting.allowances ?? []).filter((allowance) => allowance.id !== change.removeAllowance) : before.setting.allowances
+      const { allowances: _was, ...kept } = before.setting
+      const setting = { ...kept, ...(change.sandbox ? { sandbox: change.sandbox } : {}), ...(change.network ? { network: change.network } : {}), ...(change.servers ? { servers: change.servers } : {}), ...(allowances?.length ? { allowances } : {}), revision: before.setting.revision + 1 }
+      const policy: BotSandboxView['policy'] = setting.sandbox === 'off' ? { kind: 'open', revision: setting.revision }
+        : before.policy.kind === 'unavailable' ? { ...before.policy, revision: setting.revision }
+          : { kind: 'held', revision: setting.revision, network: setting.network }
+      fake.sandboxes[botId] = { ...before, setting, policy }
+      return structuredClone(fake.sandboxes[botId]!)
+    })),
+    // A server opened or closed as the bot's computer keeps it (Local servers): the revision stays; with an ask's id, that
+    // ask's card is answered and its message published again, as the service does.
+    // `/secform` as the bot's computer keeps it: the chip's view comes back (names only), and its chat gets the chip's line.
+    shareSecrets: vi.fn((botId, input) => record('shareSecrets', [botId, input], () => {
+      const share: SecretShareView = { shareId: `share-${shared.length + 1}`, threadId: `home-${botId}`, names: input.fields.map((field) => field.name), createdAt: AT, expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(), botId, state: 'saved' }
+      shared.push(share)
+      const line = message(++seq, { id: `bm_secform_${share.shareId}`, kind: 'notice', text: `Shared ${share.names.join(', ')}`, systemLine: true, secretShare: { shareId: share.shareId } })
+      fake.chats[botId] = [...(fake.chats[botId] ?? []), line]
+      fake.emit.message(botId, line)
+      return { ...share }
+    })),
+    secretShares: vi.fn((botId) => record('secretShares', [botId], () => shared.filter((share) => share.botId === botId).map((share) => ({ ...share })))),
+    revokeSecretShare: vi.fn((botId, shareId) => record('revokeSecretShare', [botId, shareId], () => {
+      const share = shared.find((entry) => entry.shareId === shareId && entry.botId === botId)
+      if (!share) throw Object.assign(new Error('These secrets are no longer listed.'), { code: 'share_gone' })
+      share.state = 'revoked'
+      return { ...share }
+    })),
+    sandboxForward: vi.fn((botId, change, expectedRevision, askId?: string) => record('sandboxForward', askId !== undefined ? [botId, change, expectedRevision, askId] : [botId, change, expectedRevision], () => {
+      const before = sandboxOf(botId)
+      if (expectedRevision !== before.setting.revision) throw Object.assign(new Error('This setting changed on another device. Look again, then change it.'), { code: 'stale' })
+      const servers = before.servers ?? { hold: 'inside' as const, forwards: [] }
+      const opened = 'open' in change
+        ? { id: `fw${servers.forwards.length + 1}`, port: change.open.port, hostPort: change.open.to === 'browser' ? 51234 : change.open.to, browser: change.open.to === 'browser', revision: expectedRevision }
+        : undefined
+      const forwards = 'close' in change ? servers.forwards.filter((forward) => forward.id !== change.close) : [...servers.forwards, opened!]
+      fake.sandboxes[botId] = { ...before, servers: { ...servers, forwards } }
+      if (askId !== undefined) {
+        const row = (fake.chats[botId] ?? []).find((entry) => entry.ask?.askId === askId)
+        if (row?.ask) {
+          const next = { ...row, ask: { ...row.ask, status: 'allowed' as const } }
+          fake.chats[botId] = fake.chats[botId]!.map((entry) => (entry.id === row.id ? next : entry))
+          fake.emit.message(botId, next)
+        }
+      }
+      return { ...structuredClone(fake.sandboxes[botId]!), ...(opened ? { opened } : {}) }
+    })),
+    sandboxInstall: vi.fn((botId, entry?: string) => record('sandboxInstall', entry !== undefined ? [botId, entry] : [botId], () => (fake.installCommand ? { command: fake.installCommand } : {}))),
+    fileAccess: vi.fn((botId) => record('fileAccess', [botId], () => structuredClone(fileAccessOf(botId)))),
+    // A change as the bot's computer keeps it (only its revision: a test sets the rows it wants next). With an ask's id,
+    // that ask's card is answered and its message published again, as the service does.
+    setFileAccess: vi.fn((botId, change, expectedRevision, askId?: string) => record('setFileAccess', askId !== undefined ? [botId, change, expectedRevision, askId] : [botId, change, expectedRevision], () => {
+      const before = fileAccessOf(botId)
+      if (expectedRevision !== before.setting.revision) throw Object.assign(new Error('File access changed on another device. Look again, then choose.'), { code: 'stale' })
+      fake.fileAccess[botId] = { ...before, setting: { ...before.setting, revision: before.setting.revision + 1 } }
+      if (askId !== undefined) {
+        const row = (fake.chats[botId] ?? []).find((entry) => entry.ask?.askId === askId)
+        if (row?.ask) {
+          const next = { ...row, ask: { ...row.ask, status: 'allowed' as const } }
+          fake.chats[botId] = fake.chats[botId]!.map((entry) => (entry.id === row.id ? next : entry))
+          fake.emit.message(botId, next)
+        }
+      }
+      return structuredClone(fake.fileAccess[botId]!)
+    })),
+    // A kept background command let through: no longer kept; Keep allowing saves what the card stated first.
+    sandboxLaunch: vi.fn((botId, launchId, answer, expectedRevision) => record('sandboxLaunch', [botId, launchId, answer, expectedRevision], () => {
+      const before = sandboxOf(botId)
+      if (!before.launches?.includes(launchId)) throw Object.assign(new Error('This command is no longer waiting.'), { code: 'launch_gone' })
+      const { launches: _kept, ...rest } = before
+      const allowance = { id: `sa-${launchId}`, access: 'outside' as const, reason: 'unsupported_os' as const, at: '2026-12-01T00:00:00.000Z' }
+      const after: BotSandboxView = answer === 'keep_allowing' ? { ...rest, setting: { ...rest.setting, allowances: [...rest.setting.allowances ?? [], allowance], revision: rest.setting.revision + 1 } } : rest
+      fake.sandboxes[botId] = after
+      return structuredClone(after)
+    })),
+    setSystemInstructions: vi.fn((botId, text) => record('setSystemInstructions', [botId, text], () => {
+      if (text === null || text === FAKE_MOUSSE_TEXT) delete fake.systemText[botId]
+      else fake.systemText[botId] = text
+      const { systemEdited: _edited, ...rest } = find(botId)
+      const next = put(botId in fake.systemText ? { ...rest, systemEdited: true } : rest)
+      if (fake.details[botId]) fake.details[botId] = { ...fake.details[botId]!, summary: next }
+      return systemOf(botId)
     }))
   }
+  // A bot without one answers as a service from before the sandbox switch.
+  const sandboxOf = (botId: string): BotSandboxView => {
+    const view = fake.sandboxes[botId]
+    if (!view) throw Object.assign(new Error('Unknown method'), { code: 'method_not_found' })
+    return view
+  }
+  const fileAccessOf = (botId: string): BotFileAccessView => {
+    const view = fake.fileAccess[botId]
+    if (!view) throw Object.assign(new Error('Unknown method'), { code: 'method_not_found' })
+    return view
+  }
+  const systemOf = (botId: string) => ({ text: fake.systemText[botId] ?? FAKE_MOUSSE_TEXT, edited: botId in fake.systemText, behind: false, maxBytes: 40_000 })
   return fake
 }
+
+/** Mousse's text of a bot's chat turns in the fake service. */
+export const FAKE_MOUSSE_TEXT = 'You are a personal bot in Mousse.\n\nHow you talk\n- Answer first.'
 
 /**
  * A preload stand-in: the bot events come from `fake`, `overrides` replace whole groups or single

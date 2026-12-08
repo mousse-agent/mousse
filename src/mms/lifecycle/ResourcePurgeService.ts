@@ -6,6 +6,9 @@ import { access, lstat, readdir, readFile } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import type { LifecyclePurgeItem, LifecyclePurgePreview, TaskLifecycleRecord, TrashRetentionPolicy } from '../../shared/resourceLifecycle'
 import { atomicWriteJsonSync } from '../data/AtomicFs'
+import { LEGACY_DATA_FILES } from '../data/legacyThreadData'
+import { THREAD_DB_FILE } from '../data/threadDb/threadDbEngine'
+import { pathsEqual } from '../profiles/pathSafety'
 import { acquireRepositoryLease } from '../git/RepositoryLease'
 import { repositoryKeyOf, resolveRepositoryIdentityAsync } from '../git/RepositoryIdentity'
 import { canonicalPathAsync, comparablePath, gitCommonDirAsync } from './canonicalPath'
@@ -20,13 +23,16 @@ import { READ_ONLY_GIT_ENV } from '../git/readOnlyGit'
 import { branchReflogIdentity } from '../git/branchReflogIdentity'
 import { assertFrozenEntryUnchanged, lockedText, proveFrozenContentEntryAsync, walkOwnedContentAsync } from './verifiedDelete'
 import { isOwnerLive, PROCESS_INSTANCE_ID } from '../queue/processLiveness'
+import { QUEUE_IMAGES_DIR } from '../queue/queueImageFiles'
+import { ANSWER_IMAGES_FOLDER } from '../orchestrator/questionAttachments'
+import { AgentEpisodeStore } from '../agents/AgentEpisodeStore'
 import { claimOverlapsPath, getExternalResourceClaims, getExternalResourceClaimsFromFacts, repositoryTargetAsync, unverifiedOwnerOver, type ClaimTarget } from './LifecycleClaims'
 import { withFileLock } from '../scheduled/fileLock'
 import { isAgentBranchName, isMousseOwnedRef } from '../../shared/mousseBranches'
 import { ThreadJournal } from '../data/ThreadJournal'
 import { BRANCH_RECORD_OPERATIONS, threadBranchRecord, type ThreadBranchRecord } from '../workspace/threadBranchRecords'
 import { forkCheckpointRef, readForkCheckpointPin } from '../workspace/forkCheckpointPin'
-import { isKeptFilesItem, keptOnDelete, unverifiedHolds } from '../../shared/resourceLifecycle'
+import { currentLifecycleOperation, isKeptFilesItem, keptOnDelete, unverifiedHolds } from '../../shared/resourceLifecycle'
 import { isOwnedSnapshotStore, withOwnedBranches } from '../git/gitPolicy'
 import { threadStoreKeptFilesAsync } from '../actions/SnapshotRefReleaseService'
 import { cancelPreparedReceiptRefReleases, checkPreparedReceiptRefReleases } from '../actions/ReceiptRefReleaseService'
@@ -36,8 +42,24 @@ import { inBackgroundGitLane } from '../git/gitSpawn'
 const digest = (value: unknown): string => createHash('sha256').update(JSON.stringify(value)).digest('hex')
 const within = (root: string, path: string): boolean => { const rel = relative(resolve(root), resolve(path)); return !isAbsolute(rel) && rel !== '..' && !rel.startsWith(`..${process.platform === 'win32' ? '\\' : '/'}`) }
 const active = new Set<string>()
+
+// These names belong to the message and attachment stores within one thread's managed directory.
+const CHAT_STORE_ENTRIES = new Set<string>([
+  ...LEGACY_DATA_FILES, THREAD_DB_FILE, THREAD_DB_FILE + '-wal', THREAD_DB_FILE + '-shm', THREAD_DB_FILE + '-journal',
+  'thread-db-exported.json', 'thread-db-import-error.json', 'generations', 'legacy-json', 'blobs',
+  'conversation-contexts', 'agent-contexts', ANSWER_IMAGES_FOLDER, 'queue.json', QUEUE_IMAGES_DIR, 'lifecycle-cancelled-queue.json'
+])
+// The DB publisher can leave two names for the same inode after an interrupted import.
+const CHAT_WALK_OPTIONS = { otherLinks: true, limits: { fileBytes: Number.MAX_SAFE_INTEGER, bytes: Number.MAX_SAFE_INTEGER } }
+const isChatStoreEntry = (name: string): boolean => CHAT_STORE_ENTRIES.has(name)
+  || /^thread\.db\.(?:import-\d+-[\da-f-]{36}(?:\.stage|-wal|-shm|-journal)?|exported-[\dTZ.-]+(?:-wal|-shm|-journal)?)$/i.test(name)
+
 /** Whether `path` is there, as `existsSync` answers; a checkout is read without blocking the daemon. */
 const present = (path: string): Promise<boolean> => access(path).then(() => true, () => false)
+const statIfPresent = (path: string): Promise<Stats | undefined> => lstat(path).catch((error: NodeJS.ErrnoException) => {
+  if (error.code !== 'ENOENT') throw error
+  return undefined
+})
 
 /** Mousse's refs outside `refs/heads/` are named by ids, so the same name is the same ref whatever repository a record gives. */
 const idNamed = (identity: string): boolean => identity.startsWith('refs/') && !identity.startsWith('refs/heads/')
@@ -171,7 +193,7 @@ async function registrationOf(commonDir: string, worktree: string): Promise<Work
  * A purge's input. `keepWork` leaves the thread's worktrees (with their branches and uncommitted files) and its Git refs
  * where they are (`keptOnDelete`): a delete removes only the thread. It never applies to an expiry.
  */
-export interface PurgeInput { taskId: string; operationId: string; expectedGeneration?: number; previewDigest?: string; discard?: boolean; human?: boolean; authorization?: 'expiry'; keepWork?: boolean }
+export interface PurgeInput { taskId: string; operationId: string; expectedGeneration?: number; previewDigest?: string; discard?: boolean; human?: boolean; authorization?: 'expiry'; keepWork?: boolean; chatOnly?: true }
 
 /**
  * Turns a delete's purge ledger into one that keeps the work: its worktree and ref items not yet removed stay, and so do
@@ -194,7 +216,7 @@ export class ResourcePurgeService {
   private timer?: ReturnType<typeof setInterval>
   private sweepPromise?: Promise<TrashSweepOutcome[]>
   private stopping = false
-  constructor(readonly store: ResourceLifecycleStore, private readonly hooks: { /** `keepWork`: the purge keeps the worktrees and Git refs (`ResourceLifecycleHooks.assertCanTrash`). */ assertIdle(taskId: string, options?: { keepWork?: boolean }): void; projectPurged(record: TaskLifecycleRecord): void | Promise<void>; onBoundary?(record: TaskLifecycleRecord): void | Promise<void>; /** Every pass, the first and each resumed one, before any item is removed; a failure stops the pass. */ beforeRemoval?(record: TaskLifecycleRecord): void | Promise<void>; configurationChanged?(): void; /** Stops background disk measurement until the returned function is called, so no handle of it is open in what is about to be removed. */ quiesceDisk?(): Promise<() => void>; /** The trashed thread's own expiry has passed (`Thread.expiresAt`): the authority an expiry purge needs. */ expired?(record: TaskLifecycleRecord): boolean }) { this.retirement = new WorktreeRetirementService(store) }
+  constructor(readonly store: ResourceLifecycleStore, private readonly hooks: { /** `keepWork`: the purge keeps the worktrees and Git refs (`ResourceLifecycleHooks.assertCanTrash`). */ assertIdle(taskId: string, options?: { keepWork?: boolean }): void; projectPurged(record: TaskLifecycleRecord): void | Promise<void>; onBoundary?(record: TaskLifecycleRecord): void | Promise<void>; /** Every pass, the first and each resumed one, before any item is removed; a failure stops the pass. */ beforeRemoval?(record: TaskLifecycleRecord): void | Promise<void>; configurationChanged?(): void; /** Stops background disk measurement until the returned function is called, so no handle of it is open in what is about to be removed. */ quiesceDisk?(): Promise<() => void>; quiesceThreadStorage?(location: string): void; /** The trashed thread's own expiry has passed (`Thread.expiresAt`): the authority an expiry purge needs. */ expired?(record: TaskLifecycleRecord): boolean }) { this.retirement = new WorktreeRetirementService(store) }
 
   policy(): TrashRetentionPolicy {
     const path = join(this.store.root, 'trash-policy.json')
@@ -227,7 +249,7 @@ export class ResourcePurgeService {
   async stop(): Promise<void> { this.stopping = true; if (this.timer) clearInterval(this.timer); this.timer = undefined; await this.sweepPromise?.catch(() => undefined) }
   /** Trashed root threads whose retention has passed, in the order a sweep visits them. */
   private overdue(now: number, graceDays: number): TaskLifecycleRecord[] {
-    return this.store.list().filter((record) => record.state === 'trashed' && !record.parentTaskId && now - Date.parse(record.trashedAt ?? record.operations.filter((operation) => operation.kind === 'trash' && operation.phase === 'completed').at(-1)?.completedAt ?? record.createdAt) >= graceDays * 86_400_000).sort((a, b) => a.taskId.localeCompare(b.taskId))
+    return this.store.list().filter((record) => record.state === 'trashed' && !record.chatDelete && !record.parentTaskId && now - Date.parse(record.trashedAt ?? record.operations.filter((operation) => operation.kind === 'trash' && operation.phase === 'completed').at(-1)?.completedAt ?? record.createdAt) >= graceDays * 86_400_000).sort((a, b) => a.taskId.localeCompare(b.taskId))
   }
   /**
    * Ids past retention now. A manual run snapshots this once. Empty while automatic emptying is
@@ -318,8 +340,8 @@ export class ResourcePurgeService {
   private async retireTrashedQuiet(taskId: string, options: RetireTrashedOptions): Promise<void> {
     await this.withOwnership(taskId, async () => {
       const record = this.store.require(taskId), token = record.cleanupOwner!.token
-      if (record.state !== 'trashed') return
-      const preview = await this.previewOwned(taskId)
+      if (record.state !== 'trashed' && !record.conversationDeleted) return
+      const preview = await this.previewOwned(taskId, false, false, record.conversationDeleted === true)
       const retained = [...preview.blockers]
       // Checkouts another thread's unverifiable records may name are not items; the thread's other checkouts still retire.
       const holds = new Set(unverifiedHolds(preview))
@@ -450,8 +472,8 @@ export class ResourcePurgeService {
    * and its Git refs where they are. Only the thread's own data, scratch folders and scheduled rows are items.
    * A prepared Undo release still needs its repository to clear the reservation before the journal can be removed.
    */
-  async preview(taskId: string, options: { keepWork?: boolean } = {}): Promise<LifecyclePurgePreview> {
-    return this.withOwnership(taskId, () => this.previewOwned(taskId, false, options.keepWork === true))
+  async preview(taskId: string, options: { keepWork?: boolean; chatOnly?: true } = {}): Promise<LifecyclePurgePreview> {
+    return this.withOwnership(taskId, () => this.previewOwned(taskId, false, options.keepWork === true, false, options.chatOnly))
   }
   private async withOwnership<T>(taskId: string, fn: () => Promise<T>): Promise<T> {
     const token = randomUUID()
@@ -476,22 +498,25 @@ export class ResourcePurgeService {
   async previewReadOnly(taskId: string): Promise<LifecyclePurgePreview> {
     return this.previewOwned(taskId, true)
   }
-  private async previewOwned(taskId: string, readOnly = false, keepWork = false): Promise<LifecyclePurgePreview> {
+  private async previewOwned(taskId: string, readOnly = false, keepWork = false, retireDeletedCheckout = false, chatOnly = false): Promise<LifecyclePurgePreview> {
     const record = this.store.require(taskId)
     const reservation = record.cleanupOwner?.token ?? ''
     if (!readOnly && !reservation) throw new Error('Cleanup reservation is missing')
     const worktreeLists = new WorktreeListPass()
-    if (record.state === 'purge-started' || record.state === 'purged') {
+    if (!retireDeletedCheckout && (record.state === 'purge-started' || record.state === 'purged')) {
       if (!record.purge) throw new Error('Purge state has no external recovery ledger')
       return record.purge
     }
-    if (record.state !== 'trashed') throw new Error('Only a trashed task can be permanently deleted')
+    if (record.state !== 'trashed' && !(retireDeletedCheckout && record.state === 'purged' && record.conversationDeleted))
+      throw new Error('Only a trashed task can be permanently deleted')
     // A dry run does not hydrate runtimes; the caller asks the cheap idle lookup instead.
-    if (!readOnly) this.hooks.assertIdle(taskId, { keepWork })
+    const conversationOnly = !retireDeletedCheckout && (chatOnly || currentLifecycleOperation(record)?.chatOnly === true)
+    if (!readOnly) this.hooks.assertIdle(taskId, { keepWork: keepWork || conversationOnly })
+    if (conversationOnly) return this.previewChatData(record)
     const tasks = this.owned(taskId), ownedIds = new Set(tasks.map((task) => task.taskId))
     // The mode is signed with the rest: a preview that keeps the work authorizes only a purge that keeps it.
     const preview: LifecyclePurgePreview = { schemaVersion: 1, taskId, generation: record.generation, digest: '', items: [], ownedTaskIds: [...ownedIds].sort(), blockers: [], retained: [], exclusiveBytes: 0, ...(keepWork ? { keepWork: true as const } : {}) }
-    for (const task of tasks) {
+    for (const task of retireDeletedCheckout ? [] : tasks) {
       try { await checkPreparedReceiptRefReleases(task.location) }
       catch (error) { preview.blockers.push((error as Error).message) }
     }
@@ -740,6 +765,75 @@ export class ResourcePurgeService {
     return this.sign(preview)
   }
 
+  private assertChatDirectory(record: TaskLifecycleRecord): void {
+    const parts = relative(join(this.store.profileHome, 'thread-data'), record.originalLocation).split(/[\\/]/)
+    const matchesLayout = (parts[0] === 'standalone' && parts.length === 2 || parts[0] === 'repositories' && parts.length === 3)
+      && parts.at(-1) === record.taskId
+    // Both lifecycle moves and adopted legacy trash are registered under this owned container.
+    const ownedLocation = pathsEqual(record.location, record.originalLocation)
+      || pathsEqual(dirname(record.location), join(this.store.profileHome, 'trash', 'threads'))
+    if (!matchesLayout || !ownedLocation || this.store.findByLocation(record.location)?.taskId !== record.taskId)
+      throw knownAppError({ code: 'thread_delete_blocked', message: 'Cannot verify this thread’s conversation directory.' }, { category: 'conflict', retryable: false })
+    this.store.assertTaskIdentity(record.location, record.taskId)
+  }
+
+  /** Retain the metadata used to identify work while removing the chat text it carried. */
+  private conversationMetadataUpdates(location: string): Array<{ path: string; value: unknown }> {
+    const updates: Array<{ path: string; value: unknown }> = []
+    const metaPath = join(location, 'meta.json')
+    assertLifecyclePath(location, metaPath)
+    const meta = JSON.parse(readFileSync(metaPath, 'utf8')) as { lastReply?: string }
+    if (Object.hasOwn(meta, 'lastReply')) {
+      delete meta.lastReply
+      updates.push({ path: metaPath, value: meta })
+    }
+    const episodes = new AgentEpisodeStore(location)
+    assertLifecyclePath(location, episodes.path)
+    const state = episodes.read()
+    let changed = false
+    for (const episode of state.episodes) {
+      if (!episode.task && episode.result?.reason === undefined) continue
+      episode.task = ''
+      if (episode.result) delete episode.result.reason
+      changed = true
+    }
+    if (changed) updates.push({ path: episodes.path, value: state })
+    return updates
+  }
+
+  private async previewChatData(root: TaskLifecycleRecord): Promise<LifecyclePurgePreview> {
+    const tasks = this.owned(root.taskId)
+    const preview: LifecyclePurgePreview = {
+      schemaVersion: 1, taskId: root.taskId, generation: root.generation, digest: '',
+      items: [], ownedTaskIds: tasks.map((task) => task.taskId).sort(), blockers: [], retained: [],
+      exclusiveBytes: 0, keepWork: true, chatOnly: true
+    }
+    for (const task of tasks) {
+      this.assertChatDirectory(task)
+      this.conversationMetadataUpdates(task.location)
+      this.hooks.quiesceThreadStorage?.(task.location)
+      for (const name of (await readdir(task.location)).sort().filter(isChatStoreEntry)) {
+        const identity = join(task.location, name)
+        assertLifecyclePath(task.location, identity)
+        const stat = await statIfPresent(identity)
+        if (!stat) continue
+        const content = await walkOwnedContentAsync(identity, false, CHAT_WALK_OPTIONS).catch(async (error: NodeJS.ErrnoException) => {
+          if (error.code === 'ENOENT' && !await statIfPresent(identity)) return undefined
+          throw error
+        })
+        if (!content) continue
+        if (content.some((entry) => entry.path.split(/[\\/]/).some((part) => part.toLowerCase() === '.git')))
+          throw knownAppError({ code: 'thread_delete_blocked', message: 'A conversation data folder contains a Git repository.' }, { category: 'conflict', retryable: false })
+        preview.items.push({
+          id: digest(['chat-data', task.taskId, name]), kind: 'path', identity, ownerTaskId: task.taskId,
+          content, rootIdentity: { dev: stat.dev, ino: stat.ino, birthtimeMs: stat.birthtimeMs }, status: 'pending'
+        })
+        preview.exclusiveBytes += content.reduce((sum, entry) => sum + entry.bytes, 0)
+      }
+    }
+    return this.sign(preview)
+  }
+
   /** What an unverified thread's scope is matched against for `item` (`unverifiedOwnerOver`). */
   private async claimTarget(item: LifecyclePurgeItem, path = item.identity): Promise<ClaimTarget> {
     const repository = await repositoryTargetAsync(item.kind === 'ref' || item.kind === 'worktree' ? item.commonDir : undefined)
@@ -846,12 +940,16 @@ export class ResourcePurgeService {
       if (record.state !== 'purge-started') {
         const expiry = input.authorization === 'expiry'
         // An expiry takes the worktree; every other delete keeps it when asked.
-        const keepWork = input.keepWork === true && !expiry
-        this.hooks.assertIdle(input.taskId, { keepWork })
-        const preview = await this.previewOwned(input.taskId, false, keepWork)
+        if (input.chatOnly && !input.human) throw new Error('A conversation purge requires confirmation.')
+        const chatOnly = input.chatOnly === true || currentLifecycleOperation(record)?.chatOnly === true
+        if (chatOnly && expiry) throw new Error('A confirmed chat deletion keeps its work.')
+        const keepWork = chatOnly || (input.keepWork === true && !expiry)
+        const preview = await this.previewOwned(input.taskId, false, keepWork, false, chatOnly)
         if (preview.blockers.length) throw new Error(preview.blockers.join('; '))
         // A preview made in the other mode (keeping the work, or not) has another digest, and is refused here too.
-        if (preview.digest !== input.previewDigest || input.expectedGeneration !== preview.generation) throw purgeErrors.create('resource_purge_preview_stale')
+        const requiresPreviewDigest = !chatOnly || input.previewDigest !== undefined
+        if ((requiresPreviewDigest && preview.digest !== input.previewDigest) || input.expectedGeneration !== preview.generation)
+          throw purgeErrors.create('resource_purge_preview_stale')
         if (expiry && this.hooks.expired?.(record) !== true) throw purgeErrors.create('resource_purge_not_expired')
         const discardAuthorized = Boolean(input.human && input.discard) || expiry
         if (preview.items.some((item) => item.discardRequired) && !discardAuthorized) throw purgeErrors.create('resource_purge_discard_required')
@@ -861,7 +959,8 @@ export class ResourcePurgeService {
           ? preview.items.map((item) => (item.kind === 'ref' && item.identity.startsWith('refs/heads/') ? { ...item, status: 'retained' as const } : item))
           : preview.items
         // The journals still exist and Restore is still available if a repository cannot settle its reservation.
-        for (const id of preview.ownedTaskIds) await cancelPreparedReceiptRefReleases(this.store.require(id).location)
+        // Chat deletion keeps the journals that recovery needs for outstanding Undo releases.
+        if (!chatOnly) for (const id of preview.ownedTaskIds) await cancelPreparedReceiptRefReleases(this.store.require(id).location)
         this.store.enableCleanupWriter()
         record = this.store.update(input.taskId, (current) => {
           if (current.state !== 'trashed' || current.generation !== preview.generation) throw new Error('Task changed before purge boundary')
@@ -875,6 +974,7 @@ export class ResourcePurgeService {
         record = this.store.update(input.taskId, (current) => { keepPendingWork(current) })
       }
       if (!record.purge) throw new Error('Purge recovery ledger is absent')
+      const chatOnly = record.purge.chatOnly === true || currentLifecycleOperation(record)?.chatOnly === true
       // Older, interrupted purges may still have prepared reservations to settle.
       if (!record.purge.receiptReleasesSettled) {
         for (const id of record.purge.ownedTaskIds) await cancelPreparedReceiptRefReleases(this.store.require(id).location)
@@ -894,6 +994,25 @@ export class ResourcePurgeService {
         // Older ledgers cannot establish which incarnation of a thread's branch the preview reviewed.
         if (item.kind === 'ref' && item.identity.startsWith('refs/heads/') && !item.branchProvenance && !isAgentBranchName(item.identity.slice('refs/heads/'.length))) {
           retain('The purge recorded no proof of branch ownership; the branch stays')
+          continue
+        }
+        if (chatOnly) {
+          const owner = this.store.require(item.ownerTaskId)
+          this.assertChatDirectory(owner)
+          if (item.kind !== 'path' || !pathsEqual(dirname(item.identity), owner.location) || !isChatStoreEntry(basename(item.identity)))
+            throw new Error('Chat deletion can only remove its conversation files.')
+          this.hooks.quiesceThreadStorage?.(owner.location)
+          if (await statIfPresent(item.identity)) {
+            const generation = record.generation
+            const assertOwned = () => this.assertReservation(input.taskId, reservation, generation)
+            await this.removeFrozen(item.identity, item.content!, this.store.profileHome, item.rootIdentity, 'Conversation data changed during deletion', false, async () => assertOwned, CHAT_WALK_OPTIONS)
+          }
+          record = this.store.update(input.taskId, (current) => {
+            current.purge!.items.find((entry) => entry.id === item.id)!.status = 'removed'
+            delete current.purge!.error
+            delete current.blockedReason
+          })
+          await this.hooks.onBoundary?.(record)
           continue
         }
         // Peer source records are re-read at each step. Partial failure never weakens another owner's claim.
@@ -919,8 +1038,19 @@ export class ResourcePurgeService {
       }
       for (const taskId of record.purge!.ownedTaskIds) {
         const child = this.store.require(taskId)
+        if (chatOnly && child.state !== 'purged') {
+          this.assertChatDirectory(child)
+          this.store.withCleanupSettlement(input.taskId, () => {
+            this.assertReservation(input.taskId, reservation, record.generation)
+            for (const { path, value } of this.conversationMetadataUpdates(child.location)) atomicWriteJsonSync(path, value)
+          })
+        }
         await this.hooks.projectPurged(child)
-        if (taskId !== input.taskId) this.store.update(taskId, (current) => { current.state = 'purged'; current.generation++ })
+        if (taskId !== input.taskId) this.store.update(taskId, (current) => {
+          if (current.state === 'purged') return
+          current.state = 'purged'; current.generation++
+          if (chatOnly) current.conversationDeleted = true
+        })
       }
       for (const child of this.store.list().filter((child) => child.parentTaskId && record.purge!.ownedTaskIds.includes(child.parentTaskId) && !record.purge!.ownedTaskIds.includes(child.taskId))) {
         // One already deleted for good on its own holds nothing left to keep.
@@ -928,7 +1058,11 @@ export class ResourcePurgeService {
         if (child.state !== 'trashed') throw new Error('Independent descendant is not safely retained in trash')
         this.store.update(child.taskId, (current) => { current.formerParentTaskId = current.parentTaskId; delete current.parentTaskId; current.generation++ })
       }
-      return this.store.update(input.taskId, (current) => { current.state = 'purged'; current.purge!.completedAt = new Date().toISOString(); delete current.blockedReason; delete current.purge!.error })
+      return this.store.update(input.taskId, (current) => {
+        current.state = 'purged'; current.purge!.completedAt = new Date().toISOString()
+        if (chatOnly) current.conversationDeleted = true
+        delete current.blockedReason; delete current.purge!.error
+      })
     } catch (error) {
       const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined
       const descriptor = code === 'EPERM' || code === 'EACCES' || code === 'EBUSY'
@@ -1225,12 +1359,12 @@ export class ResourcePurgeService {
    * write since its bytes were checked refuses it and nothing unreviewed is unlinked. Never follows a link or removes an
    * unreviewed subtree. `rootIdentity`, when given, is checked before every removal too. The entries are under the Mousse home.
    */
-  private async removeFrozen(root: string, content: NonNullable<LifecyclePurgeItem['content']>, owner: string, frozenRoot: LifecyclePurgeItem['rootIdentity'], changed: string | ((paths: string[]) => Error), skipRootGit = false, prepareRemoval?: () => Promise<() => void>): Promise<void> {
+  private async removeFrozen(root: string, content: NonNullable<LifecyclePurgeItem['content']>, owner: string, frozenRoot: LifecyclePurgeItem['rootIdentity'], changed: string | ((paths: string[]) => Error), skipRootGit = false, prepareRemoval?: () => Promise<() => void>, walkOptions?: Parameters<typeof walkOwnedContentAsync>[2]): Promise<void> {
     if (frozenRoot) {
       await assertLifecyclePathAsync(owner, root)
       if (rootIdentity(await lstat(root)) !== digest(frozenRoot)) throw new Error('Owned resource root was replaced')
     }
-    const current = await walkOwnedContentAsync(root, skipRootGit)
+    const current = await walkOwnedContentAsync(root, skipRootGit, walkOptions)
     const expected = new Map(content.map((entry) => [entry.path, digest(entry)]))
     const differ = current.filter((entry) => expected.get(entry.path) !== digest(entry))
     if (differ.length) {
@@ -1243,7 +1377,7 @@ export class ResourcePurgeService {
       if (skipRootGit && !entry.path) continue
       const path = join(root, entry.path)
       await assertLifecyclePathAsync(owner, dirname(path))
-      const proof = await proveFrozenContentEntryAsync(root, entry)
+      const proof = await proveFrozenContentEntryAsync(root, entry, { otherLinks: walkOptions?.otherLinks })
       const beforeEach = prepareRemoval && await prepareRemoval()
       // From here to the removal nothing is awaited.
       beforeEach?.()

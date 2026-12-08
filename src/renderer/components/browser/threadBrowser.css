@@ -9,3 +9,8 @@
 .browser-panel:has(> .thread-browser-layer) { position: relative; }
 .thread-browser-layer { position: absolute; inset: 0; z-index: 6; display: flex; background: var(--bg-primary); }
 .thread-browser-layer > .watched-browser-pane { border-left: 0; }
+
+/* The agent's browser previewed over the transcript: the area between the chat's top and its composer, which takes no
+   clicks itself, so the transcript under it scrolls and selects as before. */
+.thread-browser-preview-area { position: absolute; top: 0; left: 0; right: 0; z-index: 3; pointer-events: none; }
+.thread-browser-preview-area > * { pointer-events: auto; }

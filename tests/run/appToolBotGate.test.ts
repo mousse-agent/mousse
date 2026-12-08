@@ -12,6 +12,7 @@ import { botTurnOffers } from '../../src/shared/bots/personal/walls'
 import { refused } from '../../src/mms/run/mcp/appTools/refusal'
 import { appToolRegistry, appTurn, fakeAppToolHost } from './appToolsFixture'
 import { delegationFixture, type DelegationFixture } from './delegationFixture'
+import { NO_FILE_SCOPE } from '../../src/mms/bots/files/BotFileAccess'
 
 let fx: DelegationFixture | undefined
 afterEach(() => {
@@ -19,7 +20,7 @@ afterEach(() => {
   fx = undefined
 })
 
-const bot = (appTools: string[]) => createBotAuthority({
+const bot = (appTools: string[]) => createBotAuthority({ files: NO_FILE_SCOPE,
   activationId: 'act-1',
   role: 'activation',
   permissions: { tools: [], appTools, mcp: [], skills: [], workspace: null },
@@ -35,16 +36,34 @@ describe('app tools under a bot’s authority (MCP)', () => {
     const run = await fx.runningRun('thread-a')
     const fake = fakeAppToolHost()
     const { registry, turns, request } = appToolRegistry(fx.engine, fake.host)
-    turns.register(appTurn({ threadId: 'thread-a', runId: run.runId, bot: bot(['create_task']) }))
+    turns.register(appTurn({ threadId: 'thread-a', runId: run.runId, bot: bot(['task_create']) }))
     const ctx = () => request({ threadId: 'thread-a', runId: run.runId })
-    expect(await registry.call('ask_user', { questions: [] }, ctx())).toEqual(refused('not_granted', 'This bot is not allowed to use ask_user.'))
-    expect(fake.host.askUser).not.toHaveBeenCalled()
-    expect((await registry.call('create_task', { description: 'fine' }, ctx())).isError).toBe(false)
+    // A call that names a thread is the thread tool's own, never one of the bot's (its subagents' `subagent_wait`).
+    const handler = vi.spyOn(registry.list().find((tool) => tool.name === 'thread_wait')!, 'handler')
+    expect(await registry.call('thread_wait', { threadId: 'thread-b' }, ctx())).toEqual(refused('not_granted', 'This bot is not allowed to use thread_wait.'))
+    expect(handler).not.toHaveBeenCalled()
+    expect((await registry.call('task_create', { description: 'fine' }, ctx())).isError).toBe(false)
+  })
+
+  it('each call that reaches its handler is one run of the bot\'s call (`callRuns`); a refused one is none', async () => {
+    fx = delegationFixture()
+    const run = await fx.runningRun('thread-a')
+    const fake = fakeAppToolHost()
+    const { registry, turns, request } = appToolRegistry(fx.engine, fake.host)
+    const callRuns = vi.fn()
+    turns.register(appTurn({ threadId: 'thread-a', runId: run.runId, bot: { ...bot(['task_create']), callRuns } }))
+    const ctx = () => request({ threadId: 'thread-a', runId: run.runId })
+    expect((await registry.call('thread_wait', { threadId: 'thread-b' }, ctx())).isError).toBe(true)
+    expect(callRuns).not.toHaveBeenCalled()
+    // The same call twice is two calls.
+    expect((await registry.call('task_create', { description: 'fine' }, ctx())).isError).toBe(false)
+    expect((await registry.call('task_create', { description: 'fine' }, ctx())).isError).toBe(false)
+    expect(callRuns).toHaveBeenCalledTimes(2)
   })
 
   it('a bot turn is told only its granted app tools are usable; a thread\'s turn every one', () => {
     const granted = bot([...BOT_DEFAULT_APP_TOOLS])
-    expect(botTurnOffers(granted, 'escalate')).toBe(true)
+    expect(botTurnOffers(granted, 'permission_ask')).toBe(true)
     expect(botTurnOffers(granted, 'memory_save')).toBe(true)
     expect(botTurnOffers(granted, 'delegate_task')).toBe(false)
     expect(botTurnOffers(granted, 'thread_read')).toBe(false)

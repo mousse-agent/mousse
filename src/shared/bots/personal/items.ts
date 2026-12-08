@@ -12,7 +12,7 @@ import { estimateTokens } from './memory'
  */
 
 /** The item tools: always on, never grantable, as the memory tools are. */
-export const BOT_ITEM_TOOLS = ['item_save', 'item_list'] as const
+export const BOT_ITEM_TOOLS = ['item_save', 'item_list', 'asks_save'] as const
 export type BotItemTool = (typeof BOT_ITEM_TOOLS)[number]
 
 /**
@@ -32,11 +32,14 @@ export const BOT_ITEM_CLOSED: ReadonlySet<BotItemState> = new Set(['done', 'drop
 
 /**
  * Who wrote the item last: the bot in a chat turn its owner started (`chat`), the bot in work or a turn it started
- * itself (`run`), Mousse from a hand-off (`mousse`), or a chat digest that found it open and unlisted (`digest`).
+ * itself (`run`), Mousse from a hand-off (`mousse`), a chat digest that found it open and unlisted (`digest`), or Mousse
+ * from a promise in the bot's own reply that no open item named (`promise`, `trackReplyPromises`).
  */
-export type BotItemBy = 'chat' | 'run' | 'mousse' | 'digest'
+export type BotItemBy = 'chat' | 'run' | 'mousse' | 'digest' | 'promise'
 
 export interface BotItem {
+  /** The saved owner ask for this item, if any. */
+  ownerAsk?: string
   /** How the bot names it: `i12`. Never reused. */
   id: string
   /** What was asked or promised, one line. */
@@ -113,7 +116,8 @@ export function itemThreads(item: Pick<BotItem, 'links'>): string[] {
 const BY_WORDS: Partial<Record<BotItemBy, string>> = {
   run: 'added in your unattended work',
   mousse: 'added by Mousse when you handed this to a thread: reword or drop it as needed',
-  digest: 'found open in a chat summary, not listed by you: ask your owner to confirm or drop it'
+  digest: 'found open in a chat summary, not listed by you: ask your owner to confirm or drop it',
+  promise: 'added by Mousse from your own reply, which said you would do it: reword it, merge it into the item it belongs to, or drop it'
 }
 
 export interface ItemLineInput {

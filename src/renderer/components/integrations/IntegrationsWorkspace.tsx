@@ -99,10 +99,7 @@ function ScopedWorkspace({ client, profileId, projectId, onTestSkill, policy, sk
     const exported = await client.exportSkill({ profileId, projectId, installationId: itemId(skill), format: 'zip' })
     downloadPackage(exported.fileName, exported.base64, exported.contentType)
   })
-  const archive = (skill: SkillDescriptor) => {
-    if (!window.confirm(`Archive ${skill.name}? It stops being available to agents.`)) return
-    void run(itemId(skill), () => client.archiveSkill({ profileId, projectId, installationId: itemId(skill) }))
-  }
+  const archive = (skill: SkillDescriptor) => void run(itemId(skill), () => client.archiveSkill({ profileId, projectId, installationId: itemId(skill) }))
   const remove = (server: McpServerConfig) => {
     if (!window.confirm(`Delete ${server.name}?`)) return
     void run(itemId(server), () => client.deleteMcp({ profileId, projectId, installationId: itemId(server) }))
@@ -143,6 +140,10 @@ function ScopedWorkspace({ client, profileId, projectId, onTestSkill, policy, sk
     {dialog?.kind === 'skill-create' ? <AddSkillDialog {...common} scope={scope} initialMode="create" /> : null}
     {selectedSkill ? <SkillEditorDialog key={itemId(selectedSkill)} {...common} skill={selectedSkill} onTestSkill={onTestSkill} skillModel={skillModel} /> : null}
     {dialog?.kind === 'mcp-create' || selectedMcp ? <McpConnectionDialog key={selectedMcp ? itemId(selectedMcp) : 'new'} {...common} scope={scope} server={selectedMcp}
+      onSaved={(added) => {
+        saved()
+        if (added) void mcpConnections.added({ ...added.server, installationId: added.installationId })
+      }}
       onConnectionChanged={() => { mcpConnections.reset(); void load(true) }} /> : null}
   </div>
 }

@@ -1,9 +1,13 @@
 import type { NetEngineDevice } from '../../../shared/netEngine/local'
 import type { RouteClass } from '../../../shared/netEngine/routes'
 import { parseRoute, relayText, routeClass, routeText } from '../../../shared/netEngine/routes'
+import { WAY_LABEL } from './ways'
 
-/** What a device's row offers (design §5.2): Access opens the preset control under it. */
-export type EngineRowAction = 'access' | 'address' | 'retry' | 'remove'
+/**
+ * What a device's row offers (design §5.2): Access opens the preset control under it; Check again dials a device cut
+ * off for its version at once.
+ */
+export type EngineRowAction = 'access' | 'address' | 'retry' | 'check' | 'remove'
 
 export interface EngineRowView {
   /** The state, one short line. */
@@ -82,10 +86,59 @@ export function unreachableDetail(device: NetEngineDevice, way: 'in' | 'out'): s
     : `This computer can't reach ${name}. Let Mousse through the firewall on ${name}, then Retry.`
 }
 
+/** The row of a device cut off for its version (pair-with-IP design §5). */
+export const NEEDS_UPDATE_LINE = 'Needs update'
+
+/** Which computer to update, in one line: the device (`there`) or this computer (`here`). */
+export const needsUpdateHint = (name: string, who: 'there' | 'here'): string =>
+  who === 'here' ? `Update Mousse here to use ${name}.` : `Update Mousse on ${name} to use it from here.`
+
+/** Why it is disabled, for the row's tooltip. */
+export const needsUpdateDetail = (name: string, who: 'there' | 'here'): string =>
+  who === 'here'
+    ? `${name} runs a newer Mousse that this one can't connect to. It stays disabled here until this computer is updated.`
+    : `${name} runs an older Mousse that can't connect to this one. It stays disabled here until it's updated.`
+
+/** The one notice the first time a device is found cut off. */
+export const needsUpdateNotice = (name: string, who: 'there' | 'here'): string =>
+  who === 'here'
+    ? `Update Mousse here to use ${name}. It stays disabled until then.`
+    : `${name} needs a Mousse update. It stays disabled here until it's updated.`
+
+/**
+ * A device cut off for its version is disabled: Remove, and Check again where this computer dials it (one that only
+ * uses this computer dials it itself once updated).
+ */
+const cutOffActions = (device: NetEngineDevice, side?: EngineSide): EngineRowAction[] =>
+  device.direction === 'in' || side === 'in' ? ['remove'] : ['check', 'remove']
+
 /** A device's row as Settings → Devices shows it (design §5.2, with the clock case of §8). */
 export function engineRow(device: NetEngineDevice): EngineRowView {
   const name = device.name
   if (device.state === 'removing') return { line: 'Removing…', actions: [] }
+  // Paired with this computer's old key: nothing on it works again until it is paired anew.
+  if (device.keyReplaced)
+    return {
+      line: 'Pair again',
+      detail: `This computer has a new network key, so ${name} can't connect with the old pairing. Remove it, then pair again.`,
+      warn: true,
+      actions: ['remove']
+    }
+  if (device.needsUpdate)
+    return {
+      line: NEEDS_UPDATE_LINE,
+      detail: needsUpdateDetail(name, device.needsUpdate.who),
+      warn: true,
+      actions: cutOffActions(device)
+    }
+  // A pasted link's pairing cut short, held: networking here can't send the id that was confirmed.
+  if (device.waitsForConfirmedLink)
+    return {
+      line: "Pairing didn't finish",
+      detail: 'Update networking here to finish pairing from its link. Or remove this, then scan its QR code.',
+      warn: true,
+      actions: ['remove']
+    }
   // A Send link it consented to that did not finish (design 1b §5.4).
   if (device.unfinished)
     return device.linkValid
@@ -184,6 +237,99 @@ export function engineRow(device: NetEngineDevice): EngineRowView {
   return { line: 'Connected', actions: ['access', 'address', 'remove'] }
 }
 
+/** One direction of a pairing: `out`, this computer uses it; `in`, it uses this computer. */
+export type EngineSide = 'out' | 'in'
+
+/**
+ * The directions a pairing works in: one way, or both. A pairing still being made counts as this computer using it,
+ * where it was started.
+ */
+export function engineSides(device: NetEngineDevice): EngineSide[] {
+  if (device.direction) return [device.direction]
+  if (device.state === 'finishing' || device.unfinished) return ['out']
+  return ['out', 'in']
+}
+
+/** Which way a pairing works, as the devices list says it: `both`, `out` (this computer uses it), `in` (it uses this one). */
+export type EngineDirection = 'both' | EngineSide
+
+export const directionOf = (sides: readonly EngineSide[]): EngineDirection =>
+  sides.includes('out') && sides.includes('in') ? 'both' : sides.includes('in') ? 'in' : 'out'
+
+/** The direction's words in the list, and its tooltip. */
+export const DIRECTION_WORDS: Readonly<Record<EngineDirection, { label: string; detail: string }>> = Object.freeze({
+  both: { label: 'Both ways', detail: 'You use it, and it uses this computer' },
+  out: { label: 'I use it', detail: 'This computer uses it; it can’t use this one' },
+  in: { label: 'Uses this computer', detail: 'It uses this computer; this one doesn’t use it' }
+})
+
+/**
+ * One direction's row: the pairing's own problem where it belongs to this direction, else that direction's state.
+ * Access belongs to `in`, routes and Retry to `out`; Remove on either ends only that direction.
+ */
+export function engineSideRow(device: NetEngineDevice, side: EngineSide): EngineRowView {
+  const whole = engineRow(device)
+  const name = device.name
+  // Paired with the old key, or cut off for its version: neither direction connects.
+  if (device.keyReplaced) return whole
+  if (device.needsUpdate && device.state !== 'removing') return { ...whole, actions: cutOffActions(device, side) }
+  // A problem of the other direction leaves this one working.
+  if (device.unreachable && device.unreachable !== side) return sideActions({ line: 'Connected', actions: [] }, side)
+  if (device.unreachable || device.state === 'removing' || device.state === 'finishing') return whole
+  if (side === 'out' && (device.unfinished || device.notAccepted || device.sshParked || device.certificateWindow))
+    return whole
+  if (side === 'in' && device.certificateWindow) return whole
+  // A level the helper has not applied to its grant yet: a narrower one may still list and remove this computer's
+  // devices there.
+  if (side === 'in' && device.accessPending)
+    return sideActions(
+      {
+        line: 'Access change not applied yet',
+        detail: "Networking hasn't taken the new level. Retrying.",
+        warn: true,
+        actions: []
+      },
+      side
+    )
+  if (device.state === 'connecting')
+    return sideActions(
+      device.direction
+        ? { line: 'Connecting…', actions: [] }
+        : { line: 'Connecting…', detail: `One direction to ${name} is up; the other is still connecting.`, actions: [] },
+      side
+    )
+  if (device.state === 'offline')
+    return sideActions(
+      side === 'out'
+        ? {
+            line: `Can't reach it · open Mousse on ${name}`,
+            detail: `Mousse is closed on ${name}, or it is on another network.`,
+            actions: []
+          }
+        : { line: 'Not connected now', detail: `It connects when Mousse is open on ${name}.`, actions: [] },
+      side
+    )
+  return sideActions(
+    {
+      line: 'Connected',
+      ...(device.source === 'ssh'
+        ? { detail: side === 'out' ? 'Added over SSH' : `Added over SSH from ${name}` }
+        : {}),
+      actions: []
+    },
+    side
+  )
+}
+
+function sideActions(view: EngineRowView, side: EngineSide): EngineRowView {
+  const live = view.line === 'Connected'
+  return {
+    ...view,
+    actions:
+      side === 'in' ? ['access', 'remove'] : live ? ['address', 'remove'] : ['address', 'retry', 'remove']
+  }
+}
+
 /**
  * How a device is connected, in plain words: the class of the route it is connected on (1b §7 `conn.up.route`),
  * "through relay host:port" on a relay (Phase 3), else "same network". The addresses go in the tooltip.
@@ -191,6 +337,60 @@ export function engineRow(device: NetEngineDevice): EngineRowView {
 export function engineWhere(device: NetEngineDevice): string {
   if (device.route === 'relay') return device.via ? `through relay ${device.via}` : 'through a relay'
   return device.route ? HOW[device.route] : HOW.lan
+}
+
+/**
+ * The way a device's live connection runs, by the name the way picker gives it, for "Connects over <way>, already
+ * in use." (as "Connects over Same Wi-Fi" reads when using a computer).
+ */
+export function engineWay(device: NetEngineDevice): string {
+  const route = device.route ?? 'lan'
+  if (route === 'relay') return device.via ? `relay ${device.via}` : WAY_LABEL.relay
+  return route === 'ssh' ? ROUTE_WORDS.ssh : WAY_LABEL[route]
+}
+
+/**
+ * The menu item for the missing direction of a pairing made one way, for the direction it holds: "Use <name> from
+ * here…" for a computer that uses this one (it asks), "Let <name> use this computer…" for one this computer uses
+ * (this owner decides). Disabled, with why, while it can't be done; absent where the pairing can't.
+ */
+export function otherWayItem(
+  device: NetEngineDevice,
+  side: EngineSide
+): { label: string; disabled?: boolean; title?: string; detail?: string } | undefined {
+  const other = device.other
+  if (!other || device.state === 'removing') return undefined
+  // Unavailable: the reason is the item's second line.
+  const blocked = (why: string) => ({ disabled: true, detail: why })
+  if (other.offer === 'ask' && side === 'in')
+    return {
+      label: `Use ${device.name} from here…`,
+      ...(other.blocked
+        ? blocked(other.blocked)
+        : other.asked === 'waiting'
+          ? blocked('Waiting for an answer.')
+          : { title: `Asks ${device.name} to let this computer in.` })
+    }
+  if (other.offer === 'let' && side === 'out')
+    return {
+      label: `Let ${device.name} use this computer…`,
+      ...(other.blocked ? blocked(other.blocked) : { title: 'You pick what it may do here.' })
+    }
+  return undefined
+}
+
+/** What a row says under it after this computer asked for the other direction. */
+export function askedLine(device: NetEngineDevice): { line: string; detail?: string; waiting?: boolean } | undefined {
+  switch (device.other?.asked) {
+    case 'waiting':
+      return { line: `Waiting for ${device.name} to allow this…`, waiting: true }
+    case 'declined':
+      return { line: `${device.name} said Not now`, detail: 'Nothing changed. You can ask again from its menu.' }
+    case 'expired':
+      return { line: `No answer from ${device.name}`, detail: 'The request expired. You can ask again from its menu.' }
+    default:
+      return undefined
+  }
 }
 
 /** Every address kept for a device, for the tooltip on how it is connected. */
@@ -265,7 +465,12 @@ const shown = (text: string): { address: string; full?: string } =>
  */
 export function deviceRoutes(device: NetEngineDevice): DeviceRoute[] {
   const routes: DeviceRoute[] = []
-  if (device.direction !== 'out' && device.source !== 'ssh')
+  // This computer looks for it on the same network whenever it dials it, one way or both, added over SSH or not.
+  // A same-network address it has already is that route: one row, not a second "Found automatically".
+  const lanListed = [...(device.addresses ?? []), ...(device.approvedAddresses ?? [])].some(
+    (address) => classOf(address) === 'lan'
+  )
+  if (device.direction !== 'in' && !lanListed)
     routes.push({ key: 'local', cls: 'lan', address: 'Found automatically', state: 'available' })
   for (const address of device.addresses ?? []) {
     routes.push({
@@ -276,6 +481,10 @@ export function deviceRoutes(device: NetEngineDevice): DeviceRoute[] {
       remove: { method: 'netEngine.address.remove', params: { node: device.node, address } }
     })
   }
+  // The pairing ticket's hints approved at Connect: dialled after the same network, not removable here.
+  for (const address of device.approvedAddresses ?? [])
+    if (!routes.some((route) => route.key === address))
+      routes.push({ key: address, cls: classOf(address) ?? 'public', ...shown(routeText(address)), state: 'available' })
   if (device.ssh || device.source === 'ssh')
     routes.push({ key: 'ssh', cls: 'ssh', ...(device.ssh ? shown(device.ssh) : {}), state: 'available' })
   for (const destination of device.relay?.allowed ?? [])

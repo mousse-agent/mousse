@@ -140,11 +140,12 @@ export function insecureFileKeyProblems(): readonly string[] {
 }
 
 /**
- * The address the helper listens on: every interface (`0.0.0.0`), or `MOUSSE_NET_ENGINE_HELPER_LISTEN_IP` (checks that run
- * every computer on one machine listen on `127.0.0.1`).
+ * The address the helper listens on before Settings → Reach saves its routes: loopback (`127.0.0.1`), so nothing faces
+ * the LAN, and no firewall asks, until LAN is turned on there; or `MOUSSE_NET_ENGINE_HELPER_LISTEN_IP` (checks).
+ * Saved routes decide from then on.
  */
 export function helperListenIp(env: NodeJS.ProcessEnv = process.env): string {
-  return env.MOUSSE_NET_ENGINE_HELPER_LISTEN_IP?.trim() || '0.0.0.0'
+  return env.MOUSSE_NET_ENGINE_HELPER_LISTEN_IP?.trim() || '127.0.0.1'
 }
 
 /** The helper's id for a profile: 32 hex digits (a profile's UUID without its dashes, else a digest of it). */
@@ -179,9 +180,46 @@ export function helperArgs(state: string, command: string[], insecureFileKey: bo
   return [...(insecureFileKey ? ['--insecure-file-key'] : []), '--state', state, ...command]
 }
 
-/** The arguments of `init` for a new endpoint, run for the app: it exits when its stdin closes (§1). */
-export function initArgs(state: string, profile: string, insecureFileKey: boolean): string[] {
-  return helperArgs(state, ['init', '--app', '--profile', profile], insecureFileKey)
+/**
+ * The arguments of `init` for a new endpoint, run for the app: it exits when its stdin closes (§1). `settingsFrom`:
+ * the endpoint folder set aside when this computer's key was lost, whose listener settings the new one keeps.
+ */
+export function initArgs(
+  state: string,
+  profile: string,
+  insecureFileKey: boolean,
+  settingsFrom?: string
+): string[] {
+  return helperArgs(
+    state,
+    ['init', '--app', '--profile', profile, ...(settingsFrom ? ['--settings-from', settingsFrom] : [])],
+    insecureFileKey
+  )
+}
+
+/**
+ * The helper's exit statuses the app acts on, as its app-protocol doc lists them (0, 2 and 3 are its others). The
+ * app decides on these numbers only; stderr is for people.
+ */
+export const HELPER_EXIT = {
+  /** The key (or relay seed) is gone for good: every place it could be said so. */
+  identityLost: 20,
+  /** The keystore is locked; nothing was decided. */
+  keystoreLocked: 21,
+  /** This build is not the signed one and can't read the signed build's key. */
+  keystoreOtherBuild: 22,
+  /** `init` could not store a new key. */
+  keystoreStoreFailed: 23
+} as const
+
+/** A helper command that ended unasked: what it said last on stderr, and its exit status. */
+export class HelperExited extends Error {
+  constructor(
+    message: string,
+    readonly code: number | null
+  ) {
+    super(message)
+  }
 }
 
 /**
@@ -190,15 +228,19 @@ export function initArgs(state: string, profile: string, insecureFileKey: boolea
  */
 export const INIT_STDIO = ['pipe', 'ignore', 'pipe'] as const
 
-/** Runs `init` for a new endpoint; rejects with what the helper said. */
+/**
+ * Runs `init` for a new endpoint; rejects with what the helper said and its exit status (`HelperExited`), or with
+ * `HelperNeedsGlibc` when it could not load.
+ */
 export function initEndpoint(
   binary: string,
   state: string,
   profile: string,
-  insecureFileKey: boolean
+  insecureFileKey: boolean,
+  settingsFrom?: string
 ): Promise<void> {
   return new Promise((resolvePromise, reject) => {
-    const child = spawn(binary, initArgs(state, profile, insecureFileKey), {
+    const child = spawn(binary, initArgs(state, profile, insecureFileKey, settingsFrom), {
       stdio: [...INIT_STDIO],
       env: helperEnv(),
       windowsHide: true
@@ -215,10 +257,35 @@ export function initEndpoint(
     })
     child.on('exit', (code) => {
       clearTimeout(timer)
+      const glibc = glibcNeeded(stderr)
       if (code === 0) resolvePromise()
-      else reject(new Error(lastLine(stderr) || `init exited ${code}`))
+      else reject(glibc ? new HelperNeedsGlibc(glibc) : new HelperExited(lastLine(stderr) || `init exited ${code}`, code))
     })
   })
+}
+
+/**
+ * The newest glibc a helper that could not load asked for, as `2.39`, from the Linux loader's own words on stderr
+ * ("version `GLIBC_2.39' not found"); undefined when it said nothing of the kind.
+ */
+export function glibcNeeded(stderr: string): string | undefined {
+  const older = (a: string, b: string) => {
+    const x = a.split('.').map(Number),
+      y = b.split('.').map(Number)
+    for (let i = 0; i < Math.max(x.length, y.length); i++) if ((x[i] ?? 0) !== (y[i] ?? 0)) return (x[i] ?? 0) < (y[i] ?? 0)
+    return false
+  }
+  let newest: string | undefined
+  for (const match of stderr.matchAll(/version [`']GLIBC_(\d+(?:\.\d+)+)' not found/g))
+    if (!newest || older(newest, match[1])) newest = match[1]
+  return newest
+}
+
+/** A helper the loader refused to start: this computer's glibc is older than the one it was built for. */
+export class HelperNeedsGlibc extends Error {
+  constructor(readonly version: string) {
+    super(`needs glibc ${version}`)
+  }
 }
 
 export function lastLine(text: string): string {
@@ -230,8 +297,9 @@ export function lastLine(text: string): string {
 }
 
 /**
- * Starts `serve --app` for `state` and wraps its stdin and stdout as the app channel's pipe. `port` fixes the port
- * it listens on from then on (without it, the port of its first start is kept).
+ * Starts `serve --app --front` for `state` and wraps its stdin and stdout as the app channel's pipe. `port` fixes the
+ * port it listens on from then on (without it, the port of its first start is kept). With `--front` the helper listens
+ * on loopback only and this service opens every LAN-facing socket and mDNS for it (`front.ts`), so the OS names Mousse.
  */
 export function launchHelper(
   binary: string,
@@ -246,6 +314,7 @@ export function launchHelper(
       [
         'serve',
         '--app',
+        '--front',
         '--listen-ip',
         helperListenIp(),
         ...(port === undefined ? [] : ['--port', String(port)])

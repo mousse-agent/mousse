@@ -23,6 +23,7 @@ import { botStarterManifest } from '../../src/shared/bots/personal/manifest'
 import { getDefaultSettings } from '../../src/shared/settings'
 import { appToolRegistry, appTurn, fakeAppToolHost } from '../run/appToolsFixture'
 import { delegationFixture, type DelegationFixture } from '../run/delegationFixture'
+import { NO_FILE_SCOPE } from '../../src/mms/bots/files/BotFileAccess'
 
 const SELF = 100
 const MINUTE = 60_000
@@ -191,7 +192,7 @@ describe('running_list', () => {
     const fake = fakeAppToolHost({ running: async (turn) => { seen.push(turn.threadId); return 'LIST-7781' } })
     const { registry: tools, turns, request } = appToolRegistry(fx.engine, fake.host)
     turns.register(appTurn({ threadId: 't1', runId: run.runId }))
-    expect(tools.listForThread('t1', 'default', run.runId).map((tool) => tool.name)).toContain('running_list')
+    expect(tools.listForThread('t1', run.runId).map((tool) => tool.name)).toContain('running_list')
     expect(await tools.call('running_list', {}, request({ threadId: 't1', runId: run.runId }))).toMatchObject({ text: 'LIST-7781' })
     const child = await fx.runningRun('t1-child')
     turns.register(appTurn({ threadId: 't1-child', runId: child.runId, subagent: true }))
@@ -232,7 +233,7 @@ describe('running_list', () => {
     })
     if (!compiled.ok) throw new Error(compiled.error.message)
     expect(compiled.permissions.appTools).toContain('running_list')
-    const authority = createBotAuthority({
+    const authority = createBotAuthority({ files: NO_FILE_SCOPE,
       activationId: 'act-1', role: 'activation', permissions: compiled.permissions, waiting: () => false,
       counters: { charge: () => ({ ok: true, count: 1 }) }, time: { deadline: () => 0, signal: new AbortController().signal }, spend: null
     })
@@ -240,7 +241,7 @@ describe('running_list', () => {
     const fake = fakeAppToolHost({ running: async () => 'LIST-2290', botRole: (id) => (id === 'home' ? 'activation' : undefined) })
     const { registry: tools, turns, request } = appToolRegistry(fx.engine, fake.host)
     turns.register(appTurn({ threadId: 'home', runId: home.runId, bot: authority, approvals: 'never' }))
-    expect(tools.listForThread('home', 'default', home.runId).map((tool) => tool.name)).toContain('running_list')
+    expect(tools.listForThread('home', home.runId).map((tool) => tool.name)).toContain('running_list')
     expect(await tools.call('running_list', {}, request({ threadId: 'home', runId: home.runId }))).toMatchObject({ text: 'LIST-2290' })
   })
 

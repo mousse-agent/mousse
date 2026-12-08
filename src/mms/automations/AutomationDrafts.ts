@@ -1,8 +1,10 @@
 import { narrowPermissionMode, isPermissionMode, type PermissionMode } from '../../shared/permissionMode'
-import { DEFAULT_TELL_ME, parseTellMe, tellMeOf, type CreateScheduledJobInput, type JobSchedule, type ScheduledJob, type TellMe, type Thread, type ThreadEventKind } from '../../shared/types'
+import { DEFAULT_TELL_ME, parseTellMe, tellMeOf, type CreateScheduledJobInput, type JobSchedule, type ScheduledJob, type ScheduledJobPatch, type TellMe, type Thread, type ThreadEventKind } from '../../shared/types'
 import { asCreateScheduledJobInput } from '../protocol/validators'
 import { computeNextRun, cronProblem } from '../scheduled/computeNextRun'
 import { botScheduleProblem, botWhenOf } from '../scheduled/botJobs'
+import { isExpired } from '../scheduled/agentJobLimits'
+import type { SavedDevice } from '../../shared/bots/personal/definition'
 
 /**
  * Automation drafts: what the Automation manager (or a bot) builds from a person's words, in the contract of the v4
@@ -44,6 +46,7 @@ export interface AutomationContract {
   result: DraftResult
   permissionMode: PermissionMode | null
   nextRunAt: string | null
+  resumeAt?: string
   cliName?: string
   problems?: string[]
   ask?: { question: string; options: string[] }
@@ -60,14 +63,8 @@ export interface DraftAuthor {
   originThreadId?: string
 }
 
-/**
- * Who calls `automation_update` or `automation_pause`: a bot, or the manager with the person's current request (their
- * latest message on its thread), which names the automation it may change ("Change automation: <id>", or its name).
- */
-export type AutomationEditor = { botId: string } | { managerThreadId: string; request?: string }
-
-/** What an agent's edit pauses an automation with: the person checks the change, then resumes it. */
-export const AGENT_EDIT_PAUSE = 'Changed by an agent. Check it, then resume it.'
+/** Who calls `automation_update` or `automation_pause`: a bot, or any other agent's thread (the manager's included). */
+export type AutomationEditor = { botId: string; device?: SavedDevice } | { threadId: string; permissionMode?: PermissionMode }
 
 /** What the drafts keep beside a job: the chat it was made from and what "this" meant there (`AutomationRuns`). */
 export interface DraftMetaPort {
@@ -84,12 +81,14 @@ export interface AutomationDraftsDeps {
   update(id: string, patch: Partial<ScheduledJob>): ScheduledJob | null
   remove(id: string): boolean
   pause(id: string, reason?: string, until?: string): ScheduledJob | null
+  resume(id: string): ScheduledJob | null
+  updateBotSchedule?(job: ScheduledJob, patch: ScheduledJobPatch, device?: SavedDevice): ScheduledJob | null
   projects(): Array<{ id: string; name: string }>
-  thread(id: string): Pick<Thread, 'id' | 'projectId' | 'pullRequest' | 'settledAt' | 'botOwned'> | undefined
+  thread(id: string): Pick<Thread, 'id' | 'projectId' | 'pullRequest' | 'archivedAt' | 'botOwned'> | undefined
   /** Whether the bot exists (and is not deleted). */
   botExists?(botId: string): boolean
   /** Turn on with a bot as Who: the bot's schedule, made the way its own schedules are (`BotScheduleBook.add`). */
-  addBotSchedule?(botId: string, input: { schedule: JobSchedule; prompt: string; name: string; tellMe: TellMe }): ScheduledJob
+  addBotSchedule?(botId: string, input: { schedule: JobSchedule; prompt: string; name: string; tellMe: TellMe; cliName?: string }): ScheduledJob
   /** The mode the person holds for a run on this thread (or the profile's): Turn on holds the draft to it. */
   personCeiling(threadId?: string): PermissionMode
   /** One reusable thread for every run of an automation (Result: reuse). */
@@ -109,20 +108,10 @@ const MAX_OPTIONS = 4
 const MAX_OPTION = 60
 const EVENT_KINDS: readonly ThreadEventKind[] = ['checks_failed', 'checks_passed', 'review', 'comment']
 
-export class AutomationDraftError extends Error {}
+/** What keeps a draft that takes requests off until the person sets up its URL: its secret is shown only to them. */
+export const REQUEST_URL_PROBLEM = 'Set up its request URL in Edit details › Request URL.'
 
-/**
- * Whether the person's request names the automation: its id, or its whole name (three letters or more) as words of
- * their own, in any case: "retest the build" names neither "Test" nor "Build check".
- */
-function namedIn(request: string | undefined, job: ScheduledJob): boolean {
-  if (!request) return false
-  if (job.id && request.includes(job.id)) return true
-  const name = job.name.trim()
-  if (name.length < 3) return false
-  const words = name.split(/\s+/).map((word) => word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('\\s+')
-  return new RegExp(`(?<![\\p{L}\\p{N}])${words}(?![\\p{L}\\p{N}])`, 'iu').test(request)
-}
+export class AutomationDraftError extends Error {}
 
 function fail(message: string): never {
   throw new AutomationDraftError(message)
@@ -153,7 +142,10 @@ function parseTrigger(value: unknown): DraftTrigger {
     }
     case 'cli':
       return { kind: 'cli', ...(typeof raw.name === 'string' && raw.name.trim() ? { name: cliNameOf(raw.name) } : {}) }
+    // A request URL: `webhook` and `request` are the words people and agents also use for it.
     case 'http':
+    case 'webhook':
+    case 'request':
       return { kind: 'http' }
     case 'thread_event': {
       const events = Array.isArray(raw.events) ? raw.events.filter((event): event is ThreadEventKind => EVENT_KINDS.includes(event as ThreadEventKind)) : []
@@ -161,7 +153,7 @@ function parseTrigger(value: unknown): DraftTrigger {
       return { kind: 'thread_event', threadId: text(raw.threadId, 'trigger.threadId', 256), events: [...new Set(events)] }
     }
     default:
-      return fail('trigger.kind is time, cli, http or thread_event')
+      return fail('trigger.kind is time, cli, http (a webhook) or thread_event')
   }
 }
 
@@ -212,7 +204,8 @@ export function contractOf(job: ScheduledJob, projectName: (id: string) => strin
   const wakesOn = job.trigger?.threadEvent
   const trigger: DraftTrigger = wakesOn
     ? { kind: 'thread_event', threadId: wakesOn.threadId, events: [...wakesOn.events] }
-    : job.trigger?.webhook ? { kind: 'http' }
+    // A draft that is to take requests is one before its URL is set up too, until a person gives it a clock.
+    : job.trigger?.webhook || (job.draft?.request && job.schedule.kind === 'manual') ? { kind: 'http' }
     : job.schedule.kind === 'manual' ? { kind: 'cli', ...(job.cliName ? { name: job.cliName } : {}) }
     : { kind: 'time', schedule: job.schedule }
   const agent: DraftAgent = job.draft?.who
@@ -235,6 +228,7 @@ export function contractOf(job: ScheduledJob, projectName: (id: string) => strin
     result: { thread: reuse ? 'reuse' : 'new', tellMe: tellMeOf(job) },
     permissionMode: job.permissionMode ?? null,
     nextRunAt: job.nextRunAt,
+    ...(job.resumeAt ? { resumeAt: job.resumeAt } : {}),
     ...(job.cliName ? { cliName: job.cliName } : {}),
     ...(job.draft ? { problems: job.draft.problems } : {}),
     ...(job.draft?.ask ? { ask: { question: job.draft.ask.question, options: job.draft.ask.options } } : {}),
@@ -307,7 +301,7 @@ export class AutomationDrafts {
    * The job a draft's fields make, with what keeps Turn on off. `current` is the job being changed (a draft, or an
    * automation for `update`); its values fill what the fields leave out.
    */
-  private build(fields: DraftFields, current: ScheduledJob | undefined, who: DraftWho | undefined = current?.draft?.who): { job: Partial<ScheduledJob> & { name: string; prompt: string; schedule: JobSchedule }; problems: string[]; reuseThread: boolean } {
+  private build(fields: DraftFields, current: ScheduledJob | undefined, who: DraftWho | undefined = current?.draft?.who): { job: Partial<ScheduledJob> & { name: string; prompt: string; schedule: JobSchedule }; problems: string[]; reuseThread: boolean; request: boolean } {
     const problems: string[] = []
     const before = current ? contractOf(current, this.projectName) : undefined
     const name = fields.name ?? before?.name ?? ''
@@ -337,12 +331,14 @@ export class AutomationDrafts {
         cliName = this.uniqueCliName(trigger.name ?? current?.cliName ?? cliNameOf(name), current?.id)
         break
       case 'http':
-        // A request URL and its secret are set up by a person, in Edit details › More, once it is on.
+        // A request URL and its secret are set up by the person (the secret is shown only to them), in Edit details.
+        // A bot's is set up once it is on: Turn on makes the bot's own schedule, a new automation with its own URL.
+        if (!current?.trigger?.webhook && !bot) problems.push(REQUEST_URL_PROBLEM)
         break
       case 'thread_event': {
         const thread = this.deps.thread(trigger.threadId)
         // The same threads the protocol takes: a bot's own thread is the bot's, never an automation's.
-        if (!thread || thread.settledAt || thread.botOwned) problems.push(`There is no thread ${trigger.threadId}.`)
+        if (!thread || thread.archivedAt || thread.botOwned) problems.push(`There is no thread ${trigger.threadId}.`)
         else if (!thread.pullRequest) problems.push('That thread has no pull request to watch.')
         else {
           threadEvent = { threadEvent: { threadId: thread.id, number: thread.pullRequest.number, events: trigger.events } }
@@ -352,10 +348,17 @@ export class AutomationDrafts {
       }
     }
 
+    // A request URL goes only where its secret is deleted with it: in Edit details, by the person. Refused, not saved.
+    if (trigger.kind !== 'http' && current?.trigger?.webhook) fail('It still has a request URL. Turn it off in Edit details › Request URL first, or keep it on request.')
     if (bot) {
       if (this.deps.botExists && !this.deps.botExists(bot)) problems.push('That bot is gone. Pick another Who.')
+      // Turn on makes a new automation, the bot's, so a draft's request URL (and its secret) would not go with it.
+      if (current?.draft && current.trigger?.webhook) problems.push('Turn off its request URL in Edit details › Request URL first. A bot\'s request URL is set up once it is on.')
+      // A bot runs on a repeating time (at most once a minute), once, when it is run (Run now, the CLI) or on a request
+      // URL. Its runs are its own, in its lane: it does not wake on another thread's pull request.
+      if (trigger.kind === 'thread_event') problems.push('A bot does not wake on a pull request. Pick another When, or ask it in its chat to watch one.')
       const when = trigger.kind === 'time' ? botWhenOf(trigger.schedule) : undefined
-      const problem = when ? botScheduleProblem(when, prompt || 'x') : 'A bot repeats: give it a time that repeats, at most once a minute.'
+      const problem = when ? botScheduleProblem(when, prompt || 'x') : undefined
       if (problem) problems.push(problem)
     }
     if (!prompt.trim()) problems.push('Say what it should do.')
@@ -384,7 +387,7 @@ export class AutomationDrafts {
       createThread: !boundThread && result.thread === 'new' ? true : undefined,
       ...(fields.permissionMode !== undefined ? { permissionMode: fields.permissionMode } : {})
     }
-    return { job, problems, reuseThread: result.thread === 'reuse' && !boundThread }
+    return { job, problems, reuseThread: result.thread === 'reuse' && !boundThread, request: trigger.kind === 'http' }
   }
 
   /** `automation_draft_save`: makes or changes a draft. Never enables it. */
@@ -396,7 +399,7 @@ export class AutomationDrafts {
     if (current && author.originThreadId && current.draft!.originThreadId !== author.originThreadId) fail(`No draft ${draftId}.`)
     const fields = parseFields(args)
     const who = current ? current.draft!.who : this.pendingWho.get(this.authorKey(author))
-    const { job, problems, reuseThread } = this.build(fields, current, who)
+    const { job, problems, reuseThread, request } = this.build(fields, current, who)
     // Held to what the person holds now, and a draft from an ordinary chat to that chat's mode; Turn on holds it again.
     const ceiling = this.ceilingOf(job.threadId, author.originThreadId ?? current?.draft?.originThreadId)
     const permissionMode = job.permissionMode ? narrowPermissionMode(job.permissionMode, ceiling) : current?.permissionMode
@@ -409,7 +412,9 @@ export class AutomationDrafts {
       ...(who?.kind === 'bot' ? { who } : {}),
       problems,
       // A new save answers the open question unless it asks again (`automation_ask`).
-      ...(reuseThread ? { reuseThread: true as const } : {})
+      ...(reuseThread ? { reuseThread: true as const } : {}),
+      // It takes requests: shown as such, and kept off until the person sets up its URL.
+      ...(request ? { request: true as const } : {})
     }
     if (current) {
       const updated = this.deps.update(current.id, { ...job, permissionMode, permissionCeiling: ceiling, draft: { ...draft, draftId: current.id } })
@@ -449,11 +454,8 @@ export class AutomationDrafts {
 
   /** Why `editor` may not change or pause `job`, or undefined when it may. */
   private editRefusal(job: ScheduledJob, editor: AutomationEditor): string | undefined {
-    if ('botId' in editor) return job.draft?.botId === editor.botId ? undefined : 'A bot changes only the drafts it wrote; its own schedules change with its schedule tools.'
-    if (job.draft && job.draft.managerThreadId === editor.managerThreadId) return undefined
-    // The request is the person's own message that started this turn: a turn an agent's or a bot's message started has none.
-    if (!editor.request) return `The person's own message did not start this turn, so ${job.name} can't be changed now. Ask them to use "Change it…" on ${job.name}, or to name it in a message of their own.`
-    return namedIn(editor.request, job) ? undefined : `Ask the person to name it first: use "Change it…" on ${job.name}, or have them say its name.`
+    if ('botId' in editor) return job.draft?.botId === editor.botId || job.bot?.botId === editor.botId ? undefined : 'A bot changes only its own drafts and schedules.'
+    return job.bot ? 'Only the assigned bot or a person changes this automation.' : undefined
   }
 
   /** The person picked Who in the composer: the next drafts this manager writes take it. */
@@ -501,77 +503,103 @@ export class AutomationDrafts {
     this.deps.changed?.()
   }
 
-  /** `automation_list`: the profile's automations (not a bot's own schedules) and drafts, in the contract. */
-  list(): AutomationContract[] {
-    return this.deps.list().filter((job) => !job.bot).map((job) => this.contract(job))
+  /** `automation_list`: the profile's automations and drafts, plus the calling bot's own schedules. */
+  list(botId?: string): AutomationContract[] {
+    return this.deps.list().filter((job) => !job.bot || job.bot.botId === botId).map((job) => this.contract(job))
   }
 
   /**
-   * `automation_update`: changes an automation or a draft. A change to what an automation does, when, where or its
-   * context holds it until the person resumes it; a change that would leave it with a problem is refused. Its May can
-   * only be lowered here; raising it is for the person, in Edit details.
+   * `automation_update`: changes an automation or a draft and optionally resumes it. A live automation keeps running
+   * on its trigger, under a permission ceiling no wider than before or than the agent that changed it.
    */
   update(args: Record<string, unknown>, editor: AutomationEditor): AutomationContract {
     const id = text(args.id, 'id', 256)
     const job = this.deps.get(id)
-    if (!job || job.bot) fail(`No automation ${id}.`)
+    if (!job) fail(`No automation ${id}.`)
     const refusal = this.editRefusal(job, editor)
     if (refusal) fail(refusal)
     const fields = parseFields(args)
-    if (!Object.keys(fields).length) fail('Pass at least one field to change.')
+    if (args.enabled !== undefined && args.enabled !== true) fail('Use enabled: true to resume, or automation_pause to pause.')
+    const resume = args.enabled === true && (!job.enabled || job.state === 'paused')
+    const changes = Object.keys(fields)
+    if (!changes.length && args.enabled !== true) fail('Pass at least one field to change.')
     if (job.draft) {
+      if (args.enabled !== undefined) fail('Use automation_enable to turn on a draft.')
       this.save({ ...args, draftId: id }, { ...(job.draft.managerThreadId ? { managerThreadId: job.draft.managerThreadId } : {}), ...(job.draft.botId ? { botId: job.draft.botId } : {}), ...(job.draft.originThreadId ? { originThreadId: job.draft.originThreadId } : {}) })
       return this.contract(this.deps.get(id)!)
     }
-    const { job: next, problems, reuseThread } = this.build(fields, job)
-    if (problems.length) fail(problems.join(' '))
-    if (fields.trigger?.kind === 'http' && !job.trigger?.webhook) fail('A request URL is set up by the person, in Edit details › More.')
-    const permissionMode = next.permissionMode ? narrowPermissionMode(next.permissionMode, job.permissionCeiling ?? 'ask', job.permissionMode) : job.permissionMode
-    const threadId = reuseThread ? job.threadId ?? this.deps.reuseThread(job.id, next.name, next.projectId).id : next.threadId
-    // A new clock moves the next run with it; a paused automation gets its next run when it resumes.
-    const scheduleChanged = JSON.stringify(next.schedule) !== JSON.stringify(job.schedule)
-    const nextRun = scheduleChanged && job.enabled && job.state !== 'paused' && job.state !== 'running' ? { nextRunAt: computeNextRun(next.schedule) } : {}
-    const updated = this.deps.update(job.id, { ...next, ...nextRun, permissionMode, threadId, ...(reuseThread ? { createThread: undefined } : {}) })
+    if (resume && isExpired(job, this.now())) fail('This automation has ended.')
+    let updated: ScheduledJob | null = job
+    if (job.bot && 'botId' in editor && (changes.length || (resume && editor.device))) {
+      if (fields.project !== undefined || fields.permissionMode !== undefined || fields.result !== undefined) fail('Where the bot runs and what it may do are set by its grant.')
+      if (fields.trigger && fields.trigger.kind !== 'time') fail('Only a time trigger can be changed here for a bot.')
+      if (!this.deps.updateBotSchedule) fail('Bot schedules are not available now.')
+      updated = this.deps.updateBotSchedule(job, { name: fields.name, prompt: fields.prompt, schedule: fields.trigger?.schedule }, editor.device)
+    } else if ('threadId' in editor && (changes.length || resume)) {
+      const patch: Partial<ScheduledJob> = {}
+      if (changes.length) {
+        const { job: next, problems, reuseThread } = this.build(fields, job)
+        if (problems.length) fail(problems.join(' '))
+        const threadId = reuseThread ? job.threadId ?? this.deps.reuseThread(job.id, next.name, next.projectId).id : next.threadId
+        Object.assign(patch, next, { threadId, ...(reuseThread ? { createThread: undefined } : {}) })
+        // A queued PR event only authorizes the binding that received it.
+        if (JSON.stringify(next.trigger?.threadEvent) !== JSON.stringify(job.trigger?.threadEvent)) patch.pendingEvent = undefined
+        const scheduleChanged = JSON.stringify(next.schedule) !== JSON.stringify(job.schedule)
+        if (scheduleChanged && job.enabled && job.state !== 'paused' && job.state !== 'running') {
+          patch.nextRunAt = computeNextRun(next.schedule)
+          patch.state = patch.nextRunAt || next.schedule.kind === 'manual' ? 'scheduled' : 'completed'
+        }
+      }
+      if (resume || changes.some(key => key !== 'name')) {
+        const ceiling = narrowPermissionMode(job.permissionCeiling ?? 'ask', editor.permissionMode ?? this.deps.personCeiling(editor.threadId))
+        patch.permissionCeiling = ceiling
+        patch.permissionMode = narrowPermissionMode(fields.permissionMode ?? job.permissionMode, job.permissionMode, ceiling)
+      } else {
+        patch.permissionMode = job.permissionMode
+      }
+      updated = this.deps.update(job.id, patch)
+    }
     if (!updated) fail(`No automation ${id}.`)
-    const contextBefore = this.metaOf(job.id)?.context || undefined
     this.keepMeta(job.id, fields, {})
-    // What it does, when, where it runs, or the context every run's first message carries changed at an agent's hand:
-    // it waits for the person to look and resume it. The hold has no end, also on one that was paused until a time.
-    const contextChanged = Boolean(this.deps.meta) && fields.context !== undefined && (fields.context || undefined) !== contextBefore
-    const executable = contextChanged || (['prompt', 'schedule', 'trigger', 'threadId', 'projectId', 'createThread'] as const).some((key) => JSON.stringify(updated[key] ?? null) !== JSON.stringify(job[key] ?? null))
-    const paused = executable ? this.deps.pause(job.id, AGENT_EDIT_PAUSE) : null
+    if (resume) {
+      updated = this.deps.resume(job.id)
+      if (!updated) fail(`No automation ${id}.`)
+    }
     for (const threadId of new Set([job.trigger?.threadEvent?.threadId, updated.trigger?.threadEvent?.threadId])) if (threadId) this.deps.watch?.(threadId)
     this.deps.changed?.()
-    return this.contract(paused ?? updated)
+    return this.contract(updated)
   }
 
   /**
-   * `automation_pause`: pauses an automation the person named until the person resumes it. An agent never sets an end:
-   * an end is a restart no one approved, and could end a hold an agent's change put on it. A pause that is already
-   * there stays, with its reason; one with an end loses only its end.
+   * `automation_pause`: pauses an automation, optionally until a given time. A run already in progress can finish.
    */
   pause(args: Record<string, unknown>, editor: AutomationEditor): AutomationContract {
     const id = text(args.id, 'id', 256)
     const job = this.deps.get(id)
-    if (!job || job.bot) fail(`No automation ${id}.`)
-    if (job.draft) fail('A draft does not run; there is nothing to pause.')
-    if ('botId' in editor) fail('A bot pauses only its own schedules, with its schedule tools.')
-    if (args.until !== undefined) fail('Only the person pauses an automation until a time. Pause it with no until; the person resumes it.')
+    if (!job) fail(`No automation ${id}.`)
     const refusal = this.editRefusal(job, editor)
     if (refusal) fail(refusal)
-    if (!job.enabled && !job.resumeAt) return this.contract(job)
-    const reason = !job.enabled ? job.pausedReason : typeof args.reason === 'string' && args.reason.trim() ? args.reason.trim().slice(0, 200) : undefined
-    const paused = this.deps.pause(job.id, reason)
+    if (job.draft) fail('A draft does not run; there is nothing to pause.')
+    let until: string | undefined
+    if (args.until !== undefined) {
+      const at = Date.parse(text(args.until, 'until', 64))
+      if (!Number.isFinite(at) || at <= this.now().getTime()) fail('until must be a future ISO date and time.')
+      until = new Date(at).toISOString()
+    }
+    if ((!job.enabled || job.state === 'paused') && job.resumeAt === until) return this.contract(job)
+    const reason = typeof args.reason === 'string' && args.reason.trim() ? args.reason.trim().slice(0, 200) : job.pausedReason
+    const paused = this.deps.pause(job.id, reason, until)
     if (!paused) fail(`No automation ${id}.`)
     this.deps.changed?.()
     return this.contract(paused)
   }
 
   /**
-   * Turn on: the person makes the draft an automation of their own. Its problems are worked out again first; its May
-   * is held to the mode the person holds now; a reused thread is made now.
+   * Turn on: the person makes the draft an automation of their own, or an agent does (`by`: its thread, whose mode its
+   * May is held to as well). Its problems are worked out again first; its May is held to the mode the person holds now;
+   * a reused thread is made now.
    */
-  turnOn(draftId: string): ScheduledJob {
+  turnOn(draftId: string, by?: { threadId: string }): ScheduledJob {
     const job = this.draftJob(draftId)
     const { problems, reuseThread } = this.build({}, job)
     if (problems.length) {
@@ -583,7 +611,7 @@ export class AutomationDrafts {
     const who = job.draft!.who
     if (who?.kind === 'bot') {
       if (!this.deps.addBotSchedule) fail('Bots are not available now.')
-      const made = this.deps.addBotSchedule(who.botId, { schedule: job.schedule, prompt: job.prompt, name: job.name, tellMe: tellMeOf(job) })
+      const made = this.deps.addBotSchedule(who.botId, { schedule: job.schedule, prompt: job.prompt, name: job.name, tellMe: tellMeOf(job), ...(job.cliName ? { cliName: job.cliName } : {}) })
       try {
         this.deps.meta?.move(job.id, made.id)
       } catch {
@@ -605,7 +633,7 @@ export class AutomationDrafts {
       return made
     }
     const threadId = reuseThread ? this.deps.reuseThread(job.id, job.name, job.projectId).id : job.threadId
-    const ceiling = this.ceilingOf(threadId, job.draft!.originThreadId)
+    const ceiling = narrowPermissionMode(this.ceilingOf(threadId, job.draft!.originThreadId), by ? this.deps.personCeiling(by.threadId) : undefined)
     const updated = this.deps.update(job.id, {
       draft: undefined,
       enabled: true,
@@ -620,12 +648,47 @@ export class AutomationDrafts {
     return updated
   }
 
+  /**
+   * `automation_enable`: an agent turns an automation on itself, as if the person pressed Turn on. With only `draftId`,
+   * the draft is turned on; with fields (and `draftId` to change one it wrote), the draft is saved first, then turned
+   * on. A draft with problems stays a draft and is returned with them, for the agent to fix or ask about. A bot turns on
+   * only the drafts it wrote, and whether it holds the permission is its grant's to say, before this is called; any
+   * other agent turns on any draft that is not a bot's, held to its own thread's mode (`turnOn`'s `by`).
+   */
+  enable(args: Record<string, unknown>, author: DraftAuthor): { id: string; enabled: boolean; problems: string[]; automation: AutomationContract } {
+    const { draftId: _draftId, ...fields } = args
+    let draftId: string
+    if (Object.keys(fields).length) {
+      draftId = this.save(args, author).draftId
+    } else {
+      if (args.draftId === undefined) fail('Pass draftId to turn on a draft, or name, trigger and prompt to write one and turn it on.')
+      draftId = text(args.draftId, 'draftId', 256)
+      // A bot turns on only the drafts it wrote, as it changes only those; a bot's draft is its own.
+      if (this.draftJob(draftId).draft!.botId !== author.botId) fail(`No draft ${draftId}.`)
+    }
+    const draft = this.draftJob(draftId)
+    const { problems } = this.build({}, draft)
+    if (problems.length) {
+      if (JSON.stringify(problems) !== JSON.stringify(draft.draft!.problems)) {
+        this.deps.update(draft.id, { draft: { ...draft.draft!, problems } })
+        this.deps.changed?.()
+      }
+      return { id: draft.id, enabled: false, problems, automation: this.contract(this.deps.get(draft.id) ?? draft) }
+    }
+    const by = author.managerThreadId ?? author.originThreadId
+    const on = this.turnOn(draftId, by ? { threadId: by } : undefined)
+    return { id: on.id, enabled: true, problems: [], automation: this.contract(on) }
+  }
+
   /** A draft changed by hand (Edit details): what keeps Turn on off is worked out again. */
   recheck(draftId: string): void {
     const job = this.deps.get(draftId)
     if (!job?.draft) return
-    const { problems } = this.build({}, job)
-    if (JSON.stringify(problems) !== JSON.stringify(job.draft.problems)) this.deps.update(job.id, { draft: { ...job.draft, problems } })
+    // A clock the person gave a request draft replaces its request: On demand afterwards is the CLI, not a request again.
+    const { problems, request } = this.build({}, job)
+    if (JSON.stringify(problems) === JSON.stringify(job.draft.problems) && request === Boolean(job.draft.request)) return
+    const { request: _request, ...rest } = job.draft
+    this.deps.update(job.id, { draft: { ...rest, problems, ...(request ? { request: true as const } : {}) } })
   }
 
   /** Discard: the draft is deleted. */

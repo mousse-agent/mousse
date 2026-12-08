@@ -1,10 +1,13 @@
 import { useEffect, useRef, useState } from 'react'
 import type { NodeId } from '../../../shared/net'
 import { FloatingPortal } from '../../lib/floatingLayer'
-import { ChevronDown, Folder, FolderPlus, Laptop, Server } from '../../lib/icons'
+import { ChevronDown, Folder, FolderPlus, Laptop, RefreshCw, Server } from '../../lib/icons'
 import { useRunOnDevices } from '../../hooks/useRunOnDevices'
 import { workspaceOnDevice } from '../../lib/remoteComputers'
 import { UNKNOWN_COMPUTER_NAME, offlineLabel, threadComputerState, useComputer } from '../../lib/computers'
+import { retryComputerProjects, useComputerProjects } from '../../lib/computerProjects'
+import { draftProjectPlaces } from '../../lib/addToMachine'
+import { Spinner } from '../ui/Spinner'
 import { composerWorkspaceFor, isComposerWorkspaceLocked, isNewEmptyThread } from '../../lib/newThread'
 import { useAppStore } from '../../stores/appStore'
 import {
@@ -30,13 +33,16 @@ const rowIcon = (Icon: typeof Laptop) => <Icon size={14} aria-hidden="true" />
  * The card's header: one row with the project and the computer the thread runs on, and at its end the editor and
  * file manager the folder opens in on this computer. The computer's name is plain text once the thread has started,
  * while a send is in flight, or when there is nothing to pick; on a new, empty thread it opens a menu to pick where
- * it runs (this computer or a connected one, as in the composer toolbar) and whether it starts in a new worktree.
+ * it runs (with offline computers shown, as in the composer toolbar) and whether it starts in a new worktree.
  * A thread that has started cannot move to another computer, so it only names the one it runs on. For a thread of
  * another computer the editor button sits under the row, with what it needs from that computer.
  */
 export function DeviceSection({ threadId, projectId }: SideCardSectionContext) {
   const name = useAppStore((s) => localDeviceName(s.appInfo?.deviceName))
-  const thread = useAppStore((s) => s.threads.find((entry) => entry.id === s.activeThreadId))
+  // Only what the header shows: a new copy of the row (a model or level saved) does not draw it again.
+  const node = useAppStore((s) => s.threads.find((entry) => entry.id === s.activeThreadId)?.node)
+  const offline = useAppStore((s) => s.threads.find((entry) => entry.id === s.activeThreadId)?.offline)
+  const notShared = useAppStore((s) => s.threads.find((entry) => entry.id === s.activeThreadId)?.notShared)
   const isNew = useAppStore((s) => isNewEmptyThread(
     s.activeThreadId,
     s.threads.find((entry) => entry.id === s.activeThreadId),
@@ -44,10 +50,10 @@ export function DeviceSection({ threadId, projectId }: SideCardSectionContext) {
   ))
   const locked = useAppStore(isComposerWorkspaceLocked)
   const project = useAppStore((s) => (projectId ? s.projects.find((entry) => entry.id === projectId)?.name ?? null : null))
-  const computer = useComputer(thread?.node)
-  const remote = Boolean(thread?.node) && !isNew
+  const computer = useComputer(node)
+  const remote = Boolean(node) && !isNew
   const computerName = remote ? computer?.name ?? UNKNOWN_COMPUTER_NAME : name
-  const state = remote && thread ? threadComputerState(thread, computer) : 'online'
+  const state = remote ? threadComputerState({ offline, notShared }, computer) : 'online'
   const Icon = remote ? Server : Laptop
   return (
     <section className="side-card-section side-card-header" data-thread-id={threadId ?? undefined} aria-label="Computer">
@@ -93,10 +99,13 @@ function DeviceMenuButton({ threadId, name, locked }: { threadId: string | null;
 
   const [menuOpen, setOpen] = useState(false)
   const { devices, notSharing, refresh } = useRunOnDevices()
+  // Which computers have the draft's project: the composer's answer, from the same store.
+  const lists = useComputerProjects()
+  const places = draftProjectPlaces(workspace, localProjects, lists)
   const triggerRef = useRef<HTMLButtonElement>(null)
-  const model = buildDeviceMenu({ localName: name, devices, workspace, notSharing })
+  const model = buildDeviceMenu({ localName: name, devices, workspace, notSharing, places })
   const label = runOnLabel(name, devices, workspace.node)
-  // Nothing to pick without a project or another device, and nothing can change mid-send.
+  // Keep the menu visible for offline computers too. Nothing can change mid-send.
   const interactive = !locked && hasDeviceChoices(model)
   const open = menuOpen && interactive
   const { menuRef, menuId, menuStyle, closeAndFocus, menuKeyDown, triggerKeyDown } = useSideCardMenu({
@@ -112,7 +121,9 @@ function DeviceMenuButton({ threadId, name, locked }: { threadId: string | null;
     if (open) refresh()
   }, [open, refresh])
 
-  const chooseDevice = (id: string) => {
+  const chooseDevice = (id: string, projects?: 'loading' | 'failed') => {
+    // A computer whose list could not be read: the list is read again, and the menu stays open on it.
+    if (projects === 'failed') return void retryComputerProjects(id)
     closeAndFocus()
     const node = id === LOCAL_RUN_ON_ID ? undefined : id as NodeId
     if (node === workspace.node) return
@@ -159,12 +170,13 @@ function DeviceMenuButton({ threadId, name, locked }: { threadId: string | null;
                 {model.runOn.map((option) => (
                   <SideCardMenuRow
                     key={option.id}
-                    icon={rowIcon(option.id === 'local' ? Laptop : Server)}
+                    icon={option.projects === 'loading' ? <Spinner size={14} /> : rowIcon(option.id === 'local' ? Laptop : Server)}
                     label={option.name}
                     active={option.active}
                     disabled={option.disabled}
                     reason={option.reason}
-                    onSelect={() => chooseDevice(option.id)}
+                    note={option.offline ? 'Offline' : option.projects === 'failed' ? <RefreshCw size={13} /> : undefined}
+                    onSelect={() => chooseDevice(option.id, option.projects)}
                   />
                 ))}
               </div>

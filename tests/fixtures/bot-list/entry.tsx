@@ -15,10 +15,13 @@ const BOTS: BotSummary[] = [
   bot('Busy', { state: 'working', stateText: 'Working…', work: [{ id: 'w', title: 'Merging PR #1354', status: 'running', startedAt: AT }], last: { text: 'On it', at: '2026-11-07T09:04:00.000Z', author: 'bot' } }),
   bot('Asking', { state: 'needs_you', stateText: 'Wants to use files on this computer', unread: 2, last: { text: 'May I?', at: '2026-11-07T09:03:00.000Z', author: 'bot' } }),
   bot('Resting', { last: { text: 'Done.', at: '2026-11-07T09:02:00.000Z', author: 'bot' } }),
-  bot('Off', { state: 'paused', stateText: 'Paused', last: { text: 'Bye', at: '2026-11-07T09:01:00.000Z', author: 'bot' } })
+  bot('Off', { state: 'paused', stateText: 'Paused', lives: { node: 'remote', name: 'Other computer' } })
 ]
 
-const client = new Proxy({ list: async () => BOTS } as Record<string, unknown>, {
+const client = new Proxy({
+  list: async () => BOTS.filter((bot) => !bot.lives),
+  remoteList: async () => ({ bots: BOTS.filter((bot) => bot.lives) })
+} as Record<string, unknown>, {
   get: (target, key: string) => target[key] ?? (async () => { throw new Error(`${key} is not in the fixture`) })
 }) as unknown as PersonalBotsClient
 
@@ -79,6 +82,13 @@ function liveFace(attributes: Record<string, string>) {
     flushSync(() => root.render(<div className="app" style={{ width: 300, background: '#111' }}><ChatsSidebar /></div>))
   },
   ready: () => rows().length === BOTS.length,
+  remoteRow: () => rect(rows().find((row) => row.getAttribute('aria-label') === 'Message Off')!),
+  remoteBadge: () => {
+    const badge = document.querySelector('[title="Lives on Other computer"]')!
+    const pin = document.querySelector('[aria-label="Pin Off"]')!
+    return { visibility: getComputedStyle(badge).visibility, pinOpacity: Number(getComputedStyle(pin.parentElement!).opacity) }
+  },
+  focusRemotePin: () => document.querySelector<HTMLButtonElement>('[aria-label="Pin Off"]')!.focus(),
   frames: async (count: number) => { for (let index = 0; index < count; index++) await frame() },
   measure: () => {
     const sidebar = rect(document.querySelector('.chats-sidebar-content')!)

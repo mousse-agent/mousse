@@ -76,7 +76,7 @@ describe('proposeBinding: conflicts', () => {
     expect(proposal).toMatchObject({ kind: 'confirm', others: ['thread.new'], winner: 'palette.open', losers: ['thread.new'] })
   })
 
-  it('lets a scoped command beat a global one', () => {
+  it('lets a scoped command beat an app-wide one', () => {
     const proposal = proposeBinding('surface.git', 'CommandOrControl+N', {}, WIN)
     expect(proposal).toMatchObject({ kind: 'confirm', others: ['thread.new'], winner: 'surface.git', losers: ['thread.new'] })
   })
@@ -179,11 +179,13 @@ describe('applyPatch', () => {
 })
 
 describe('the list', () => {
-  it('shows every command once, grouped in table order', () => {
+  it('shows every in-app command once, grouped in table order', () => {
     const groups = shortcutGroups('', {}, WIN)
     const ids = groups.flatMap((group) => group.rows.map((row) => row.command.id))
-    expect(ids.sort()).toEqual(COMMANDS.map((command) => command.id).sort())
-    expect(groups.map((group) => group.category)).toEqual([...new Set(COMMANDS.map((command) => command.category))])
+    const inApp = COMMANDS.filter((command) => command.scope !== 'global')
+    expect(ids.sort()).toEqual(inApp.map((command) => command.id).sort())
+    expect(groups.map((group) => group.category)).toEqual([...new Set(inApp.map((command) => command.category))])
+    expect(resetAllPatch({ 'thread.next': null, 'pill.quickChat': null }, WIN)).toEqual(resetAllPatch({ 'thread.next': null }, WIN))
   })
 
   it('lists Go, Threads and Composer first, with the composer keys together and Back and Forward after the palette', () => {

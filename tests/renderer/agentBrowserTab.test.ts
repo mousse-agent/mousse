@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { BrowserPanel } from '../../src/renderer/components/BrowserPanel'
 import { MainViewPanel } from '../../src/renderer/components/MainViewPanel'
 import { useAppStore } from '../../src/renderer/stores/appStore'
-import type { BrowserAccessState } from '../../src/shared/browser/access'
+import type { BrowserTabRequests } from '../../src/shared/browser/tabRequests'
 import type { InAppBrowserState } from '../../src/shared/browser/inApp'
 
 vi.mock('../../src/renderer/components/FilesPanel', () => ({ FilesPanel: () => null }))
@@ -17,11 +17,11 @@ globalThis.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {
 const profileId = 'profile_a'
 let root: Root
 let host: HTMLElement
-let access: BrowserAccessState
+let access: BrowserTabRequests
 let emit: (state: InAppBrowserState) => void
 
 beforeEach(() => {
-  access = { allowed: true, pending: [] }
+  access = { tabRequests: [] }
   emit = () => {}
   ;(window as unknown as { mousse: unknown }).mousse = {
     platformRequest: { request: vi.fn(async () => access) },
@@ -94,8 +94,10 @@ describe("an agent's browser tab", () => {
     act(() => useAppStore.setState({ activeThreadId: 'thread_b' }))
     expect(useAppStore.getState().mainView).toBe('browser')
     expect(useAppStore.getState().browserActiveTabByThread.thread_b).toBe(agentTab)
-    // Once the turn has ended, returning to the thread keeps the person's view.
-    act(() => useAppStore.setState({ activeThreadId: 'thread_a', mainView: 'files' }))
+    // Once the turn has ended, returning to the thread keeps the person's view. Each thread keeps its own panel tab,
+    // so the person moves this thread's panel to Files before leaving.
+    act(() => useAppStore.getState().setMainView('files'))
+    act(() => useAppStore.setState({ activeThreadId: 'thread_a' }))
     act(() => useAppStore.setState({ turnStates: { thread_b: { threadId: 'thread_b', phase: 'completed' } } as never }))
     act(() => useAppStore.setState({ activeThreadId: 'thread_b' }))
     expect(useAppStore.getState().mainView).toBe('files')
@@ -198,7 +200,7 @@ describe('browser tabs out of use', () => {
   })
 
   it('close with their thread when it is archived or deleted', async () => {
-    const thread = (id: string, settledAt?: string) => ({ id, name: id, order: 0, ...(settledAt ? { settledAt } : {}) })
+    const thread = (id: string, archivedAt?: string) => ({ id, name: id, order: 0, ...(archivedAt ? { archivedAt } : {}) })
     useAppStore.setState({
       threads: [thread('thread_a'), thread('thread_b'), thread('thread_c')] as never,
       browserTabs: [tab('a1', 'thread_a'), tab('b1', 'thread_b'), tab('c1', 'thread_c')]

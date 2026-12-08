@@ -20,11 +20,13 @@ import { reassemblePagedReply } from '../routed/pages'
  * `not_supported` for an engine id, and never reaches a v1 session.
  *
  * Every key sent is one the row has had since version 1, so an engine owner of any build takes it and no version
- * needs asking.
+ * needs asking; the few a twin lists as `checked` are sent only after the owner's version was read.
  */
 interface Twin {
   method: string
   params(params: unknown): Record<string, unknown>
+  /** Keys added after version 1 that the Hub sends only once the owner's version of the row says it takes them. */
+  checked?: readonly string[]
 }
 
 const same =
@@ -39,7 +41,20 @@ const TWINS: Partial<Record<BridgeMethod, Twin>> = {
   'threads.create': same('threads.create'),
   'projects.open': same('projects.open'),
   'projects.match': same('projects.match'),
-  'composer.options': same('composer.options'),
+  // `projectId` only to an owner that takes it (`BridgeHub.composerOptions`).
+  'composer.options': { ...same('composer.options'), checked: ['projectId'] },
+  // `provider` carries the Hub's `agent` filter so the routed row does not collide with `ROUTED_AGENT_KEY`.
+  'usage.history': {
+    method: routedNetMethod('usage.history'),
+    params: (value) => {
+      const { range, timeZone, agent } = value as BridgeRemoteParams['usage.history']
+      return {
+        range,
+        ...(timeZone === undefined ? {} : { timeZone }),
+        ...(agent === undefined ? {} : { provider: agent })
+      }
+    }
+  },
   'threads.setModel': same('threads.setModel'),
   'orchestrator.pendingQuestions': same('orchestrator.pendingQuestions'),
   // The routed send answers once the turn is admitted. Images go with v1's `attachments.stage`, which has no twin,
@@ -88,7 +103,7 @@ export function engineTwin(method: BridgeMethod): { method: string; params(param
       const sent = twin.params(params)
       const row = ROUTED_METHODS[method]
       // A key the owner's oldest version of the row does not take would be refused there as outdated.
-      if (row && Object.keys(sent).some((key) => !routedKeysAt(row, 1).includes(key)))
+      if (row && Object.keys(sent).some((key) => !routedKeysAt(row, 1).includes(key) && !twin.checked?.includes(key)))
         throw new NetError('internal')
       return sent
     }
@@ -100,12 +115,22 @@ export function engineTwinMethods(): BridgeMethod[] {
   return Object.keys(TWINS) as BridgeMethod[]
 }
 
+/** The refusals the other computer worded for a person ("That folder does not exist on this computer."). */
+const worded = new WeakSet<NetError>()
+
+/** A refusal whose message is the other computer's own words, which a window may show as they are. */
+export function isWordedRefusal(error: unknown): error is NetError {
+  return error instanceof NetError && worded.has(error)
+}
+
 /** A routed refusal, as the error the Hub's callers get: its code when it is a Net code, its word in the details. */
 function refusal(reply: Extract<RoutedReply, { ok: false }>): NetError {
   const code = reply.error.code
-  return new NetError(isNetErrorCode(code) ? code : 'bad_request', reply.error.message, {
+  const error = new NetError(isNetErrorCode(code) ? code : 'bad_request', reply.error.message, {
     details: { reason: code }
   })
+  if (reply.error.message.trim()) worded.add(error)
+  return error
 }
 
 /**

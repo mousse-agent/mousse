@@ -3,13 +3,13 @@
  * checked with an `initialize`-only handshake, runs only for interactive purposes, and a sign-in
  * changed from outside between two turns forgets the thread's native session.
  */
-import { mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, relative } from 'node:path'
 import { methods, PROTOCOL_VERSION } from '@agentclientprotocol/sdk'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AcpConnection } from '../../src/mms/harness/acp/connection'
-import { acpDriver } from '../../src/mms/harness/drivers/acp'
+import { acpDriver, returnsToThisComputer } from '../../src/mms/harness/drivers/acp'
 import type { Harness, TurnSpec } from '../../src/mms/harness/gateway'
 import { ProviderInstanceService } from '../../src/mms/harness/instanceMap'
 import { inProcessAgent } from '../../src/mms/run/testkit/acpAgent'
@@ -43,10 +43,11 @@ function lateUpdates(connection: AcpConnection): AcpConnection {
   })
 }
 
-function fixture(authMethods: unknown[] = [], options: { starts?: () => boolean; lateUpdates?: boolean; updates?: Update[] } = {}) {
+function fixture(authMethods: unknown[] = [], options: { starts?: () => boolean; lateUpdates?: boolean; updates?: Update[]; model?: string } = {}) {
   const home = mkdtempSync(join(tmpdir(), 'mousse-acp-driver-'))
   homes.push(home)
   const calls: string[] = []
+  const sessionCwds: string[] = []
   const agent = inProcessAgent((app) => {
     app
       .onRequest(methods.agent.initialize, () => {
@@ -62,9 +63,16 @@ function fixture(authMethods: unknown[] = [], options: { starts?: () => boolean;
         calls.push('logout')
         return {}
       })
-      .onRequest(methods.agent.session.new, () => {
+      .onRequest(methods.agent.session.new, (c) => {
         calls.push('session/new')
-        return { sessionId: `s${calls.length}` }
+        sessionCwds.push(c.params.cwd)
+        return {
+          sessionId: `s${calls.length}`,
+          ...(options.model ? { configOptions: [{
+            id: 'model', name: 'Model', category: 'model', type: 'select',
+            currentValue: options.model, options: [{ value: options.model, name: 'Listed model' }]
+          }] } : {})
+        }
       })
       .onRequest(methods.agent.session.prompt, async (c) => {
         calls.push(`prompt ${c.params.sessionId}`)
@@ -91,20 +99,21 @@ function fixture(authMethods: unknown[] = [], options: { starts?: () => boolean;
     control: { drainSteer: () => undefined, heartbeat: () => {} } as unknown as TurnSpec['control'],
     host: { mcp: null, context: { nativeHistoryAfterTurn: (text: string) => text } } as unknown as TurnSpec['host']
   })
-  return { home, harness, calls, agent, notices, spec, tick: (ms: number) => { clock += ms } }
+  return { home, harness, calls, sessionCwds, agent, notices, spec, tick: (ms: number) => { clock += ms } }
 }
 
 describe('the generic ACP driver', () => {
-  it('adds a Custom command and checks it with an initialize-only handshake that never opens a session', async () => {
-    const { harness, calls, agent } = fixture()
+  it('checks a new Custom command with an initialize-only handshake and then lists its models', async () => {
+    const { harness, calls, agent } = fixture([], { model: 'listed' })
     const added = await harness.instances.add({ driver: 'acp', config: { displayName: 'Fake agent', binaryPath: process.execPath, args: ['agent.js'] } })
     expect(added.instanceId).toBe('acp:fake-agent')
     await vi.waitFor(async () => {
       const [snapshot] = await harness.instances.snapshots({ kind: 'device' })
-      expect(snapshot).toMatchObject({ runs: { state: 'yes' }, binary: { version: '1.2.3', source: 'override' }, caps: { toolControl: 'uncontrolled', planMode: false }, auth: { state: 'not_required' } })
+      expect(snapshot).toMatchObject({ runs: { state: 'yes' }, binary: { version: '1.2.3', source: 'override' }, caps: { toolControl: 'uncontrolled' }, auth: { state: 'not_required' } })
+      expect(snapshot?.models.entries.some((model) => model.id === 'listed')).toBe(true)
+      expect(agent.connections.map(({ request, killed }) => [request.purpose, killed])).toEqual([['handshake', true], ['models', true]])
     })
-    expect(calls).toEqual(['initialize'])
-    expect(agent.connections.every((connection) => connection.request.purpose === 'handshake' && connection.killed)).toBe(true)
+    expect(calls).toEqual(['initialize', 'initialize', 'session/new'])
   })
 
   it('offers Sign in from Settings before the account is checked, and Sign out after a Mousse sign-in', async () => {
@@ -208,5 +217,43 @@ describe('the generic ACP driver', () => {
     const prompted = calls.filter((call) => call.startsWith('prompt'))
     expect(prompted).toHaveLength(2)
     expect(prompted[0]).not.toBe(prompted[1])
+  })
+
+  it('runs a standalone turn (cwd: null) in a private per-thread workspace inside the instance state dir', async () => {
+    const { home, harness, sessionCwds, spec } = fixture()
+    await harness.instances.add({ driver: 'acp', config: { displayName: 'Fake agent', binaryPath: process.execPath } })
+    const binding = await harness.bind(harness.resolveStored({ instanceId: 'acp:fake-agent', llmProvider: '', model: 'default' }, { purpose: 'turn' }), { mode: 'agent', permissionMode: 'full' })
+    const turn = spec(binding)
+    turn.input.cwd = null
+    turn.input.threadId = '../../outside'
+    await expect(harness.startTurn(turn).result).resolves.toMatchObject({ text: 'hello' })
+    const expected = harness.standaloneWorkspace('acp:fake-agent', '../../outside')
+    expect(expected).toBeTruthy()
+    expect(sessionCwds).toEqual([expected])
+    expect(existsSync(expected!)).toBe(true)
+    expect(statSync(expected!).isDirectory()).toBe(true)
+    expect(relative(home, expected!).startsWith('..')).toBe(false)
+  })
+})
+
+describe('a sign-in link an agent shows', () => {
+  // Settings → Providers of another computer says to finish such a sign-in on the computer it runs on.
+  it.each([
+    ['a loopback page itself', 'http://127.0.0.1:8085/login', true],
+    ['an OAuth link back to localhost', 'https://accounts.example/auth?redirect_uri=http%3A%2F%2Flocalhost%3A8085%2Foauth2callback&state=s', true],
+    ['an OAuth link back to [::1]', 'https://accounts.example/auth?redirect_uri=http%3A%2F%2F%5B%3A%3A1%5D%3A9000%2F', true],
+    // The URL parser writes [::ffff:127.0.0.1] as [::ffff:7f00:1].
+    ['an IPv4-mapped loopback page', 'http://[::ffff:127.0.0.1]:8085/device', true],
+    ['an IPv4-mapped loopback page in hex', 'http://[::ffff:7f01:203]:8085/device', true],
+    ['an OAuth link back to an IPv4-mapped loopback', 'https://accounts.example/auth?redirect_uri=http%3A%2F%2F%5B%3A%3Affff%3A127.0.0.1%5D%3A9000%2F', true],
+    ['a localhost name with a root dot', 'http://localhost.:8085/device', true],
+    ['a name under localhost', 'http://agent.localhost:8085/device', true],
+    ['an IPv4-mapped address that is not loopback', 'http://[::ffff:10.0.0.1]:8085/device', false],
+    ['a name that only ends in localhost', 'https://notlocalhost.example/device', false],
+    ["an OAuth link back to the provider's own page", 'https://accounts.example/auth?redirect_uri=https%3A%2F%2Fagent.example%2Fcallback', false],
+    ['a device page', 'https://agent.example/device', false],
+    ['not a link', 'open your browser', false]
+  ])('ends on this computer for %s: %s', (_name, url, expected) => {
+    expect(returnsToThisComputer(url)).toBe(expected)
   })
 })

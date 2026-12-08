@@ -16,11 +16,18 @@ vi.mock('../../src/renderer/components/chats/ChatResourcesPanel', () => ({ ChatR
 vi.mock('../../src/renderer/components/chats/NetworkTranscript', () => ({ NetworkTranscript: () => null }))
 vi.mock('../../src/renderer/components/chats/NetworkChatActions', () => ({ NetworkChatActions: () => null }))
 vi.mock('../../src/renderer/components/chats/NetworkTaskPicker', () => ({ NetworkTaskPicker: () => null }))
-vi.mock('../../src/renderer/components/chats/ChatBrowserAccess', () => ({ ChatBrowserAccess: () => null }))
 vi.mock('../../src/renderer/components/chats/OpenNetworkChatDialog', () => ({ OpenNetworkChatDialog: () => null }))
 vi.mock('../../src/renderer/components/ComposerQuestionModal', () => ({ ComposerQuestionModal: () => null }))
 // The composer's microphone pulls in audio worklets jsdom does not have; these tests never record.
 vi.mock('../../src/renderer/dictation/microphone', () => ({}))
+// A voice that plays until it is stopped.
+vi.mock('../../src/renderer/readAloud/providerEngine', async (original) => ({
+  ...(await original<typeof import('../../src/renderer/readAloud/providerEngine')>()),
+  speakWithProvider: (_provider: string, _model: string, _text: string, options: { signal: AbortSignal; onPlaying?: () => void }) => {
+    options.onPlaying?.()
+    return new Promise<void>((resolve) => options.signal.addEventListener('abort', () => resolve()))
+  }
+}))
 vi.mock('../../src/renderer/components/editors/MarkdownPreview', async () => {
   const { createElement: h } = await import('react')
   return { MarkdownPreview: ({ value, className }: { value: string; className?: string }) => h('div', { className }, value) }
@@ -156,7 +163,7 @@ describe('the Bots section', () => {
     expect(z('Busy')).toBeUndefined()
   })
 
-  it('lists each bot once, in the Bots row with its state on hover; Recent has the direct chats only', async () => {
+  it('lists each bot once, in the Bots row with its state; Recent has the direct chats only', async () => {
     await show([
       summary('a', { name: 'Inbox helper', state: 'needs_you', stateText: 'Wants to use files on this computer', last: { text: 'Hi', at: '2026-11-07T08:00:00.000Z', author: 'bot' } }),
       summary('b', { name: 'Flight deals', state: 'paused', stateText: 'Paused', last: { text: 'Found one', at: '2026-11-07T10:00:00.000Z', author: 'bot' } })
@@ -165,37 +172,39 @@ describe('the Bots section', () => {
     const rows = [...host.querySelectorAll('.chat-recent-section .chat-list-row')]
     expect(rows.map((element) => element.querySelector('.chat-list-name')?.textContent)).toEqual(['Reviewer'])
     expect(host.querySelectorAll('.chats-sidebar-content .bot-face')).toHaveLength(2)
-    expect(button('Message Inbox helper')?.title).toBe('Inbox helper: Wants to use files on this computer')
-    expect(button('Message Flight deals')?.title).toBe('Flight deals: Paused')
+    expect(stateLine('Inbox helper').textContent).toBe('Wants to use files on this computer')
+    expect(stateLine('Flight deals').textContent).toBe('Paused')
+    expect(button('Message Inbox helper')?.hasAttribute('title')).toBe(false)
   })
 
-  it('puts a lock before a bot that some of the owner\'s devices don\'t reach, and none before one every device does', async () => {
-    await show([
-      summary('a', { name: 'Diary', reach: 'this_computer' }),
-      summary('b', { name: 'Notes', reach: 'chosen' }),
-      summary('c', { name: 'Shopping', reach: 'all' }),
-      // A service that does not say: no lock, as before.
-      summary('d', { name: 'Flights' })
-    ])
-    const lock = (name: string) => button(`Message ${name}`)!.querySelector('.bot-row-head [aria-label="Private"]')
-    expect(lock('Diary')?.getAttribute('title')).toBe('Only this computer reaches this bot. Change it in About.')
-    expect(lock('Notes')?.getAttribute('title')).toBe('Only the devices picked in About reach this bot.')
-    expect(lock('Shopping')).toBeNull()
-    expect(lock('Flights')).toBeNull()
+  it('a right-click on a built-in bot opens its menu without Delete bot', async () => {
+    await show([summary('m', { name: 'Mousse', builtIn: 'mousse' })], [], false)
+    await act(async () => { button('Message Mousse')!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 40, clientY: 60 })) })
+    expect([...document.querySelectorAll('[role="menu"][aria-label="Mousse menu"] [role="menuitem"]')].map((item) => item.textContent))
+      .toEqual(['Pin', 'Mark as unread', 'Mute notifications', 'Hide', 'About this bot', 'Rename', 'Change look', 'Pause'])
   })
 
-  it('a right-click on a bot opens its menu, which hides its checklist and shows it again', async () => {
-    await show([summary('a', { name: 'Inbox helper' })], [], false)
+  it('a right-click on a bot opens its menu, hides its checklist when it has items, and omits Hide checklist when empty', async () => {
+    await show([summary('a', { name: 'Inbox helper', tasks: [{ id: 'i1', text: 'Sort mail', status: 'pending' }] })], [], false)
     const menuItems = () => [...document.querySelectorAll('[role="menu"][aria-label="Inbox helper menu"] [role="menuitem"]')].map((item) => item.textContent)
     const rightClick = async () => { await act(async () => { button('Message Inbox helper')!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 40, clientY: 60 })) }) }
     try {
       await rightClick()
-      expect(menuItems()).toEqual(['Hide checklist'])
+      expect(menuItems()).toEqual(['Pin', 'Mark as unread', 'Mute notifications', 'Hide', 'Hide checklist', 'About this bot', 'Rename', 'Change look', 'Pause', 'Delete bot'])
       await click([...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((item) => item.textContent === 'Hide checklist'))
       expect(menuItems()).toEqual([])
       expect(JSON.parse(localStorage.getItem('mousse-bot-checklist-hidden')!)).toEqual(['a'])
       await rightClick()
-      expect(menuItems()).toEqual(['Show checklist'])
+      expect(menuItems()).toContain('Show checklist')
+
+      // Even when items clear while hidden, Show checklist stays offered; once unhidden without items, Hide checklist is gone.
+      fake.bots = [summary('a', { name: 'Inbox helper' })]
+      await act(async () => { fake.emit.changed('a') })
+      await rightClick()
+      expect(menuItems()).toContain('Show checklist')
+      await click([...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((item) => item.textContent === 'Show checklist'))
+      await rightClick()
+      expect(menuItems()).toEqual(['Pin', 'Mark as unread', 'Mute notifications', 'Hide', 'About this bot', 'Rename', 'Change look', 'Pause', 'Delete bot'])
     } finally {
       setBotChecklistHidden('a', false)
     }
@@ -238,6 +247,35 @@ describe('the Bots section', () => {
     await act(async () => { fake.emit.changed('a') })
     await act(async () => {})
     expect(button('Message Inbox helper')!.querySelector('.bot-face')?.getAttribute('data-state')).toBe('happy')
+  })
+})
+
+describe('reading aloud', () => {
+  it('a reading started in a bot’s chat shows Pause and Stop on that bot’s row and on no thread, and Stop there ends it', async () => {
+    const { useReadAloudStore } = await import('../../src/renderer/readAloud/readAloudStore')
+    const threadBefore = useAppStore.getState().activeThreadId
+    // Opening a bot leaves the thread chosen last selected; the reading is not that thread's.
+    useAppStore.setState({ activeThreadId: 'thread-chosen-last' })
+    useReadAloudStore.setState({ selectionProfileId: useAppStore.getState().profileId, selection: { source: 'provider', providerId: 'openai', modelId: 'tts-1', label: 'Alloy' } })
+    try {
+      fake.chats.a = [message(1, { text: 'Good morning.' })]
+      await show([summary('a', { name: 'Inbox helper' }), summary('b', { name: 'Garden' })])
+      await click(button('Message Inbox helper'))
+      // The row and the controls beside it, as the person sees them together.
+      const row = (name: string) => button(`Message ${name}`)!.parentElement!
+      expect(row('Inbox helper').querySelector('[aria-label="Stop reading aloud"]')).toBeNull()
+      await click(host.querySelector('.chat-transcript button[aria-label="Read aloud"]'))
+      expect(row('Inbox helper').querySelector('[aria-label="Pause reading aloud"]')).not.toBeNull()
+      expect(row('Garden').querySelector('[aria-label="Stop reading aloud"]')).toBeNull()
+      expect(useReadAloudStore.getState()).toMatchObject({ status: 'playing', botId: 'a', threadId: null })
+      await click(row('Inbox helper').querySelector('[aria-label="Stop reading aloud"]'))
+      expect(useReadAloudStore.getState()).toMatchObject({ status: 'idle', activeKey: null, botId: null })
+      expect(row('Inbox helper').querySelector('[aria-label="Stop reading aloud"]')).toBeNull()
+    } finally {
+      useReadAloudStore.getState().stop()
+      useReadAloudStore.setState({ selection: null, selectionProfileId: null })
+      useAppStore.setState({ activeThreadId: threadBefore })
+    }
   })
 })
 
@@ -374,7 +412,7 @@ it('keeps an open MCP review in needs-you words when its chat opens beside backg
   expect(card.querySelector('[aria-label="Action summary"]')?.textContent).toBe('Send email · Mail')
   expect([...card.querySelectorAll('button')].map(element => element.textContent)).toEqual(['Send', 'Not now'])
   expect(stateLine(bot.name).textContent).toBe(stateText)
-  expect(button(`Message ${bot.name}`)?.title).toBe(`${bot.name}: ${stateText}`)
+  expect(button(`Message ${bot.name}`)?.hasAttribute('title')).toBe(false)
   expect(button(`Message ${bot.name}`)?.textContent).not.toContain('Typing')
   expect(button(`Message ${bot.name}`)?.textContent).not.toContain('send_email')
   expect(card.textContent).not.toContain('send_email')

@@ -1,15 +1,26 @@
 import { describe, expect, it } from 'vitest'
-import { isAssetView, isBinaryContent, languageForPath, viewKindForPath } from '../src/renderer/utils/fileEditor'
+import { isAssetView, isBinaryContent, isDocumentView, languageForPath, viewKindForPath } from '../src/renderer/utils/fileEditor'
 
 describe('file editor helpers', () => {
-  it('classifies rich preview formats', () => {
+  it('classifies rich preview formats and ignores extensionless filenames', () => {
     expect(viewKindForPath('docs/readme.md')).toBe('markdown')
     expect(viewKindForPath('site/index.HTML')).toBe('html')
     expect(viewKindForPath('manual.pdf')).toBe('pdf')
+    expect(viewKindForPath('docs/Spec.DOCX')).toBe('docx')
+    expect(viewKindForPath('data/budget.xlsx')).toBe('xlsx')
+    expect(viewKindForPath('slides/review.PPTX')).toBe('pptx')
     expect(viewKindForPath('assets/photo.webp')).toBe('image')
     expect(viewKindForPath('demo.webm')).toBe('video')
     expect(viewKindForPath('src/main.ts')).toBe('text')
-    expect(isAssetView(viewKindForPath('manual.pdf'))).toBe(true)
+    expect(viewKindForPath('pdf')).toBe('text')
+    expect(viewKindForPath('docx')).toBe('text')
+
+    for (const file of ['manual.pdf', 'spec.docx', 'budget.xlsx', 'deck.pptx']) {
+      const kind = viewKindForPath(file)
+      expect(isDocumentView(kind)).toBe(true)
+      expect(isAssetView(kind)).toBe(true)
+    }
+    expect(isDocumentView(viewKindForPath('photo.png'))).toBe(false)
     expect(isAssetView(viewKindForPath('readme.md'))).toBe(false)
   })
 

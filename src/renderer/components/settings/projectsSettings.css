@@ -1,0 +1,33 @@
+.project-settings-scope {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-8) var(--space-12);
+}
+
+.project-settings-scope-project .ui-select {
+  max-width: min(240px, 46vw);
+}
+
+.project-settings .settings-item-control :is(.settings-input, .ui-select, .settings-model-picker) {
+  width: min(200px, 36vw);
+}
+
+.project-settings .settings-model-btn {
+  width: 100%;
+  justify-content: space-between;
+}
+
+.project-settings .settings-item-desc code {
+  overflow-wrap: anywhere;
+}
+
+.project-settings-error {
+  white-space: pre-line;
+}
+
+.project-settings-icon {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}

@@ -20,7 +20,7 @@ export {
 const COMMIT_HASH = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/
 const UPLOAD_ID = /^[A-Za-z0-9_-]{8,64}$/
 const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/
-const BUILT_IN_MODES = new Set(['agent', 'plan', 'build'])
+const BUILT_IN_MODES = new Set(['agent', 'build'])
 /** Most messages a phone may ask for in one page of older messages. */
 export const PHONE_MESSAGES_PAGE_MAX = 500
 
@@ -123,6 +123,12 @@ export function validateRemoteParams(
         throw new NetError('bad_request')
       break
     }
+    case 'projects.setPath':
+      keys(['projectId', 'path'])
+      text('projectId')
+      text('path', 4096)
+      if ((p.path as string).includes('\0')) throw new NetError('bad_request')
+      break
     case 'projects.open':
       keys(['path'])
       text('path', 4096)
@@ -178,6 +184,14 @@ export function validateRemoteParams(
       text('threadId')
       boolean('pinned')
       break
+    case 'threads.archive':
+      // `force`: Stop and archive; without it a thread that still runs something is refused (`thread_busy`).
+      keys(['threadId', 'archived'], ['force'])
+      text('threadId')
+      boolean('archived')
+      boolean('force', true)
+      break
+    // Legacy name of `threads.archive`, from a phone that runs an older Mousse.
     case 'threads.settle':
       keys(['threadId', 'settled'])
       text('threadId')
@@ -186,6 +200,12 @@ export function validateRemoteParams(
     case 'threads.regenerateTitle':
       keys(['threadId'])
       text('threadId')
+      break
+    case 'threads.delete':
+      // `discard`: the person confirmed it, so files that may be the only copy go with the thread.
+      keys(['threadId'], ['discard'])
+      text('threadId')
+      boolean('discard', true)
       break
     case 'threads.setExpiry':
       // An ISO time, or null to keep the thread; the handler checks the time is a minute to a year away.
@@ -203,8 +223,9 @@ export function validateRemoteParams(
       attachments()
       break
     case 'composer.options':
-      keys([], ['threadId'])
+      keys([], ['threadId', 'projectId'])
       text('threadId', 256, true)
+      text('projectId', 256, true)
       break
     case 'queue.list':
       keys(['threadId'])

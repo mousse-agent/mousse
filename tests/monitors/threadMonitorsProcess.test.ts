@@ -2,10 +2,11 @@
  * Thread monitors with real scripts (issue #1605): what a real shell prints reaches the notice, and stopping a thread
  * kills the monitor's whole process tree, a child it started included.
  */
+import http from 'node:http'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ThreadMonitors } from '../../src/mms/monitors/ThreadMonitors'
 import type { MonitorEventPayload } from '../../src/mms/run/types'
 
@@ -33,14 +34,15 @@ describe('thread monitors with real scripts', () => {
   let monitors: ThreadMonitors | undefined
   afterEach(() => {
     monitors?.close()
-    if (dir) rmSync(dir, { recursive: true, force: true })
+    // A script's process may still be letting go of its folder on Windows (EPERM, EBUSY): retry briefly.
+    if (dir) rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 })
     dir = undefined
   })
 
   const start = () => {
     dir = mkdtempSync(join(tmpdir(), 'mousse-monitor-run-'))
     const posted: MonitorEventPayload[] = []
-    monitors = new ThreadMonitors({ post: (_threadId, payload) => { posted.push(structuredClone(payload)) } })
+    monitors = new ThreadMonitors({ env: () => process.env, post: (_threadId, payload) => { posted.push(structuredClone(payload)) } })
     return { posted, monitors, cwd: dir }
   }
 
@@ -57,6 +59,18 @@ describe('thread monitors with real scripts', () => {
     expect(background[0]!.end).toEqual({ reason: 'exit', code: 2 })
     expect(background[0]!.tail).toContain('compiled')
     expect(background[0]!.tail).toContain('1 test failed')
+  })
+
+  it('gives the WebSocket handshake one minute to open', () => {
+    const { monitors } = start()
+    const request = vi.spyOn(http, 'request')
+    try {
+      const monitor = monitors.startMonitor({ threadId: 't1', description: 'feed', url: 'ws://127.0.0.1:1' })
+      expect(request).toHaveBeenCalledWith(expect.objectContaining({ timeout: 60_000 }))
+      monitors.stop('t1', monitor.id)
+    } finally {
+      request.mockRestore()
+    }
   })
 
   it('stopping the thread kills the script and the process it started', async () => {
@@ -79,14 +93,15 @@ describe.skipIf(process.platform === 'win32')('thread monitors on macOS and Linu
   let monitors: ThreadMonitors | undefined
   afterEach(() => {
     monitors?.close()
-    if (dir) rmSync(dir, { recursive: true, force: true })
+    // A script's process may still be letting go of its folder on Windows (EPERM, EBUSY): retry briefly.
+    if (dir) rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 })
     dir = undefined
   })
 
   it('a script that exits leaving a process behind ends at once, and what it left ends with it', async () => {
     dir = mkdtempSync(join(tmpdir(), 'mousse-monitor-group-'))
     const posted: MonitorEventPayload[] = []
-    monitors = new ThreadMonitors({ post: (_threadId, payload) => { posted.push(structuredClone(payload)) } })
+    monitors = new ThreadMonitors({ env: () => process.env, post: (_threadId, payload) => { posted.push(structuredClone(payload)) } })
     // The sleep keeps the script's output open: without the exit drain the end would wait for the timeout.
     monitors.startMonitor({ threadId: 't1', description: 'leftover', cwd: dir, command: 'sleep 300 & echo "left $!"; exit 4' })
     await until(() => posted.some((payload) => payload.end), 'the end notice', 5_000)

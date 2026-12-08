@@ -1,6 +1,7 @@
 /**
  * A bot's subagent on another runtime, compiled through the real gateway and the real Claude Code and Codex drivers:
- * their tool names, `checkPolicy` and what each says about how it holds a bot here (`botHold`). The engine is real, on a
+ * their tool names, `checkPolicy` and how each sandboxes a bot's commands here (`botSandbox`: its runtime and reach; the
+ * start of the OS sandbox itself is stubbed, as this runs on any OS). The engine is real, on a
  * real `bots.db` and run database; only the model resolver is a stand-in. The hold itself, on the real binaries, is in
  * `tests/harness/codexBotTools.test.ts` and the Linux sandbox runs this PR's Verification names.
  */
@@ -19,7 +20,8 @@ import { ClaudeSubscriptionProviderService } from '../../src/mms/harness/vendors
 import type { CodexProviderService } from '../../src/mms/harness/vendors/codex/CodexProviderService'
 import type { NormalisedCall } from '../../src/shared/bots/personal/authority'
 import type { BotModelOption } from '../../src/shared/bots/personal/methods'
-import { botFixture, createBot, start, type BotFixture } from './botFixture'
+import { botFixture, createBot, start, type BotFixture, startSubagent, subagentRuns } from './botFixture'
+import { sandboxOn } from './sandboxSupport'
 
 const dirs: string[] = []
 const tempDir = (prefix: string) => {
@@ -86,11 +88,16 @@ describe('a subagent on another runtime, through the real drivers', () => {
     f.host.harness = {
       checkPolicy: (instanceId, policy, model) => harness.checkPolicy(instanceId, policy, model),
       nativeToolNames: (instanceId, tools) => harness.nativeToolNames(instanceId, tools),
-      botHold: (instanceId) => harness.botHold(instanceId)
+      // The drivers' own adapters, with the sandbox's start taken as working: the hold rule reads their reach.
+      botSandbox: (instanceId) => {
+        const support = harness.botSandbox(instanceId)
+        return support && { ...support, probe: async () => undefined }
+      }
     }
     f.candidates = [CLAUDE]
     await f.bots.reconcileOnStartup()
     botId = (await createBot(f, { name: 'Pip', description: 'Look things up for me.', reply: 'Hello.' })).botId
+    sandboxOn(f.store, botId)
   })
   afterEach(() => {
     f.close()
@@ -104,19 +111,21 @@ describe('a subagent on another runtime, through the real drivers', () => {
     f.store.putOverlay(activation.id, `once-shell-${id}`, { tool: 'shell' })
     return { id: activation.id, ...(await start(f, activation.id)) }
   }
-  const lastSubagent = (activationId: string) => f.store.dispatches(activationId).filter((dispatch) => dispatch.kind === 'subagent').at(-1)!.n
+  const lastSubagent = (activationId: string) => subagentRuns(f, activationId).at(-1)!
 
-  it('the drivers say how they hold a bot here: Claude Code in its sandbox on macOS, Codex with its search off without the web', () => {
-    expect(harness.botHold('claude')).toEqual({ runtime: 'claude', sandbox: 'available' })
-    expect(harness.botHold('codex')).toEqual({ runtime: 'codex', hostedSearch: 'off_without_web' })
-    expect(harness.botHold('claude:unknown')).toBeUndefined()
+  it("the drivers say how far a bot's held commands reach here: Claude Code's Seatbelt on macOS reads all but the home folder, Codex's profile only the system's and the bot's", () => {
+    expect(harness.botSandbox('claude')).toMatchObject({ runtime: 'claude' })
+    expect(harness.botSandbox('claude')!.reach({ kind: 'blocked' })).toEqual({ reads: 1, writes: 0, network: false, publicOnly: true })
+    expect(harness.botSandbox('codex')).toMatchObject({ runtime: 'codex' })
+    expect(harness.botSandbox('codex')!.reach({ kind: 'direct' })).toEqual({ reads: 0, writes: 0, network: true })
+    expect(harness.botSandbox('claude:unknown')).toBeUndefined()
   })
 
   it('work on Claude Code, a subagent on Codex: compiled with Codex\'s names, and it keeps commands, which Codex holds as tightly', async () => {
     const job = await work('w1', CLAUDE)
     expect(job.prepared.policy.tools!.allow).toContain('Bash')
     expect(await job.prepared.authority.subagents!.start({ title: 'Build', brief: 'Run the build.', model: on(CODEX, 'Codex', 'GPT-5.5') })).not.toHaveProperty('lacks')
-    const child = await start(f, job.id, lastSubagent(job.id))
+    const child = await startSubagent(f, lastSubagent(job.id))
     expect(child.prepared.selection).toEqual(CODEX)
     expect(child.prepared.policy.tools!.allow).toContain('commandExecution')
     expect(child.prepared.policy.tools!.allow).not.toContain('Bash')
@@ -126,7 +135,7 @@ describe('a subagent on another runtime, through the real drivers', () => {
   it('work on Codex, a subagent on Claude Code: compiled with Claude Code\'s names, without Bash, which Claude Code\'s sandbox on macOS holds less tightly', async () => {
     const job = await work('w1', CODEX)
     expect(await job.prepared.authority.subagents!.start({ title: 'Build', brief: 'Run the build.', model: on(CLAUDE, 'Claude Code', 'Sonnet') })).toMatchObject({ lacks: ['run commands'] })
-    const child = await start(f, job.id, lastSubagent(job.id))
+    const child = await startSubagent(f, lastSubagent(job.id))
     expect(child.prepared.selection).toEqual(CLAUDE)
     expect(child.prepared.policy.tools!.allow).toContain('Read')
     expect(child.prepared.policy.tools!.allow).not.toContain('Bash')

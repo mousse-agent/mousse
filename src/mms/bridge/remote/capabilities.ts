@@ -16,13 +16,18 @@ export const BRIDGE_REMOTE_METHODS = {
   'projects.match': { capability: 'read', mutating: false },
   // Registers an existing directory as a project on the receiving machine; it never creates one.
   'projects.open': { capability: 'write', mutating: true },
+  // Moves a project of the receiving machine to another of its folders, held to the same rules as `projects.open`.
+  'projects.setPath': { capability: 'write', mutating: true },
   'threads.rename': { capability: 'write', mutating: true },
   'threads.pin': { capability: 'write', mutating: true },
+  'threads.archive': { capability: 'write', mutating: true },
+  // Legacy name of `threads.archive`, from a phone that runs an older Mousse.
   'threads.settle': { capability: 'write', mutating: true },
-  // The thread menu's Regenerate title and Archive after: the same handlers as a window here. Delete itself is not
-  // exposed: only the computer that runs a thread deletes it.
+  // The thread menu's Regenerate title, Archive after and Delete: the same handlers as a window here. Only an archived
+  // thread is deleted, for good.
   'threads.regenerateTitle': { capability: 'write', mutating: true },
   'threads.setExpiry': { capability: 'write', mutating: true },
+  'threads.delete': { capability: 'write', mutating: true },
   'orchestrator.send': { capability: 'chat', mutating: true },
   'orchestrator.steer': { capability: 'chat', mutating: true },
   'orchestrator.abort': { capability: 'chat', mutating: true },

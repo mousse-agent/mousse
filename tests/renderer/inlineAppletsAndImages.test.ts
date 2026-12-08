@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AppletCard } from '../../src/renderer/components/applets/AppletCard'
 import { DocumentPanel } from '../../src/renderer/components/DocumentPanel'
 import { Markdown } from '../../src/renderer/chat/components/agent-elements/markdown'
+import { THREAD_IMAGES } from '../../src/renderer/chat/components/agent-elements/thread-images'
 import { FileAttachment } from '../../src/renderer/chat/components/agent-elements/input/file-attachment'
 import { useAppStore } from '../../src/renderer/stores/appStore'
 import type { AppletReference } from '../../src/shared/applets'
@@ -34,19 +35,17 @@ beforeEach(() => {
   vi.stubGlobal('IntersectionObserver', class { observe() {} disconnect() {} })
   ;(window as unknown as { mousse: unknown }).mousse = {
     applets: {
-      // The native guest never mounts here: these tests cover the DOM around it.
+      // The applet's page never mounts here: these tests cover the DOM around it.
       mount: vi.fn(() => new Promise(() => {})),
       unmount: vi.fn(async () => {}),
-      update: vi.fn(async () => {}),
+      visible: vi.fn(async () => {}),
       appearance: vi.fn(async () => {}),
-      snapshot: vi.fn(async () => ({})),
-      suspend: vi.fn(async () => {}),
       onEvent: vi.fn(() => () => {}),
       get: vi.fn(async () => ({ source: { html: '<p>hi</p>', css: '', js: '' } })),
       export: vi.fn(async () => {})
     }
   }
-  useAppStore.setState({ activeThreadId: 'thread-1', profileId: 'profile-1', documentTabs: [], activeDocumentTabId: null, documentsTabVisible: false, mainAreaOpen: false })
+  useAppStore.setState({ activeThreadId: 'thread-1', profileId: 'profile-1', documentTabs: [], activeDocumentTabByThread: {}, mainAreaOpen: false })
   host = document.createElement('div')
   document.body.appendChild(host)
   root = createRoot(host)
@@ -84,7 +83,7 @@ describe('inline applets', () => {
     expect(state.mainAreaOpen).toBe(true)
     expect(state.documentTabs).toHaveLength(1)
     expect(state.documentTabs[0]).toMatchObject({ title: 'Image test', applet: { threadId: 'thread-1', reference } })
-    expect(state.activeDocumentTabId).toBe(state.documentTabs[0].id)
+    expect(state.activeDocumentTabByThread['thread-1']).toBe(state.documentTabs[0].id)
 
     // A second click reuses the tab.
     act(() => name.click())
@@ -109,7 +108,7 @@ describe('inline applets', () => {
 
 describe('images in messages', () => {
   it('open large from a reply image and close with Esc', async () => {
-    await act(async () => root.render(createElement(Markdown, { content: 'Here:\n\n![Chart](https://example.com/chart.png)\n' })))
+    await act(async () => root.render(createElement(Markdown, { images: THREAD_IMAGES, content: 'Here:\n\n![Chart](data:image/png;base64,iVBORw0KGgo=)\n' })))
     const open = host.querySelector<HTMLButtonElement>('button[aria-label="Open image: Chart"]')
     expect(open).not.toBeNull()
     // A native button: Enter on the focused image activates it like a click.
@@ -118,7 +117,7 @@ describe('images in messages', () => {
     act(() => open!.click())
     const dialog = lightbox()
     expect(dialog).not.toBeNull()
-    expect(dialog!.querySelector('img')!.getAttribute('src')).toBe('https://example.com/chart.png')
+    expect(dialog!.querySelector('img')!.getAttribute('src')).toBe('data:image/png;base64,iVBORw0KGgo=')
     expect(document.activeElement?.getAttribute('aria-label')).toBe('Close fullscreen (Esc)')
     press('Escape')
     expect(lightbox()).toBeNull()

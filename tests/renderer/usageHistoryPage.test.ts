@@ -11,7 +11,7 @@ import { USAGE_AGENT_LABELS, type UsageAgentId, type UsageHistoryRequest, type U
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
-const { SubscriptionUsagePage } = await import('../../src/renderer/components/SubscriptionUsagePage')
+const { SubscriptionUsagePage, USAGE_REFRESH_MS } = await import('../../src/renderer/components/SubscriptionUsagePage')
 const { useAppStore } = await import('../../src/renderer/stores/appStore')
 const { useComputersStore, NO_COMPUTERS } = await import('../../src/renderer/lib/computers')
 
@@ -55,7 +55,7 @@ const kept = (used: number) => [{ id: 'claude-subscription', label: 'Claude subs
   { id: 'five_hour', label: '5-hour', points: [[Date.now() - 3_600_000, used]], resets: [] },
   { id: 'seven_day', label: 'Weekly', points: [[Date.now() - 3_600_000, used / 2]], resets: [] }
 ] }]
-const limitTrends = vi.fn(async (_range: string) => ({ trends: kept(30) }))
+const limitTrends = vi.fn(async (_range: string, _node?: string) => ({ trends: kept(30) }))
 const platformRequest = vi.fn(async (method: string, params: { target?: string } & UsageHistoryRequest): Promise<unknown> => {
   if (method !== 'bridge.hub.usageHistory') throw Object.assign(new Error('no'), { code: 'method_not_found' })
   if (params.target === 'nod_laptop') return history(params, { 'claude-code': 1_000_000, grok: 200_000 })
@@ -70,7 +70,7 @@ beforeEach(() => {
   sessionStorage.clear()
   usageHistory.mockReset()
   usageHistory.mockImplementation(defaultUsageHistory)
-  limitTrends.mockClear()
+  limitTrends.mockReset().mockImplementation(async () => ({ trends: kept(30) }))
   platformRequest.mockClear()
   useAppStore.setState({ profileId: 'prf_work' })
   useComputersStore.setState(NO_COMPUTERS)
@@ -135,12 +135,12 @@ describe('the Usage page tabs', () => {
     await render()
     expect(limitTrends).not.toHaveBeenCalled()
     await click(tab('Limits'))
-    expect(limitTrends).toHaveBeenLastCalledWith('7d')
+    expect(limitTrends).toHaveBeenLastCalledWith('30d')
     const trends = q('[data-testid="usage-limit-trends"]')!
     expect(visible(trends)).toBe(true)
     expect(trends.textContent).toContain('5-hour')
     expect(trends.textContent).toContain('Weekly')
-    await click([...trends.querySelectorAll<HTMLElement>('[role="radio"]')].find((element) => element.textContent === '24h')!)
+    await pick('usage-range', 'Last 24 hours')
     expect(limitTrends).toHaveBeenLastCalledWith('24h')
 
     act(() => root!.unmount())
@@ -149,6 +149,50 @@ describe('the Usage page tabs', () => {
     expect(limitTrends).toHaveBeenCalled()
     expect(q('[data-testid="usage-limit-trends-empty"]')?.textContent).toBe('No limit readings yet')
     expect(visible(q('[data-testid="usage-window"]'))).toBe(true)
+  })
+
+  it('keeps the provider and range across tabs and shows sign-ins together under Claude', async () => {
+    const claude = providers[0]!
+    const accounts = ['work', 'personal'].map((id) => ({ id, label: id, windows: claude.windows }))
+    vi.spyOn(window.mousse.providers, 'getUsageFor').mockImplementation(async ({ providerId, preview }) =>
+      preview ? {} : { provider: providerId === claude.id ? { ...claude, accounts } : providers[1]! })
+    limitTrends.mockResolvedValue({ trends: [
+      ...accounts.map((account) => ({ ...kept(45)[0]!, id: `${claude.id}#${account.id}`, label: `Claude · ${account.label}` })),
+      { ...kept(20)[0]!, id: 'codex', label: 'Codex' }
+    ] })
+    await render()
+    await pick('usage-provider-filter', 'Claude')
+    await pick('usage-range', 'Last 7 days')
+    expect(usageHistory).toHaveBeenLastCalledWith(expect.objectContaining({ agent: 'claude-code', range: '7d' }))
+
+    const toolbar = q('[aria-label="Usage filters"]')
+    await click(tab('Limits'))
+    expect(q('[aria-label="Usage filters"]')).toBe(toolbar)
+    expect(limitTrends).toHaveBeenLastCalledWith('7d')
+    expect(q('[data-testid="usage-provider-filter"]')?.textContent).toContain('Claude')
+    expect(q('[data-testid="usage-limit-trends"]')?.textContent).toContain('Average left across reported accounts')
+    expect(q('#usage-attention')).toBeNull()
+    const details = q('details')!
+    expect(details.hasAttribute('open')).toBe(false)
+    await click(details.querySelector('summary')!)
+    expect(details.hasAttribute('open')).toBe(true)
+
+    await click(q('[data-testid="usage-provider-filter"]')!)
+    expect([...document.querySelectorAll('[role="option"]')].map((option) => option.textContent)).toEqual(['All providers', 'ChatGPT', 'Claude', 'Grok'])
+    await click([...document.querySelectorAll<HTMLElement>('[role="option"]')].find((option) => option.textContent === 'ChatGPT')!)
+    expect(q('[data-testid="usage-limit-trends"]')?.textContent).not.toContain('Average left across reported accounts')
+    await click(tab('History'))
+    expect(usageHistory).toHaveBeenLastCalledWith(expect.objectContaining({ agent: 'codex', range: '7d' }))
+  })
+
+  it('uses 30 days for Limits when History is on 90 days and restores 90 days on return', async () => {
+    await render()
+    await pick('usage-range', 'Last 90 days')
+    await click(tab('Limits'))
+    expect(limitTrends).toHaveBeenLastCalledWith('30d')
+    expect(q('[data-testid="usage-range"]')?.textContent).toContain('30d')
+    await click(tab('History'))
+    expect(q('[data-testid="usage-range"]')?.textContent).toContain('90d')
   })
 
   it('the needs-attention chip opens Limits at its section', async () => {
@@ -176,11 +220,11 @@ describe('the history', () => {
 
   it('the provider filter reads that provider only, and still offers the others', async () => {
     await render()
-    await pick('usage-history-agent', 'Codex')
+    await pick('usage-provider-filter', 'ChatGPT')
     expect(usageHistory).toHaveBeenLastCalledWith(expect.objectContaining({ agent: 'codex' }))
     expect(total()).toBe('500K')
-    await click(q('[data-testid="usage-history-agent"]')!)
-    expect([...document.querySelectorAll('[role="option"]')].map((option) => option.textContent)).toEqual(['All providers', 'Claude Code', 'Codex'])
+    await click(q('[data-testid="usage-provider-filter"]')!)
+    expect([...document.querySelectorAll('[role="option"]')].map((option) => option.textContent)).toEqual(['All providers', 'ChatGPT', 'Claude', 'Grok'])
   })
 
   it('lists this computer\'s projects and priciest sessions, a session opening the thread that ran it', async () => {
@@ -208,14 +252,14 @@ describe('the history', () => {
     expect(q('[data-testid="usage-history-table"]')!.textContent).toContain('no price')
     expect(q('[data-testid="usage-history-sessions"]')!.textContent).toContain('Antigravity session')
 
-    await pick('usage-history-agent', 'Antigravity')
+    await pick('usage-provider-filter', 'Antigravity')
     expect(usageHistory).toHaveBeenLastCalledWith(expect.objectContaining({ agent: 'antigravity' }))
     expect(total()).toBe('600K')
   })
 
   it('shows no computer filter on a computer with no others', async () => {
     await render()
-    expect(q('[data-testid="usage-history-device"]')).toBeNull()
+    expect(q('[data-testid="usage-computer"]')).toBeNull()
     expect(platformRequest).not.toHaveBeenCalledWith('bridge.hub.usageHistory', expect.anything())
   })
 })
@@ -247,10 +291,73 @@ describe('history across computers', () => {
     computers(['nod_laptop', 'Laptop'])
     await render()
     usageHistory.mockClear()
-    await pick('usage-history-device', 'Laptop')
+    await pick('usage-computer', 'Laptop')
     expect(usageHistory).not.toHaveBeenCalled()
     expect(total()).toBe('1.2M')
     expect(q('[data-testid="usage-history-projects"]')!.textContent).toContain('Project names stay on each device')
     expect(q('[data-testid="usage-history-sessions"]')).toBeNull()
+    limitTrends.mockClear()
+    limitTrends.mockImplementation(async (range: string, node?: string) => (node === 'nod_laptop' ? { trends: kept(80) } : { trends: kept(30) }))
+    await click(tab('Limits'))
+    expect(q('[data-testid="usage-computer"]')?.textContent).toContain('Laptop')
+    // That computer's own trends, read from it; not this computer's.
+    expect(limitTrends).toHaveBeenCalledWith('30d', 'nod_laptop')
+    expect(limitTrends).not.toHaveBeenCalledWith('30d')
+    expect(q('[data-testid="usage-limit-trends-empty"]')).toBeNull()
+    expect(q('[data-testid="usage-limit-trends"]')?.textContent).not.toContain('only')
+  })
+
+  it("one computer picked on Limits: leaves out a provider-wide trend whose accounts that computer charts, by its own sign-ins", async () => {
+    computers(['nod_laptop', 'Laptop'])
+    limitTrends.mockImplementation(async (_range: string, node?: string) => (node === 'nod_laptop'
+      ? { trends: [kept(50)[0]!, { ...kept(30)[0]!, id: 'claude-subscription#work', label: 'Claude subscription · work' }], accounts: ['claude-subscription'] }
+      : { trends: kept(30) }) as never)
+    await render()
+    await click(tab('Limits'))
+    await pick('usage-computer', 'Laptop')
+    // One series left, the account's: drawn on its own, not averaged with the provider-wide one.
+    const chart = q('[data-testid="usage-limit-trends"]')!.textContent!
+    expect(chart).not.toContain('Average left across')
+    expect(chart).toContain('Even pace')
+  })
+
+  it("one computer picked on Limits: reads that computer's trends again every five minutes while Limits shows", async () => {
+    computers(['nod_laptop', 'Laptop'])
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    try {
+      await render()
+      await click(tab('Limits'))
+      await pick('usage-computer', 'Laptop')
+      const reads = () => limitTrends.mock.calls.filter(([, node]) => node === 'nod_laptop').length
+      const before = reads()
+      expect(before).toBeGreaterThan(0)
+      await act(async () => { vi.advanceTimersByTime(USAGE_REFRESH_MS) })
+      await settle()
+      expect(reads()).toBe(before + 1)
+      await click(tab('History'))
+      await act(async () => { vi.advanceTimersByTime(USAGE_REFRESH_MS) })
+      await settle()
+      expect(reads()).toBe(before + 1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+  it("one computer picked on Limits: says to update Mousse there when its Mousse has no limit trends to send, or why it can't read them", async () => {
+    computers(['nod_old', 'Old desktop'], ['nod_shy', 'Shy box'], ['nod_odd', 'Odd box'])
+    limitTrends.mockImplementation(async (_range: string, node?: string) => {
+      if (node === 'nod_old') throw { code: 'computer_outdated', message: 'Update Mousse on Old desktop to do this.' }
+      if (node === 'nod_shy') throw { code: 'computer_forbidden', message: 'Shy box refused this device.' }
+      if (node === 'nod_odd') return { trends: [{ id: 'x', label: 'X', windows: [{ id: 'monthly', label: 'M', points: [], resets: [] }] }] } as never
+      return { trends: kept(30) }
+    })
+    await render()
+    await click(tab('Limits'))
+    const empty = () => q('[data-testid="usage-limit-trends-empty"]')?.textContent
+    await pick('usage-computer', 'Old desktop')
+    expect(empty()).toBe('Update Mousse on Old desktop to see its limit trends here.')
+    await pick('usage-computer', 'Shy box')
+    expect(empty()).toBe('Couldn’t read limit trends. Shy box: older version or no permission.')
+    await pick('usage-computer', 'Odd box')
+    expect(empty()).toBe('Couldn’t read limit trends. Odd box: sent an unreadable reply.')
   })
 })

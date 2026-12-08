@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client'
 import { NetworkTaskPicker } from '../../../src/renderer/components/chats/NetworkTaskPicker'
 import type { ChatTaskSelection } from '../../../src/shared/chatsNetwork'
 import type { MousseAPI } from '../../../src/preload'
+import { useAppStore } from '../../../src/renderer/stores/appStore'
 
 // React/DOM behavior fixture only. Backend crypto, TLS and restart qualification
 // belongs to tests/net/chats/tasks.test.ts; this fixture never starts a daemon.
@@ -13,6 +14,9 @@ function seed(){saved=new Map([[durable,selection()],[ 'rpc_failed',selection('r
 seed()
 window.mousse={platformRequest:{request:async(method:string,params:any)=>{
   calls.push({method,params:structuredClone(params)})
+  // The picker lists the devices of the window's one store of computers, which reads them as every view does: here v1
+  // Bridge with routed threads off, and no new networking.
+  if(method==='net.status')return{enabled:true,self:{node:'nod_self',name:'This computer'},keystore:'unlocked',features:{netBridge:true,netSpaces:false,netBridgeThreads:false}}
   if(method==='bridge.nodes')return{nodes:[{node,name:'Fixture device',self:false,revoked:false,caps:['read','write'],state:'open'}]}
   if(method==='chats.tasks'){
     const tasks=[...saved.values()].filter(task=>!params.after||task.taskId>params.after).sort((a,b)=>a.taskId.localeCompare(b.taskId))
@@ -40,6 +44,7 @@ window.mousse={platformRequest:{request:async(method:string,params:any)=>{
   throw new Error('Unexpected effect '+method)
 }}} as unknown as MousseAPI
 let root=createRoot(document.getElementById('root')!)
+useAppStore.setState({profileId:'default',profileReady:true} as never)
 const render=()=>root.render(<NetworkTaskPicker chatId={chatId} readonly={readonly}/> )
 render()
 ;(window as any).taskFixture={

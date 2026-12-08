@@ -19,6 +19,8 @@ export interface RunWaitRun {
   status: RunStatus
   error?: string
   interruptedBy?: unknown
+  /** With `interruptedBy: 'daemon_restart'`: why the daemon went down (`RunOutcome.restartCause`). */
+  restartCause?: unknown
   pause?: { reason?: unknown; until: string; estimated?: unknown }
 }
 
@@ -60,6 +62,7 @@ function runView(run: RunRecord): RunWaitRun {
     status: run.status,
     ...(outcome?.error ? { error: outcome.error.slice(0, ERROR_MAX_CHARS) } : {}),
     ...(outcome?.interruptedBy ? { interruptedBy: outcome.interruptedBy } : {}),
+    ...(outcome?.restartCause ? { restartCause: outcome.restartCause } : {}),
     ...(run.status === 'paused' && pause ? { pause: { reason: pause.reason, until: pause.until, estimated: pause.estimated } } : {})
   }
 }

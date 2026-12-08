@@ -92,6 +92,13 @@ export interface BridgeRemoteParams {
     threadId: string
     pinned: boolean
   }
+  'threads.archive': {
+    threadId: string
+    archived: boolean
+    /** Stop and archive: archives a thread that still runs something, stopping it, instead of refusing (`thread_busy`). */
+    force?: boolean
+  }
+  /** Legacy: `threads.archive` under its old name, still accepted from a phone or computer that runs an older Mousse. */
   'threads.settle': {
     threadId: string
     settled: boolean
@@ -116,6 +123,8 @@ export interface BridgeRemoteParams {
   }
   'composer.options': {
     threadId?: string
+    /** A new chat's project there (its id there): its skills are offered too. Ignored with `threadId`. */
+    projectId?: string
   }
   'threads.setModel': {
     threadId: string
@@ -269,6 +278,7 @@ export interface BridgeHubLocalParams {
   'bridge.hub.composerOptions': {
     target: NodeId
     threadId?: string
+    projectId?: string
     options?: BridgeHubRequestOptions
   }
   'bridge.hub.setModel': {

@@ -22,7 +22,7 @@ const thread = (id: string, name: string, over: Partial<Thread> = {}): Thread =>
 
 type AppPatch = Partial<ReturnType<typeof useAppStore.getState>>
 const appInitial = useAppStore.getInitialState()
-const appKeys = ['projects', 'threads', 'threadActivity', 'activeThreadId', 'threadsSidebarView', 'threadsSidebarOpen', 'notifyBotThreads'] as const
+const appKeys = ['projects', 'threads', 'threadActivity', 'activeThreadId', 'threadsSidebarView', 'threadsSidebarOpen', 'notifyBotThreads', 'threadFeedGroupByStatus'] as const
 const appOriginal = Object.fromEntries(appKeys.map((key) => [key, appInitial[key]])) as AppPatch
 
 /** Server rendering reads the store's initial state, so patch both it and the live state. */
@@ -45,7 +45,7 @@ const threads = [
   thread('a', 'Fix tests', { projectId: 'p1', updatedAt: at(1) }),
   thread('b', 'Ship docs', { projectId: 'p2', updatedAt: at(5) }),
   thread('c', 'Refactor', { projectId: 'p1', updatedAt: at(3) }),
-  thread('d', 'Archived question', { projectId: 'p1', settledAt: at(4) })
+  thread('d', 'Archived question', { projectId: 'p1', archivedAt: at(4) })
 ]
 const waiting: ThreadActivitySnapshot = { a: 'awaiting_input', b: 'awaiting_input', c: 'processing', d: 'awaiting_input' }
 
@@ -94,7 +94,8 @@ describe('the Needs me group', () => {
   })
 
   it('holds a waiting thread in the Threads view, which leaves it out of the list below', () => {
-    setStore({ projects, threads, threadActivity: waiting, threadsSidebarView: 'threads' })
+    // Ungrouped, so the working thread left below is a card rather than folded into the closed Working section.
+    setStore({ projects, threads, threadActivity: waiting, threadsSidebarView: 'threads', threadFeedGroupByStatus: false })
     const html = sidebar()
     expect(titlesIn(html.replace(needsMeSection(html), ''))).toEqual(['Refactor'])
   })
@@ -114,6 +115,36 @@ describe('the Needs me group', () => {
   it('does not let its rows be dragged', () => {
     setStore({ projects, threads, threadActivity: waiting, threadsSidebarView: 'projects' })
     expect(needsMeSection(sidebar())).toContain('draggable="false"')
+  })
+})
+
+describe('a thread whose agent\'s archive was kept because it still runs something', () => {
+  // Its background command keeps it Waiting; that is what the person is asked about.
+  const kept = thread('k', 'Run the suite', { projectId: 'p1', updatedAt: at(7), archiveKept: { at: at(7), blockers: [{ kind: 'command', label: 'npm test' }] } })
+
+  it('needs the person: it is in Needs me, its line says what still runs, and its mark says so on hover', () => {
+    expect(needsMeThreads([...threads, kept], { k: 'waiting' }).map((entry) => entry.id)).toEqual(['k'])
+    setStore({ projects, threads: [...threads, kept], threadActivity: { k: 'waiting', a: 'awaiting_input' }, threadsSidebarView: 'threads' })
+    const group = needsMeSection(sidebar())
+    expect(titlesIn(group)).toEqual(['Run the suite', 'Fix tests'])
+    expect(group).toContain('title="Not archived: npm test is still running"')
+    expect(group).toContain('Not archived · npm test running')
+  })
+
+  it('leaves Needs me once the notice is gone', () => {
+    expect(needsMeThreads([...threads, { ...kept, archiveKept: undefined }], { k: 'waiting' })).toEqual([])
+  })
+})
+
+describe('a thread an agent keeps out of the sidebar', () => {
+  const launched = thread('l', 'Background check', { projectId: 'p1', updatedAt: at(6), hidden: true, createdByThreadId: 'a' })
+
+  it('is not in the thread list, but its question is in Needs me and the badge: it is the person\'s to answer', () => {
+    setStore({ projects, threads: [...threads, launched], threadActivity: {}, threadsSidebarView: 'threads' })
+    expect(titlesIn(sidebar())).not.toContain('Background check')
+    setStore({ projects, threads: [...threads, launched], threadActivity: { l: 'awaiting_input', a: 'awaiting_input' }, threadsSidebarView: 'threads', threadsSidebarOpen: false })
+    expect(titlesIn(needsMeSection(sidebar()))).toEqual(['Background check', 'Fix tests'])
+    expect(titleBar()).toContain('titlebar-attention-badge" aria-hidden="true">2<')
   })
 })
 
@@ -155,11 +186,9 @@ describe('a thread a bot keeps out of the sidebar', () => {
 })
 
 describe('the project row', () => {
-  it('shows a dot for the worst thread state and, while closed, how many threads need the person', () => {
+  it('marks a closed project with how many threads need the person', () => {
     setStore({ projects, threads, threadActivity: { a: 'awaiting_input', c: 'awaiting_input' }, threadsSidebarView: 'projects' })
-    const html = sidebar()
-    expect(html).toContain('class="threads-sidebar-project-status threads-sidebar-project-status--needs-me" role="img" aria-label="2 threads need you"')
-    expect(html).toContain('class="threads-sidebar-project-count" aria-hidden="true">2<')
+    expect(sidebar()).toMatch(/role="img" aria-label="2 threads need you">2<\/span>/)
   })
 
   it('shows a working state, and nothing for a quiet project', () => {
@@ -170,7 +199,7 @@ describe('the project row', () => {
     expect(sidebar()).not.toContain('threads-sidebar-project-finished')
   })
 
-  it('counts the threads that finished unseen after the name, with no dot', () => {
+  it('counts the threads that finished unseen after the name, with no state mark', () => {
     setStore({ projects, threads, threadActivity: { a: 'completed', c: 'completed', b: 'completed' }, threadsSidebarView: 'projects' })
     const html = sidebar()
     expect(html).toContain('Mousse</span><span class="threads-sidebar-project-finished" role="img" aria-label="2 finished" title="2 finished">2</span>')
@@ -178,10 +207,11 @@ describe('the project row', () => {
     expect(html).not.toContain('threads-sidebar-project-status')
   })
 
-  it('keeps the needs-me dot beside the finished count', () => {
+  it('keeps the needs-me mark along with the finished count', () => {
     setStore({ projects, threads, threadActivity: { a: 'completed', c: 'awaiting_input' }, threadsSidebarView: 'projects' })
     const html = sidebar()
-    expect(html).toContain('aria-label="1 finished" title="1 finished">1</span><span class="threads-sidebar-project-status threads-sidebar-project-status--needs-me"')
+    expect(html).toContain('aria-label="1 finished" title="1 finished">1</span>')
+    expect(html).toContain('aria-label="1 thread needs you"')
   })
 
   it('stays bright while it counts finished threads, as do those rows, until they are seen', () => {

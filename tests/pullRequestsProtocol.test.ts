@@ -553,6 +553,66 @@ describe('pull request methods through the daemon protocol', () => {
         message: 'HTTP 502: Bad Gateway'
       })
     })
+
+    it('reads any repository pull request by identity via pullRequests.view and rejects malformed inputs', async () => {
+      const expected = detailOf({ identity: { host: 'github.com', nameWithOwner: 'other/repo', number: 42 }, number: 42 })
+      const viewSpy = vi.spyOn(mms.gitService.codeHost, 'getPullRequestDetailByIdentity').mockResolvedValue(expected)
+
+      const answer = await client.request<{ detail: PullRequestDetail }>('pullRequests.view', {
+        host: 'GitHub.com',
+        nameWithOwner: 'other/repo',
+        number: 42,
+        force: true
+      })
+      expect(answer.detail).toMatchObject({ number: 42, identity: { host: 'github.com', nameWithOwner: 'other/repo', number: 42 } })
+      expect(viewSpy).toHaveBeenCalledWith({ host: 'github.com', nameWithOwner: 'other/repo', number: 42 }, { force: true })
+
+      await expect(client.request('pullRequests.view', { host: 'github.com', nameWithOwner: 'other/repo', number: 0 })).rejects.toThrow(/number/)
+      await expect(client.request('pullRequests.view', { host: '--bad', nameWithOwner: 'other/repo', number: 1 })).rejects.toThrow(/valid repository/)
+      await expect(client.request('pullRequests.view', { host: 'github.com', nameWithOwner: '-bad/repo', number: 1 })).rejects.toThrow(/valid repository/)
+      await expect(client.request('pullRequests.view', { host: 'github.com', nameWithOwner: 'other/repo', number: 1, extra: true })).rejects.toThrow(/extra is not allowed/)
+    })
+
+    // With a thread (a link a window of another computer shows, routed here) only a pull request that thread's messages
+    // link is read with this computer's GitHub login.
+    it.each([
+      ['the plain link', 'See https://github.com/acme/private/pull/7.', true],
+      ['a page of it', 'Files: https://github.com/acme/private/pull/7/files', true],
+      ['a comment of it', '[Comment](https://github.com/acme/private/pull/7#discussion_r1)', true],
+      ['other case', 'HTTPS://GitHub.com/Acme/Private/pull/7', true],
+      ['a path that normalizes to it', '(https://github.com/acme/private/pull/8/../7)', true],
+      ['a path that normalizes to another one', 'https://github.com/acme/private/pull/7/../../pull/8', false],
+      ['a host that only starts the same', 'https://github.com.example.net/acme/private/pull/7', false],
+      ['its www address, which a window opens as a web page', 'https://www.github.com/acme/private/pull/7', false],
+      ['a link in a person\'s message', { role: 'user', text: 'Look at https://github.com/acme/private/pull/7' }, true],
+      ['another number that starts the same', 'https://github.com/acme/private/pull/70', false],
+      ['another repository', 'https://github.com/acme/private-fork/pull/7', false],
+      ['its issue', 'https://github.com/acme/private/issues/7', false],
+      ['only the number', 'PR #7 in acme/private', false]
+    ] as const)('with a thread, a message with %s lets it be read: %s', async (_name, said, reads) => {
+      const view = vi.spyOn(mms.gitService.codeHost, 'getPullRequestDetailByIdentity')
+        .mockResolvedValue(detailOf({ identity: { host: 'github.com', nameWithOwner: 'acme/private', number: 7 }, number: 7 }))
+      const thread = mms.threads.createThread('Task A')
+      const { role, text } = typeof said === 'string' ? { role: 'assistant' as const, text: said } : said
+      mms.orchestrator.replaceConversationState(thread.id, [
+        { id: 'm1', role, content: text, timestamp: '2026-12-05T00:00:00.000Z' }
+      ], { version: 2, fidelity: 'native', activeStartIndex: 0, messages: [] })
+      const ask = client.request<{ detail: PullRequestDetail }>('pullRequests.view', { threadId: thread.id, host: 'github.com', nameWithOwner: 'acme/private', number: 7 })
+      if (reads) {
+        await expect(ask).resolves.toMatchObject({ detail: { number: 7 } })
+        expect(view).toHaveBeenCalledTimes(1)
+      } else {
+        await expect(ask).rejects.toMatchObject({ code: 'pull_request_not_linked' })
+        expect(view).not.toHaveBeenCalled()
+      }
+    })
+
+    it('with a thread that is not there, reads nothing', async () => {
+      const view = vi.spyOn(mms.gitService.codeHost, 'getPullRequestDetailByIdentity')
+      await expect(client.request('pullRequests.view', { threadId: 'thr_missing', host: 'github.com', nameWithOwner: 'acme/private', number: 7 }))
+        .rejects.toMatchObject({ code: 'thread_not_found' })
+      expect(view).not.toHaveBeenCalled()
+    })
   })
 
   it('links a pull request to a thread, and unlinks it, announcing each change', async () => {

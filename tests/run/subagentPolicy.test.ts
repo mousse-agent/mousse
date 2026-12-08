@@ -19,7 +19,7 @@ import type { AdapterHost, ProviderAdapter, ProviderCapabilities, TurnControl, T
 import { READ_ONLY_MOUSSE_TOOLS } from '../../src/mms/run/mcp/attachment'
 import { AppToolTurns, ToolRegistry } from '../../src/mms/run/mcp/appTools'
 import { appTurn, denied, refusalOf } from './appToolsFixture'
-import { subagentTargetRefusal, type ChildPreflightContext, type SubagentRefusal } from '../../src/mms/run/policy/featureGates'
+import { subagentTargetRefusal, type ChildPreflight, type ChildPreflightContext } from '../../src/mms/run/policy/featureGates'
 import type { ProviderDriverKind } from '../../src/shared/providerInstances'
 import { phase6Daemon, waitFor } from './phase6Fixture'
 
@@ -66,7 +66,7 @@ describe('subagent target preflight table', () => {
     ['claude', CLAUDE_SUBSCRIPTION_CAPABILITIES, false, null],
     ['codex', CODEX_CAPABILITIES, true, null],
     ['codex', CODEX_CAPABILITIES, false, null],
-    // Antigravity rejects plan mode, so it cannot be read-only; any other child is fine.
+    // Antigravity cannot hold a child read-only; any other child can be.
     ['antigravity', ANTIGRAVITY_CAPABILITIES, true, 'shared_unsupported_for_provider'],
     ['antigravity', ANTIGRAVITY_CAPABILITIES, false, null]
   ] as const)('%s, read-only %s', (driver, capabilities, readOnly, code) => {
@@ -186,13 +186,14 @@ describe('delegated child policy', () => {
   it('the read-only Mousse tool list runtimes use matches what the registry lets a read-only child call', () => {
     const { d } = daemon(async () => undefined)
     const registry = d.orch.mcpToolRegistry()
-    const callable = registry.list().filter((tool) => tool.callable !== 'in_process' && (tool.access === 'reads' || tool.access === 'readsOthers' || tool.readOnlySafe)).map((tool) => tool.name)
+    // The old tools a thread tool runs as its variant (`toolVariant`) are callable as they always were.
+    const callable = [...registry.list(), ...registry.variantTools()].filter((tool) => tool.callable !== 'in_process' && (tool.access === 'reads' || tool.access === 'readsOthers' || tool.readOnlySafe)).map((tool) => tool.name)
     expect(new Set(callable)).toEqual(READ_ONLY_MOUSSE_TOOLS)
   })
 
   describe('an adapter preflight of the user setup (Codex)', () => {
     /** A Codex-shaped adapter whose setup check says what `setup` says. */
-    const codexDaemon = (setup: (context: ChildPreflightContext) => SubagentRefusal | null) => {
+    const codexDaemon = (setup: (context: ChildPreflightContext) => ChildPreflight) => {
       const calls: ChildPreflightContext[] = []
       const codex = Object.assign(new ScriptedAdapter('codex', CODEX_CAPABILITIES, async () => 'Looked.'), {
         childPreflight: async (context: ChildPreflightContext) => {
@@ -250,6 +251,14 @@ describe('delegated child policy', () => {
       await d.orch.send('And again', false, { threadId: child.childThreadId, clientRequestId: 'refused' }).catch(() => undefined)
       expect(turnsOf()).toBe(2)
       expect(d.orch.getMessagesForPersistence(child.childThreadId).map((message) => message.content).join('\n')).toContain('MCP servers (ext)')
+    }, 30_000)
+
+    it('starts a read-only child with the adapter\'s note when it switched something off for it, and says so to the caller', async () => {
+      const { d, thread, outcomes } = codexDaemon((context) => context.readOnly ? { notice: 'Your Codex MCP servers (ext) are off for this read-only subagent.' } : null)
+      await d.orch.send('Delegate it', false, { threadId: thread.id, clientRequestId: 'parent' })
+      expect(outcomes.shared).toMatchObject({ access: 'read-only', note: expect.stringContaining('Your Codex MCP servers (ext) are off') })
+      expect(outcomes.isolated.note).not.toContain('MCP servers')
+      await waitFor(() => d.engine.getRun((outcomes.shared as { childRunId: string }).childRunId)?.status === 'completed', 'the shared child run')
     }, 30_000)
 
     it('starts the child when the adapter finds nothing in the setup', async () => {
@@ -486,7 +495,7 @@ describe('delegated child policy', () => {
     for (const turn of childTurns) {
       expect(turn.input.child).toEqual({ readOnly: true })
       expect(turn.delegation).toBeDefined()
-      for (const tool of ['write_file', 'edit_file', 'bash', 'integrate_delegation', 'create_task', 'queue_enqueue', 'thread_fork', 'thread_merge_back'])
+      for (const tool of ['write_file', 'edit_file', 'bash', 'integrate_delegation', 'task_create', 'queue_enqueue', 'thread_fork', 'thread_merge_back'])
         expect(turn.toolAccess?.allows(tool), tool).toBe(false)
       for (const tool of ['read_file', 'delegate_task', 'continue_subagent', 'answer_subagent', 'task_status', 'task_cancel', 'list_subagents', 'list_delegations']) expect(turn.toolAccess?.allows(tool), tool).toBe(true)
     }
@@ -537,7 +546,7 @@ describe('delegated child policy', () => {
       if (!name || probed.has(name)) return 'Looked.'
       probed.add(name)
       const tools = await registry
-      const credential = { threadId: input.threadId, runId: input.runId, provider: 'codex', modeCeiling: 'default' as const, accessLevel: 'lineage' as const, binding: 'drained_turn' as const, current: () => true }
+      const credential = { threadId: input.threadId, runId: input.runId, provider: 'codex', accessLevel: 'lineage' as const, binding: 'drained_turn' as const, current: () => true }
       for (const [tool, args] of [
         ['thread_read', {}],
         ['queue_list', {}],
@@ -545,7 +554,7 @@ describe('delegated child policy', () => {
         ['thread_fork', {}],
         ['thread_merge_back', {}],
         ['delegate_task', { prompt: 'x', title: 'Writer', workspace: 'isolated', role: 'implement', instanceId: 'claude' }],
-        ['create_task', { title: 't' }]
+        ['task_create', { title: 't' }]
       ] as const) {
         results[name][tool] = await tools.call(tool, { ...args }, { credential, toolCallId: `${name}-${tool}`, signal: new AbortController().signal })
           // A refusal names the code it was refused with (`mousse_read_only`); a tool's own error result still counts as allowed.
@@ -574,7 +583,7 @@ describe('delegated child policy', () => {
       // The call reaches delegate_task, which refuses a non-read-only child as a value; a read-only one starts.
       delegate_task: 'read_only_caller_requires_shared',
       delegate_shared: 'started',
-      create_task: 'mousse_read_only'
+      task_create: 'mousse_read_only'
     })
     // The same calls are not refused by the policy for an isolated child.
     expect(Object.values(results.isolated)).not.toContain('mousse_read_only')
@@ -597,7 +606,7 @@ describe('ToolRegistry read-only gate', () => {
     .register(tool('starts', 'startsThreads'))
   const call = (name: string, threadId: string) =>
     registry.call(name, {}, {
-      credential: { threadId, runId: `run-${threadId}`, provider: 'codex', modeCeiling: 'default', accessLevel: 'lineage', binding: 'drained_turn', current: () => true },
+      credential: { threadId, runId: `run-${threadId}`, provider: 'codex', accessLevel: 'lineage', binding: 'drained_turn', current: () => true },
       toolCallId: 'c',
       signal: new AbortController().signal
     })

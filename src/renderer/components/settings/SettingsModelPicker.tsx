@@ -1,11 +1,13 @@
 import { pickedSelection, pickerModelId, type ModelPick } from '../../../shared/modelSelection'
+import { parseThinkingSuffixFromModelId } from '../../../shared/modelVariants'
 import { useEffect, useRef, useState } from 'react'
 import type { LlmProviderOption } from '../../../shared/settings'
 import { ChevronDown } from '../../lib/icons'
 import { ProviderIcon } from '../../lib/providerIcons'
-import { listingServes } from '../../../shared/providerInstances'
+import { providerInstanceBadges } from '../../lib/providerSnapshots'
+import { listingKey, listingServes } from '../../../shared/providerInstances'
 import { modelPickerRunSettings, runFasterSpeed, runLevelText } from '../ComposerEffortPicker'
-import { getGroupedModelButtonParts, ModelFamilyMenu } from '../ModelFamilyMenu'
+import { getGroupedModelButtonParts, ModelFamilyMenu, type UnavailableModelProvider } from '../ModelFamilyMenu'
 import '../../styles/settingsModelPicker.css'
 
 /**
@@ -16,6 +18,7 @@ import '../../styles/settingsModelPicker.css'
  */
 export function SettingsModelPicker({
   providers,
+  unavailableProviders,
   providerId,
   instanceId,
   modelId,
@@ -27,9 +30,12 @@ export function SettingsModelPicker({
   title,
   entry,
   disabled,
-  clear
+  clear,
+  offeredBy,
+  selectEffort = true
 }: {
   providers: LlmProviderOption[]
+  unavailableProviders?: readonly UnavailableModelProvider[]
   providerId: string
   /** The selection's instance; tells apart two accounts of one provider. */
   instanceId?: string
@@ -50,24 +56,31 @@ export function SettingsModelPicker({
   entry?: string
   disabled?: boolean
   /**
-   * A choice of no model, at the right of the menu's footer ("None" for a bot's Images row): shown highlighted while
-   * nothing is selected, and closes the menu when picked.
+   * A choice of no model, at the right of the menu's footer ("None" for a bot's Images row, "First line only" for
+   * thread titles): shown highlighted while it is the choice (`active`, default: while nothing is selected), and closes
+   * the menu when picked. With no provider listing a model, the menu opens for it only while it is not the choice already.
    */
-  clear?: { label: string; title?: string; onClear(): void }
+  clear?: { label: string; title?: string; active?: boolean; onClear(): void }
+  /** The other computer whose offer `providers` is (`ModelFamilyMenu`'s `offeredBy`): nothing of this computer's filters it. */
+  offeredBy?: string
+  /** When false, picking a model closes the menu immediately with no reasoning column (e.g. Thread titles). */
+  selectEffort?: boolean
 }) {
   const [open, setOpen] = useState(false)
   const buttonRef = useRef<HTMLButtonElement>(null)
   const menuRef = useRef<HTMLDivElement>(null)
   const selected = Boolean(providerId && modelId)
+  const clearActive = clear?.active ?? !selected
   // The menus offer each level of a model as an id of its own.
-  const pickerId = pickerModelId({ model: modelId, effort })
+  const pickerId = selectEffort ? pickerModelId({ model: modelId, effort }) : modelId
   const listing = providers.find((provider) => listingServes(provider, { instanceId, llmProvider: providerId }))
+  const badge = listing ? providerInstanceBadges(providers).get(listingKey(listing)) : undefined
   const selection = { providerId, modelId: pickerId, models: listing?.models ?? [] }
   // The level and a faster speed follow the model's name ("Opus 5.5 · High · Fast"); the name drops its "(fast)".
   const faster = selected ? runFasterSpeed(selection) : ''
   const named = selected ? getGroupedModelButtonParts(providerId, pickerId, providers, false, instanceId) : [placeholder]
   const parts = faster ? [named[0]!.replace(/\s*\((?:ultra)?fast\)$/i, ''), ...named.slice(1)] : named
-  const label = [...parts, selected ? runLevelText(selection) : '', faster].filter(Boolean).join(' · ')
+  const label = [...parts, selected && selectEffort ? runLevelText(selection) : '', faster].filter(Boolean).join(' · ')
   const where = selected && entry ? entry : ''
 
   useEffect(() => {
@@ -94,8 +107,33 @@ export function SettingsModelPicker({
     setOpen(false)
     buttonRef.current?.focus()
   }
-  const choose = (nextProviderId: string, nextModelId: string, nextInstanceId?: string) =>
+  const choose = (nextProviderId: string, nextModelId: string, nextInstanceId?: string) => {
     onSelect(nextProviderId, pickedSelection(nextModelId), nextInstanceId)
+    if (!selectEffort) close()
+  }
+
+  const footerEnd = clear ? (
+    <button type="button" className={`model-picker-clear${clearActive ? ' selected' : ''}`} title={clear.title} aria-pressed={clearActive}
+      onClick={() => { close(); clear.onClear() }}>{clear.label}</button>
+  ) : undefined
+  const runSettings = selectEffort
+    ? modelPickerRunSettings({
+        providers,
+        onSelect: choose,
+        onClose: close,
+        ...(footerEnd ? { footerEnd } : {})
+      })
+    : {
+        pick: (target: { modelId: string }) => parseThinkingSuffixFromModelId(target.modelId).baseId,
+        picked: () => close(),
+        render: () => null,
+        ...(footerEnd ? {
+          footer: () => <>
+            <div className="model-picker-footer-start" />
+            {footerEnd}
+          </>
+        } : {})
+      }
 
   return (
     <div className="settings-model-picker">
@@ -108,10 +146,10 @@ export function SettingsModelPicker({
         aria-expanded={open}
         aria-label={`${ariaLabel}: ${label}${where ? ` on ${where}` : ''}`}
         title={title ?? (where ? `${label} on ${where}` : label)}
-        disabled={disabled || providers.length === 0}
+        disabled={disabled || (providers.length === 0 && !unavailableProviders?.length && (!clear || clearActive))}
         onClick={() => setOpen((current) => !current)}
       >
-        {selected && <ProviderIcon providerId={providerId} size={14} />}
+        {selected && <ProviderIcon providerId={providerId} size={14} badge={badge} />}
         {/* With an entry, model and entry each shrink and cut with an ellipsis, so a narrow control still shows both. */}
         <span className={`settings-model-btn-label${where ? ' with-entry' : ''}`}>
           {where ? <><span className="settings-model-btn-model">{label}</span><span className="settings-model-btn-entry">· {where}</span></> : label}
@@ -121,25 +159,15 @@ export function SettingsModelPicker({
       {open && !disabled && (
         <ModelFamilyMenu
           providers={providers}
+          unavailableProviders={unavailableProviders}
           selectedProviderId={providerId}
           selectedInstanceId={instanceId}
           selectedModelId={pickerId}
           anchorRef={buttonRef}
           contentRef={menuRef}
-          runSettings={modelPickerRunSettings({
-            providers,
-            selection,
-            onSelect: choose,
-            onClose: close,
-            ...(clear ? {
-              footerEnd: <button type="button" className={`model-picker-clear${selected ? '' : ' selected'}`} title={clear.title} aria-pressed={!selected}
-                onClick={() => { close(); clear.onClear() }}>{clear.label}</button>
-            } : {})
-          })}
-          onSelect={(nextProviderId, nextModelId, nextInstanceId) => {
-            close()
-            choose(nextProviderId, nextModelId, nextInstanceId)
-          }}
+          {...(offeredBy ? { offeredBy } : {})}
+          runSettings={runSettings}
+          onSelect={choose}
         />
       )}
     </div>

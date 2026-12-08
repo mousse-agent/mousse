@@ -6,6 +6,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { threadsActOf, threadsReadOnlyOf } from '../../src/mms/bots/activation/BotEngine'
+import type { BotActivationTrigger } from '../../src/shared/bots/personal/definition'
 import { BOT_SCHEDULES_NOT_OWNER_TEXT, BOT_THREADS_NOT_OWNER_TEXT, botAppToolRefusal } from '../../src/shared/bots/personal/walls'
 import { botInstructions } from '../../src/mms/bots/instructions'
 import { botCatalogueGroup } from '../../src/shared/bots/personal/catalogue'
@@ -67,13 +68,14 @@ describe('"use your threads" in the bot engine', () => {
     expect(item.note).toBe(THREADS_TEXT.tip)
 
     const owner = await chat('Start it now on Opus.', 'm2')
-    expect(threadTools(owner.prepared.policy.tools!.allow)).toEqual(['thread_archive', 'thread_create', 'thread_fork', 'thread_hide', 'thread_interrupt', 'thread_list', 'thread_merge_back', 'thread_read', 'thread_search', 'thread_send', 'thread_steer', 'thread_update', 'thread_wait'])
+    expect(threadTools(owner.prepared.policy.tools!.allow)).toEqual(['thread_archive', 'thread_create', 'thread_fork', 'thread_list', 'thread_read', 'thread_return', 'thread_search', 'thread_send', 'thread_stop', 'thread_update', 'thread_wait'])
     expect(line(owner.prepared.instructions)).toMatch(/: yes: .*start, message, steer, stop, fork or archive one, or change its queue, when your owner's message asks for it/)
     expect(owner.prepared.instructions).toMatch(/A thread you start runs with full access/)
-    // A thread it starts stays out of the sidebar unless the owner asked to follow it (#1534); when to start one visible
-    // is in the threads group, which the chat reads before it starts one.
-    expect(owner.prepared.instructions).toContain('Before you start one, read the threads group once in the conversation')
-    expect(botCatalogueGroup('threads')!.guidance).toMatch(/A thread you start stays out of your owner's sidebar.*Start it with hidden: false when they asked to follow/)
+    // A thread it starts stays out of the sidebar unless the owner asked to follow it (#1534): thread_create says when to
+    // start one visible, so the chat is sent to no group before it starts one, only told what names the project.
+    expect(owner.prepared.instructions).toContain('thread_create needs a project ID from thread_list, or null for No project.')
+    expect(owner.prepared.instructions).not.toContain('read the threads group')
+    expect(botCatalogueGroup('threads')!.guidance).toMatch(/A thread you start stays out of your owner's sidebar.*Use hidden: false only if your owner explicitly asks to see, follow or chat in that thread/)
     // The chip of the thread it started keeps that thread in the posted message, for its Open.
     f.chips.set(f.store.dispatch(owner.activation.id, 1)!.clientRequestId, [{ icon: 'think', text: 'started thread', highlight: 'Fix the login page', thread: 't-new' }])
     await finish(f, owner.payload, 'completed', { text: 'Started it.' })
@@ -120,21 +122,24 @@ describe('"use your threads" in the bot engine', () => {
     await finish(f, running.payload, 'completed', { text: 'Stopped.' })
   })
 
-  // A chat turn the owner's message or tapped answer started, a turn a thread's outcome or an unanswered question
-  // started, and every run, may start, message, stop or archive threads; a chat turn another message started is told why not.
-  const turns: Array<[string, { lane: 'chat' | 'run'; idempotencyKey: string }, boolean, string]> = [
+  // A chat turn the owner's message or tapped answer started, a turn a thread's outcome, an unanswered question or
+  // another of the owner's bots started (docs/plans/bot-turn-capabilities.md, rule 3), and every run, may start, message,
+  // stop or archive threads.
+  // A run is read by its trigger (`deriveBotProvenance`): one with none names no start, and only reads (#1360).
+  const turns: Array<[string, { lane: 'chat' | 'run'; idempotencyKey: string; trigger?: BotActivationTrigger }, boolean, string]> = [
     ['the owner\'s message', { lane: 'chat', idempotencyKey: 'chat:req-1' }, true, ''],
     ['the owner\'s tapped answer', { lane: 'chat', idempotencyKey: 'answer:req-1' }, true, ''],
-    ['work the chat handed off', { lane: 'run', idempotencyKey: 'work:act-1:call-1' }, true, ''],
-    ['a reminder\'s work', { lane: 'run', idempotencyKey: 'reminder:r1' }, true, ''],
-    ['a wake', { lane: 'run', idempotencyKey: 'wake:w1' }, true, ''],
+    ['work the chat handed off', { lane: 'run', idempotencyKey: 'work:act-1:call-1', trigger: { kind: 'work', input: 'Do it', title: 'Job', from: 'act-1' } }, true, ''],
+    ['a reminder\'s work', { lane: 'run', idempotencyKey: 'reminder:r1', trigger: { kind: 'work', input: 'Do it', title: 'Job', from: 'r1' } }, true, ''],
+    ['a run started by hand', { lane: 'run', idempotencyKey: 'manual:m1', trigger: { kind: 'manual', input: 'Do it' } }, true, ''],
+    ['a run whose trigger names no start', { lane: 'run', idempotencyKey: 'wake:w1' }, false, BOT_THREADS_NOT_OWNER_TEXT],
     // A turn a thread's outcome starts in the chat may carry on the work it was told about (#1359).
     ['a wake in the chat', { lane: 'chat', idempotencyKey: 'wake:w1' }, true, ''],
     ['a question no one answered', { lane: 'chat', idempotencyKey: 'question:q1:default' }, true, ''],
     ['a thread outcome notice', { lane: 'chat', idempotencyKey: 'job:j1:a1' }, true, ''],
-    ['a scheduled run', { lane: 'run', idempotencyKey: 'sched:b1:s1:2026-11-13T09:00:00.000Z' }, true, ''],
+    ['a scheduled run', { lane: 'run', idempotencyKey: 'sched:b1:s1:2026-11-13T09:00:00.000Z', trigger: { kind: 'schedule', input: 'Check', scheduleId: 's1', occurrenceAt: '2026-11-13T09:00:00.000Z' } }, true, ''],
     ['the bot\'s first message', { lane: 'chat', idempotencyKey: 'create:req-1' }, true, ''],
-    ['another bot\'s message', { lane: 'chat', idempotencyKey: 'botmsg:m1' }, false, BOT_THREADS_NOT_OWNER_TEXT],
+    ['another bot\'s message', { lane: 'chat', idempotencyKey: 'botmsg:m1' }, true, ''],
     // Resume's retry of a turn a usage limit stopped acts as its original could.
     ['the owner\'s message Resume retried', { lane: 'chat', idempotencyKey: 'chat:resume:a1' }, true, ''],
     ['a wake Resume retried', { lane: 'chat', idempotencyKey: 'resume:wake:a1' }, true, ''],
@@ -142,7 +147,7 @@ describe('"use your threads" in the bot engine', () => {
     ['a thread outcome notice Resume retried', { lane: 'chat', idempotencyKey: 'resume:job:a1' }, true, ''],
     ['a thread\'s message Resume retried', { lane: 'chat', idempotencyKey: 'resume:threadmsg:a1' }, true, ''],
     ['the bot\'s first message Resume retried', { lane: 'chat', idempotencyKey: 'resume:create:a1' }, true, ''],
-    ['another bot\'s message Resume retried', { lane: 'chat', idempotencyKey: 'resume:a1' }, false, BOT_THREADS_NOT_OWNER_TEXT]
+    ['another bot\'s message Resume retried', { lane: 'chat', idempotencyKey: 'resume:a1' }, true, '']
   ]
   it.each(turns)('%s', (_name, row, all, refusal) => {
     expect(threadsActOf(row)).toBe(all)
@@ -172,7 +177,7 @@ describe('"use your threads" in the bot engine', () => {
     const desk = await chat('From the computer.', 'd1')
     expect(f.bots.ownerTurn(desk.activation.id)).toEqual({})
     // A computer's turn its owner then continues from a phone is held to the phone from there on.
-    desk.prepared.authority.escalate!({ permission: { tool: 'shell' }, reason: 'You asked.' })
+    desk.prepared.authority.escalate!({ permission: { tool: 'shell_full' }, reason: 'You asked.' })
     await finish(f, desk.payload, 'completed', { text: 'Asked.' })
     await f.bots.service.chatSend({ botId, text: 'Go on without it.', clientRequestId: 'd2', from: { limit: 'accept_edits' } })
     expect(f.bots.ownerTurn(desk.activation.id)).toEqual({ limit: 'accept_edits' })
@@ -186,7 +191,7 @@ describe('"use your threads" in the bot engine', () => {
 
   it('a phone\'s message that continues a turn at its wall keeps the phone\'s limit when Mousse stops before the turn goes on', async () => {
     const desk = await chat('From the computer.', 'd1')
-    desk.prepared.authority.escalate!({ permission: { tool: 'shell' }, reason: 'You asked.' })
+    desk.prepared.authority.escalate!({ permission: { tool: 'shell_full' }, reason: 'You asked.' })
     await finish(f, desk.payload, 'completed', { text: 'Asked.' })
     // The phone's message is saved, then Mousse stops before the turn continues with it.
     const stopped = vi.spyOn(f.bots, 'continueChatWith').mockRejectedValueOnce(new Error('Mousse stopped'))
@@ -211,7 +216,7 @@ describe('"use your threads" in the bot engine', () => {
     expect(homeThreadId).toEqual(expect.any(String))
     await f.bots.remove(botId)
     expect(withdrawn).toHaveBeenCalledTimes(1)
-    expect(withdrawn).toHaveBeenCalledWith({ botId, homeThreadId, name: 'Alpha' })
+    expect(withdrawn).toHaveBeenCalledWith({ botId, threadIds: [homeThreadId], name: 'Alpha' })
   })
 
   it('Remove withdraws what the bot sent that has not started; removing another permission does not, and a wait that ends after either is refused', async () => {
@@ -237,7 +242,7 @@ describe('"use your threads" in the bot engine', () => {
 
     f.bots.service.revokePermission(botId, f.bots.service.get(botId).permissions.find((entry) => entry.title === 'use your threads')!.id)
     expect(withdrawn).toHaveBeenCalledTimes(1)
-    expect(withdrawn).toHaveBeenCalledWith({ botId, homeThreadId: f.store.registry(botId)!.homeThreadId, name: 'Alpha' })
+    expect(withdrawn).toHaveBeenCalledWith({ botId, threadIds: [f.store.registry(botId)!.homeThreadId], name: 'Alpha' })
     // Removed while the turn ran: a wait that ends now returns the refusal, nothing else.
     expect(authority.stillHolds?.('thread_wait')).toEqual(expect.any(String))
     await finish(f, running.payload, 'completed', { text: 'Stopped.' })
@@ -258,7 +263,7 @@ describe('"use your threads" in the bot engine', () => {
     f.bots.service.setPermission(botId, f.bots.service.get(botId).permissions.find((entry) => entry.title === 'use the browser')!.id, false)
     expect(withdrawn).not.toHaveBeenCalled()
     setThreads(false)
-    expect(withdrawn).toHaveBeenCalledWith({ botId, homeThreadId: f.store.registry(botId)!.homeThreadId, name: 'Alpha' })
+    expect(withdrawn).toHaveBeenCalledWith({ botId, threadIds: [f.store.registry(botId)!.homeThreadId], name: 'Alpha' })
     // The turn no longer holds it, and nothing is asked or shown for it.
     expect(running.prepared.authority.stillHolds?.('thread_wait')).toMatch(SWITCHED_OFF)
     expect(cards().filter((card) => card.ask?.status === 'open')).toEqual([])

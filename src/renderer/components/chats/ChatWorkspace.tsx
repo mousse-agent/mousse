@@ -6,7 +6,6 @@ import { ChatAvatar } from './ChatsSidebar'
 import { NewChatDialog } from './NewChatDialog'
 import { ComposerQuestionModal } from '../ComposerQuestionModal'
 import { MarkdownPreview } from '../editors/MarkdownPreview'
-import { ChatBrowserAccess } from './ChatBrowserAccess'
 import { ChatResourcesPanel } from './ChatResourcesPanel'
 import { NetworkTranscript } from './NetworkTranscript'
 import { NetworkChatActions } from './NetworkChatActions'
@@ -18,6 +17,8 @@ import { BotChatView } from '../bots/BotChatView'
 import { BotDialogs } from '../bots/BotDialogs'
 import { BotFace } from '../bots/face/BotFace'
 import { Mascot } from './mascot/Mascot'
+import { useServiceConnecting } from '../../lib/serviceConnection'
+import { CONNECTING_TEXT, ConnectingDots } from '../ConnectingDots'
 import '../../styles/chats.css'
 import '../../styles/bots.css'
 
@@ -29,7 +30,6 @@ export function ChatWorkspace() {
   const snapshot = useChatsStore((s) => s.snapshot)
   const loading = useChatsStore((s) => s.loading)
   const error = useChatsStore((s) => s.error)
-  const newChatOpen = useChatsStore((s) => s.newChatOpen)
   const activeBotId = useChatsStore((s) => s.activeBotId)
   const bots = useBotsStore((s) => s.bots)
   const bot = activeBotId ? bots.find((entry) => entry.id === activeBotId) : undefined
@@ -39,6 +39,8 @@ export function ChatWorkspace() {
   const cancel = useChatsStore((s) => s.cancel)
   const projects = useAppStore((s) => s.projects)
   const textarea = useRef<HTMLTextAreaElement>(null)
+  // Not connected to the service: the composer says Connecting…, keeps the draft and sends nothing.
+  const connecting = useServiceConnecting()
   const transcript = useRef<HTMLDivElement>(null)
   const [mentions, setMentions] = useState<Record<string, BotId[]>>({})
   const running = chat?.run?.state === 'running'
@@ -53,9 +55,7 @@ export function ChatWorkspace() {
   }, [activeId, messages?.length, network?.records.length, running])
   const setDraft = (value: string) => { if (activeId) useChatsStore.getState().setDraft(activeId, value) }
   const newBot = () => useBotsStore.getState().openNewBot()
-  // New bot is not here: `NewBotDialogHost` in App keeps it open whichever pane shows.
-  const dialogs = <>{newChatOpen && <NewChatDialog />}<BotDialogs /></>
-  if (bot) return <main className="chat-workspace" aria-label="Chats workspace"><BotChatView key={bot.id} bot={bot} />{dialogs}</main>
+  if (bot) return <main className="chat-workspace" aria-label="Chats workspace"><BotChatView key={bot.id} bot={bot} /></main>
   // Nothing to talk to yet: the first bot is one click away (bot-ui §4.1).
   const firstBot = !chat && !snapshot.chats.length && !bots.length && !loading
   return <main className="chat-workspace" aria-label="Chats workspace">
@@ -77,13 +77,13 @@ export function ChatWorkspace() {
         </div>
         {error && <p role="alert" className="chat-error chat-composer-error">{error}</p>}
         {network && <NetworkTaskPicker key={chat.id} chatId={chat.id} readonly={network.readonly} />}
-        {chat.presentation !== 'network' && !network && <ChatBrowserAccess key={chat.threadId} threadId={chat.threadId} />}
         {chat.pendingQuestions?.[0] && <div className="chat-approval"><ComposerQuestionModal pending={chat.pendingQuestions[0]}
           onSubmit={(answers) => { void window.mousse.orchestrator.answerQuestions(chat.pendingQuestions![0]!.requestId, answers).then(() => useChatsStore.getState().refresh()).catch((error) => useChatsStore.setState(actionError(error))) }}
           onDismiss={() => { void window.mousse.orchestrator.dismissQuestions(chat.pendingQuestions![0]!.requestId).then(() => useChatsStore.getState().refresh()).catch((error) => useChatsStore.setState(actionError(error))) }} /></div>}
-        <form className="agent-chat-composer" onSubmit={(event) => { event.preventDefault(); if (draft.trim() && !running && !loading && !network?.readonly) void send(draft, network ? selection : undefined) }}>
-          <textarea ref={textarea} aria-label="Message agents" placeholder={`Message ${chat.kind === 'group' ? '#' : ''}${chat.name}${network ? ' · select bots with Mention' : ' — @ an agent'}`} value={draft} disabled={loading || network?.readonly} onChange={(event) => setDraft(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); event.currentTarget.form?.requestSubmit() } }} />
-          <div className="agent-chat-composer-controls"><details className="chat-mention-menu"><summary><AtSign size={15} />Mention{network && !!selection.length && ` (${selection.length})`}</summary><div>{agents.map((agent) => <button type="button" key={agent.id} aria-pressed={network ? selection.includes(agent.id as BotId) : undefined} onClick={(event) => { if (network) setMentions(previous => ({ ...previous, [chat.id]: selection.includes(agent.id as BotId) ? selection.filter(id => id !== agent.id) : [...selection, agent.id as BotId] })); else setDraft(`${draft}${draft && !draft.endsWith(' ') ? ' ' : ''}@${agent.slug} `); if (!network) event.currentTarget.closest('details')?.removeAttribute('open'); textarea.current?.focus() }}><ChatAvatar name={agent.name} small />{agent.name}<span>{network ? selection.includes(agent.id as BotId) ? 'Selected' : 'Select' : `@${agent.slug}`}</span></button>)}</div></details><span className="chat-composer-device">{network ? 'Mentioned bots use their own devices' : 'Agents run on this device'}</span>{running ? <button type="button" className="chat-send-button" aria-label="Stop agent run" onClick={() => void cancel()}><Square size={14} /></button> : <button type="submit" className="chat-send-button" disabled={!draft.trim() || loading || network?.readonly} aria-label="Send message"><ArrowUp size={16} /></button>}</div>
+        <form className="agent-chat-composer" data-connecting={connecting || undefined} onSubmit={(event) => { event.preventDefault(); if (draft.trim() && !running && !loading && !connecting && !network?.readonly) void send(draft, network ? selection : undefined) }}>
+          <ConnectingDots shown={connecting} />
+          <textarea ref={textarea} aria-label="Message agents" placeholder={connecting ? CONNECTING_TEXT : `Message ${chat.kind === 'group' ? '#' : ''}${chat.name}${network ? ' · select bots with Mention' : ' — @ an agent'}`} value={draft} disabled={loading || network?.readonly} onChange={(event) => setDraft(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); event.currentTarget.form?.requestSubmit() } }} />
+          <div className="agent-chat-composer-controls" inert={connecting} aria-hidden={connecting || undefined}><details className="chat-mention-menu"><summary><AtSign size={15} />Mention{network && !!selection.length && ` (${selection.length})`}</summary><div>{agents.map((agent) => <button type="button" key={agent.id} aria-pressed={network ? selection.includes(agent.id as BotId) : undefined} onClick={(event) => { if (network) setMentions(previous => ({ ...previous, [chat.id]: selection.includes(agent.id as BotId) ? selection.filter(id => id !== agent.id) : [...selection, agent.id as BotId] })); else setDraft(`${draft}${draft && !draft.endsWith(' ') ? ' ' : ''}@${agent.slug} `); if (!network) event.currentTarget.closest('details')?.removeAttribute('open'); textarea.current?.focus() }}><ChatAvatar name={agent.name} small />{agent.name}<span>{network ? selection.includes(agent.id as BotId) ? 'Selected' : 'Select' : `@${agent.slug}`}</span></button>)}</div></details><span className="chat-composer-device">{network ? 'Mentioned bots use their own devices' : 'Agents run on this device'}</span>{running ? <button type="button" className="chat-send-button" aria-label="Stop agent run" onClick={() => void cancel()}><Square size={14} /></button> : <button type="submit" className="chat-send-button" disabled={!draft.trim() || loading || network?.readonly} aria-label="Send message"><ArrowUp size={16} /></button>}</div>
         </form>
       </> : firstBot ? <div className="chat-workspace-empty">
         <BotFace look={FIRST_BOT_LOOK} state="idle" size={96} view="full" className="bot-empty-face" />
@@ -97,6 +97,14 @@ export function ChatWorkspace() {
         {error && <p role="alert" className="chat-error">{error}</p>}</div>}
     </section>
     {chat?.kind === 'group' && chat.presentation !== 'network' && !network && <ChatResourcesPanel key={chat.id} chat={chat} />}
-    {dialogs}
   </main>
+}
+
+/**
+ * New chat or group and a bot's Rename, Change look and Delete. They open from the Chats sidebar too, which can show
+ * beside a thread, so App keeps them whichever workspace shows (as `NewBotDialogHost` does for New bot).
+ */
+export function ChatDialogsHost() {
+  const newChatOpen = useChatsStore((s) => s.newChatOpen)
+  return <>{newChatOpen && <NewChatDialog />}<BotDialogs /></>
 }

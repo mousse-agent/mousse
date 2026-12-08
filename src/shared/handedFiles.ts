@@ -1,0 +1,102 @@
+/**
+ * Files a model hands the person (`files_attach`, docs/plans/handed-files.md): a record on the reply of the turn that
+ * handed them, never words the window has to read a path out of. Browser-safe.
+ */
+
+/** The largest handed file a window of another computer previews; a larger one it only saves (Save as…). */
+export const HANDED_FILE_PREVIEW_BYTES = 25 * 1024 * 1024
+/**
+ * The largest piece of a file over `HANDED_FILE_PREVIEW_BYTES` that `thread.handedFile` reads: such a file is only
+ * saved, a piece at a time. A window from before Save as… read in pieces asks for 8 MiB pieces to preview a file
+ * whole, so it is still refused one, as it always was.
+ */
+export const HANDED_FILE_LARGE_PIECE_BYTES = 1024 * 1024
+
+/** What a handed file is, from its first bytes and then its extension: the chip's icon. */
+export type HandedFileType = 'image' | 'pdf' | 'text' | 'document' | 'other'
+
+export interface HandedFile {
+  /** `hf_<uuid>`, unique in its thread. */
+  id: string
+  /** What the chip reads: the file's name, or a short label the model gave. */
+  name: string
+  /** The full path on the computer that ran the turn. */
+  path: string
+  size: number
+  /** With `size`, what tells a later read that the file changed. */
+  modifiedAt: string
+  type: HandedFileType
+  caption?: string
+  /**
+   * Where `path` led when it was handed, every link followed. A later read refuses the path once it leads elsewhere
+   * (a link put in its place, or in place of a folder on the way). Absent on records written before it was kept.
+   */
+  realPath?: string
+}
+
+/**
+ * What a handed file is now, against its record: `ready` as handed, `changed` since (another size or write time, still
+ * opened), `gone` (deleted, its worktree removed, or its path now leading to another file; never opened), or, to another
+ * computer, `unavailable` (in a place that computer may never read, such as a credentials folder, whatever is there).
+ */
+export type HandedFileState = 'ready' | 'changed' | 'gone' | 'unavailable'
+
+/** Files one reply holds. */
+export const MAX_HANDED_FILES = 10
+export const MAX_HANDED_FILE_NAME_CHARS = 120
+export const MAX_HANDED_FILE_CAPTION_CHARS = 120
+export const MAX_HANDED_FILE_PATH_CHARS = 4096
+
+const TEXT_EXTENSIONS = new Set([
+  'txt', 'md', 'markdown', 'csv', 'tsv', 'json', 'jsonl', 'yaml', 'yml', 'toml', 'xml', 'html', 'htm', 'css', 'svg', 'log',
+  'ini', 'cfg', 'conf', 'sql', 'sh', 'ps1', 'bat', 'js', 'mjs', 'cjs', 'ts', 'tsx', 'jsx', 'py', 'rb', 'go', 'rs', 'java',
+  'kt', 'swift', 'c', 'h', 'cpp', 'hpp', 'cs', 'php'
+])
+const DOCUMENT_EXTENSIONS = new Set(['doc', 'docx', 'odt', 'rtf', 'xls', 'xlsx', 'ods', 'ppt', 'pptx', 'odp', 'epub'])
+
+function extensionOf(name: string): string {
+  const base = name.split(/[\\/]/).pop() ?? ''
+  const dot = base.lastIndexOf('.')
+  return dot > 0 ? base.slice(dot + 1).toLowerCase() : ''
+}
+
+/**
+ * A file's type from its first bytes (`head`, at least 12 when the file has them) and its name. A picture or a PDF is
+ * one only by its bytes, so a renamed file is never shown as one; an SVG is text.
+ */
+export function handedFileType(name: string, head: Uint8Array): HandedFileType {
+  const at = (index: number, ...values: number[]) => values.every((value, offset) => head[index + offset] === value)
+  if (at(0, 0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a) || at(0, 0xff, 0xd8, 0xff)
+    || (at(0, 0x47, 0x49, 0x46, 0x38) && (head[4] === 0x37 || head[4] === 0x39) && head[5] === 0x61)
+    || (at(0, 0x52, 0x49, 0x46, 0x46) && at(8, 0x57, 0x45, 0x42, 0x50))) return 'image'
+  if (at(0, 0x25, 0x50, 0x44, 0x46, 0x2d)) return 'pdf'
+  const extension = extensionOf(name)
+  if (TEXT_EXTENSIONS.has(extension)) return 'text'
+  if (DOCUMENT_EXTENSIONS.has(extension)) return 'document'
+  return 'other'
+}
+
+const TYPES: readonly HandedFileType[] = ['image', 'pdf', 'text', 'document', 'other']
+
+/** One handed file as stored, or undefined for anything else (a reply written by an older or damaged store). */
+function asHandedFile(value: unknown): HandedFile | undefined {
+  if (typeof value !== 'object' || value === null) return undefined
+  const file = value as Record<string, unknown>
+  if (typeof file.id !== 'string' || typeof file.name !== 'string' || !file.name || typeof file.path !== 'string' || !file.path) return undefined
+  if (typeof file.size !== 'number' || !Number.isFinite(file.size) || file.size < 0 || typeof file.modifiedAt !== 'string') return undefined
+  const type = TYPES.includes(file.type as HandedFileType) ? (file.type as HandedFileType) : 'other'
+  return {
+    id: file.id, name: file.name, path: file.path, size: file.size, modifiedAt: file.modifiedAt, type,
+    ...(typeof file.caption === 'string' && file.caption ? { caption: file.caption } : {}),
+    ...(typeof file.realPath === 'string' && file.realPath ? { realPath: file.realPath } : {})
+  }
+}
+
+/** The handed files of a reply as the window shows them: each well-formed one, at most `MAX_HANDED_FILES`. */
+export function handedFilesOf(value: unknown): HandedFile[] {
+  if (!Array.isArray(value)) return []
+  return value.slice(0, MAX_HANDED_FILES).flatMap((item) => {
+    const file = asHandedFile(item)
+    return file ? [file] : []
+  })
+}

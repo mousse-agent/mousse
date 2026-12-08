@@ -13,8 +13,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MousseMainService } from '../src/mms/MousseMainService'
 import { MmsProtocolServer } from '../src/mms/protocol/server'
 import { GuiMmsController } from '../src/main/mms/GuiMmsController'
+import { AttachedBrowserHost } from '../src/main/browser/AttachedBrowserHost'
 import { LocalMmsClient } from '../src/mms/protocol/client'
 import type { ProtocolEvent } from '../src/mms/protocol/types'
+import { newId } from '../src/shared/net'
+import { qualifyId } from '../src/shared/threadRef'
+import { notAvailableRemotely } from '../src/mms/bridge/routed/computerErrors'
+import { DomainRpcError } from '../src/mms/protocol/domainRegistry'
 
 type Internals = {
   windowSessions: Map<number, { client: LocalMmsClient }>
@@ -99,6 +104,34 @@ describe("a window's own service connection", () => {
     await vi.waitFor(() => expect(events).toContain('threads.row'))
   })
 
+  it("holds both panes' threads again on a new connection, including a thread of another computer", async () => {
+    // The service lets go of what a lost connection held. Unheld, another computer's thread stops streaming
+    // here after a while, and the window keeps its old transcript.
+    const shown = ['main-thread', qualifyId(newId('node'), 'thread-on-pc')]
+    gui.setShownThreadSource((senderId) => (senderId === 903 ? shown : []))
+    const sent: Array<{ client: LocalMmsClient; method: string; params: unknown }> = []
+    const request = LocalMmsClient.prototype.request
+    vi.spyOn(LocalMmsClient.prototype, 'request').mockImplementation(function (this: LocalMmsClient, method: string, params?: unknown) {
+      sent.push({ client: this, method, params })
+      return request.call(this, method, params as never)
+    } as typeof request)
+    await gui.prepareWindow(windowSender(903))
+    const internals = gui as unknown as Internals
+    const first = internals.windowSessions.get(903)!.client
+    const reopened = vi.fn()
+    gui.on('window-session-reopened', reopened)
+
+    ;(first as unknown as { socket: { destroy: () => void } }).socket.destroy()
+    await vi.waitFor(() => expect(reopened).toHaveBeenCalledWith({ senderId: 903 }), { timeout: 5_000 })
+    const second = internals.windowSessions.get(903)!.client
+    const focused = (client: LocalMmsClient) => sent.filter((call) => call.client === client && call.method === 'threads.focus').map((call) => call.params)
+    const expected = shown.map((threadId) => ({ threadId, focused: true }))
+    expect(focused(first)).toEqual(expected)
+    expect(focused(second)).toEqual(expected)
+    vi.restoreAllMocks()
+    gui.setShownThreadSource(null)
+  })
+
   it("is not opened again after main closed it itself", async () => {
     const sender = windowSender(902)
     await gui.prepareWindow(sender)
@@ -179,6 +212,57 @@ describe("a window's own service connection", () => {
     expect(events.filter((event) => event.profileId).every((event) => event.profileId === alice.id)).toBe(true)
   })
 
+  it('a profile switch with the in-app browser host in place succeeds, and the host acknowledges on the new profile', async () => {
+    const host = mms.getInstallationHost()!
+    const alice = host.manager.create({ displayName: 'Alice', slug: 'alice' })
+    await (await mms.getProfileServices(alice.id)).start()
+    // Wired as the app wires it: the host reads the window's binding from the controller.
+    const browser = new AttachedBrowserHost({
+      binding: (senderId) => gui.getWindowBindingForSender(senderId),
+      request: (target, method, params) => gui.requestAttachedBrowser(target, method, params)
+    })
+    gui.setAttachedBrowserHost(browser)
+    const acknowledged: Array<string | undefined> = []
+    const acknowledge = browser.acknowledgeClosed.bind(browser)
+    vi.spyOn(browser, 'acknowledgeClosed').mockImplementation(async (target) => {
+      acknowledged.push(gui.getWindowBindingForSender(target.id)?.profileId)
+      return acknowledge(target)
+    })
+    const sender = windowSender(910)
+    await gui.prepareWindow(sender)
+
+    const bound = await gui.runWithSender(sender, () => gui.request<{ profile: { id: string } }>('profiles.bind', { profile: alice.id }))
+    expect(bound.profile.id).toBe(alice.id)
+    expect(gui.getWindowBindingForSender(910)?.profileId).toBe(alice.id)
+    expect(acknowledged.at(-1)).toBe(alice.id)
+  })
+
+  it('a switch whose answer is lost after the service bound the window follows the service, also when the connection is opened again', async () => {
+    const host = mms.getInstallationHost()!
+    const alice = host.manager.create({ displayName: 'Alice', slug: 'alice' })
+    await (await mms.getProfileServices(alice.id)).start()
+    const sender = windowSender(911)
+    await gui.prepareWindow(sender)
+    const client = (gui as unknown as Internals).windowSessions.get(911)!.client
+    const original = client.request.bind(client)
+    // The service binds the window; the answer never arrives in time.
+    const lost = vi.spyOn(client, 'request').mockImplementation(async (method, params, ...rest) => {
+      const answer = await original(method, params, ...rest)
+      if (method === 'profiles.bind') throw new Error('Request timeout: profiles.bind')
+      return answer
+    })
+
+    await expect(gui.runWithSender(sender, () => gui.request('profiles.bind', { profile: alice.id }))).rejects.toThrow('Request timeout')
+    lost.mockRestore()
+    expect(gui.getWindowBindingForSender(911)?.profileId).toBe(alice.id)
+
+    const reopened = vi.fn()
+    gui.on('window-session-reopened', reopened)
+    ;(client as unknown as { socket: { destroy: () => void } }).socket.destroy()
+    await vi.waitFor(() => expect(reopened).toHaveBeenCalledWith({ senderId: 911 }), { timeout: 5_000 })
+    expect(gui.getWindowBindingForSender(911)?.profileId).toBe(alice.id)
+  })
+
   it('stops opening a window again once the main connection gives up, and both come back when the person asks', async () => {
     gui.on('error', () => undefined)
     const limited = new GuiMmsController({ homeDir: home, managedDaemon: true, endpointOverride: endpoint, ownerTokenOverride: ownerToken, maxReconnectAttempts: 3, reconnectBaseMs: 20 })
@@ -222,6 +306,34 @@ describe("a window's own service connection", () => {
       await limited.stop()
     }
   }, 30_000)
+
+  it("tells the window that asked when the service says an action happens only on another computer", async () => {
+    const studio = newId('node')
+    // The router's refusal of a method without a routed row, called with a thread of `studio` (ThreadRouter.dispatch). It
+    // stands in for the router here, which this service runs with routing off.
+    const original = mms.domains.dispatch.bind(mms.domains)
+    vi.spyOn(mms.domains, 'dispatch').mockImplementation((context, method, params) => {
+      if (method === 'integrations.snapshot') throw notAvailableRemotely({ node: studio, name: 'Studio PC' }, method)
+      return original(context, method, params)
+    })
+    const told: unknown[] = []
+    gui.on('window-local-only-refusal', (event) => told.push(event))
+    const sender = windowSender(912)
+    await gui.prepareWindow(sender)
+
+    // The caller still gets the failure; the window that asked is told which computer the action needs.
+    await expect(gui.runWithSender(sender, () => gui.request('integrations.snapshot', {}))).rejects.toMatchObject({ code: 'not_available_remotely' })
+    // With the profile the window asked under, so a window that switched profile since is not told (registerGuiIpc).
+    expect(gui.getWindowBindingForSender(912)).toMatchObject({ profileId: expect.any(String) })
+    expect(told).toEqual([{ senderId: 912, binding: gui.getWindowBindingForSender(912), refusal: { node: studio, name: 'Studio PC', method: 'integrations.snapshot', message: 'This happens on Studio PC, not from here.' } }])
+
+    // Any other failure, and a request no window made, tell no window.
+    vi.mocked(mms.domains.dispatch).mockImplementation(() => { throw new DomainRpcError('invalid_params', 'No.') })
+    await expect(gui.runWithSender(sender, () => gui.request('integrations.snapshot', {}))).rejects.toMatchObject({ code: 'invalid_params' })
+    vi.mocked(mms.domains.dispatch).mockImplementation(() => { throw notAvailableRemotely({ node: studio, name: 'Studio PC' }, 'integrations.snapshot') })
+    await expect(gui.request('integrations.snapshot', {})).rejects.toMatchObject({ code: 'not_available_remotely' })
+    expect(told).toHaveLength(1)
+  })
 })
 
 describe("the service's hello", () => {

@@ -31,6 +31,7 @@ import { MousseConfigStore } from '../../src/mms/config/MousseConfigStore'
 import { dispatchMethod, type HandlerContext } from '../../src/mms/protocol/handlers'
 import { FIRST_SEND_BINDING_CAPABILITY } from '../../src/mms/protocol/types'
 import { nextSteerableQueueItem } from '../../src/renderer/lib/queuedContent'
+import { TINY_PNG } from '../support/imageData'
 
 vi.setConfig({ testTimeout: 60_000 })
 
@@ -271,7 +272,7 @@ describe('Steer on a queued message runs exactly that message, exactly once', ()
     w.adapter.holdPrompts.add('first')
     const first = w.send('first')
     await waitFor(() => w.adapter.prompts.includes('first'), 'first turn')
-    const shot: ChatImageAttachment = { mimeType: 'image/png', data: 'c2NyZWVuc2hvdA==', name: 'shot.png' }
+    const shot: ChatImageAttachment = { mimeType: 'image/png', data: TINY_PNG, name: 'shot.png' }
     const queued = await w.d.orch.send({ content: 'look at this', images: [shot] }, false, { threadId: w.thread.id, clientRequestId: 'send-image' })
     expect(queued.queued).toBe(true)
 
@@ -302,7 +303,7 @@ describe('Steer on a queued message runs exactly that message, exactly once', ()
     w.adapter.holdPrompts.add('first')
     const first = w.send('first')
     await waitFor(() => w.adapter.prompts.includes('first'), 'first turn')
-    const shot: ChatImageAttachment = { mimeType: 'image/png', data: 'c2NyZWVuc2hvdA==' }
+    const shot: ChatImageAttachment = { mimeType: 'image/png', data: TINY_PNG }
     const queued = await w.d.orch.send({ content: 'look at this', images: [shot] }, false, { threadId: w.thread.id, clientRequestId: 'send-image' })
 
     expect(w.d.orch.promoteQueueItem(w.thread.id, queued.queueItem!.id)).toEqual({ ok: true })
@@ -729,7 +730,7 @@ describe('Steer on a queued message runs exactly that message, exactly once', ()
       const first = w.send('first')
       try {
         await waitFor(() => w.adapter.prompts.includes('first'), 'the provider started the first turn')
-        const shot: ChatImageAttachment = { mimeType: 'image/png', data: 'c2NyZWVuc2hvdA==', name: 'shot.png' }
+        const shot: ChatImageAttachment = { mimeType: 'image/png', data: TINY_PNG, name: 'shot.png' }
         const runId = w.adapter.runs.get('first')!
         await expect(fromWindow(w, { content: 'look at this', images: [shot], clientRequestId: 'live-steer', steer: true, steerRunId: runId }))
           .resolves.toMatchObject({ steerApplied: true })
@@ -974,7 +975,7 @@ describe('Steer on a queued message runs exactly that message, exactly once', ()
         threadId: w.thread.id, clientRequestId: 'first', awaitMode: 'ack'
       })).runId
       expect(runId).toBeTruthy()
-      const shot = { mimeType: 'image/png', data: 'c2NyZWVuc2hvdA==', name: 'shot.png' }
+      const shot = { mimeType: 'image/png', data: TINY_PNG, name: 'shot.png' }
       const request = { content: 'S', images: [shot], clientRequestId: 'steer-s', steer: true, steerRunId: runId }
       // Cut the service off between the real admission transaction and the first queue write.
       const dispatch = w.d.engine.dispatch.bind(w.d.engine)
@@ -2475,7 +2476,7 @@ describe('the hold: a person\'s steer goes in at once and waits only for a compa
   describe.each([
     ['Codex (best effort, a long window)', { settleMs: 5_000 }],
     ['Cursor or an ACP agent (no measured window: strict)', { settleMs: null }]
-  ] as const)("Mousse's ask_user on %s: the turn waits for a person, so a steer goes in at once", (_name, options) => {
+  ] as const)("Mousse's question_ask on %s: the turn waits for a person, so a steer goes in at once", (_name, options) => {
     const ask = (w: Awaited<ReturnType<typeof world>>) => {
       const answer = w.d.questions.requestAnswers([{ id: 'q', prompt: 'Which one?', options: [{ id: 'a', label: 'A' }] }], w.thread.id)
       answer.catch(() => undefined)

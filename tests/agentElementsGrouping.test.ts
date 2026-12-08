@@ -16,6 +16,7 @@ import {
   turnFoldParts,
   turnWaitSpans,
   type FoldRow,
+  wakeNoticeRuns,
   workGroupHeading,
   workGroupIconType,
   workGroupTitle,
@@ -69,6 +70,11 @@ describe('thoughtHeadline', () => {
     ['a path ending in a dot word', 'Open ~/.mousse/config now. Then edit.', 'Open ~/.mousse/config now.'],
     ['version numbers', 'Node 24.2.0 is fine. Next.', 'Node 24.2.0 is fine.'],
     ['initials', 'Ask J. Smith first. Then go.', 'Ask J. Smith first.'],
+    ['an ellipsis mid-sentence', 'Working... checking files. Next.', 'Working... checking files.'],
+    ['an ellipsis before a capital', 'Hmm... Let me check. Next.', 'Hmm... Let me check.'],
+    // A number before a dot and a space does end a sentence ("1. Check" as a list item is a marker, stripped above).
+    ['a number at the end of a sentence', 'Version 1. Next step.', 'Version 1.'],
+    ['a numbered list item', '1. Check the file. Then go.', 'Check the file.'],
     ['inside inline code', 'Run `a. b` then go. Next.', 'Run a. b then go.'],
     // Plain text out.
     ['inline markdown is dropped', 'A **bold** move with `code`. More.', 'A bold move with code.'],
@@ -81,6 +87,19 @@ describe('thoughtHeadline', () => {
     ['missing', undefined, ''],
   ] as const)('%s', (_name, content, expected) => {
     expect(thoughtHeadline(content)).toBe(expected)
+  })
+
+  // [case, the thought so far, the live line, the line once it is finished]
+  it.each([
+    ['a paragraph of a stray word or two keeps the one before it', 'Check the file.\n\ne.', 'Check the file.', 'e.'],
+    ['a new paragraph just begun', 'Check the file.\n\nI', 'Check the file.', 'I'],
+    ['the start of a bold title still being written', 'Check the file.\n\n**', 'Check the file.', ''],
+    ['a paragraph with four characters is its own line', 'Check the file.\n\nNext', 'Next', 'Next'],
+    ['a stub with nothing before it is all there is', 'I', 'I', 'I'],
+    ['stubs back to back go back to the last full paragraph', 'Check the file.\n\nI\n\ne.', 'Check the file.', 'e.'],
+  ] as const)('a thought being written: %s', (_name, content, live, finished) => {
+    expect(thoughtHeadline(content, { live: true })).toBe(live)
+    expect(thoughtHeadline(content)).toBe(finished)
   })
 
   it('cuts a long sentence at 200 code points, never inside an emoji', () => {
@@ -294,7 +313,7 @@ describe('workGroupTitle', () => {
  * A finished turn's rows, one letter each: T a tool group, c calls in a message of their own, m text written beside
  * calls (work), x a reply (narration or an answer), s a steered message, k a row that stays in view whatever the fold
  * (an error, a question, an approval, a notice, a marker, an applet), f calls holding a failure the agent did not get
- * past, C subagent cards.
+ * past, C settled subagent cards, K subagent cards still going or failed without being continued.
  */
 const foldRows = (rows: string): FoldRow[] =>
   [...rows].map((letter) => {
@@ -307,6 +326,7 @@ const foldRows = (rows: string): FoldRow[] =>
       case 's': return { kind: 'message', steer: true }
       case 'k': return { kind: 'message', keep: true }
       case 'C': return { kind: 'cards' }
+      case 'K': return { kind: 'cards', keep: true }
       default: throw new Error(letter)
     }
   })
@@ -327,11 +347,29 @@ describe('foldTurnWork', () => {
     ['a failure: the error and what it said before stay', 'xTk', '010'],
     ['calls with a failure the agent did not get past stay', 'Tfk', '100'],
     ['a kept row between the work and the answer', 'TkTx', '1010'],
-    ['subagent cards stay where they were started', 'TCTCx', '10100'],
+    ['settled subagent cards fold behind Worked for', 'TCTCx', '11110'],
+    ['subagent cards still going or failed stay in view while settled ones fold', 'TCKCx', '11010'],
+    ['a subagent-only turn with no reply folds its settled cards', 'C', '1'],
     ['text written beside calls is work', 'mx', '10'],
     ['a stopped turn whose only text was beside calls', 'm', '1'],
   ])('%s', (_name, rows, expected) => {
     expect(foldTurnWork(foldRows(rows)).map((folded) => (folded ? '1' : '0')).join('')).toBe(expected)
+  })
+})
+
+describe('wakeNoticeRuns', () => {
+  // Rows: "w" a wake-up notice, "h" a row out of sight (folded work, or nothing drawn), "v" a row in view.
+  const runsOf = (rows: string) =>
+    wakeNoticeRuns([...rows].map((row) => row === 'w'), [...rows].map((row) => row === 'h'))
+  it.each([
+    ['wake-ups right next to each other', 'www', [[0, 1, 2]]],
+    ['wake-ups whose work between them is folded away', 'whwhhw', [[0, 2, 5]]],
+    ['a row in view between them splits them', 'whvhw', [[0], [4]]],
+    ['the work opened between them splits them too', 'wvwvw', [[0], [2], [4]]],
+    ['a lone wake-up is a run of one', 'hwh', [[1]]],
+    ['no wake-ups', 'hvh', []],
+  ])('%s', (_name, rows, expected) => {
+    expect(runsOf(rows)).toEqual(expected)
   })
 })
 

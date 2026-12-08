@@ -62,6 +62,7 @@ const SPINNERS: Array<[className: string, ms: number, keepsTurningWithMotionOff:
   ['side-card-git-next-spin', 900, false],
   ['read-aloud-spin', 900, false],
   ['composer-transcribing-spin', 900, false],
+  ['bgi-ring-spin', 1150, true],
 ]
 
 describe('spinners', () => {

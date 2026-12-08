@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import type { NodeCapability, NodeDelegation, NodeId, Roster, RpcId } from '../../../shared/net'
-import { NetError, isNetErrorCode } from '../../../shared/net/errors'
+import { NetError, isNetErrorCode, type NetErrorCode } from '../../../shared/net/errors'
 import {
   isEngineCaller,
   type Clock,
@@ -36,6 +36,13 @@ const isOmittedResult = (value: unknown): value is OmittedResult =>
   typeof value === 'object' &&
   value !== null &&
   (value as { $ledger?: unknown }).$ledger === 'omitted'
+
+/** A handler's explicit refusal before any effects, with a fixed reason safe to keep for retries. */
+export class RpcRefusal extends NetError {
+  constructor(code: NetErrorCode, readonly reason: string) {
+    super(code, undefined, { details: { reason } })
+  }
+}
 
 /** Durable request aliases share the execution ledger's database/transaction manager. */
 export class DurableRpcDispatcher implements RpcDispatcher, SessionRpcPort {
@@ -207,7 +214,7 @@ export class DurableRpcDispatcher implements RpcDispatcher, SessionRpcPort {
     }
     this.pruneIfDue()
     const payloadHash = createHash('sha256')
-      .update(canonicalJson({ method: name, params }))
+      .update(canonicalJson({ method: name, params: method.ledgerMatch ? method.ledgerMatch(params) : params }))
       .digest('hex')
     const outcome = this.options.db.transaction(() => {
       const prior = this.alias(context.id, context.caller)
@@ -239,7 +246,7 @@ export class DurableRpcDispatcher implements RpcDispatcher, SessionRpcPort {
     try {
       this.authorize(name, context.caller, capability)
       method.authorize?.(params, context)
-      method.authorizeNew?.(params, context)
+      await method.authorizeNew?.(params, context)
       if (context.signal.aborted) throw new NetError('cancelled')
       this.options.executions.transition(id, 'running', this.options.clock.now())
       const returned = await method.handle(params, {
@@ -252,13 +259,14 @@ export class DurableRpcDispatcher implements RpcDispatcher, SessionRpcPort {
       // A result for the owner's own devices (a long thread, a big list) may have more nodes than a wire message
       // carries; it then goes out as an artifact, like one with too many bytes.
       const bytes = canonicalJson(result, MAX_DISPLAY_JSON_NODES)
-      if (controller.signal.aborted) {
+      if (controller.signal.aborted && !method.finishesOnCancel) {
         this.options.executions.transition(id, 'uncertain', this.options.clock.now(), {
           error: { code: 'outcome_uncertain', message: 'Cancellation did not prove rollback.' }
         })
         throw new NetError('outcome_uncertain')
       }
-      this.authorize(name, context.caller, capability)
+      // A change that ended the caller's own access answers the call that made it (`answersOwnCut`).
+      if (!method.answersOwnCut?.(result)) this.authorize(name, context.caller, capability)
       let publication: { result: unknown; commit(): void } | undefined
       if (bytes.byteLength > 63 * 1024 || !fitsWire(result)) {
         if (!this.resultPublisher)
@@ -305,7 +313,12 @@ export class DurableRpcDispatcher implements RpcDispatcher, SessionRpcPort {
             message: 'Handler did not start.'
           }
         })
-      else if (record.state === 'running' && !method.mutating) {
+      else if (record.state === 'running' && error instanceof RpcRefusal) {
+        this.options.executions.transition(id, 'failed', this.options.clock.now(), {
+          error: { code: error.code, message: error.message, reason: error.reason }
+        })
+        throw error
+      } else if (record.state === 'running' && !method.mutating) {
         // A read changed nothing, so its failure is certain: the caller gets the real reason.
         const failure =
           error instanceof NetError ? error : new NetError('internal', undefined, { cause: error })
@@ -355,6 +368,10 @@ export class DurableRpcDispatcher implements RpcDispatcher, SessionRpcPort {
     const record = this.options.executions.get(alias.execution as ExecutionRecord['id'])
     if (!record) throw new NetError('outcome_uncertain')
     return this.terminal(record)
+  }
+  /** The method an earlier request of `peer`'s named, by its id; undefined for one never admitted here. */
+  methodOf(id: RpcId, peer: RpcCaller): string | undefined {
+    return this.alias(id, peer)?.method
   }
   async cancel(id: RpcId, peer: RpcCaller): Promise<void> {
     const alias = this.alias(id, peer)
@@ -447,7 +464,9 @@ export class DurableRpcDispatcher implements RpcDispatcher, SessionRpcPort {
     }
     if (record.state === 'failed' || record.state === 'cancelled' || record.state === 'expired')
       throw new NetError(
-        isNetErrorCode(record.error?.code) ? record.error.code : 'outcome_uncertain'
+        isNetErrorCode(record.error?.code) ? record.error.code : 'outcome_uncertain',
+        undefined,
+        record.error?.reason ? { details: { reason: record.error.reason } } : undefined
       )
     throw new NetError('outcome_uncertain')
   }

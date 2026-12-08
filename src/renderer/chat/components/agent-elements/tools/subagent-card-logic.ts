@@ -42,7 +42,7 @@ export function cardElapsedLabel(card: Pick<SubagentCardModel, "createdAt" | "co
 }
 
 /** The state in words; a task the subagent has since continued says so. */
-export function cardStatusLabel(card: Pick<SubagentCardModel, "state" | "pending" | "waitingOn" | "continued" | "native">): string {
+export function cardStatusLabel(card: Pick<SubagentCardModel, "state" | "pending" | "waitingOn" | "continued" | "native" | "wakeSet">): string {
   if (card.native?.acp?.launched) return "Launched";
   const base =
     card.state === "waiting"
@@ -67,7 +67,7 @@ export function cardModelLabel(card: Pick<SubagentCardModel, "provider" | "model
  * or done, so only the states worth reading get words: a question, a wait, a usage-limit pause, a failure or a stop, and a
  * finished task the subagent has since continued.
  */
-export function cardStateNote(card: Pick<SubagentCardModel, "state" | "pending" | "waitingOn" | "continued">): string | null {
+export function cardStateNote(card: Pick<SubagentCardModel, "state" | "pending" | "waitingOn" | "continued" | "wakeSet">): string | null {
   if (card.pending) return null;
   const base =
     card.state === "waiting"
@@ -86,7 +86,7 @@ export interface CardLine {
 }
 
 export function cardLine(
-  card: Pick<SubagentCardModel, "state" | "pending" | "waitingOn" | "continued" | "native">,
+  card: Pick<SubagentCardModel, "state" | "pending" | "waitingOn" | "continued" | "native" | "wakeSet">,
   result: string | null | undefined,
 ): CardLine {
   const noteText = cardStateNote(card);

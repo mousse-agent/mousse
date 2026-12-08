@@ -1,5 +1,7 @@
 import { COMPOSER_COMMANDS, parseComposerCommand, type ComposerCommandDef } from '../../shared/composerCommands'
+import type { OrchestratorSteerResult } from '../../shared/types'
 import { ipcErrorLine } from './errorText'
+import { parseSecform, type SecformSpec } from '../../shared/secform'
 
 /** What the composer has and can do when a command runs. Every action is passed in, so handlers stay testable. */
 export interface SlashCommandEnv {
@@ -12,7 +14,7 @@ export interface SlashCommandEnv {
   openUsage(): void
   stop(): Promise<void>
   /** Adds the text to the running turn; false when no turn took it. */
-  steer(text: string): Promise<boolean | 'queued'>
+  steer(text: string): Promise<OrchestratorSteerResult>
   newThread(title?: string): Promise<void>
   clearContext(threadId: string): Promise<void>
   compact(threadId: string, focus?: string): Promise<void>
@@ -22,6 +24,8 @@ export interface SlashCommandEnv {
   openRename(threadId: string): boolean
   /** The thread's goal (`/goal`): `show` answers with it in words. */
   goal(threadId: string, action: 'show' | 'set' | 'clear', text?: string): Promise<{ text?: string }>
+  /** Opens `/secform`'s form over the composer, with the fields read from what was typed. */
+  openSecform(threadId: string, spec: SecformSpec): void
 }
 
 /** What the composer does after a command ran. */
@@ -31,7 +35,8 @@ export type SlashOutcome =
   /** Nothing to do yet: leave the composer as it is. */
   | { kind: 'keep' }
   /** Not run: keep the text and show this one line. */
-  | { kind: 'refused'; message: string }
+  /** `cause`: the error the refusal came from, which names a computer to update when that one is too old. */
+  | { kind: 'refused'; message: string; cause?: unknown }
   /** Handled: empty the composer and show this one line. */
   | { kind: 'info'; message: string }
   /** Send this text as an ordinary message instead; with `adoptGoal`, it becomes the goal of the thread it starts. */
@@ -54,7 +59,7 @@ export interface SlashCommand {
 }
 
 const DONE: SlashOutcome = { kind: 'done' }
-const refused = (message: string): SlashOutcome => ({ kind: 'refused', message })
+const refused = (message: string, cause?: unknown): SlashOutcome => ({ kind: 'refused', message, ...(cause === undefined ? {} : { cause }) })
 
 function def(name: string): ComposerCommandDef {
   const found = COMPOSER_COMMANDS.find((command) => command.name === name)
@@ -89,8 +94,11 @@ export const SLASH_COMMANDS: ReadonlyMap<string, SlashCommand> = new Map(
       duringTurn: true,
       run: async (argument, env) => {
         if (!argument) return { kind: 'keep' }
+        const result = await env.steer(argument)
+        if (result && typeof result === 'object' && result.refused) return refused(result.message)
+        if (result === 'uncertain') return refused('The steer was not confirmed; check whether it reached the reply.')
         // No turn took it: it becomes next-turn guidance, an ordinary message.
-        return (await env.steer(argument)) ? DONE : { kind: 'send', text: argument }
+        return result ? DONE : { kind: 'send', text: argument }
       }
     },
     {
@@ -143,6 +151,16 @@ export const SLASH_COMMANDS: ReadonlyMap<string, SlashCommand> = new Map(
       }
     },
     {
+      def: def('secform'),
+      needsThread: true,
+      // Secrets shared while a turn runs reach it as a note.
+      duringTurn: true,
+      run: (argument, env) => {
+        env.openSecform(env.threadId!, parseSecform(`/secform ${argument}`) ?? { fields: [] })
+        return DONE
+      }
+    },
+    {
       def: def('rename'),
       needsThread: true,
       // A title changes nothing the turn uses.
@@ -179,6 +197,6 @@ export async function runSlashCommand(text: string, env: SlashCommandEnv): Promi
   try {
     return await command.run(parsed.argument, env)
   } catch (error) {
-    return refused(ipcErrorLine(error) || `${name} failed.`)
+    return refused(ipcErrorLine(error) || `${name} failed.`, error)
   }
 }

@@ -11,7 +11,7 @@ type FakeWindow = { isDestroyed: () => boolean; isFocused: () => boolean; webCon
 const windows = vi.hoisted(() => [] as FakeWindow[])
 
 vi.mock('electron', () => ({
-  ipcMain: { handle: (channel: string, handler: Handler) => { handlers.set(channel, handler) }, removeHandler: () => undefined, on: () => undefined },
+  ipcMain: { handle: (channel: string, handler: Handler) => { handlers.set(channel, handler) }, removeHandler: () => undefined, removeAllListeners: () => undefined, on: () => undefined },
   BrowserWindow: { getAllWindows: () => windows },
   Notification: class {},
   app: { getPath: () => '', getVersion: () => '0.0.0', on: (name: string, listener: (...args: unknown[]) => void) => { appListeners.set(name, [...(appListeners.get(name) ?? []), listener]) } },
@@ -26,6 +26,7 @@ vi.mock('electron', () => ({
 }))
 
 import { registerGuiIpc, type GuiIpcServices } from '../src/main/ipc/registerGuiIpc'
+import { WindowRoles } from '../src/main/windows/windowRoles'
 import { seenReporter, showsDone } from '../src/main/ipc/threadSeen'
 import { PresentationState } from '../src/main/mms/PresentationState'
 import type { ProtocolEvent } from '../src/mms/protocol/types'
@@ -62,7 +63,7 @@ const finished = (threadId: string, rest: Record<string, string> = {}): void =>
   windowEvent('activity', { state: 'completed', activity: { ...rest, [threadId]: 'completed' } }, threadId)
 
 beforeAll(() => {
-  registerGuiIpc({ guiMms: inert(guiMms), presentation: new PresentationState(), settings: inert(), browserView: inert(), repoRoot: '' } as unknown as GuiIpcServices, () => null)
+  registerGuiIpc({ guiMms: inert(guiMms), presentation: new PresentationState(), settings: inert(), browserView: inert(), repoRoot: '' } as unknown as GuiIpcServices, new WindowRoles())
 })
 beforeEach(async () => {
   focused = true

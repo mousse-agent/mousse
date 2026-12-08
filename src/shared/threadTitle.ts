@@ -21,13 +21,15 @@ export function isThreadStarted(thread: { startedAt?: string; name?: string }): 
 /**
  * Return the newest empty draft for a sidebar context. New-chat actions reuse
  * this hidden thread so its composer draft and per-thread model survive while
- * the user visits another thread or project. Without a project, an empty thread on another computer is not
- * one of them: a new chat starts on this computer unless the person picks another.
+ * the user visits another thread or project. Only this computer's own drafts (rows without `node`) count: an empty
+ * thread listed from another computer is someone's draft there, so a new chat, in a project there too, starts fresh.
+ * So is an empty thread here that another computer made (`startedFrom`): a chat its person is still typing.
  */
 export function findUnstartedThread<T extends {
   projectId?: string
   node?: string
-  settledAt?: string
+  startedFrom?: unknown
+  archivedAt?: string
   startedAt?: string
   name?: string
   updatedAt: string
@@ -35,8 +37,9 @@ export function findUnstartedThread<T extends {
   return threads
     .filter(
       (thread) =>
-        !thread.settledAt &&
-        (projectId !== undefined || !thread.node) &&
+        !thread.archivedAt &&
+        !thread.node &&
+        !thread.startedFrom &&
         thread.projectId === projectId &&
         !isThreadStarted(thread)
     )

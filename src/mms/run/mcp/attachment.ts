@@ -2,13 +2,23 @@ import { existsSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { PROFILER_TOOL_NAMES } from '../../../shared/diagnostics/profiler'
+import { HEADLESS_DISPLAY_SWITCHES } from '../../../shared/headlessSwitches'
+import { canonicalToolName } from '../../../shared/toolAliases'
 import type { McpAttachment } from './MousseMcpServer'
 
-import { MOUSSE_MCP_SERVER_NAME, MOUSSE_RELAY_SERVER_NAME } from '../../../shared/harness/mcpNames'
+import {
+  ANTIGRAVITY_MOUSSE_TOOL_PREFIX,
+  ANTIGRAVITY_RELAY_TOOL_PREFIX,
+  CLAUDE_MOUSSE_TOOL_PREFIX,
+  CLAUDE_RELAY_TOOL_PREFIX,
+  MOUSSE_MCP_SERVER_NAME,
+  MOUSSE_RELAY_SERVER_NAME,
+  mousseServerToolOf
+} from '../../../shared/harness/mcpNames'
 export { MOUSSE_MCP_SERVER_NAME, MOUSSE_RELAY_SERVER_NAME } from '../../../shared/harness/mcpNames'
 /** Environment variable that carries the bearer token to the stdio bridge (never argv). */
 export const MOUSSE_MCP_TOKEN_ENV = 'MOUSSE_MCP_TOKEN'
-/** Per-call timeout runtimes should allow: `ask_user` may wait up to an hour. */
+/** Per-call timeout runtimes should allow: `question_ask` may wait up to an hour. */
 export const MOUSSE_MCP_TOOL_TIMEOUT_MS = 60 * 60 * 1000
 /** Per-call timeout of a relayed tool: under the stdio bridge's 300 s fetch ceiling. */
 export const RELAY_CALL_TIMEOUT_MS = 4 * 60_000
@@ -98,7 +108,12 @@ export function chatgptTokenCommand(endpoint: string, leaseId: string, cli?: Cli
   const script = cli ? undefined : standaloneChatgptTokenScript()
   if (script) return { command: process.execPath, args: [script, endpoint, leaseId], env: {} }
   const command = cli ?? defaultMousseCliCommand()
-  return { command: command.command, args: [...command.args, 'engine', 'chatgpt-token', endpoint, leaseId], env: { ...command.env } }
+  // Only the default Electron CLI command sets MOUSSE_CLI. Chromium reads the switches from the helper's own argv.
+  const defaultApp = (process as NodeJS.Process & { defaultApp?: boolean }).defaultApp
+  const switches = !cli && process.platform === 'linux' && command.env.MOUSSE_CLI === '1' && !defaultApp
+    ? HEADLESS_DISPLAY_SWITCHES
+    : []
+  return { command: command.command, args: [...command.args, ...switches, 'engine', 'chatgpt-token', endpoint, leaseId], env: { ...command.env } }
 }
 
 /**
@@ -145,47 +160,12 @@ export function cursorMcpServers(attachment: McpAttachment | null | undefined): 
   }
 }
 
-/** Tool-name prefix Claude gives the Mousse server's tools. */
-export const CLAUDE_MOUSSE_TOOL_PREFIX = `mcp__${MOUSSE_MCP_SERVER_NAME}__`
-/** Tool-name prefix Claude gives the MCP relay's tools. Never auto-allowed: the runtime's approvals apply. */
-export const CLAUDE_RELAY_TOOL_PREFIX = `mcp__${MOUSSE_RELAY_SERVER_NAME}__`
-/** Tool-name prefix Antigravity (`agy acp`) gives the Mousse server's tools. */
-export const ANTIGRAVITY_MOUSSE_TOOL_PREFIX = `mcp_${MOUSSE_MCP_SERVER_NAME}_`
-/** Tool-name prefix Antigravity (`agy acp`) gives the MCP relay's tools. */
-export const ANTIGRAVITY_RELAY_TOOL_PREFIX = `mcp_${MOUSSE_RELAY_SERVER_NAME}_`
-
-/**
- * Which server Mousse serves a call's tool name belongs to, and the tool's own name there, however the runtime names
- * an MCP call: `mcp__mousse__ask_user` (Claude, Codex, Cursor), `mcp_mousse_ask_user` (Antigravity), and the forms
- * some ACP agents use, `mousse__ask_user`, `mousse.ask_user`, `mousse/ask_user`, `mousse: ask_user` or
- * `ask_user (mousse MCP Server)`. The server's name is matched exactly (lower case, as Mousse names it). A Mousse
- * tool's name must be snake case, as Mousse's tools are, so a title such as `Mousse.md` is no Mousse call; a relayed
- * tool's may be any of letters, digits and `_`, as the relay names it (`github__createIssue`). `exact`: the
- * `mcp__<server>__` or `mcp_<server>_` form, which only an MCP call has.
- * Undefined for any other name, a bare tool name included.
- */
-export function mousseServerToolOf(toolName: string): { server: 'mousse' | 'relay'; tool: string; exact: boolean } | undefined {
-  const name = toolName.trim()
-  if (name.startsWith(CLAUDE_RELAY_TOOL_PREFIX)) return { server: 'relay', tool: name.slice(CLAUDE_RELAY_TOOL_PREFIX.length), exact: true }
-  if (name.startsWith(CLAUDE_MOUSSE_TOOL_PREFIX)) return { server: 'mousse', tool: name.slice(CLAUDE_MOUSSE_TOOL_PREFIX.length), exact: true }
-  if (name.startsWith(ANTIGRAVITY_RELAY_TOOL_PREFIX)) {
-    const tool = name.slice(ANTIGRAVITY_RELAY_TOOL_PREFIX.length)
-    if (/^[A-Za-z0-9_]+$/.test(tool)) return { server: 'relay', tool, exact: true }
-  }
-  if (name.startsWith(ANTIGRAVITY_MOUSSE_TOOL_PREFIX)) {
-    const tool = name.slice(ANTIGRAVITY_MOUSSE_TOOL_PREFIX.length)
-    if (/^[a-z][a-z0-9_]*$/.test(tool)) return { server: 'mousse', tool, exact: true }
-  }
-  // A relayed tool keeps its integration's spelling, capitals included (`sanitizeToolNamePart`: letters, digits, `_`).
-  const relay = /^mousse-relay(?:__|[./:] ?)([A-Za-z0-9_]+)$/.exec(name) ?? /^([A-Za-z0-9_]+) \(mousse-relay MCP Server\)$/.exec(name)
-  if (relay) return { server: 'relay', tool: relay[1]!, exact: false }
-  const own = /^mousse(?:__|[./:] ?)([a-z][a-z0-9_]*)$/.exec(name) ?? /^([a-z][a-z0-9_]*) \(mousse MCP Server\)$/.exec(name)
-  return own ? { server: 'mousse', tool: own[1]!, exact: false } : undefined
-}
+// The name rules live in shared code, so the renderer reads a call's name the same way.
+export { ANTIGRAVITY_MOUSSE_TOOL_PREFIX, ANTIGRAVITY_RELAY_TOOL_PREFIX, CLAUDE_MOUSSE_TOOL_PREFIX, CLAUDE_RELAY_TOOL_PREFIX, mousseServerToolOf }
 
 /**
  * While the thread has a question pending, whether a call named `toolName` may be the one asking it: a relayed tool
- * (its approval), or a Mousse tool that asks the person (`asksUser`: `ask_user`, a quick action's approval) or asks
+ * (its approval), or a Mousse tool that asks the person (`asksUser`: `question_ask`, a quick action's approval) or asks
  * before it edits (`editsWorkspace`, `changesSettings`), by its exact name in `lookup`. A tool `lookup` does not know counts only in the
  * exact MCP form (`mcp__mousse__<tool>`, a Mousse tool newer than the registry); in a looser form, or as a bare name,
  * an unknown tool is no Mousse call, and it runs as any call does.
@@ -196,7 +176,8 @@ export function mousseCallAsksPerson(
 ): boolean {
   const served = mousseServerToolOf(toolName)
   if (served?.server === 'relay') return true
-  const tool = lookup(served ? served.tool : toolName)
+  // An old name (`ask_user`) is still callable and old transcripts have it: it asks as its tool does.
+  const tool = lookup(canonicalToolName(served ? served.tool : toolName))
   if (!tool) return served?.exact === true
   return Boolean(tool.asksUser) || tool.access === 'editsWorkspace' || tool.access === 'changesSettings'
 }
@@ -214,9 +195,10 @@ export function isMousseServerTool(toolName: string): boolean {
 /**
  * The Mousse tools a read-only (`shared`) delegated child may call, by name without the prefix:
  * the listed `reads` and `readsOthers` tools and the `readOnlySafe` ones of the app-tool registry (a test keeps them equal).
- * Runtimes that decide per tool name use it; the server refuses the rest in any case.
+ * Runtimes that decide per tool name use it; the server refuses the rest in any case (and `thread_create`'s kind
+ * `thread`, which a read-only child lacks: its kind `subagent` is a reader's too).
  */
-export const READ_ONLY_MOUSSE_TOOLS: ReadonlySet<string> = new Set(['thread_read', 'thread_list', 'thread_search', 'thread_wait', 'queue_list', 'ask_user', 'withdraw_question', 'delegate_task', 'continue_subagent', 'answer_subagent', 'task_status', 'task_cancel', 'list_subagents', 'message_parent', 'list_computers', 'list_models', 'list_skills', 'load_skill', 'web_search', 'web_fetch', 'git_status', 'git_diff', 'theme_read', 'terminal_read', 'running_list', 'tool_catalogue', ...PROFILER_TOOL_NAMES])
+export const READ_ONLY_MOUSSE_TOOLS: ReadonlySet<string> = new Set(['thread_read', 'thread_list', 'thread_search', 'thread_wait', 'queue_list', 'question_ask', 'question_withdraw', 'thread_create', 'continue_subagent', 'recall_subagent', 'request_answer', 'task_status', 'task_cancel', 'list_subagents', 'list_delegations', 'message_parent', 'computer_list', 'model_list', 'skill_list', 'skill_load', 'web_search', 'web_fetch', 'git_status', 'git_diff', 'theme_read', 'terminal_read', 'read_applet', 'running_list', 'tool_catalogue', 'view_chat_attachment', ...PROFILER_TOOL_NAMES])
 
 export type AcpMcpServer =
   | { name: string; type: 'http'; url: string; headers: Array<{ name: string; value: string }> }

@@ -1,7 +1,7 @@
 import { redactSecrets } from '../../shared/errors'
 import { isPermissionMode, isStricter, narrowPermissionMode, type PermissionAction, type PermissionMode } from '../../shared/permissionMode'
 import type { UserQuestionAnswers } from '../../shared/types'
-import { canAnswerApproval, type Answerer, type ApprovalRefusal, type LineageLookup } from './approvalRights'
+import { canAnswerApproval, type Answerer, type ApprovalRefusal } from './approvalRights'
 import { int, json, str, type Row } from './db/rows'
 import type { EffectOutbox } from './EffectOutbox'
 import { stableStringify } from './json'
@@ -283,7 +283,7 @@ export function cancelApprovalRows(store: RunStore, where: string, params: Array
 export class ThreadApprovals {
   constructor(
     private readonly store: RunStore,
-    private readonly deps: { outbox: EffectOutbox; lineage: LineageLookup }
+    private readonly deps: { outbox: EffectOutbox }
   ) {}
 
   /** Saves a new request (`pending`) and records `approval.pending`. */
@@ -395,7 +395,7 @@ export class ThreadApprovals {
       return { ok: false, reason: 'already_answered', ...(row.answeredBy ? { answeredBy: row.answeredBy } : {}), ...(row.decision ? { decision: row.decision } : {}) }
     if (row.status === 'cancelled') return { ok: false, reason: 'cancelled', ...(row.cancelReason ? { cancelReason: row.cancelReason } : {}) }
     const meaning = meaningOf(row.questions, answers)
-    const rights = canAnswerApproval({ threadId: row.threadId, action: row.action, permissionKey: row.permissionKey, reason: row.reason }, answeredBy, meaning, this.deps.lineage)
+    const rights = canAnswerApproval({ threadId: row.threadId, action: row.action, permissionKey: row.permissionKey, reason: row.reason }, answeredBy, meaning)
     if (!rights.ok) return { ok: false, reason: rights.code }
     const always = meaning.decision === 'allow' && meaning.scope === 'always'
     const once = always ? onceAllowOption(row.questions) : undefined
@@ -589,7 +589,7 @@ export class ThreadApprovals {
     return this.db.transaction(() => {
       const pending = this.listPending(threadId)
       for (const row of pending) {
-        const rights = canAnswerApproval({ threadId: row.threadId, action: row.action, permissionKey: row.permissionKey, reason: row.reason }, send.answeredBy, { decision: 'reject' }, this.deps.lineage)
+        const rights = canAnswerApproval({ threadId: row.threadId, action: row.action, permissionKey: row.permissionKey, reason: row.reason }, send.answeredBy, { decision: 'reject' })
         if (!rights.ok) return { refused: true }
       }
       const denied: string[] = []

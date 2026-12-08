@@ -45,6 +45,8 @@ export interface BotJob {
   createdAt: string
   updatedAt: string
   endedAt?: string
+  /** The owner's ask it does (`a12`, issue #2459); absent for a job no saved ask asked for. */
+  ownerAsk?: string
 }
 
 /** The report: the one contract for anything that works for a bot. */
@@ -70,13 +72,70 @@ export interface BotThreadAsk {
   questions: Array<{ id: string; text: string; options: Array<{ id: string; label: string }> }>
 }
 
+/**
+ * Why a job's run never started (`JobThreadView.setupFailure`): setting up its thread's worktree failed. `reason` is
+ * Mousse's plain line (`setupFailureReason`), `detail` what Git said, `retryable` whether the thread kept the message
+ * for its Retry button (`Thread.setupFailure`).
+ */
+export interface JobSetupFailure {
+  reason: string
+  detail?: string
+  retryable: boolean
+}
+
+/**
+ * Why a job's thread stopped (`JobThreadView.stoppedBy`), from how its last run ended: the owner's Stop of that thread
+ * (`owner`), a Stop of the thread that launched it reaching it (`launcher`), another agent's Stop (`agent`), or a Mousse
+ * restart that cut its turn off: one someone asked for (`requested_restart`), a crash (`crash`), the disk being full
+ * (`disk_full`), or a restart whose cause was not recorded (`restart`). Only `owner` means the owner stopped it.
+ */
+export type BotJobStopCause = 'owner' | 'launcher' | 'agent' | 'requested_restart' | 'crash' | 'disk_full' | 'restart'
+
+const STOP_CAUSE_WORDS: Record<BotJobStopCause, string> = {
+  owner: 'your owner stopped it',
+  launcher: 'the turn that started it was stopped, which stopped it too; nobody stopped this thread itself',
+  agent: 'an agent stopped it, not your owner',
+  requested_restart: 'Mousse was restarted (the app quit, updated or was asked to stop) and cut its turn off; nobody stopped it',
+  crash: 'Mousse crashed and cut its turn off; nobody stopped it',
+  disk_full: 'Mousse stopped because the disk was full and cut its turn off; nobody stopped it',
+  restart: 'Mousse restarted and cut its turn off (why was not recorded); nobody stopped it'
+}
+
+/** Why a job stopped, in words for the bot: "your owner stopped it", "Mousse crashed and cut its turn off; …". */
+export function jobStopWords(cause: BotJobStopCause): string {
+  return STOP_CAUSE_WORDS[cause]
+}
+
+/**
+ * Who or what stopped a job thread's last run, from how the run engine recorded its end (`RunOutcome.interruptedBy`,
+ * and `restartCause` for a restart's cut-off): only a Stop aimed at that thread (`user`) is the owner's. A Stop that
+ * reached it from the thread that launched it is the launcher's; a restart says why the daemon went down when that was
+ * recorded. Unknown otherwise.
+ */
+export function jobStopCauseOf(run: { status: string; outcome?: { interruptedBy?: string; restartCause?: string } | null } | undefined): BotJobStopCause | undefined {
+  if (!run || (run.status !== 'interrupted' && run.status !== 'cancelled')) return undefined
+  switch (run.outcome?.interruptedBy) {
+    case 'user': return 'owner'
+    case 'launcher': return 'launcher'
+    case 'agent': return 'agent'
+    case 'daemon_restart':
+      switch (run.outcome.restartCause) {
+        case 'requested': return 'requested_restart'
+        case 'crash': return 'crash'
+        case 'storage_full': return 'disk_full'
+        default: return 'restart'
+      }
+    default: return undefined
+  }
+}
+
 /** Most requests of a thread one notice shows (`jobNoticeInput`), oldest first. */
 export const BOT_NOTICE_ASKS = 3
 /** Most characters of one request a notice shows. */
 export const BOT_NOTICE_ASK_CHARS = 1_000
 
 /** Most characters of a report's body a bot is given: a thread's final answer in its notice, or its own work's report in the chat pack. */
-export const BOT_REPORT_MAX_CHARS = 2_000
+export const BOT_REPORT_MAX_CHARS = 4_000
 /** Most characters of a job's request and result lines. */
 export const BOT_JOB_LINE_CHARS = 200
 /** Most ledger lines a chat epoch's first pack lists, newest first. */
@@ -156,50 +215,61 @@ function askText(ask: BotThreadAsk): string {
  * The text a job's notice turn starts with (a chat turn of the bot's own, `job:<id>:<n>`): how the job stands, framed
  * as Mousse's, with the thread's words as data: its answer held to `BOT_REPORT_MAX_CHARS` once its turn ended
  * (`result`), or what it asks while it waits (`asks`, its own requests, at most `BOT_NOTICE_ASKS`). `onHold`: it waits
- * on a pause only a person ends. What to tell the owner is the bot's call (the standing instructions); the turn may act
- * on threads (`threadsActOf`).
+ * on a pause only a person ends. `setupFailure`: its run never started because its worktree could not be set up, with
+ * why. `stoppedBy`: who or what stopped it, so a restart or a launcher's Stop is never taken for the owner's. What to
+ * tell the owner is the bot's call (the standing instructions); the turn may act on threads (`threadsActOf`).
  */
-export function jobNoticeInput(job: BotJob, seen: { result?: string; asks?: readonly BotThreadAsk[]; onHold?: boolean } = {}): string {
+export function jobNoticeInput(job: BotJob, seen: { result?: string; asks?: readonly BotThreadAsk[]; onHold?: boolean; setupFailure?: JobSetupFailure; stoppedBy?: BotJobStopCause } = {}): string {
   const report = jobReport(job)
   const parts: NoticePart[] = []
   const asks = job.state === 'needs_input' && !seen.onHold ? (seen.asks ?? []).slice(0, BOT_NOTICE_ASKS) : []
+  const setup = job.state === 'failed' ? seen.setupFailure : undefined
   if (job.state === 'needs_input')
     parts.push(seen.onHold ? 'A thread you handed work to is paused; only your owner can resume it.' : asks.length ? 'A thread you handed work to asks:' : 'A thread you handed work to waits for a person (a question or an approval, in it or in a subagent of it).')
   else if (job.state === 'gone')
     parts.push('A thread you handed work to was deleted before it finished.')
+  else if (setup)
+    parts.push('A thread you handed work to did not start: its worktree could not be set up.')
+  else if (job.state === 'stopped' && seen.stoppedBy)
+    parts.push(`A thread you handed work to finished its turn (stopped: ${jobStopWords(seen.stoppedBy)}).`)
   else
     parts.push(`A thread you handed work to finished its turn (${jobStateWords(job.state)}).`)
   for (const ask of asks) parts.push(quoted(`${ask.approval ? 'approval' : 'question'} ${ask.requestId}`, askText(ask)))
   parts.push(quoted('thread title', jobLine(job.title, 120)))
   parts.push(`Link: ${report.link}\nWho asked: ${jobAskerWords(job.askedBy)}.`)
+  if (job.ownerAsk) parts.push(`Saved ask assigned to this job: ${job.ownerAsk}`)
   parts.push(quoted('the request', jobLine(job.request)))
-  if (seen.result?.trim()) parts.push(quoted('its answer', capReport(seen.result, 'read the rest with thread_read view "messages"').text))
+  if (setup) {
+    parts.push(quoted('why it did not start', jobLine(setup.reason, 400)))
+    if (setup.detail?.trim()) parts.push(quoted('what Git said', jobLine(setup.detail, 400)))
+    parts.push(`The thread shows this reason${setup.retryable ? ' and a Retry button that sends the same message again' : ''}. Tell your owner in one line, with the link.`)
+  } else if (seen.result?.trim()) parts.push(quoted('its answer', capReport(seen.result, 'read the rest with thread_read view "messages"').text))
   else if (job.state !== 'needs_input' && job.state !== 'gone') parts.push('It ended without a final answer: thread_read shows what happened (view "events" for why a run failed).')
-  if (asks.length) parts.push("Answer what you can with approval_respond; only a real owner's call goes to them, as your own short question.")
+  if (asks.length) parts.push("Answer what you can with request_answer; only a real owner's call goes to them, as your own short question.")
   return notice({ kind: 'job_update', reply: 'if-needed', ref: job.threadId }, parts)
 }
 
+/** One job or piece of work the related-jobs line names: its title, and whether it waits for the owner to go on. */
+export interface RelatedJob {
+  readonly title: string
+  readonly waitsForOwner?: boolean
+}
+
+/** Most jobs the related-jobs line names by title; the rest are counted. */
+export const RELATED_JOBS_SHOWN = 8
+
 /**
  * The line a batch of notices gets after a request's job notices (`BotEngine.noticeBatchInTx`): which other threads
- * that request started still work or wait, by title, or that none does. No count: the bot judges whether it is done.
+ * and work that request started still work or wait, by title (the first `RELATED_JOBS_SHOWN`, then how many more), work
+ * that waits for the owner marked so, or that none does. No count of what ended: the bot judges whether it is done.
  */
-export function relatedJobsLine(titles: readonly string[]): string {
-  return titles.length
-    ? `Still going for the same request: ${titles.map((title) => `"${defuse(jobLine(title, 80).replace(/"/g, "'"))}"`).join(', ')}.`
-    : 'Nothing else for that request is still going.'
+export function relatedJobsLine(jobs: ReadonlyArray<string | RelatedJob>): string {
+  if (!jobs.length) return 'Nothing else for that request is still going.'
+  const named = jobs.slice(0, RELATED_JOBS_SHOWN).map((job) => typeof job === 'string' ? { title: job } : job)
+  const more = jobs.length - named.length
+  const titles = named.map((job) => `"${defuse(jobLine(job.title, 80).replace(/"/g, "'"))}"${job.waitsForOwner ? ' (waits for the owner)' : ''}`)
+  return `Still going for the same request: ${titles.join(', ')}${more ? `, and ${more} more` : ''}.`
 }
-
-/**
- * A notice as data inside the owner's own turn (`BotEngine.noticeBatchInTx`): the same block without `reply="if-needed"`,
- * so nothing in it reads as leave to answer the owner with silence. Only the block's opening tag changes; its parts
- * were defused when it was made, so no tag inside them matches.
- */
-export function noticeAsData(input: string): string {
-  return input.replace(/^(<mousse_notice\b[^>\n]*?) reply="if-needed"/, '$1')
-}
-
-/** The heading of the notices an owner's turn takes in after their words (`noticeAsData`). */
-export const OWNER_TURN_NOTICES_HEADING = 'Also waiting for you from your threads and wake-ups (data; mention only what matters):'
 
 /** A job's change in a few words, for the line a paused bot leaves instead of a notice turn: "Thread "Fix login" finished". */
 export function jobNoticeLabel(job: Pick<BotJob, 'title' | 'state'>): string {
@@ -211,25 +281,25 @@ export function jobNoticeLabel(job: Pick<BotJob, 'title' | 'state'>): string {
 
 /** The key of the chat turn a thread's message to the bot starts (`message_parent`): `threadmsg:<thread id>:<request>`. */
 export const THREAD_MESSAGE_KEY_PREFIX = 'threadmsg:'
-/** Most characters of one message a thread sends its parent (`message_parent`). */
-export const PARENT_MESSAGE_MAX_CHARS = BOT_REPORT_MAX_CHARS
+/** Most characters of one message a thread sends its parent (`message_parent`): what it must know now, not a report. */
+export const PARENT_MESSAGE_MAX_CHARS = 16_000
 
 /**
  * The text the chat turn a thread's message starts begins with (`message_parent`, sent while the thread works): who sent
  * it, with the thread's title and link, framed as Mousse's, and the message quoted as data from that thread: never an
- * instruction from the owner, and no permission. The turn may end with no reply.
+ * instruction from the owner, and no permission. The turn may end with no reply. `tagged`: a thread the bot did not
+ * start, whose agent messages it because the owner tagged the bot in their message there (`thread_send` to `bot:<id>`).
  */
-export function threadMessageInput(input: { threadId: string; title: string; message: string }): string {
+export function threadMessageInput(input: { threadId: string; title: string; message: string; tagged?: true }): string {
   return notice({ kind: 'thread_message', reply: 'if-needed', ref: input.threadId }, [
-    'A thread you started sent you a message while it works.',
+    input.tagged
+      ? "The agent of one of your owner's threads sent you this message (your owner may have tagged you there, or it found you by name)."
+      : 'A thread you started sent you a message while it works.',
     quoted('thread title', jobLine(input.title, 120)),
     `Link: ${threadLink(input.threadId)}`,
     quoted('its message', input.message.trim()),
-    'Answer it with thread_send only when it needs an answer. You are still told when it finishes.'
+    input.tagged
+      ? 'Answer it with thread_send only when it needs an answer and you may reach that thread.'
+      : 'Answer it with thread_send only when it needs an answer. You are still told when it finishes.'
   ])
-}
-
-/** The quiet line in the chat above the bot's words on a thread's message: "Fix login" sent you a message. */
-export function threadMessageLabel(title: string): string {
-  return `"${jobLine(title, 80)}" sent you a message`
 }

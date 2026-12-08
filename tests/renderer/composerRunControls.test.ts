@@ -5,6 +5,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ComposerFooter, type ComposerFooterProps, type ComposerRunProps } from '../../src/renderer/components/ComposerFooter'
+import { modelOptions } from '../../src/mms/harness/acp/models'
 import * as icons from '../../src/renderer/lib/icons'
 import type { ProviderWithStatus } from '../../src/renderer/lib/providerSnapshots'
 import type { PermissionMode } from '../../src/shared/permissionMode'
@@ -31,6 +32,8 @@ afterEach(() => {
 const opus: LlmModelOption = { id: 'opus', label: 'Opus 5.5', efforts: ['low', 'medium', 'high', 'xhigh', 'max', 'ultracode'], defaultEffort: 'medium', thinkingOff: false }
 const sonnet: LlmModelOption = { id: 'sonnet', label: 'Sonnet 5', efforts: ['low', 'medium', 'high'], defaultEffort: 'medium', thinkingOff: false }
 const plain: LlmModelOption = { id: 'plain', label: 'Plain 1' }
+const haiku: LlmModelOption = { id: 'haiku', label: 'Haiku 5', efforts: ['low', 'medium', 'high'], thinkingOff: false }
+const deep: LlmModelOption = { id: 'deep', label: 'Deep 1', efforts: ['low', 'medium', 'high'], defaultEffort: 'high', thinkingOff: false }
 const standardSpeed: LlmModelOption = { id: 'fast-model', label: 'Fast 1', efforts: ['low', 'high'], thinkingOff: false }
 const fastSpeed: LlmModelOption = { id: 'fast-model:fast', label: 'Fast 1 (fast)', efforts: ['low', 'high'], speed: 'fast', thinkingOff: false }
 
@@ -38,7 +41,7 @@ function provider(models: LlmModelOption[], autoPermissionMode = true, label = '
   return { id, label, models, caps: { toolControl: 'exact', autoPermissionMode, contextUsage: 'none' } as ProviderWithStatus['caps'] }
 }
 
-function render(options: { models?: LlmModelOption[]; modelId?: string; providerId?: string; mode?: PermissionMode; auto?: boolean; permission?: boolean; ceiling?: PermissionMode; agent?: string; open?: boolean; readOnly?: boolean; providers?: ProviderWithStatus[]; footer?: Partial<ComposerFooterProps> } = {}) {
+function render(options: { models?: LlmModelOption[]; modelId?: string; providerId?: string; instanceId?: string; mode?: PermissionMode; auto?: boolean; permission?: boolean; permissionDisabled?: boolean; ceiling?: PermissionMode; agent?: string; open?: boolean; readOnly?: boolean; providers?: ProviderWithStatus[]; footer?: Partial<ComposerFooterProps> } = {}) {
   const onModelMenuOpenChange = vi.fn()
   const onModelSelect = vi.fn()
   const onPermission = vi.fn()
@@ -47,6 +50,7 @@ function render(options: { models?: LlmModelOption[]; modelId?: string; provider
     run: {
       providers: options.providers ?? [provider(options.models ?? [opus, sonnet, plain], options.auto ?? true, options.agent)],
       selectedProviderId: options.providerId ?? 'claude-subscription',
+      ...(options.instanceId ? { selectedInstanceId: options.instanceId } : {}),
       selectedModelId: options.modelId ?? 'opus:high',
       modelMenuOpen: options.open ?? true,
       onModelMenuOpenChange,
@@ -58,7 +62,7 @@ function render(options: { models?: LlmModelOption[]; modelId?: string; provider
       onContextOpenChange: vi.fn()
     },
     onAttachClick: vi.fn(),
-    ...(options.permission === false ? {} : { permission: { mode: options.mode ?? 'accept_edits', ...(options.ceiling ? { ceiling: options.ceiling, ceilingReason: 'This computer allows up to Auto-accept edits.' } : {}), onSelect: onPermission } })
+    ...(options.permission === false ? {} : { permission: { mode: options.mode ?? 'accept_edits', disabled: options.permissionDisabled, ...(options.ceiling ? { ceiling: options.ceiling, ceilingReason: 'This computer allows up to Auto-accept edits.' } : {}), onSelect: onPermission } })
   }
   act(() => root.render(createElement(ComposerFooter, props)))
   return { onModelMenuOpenChange, onModelSelect, onPermission }
@@ -97,13 +101,14 @@ const type = (text: string) => act(() => {
   Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, text)
   input.dispatchEvent(new Event('input', { bubbles: true }))
 })
-/** Rests the pointer on a model long enough for its run settings to show. */
+/** Rests the pointer on a model. */
 async function hover(name: string) {
   await act(async () => {
     row(name).dispatchEvent(new MouseEvent('mouseover', { bubbles: true }))
-    await new Promise((resolve) => setTimeout(resolve, 120))
+    await new Promise((resolve) => setTimeout(resolve, 300))
   })
 }
+const clickModel = (name: string) => act(() => row(name).querySelector<HTMLButtonElement>('.model-picker-row-main')!.click())
 
 describe('composer model picker', () => {
   // Model IDs and reasoning levels advertised by the legacy Antigravity ACP catalogue.
@@ -131,6 +136,83 @@ describe('composer model picker', () => {
     expect(onModelSelect).toHaveBeenCalledWith(id, `${model}-low`, undefined)
   })
 
+  it('shows reasoning levels for native Antigravity agy models from session/new configOptions and availableModels', async () => {
+    // Recorded agy 1.5.16 session/new response shape: base model IDs in configOptions[model],
+    // active model's thought_level select, and per-level variants in models.availableModels.
+    const models = modelOptions({
+      configOptions: [
+        {
+          id: 'model',
+          name: 'Model',
+          category: 'model',
+          type: 'select',
+          currentValue: 'gemini-4-neon',
+          options: [
+            { value: 'gemini-4-neon', name: 'Gemini 4 Neon' },
+            { value: 'gemini-4-argon', name: 'Gemini 4 Argon' },
+            { value: 'claude-opus-5-5', name: 'Claude Opus 5.5' },
+            { value: 'gemini-pro-orchestrator-neon', name: 'Orchestrator (Neon)' },
+            { value: 'gpt-oss-120b-medium', name: 'GPT-OSS 120B (Medium)' }
+          ]
+        },
+        {
+          id: 'thought_level',
+          name: 'Thinking Level',
+          category: 'thought_level',
+          type: 'select',
+          currentValue: 'high',
+          options: [
+            { value: 'low', name: 'Low' },
+            { value: 'medium', name: 'Medium' },
+            { value: 'high', name: 'High' },
+            { value: 'xhigh', name: 'Extra' }
+          ]
+        }
+      ],
+      models: {
+        currentModelId: 'gemini-4-neon-high',
+        availableModels: [
+          { modelId: 'gemini-4-neon-high', name: 'Gemini 4 Neon (High)' },
+          { modelId: 'gemini-4-neon-xhigh', name: 'Gemini 4 Neon (XHigh)' },
+          { modelId: 'gemini-4-neon-medium', name: 'Gemini 4 Neon (Medium)' },
+          { modelId: 'gemini-4-neon-low', name: 'Gemini 4 Neon (Low)' },
+          { modelId: 'gemini-4-argon-medium', name: 'Gemini 4 Argon (Medium)' },
+          { modelId: 'gemini-4-argon-high', name: 'Gemini 4 Argon (High)' },
+          { modelId: 'gemini-4-argon-low', name: 'Gemini 4 Argon (Low)' },
+          { modelId: 'claude-opus-5-5-low', name: 'Claude Opus 5.5 (Low)' },
+          { modelId: 'claude-opus-5-5-medium', name: 'Claude Opus 5.5 (Medium)' },
+          { modelId: 'claude-opus-5-5-high', name: 'Claude Opus 5.5 (High)' },
+          { modelId: 'gemini-pro-orchestrator-neon', name: 'Orchestrator (Neon)' },
+          { modelId: 'gpt-oss-120b-medium', name: 'GPT-OSS 120B (Medium)' }
+        ]
+      }
+    } as never)
+
+    const agy = { providerId: 'antigravity', providers: [provider(models, false, 'Google Antigravity', 'antigravity')] }
+    const { onModelSelect } = render({ ...agy, modelId: 'gemini-4-neon:xhigh' })
+
+    expect(columnModel()).toBe('Gemini 4 Neon')
+    expect(levels()).toEqual(['Low', 'Medium', 'HighDefault', 'Extra high'])
+    expect(checkedLevel()).toBe('Extra high')
+    act(() => level('Medium').click())
+    expect(onModelSelect).toHaveBeenCalledWith('antigravity', 'gemini-4-neon:medium', undefined)
+
+    // Clicking Claude Opus 5.5 selects it at its default level. Beside Antigravity's logo it is named in full.
+    clickModel('Claude Opus 5.5')
+    expect(onModelSelect).toHaveBeenLastCalledWith('antigravity', 'claude-opus-5-5:high', undefined)
+
+    // Claude Opus 5.5 shows its three levels and notes that a saved Extra high runs at the default.
+    render({ ...agy, modelId: 'claude-opus-5-5:xhigh' })
+    expect(columnModel()).toBe('Opus 5.5')
+    expect(levels()).toEqual(['Low', 'Medium', 'HighDefault'])
+    expect(checkedLevel()).toBe('HighDefault')
+    expect(note()).toContain("Extra high isn't offered")
+
+    // Models without thinking levels show none.
+    render({ ...agy, modelId: 'gpt-oss-120b-medium' })
+    expect(column()!.querySelector('.model-picker-run-empty')!.textContent).toBe('None for this model')
+  })
+
   it('shows "Opus 5.5 High" with no separator, the level apart, and opens one picker', () => {
     const { onModelMenuOpenChange } = render({ open: false })
     expect(host.querySelector('.composer-run-controls')!.textContent).toBe('Opus 5.5High')
@@ -150,23 +232,79 @@ describe('composer model picker', () => {
     expect(modelButton().textContent).not.toContain('gpt-6.1-sol')
   })
 
-  it('lists the models, checks the selected one, and shows its reasoning levels beside them', () => {
+  it('lists the models, checks the selected one beside its name, shows its reasoning levels, and puts Ultracode in the footer', () => {
     render()
     expect([...document.querySelectorAll('.model-picker-row-title')].map((title) => title.textContent)).toEqual(['Opus 5.5', 'Sonnet 5', 'Plain 1'])
-    // The selected model carries a check, the others an empty slot.
-    expect([...document.querySelectorAll('.model-picker-row-check')].map((check) => Boolean(check.querySelector('svg')))).toEqual([true, false, false])
+    // The selected model carries a check beside its name, the others an empty slot.
+    expect([...document.querySelectorAll('.model-picker-row-title-line .model-picker-row-check')].map((check) => Boolean(check.querySelector('svg')))).toEqual([true, false, false])
     // The header says only "Reasoning": the checked row already names the model.
     expect(column()!.querySelector('.model-picker-run-head')!.textContent).toBe('Reasoning')
     expect(columnModel()).toBe('Opus 5.5')
-    expect(levels()).toEqual(['Low', 'MediumDefault', 'High', 'Extra high', 'Max', 'Ultracode'])
+    expect(levels()).toEqual(['Low', 'MediumDefault', 'High', 'Extra high', 'Max'])
     expect(checkedLevel()).toBe('High')
     expect(level('High').querySelector('.model-picker-level-check svg')).not.toBeNull()
     expect(level('Low').querySelector('.model-picker-level-check svg')).toBeNull()
-    // Speed and permissions are not in the column; Opus has one speed, so there is no footer.
+    // Speed and permissions are not in the column; Opus offers Ultracode as a footer toggle.
     expect(column()!.querySelector('[aria-label="Speed"], .composer-run-menu-permission')).toBeNull()
     expect(speeds()).toHaveLength(0)
-    expect(footer()).toBeNull()
+    const ultracode = footer()!.querySelector<HTMLButtonElement>('.model-picker-ultracode')!
+    expect(ultracode.textContent).toBe('Ultracode')
+    expect(ultracode.getAttribute('aria-pressed')).toBe('false')
     expect(document.querySelector('[role="menu"][aria-label="Run options"]')).toBeNull()
+  })
+
+  it('toggles Ultracode from the footer while preserving speed, and hides it for models without Ultracode', () => {
+    const fastOpusStandard: LlmModelOption = { id: 'opus', label: 'Opus 5.5', efforts: ['low', 'medium', 'high', 'ultracode'], defaultEffort: 'medium', thinkingOff: false }
+    const fastOpusFast: LlmModelOption = { id: 'opus-fast', label: 'Opus 5.5 (fast)', efforts: ['low', 'medium', 'high', 'ultracode'], defaultEffort: 'medium', speed: 'fast', thinkingOff: false }
+    const first = render({ models: [fastOpusStandard, fastOpusFast, sonnet], modelId: 'opus-fast:high' })
+    const ultracodeButton = () => footer()!.querySelector<HTMLButtonElement>('.model-picker-ultracode')
+    expect(ultracodeButton()!.getAttribute('aria-pressed')).toBe('false')
+    // Turning Ultracode on keeps the Fast speed variant.
+    act(() => ultracodeButton()!.click())
+    expect(first.onModelSelect).toHaveBeenCalledWith('claude-subscription', 'opus-fast:ultracode', undefined)
+
+    act(() => root.unmount())
+    root = createRoot(host)
+    const second = render({ models: [fastOpusStandard, fastOpusFast, sonnet], modelId: 'opus-fast:ultracode' })
+    expect(ultracodeButton()!.getAttribute('aria-pressed')).toBe('true')
+    expect(column()!.querySelector('[role="menuitemradio"][aria-checked="true"]')).toBeNull()
+    // ArrowRight moves from the last speed radio to Ultracode, and ArrowLeft moves back.
+    act(() => speeds()[1]!.focus())
+    key(speeds()[1]!, 'ArrowRight')
+    expect(document.activeElement).toBe(ultracodeButton())
+    key(ultracodeButton()!, 'ArrowLeft')
+    expect(document.activeElement).toBe(speeds()[1])
+    // Turning Ultracode off returns to the model's default level while keeping Fast speed.
+    act(() => ultracodeButton()!.click())
+    expect(second.onModelSelect).toHaveBeenCalledWith('claude-subscription', 'opus-fast:medium', undefined)
+
+    act(() => root.unmount())
+    root = createRoot(host)
+    // A selected model with neither speeds nor Ultracode leaves no footer bar, even when another listed model has Ultracode.
+    render({ models: [fastOpusStandard, sonnet], modelId: 'sonnet:high' })
+    expect(footer()).toBeNull()
+
+    act(() => root.unmount())
+    root = createRoot(host)
+    // When no listed model has speed or Ultracode, there is no footer at all.
+    render({ models: [sonnet, plain], modelId: 'sonnet:high' })
+    expect(footer()).toBeNull()
+  })
+
+  it('turns Ultracode off on a model whose only level is Ultracode, and shows it off afterwards', () => {
+    const solo: LlmModelOption = { id: 'solo', label: 'Solo 1', efforts: ['ultracode'], thinkingOff: false }
+    const ultracodeButton = () => footer()!.querySelector<HTMLButtonElement>('.model-picker-ultracode')!
+    const on = render({ models: [solo, sonnet], modelId: 'solo:ultracode' })
+    expect(ultracodeButton().getAttribute('aria-pressed')).toBe('true')
+    act(() => ultracodeButton().click())
+    // No other level to fall back to: the model runs with no level saved, at its agent's default.
+    expect(on.onModelSelect).toHaveBeenCalledWith('claude-subscription', 'solo', undefined)
+
+    act(() => root.unmount())
+    root = createRoot(host)
+    render({ models: [solo, sonnet], modelId: 'solo' })
+    expect(ultracodeButton().getAttribute('aria-pressed')).toBe('false')
+    expect(modelButton().textContent).not.toContain('Ultracode')
   })
 
   it('puts the favorites star at the top of the provider rail, with no "All" item', () => {
@@ -177,22 +315,51 @@ describe('composer model picker', () => {
     expect(document.querySelector('.model-picker-search .model-picker-favorites-toggle')).toBeNull()
   })
 
-  it('shows a hovered model own levels, and picks the model and a level together', async () => {
-    const { onModelSelect } = render({ modelId: 'opus:high' })
+  it('keeps the selected model in the column and footer while another model is hovered, and a level applies to the selected model', async () => {
+    const { onModelSelect } = render({ models: [opus, sonnet, standardSpeed, fastSpeed], modelId: 'opus:high' })
     await hover('Sonnet 5')
-    expect(columnModel()).toBe('Sonnet 5')
-    expect(levels()).toEqual(['Low', 'MediumDefault', 'High'])
-    // Sonnet offers High, so it keeps it.
+    await hover('Fast 1')
+    expect(columnModel()).toBe('Opus 5.5')
     expect(checkedLevel()).toBe('High')
-    expect(note()).toBeNull()
-    act(() => level('Low').click())
-    expect(onModelSelect).toHaveBeenCalledWith('claude-subscription', 'sonnet:low', undefined)
+    // Fast 1 has two speeds but the selected Opus has one: the footer holds only Opus's Ultracode toggle.
+    expect(speeds()).toHaveLength(0)
+    expect([...footer()!.querySelectorAll('button')].map((button) => button.textContent)).toEqual(['Ultracode'])
+    act(() => level('Extra high').click())
+    expect(onModelSelect).toHaveBeenCalledTimes(1)
+    expect(onModelSelect).toHaveBeenCalledWith('claude-subscription', 'opus:xhigh', undefined)
   })
 
-  it('keeps the current level when the new model offers it', () => {
-    const { onModelSelect } = render({ modelId: 'opus:high' })
-    act(() => row('Sonnet 5').querySelector<HTMLButtonElement>('.model-picker-row-main')!.click())
-    expect(onModelSelect).toHaveBeenCalledWith('claude-subscription', 'sonnet:high', undefined)
+  it('shows the provider logo on every row, and the upstream source after the model name', () => {
+    const rowIcons = () => [...document.querySelectorAll('.model-picker-row')].map((row) => Boolean(row.querySelector('.model-picker-row-icon')?.firstElementChild))
+    const upstreams = () => [...document.querySelectorAll('.model-picker-row')].map((row) => row.querySelector('.model-picker-row-upstream')?.textContent ?? null)
+    // One single-source provider: logo on each row, no upstream label.
+    render({ models: [opus, sonnet] })
+    expect(rowIcons()).toEqual([true, true])
+    expect(upstreams()).toEqual([null, null])
+    act(() => root.unmount())
+    root = createRoot(host)
+    // A provider routing to many sources names each row's source, so the same model from two can be told apart.
+    const routed = [
+      { id: 'opencode-go/deepseek-v4-flash', label: 'DeepSeek V4 Flash (Go)' },
+      { id: 'opencode/deepseek-v4-flash', label: 'DeepSeek V4 Flash' },
+      { id: 'openai/o3', label: 'o3' }
+    ]
+    render({ providers: [provider(routed, false, 'OpenCode', 'opencode')], providerId: 'opencode', modelId: 'openai/o3' })
+    expect(rowIcons().every(Boolean)).toBe(true)
+    expect(upstreams()).toEqual(['opencode-go', 'opencode', 'openai'])
+  })
+
+  // Starting from Opus at Low, a level every model below offers: it never carries over.
+  it.each([
+    { name: 'Sonnet 5', picked: 'sonnet:medium', why: 'its default, Medium' },
+    { name: 'Deep 1', picked: 'deep:high', why: 'its default, High' },
+    { name: 'Haiku 5', picked: 'haiku:medium', why: 'Medium, with no default' },
+    { name: 'Fast 1', picked: 'fast-model', why: 'no level, with neither a default nor Medium' },
+    { name: 'Plain 1', picked: 'plain', why: 'no level, with no levels' }
+  ])('clicking $name selects it at $why', ({ name, picked }) => {
+    const { onModelSelect } = render({ models: [opus, sonnet, deep, haiku, standardSpeed, fastSpeed, plain], modelId: 'opus:low' })
+    clickModel(name)
+    expect(onModelSelect).toHaveBeenCalledWith('claude-subscription', picked, undefined)
   })
 
   it('saves the default level as chosen when picked, and changes nothing for the level already chosen', () => {
@@ -204,24 +371,6 @@ describe('composer model picker', () => {
     const chosen = render({ modelId: 'opus:high' })
     act(() => level('High').click())
     expect(chosen.onModelSelect).not.toHaveBeenCalled()
-  })
-
-  it('saves no level for the next model when none was chosen', async () => {
-    const { onModelSelect } = render({ modelId: 'opus' })
-    await hover('Sonnet 5')
-    expect(checkedLevel()).toBe('MediumDefault')
-    expect(note()).toBeNull()
-    act(() => row('Sonnet 5').querySelector<HTMLButtonElement>('.model-picker-row-main')!.click())
-    expect(onModelSelect).toHaveBeenCalledWith('claude-subscription', 'sonnet', undefined)
-  })
-
-  it('uses the new model default when it does not offer the current level, and says so', async () => {
-    const { onModelSelect } = render({ modelId: 'opus:max' })
-    await hover('Sonnet 5')
-    expect(checkedLevel()).toBe('MediumDefault')
-    expect(note()).toBe("Max isn't offered for Claude Sonnet 5; using its default.")
-    act(() => row('Sonnet 5').querySelector<HTMLButtonElement>('.model-picker-row-main')!.click())
-    expect(onModelSelect).toHaveBeenCalledWith('claude-subscription', 'sonnet', undefined)
   })
 
   it('runs a saved level the model does not offer at its default, and says so', () => {
@@ -248,24 +397,10 @@ describe('composer model picker', () => {
     expect(onModelSelect).toHaveBeenCalledWith('claude-subscription', 'fast-model:fast:high', undefined)
   })
 
-  it('starts another model at its standard speed, never Fast by default', async () => {
+  it('starts another model at its standard speed, never Fast by default', () => {
     const { onModelSelect } = render({ models: [opus, standardSpeed, fastSpeed], modelId: 'opus:high' })
-    await hover('Fast 1')
-    expect(speeds().map((segment) => segment.getAttribute('aria-checked'))).toEqual(['true', 'false'])
-    act(() => row('Fast 1').querySelector<HTMLButtonElement>('.model-picker-row-main')!.click())
-    expect(onModelSelect).toHaveBeenCalledWith('claude-subscription', 'fast-model:high', undefined)
-  })
-
-  it('keeps the footer while another listed model has speeds, so hovering one without never resizes the picker', async () => {
-    render({ models: [opus, standardSpeed, fastSpeed], modelId: 'opus:high' })
-    // Opus has one speed: the bar is there, empty.
-    expect(footer()).not.toBeNull()
-    expect(speeds()).toHaveLength(0)
-    await hover('Fast 1')
-    expect(speeds()).toHaveLength(2)
-    await hover('Opus 5.5')
-    expect(footer()).not.toBeNull()
-    expect(speeds()).toHaveLength(0)
+    clickModel('Fast 1')
+    expect(onModelSelect).toHaveBeenCalledWith('claude-subscription', 'fast-model', undefined)
   })
 
   it('adds a faster tier to the Speed toggle only when the model lists it', () => {
@@ -363,28 +498,42 @@ describe('composer model picker', () => {
     expect(document.querySelector('.model-picker-panel')!.classList.contains('has-run-settings')).toBe(false)
   })
 
-  it('says a hovered model without levels has none, and keeps the column in place', async () => {
-    render({ permission: false })
-    await hover('Plain 1')
+  it('says a selected model without levels has none, and keeps the column in place', () => {
+    render({ modelId: 'plain', permission: false })
     expect(columnModel()).toBe('Plain 1')
     expect(column()!.querySelector('.model-picker-run-empty')!.textContent).toBe('None for this model')
     expect(levelItems()).toHaveLength(0)
   })
 
-  it('keeps room for the longest level list, so hovering a model with fewer never resizes the picker', async () => {
-    render({ permission: false })
+  it('keeps room for the longest level list whichever model is selected', () => {
+    render({ modelId: 'sonnet:high', permission: false })
     const run = () => document.querySelector<HTMLElement>('.model-picker-run')!
-    // Opus lists six levels; the column holds room for six whichever model is hovered.
-    expect(run().style.getPropertyValue('--model-picker-run-rows')).toBe('6')
-    await hover('Plain 1')
-    expect(run().style.getPropertyValue('--model-picker-run-rows')).toBe('6')
-    await hover('Sonnet 5')
-    expect(run().style.getPropertyValue('--model-picker-run-rows')).toBe('6')
+    // Opus lists five column levels (Ultracode lives in the footer); the column holds room for five while Sonnet, with three, is selected.
+    expect(run().style.getPropertyValue('--model-picker-run-rows')).toBe('5')
     // The column's own content does not size the picker; the reserved rows do.
     const css = readFileSync('src/renderer/styles/composer-run-controls.css', 'utf8')
     const rule = css.slice(css.indexOf('.model-picker-run {'), css.indexOf('}', css.indexOf('.model-picker-run {')))
     expect(rule).toContain('contain: size;')
     expect(rule).toContain('var(--model-picker-run-rows, 0) * 28px')
+  })
+
+  it('shows the same instance badge on the model button as in the picker when two accounts share a logo', () => {
+    const neon: LlmModelOption = { id: 'gemini-4-neon', label: 'Gemini 4 Neon', efforts: ['low', 'medium', 'high'], defaultEffort: 'high' }
+    const providers: ProviderWithStatus[] = [
+      { ...provider([neon], false, 'Antigravity', 'antigravity'), instanceId: 'antigravity' },
+      { ...provider([neon], false, 'Antigravity Work', 'antigravity:work'), instanceId: 'antigravity:work' }
+    ]
+
+    render({ providers, providerId: 'antigravity:work', instanceId: 'antigravity:work', modelId: 'gemini-4-neon:high', open: false })
+    expect(modelButton().querySelector('[data-provider-icon="antigravity"]')).not.toBeNull()
+    expect(modelButton().querySelector('.provider-icon-badge')?.textContent).toBe('W')
+    expect(modelButton().getAttribute('title')).toContain('Antigravity Work')
+    expect(modelButton().getAttribute('aria-label')).toContain('Antigravity Work')
+
+    render({ providers, providerId: 'antigravity', instanceId: 'antigravity', modelId: 'gemini-4-neon:high', open: false })
+    expect(modelButton().querySelector('[data-provider-icon="antigravity"]')).not.toBeNull()
+    expect(modelButton().querySelector('.provider-icon-badge')).toBeNull()
+    expect(modelButton().getAttribute('title')).toBe('Model: Gemini 4 Neon High')
   })
 
   it('has no footer for a model without speeds, and never a permission control inside the picker', () => {
@@ -405,8 +554,9 @@ describe('composer model picker', () => {
     expect(activeOption().textContent).toContain('Opus 5.5')
     key(search(), 'ArrowDown')
     expect(activeOption().textContent).toContain('Sonnet 5')
-    expect(columnModel()).toBe('Sonnet 5')
-    // Right moves into the levels on the one the model would run at; Left goes back to the list.
+    // Moving through the list does not change the column: it stays the selected model's.
+    expect(columnModel()).toBe('Opus 5.5')
+    // Right moves into the selected model's levels on its chosen one; Left goes back to the list.
     act(() => search().focus())
     key(search(), 'ArrowRight')
     expect(document.activeElement!.textContent).toBe('High')
@@ -480,7 +630,7 @@ describe('composer model picker', () => {
     const visibleAtFocus: boolean[] = []
     const spy = vi.spyOn(HTMLElement.prototype, 'focus').mockImplementation(function (this: HTMLElement, options?: FocusOptions) {
       const menu = this.closest<HTMLElement>('.composer-permission-menu')
-      if (menu) visibleAtFocus.push(menu.style.visibility === 'visible')
+      if (menu) visibleAtFocus.push(menu.style.visibility !== 'hidden')
       focus.call(this, options)
     })
     act(() => { permissionButton().dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 })) })
@@ -534,11 +684,16 @@ describe('composer model picker', () => {
     expect(permissionMenu()).toBeNull()
   })
 
-  it('opens the permission menu above the composer, not over the draft', () => {
+  it('pins the permission menu just above its chip, left-aligned to it, as the model picker sits above its button', () => {
+    // The composer (top 500) has room above it, but the menu still sits by the chip that opened it.
     asComposer()
     render({ open: false })
+    permissionButton().getBoundingClientRect = () => ({ x: 12, y: 560, top: 560, left: 12, right: 38, bottom: 586, width: 26, height: 26, toJSON: () => ({}) })
     openPermissions()
-    expect(permissionMenu()!.style.getPropertyValue('--floating-anchor-width')).toBe('640px')
+    const menu = permissionMenu()!
+    expect(menu.style.left).toBe('12px')
+    expect(menu.style.bottom).toBe(`${window.innerHeight - 560 + 6}px`)
+    expect(menu.style.top).toBe('')
   })
 
   it('hides Auto on an agent without an auto mode and shows a thread set to Auto as Auto-accept edits', () => {
@@ -577,6 +732,22 @@ describe('composer model picker', () => {
     expect(modelButton().disabled).toBe(true)
     expect(host.querySelector('.composer-permission-chip')).toBeNull()
   })
+
+  it('keeps the permission button in place and closes its menu while the first message starts', () => {
+    render({ mode: 'ask', open: false })
+    const chip = permissionButton()
+    openPermissions()
+    expect(permissionMenu()).not.toBeNull()
+
+    render({ mode: 'ask', open: false, permissionDisabled: true })
+    expect(permissionButton()).toBe(chip)
+    expect(chip.disabled).toBe(true)
+    expect(permissionMenu()).toBeNull()
+
+    render({ mode: 'ask', open: false, footer: { loading: true } })
+    expect(chip.disabled).toBe(false)
+    expect(permissionMenu()).toBeNull()
+  })
 })
 
 describe('composer send slot', () => {
@@ -593,7 +764,7 @@ describe('composer send slot', () => {
   it('shows one Stop during a run with an empty box, with the shortcut in its tooltip', () => {
     useAppStore.setState({ appInfo: { platform: 'win32' } as never })
     const { onStop } = slot({ loading: true })
-    expect(actions()).toEqual(['Attach files', 'Stop run'])
+    expect(actions()).toEqual(['Attach files', 'Dictate', 'Stop run'])
     expect(button('Stop run').title).toBe('Stop · Ctrl+Shift+Backspace')
     act(() => button('Stop run').click())
     expect(onStop).toHaveBeenCalledTimes(1)
@@ -601,7 +772,7 @@ describe('composer send slot', () => {
 
   it('keeps Stop beside Queue once the box has text, and Stop does not send', () => {
     const { onStop, onSend } = slot({ loading: true, canSend: true })
-    expect(actions()).toEqual(['Attach files', 'Stop run', 'Queue message'])
+    expect(actions()).toEqual(['Attach files', 'Dictate', 'Stop run', 'Queue message'])
     expect(button('Queue message').title).toContain('Steer ·')
     act(() => button('Stop run').click())
     expect(onStop).toHaveBeenCalledTimes(1)
@@ -612,18 +783,11 @@ describe('composer send slot', () => {
 
   it('shows Stop while a run waits on an approval, beside Send when the box has text', () => {
     slot({ stoppable: true })
-    expect(actions()).toEqual(['Attach files', 'Stop run'])
+    expect(actions()).toEqual(['Attach files', 'Dictate', 'Stop run'])
     act(() => root.unmount())
     root = createRoot(host)
     slot({ stoppable: true, canSend: true })
-    expect(actions()).toEqual(['Attach files', 'Stop run', 'Send message'])
-  })
-
-  it('keeps dictation beside Stop when the caller asks (a bot, which takes messages while it works)', () => {
-    const { onStartRecording } = slot({ loading: true, dictateWhileStoppable: true })
-    expect(actions()).toEqual(['Attach files', 'Dictate', 'Stop run'])
-    act(() => button('Dictate').click())
-    expect(onStartRecording).toHaveBeenCalledTimes(1)
+    expect(actions()).toEqual(['Attach files', 'Dictate', 'Stop run', 'Send message'])
   })
 
   it('uses the macOS symbols in the Stop tooltip on a Mac', () => {

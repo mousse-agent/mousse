@@ -5,7 +5,8 @@
  */
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { AttachedThreads } from '../../../../src/mms/bridge/routed/attachedThreads'
-import { RoutedClient } from '../../../../src/mms/bridge/routed/RoutedClient'
+import { RemoteThreadView } from '../../../../src/mms/bridge/routed/threadView'
+import { RoutedClient, type RoutedClientDeps } from '../../../../src/mms/bridge/routed/RoutedClient'
 import { MmsProtocolServer } from '../../../../src/mms/protocol/server'
 import {
   outgoingMessageText,
@@ -59,6 +60,55 @@ describe('a window is told what the live stream knows, once it arrives', () => {
     expect(cleared.data).toEqual({ requestId: 'old-prompt', threadId: id })
     // It was served once; the next snapshot is an ordinary resync, with nothing left to clear.
     expect(attachment.served).toBeUndefined()
+  })
+
+  it('tells a window what is left to load before the newest part of a long thread, on a resync', async () => {
+    const thread = t.thread()
+    const id = t.qualified(thread.id)
+    const attachment = inside.obtain(t.node, thread.id)
+    focus(thread.id)
+    const newest = [{ id: 'm8', role: 'user', content: 'x' }]
+    inside.onUpdate(attachment, { kind: 'snapshot', value: snapshot(thread.id, { messages: newest, earlier: { before: 'm8', count: 7 } }) })
+    const from = t.events.length
+    inside.onUpdate(attachment, { kind: 'snapshot', value: snapshot(thread.id, { messages: newest, earlier: { before: 'm8', count: 7 } }) })
+    const resync = t.events.slice(from).find((event) => event.threadId === id && event.type === 'thread.messages')!
+    expect(resync.data).toMatchObject({ replace: true, earlier: { before: 'm8', count: 7 } })
+  })
+
+  it("tells a window the owner's turn on a resync, a held chain's card with it, and that the card went", async () => {
+    const thread = t.thread()
+    const id = t.qualified(thread.id)
+    const attachment = inside.obtain(t.node, thread.id)
+    focus(thread.id)
+    const card = { chainId: 'chain:r1', holdId: 'h1', used: 12, held: 1, between: [] }
+    inside.onUpdate(attachment, { kind: 'snapshot', value: snapshot(thread.id, { turnState: { threadId: thread.id, turnId: null, phase: 'idle', updatedAt: '2026-11-27T10:00:00.000Z', chainHold: card } }) })
+    const from = t.events.length
+    inside.onUpdate(attachment, { kind: 'snapshot', value: snapshot(thread.id, { turnState: { threadId: thread.id, turnId: null, phase: 'idle', updatedAt: '2026-11-27T10:00:01.000Z' } }) })
+    const told = t.events.slice(from).filter((event) => event.threadId === id && event.type === 'turn.state')
+    expect(told).toHaveLength(1)
+    expect(told[0]!.data).toMatchObject({ threadId: id, phase: 'idle' })
+    expect((told[0]!.data as { chainHold?: unknown }).chainHold).toBeUndefined()
+  })
+
+  it('forgets what was left to load once the owner replaces the transcript with the whole thread (an undo)', () => {
+    const view = new RemoteThreadView()
+    view.install(snapshot('t', { messages: [{ id: 'm8' }, { id: 'm9' }], earlier: { before: 'm8', count: 7 } }))
+    view.apply('thread.messages', { messages: [{ id: 'm1' }, { id: 'm2' }], replace: true })
+    expect(view.read()?.earlier).toBeUndefined()
+    view.apply('thread.messages', { messages: [{ id: 'm8' }], replace: true, earlier: { before: 'm8', count: 7 } })
+    expect(view.read()?.earlier).toEqual({ before: 'm8', count: 7 })
+  })
+
+  it('takes from a sync of the whole transcript only the messages from the oldest one it holds of a long thread', () => {
+    const view = new RemoteThreadView()
+    const ids = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, index) => ({ id: `m${from + index}` }))
+    view.install(snapshot('t', { messages: ids(2, 201), earlier: { before: 'm2', count: 2 } }))
+    // An owner that sends its whole transcript when a turn completes.
+    const change = view.apply('thread.messages', { messages: ids(0, 202) })
+    expect(view.read()?.messages.map((row) => row.id)).toEqual(ids(2, 202).map((row) => row.id))
+    expect(view.read()?.earlier).toEqual({ before: 'm2', count: 2 })
+    // A window is told the same messages, not the older ones it pages itself.
+    expect(change?.messages?.map((row) => row.id)).toEqual(ids(2, 202).map((row) => row.id))
   })
 
   it('puts a window right after the offline copy, and never lets the copy replace a newer live view', async () => {
@@ -136,6 +186,8 @@ describe('version skew, leases and ids', () => {
       },
       computer: (node) => t.router.computer(node),
       signal: new AbortController().signal,
+      // A wait for the computer listens to the router's own directory, as the router's client does.
+      changed: (t.router.client as unknown as { deps: Pick<RoutedClientDeps, 'changed'> }).deps.changed,
       stager: undefined
     })
   }
@@ -183,12 +235,18 @@ describe('version skew, leases and ids', () => {
         ? { ...(answer as Loose), claimed: [{ id: 'i1', content: 'a', state: 'claimed' }, { id: 'i2', content: 'b', state: 'claimed' }] }
         : answer
     })
-    await vi.waitFor(async () => {
-      const snap = await t.dispatch('thread.snapshot', { threadId: id })
-      expect(snap.queue.map((row: Loose) => row.id)).toEqual(['i1'])
-      expect(snap.claimed.map((row: Loose) => row.id)).toEqual(['i2'])
-    })
-    spy.mockRestore()
+    try {
+      // The queue reaches this computer on the owner's stream, a hop between two computers that takes
+      // most of a second when the machine is busy.
+      await vi.waitFor(async () => {
+        const snap = await t.dispatch('thread.snapshot', { threadId: id })
+        expect(snap.queue.map((row: Loose) => row.id)).toEqual(['i1'])
+        expect(snap.claimed.map((row: Loose) => row.id)).toEqual(['i2'])
+      }, { timeout: 10_000 })
+    } finally {
+      // Restored even when it fails, so a retry wraps the real method and not this spy.
+      spy.mockRestore()
+    }
   }, 60_000)
 
   it('ends a window’s leases when its binding ends', async () => {
@@ -206,7 +264,18 @@ describe('version skew, leases and ids', () => {
     await expect(t.dispatch('threads.focus', { threadId: id }, window)).resolves.toMatchObject({ focused: false })
   }, 60_000)
 
-  it('finds a qualified id anywhere an id belongs, and refuses it from a CLI', async () => {
+  it('routes the command line’s call on a thread of another computer as the person’s, and refuses a call that came from another computer', async () => {
+    const thread = t.thread()
+    const id = t.qualified(thread.id)
+    await t.dispatch('threads.rename', { threadId: id, name: 'Renamed from the shell' }, t.connection('c', 'cli'))
+    expect(t.owner.threads.getThread(thread.id)?.name).toBe('Renamed from the shell')
+    expect(
+      await t.refused(t.dispatch('threads.rename', { threadId: id, name: 'From a third' }, t.connection('b', 'bridge')))
+    ).toMatchObject({ code: 'forbidden' })
+    expect(t.owner.threads.getThread(thread.id)?.name).toBe('Renamed from the shell')
+  }, 60_000)
+
+  it('finds a qualified id anywhere an id belongs, and keeps a local-only method with one from local storage', async () => {
     const thread = t.thread()
     const id = t.qualified(thread.id)
     expect(
@@ -218,7 +287,7 @@ describe('version skew, leases and ids', () => {
     // The order of threads in the sidebar is local, but a qualified id in it must not reach local storage.
     expect(
       await t.refused(t.dispatch('threads.reorder', { orderedIds: [id] }, t.connection('c', 'cli')))
-    ).toMatchObject({ code: 'forbidden' })
+    ).toMatchObject({ code: 'not_available_remotely' })
     // A window's drag holds rows of both computers: this computer's are reordered here and the others are placed
     // among them, so it is not refused as mixed; an id that is no thread of this computer is refused as before.
     await expect(t.dispatch('threads.reorder', { threadIds: [id, 'plain'] })).rejects.toThrow(
@@ -241,17 +310,22 @@ describe('version skew, leases and ids', () => {
     expect(back.messages[0].content).toContain(`Thread ID: ${owner}:theirs`)
   })
 
-  it('does not give a CLI the events of a thread on another computer', () => {
-    const accepts = (MmsProtocolServer.prototype as unknown as Loose).clientAcceptsEvent as (
-      this: Loose,
-      session: Loose,
-      event: Loose
-    ) => boolean
-    const server = { opts: { mms: { profileId: 'p' } } }
+  it('gives a CLI the events of a thread on another computer only while it holds that thread in view', () => {
+    const proto = MmsProtocolServer.prototype as unknown as Loose
+    const accepts = proto.clientAcceptsEvent as (this: Loose, session: Loose, event: Loose) => boolean
     const remote = { type: 'thread.message', threadId: t.qualified('abc'), profileId: 'p' }
-    expect(accepts.call(server, { clientType: 'gui', binding: { profileId: 'p' } }, remote)).toBe(true)
-    expect(accepts.call(server, { clientType: 'cli', binding: { profileId: 'p' } }, remote)).toBe(false)
-    expect(accepts.call(server, { clientType: 'cli', binding: { profileId: 'p' } }, { ...remote, threadId: 'abc' })).toBe(true)
+    // The session `cli-1` holds the thread in view (`threads.focus`); no other session holds anything.
+    const inViewOf = (connectionId: string, threadId: string) => connectionId === 'cli-1' && threadId === remote.threadId
+    const server = { opts: { mms: { profileId: 'p' } }, servicesByProfile: new Map([['p', { threadRouter: { inViewOf } }]]), inViewFor: proto.inViewFor }
+    const session = (id: string, clientType: string) => ({ id, clientType, binding: { profileId: 'p' } })
+    expect(accepts.call(server, session('w', 'gui'), remote)).toBe(true)
+    expect(accepts.call(server, session('cli-1', 'cli'), remote)).toBe(true)
+    expect(accepts.call(server, session('cli-2', 'cli'), remote)).toBe(false)
+    expect(accepts.call(server, session('cli-1', 'cli'), { ...remote, threadId: t.qualified('other') })).toBe(false)
+    // A bot event of the thread stays a window's; other clients get none.
+    expect(accepts.call(server, session('cli-1', 'cli'), { ...remote, type: 'bots.message' })).toBe(false)
+    expect(accepts.call(server, session('cli-1', 'test'), remote)).toBe(false)
+    expect(accepts.call(server, session('cli-2', 'cli'), { ...remote, threadId: 'abc' })).toBe(true)
   })
 })
 

@@ -1,6 +1,6 @@
 /**
  * A Send link's tries after the right code: the host takes a try when an attempt starts and shows the next code
- * before it knows the result, so the used link must give that try back and show no code.
+ * before it knows the result, so the used link must give that try back and give no code.
  */
 import { afterAll, describe, expect, it } from 'vitest'
 import { eventually, Fabric } from './checks/harness'
@@ -24,14 +24,14 @@ describe('a Send link used with the right code', () => {
     )
     await joiner.dispatch(
       'netEngine.join.code',
-      { invitation: link.invitation, code: shown()!.code },
+      { invitation: link.invitation, code: host.mms.netEngine.pairing().inviteShare(link.invitation).code },
       true
     )
     await joined
     await eventually(() => {
       expect(shown()?.node).toBeTruthy()
       expect(shown()?.attemptsLeft).toBe(3)
-      expect(shown()?.code).toBe('')
+      expect(host.mms.netEngine.pairing().inviteShare(link.invitation).code).toBeUndefined()
     })
   }, 60_000)
 })

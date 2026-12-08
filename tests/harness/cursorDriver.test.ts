@@ -5,9 +5,9 @@
  * turn once as interrupted, and the uncontrolled-tools rules.
  */
 import { createHash } from 'node:crypto'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, relative } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { CursorHostCallError, CursorHostClient } from '../../src/mms/harness/cursor/hostClient'
 import { CursorSessions, cursorToolActivity, cursorToolName, type SavedCursorAgent } from '../../src/mms/harness/cursor/session'
@@ -26,6 +26,7 @@ import { FakeCursorHost, hostFailure } from './fakeCursorHost'
 import { CURSOR_CAPS } from '../../src/mms/harness/drivers/cursor'
 import { holdControl, type HoldControl } from '../support/steerHoldControl'
 import { UserQuestionService } from '../../src/mms/orchestrator/UserQuestionService'
+import { transcriptSink } from '../support/transcriptSink'
 
 const FIXTURES = join(__dirname, '..', 'run', 'fixtures')
 const INSTANCE = 'cursor:work'
@@ -36,7 +37,7 @@ afterEach(() => {
   for (const home of homes.splice(0)) rmSync(home, { recursive: true, force: true })
 })
 
-function setup(connect: NonNullable<NonNullable<Parameters<typeof cursorDriver>[0]>['connect']>, initial?: (home: string) => unknown, extra: { loadDeadlineMs?: number; questions?: UserQuestionService } = {}) {
+function setup(connect: NonNullable<NonNullable<Parameters<typeof cursorDriver>[0]>['connect']>, initial?: (home: string) => unknown, extra: { loadDeadlineMs?: number; idleCloseMs?: number; delegateIdleCloseMs?: number; maxIdleAgents?: number; questions?: UserQuestionService } = {}) {
   const home = mkdtempSync(join(tmpdir(), 'mousse-cursor-driver-'))
   homes.push(home)
   const stateDir = instanceStateDir(home, INSTANCE)
@@ -51,7 +52,7 @@ function setup(connect: NonNullable<NonNullable<Parameters<typeof cursorDriver>[
   harness.setLiveHost({ notice: (threadId, text) => notices.push([threadId, text]) })
   harnesses.push(harness)
   const texts = new Map<string, string>()
-  const spec = (threadId: string, binding: TurnSpec['binding'], options: { prompt?: string; history?: string; signal?: AbortSignal; mcp?: { url: string; token: string }; tool?: (event: StreamingLlmToolEvent) => void; hold?: HoldControl } = {}): TurnSpec => ({
+  const spec = (threadId: string, binding: TurnSpec['binding'], options: { prompt?: string; history?: string; cwd?: string | null; child?: TurnInput['child']; signal?: AbortSignal; mcp?: { url: string; token: string }; tool?: (event: StreamingLlmToolEvent) => void; hold?: HoldControl; sink?: TurnSpec['sink'] } = {}): TurnSpec => ({
     binding,
     input: {
       threadId,
@@ -60,11 +61,12 @@ function setup(connect: NonNullable<NonNullable<Parameters<typeof cursorDriver>[
       model: binding.model,
       mode: 'agent',
       prompt: options.prompt ?? 'hi',
-      cwd: home,
+      cwd: options.cwd === undefined ? home : options.cwd,
+      ...(options.child ? { child: options.child } : {}),
       nativeHistory: options.history ?? '',
       signal: options.signal ?? new AbortController().signal
     } as unknown as TurnInput,
-    sink: (options.hold ? options.hold.wrap.bind(options.hold) : <S>(sink: S) => sink)({
+    sink: (options.hold ? options.hold.wrap.bind(options.hold) : <S>(sink: S) => sink)(options.sink ?? {
       text: (event: { phase: string; content: string }) => event.phase !== 'start' && texts.set(threadId, event.content),
       thinking: () => {},
       tool: options.tool ?? (() => {}),
@@ -118,10 +120,32 @@ describe('Cursor turns at the host protocol', () => {
     expect(host.calls('send')).toHaveLength(1)
   })
 
+  it('runs a standalone turn (cwd: null) in a private per-thread workspace inside the instance state dir', async () => {
+    const host = new FakeCursorHost({
+      create: () => ({ agentId: 'agent-standalone' }),
+      send: (params, fake) => {
+        setImmediate(() => {
+          fake.emit({ event: 'delta', runId: 'run-1', update: { type: 'text-delta', text: `hi from ${params.agentId}` } })
+          fake.emit({ event: 'run_end', runId: 'run-1', status: 'finished' })
+        })
+        return { runId: 'run-1' }
+      }
+    })
+    const { home, harness, turn } = setup(host.connect)
+    const result = await (await turn('../../outside', { cwd: null })).result
+    expect(result).toMatchObject({ text: 'hi from agent-standalone', aborted: false })
+    const expected = harness.standaloneWorkspace(INSTANCE, '../../outside')
+    expect(expected).toBeTruthy()
+    expect(host.calls('create')[0]).toMatchObject({ cwd: expected })
+    expect(existsSync(expected!)).toBe(true)
+    expect(statSync(expected!).isDirectory()).toBe(true)
+    expect(relative(home, expected!).startsWith('..')).toBe(false)
+  })
+
   it('ends a turn whose reply is only a transport failure once, after its tool ran, and sends nothing again', async () => {
     const transport = replay('transport-failure-after-tool')
     const { turn } = setup(replayCursorHost(transport))
-    await expect((await turn('thread', { prompt: 'Fix the build' })).result).rejects.toThrow(/lost its connection to Cursor/)
+    await expect((await turn('thread', { prompt: 'Fix the build' })).result).rejects.toThrow(/lost its connection to Grok Build/)
     transport.assertDone()
   })
 
@@ -179,7 +203,7 @@ describe('Cursor behind the gateway', () => {
     })
     const { harness, turn, notices } = setup(host.connect)
     const selection = { instanceId: INSTANCE, llmProvider: '', model: 'default' }
-    expect(harness.resolveStored(selection, { purpose: 'composer' })).toMatchObject({ caps: { toolControl: 'uncontrolled', planMode: true, events: 'rich' } })
+    expect(harness.resolveStored(selection, { purpose: 'composer' })).toMatchObject({ caps: { toolControl: 'uncontrolled', events: 'rich' } })
     expect(() => harness.resolveStored(selection, { purpose: 'delegate_task' })).toThrow(expect.objectContaining({ code: 'policy_unenforceable' }))
     await (await turn('thread')).result
     await (await turn('thread')).result
@@ -299,7 +323,7 @@ describe("the hold: a person's steer cuts in at once; an agent's steer waits for
     }
   }
 
-  it.each([['an agent\'s, held for a command before', true], ['a person\'s, sent while it asks', false]] as const)('Mousse\'s ask_user over MCP does not hold a steer (%s): it cancels the run and answers the question', async (_name, heldBefore) => {
+  it.each([['an agent\'s, held for a command before', true], ['a person\'s, sent while it asks', false]] as const)('Mousse\'s question_ask over MCP does not hold a steer (%s): it cancels the run and answers the question', async (_name, heldBefore) => {
     const c = held()
     const handle = await c.turn()
     await c.running(1)
@@ -309,7 +333,7 @@ describe("the hold: a person's steer cuts in at once; an agent's steer waits for
       await vi.waitFor(() => expect(c.hold.held()).toBe(true))
       c.toolDone('run-1', 'call-1')
     }
-    c.mcpStart('run-1', 'ask-1', 'ask_user')
+    c.mcpStart('run-1', 'ask-1', 'question_ask')
     await vi.waitFor(() => expect(c.events()).toContain('tool:start:ask-1'))
     const answer = c.questions.requestAnswers([{ id: 'q', prompt: 'Which package manager?', options: [{ id: 'npm', label: 'npm' }, { id: 'skip', label: 'Skip' }] }], 'thread')
     answer.catch(() => undefined)
@@ -768,5 +792,114 @@ describe('ending the host for a stuck stop', () => {
     running = true
     sessions.terminate(key)
     expect((sessions as unknown as { endingFor?: string }).endingFor).toBe('a')
+  })
+})
+
+/**
+ * Cursor's words reach the saved rows as written: an empty delta opens and splits nothing, a blank line Cursor wrote
+ * after a tool call in the same run stays, and a steered run's row drops only the blank line the session put between
+ * the two runs' text.
+ */
+describe("Cursor rows keep the agent's words", () => {
+  it('empty deltas, a blank line after a tool call, and a steered run', async () => {
+    let runs = 0
+    const host = new FakeCursorHost({
+      create: () => ({ agentId: 'agent-1' }),
+      send: () => ({ runId: `run-${++runs}` }),
+      cancel: (params, fake) => {
+        setTimeout(() => fake.emit({ event: 'run_end', runId: params.runId as string, status: 'cancelled' }), 5)
+        return { cancelled: true }
+      }
+    })
+    const delta = (runId: string, update: Record<string, unknown>) => host.emit({ event: 'delta', runId, update } as never)
+    const shell = { type: 'shell', args: { command: 'npm test' } }
+    const hold = holdControl(CURSOR_CAPS, { questions: { pending: () => false } })
+    const { turn } = setup(host.connect)
+    const transcript = transcriptSink()
+    const handle = await turn('thread', { hold, sink: transcript.sink })
+    const running = (n: number) => vi.waitFor(() => expect(hold.log.filter(([event]) => event === 'providerTurn')).toHaveLength(n))
+    await running(1)
+    delta('run-1', { type: 'thinking-delta', text: 'Check the fil' })
+    delta('run-1', { type: 'text-delta', text: '' })
+    delta('run-1', { type: 'thinking-delta', text: '' })
+    delta('run-1', { type: 'thinking-delta', text: 'e.' })
+    delta('run-1', { type: 'text-delta', text: 'old' })
+    delta('run-1', { type: 'tool-call-started', callId: 'call-1', toolCall: shell })
+    delta('run-1', { type: 'tool-call-completed', callId: 'call-1', toolCall: { ...shell, result: { status: 'success', value: { exitCode: 0 } } } })
+    delta('run-1', { type: 'text-delta', text: '\n\n    next' })
+    await vi.waitFor(() => expect(transcript.rows().at(-1)).toEqual({ kind: 'text', content: '\n\n    next' }))
+    // A person's steer while Cursor writes: the run is cancelled, and the steer is the next run.
+    hold.steer('Use pnpm')
+    await running(2)
+    delta('run-2', { type: 'text-delta', text: '    more' })
+    host.emit({ event: 'run_end', runId: 'run-2', status: 'finished' } as never)
+    const result = await handle.result
+    expect(result).toMatchObject({ aborted: false, text: 'old\n\n    next\n\n    more' })
+    expect(transcript.rows()).toEqual([
+      { kind: 'thinking', content: 'Check the file.' },
+      { kind: 'text', content: 'old' },
+      { kind: 'tool', content: 'Shell: npm test' },
+      { kind: 'text', content: '\n\n    next' },
+      { kind: 'text', content: '    more' }
+    ])
+  })
+})
+
+describe('Cursor idle live agent retention', () => {
+  it('bounds idle live agents (evicting delegated children first), closes them without losing saved history, and resumes on the next turn', async () => {
+    let created = 0
+    let runs = 0
+    const host = new FakeCursorHost({
+      create: () => ({ agentId: `agent-${++created}` }),
+      resume: (params) => ({ agentId: params.agentId as string }),
+      send: (params, fake) => {
+        const runId = `run-${++runs}`
+        setImmediate(() => {
+          fake.emit({ event: 'delta', runId, update: { type: 'text-delta', text: `reply:${params.agentId}` } })
+          fake.emit({ event: 'run_end', runId, status: 'finished' })
+        })
+        return { runId }
+      }
+    })
+    const { turn, state } = setup(host.connect, undefined, { idleCloseMs: 60_000, delegateIdleCloseMs: 60_000, maxIdleAgents: 2 })
+
+    await (await turn('i1')).result
+    await (await turn('i2')).result
+    expect(host.calls('close')).toEqual([])
+
+    // Delegated child completes while 2 interactive agents are idle: the child is evicted first via `close`,
+    // yet its saved session keeps its historyKey so a follow-up resumes via `resume` rather than `create`.
+    await (await turn('child', { child: { readOnly: false } })).result
+    expect(host.calls('close')).toEqual([{ agentId: 'agent-3' }])
+    expect(state().sessions.child?.agentId).toBe('agent-3')
+    expect(state().sessions.child?.historyKey).toBeTruthy()
+    expect(host.calls('prune')).toEqual([])
+
+    // Resuming the evicted child reopens agent-3 via `resume` (not `create`).
+    await (await turn('child', { child: { readOnly: false }, history: 'reply:agent-3' })).result
+    expect(host.calls('resume')).toContainEqual(expect.objectContaining({ agentId: 'agent-3' }))
+    expect(created).toBe(3)
+  })
+
+  it('closes an idle delegated agent after delegateIdleCloseMs while keeping interactive agents warm', async () => {
+    let created = 0
+    let runs = 0
+    const host = new FakeCursorHost({
+      create: () => ({ agentId: `agent-${++created}` }),
+      send: (_params, fake) => {
+        const runId = `run-${++runs}`
+        setImmediate(() => {
+          fake.emit({ event: 'delta', runId, update: { type: 'text-delta', text: 'ok' } })
+          fake.emit({ event: 'run_end', runId, status: 'finished' })
+        })
+        return { runId }
+      }
+    })
+    const { turn, state } = setup(host.connect, undefined, { idleCloseMs: 60_000, delegateIdleCloseMs: 40, maxIdleAgents: 4 })
+
+    await (await turn('interactive')).result
+    await (await turn('child', { child: { readOnly: false } })).result
+    await vi.waitFor(() => expect(host.calls('close')).toEqual([{ agentId: 'agent-2' }]))
+    expect(state().sessions.child?.agentId).toBe('agent-2')
   })
 })

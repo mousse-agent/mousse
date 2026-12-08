@@ -82,7 +82,7 @@ export function pendingThreadRow(input: {
   const { workspace } = input
   const projectId = workspace.projectId
   // On top of its group, as the service puts a thread on its first send.
-  const siblings = input.threads.filter((thread) => (thread.projectId ?? undefined) === projectId && !thread.settledAt && isThreadStarted(thread))
+  const siblings = input.threads.filter((thread) => (thread.projectId ?? undefined) === projectId && !thread.archivedAt && isThreadStarted(thread))
   const order = siblings.reduce((min, thread) => Math.min(min, thread.order), 0) - 1
   const name = pendingRowTitle(trimmed)
   const named = isDefaultThreadName(name) ? {} : { name, titleSource: 'provisional' as const }
@@ -114,7 +114,7 @@ export function pendingThreadRow(input: {
       ...(projectId ? { projectId } : {}),
       ...(workspace.localOnly ? { localOnly: true } : workspace.node ? { node: workspace.node } : {}),
       ...(projectId && workspace.worktreeEnabled ? { worktreeEnabled: true } : {}),
-      ...(workspace.expiryMs !== undefined && !workspace.node
+      ...(workspace.expiryMs !== undefined
         ? { expiresAt: new Date(at + workspace.expiryMs).toISOString(), ...(workspace.expiryStopsRun ? { expiryStopsRun: true } : {}) }
         : {})
     },
@@ -144,7 +144,7 @@ function madeForRow(thread: Thread, row: PendingThreadRow, exclude: ReadonlySet<
     !row.listedAtSend.has(thread.id) &&
     !exclude.has(thread.id) &&
     Boolean(thread.startedAt) &&
-    !thread.settledAt &&
+    !thread.archivedAt &&
     !thread.lineage &&
     !thread.automationManager &&
     Number.isFinite(created) &&
@@ -272,21 +272,28 @@ export function afterNextPaint(fallbackMs = 50): Promise<void> {
  * before anything renders or awaits, so a second preparation of the same chat (a double Send, or a quick action in the
  * frame before the composer locks) is refused at once. Each holder releases only its own hold.
  */
-const newChatHolds = new Map<string, symbol>()
+const newChatHolds = new Map<string, Promise<void>>()
 
 /** A draft with a first send in progress cannot be reopened by New Thread. */
-export function newChatHeld(profileId: string, threadId: string): boolean {
+export function newChatHeld(profileId: string, threadId: string | null): boolean {
   return newChatHolds.has(workspacePendingKey(profileId, threadId))
+}
+
+export function newChatReleased(profileId: string, threadId: string | null): Promise<void> | undefined {
+  return newChatHolds.get(workspacePendingKey(profileId, threadId))
 }
 
 /** Holds the new chat shown as `threadId` for a first send; null while it is held already. The returned release is idempotent. */
 export function holdNewChat(profileId: string, threadId: string | null): (() => void) | null {
   const key = workspacePendingKey(profileId, threadId)
   if (newChatHolds.has(key)) return null
-  const hold = Symbol(key)
+  let released!: () => void
+  const hold = new Promise<void>((resolve) => { released = resolve })
   newChatHolds.set(key, hold)
   return () => {
-    if (newChatHolds.get(key) === hold) newChatHolds.delete(key)
+    if (newChatHolds.get(key) !== hold) return
+    newChatHolds.delete(key)
+    released()
   }
 }
 

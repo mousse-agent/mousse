@@ -1,113 +1,102 @@
 /**
  * The hold rule for a bot's subagents (docs/bots.md, "How each runtime holds a subagent"): a subagent is never held less
- * tightly than its work. For the work's entry and the subagent's entry on Linux, macOS and Windows, every pairing of the
- * runtimes that can hold a bot, power by power: kept as the work has it, withheld (its entry would hold it less tightly
- * and can run without it), or refused (it can't run without it there).
+ * tightly than its work. Each entry's commands reach as far as the bot's command sandbox lets them on that entry here
+ * (docs/plans/bot-sandbox-setting.md): open with the sandbox off, the sandbox's reach when it holds them, or none when it
+ * is on but can't start. Power by power, a subagent's power is kept as the work has it, withheld (its entry would hold it
+ * less tightly and can run without it), or refused (it can't run without it there).
  *
  * The inputs, listed first (test-the-claim §4):
- * - platforms: linux, darwin, win32;
- * - runtimes: Claude Code with its sandbox, Claude Code without it (Linux without bubblewrap or socat; Windows always),
- *   Codex, Pi, and a runtime whose driver says nothing;
+ * - commands on an entry: off (open), held on Linux by Claude Code (with its shared /tmp) or by Codex / Mousse's runner,
+ *   held on macOS by Claude Code (everything but the home folder), held on Windows by Codex (reads everything), each with
+ *   the network blocked or open, and unavailable (none);
  * - powers: run commands, the web granted or not (Codex's hosted search switched off for a bot without the web, or
  *   offered whatever it holds), the browser, MCP tools, skills;
- * - the same entry, another entry on the same runtime, another runtime.
+ * - the same entry, another entry, an entry with no sandbox adapter.
  */
 import { describe, expect, it } from 'vitest'
-import { commandHold, subagentHold, type BotHoldDecision, type BotRuntimeHold } from '../../src/shared/bots/personal/subagentHold'
+import { BOT_COMMANDS_OPEN, commandsWithin, subagentHold, type BotCommandHold, type BotHoldDecision, type BotRuntimeHold } from '../../src/shared/bots/personal/subagentHold'
 
-const CLAUDE: BotRuntimeHold = { runtime: 'claude', sandbox: 'available' }
-const CLAUDE_NO_SANDBOX: BotRuntimeHold = { runtime: 'claude', sandbox: 'missing' }
-const CLAUDE_WINDOWS: BotRuntimeHold = { runtime: 'claude', sandbox: 'unsupported' }
-const CODEX: BotRuntimeHold = { runtime: 'codex', hostedSearch: 'off_without_web' }
-const PI: BotRuntimeHold = { runtime: 'pi' }
-
-type Runtime = 'claude' | 'claude, no sandbox' | 'codex' | 'pi'
-const HOLDS: Record<string, Partial<Record<Runtime, BotRuntimeHold>>> = {
-  linux: { claude: CLAUDE, 'claude, no sandbox': CLAUDE_NO_SANDBOX, codex: CODEX, pi: PI },
-  darwin: { claude: CLAUDE, codex: CODEX, pi: PI },
-  win32: { 'claude, no sandbox': CLAUDE_WINDOWS, codex: CODEX, pi: PI }
-}
+const reach = (reads: BotCommandHold['reads'], network: boolean, sharedTemp?: true): BotCommandHold => ({ reads, writes: 0, network, ...(sharedTemp ? { sharedTemp } : {}) })
+const ENTRIES = {
+  off: BOT_COMMANDS_OPEN,
+  'linux claude, blocked': reach(0, false, true),
+  'linux claude, open': reach(0, true, true),
+  'linux codex, blocked': reach(0, false),
+  'linux codex, open': reach(0, true),
+  'mac claude, blocked': reach(1, false),
+  'windows codex, blocked': reach(3, false),
+  'windows codex, open': reach(3, true),
+  unavailable: 'none'
+} as const satisfies Record<string, BotCommandHold | 'none'>
+type Entry = keyof typeof ENTRIES
+const hold = (entry: Entry): BotRuntimeHold => ({ runtime: 'claude', commands: ENTRIES[entry] })
 
 const S: BotHoldDecision = 'same'
 const W: BotHoldDecision = 'withheld'
 
-/** Commands: what a subagent on the column's runtime gets when its work, on the row's runtime, may run commands. The table docs/bots.md shows. */
-const COMMANDS: Record<string, Partial<Record<Runtime, Partial<Record<Runtime, BotHoldDecision>>>>> = {
-  linux: {
-    claude: { claude: S, 'claude, no sandbox': W, codex: S, pi: W },
-    'claude, no sandbox': { claude: S, 'claude, no sandbox': S, codex: S, pi: S },
-    codex: { claude: W, 'claude, no sandbox': W, codex: S, pi: W },
-    pi: { claude: S, 'claude, no sandbox': S, codex: S, pi: S }
-  },
-  darwin: {
-    // Claude Code's sandbox on macOS closes only the home folder; Codex's profile, everything but the system's folders.
-    claude: { claude: S, codex: S, pi: W },
-    codex: { claude: W, codex: S, pi: W },
-    pi: { claude: S, codex: S, pi: S }
-  },
-  win32: {
-    // No sandbox for Claude Code or Pi; Codex writes only the bot's folders and has no network.
-    'claude, no sandbox': { 'claude, no sandbox': S, codex: S, pi: S },
-    codex: { 'claude, no sandbox': W, codex: S, pi: W },
-    pi: { 'claude, no sandbox': S, codex: S, pi: S }
-  }
-}
-
-const rows = Object.entries(COMMANDS).flatMap(([platform, byWork]) =>
-  Object.entries(byWork).flatMap(([work, bySub]) => Object.entries(bySub).map(([sub, decision]) => [platform, work, sub, decision] as const)))
+/** Commands: what a subagent on the column's entry gets when its work, on the row's entry, may run commands. */
+const COMMANDS: Array<[work: Entry, sub: Entry, decision: BotHoldDecision]> = [
+  // The sandbox off for the bot: every entry is open, so a subagent is never looser.
+  ['off', 'off', S],
+  ['off', 'linux codex, open', S],
+  ['off', 'unavailable', S],
+  // A held work: a subagent held at least as tightly keeps commands; an open one, or one with the network, loses them.
+  ['linux codex, blocked', 'linux codex, blocked', S],
+  ['linux codex, blocked', 'linux codex, open', W],
+  ['linux codex, blocked', 'off', W],
+  ['linux codex, open', 'linux codex, blocked', S],
+  ['linux codex, open', 'linux claude, open', W],
+  ['linux claude, blocked', 'linux codex, blocked', S],
+  ['linux claude, open', 'linux codex, open', S],
+  ['mac claude, blocked', 'linux codex, blocked', S],
+  ['linux codex, blocked', 'mac claude, blocked', W],
+  ['windows codex, blocked', 'mac claude, blocked', S],
+  ['windows codex, open', 'windows codex, blocked', S],
+  ['windows codex, blocked', 'windows codex, open', W],
+  // A sandbox that can't start runs no command: below it nothing may run one, and it is within anything.
+  ['unavailable', 'linux codex, blocked', W],
+  ['unavailable', 'off', W],
+  ['unavailable', 'unavailable', S],
+  ['linux codex, blocked', 'unavailable', S]
+]
 
 describe('a subagent is never held less tightly than its work', () => {
-  it.each(rows)('%s, commands: work on %s, subagent on %s: %s', (platform, work, sub, decision) => {
-    const hold = subagentHold({
-      work: HOLDS[platform]![work as Runtime], sub: HOLDS[platform]![sub as Runtime], sameEntry: false, platform,
-      holds: { shell: true, web: true }
-    })
-    expect(hold.decisions.shell).toBe(decision)
-    expect(hold.withheld.includes('shell')).toBe(decision === W)
+  it.each(COMMANDS)('commands: work %s, subagent %s: %s', (work, sub, decision) => {
+    const decided = subagentHold({ work: hold(work), sub: hold(sub), sameEntry: false, holds: { shell: true, web: true } })
+    expect(decided.decisions.shell).toBe(decision)
+    expect(decided.withheld.includes('shell')).toBe(decision === W)
     // Commands are never what refuses a start: every runtime runs with no command tool.
-    expect(hold.refused).toBeUndefined()
+    expect(decided.refused).toBeUndefined()
   })
 
-  it('every pairing on every platform is in the table', () => {
-    for (const [platform, holds] of Object.entries(HOLDS))
-      for (const work of Object.keys(holds)) for (const sub of Object.keys(holds))
-        expect(COMMANDS[platform]![work as Runtime]?.[sub as Runtime], `${platform} ${work} → ${sub}`).toBeDefined()
+  it('the browser, MCP tools and skills are kept, and the web whether the work has it or not', () => {
+    for (const work of Object.keys(ENTRIES) as Entry[])
+      for (const sub of Object.keys(ENTRIES) as Entry[])
+        for (const web of [true, false]) {
+          const decided = subagentHold({ work: hold(work), sub: hold(sub), sameEntry: false, holds: { shell: false, web, browser: true, mcp: true, skills: true } })
+          expect(decided.decisions).toEqual({ browser: S, mcp: S, skills: S, web: S })
+          expect(decided.withheld).toEqual([])
+        }
   })
 
-  it.each(Object.entries(HOLDS).flatMap(([platform, holds]) => Object.entries(holds).flatMap(([work, workHold]) => Object.entries(holds).map(([sub, subHold]) => [platform, work, sub, workHold, subHold] as const))))(
-    '%s, work on %s, subagent on %s: the browser, MCP tools and skills are kept, and the web whether the work has it or not',
-    (platform, _work, _sub, work, sub) => {
-      for (const web of [true, false]) {
-        const hold = subagentHold({ work, sub, sameEntry: false, platform, holds: { shell: false, web, browser: true, mcp: true, skills: true } })
-        expect(hold.decisions).toEqual({ browser: S, mcp: S, skills: S, web: S })
-        expect(hold.withheld).toEqual([])
-      }
+  it("a runtime that searches the web whatever the bot holds refuses a subagent of work without the web, unless the work's own runtime does too", () => {
+    const alwaysSearches: BotRuntimeHold = { runtime: 'codex', commands: ENTRIES['linux codex, blocked'], hostedSearch: 'always' }
+    for (const work of [hold('linux claude, blocked'), { runtime: 'pi', commands: BOT_COMMANDS_OPEN } as BotRuntimeHold, { runtime: 'codex', commands: ENTRIES['linux codex, blocked'], hostedSearch: 'off_without_web' } as BotRuntimeHold]) {
+      expect(subagentHold({ work, sub: alwaysSearches, sameEntry: false, holds: { shell: false, web: false } }), work.runtime).toMatchObject({ refused: 'web', decisions: { web: 'refused' } })
+      // The control: with the web granted, it starts.
+      expect(subagentHold({ work, sub: alwaysSearches, sameEntry: false, holds: { shell: false, web: true } }).refused).toBeUndefined()
     }
-  )
-
-  it('a runtime that searches the web whatever the bot holds refuses a subagent of work without the web, unless the work\'s own runtime does too', () => {
-    const alwaysSearches: BotRuntimeHold = { runtime: 'codex', hostedSearch: 'always' }
-    for (const platform of Object.keys(HOLDS))
-      for (const work of [CLAUDE, PI, CODEX]) {
-        const hold = subagentHold({ work, sub: alwaysSearches, sameEntry: false, platform, holds: { shell: false, web: false } })
-        expect(hold, `${platform} ${work.runtime}`).toMatchObject({ refused: 'web', decisions: { web: 'refused' } })
-        // The control: with the web granted, it starts.
-        expect(subagentHold({ work, sub: alwaysSearches, sameEntry: false, platform, holds: { shell: false, web: true } }).refused).toBeUndefined()
-      }
-    expect(subagentHold({ work: alwaysSearches, sub: alwaysSearches, sameEntry: false, platform: 'linux', holds: { shell: false, web: false } }).refused).toBeUndefined()
+    expect(subagentHold({ work: alwaysSearches, sub: alwaysSearches, sameEntry: false, holds: { shell: false, web: false } }).refused).toBeUndefined()
   })
 
-  it('the same entry is always the same, and another entry on the same runtime is the same', () => {
-    for (const [platform, holds] of Object.entries(HOLDS))
-      for (const hold of Object.values(holds)) {
-        expect(subagentHold({ work: hold, sub: hold, sameEntry: true, platform, holds: { shell: true, web: false } }).withheld).toEqual([])
-        expect(subagentHold({ work: hold, sub: { ...hold }, sameEntry: false, platform, holds: { shell: true, web: false } }).withheld).toEqual([])
-      }
+  it('the same entry is always the same', () => {
+    for (const entry of Object.keys(ENTRIES) as Entry[])
+      expect(subagentHold({ work: hold(entry), sub: hold(entry), sameEntry: true, holds: { shell: true, web: false } }).withheld).toEqual([])
   })
 
-  it('a runtime whose driver says nothing is held as tightly as nothing: commands withheld under a sandboxed work, and no start without the web', () => {
-    const hold = subagentHold({ work: CLAUDE, sub: undefined, sameEntry: false, platform: 'linux', holds: { shell: true, web: false } })
-    expect(hold).toMatchObject({ withheld: ['shell'], refused: 'web' })
-    expect(commandHold(undefined, 'linux')).toEqual({ reads: 3, writes: 2, network: true })
+  it('an entry with no sandbox adapter is held as tightly as nothing: commands withheld under a held work, and no start without the web', () => {
+    expect(subagentHold({ work: hold('linux claude, blocked'), sub: undefined, sameEntry: false, holds: { shell: true, web: false } })).toMatchObject({ withheld: ['shell'], refused: 'web' })
+    // Within open work it runs as the work does.
+    expect(commandsWithin(BOT_COMMANDS_OPEN, BOT_COMMANDS_OPEN)).toBe(true)
   })
 })

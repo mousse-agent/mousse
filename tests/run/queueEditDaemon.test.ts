@@ -14,7 +14,6 @@ import { readDurableQueue } from '../../src/mms/queue/durableQueue'
 import { CLAUDE_SUBSCRIPTION_CAPABILITIES } from '../../src/mms/harness/drivers/claudeCode/adapter'
 import type { AdapterHost, ProviderAdapter, ProviderCapabilities, TurnControl, TurnInput, TurnResult, TurnSink } from '../../src/mms/harness/adapter'
 import { AGENT_MESSAGE_PREFIX, agentMessageText, TURN_TOKEN_KEY } from '../../src/mms/run/mcp/appTools'
-import { AGENT_QUEUE_MAX_PER_SENDER, AGENT_QUEUE_MAX_PER_THREAD } from '../../src/mms/run/mcp/appTools/thread'
 import { McpCredentials } from '../../src/mms/run/mcp/McpCredentials'
 import { MousseMcpServer } from '../../src/mms/run/mcp/MousseMcpServer'
 import type { ProviderDriverKind } from '../../src/shared/providerInstances'
@@ -23,6 +22,7 @@ import { agentMessageWords } from '../../src/shared/agentMessageWords'
 import type { PermissionMode } from '../../src/shared/permissionMode'
 import { refusalOfResponse as refusal } from './appToolsFixture'
 import { phase6Daemon, waitFor, type Phase6Daemon } from './phase6Fixture'
+import { spendChain } from './chainFixture'
 
 vi.setConfig({ testTimeout: 60_000 })
 
@@ -277,6 +277,8 @@ describe('queue tools that change other threads\' queues and the caller\'s own (
         seen.revision = await call(mcp!, 'queue_list', { threadId: w.other.id })
         const to = { threadId: w.other.id, expectedRevision: stale }
         seen.enqueue = await call(mcp!, 'queue_enqueue', { ...to, content: 'x' })
+        // `queue_enqueue`'s new name: `thread_send` with the revision it read is checked against it the same way.
+        seen.send = await call(mcp!, 'thread_send', { ...to, content: 'x' })
         seen.edit = await call(mcp!, 'queue_edit', { ...to, itemId: ids.one, content: 'x' })
         seen.reorder = await call(mcp!, 'queue_reorder', { ...to, orderedIds: [ids.two, ids.one, ids.late] })
         seen.remove = await call(mcp!, 'queue_remove', { ...to, itemId: ids.one })
@@ -292,7 +294,7 @@ describe('queue tools that change other threads\' queues and the caller\'s own (
       await w.d.orch.send(GO, false, { threadId: w.parent.id, clientRequestId: 'go' })
 
       const current = (parse(seen.revision) as { revision: string }).revision
-      for (const name of ['enqueue', 'edit', 'reorder', 'remove', 'promote']) {
+      for (const name of ['enqueue', 'send', 'edit', 'reorder', 'remove', 'promote']) {
         expect(refusal(seen[name]), name).toMatchObject({ code: 'mousse_conflict', details: { conflict: 'revision_mismatch', revision: current } })
         expect(refusal(seen[name])!.details.expectedRevision, name).not.toBe(current)
       }
@@ -371,7 +373,8 @@ describe('queue tools that change other threads\' queues and the caller\'s own (
         // The queue moves on (the item is removed), and the model retries the call it never saw the answer to.
         const after = (await list(mcp!, w.other.id)).revision
         seen.remove = await call(mcp!, 'queue_remove', { threadId: w.other.id, itemId: ids.one, expectedRevision: after })
-        seen.retry = await call(mcp!, 'queue_edit', { threadId: w.other.id, itemId: ids.one, content: 'edited once', expectedRevision: revision, clientRequestId: 'edit-1' })
+        // The retry comes under the tool's new name: an old name and its new one are the same request.
+        seen.retry = await call(mcp!, 'queue_update', { op: 'edit', threadId: w.other.id, itemId: ids.one, content: 'edited once', expectedRevision: revision, clientRequestId: 'edit-1' })
         // The same key for another command is a mistake of the caller, not a retry.
         seen.reused = await call(mcp!, 'queue_remove', { threadId: w.parent.id, itemId: ids.one, expectedRevision: revision, clientRequestId: 'edit-1' })
         return 'ok'
@@ -389,8 +392,43 @@ describe('queue tools that change other threads\' queues and the caller\'s own (
       expect(w.queue(w.other.id)).toEqual([])
       // One edit, one removal: nothing was recorded twice.
       expect(w.events(w.other.id, 'agent.action').map((event) => (event.payload as { action: string }).action)).toEqual(['edited_queued_message', 'removed_queued_message'])
-      // The retry is still a call in the caller's ledger.
-      expect(w.d.engine.tools.listForRun(w.latestRun(w.parent.id).runId).filter((entry) => entry.tool === 'queue_edit')).toHaveLength(2)
+      // The retry is still a call in the caller's ledger. Every call is recorded under the canonical name, whatever name it
+      // came under: the edit, the removal, the retry and the reused key.
+      const ledger = w.d.engine.tools.listForRun(w.latestRun(w.parent.id).runId).map((entry) => entry.tool)
+      expect(ledger.filter((tool) => tool === 'queue_update')).toHaveLength(4)
+      expect(ledger.filter((tool) => tool === 'queue_edit' || tool === 'queue_remove')).toEqual([])
+      release.resolve()
+    })
+
+    it('a queue_enqueue retried as thread_send with the same clientRequestId queues one message, on another thread and on its own', async () => {
+      const release = deferred()
+      const seen: Record<string, Response> = {}
+      const w = world(async (input, mcp, _d, adapter) => {
+        if (input.prompt === 'hold') {
+          await adapter.hold(input, release.promise)
+          return 'held'
+        }
+        if (input.threadId !== w.parent.id) return 'ok'
+        const { revision } = await list(mcp!, w.other.id)
+        seen.first = await call(mcp!, 'queue_enqueue', { threadId: w.other.id, content: 'queued once', expectedRevision: revision, clientRequestId: 'enqueue-1' })
+        // The model never saw the answer, and retries under the new name.
+        seen.retry = await call(mcp!, 'thread_send', { threadId: w.other.id, content: 'queued once', expectedRevision: revision, clientRequestId: 'enqueue-1' })
+        // On its own thread, the new name names no thread.
+        seen.own = await call(mcp!, 'thread_send', { content: 'my own note', clientRequestId: 'enqueue-own' })
+        seen.ownRetry = await call(mcp!, 'queue_enqueue', { content: 'my own note', clientRequestId: 'enqueue-own' })
+        return 'ok'
+      })
+      await w.attach()
+      await w.d.orch.send('hold', false, { threadId: w.other.id, clientRequestId: 'hold', awaitMode: 'ack' })
+      await waitFor(() => w.turnsOf(w.other.id).length === 1, 'the held turn')
+      await w.d.orch.send(GO, false, { threadId: w.parent.id, clientRequestId: 'go' })
+
+      const first = parse(seen.first) as { item: { id: string } }
+      expect(parse(seen.retry)).toMatchObject({ item: { id: first.item.id }, replayed: true })
+      expect(w.queue(w.other.id).map((item) => item.content)).toEqual([agentMessageText(w.parent.id, 'Parent', 'queued once')])
+      const own = parse(seen.own) as { item: { id: string } }
+      expect(parse(seen.ownRetry)).toMatchObject({ item: { id: own.item.id }, replayed: true })
+      expect(w.d.engine.store.db.statement('SELECT COUNT(*) AS n FROM queue_commands').get()).toEqual({ n: 2 })
       release.resolve()
     })
 
@@ -488,13 +526,11 @@ describe('queue tools that change other threads\' queues and the caller\'s own (
         if (input.threadId === c.askCaller.id) {
           seen.enqueue = await call(mcp!, 'queue_enqueue', { threadId: c.target.id, content: 'run the migration', expectedRevision: await rev() })
           ids.item = (parse(seen.enqueue) as { item: { id: string } }).item.id
-          seen.plan = await call(mcp!, 'queue_enqueue', { threadId: c.target.id, content: 'only plan the cleanup', mode: 'plan', expectedRevision: await rev() })
-          ids.plan = (parse(seen.plan) as { item: { id: string } }).item.id
+          seen.second = await call(mcp!, 'queue_enqueue', { threadId: c.target.id, content: 'then tidy up', expectedRevision: await rev() })
+          ids.second = (parse(seen.second) as { item: { id: string } }).item.id
         }
         if (input.threadId === c.fullCaller.id) {
-          seen.reorder = await call(mcp!, 'queue_reorder', { threadId: c.target.id, orderedIds: [ids.plan, ids.item], expectedRevision: await rev() })
-          // Another writer cannot turn a plan turn into an agent turn.
-          seen.widen = await call(mcp!, 'queue_edit', { threadId: c.target.id, itemId: ids.plan, mode: 'agent', expectedRevision: await rev() })
+          seen.reorder = await call(mcp!, 'queue_reorder', { threadId: c.target.id, orderedIds: [ids.second, ids.item], expectedRevision: await rev() })
           seen.edit = await call(mcp!, 'queue_edit', { threadId: c.target.id, itemId: ids.item, content: 'run the migration, and drop the old tables', expectedRevision: await rev() })
         }
         return 'ok'
@@ -519,22 +555,21 @@ describe('queue tools that change other threads\' queues and the caller\'s own (
 
       await w.d.orch.send(GO, false, { threadId: fullCaller.id, clientRequestId: 'go-full' })
       expect(verdict(seen.reorder)).toBe('ok')
-      expect(verdict(seen.widen)).toBe('mousse_scope_denied')
       expect(verdict(seen.edit)).toBe('ok')
       const rewritten = w.queue(target.id).find((item) => item.id === ids.item)!
       // The words are the full-mode agent's now, said so on the message; the limit is the stricter of the two, and it only tightens.
       expect(rewritten.content).toBe(agentMessageText(fullCaller.id, 'Full caller', 'run the migration, and drop the old tables'))
       expect(rewritten).toMatchObject({ permissionMode: 'ask', origin: { kind: 'agent', threadId: fullCaller.id, hops: 1, title: 'Full caller' } })
       expect(agentMessageWords(rewritten.content, rewritten.origin)).toBe('run the migration, and drop the old tables')
-      // The plan turn is still a plan turn from the ask agent; the reorder changed the order and nothing else.
-      expect(w.queue(target.id).map((item) => item.id)).toEqual([ids.plan, ids.item])
-      expect(w.queue(target.id)[0]).toMatchObject({ mode: 'plan', permissionMode: 'ask', origin: { kind: 'agent', threadId: askCaller.id } })
+      // The second message is still the ask agent's; the reorder changed the order and nothing else.
+      expect(w.queue(target.id).map((item) => item.id)).toEqual([ids.second, ids.item])
+      expect(w.queue(target.id)[0]).toMatchObject({ permissionMode: 'ask', origin: { kind: 'agent', threadId: askCaller.id } })
 
       release.resolve()
       await waitFor(() => w.turnsOf(target.id).length === 3, 'both queued turns', 30_000)
       // Each runs as its sender's, under the limit it carries though the thread is `full`.
       expect(w.turnsOf(target.id).slice(1)).toEqual([
-        expect.objectContaining({ prompt: agentMessageText(askCaller.id, 'Ask caller', 'only plan the cleanup'), mode: 'plan', permissionMode: 'ask', fromAgent: true }),
+        expect.objectContaining({ prompt: agentMessageText(askCaller.id, 'Ask caller', 'then tidy up'), permissionMode: 'ask', fromAgent: true }),
         expect.objectContaining({ prompt: rewritten.content, permissionMode: 'ask', fromAgent: true })
       ])
       await waitFor(() => w.d.engine.listRuns(target.id).every((run) => run.status === 'completed'), 'the runs')
@@ -832,7 +867,7 @@ describe('queue tools that change other threads\' queues and the caller\'s own (
       return sent.runId
     }
 
-    it('carries the writing run\'s hop count and mode limit, counts in its sender\'s cap of three, waits behind a usage pause, and runs as an agent\'s run; an agent at its hop limit cannot start a fresh chain through its own queue', async () => {
+    it('carries the writing run\'s hop count and mode limit, waits behind a usage pause, and runs as an agent\'s run; and stays in the chain of the run that wrote it: its own queue counts nothing and starts no fresh chain', async () => {
       const w = world(async () => 'ok')
       await w.attach()
       const writer = agentRun(w, 2)
@@ -842,13 +877,11 @@ describe('queue tools that change other threads\' queues and the caller\'s own (
 
       const first = enqueue('note to myself', 'k1')
       expect(first).toMatchObject({ outcome: 'enqueued', item: { content: 'note to myself', source: 'mcp', permissionMode: 'ask', origin: { kind: 'agent', threadId: w.other.id, runId: writer.runId, hops: 3 } } })
-      // A run that is the third agent message in a row cannot queue another, on its own thread too.
-      const third = agentRun(w, 3)
-      expect(() => enqueue('one hop too many', 'k5', third.runId)).toThrow(expect.objectContaining({ code: 'agent_hops_exceeded' }))
+      // The item keeps the writer's chain, and a note in its own queue is no message of that chain.
+      expect(first.item?.origin).toMatchObject({ chain: `chain:${writer.runId}` })
+      expect(w.d.engine.chains.get(`chain:${writer.runId}`)).toBeNull()
       enqueue('second note', 'k2')
       enqueue('third note', 'k3')
-      // The cap of three queued messages per sending thread counts them, whoever's thread they are on.
-      expect(() => enqueue('fourth note', 'k4')).toThrow(expect.objectContaining({ code: 'agent_queue_full_per_sender' }))
       expect(w.queue(w.other.id).map((item) => item.content)).toEqual(['note to myself', 'second note', 'third note'])
 
       // Behind a usage pause only a person's message goes on: the notes wait, and the pause stays.
@@ -863,11 +896,10 @@ describe('queue tools that change other threads\' queues and the caller\'s own (
       await waitFor(() => w.turnsOf(w.other.id).length === 3, 'the three notes to run', 30_000)
       // Each runs as an agent's message with the limit it carries, and its run counts the hops that led to it.
       expect(w.turnsOf(w.other.id)[0]).toMatchObject({ prompt: 'note to myself', fromAgent: true, permissionMode: 'ask' })
-      const noteRun = w.d.engine.listRuns(w.other.id).find((run) => run.outcome?.sentByAgent && run.outcome.agentHops === 3 && run.status !== 'queued' && run.runId !== third.runId && run.runId !== writer.runId)!
+      const noteRun = w.d.engine.listRuns(w.other.id).find((run) => run.outcome?.sentByAgent && run.outcome.agentHops === 3 && run.status !== 'queued' && run.runId !== writer.runId)!
       expect(noteRun).toBeDefined()
-      // The chain does not restart: what the note's turn sends is the fourth agent message in a row, and is refused.
-      expect(() => host.queueCommand!(w.parent.id, { op: 'enqueue', content: 'start over', mode: 'agent', expectedRevision: host.queueSnapshot!(w.parent.id).revision }, { clientRequestId: 'k6', actor: actorOf(w, noteRun.runId) }))
-        .toThrow(expect.objectContaining({ code: 'agent_hops_exceeded' }))
+      // The chain does not restart: the note's turn is in the writer's chain.
+      expect(noteRun.outcome?.agentChain).toBe(`chain:${writer.runId}`)
     })
 
     it('is held while the user has a question or approval waiting, and a person\'s Stop clears it, leaving what a person queued', async () => {
@@ -1019,7 +1051,7 @@ describe('queue tools that change other threads\' queues and the caller\'s own (
     const approvalTag = { action: 'command', permissionKey: 'claude:command', options: [{ id: 'allow', decision: 'allow', scope: 'once' }, { id: 'reject', decision: 'reject' }], tool: { name: 'Bash', input: { command: 'npm test' }, cwd: '/work/app' } }
     const approvalQuestion = [{ id: 'permission', prompt: 'Allow Claude Code to run a command (Bash)?\nnpm test', options: [{ id: 'allow', label: 'Allow once' }, { id: 'reject', label: 'Reject' }] }]
 
-    /** A target whose held turn was started by `source`, with a typed message queued, and a caller that may answer approvals. */
+    /** A target whose held turn was started by `source`, with a typed message queued, and a caller in full mode. */
     const setup = async (source: 'gui' | 'mcp', script: Script) => {
       const release = deferred()
       const w = world(async (input, mcp, d, adapter) => {
@@ -1029,8 +1061,6 @@ describe('queue tools that change other threads\' queues and the caller\'s own (
         }
         return input.threadId === w.parent.id && input.prompt === GO ? script(input, mcp, d, adapter) : 'ok'
       })
-      const settings = (w.d.orch as unknown as { settingsStore: { get(): { agentAccess: Record<string, unknown> } } }).settingsStore.get()
-      settings.agentAccess = { ...settings.agentAccess, answerApprovals: true }
       w.d.orch.setThreadPermissionMode(w.parent.id, 'full')
       await w.attach()
       await w.d.orch.send('hold', false, { threadId: w.other.id, clientRequestId: 'hold', awaitMode: 'ack', source })
@@ -1042,37 +1072,7 @@ describe('queue tools that change other threads\' queues and the caller\'s own (
     const promote = async (mcp: Mcp, d: Phase6Daemon, threadId: string, itemId: string) =>
       call(mcp, 'queue_promote_to_steer', { threadId, itemId, expectedRevision: (await list(mcp, threadId)).revision, expectedRunId: d.engine.getActiveRun(threadId)!.runId })
 
-    it('no way round it where the user is asked: a turn a person started and a plain question stay the user\'s, so the promotion keeps refusing', async () => {
-      const seen: Record<string, Response> = {}
-      const ids: Record<string, string> = {}
-      const { w, release, item } = await setup('gui', async (_input, mcp, d) => {
-        seen.promoteBefore = await promote(mcp!, d, w.other.id, ids.item!)
-        // Answering the approval is the other way to clear the question; a person's turn is refused.
-        seen.answerPerson = await respond(mcp!, w.other.id, ids.approval!, 'k-person')
-        seen.promoteAfter = await promote(mcp!, d, w.other.id, ids.item!)
-        // And a plain question is no approval at all.
-        seen.answerPlain = await respond(mcp!, w.other.id, ids.plain!, 'k-plain')
-        return 'ok'
-      })
-      ids.item = item
-      const approval = w.d.questions.requestAnswers(approvalQuestion, w.other.id, { approval: approvalTag as never })
-      approval.catch(() => undefined)
-      ids.approval = w.d.questions.listPendingForThread(w.other.id).at(-1)!.requestId
-      const plain = w.d.questions.requestAnswers([{ id: 'q', prompt: 'Which one?', options: [{ id: 'a', label: 'A' }] }], w.other.id)
-      plain.catch(() => undefined)
-      ids.plain = w.d.questions.listPendingForThread(w.other.id).at(-1)!.requestId
-      await w.d.orch.send(GO, false, { threadId: w.parent.id, clientRequestId: 'go' })
-
-      expect(conflictOf(seen.promoteBefore!)).toBe('questions_pending')
-      expect(refusal(seen.answerPerson!)?.details).toMatchObject({ ok: false, reason: 'person_turn' })
-      expect(conflictOf(seen.promoteAfter!)).toBe('questions_pending')
-      expect(verdict(seen.answerPlain!)).toBe('mousse_scope_denied')
-      expect(w.d.questions.listPendingForThread(w.other.id)).toHaveLength(2)
-      expect(w.queue(w.other.id)).toEqual([expect.objectContaining({ id: item, state: 'pending', intent: 'normal' })])
-      release.resolve()
-    })
-
-    it('where no person is asking, an agent that may answer clears the approval and then promotes: each step within its own limits, and recorded', async () => {
+    it('an agent clears the approval and then promotes: each step within its own limits, and recorded', async () => {
       const seen: Record<string, Response> = {}
       const ids: Record<string, string> = {}
       const { w, release, item } = await setup('mcp', async (_input, mcp, d) => {
@@ -1097,7 +1097,7 @@ describe('queue tools that change other threads\' queues and the caller\'s own (
     })
   })
 
-  describe('a promoted message put back, a Plan thread, and the journal\'s upkeep', () => {
+  describe('a promoted message put back, and the journal\'s upkeep', () => {
     it('a promoted message the turn never read comes back with its own chat mode and its images, also when it is queued again from its entry', async () => {
       const release = deferred()
       const seen: Record<string, Response> = {}
@@ -1115,42 +1115,18 @@ describe('queue tools that change other threads\' queues and the caller\'s own (
       await w.d.orch.send('hold', false, { threadId: w.other.id, clientRequestId: 'hold', awaitMode: 'ack' })
       await waitFor(() => w.turnsOf(w.other.id).length === 1, 'the held turn')
       const image = { data: 'aGk=', mimeType: 'image/png' }
-      ids.item = w.d.orch.enqueueForThread(w.other.id, { content: 'only plan the cleanup', mode: 'plan', images: [image] }, { source: 'gui' }).id
+      ids.item = w.d.orch.enqueueForThread(w.other.id, { content: 'tidy the cleanup', mode: 'build', images: [image] }, { source: 'gui' }).id
       await w.d.orch.send(GO, false, { threadId: w.parent.id, clientRequestId: 'go' })
       expect(verdict(seen.promote)).toBe('ok')
       const session = w.d.orch.getOrCreateSession(w.other.id)
       // The entry carries what the message was, for the case the item is gone when the turn ends.
-      expect(session.activeTurn!.pendingSteer).toEqual([expect.objectContaining({ itemId: ids.item, mode: 'plan', images: [image], byAgent: true })])
+      expect(session.activeTurn!.pendingSteer).toEqual([expect.objectContaining({ itemId: ids.item, mode: 'build', images: [image], byAgent: true })])
       const entry = session.activeTurn!.pendingSteer[0]
       const settle = (w.d.orch as unknown as { settleUnreadItems(session: unknown, entries: unknown[], mode: string): void }).settleUnreadItems
       // An acknowledgement dropped the item while its drain was out: the entry queues it again.
       w.d.orch.removeQueuedItem(w.other.id, ids.item)
       settle.call(w.d.orch, session, [entry], 'agent')
-      expect(w.queue(w.other.id)).toEqual([expect.objectContaining({ content: 'only plan the cleanup', mode: 'plan', images: [image], state: 'pending' })])
-      release.resolve()
-    })
-
-    it('an agent that rewrites a message on a thread a person keeps in Plan leaves it a plan message', async () => {
-      const release = deferred()
-      const seen: Record<string, Response> = {}
-      const ids: Record<string, string> = {}
-      const w = world(async (input, mcp, _d, adapter) => {
-        if (input.prompt === 'hold') {
-          await adapter.hold(input, release.promise)
-          return 'held'
-        }
-        if (input.threadId === w.parent.id && input.prompt === GO)
-          seen.edit = await call(mcp!, 'queue_edit', { threadId: w.other.id, itemId: ids.item, content: 'now implement it', expectedRevision: (await list(mcp!, w.other.id)).revision })
-        return 'ok'
-      })
-      await w.attach()
-      // The person keeps the thread in Plan, and queues a message in agent mode while a turn runs.
-      await w.d.orch.send({ content: 'hold', mode: 'plan' }, false, { threadId: w.other.id, clientRequestId: 'hold', awaitMode: 'ack' })
-      await waitFor(() => w.turnsOf(w.other.id).length === 1, 'the held turn')
-      ids.item = w.d.orch.enqueueForThread(w.other.id, { content: 'typed in agent mode', mode: 'agent' }, { source: 'gui' }).id
-      await w.d.orch.send(GO, false, { threadId: w.parent.id, clientRequestId: 'go' })
-      expect(verdict(seen.edit)).toBe('ok')
-      expect(w.queue(w.other.id)[0]).toMatchObject({ mode: 'plan', origin: { kind: 'agent', threadId: w.parent.id } })
+      expect(w.queue(w.other.id)).toEqual([expect.objectContaining({ content: 'tidy the cleanup', mode: 'build', images: [image], state: 'pending' })])
       release.resolve()
     })
 
@@ -1207,73 +1183,12 @@ describe('queue tools that change other threads\' queues and the caller\'s own (
     })
   })
 
-  describe('limits on what agents put in a thread\'s queue (the caps of thread_send)', () => {
-    it('a thread keeps three queued messages from each sending thread, whether they were sent or queued: the fourth is refused, and so is an edit that would make a person\'s message the fourth; a person\'s Stop clears them', async () => {
-      const release = deferred()
-      const seen: Response[] = []
-      const ids: Record<string, string> = {}
-      const w = world(async (input, mcp, _d, adapter) => {
-        if (input.prompt === 'hold') {
-          await adapter.hold(input, release.promise)
-          return 'held'
-        }
-        if (input.threadId !== w.parent.id || input.prompt !== GO) return 'ok'
-        for (let index = 0; index < 4; index += 1)
-          seen.push(await call(mcp!, 'queue_enqueue', { threadId: w.other.id, content: `note ${index}`, expectedRevision: (await list(mcp!, w.other.id)).revision }))
-        seen.push(await call(mcp!, 'queue_edit', { threadId: w.other.id, itemId: ids.typed, content: 'make this the fourth', expectedRevision: (await list(mcp!, w.other.id)).revision }))
-        return 'ok'
-      })
-      await w.attach()
-      await w.d.orch.send('hold', false, { threadId: w.other.id, clientRequestId: 'hold', awaitMode: 'ack' })
-      await waitFor(() => w.turnsOf(w.other.id).length === 1, 'the held turn')
-      ids.typed = w.typed(w.other.id, 'a note I typed').id
-      await w.d.orch.send(GO, false, { threadId: w.parent.id, clientRequestId: 'go' })
-      expect(seen.slice(0, 3).map(verdict)).toEqual(['ok', 'ok', 'ok'])
-      expect(refusal(seen[3])).toMatchObject({ code: 'mousse_conflict', details: { conflict: 'agent_queue_full_per_sender' } })
-      expect(refusal(seen[4])).toMatchObject({ code: 'mousse_conflict', details: { conflict: 'agent_queue_full_per_sender' } })
-      expect(w.queue(w.other.id).map((item) => item.origin?.kind)).toEqual([undefined, 'agent', 'agent', 'agent'])
-      expect(w.queue(w.other.id)[0].content).toBe('a note I typed')
-
-      // A person presses Stop: the running turn ends and the agents' queued messages go with it; theirs stays.
-      await w.d.orch.stopThread(w.other.id, 'user')
-      await waitFor(() => w.queue(w.other.id).every((item) => item.origin === undefined), 'the agent messages to be cleared')
-      expect(w.queue(w.other.id).map((item) => item.content)).toEqual(['a note I typed'])
-      release.resolve()
-    })
-
-    it(`a thread keeps ${AGENT_QUEUE_MAX_PER_THREAD} queued messages from all agents together: past it every sender is refused, a person is not`, async () => {
-      const release = deferred()
-      const w = world(async (input, _mcp, _d, adapter) => {
-        if (input.prompt === 'hold') await adapter.hold(input, release.promise)
-        return 'ok'
-      })
-      await w.attach()
-      await w.d.orch.send('hold', false, { threadId: w.other.id, clientRequestId: 'hold', awaitMode: 'ack' })
-      await waitFor(() => w.turnsOf(w.other.id).length === 1, 'the held turn')
-      const host = w.d.orch.mcpToolHost()
-      // Enough sending threads to reach the total with none of them past its own cap.
-      const senders = Array.from({ length: Math.ceil(AGENT_QUEUE_MAX_PER_THREAD / AGENT_QUEUE_MAX_PER_SENDER) + 1 }, (_, index) => {
-        const sender = w.thread(`Sender ${index}`)
-        return { kind: 'agent' as const, threadId: sender.id, runId: w.d.engine.store.createRun({ threadId: sender.id, source: 'gui' }).runId, toolCallId: 'mcp:t' }
-      })
-      const enqueue = (actor: (typeof senders)[number], key: string) => () => host.queueCommand!(w.other.id, { op: 'enqueue', content: key, mode: 'agent' }, { clientRequestId: key, actor })
-      let queued = 0
-      for (const [index, actor] of senders.entries())
-        for (let note = 0; note < AGENT_QUEUE_MAX_PER_SENDER && queued < AGENT_QUEUE_MAX_PER_THREAD; note += 1, queued += 1) enqueue(actor, `s${index}-n${note}`)()
-      expect(w.queue(w.other.id)).toHaveLength(AGENT_QUEUE_MAX_PER_THREAD)
-      // The last sender has room under its own cap, yet the thread is full; the first sender is past its own cap first.
-      expect(enqueue(senders.at(-1)!, 'one more')).toThrow(expect.objectContaining({ code: 'agent_queue_full' }))
-      expect(enqueue(senders[0], 'and another')).toThrow(expect.objectContaining({ code: 'agent_queue_full_per_sender' }))
-      // A person's message is never held to the agents' caps.
-      w.typed(w.other.id, 'a note I typed')
-      expect(w.queue(w.other.id)).toHaveLength(AGENT_QUEUE_MAX_PER_THREAD + 1)
-      release.resolve()
-    })
-
-    it('the chain of agent messages in a row has a limit that queueing and editing respect: a run that is the third hop cannot queue or edit another agent\'s message', async () => {
+  describe('limits on what agents put in a thread\'s queue (the chain budget of thread_send)', () => {
+    it('a chain at its budget cannot queue or edit a message on another thread (neither can wait for the person); under it, a message queued there counts', async () => {
       const w = world(async () => 'ok')
       await w.attach()
       const third = w.d.engine.store.createRun({ threadId: w.parent.id, source: 'mcp', outcome: { sentByAgent: true, agentHops: 3 } })
+      spendChain(w.d.engine, `chain:${third.runId}`, w.parent.id, w.other.id)
       const second = w.d.engine.store.createRun({ threadId: w.parent.id, source: 'mcp', outcome: { sentByAgent: true, agentHops: 2 } })
       const typed = w.typed(w.other.id, 'a note I typed')
       const host = w.d.orch.mcpToolHost()
@@ -1287,7 +1202,8 @@ describe('queue tools that change other threads\' queues and the caller\'s own (
       expect(w.queue(w.other.id).map((item) => item.content)).toEqual(['a note I typed'])
       // The second hop may: its message is the third, and it carries the count.
       const ok = host.queueCommand!(w.other.id, { op: 'enqueue', content: 'the third hop', mode: 'agent', expectedRevision: revision() }, options(second.runId, 'k3'))
-      expect(ok.item?.origin).toMatchObject({ kind: 'agent', hops: 3 })
+      expect(ok.item?.origin).toMatchObject({ kind: 'agent', hops: 3, chain: `chain:${second.runId}` })
+      expect(w.d.engine.chains.get(`chain:${second.runId}`)?.used).toBe(1)
     })
   })
 })

@@ -26,7 +26,8 @@ export function supervisedWaits(pending: readonly PendingUserQuestions[]): Set<s
 }
 
 /**
- * The threads that wait for the person (an answer or an approval, their own or a subagent's below them), newest
+ * The threads that wait for the person (an answer or an approval, their own or a subagent's below them; or an archive
+ * its agent asked for that was kept, `Thread.archiveKept`, which waits on their Stop and archive or Dismiss), newest
  * first. `hidden` holds threads another list shows (agent chats). A thread a bot keeps out of the sidebar is left out,
  * like its banners, unless the person chose to hear about bot threads (`notifyBotThreads`); its bot's chat lists it.
  * A thread whose own wait its bot answers (`supervised`) waits on no one, wherever it is listed; a subagent's
@@ -48,11 +49,11 @@ export function needsMeThreads(
   const byId = new Map(threads.map((thread) => [thread.id, thread]))
   return visibleThreads(threads)
     .filter((thread) =>
-      !thread.settledAt &&
+      !thread.archivedAt &&
       isThreadStarted(thread) &&
       !hidden.has(thread.id) &&
       (notifyBotThreads || !hiddenFromOwner(thread.id, (id) => byId.get(id))) &&
-      threadAttention(rolledUp[thread.id] ?? activity[thread.id]) === 'needs-me')
+      (Boolean(thread.archiveKept) || threadAttention(rolledUp[thread.id] ?? activity[thread.id]) === 'needs-me'))
     .sort(newestFirst)
 }
 

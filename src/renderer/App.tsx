@@ -19,7 +19,9 @@ import { useThreadsPeek } from './hooks/useThreadsPeek'
 import { ThreadSideCard } from './components/sideCard/ThreadSideCard'
 import { QuickActionEditorHost } from './components/QuickActionEditor'
 import { WorkspaceLoading } from './components/WorkspaceLoading'
+import type { GitSetup } from '../shared/gitSetup'
 import { WarmChat } from './components/WarmChat'
+import { ChatWallpaper } from './components/ChatWallpaper'
 import { showSavedView } from './lib/warmHandover'
 
 import { LinuxWindowResizeHandles } from './components/LinuxWindowResizeHandles'
@@ -28,11 +30,13 @@ import { CommandPalette } from './components/CommandPalette'
 import { NewProjectDialog } from './components/NewProjectDialog'
 import { SelectionReplyButton } from './components/SelectionReplyButton'
 import { ToastHost } from './components/ui/Toast'
+import { RemoteUpdateToast } from './components/updates/RemoteUpdateToast'
 import { PairLinkHost } from './components/netEngine/PairLinkHost'
 import { BugReportDialogHost } from './components/bugReports/BugReportDialog'
 import { useBugReportStore } from './stores/bugReportStore'
 import { ThreadRenameDialog } from './components/ThreadRenameDialog'
 import { showThreadToast, watchOpenedThreadToasts } from './lib/threadToasts'
+import { showLocalOnlyRefusal } from './lib/actionToast'
 import { watchDeletedShownThread } from './lib/leaveDeletedThread'
 
 import { openSurface } from './lib/surfaces'
@@ -41,7 +45,8 @@ import { mainAreaStyle, mainAreaWidthAtPointer, mainAreaWidthBounds } from './li
 import { selectThread } from './lib/threadActions'
 import { useShownBotThread } from './lib/botThread'
 import { isSessionClosing } from './lib/errorText'
-import { useAppStore, withNewerTimes, withThreadRow } from './stores/appStore'
+import { samePlainData, useAppStore, withNewerTimes, withThreadRow, type ThreadViewSnapshot } from './stores/appStore'
+import { watchThreadTranscripts } from './stores/threadTranscriptEvents'
 import { createMessageUpdateBatcher } from './stores/messageUpdateBatcher'
 import { applyStreamedUpdates, landMessage } from './stores/liveTextStore'
 import { useViewSwap } from './lib/motion'
@@ -54,10 +59,11 @@ import { isOlderThreadList, threadRowAction, type ThreadListVersion, type Thread
 import { useAppCommands } from './commands/useAppCommands'
 import { useBotsStore } from './stores/botsStore'
 // Rail pages, Chats and New bot load as their own chunks; see lib/lazySurfaces.
-import { AutomationsPage, BotThreadHeader, ChatWorkspace, NewBotDialogHost, SubscriptionUsagePage, preloadSplitSurfaces } from './lib/lazySurfaces'
+import { AutomationsPage, BotThreadHeader, ChatDialogsHost, ChatWorkspace, NewBotDialogHost, SubscriptionUsagePage, preloadSplitSurfaces } from './lib/lazySurfaces'
 import { useCommandShortcuts } from './commands/useCommandShortcuts'
 
 import './styles/app.css'
+import { errorText } from './lib/errorText'
 
 
 
@@ -123,6 +129,8 @@ export default function App() {
   // The sidebar and conversation are laid out: from the trusted binding, or earlier from the warm start.
   const workspaceShown = profileReady || warmShown
   const newBotOpen = useBotsStore((s) => s.newBotOpen)
+  const newChatOpen = useChatsStore((s) => s.newChatOpen)
+  const botDialogOpen = useBotsStore((s) => s.dialog !== null)
   // The Automations page's (hidden) shell is there from the profile binding; the page itself, and its first inbox
   // read, mount once the workspace has painted (or when it is opened first) and then stay mounted.
   const [automationsMounted, setAutomationsMounted] = useState(false)
@@ -137,9 +145,10 @@ export default function App() {
     if (profileReady) scheduleHighlighterWarmup()
   }, [profileReady])
   const sidebarMode = useAppStore((s) => s.sidebarMode)
-  const threadsSidebarView = useAppStore((s) => s.threadsSidebarView)
-  // The workspace beside the sidebar swaps with the sidebar's tabs (Projects/Threads or Chats): the new one shows
-  // at once and settles in, in step with the sidebar lists (sidebar-view-motion.css).
+  // Only whether the sidebar shows Chats: switching it between Projects and Threads redraws the sidebar, not the app.
+  const chatsListShown = useAppStore((s) => s.threadsSidebarView === 'chats')
+  // The workspace beside the sidebar swaps when a thread or a bot is opened from the other side (the sidebar's tabs
+  // alone never swap it): the new one shows at once and settles in (sidebar-view-motion.css).
   const sidebarAnimations = useAppStore((s) => s.sidebarAnimations)
   const shimmerAnimations = useAppStore((s) => s.shimmerAnimations)
   const { shown: workspaceMode, phase: workspaceSwap } = useViewSwap(sidebarMode, sidebarAnimations)
@@ -153,7 +162,7 @@ export default function App() {
     if (!profileReady) return
     useChatsStore.getState().activate(profileId)
     void useChatsStore.getState().refresh()
-    if (sidebarMode !== 'chats' && threadsSidebarView !== 'chats') return
+    if (sidebarMode !== 'chats' && !chatsListShown) return
     return followPushedList({
       refresh: () => { void useChatsStore.getState().refresh() },
       onChanged: (listener) => window.mousse.chats?.onChanged(listener) ?? (() => undefined),
@@ -161,7 +170,7 @@ export default function App() {
       window,
       document
     })
-  }, [profileId, profileReady, sidebarMode, threadsSidebarView])
+  }, [profileId, profileReady, sidebarMode, chatsListShown])
 
   const setMainAreaWidth = useAppStore((s) => s.setMainAreaWidth)
 
@@ -181,8 +190,9 @@ export default function App() {
 
   const mainAreaOpen = useAppStore((s) => s.mainAreaOpen)
   // The app panel stays laid out while it slides out (app.css: .main-area.is-closing).
-  const panelOpen = mainAreaOpen && layoutMode === 'projects'
-  const panelClosing = usePanelClosing(panelOpen) && layoutMode === 'projects'
+  const panelAvailable = layoutMode === 'projects' || (botThread !== null && mainView === 'subagent')
+  const panelOpen = mainAreaOpen && panelAvailable
+  const panelClosing = usePanelClosing(panelOpen) && panelAvailable
   const panelShown = panelOpen || panelClosing
 
   const setMainAreaOpen = useAppStore((s) => s.setMainAreaOpen)
@@ -206,7 +216,13 @@ export default function App() {
   const [resizing, setResizing] = useState<'main' | 'threads' | null>(null)
   const [bootstrapError, setBootstrapError] = useState<string | null>(null)
   const [bootstrapAttempt, setBootstrapAttempt] = useState(0)
+  const [gitSetup, setGitSetup] = useState<GitSetup>(null)
   const retryBootstrap = useCallback(() => setBootstrapAttempt((attempt) => attempt + 1), [])
+  const installGit = useCallback(() => {
+    void window.mousse.app.installGit().then((finished) => {
+      if (finished) retryBootstrap()
+    }).catch(() => retryBootstrap())
+  }, [retryBootstrap])
   // A rail page that replaces the workspace hides the sidebar, so the peek stands down for it.
   const threadsPeek = useThreadsPeek(!threadsSidebarOpen && !railPageOpen)
   const resizeRef = useRef<{
@@ -217,6 +233,22 @@ export default function App() {
   }>({ kind: null, pointerId: null, clientX: null, frame: null })
   const sidebarRef = useRef<HTMLElement>(null)
   const threadsPaneRef = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (profileReady) return
+    let live = true
+    let receivedUpdate = false
+    const unsubscribe = window.mousse.app.onGitSetupChanged((setup) => {
+      receivedUpdate = true
+      setGitSetup(setup)
+    })
+    void window.mousse.app.gitSetup().then((setup) => {
+      if (live && !receivedUpdate) setGitSetup(setup)
+    }).catch(() => {})
+    return () => {
+      live = false
+      unsubscribe()
+    }
+  }, [profileReady])
   useEffect(() => {
     if (profileReady) return
     let disposed = false
@@ -232,7 +264,7 @@ export default function App() {
         }
         useAppStore.getState().activateProfile(bound)
       }).catch((error: unknown) => {
-        if (!disposed && !isSessionClosing(error)) setBootstrapError(error instanceof Error ? error.message : String(error))
+        if (!disposed && !isSessionClosing(error)) setBootstrapError(errorText(error))
       })
     return () => { disposed = true }
   }, [profileReady, bootstrapAttempt])
@@ -263,7 +295,7 @@ export default function App() {
       if (isCurrentProfile()) apply(value)
     }
     let liveSettingsReceived = false
-    const applyAnimationSettings = (settings: Awaited<ReturnType<typeof window.mousse.settings.get>>) => {
+    const applyExperimentalSettings = (settings: Awaited<ReturnType<typeof window.mousse.settings.get>>) => {
       useAppStore.setState({
         sidebarAnimations: settings?.experimental?.sidebarAnimations !== false,
         newChatAnimations: settings?.experimental?.newChatAnimations !== false,
@@ -340,7 +372,7 @@ export default function App() {
 
     // The bound profile's shortcut overrides, bot-thread notifications and new-chat worktree default; later changes arrive through settings.onChanged below.
     window.mousse.settings.get().then(applyIfCurrent((settings) => {
-      if (!liveSettingsReceived) applyAnimationSettings(settings)
+      if (!liveSettingsReceived) applyExperimentalSettings(settings)
       setShortcuts(settings.shortcuts ?? {})
       useAppStore.getState().setNotifyBotThreads(settings.notifications?.botThreads === true)
       useAppStore.getState().setRunDefaults(normalizeRunSettings(settings.runs))
@@ -374,45 +406,78 @@ export default function App() {
       if (previous.usageOpen && !state.usageOpen) messageUpdates.flush()
     })
 
+    // A thread's view: from the select and catch-ups (`thread:view`), or the whole transcript of the thread being opened.
+    const showView = (view: ThreadViewSnapshot): void => {
+      const state = useAppStore.getState()
+      const opening = isCurrentProfile() && state.openingThreadId === view.threadId
+      if (!opening && !isSelectedThread(view.threadId)) return
+      messageUpdates.flush()
+      // The first transcript a thread shows paints in the next frame; later views (a catch-up, a reconnect) can wait
+      // behind input.
+      if (opening || state.transcriptPending) applyThreadView(view)
+      else startTransition(() => applyThreadView(view))
+      hydrationReceived = true
+      finishHydration()
+    }
+
     const unsubs = [
-      window.mousse.orchestrator.onThreadMessage(({ threadId, message }) => {
-        if (!isSelectedThread(threadId)) {
-          // A thread being opened keeps what arrives before its view; the view may be older (see openingThreadId).
-          if (isCurrentProfile()) useAppStore.getState().holdOpeningMessage(threadId, message)
-          return
-        }
-        // Held updates first, then a thought it follows hands its live text to the transcript, then the message (see liveTextStore).
-        landMessage(message, messageUpdates.flush)
-      }),
-      window.mousse.orchestrator.onThreadMessageUpdated(({ threadId, message }) => {
-        if (!isSelectedThread(threadId)) {
-          if (isCurrentProfile()) useAppStore.getState().holdOpeningMessage(threadId, message)
-          return
-        }
-        messageUpdates.push(threadId, message)
-      }),
-      // Non-selected or legacy full-sync path (select/resnapshot use thread:view instead).
-      window.mousse.orchestrator.onThreadMessages((snapshot) => {
-        if (!isCurrentProfile()) return
-        if (isSelectedThread(snapshot.threadId)) messageUpdates.flush()
-        // Restore events replace retired rows; hydration snapshots retain a live tail.
-        // The store checks selection/profile atomically, including a switch in flight.
-        startTransition(() => applyThreadMessages(snapshot, profileId))
-        if (isSelectedThread(snapshot.threadId)) {
-          hydrationReceived = true
-          finishHydration()
-        }
+      watchThreadTranscripts({
+        message: ({ threadId, message }) => {
+          if (!isSelectedThread(threadId)) {
+            // A thread being opened keeps what arrives before its view; the view may be older (see openingThreadId).
+            if (isCurrentProfile()) useAppStore.getState().holdOpeningMessage(threadId, message)
+            return
+          }
+          // Held updates first, then a thought it follows hands its live text to the transcript, then the message (see liveTextStore).
+          landMessage(message, messageUpdates.flush)
+        },
+        update: ({ threadId, message }) => {
+          if (!isSelectedThread(threadId)) {
+            if (isCurrentProfile()) useAppStore.getState().holdOpeningMessage(threadId, message)
+            return
+          }
+          messageUpdates.push(threadId, message)
+        },
+        // Non-selected or legacy full-sync path (select/resnapshot use thread:view instead).
+        snapshot: (snapshot) => {
+          if (!isCurrentProfile()) return
+          // The rows a turn changed land like single messages: never the transcript a thread being opened waits for.
+          if (snapshot.partial) {
+            if (!isSelectedThread(snapshot.threadId)) {
+              for (const message of snapshot.messages) useAppStore.getState().holdOpeningMessage(snapshot.threadId, message)
+              return
+            }
+            messageUpdates.flush()
+            startTransition(() => applyThreadMessages(snapshot, profileId))
+            return
+          }
+          // The whole transcript of the thread being opened (a thread of another computer sends it as soon as its stream
+          // has it) shows that thread now; its agents and tasks come with the rest of its view.
+          if (snapshot.replace && useAppStore.getState().openingThreadId === snapshot.threadId) {
+            // It replaces what the window kept of the thread first, as for any thread not shown, so a row it no longer
+            // has (an undo elsewhere, a reconnect) is not shown again from that copy.
+            applyThreadMessages(snapshot, profileId)
+            showView({ threadId: snapshot.threadId, messages: snapshot.messages, ...(snapshot.earlier ? { earlier: snapshot.earlier } : {}) })
+            return
+          }
+          const selected = isSelectedThread(snapshot.threadId)
+          if (selected) messageUpdates.flush()
+          // Restore events replace retired rows; hydration snapshots retain a live tail.
+          // The store checks selection/profile atomically, including a switch in flight.
+          startTransition(() => applyThreadMessages(snapshot, profileId))
+          if (selected) {
+            hydrationReceived = true
+            finishHydration()
+          }
+        },
       }),
       // Combined select/resnapshot payload: one store update for messages + agents + tasks.
-      window.mousse.threads.onView((view) => {
-        const state = useAppStore.getState()
-        const opening = isCurrentProfile() && state.openingThreadId === view.threadId
-        if (!opening && !isSelectedThread(view.threadId)) return
-        messageUpdates.flush()
-        // The first transcript a thread shows paints in the next frame; later views (a catch-up, a reconnect) can wait
-        // behind input.
-        if (opening || state.transcriptPending) applyThreadView(view)
-        else startTransition(() => applyThreadView(view))
+      window.mousse.threads.onView(showView),
+      // The thread the window opened on is on a computer that cannot be reached: the window opens, and the thread says
+      // it could not be read, with Retry.
+      window.mousse.threads.onViewFailed(({ threadId, reason, kind }) => {
+        if (!isCurrentProfile() || !isSelectedThread(threadId)) return
+        useAppStore.getState().failLoadedTranscript(threadId, reason, kind)
         hydrationReceived = true
         finishHydration()
       }),
@@ -433,7 +498,7 @@ export default function App() {
       // Keep the default provider current; subagent rows of threads on the default draw its logo.
       window.mousse.settings.onChanged(applyIfCurrent((settings) => {
         liveSettingsReceived = true
-        applyAnimationSettings(settings)
+        applyExperimentalSettings(settings)
         const info = useAppStore.getState().appInfo
         const llmProvider = settings?.provider?.llmProvider ?? ''
         if (info && info.llmProvider !== llmProvider) setAppInfo({ ...info, llmProvider })
@@ -444,8 +509,20 @@ export default function App() {
         applyPlusLegacy(settings)
       })),
       // A turn that ends shows with its last text, never a frame before it.
-      window.mousse.turn.onTurnState(applyIfCurrent(messageUpdates.flushBefore(setTurnState))),
-      window.mousse.turn.onTurnSnapshot(applyIfCurrent(messageUpdates.flushBefore(setTurnSnapshot))),
+      // Only flush held transcript frames when the selected thread's own turn state changes;
+      // background subagent turn updates must not break per-frame batching of the active chat.
+      window.mousse.turn.onTurnState(applyIfCurrent((state) => {
+        if (isSelectedThread(state.threadId)) messageUpdates.flush()
+        setTurnState(state)
+      })),
+      window.mousse.turn.onTurnSnapshot(applyIfCurrent((snapshot) => {
+        const current = useAppStore.getState()
+        const active = current.activeThreadId
+        if (active && Object.prototype.hasOwnProperty.call(snapshot, active) && !samePlainData(current.turnStates[active], snapshot[active])) {
+          messageUpdates.flush()
+        }
+        setTurnSnapshot(snapshot)
+      })),
       window.mousse.app.onNavigateMainView((view) => {
         if (view === 'terminal' || view === 'browser' || view === 'files' || view === 'git' || view === 'pullRequest') {
           openSurface(view)
@@ -458,6 +535,8 @@ export default function App() {
       window.mousse.app.onOpenThread(applyIfCurrent((threadId: string) => void selectThread(threadId))),
       // A thread the person is not looking at finished, needs them, or stopped.
       window.mousse.app.onThreadToast(applyIfCurrent(showThreadToast)),
+      // A call of this window that named a thread of another computer reached something that happens only there.
+      window.mousse.app.onLocalOnlyRefusal(applyIfCurrent(showLocalOnlyRefusal)),
       watchOpenedThreadToasts(),
       // The shown thread deleted anywhere (here, another window, the CLI, its expiry, its parent's delete): leave it.
       watchDeletedShownThread()
@@ -470,7 +549,7 @@ export default function App() {
       finishHydration()
     }).catch((error: unknown) => {
       // A window whose service connection is closing quits or reloads next; it shows nothing.
-      if (isCurrentProfile() && !isSessionClosing(error)) setBootstrapError(error instanceof Error ? error.message : String(error))
+      if (isCurrentProfile() && !isSessionClosing(error)) setBootstrapError(errorText(error))
     })
 
     const stopFollowingThreads = followPushedList({
@@ -619,12 +698,15 @@ export default function App() {
           ? <Suspense fallback={<div className="automations-page" hidden={!automationsOpen} />}><AutomationsPage /></Suspense>
           : <div className="automations-page" hidden={!automationsOpen} />)}
         {profileReady && usageOpen && <div className="usage-rail-page">
+          <ChatWallpaper on="page" />
           <Suspense fallback={null}><SubscriptionUsagePage key={profileId} onClose={() => setUsageOpen(false)} /></Suspense>
         </div>}
         <div className="app-workspace" data-workspace-swap={workspaceSwap ?? undefined} data-inbox-thread={inboxThread || undefined} style={{ display: railPageOpen && !inboxThread ? 'none' : 'flex', flex: 1, minWidth: 0, minHeight: 0 }}>
         {!workspaceShown && <WorkspaceLoading
           error={bootstrapError}
           onRetry={retryBootstrap}
+          gitSetup={gitSetup}
+          onInstallGit={installGit}
           sidebarWidth={threadsSidebarOpen ? threadsSidebarWidth : undefined}
         />}
 
@@ -676,14 +758,15 @@ export default function App() {
 
         <aside
           ref={sidebarRef}
-          className={`sidebar${!(mainAreaOpen || panelClosing) || botThread ? ' sidebar-full' : ''}`}
+          className={`sidebar${!panelShown ? ' sidebar-full' : ''}${panelClosing ? ' sidebar-panel-closing' : ''}`}
           style={layoutMode === 'chats' && !botThread ? { display: 'none' } : undefined}
         >
           {inboxThread && <RunStrip />}
           {botThread && profileReady && <Suspense fallback={null}><BotThreadHeader botId={botThread.botId} threadId={botThread.threadId} /></Suspense>}
           <KeepMounted active={!usageOpen} className="keep-mounted-pane">
           {workspaceReady ? <OrchestratorChat key={profileId} />
-            : warmShown ? <WarmChat error={bootstrapError} onRetry={retryBootstrap} />
+            : gitSetup ? <WorkspaceLoading conversationOnly gitSetup={gitSetup} onInstallGit={installGit} onRetry={retryBootstrap} />
+              : warmShown ? <WarmChat error={bootstrapError} onRetry={retryBootstrap} />
               : <WorkspaceLoading conversationOnly error={bootstrapError} onRetry={retryBootstrap} />}
 
           </KeepMounted>
@@ -736,10 +819,13 @@ export default function App() {
       <ThreadRenameDialog />
       {/* New bot opens from the Chats sidebar, which can show while the pane is on Projects (after a restart). */}
       {profileReady && newBotOpen && <Suspense fallback={null}><NewBotDialogHost /></Suspense>}
+      {/* New chat or group and a bot's dialogs open from the Chats sidebar too, which can show beside a thread. */}
+      {profileReady && (newChatOpen || botDialogOpen) && <Suspense fallback={null}><ChatDialogsHost /></Suspense>}
 
       {/* A `mousse://pair` link that opened Mousse: the profile that joins, then Enter link. */}
       {profileReady && <PairLinkHost />}
       <ToastHost />
+      <RemoteUpdateToast />
       <BugReportDialogHost />
 
     </div>

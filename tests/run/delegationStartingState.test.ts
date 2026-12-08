@@ -88,12 +88,14 @@ describe('delegated child starting state before turn execution', () => {
     expect(orch.getTurnState(accepted.childThreadId)).toMatchObject({
       threadId: accepted.childThreadId,
       turnId: accepted.childRunId,
-      phase: 'queued'
+      phase: 'queued',
+      opensTurn: true
     })
     expect(emitted).toContainEqual(expect.objectContaining({
       threadId: accepted.childThreadId,
       turnId: accepted.childRunId,
-      phase: 'queued'
+      phase: 'queued',
+      opensTurn: true
     }))
 
     // Cancelling the queued run before execution clears the turn state back to idle.

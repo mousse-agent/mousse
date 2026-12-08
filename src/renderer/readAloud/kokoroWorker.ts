@@ -1,5 +1,6 @@
 import type { KokoroTtsModel } from '../../shared/readAloud'
 import { runLocalTtsWorker, type TtsSynthesizer } from './localTtsWorker'
+import { KOKORO_MAX_MODEL_SPEED, splitSpeed, stretchSpeech } from './timeStretch'
 
 type KokoroModule = typeof import('kokoro-js')
 type KokoroVoice = NonNullable<Parameters<Awaited<ReturnType<KokoroModule['KokoroTTS']['from_pretrained']>>['generate']>[1]>['voice']
@@ -17,8 +18,9 @@ runLocalTtsWorker<KokoroTtsModel>({
     const tts = await KokoroTTS.from_pretrained(model.repo, { dtype: model.dtype, device: 'wasm' })
     return {
       synthesize: async (text, voice, speed) => {
-        const audio = await tts.generate(text, { voice: voice as KokoroVoice, speed })
-        return { samples: audio.audio, sampleRate: audio.sampling_rate }
+        const pace = splitSpeed(speed, KOKORO_MAX_MODEL_SPEED)
+        const audio = await tts.generate(text, { voice: voice as KokoroVoice, speed: pace.model })
+        return { samples: stretchSpeech(audio.audio, audio.sampling_rate, pace.stretch), sampleRate: audio.sampling_rate }
       }
     }
   }

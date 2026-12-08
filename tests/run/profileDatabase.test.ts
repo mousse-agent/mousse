@@ -45,8 +45,11 @@ describe('ProfileDatabase', () => {
   it('opens <profileHome>/run/run.db with owner-only permissions and migrates idempotently', () => {
     const database = open()
     expect(database.path).toBe(join(database.directory, 'run.db'))
-    expect(statSync(database.directory).mode & 0o777).toBe(0o700)
-    expect(statSync(database.path).mode & 0o777).toBe(0o600)
+    // Windows keeps no POSIX modes (chmod there sets only read-only), so only POSIX checks them.
+    if (process.platform !== 'win32') {
+      expect(statSync(database.directory).mode & 0o777).toBe(0o700)
+      expect(statSync(database.path).mode & 0o777).toBe(0o600)
+    }
     database.migrate(RUN_MIGRATIONS)
     database.migrate(RUN_MIGRATIONS)
     expect(database.userVersion()).toBe(RUN_MIGRATIONS.at(-1)!.version)
@@ -607,7 +610,8 @@ describe('ProfileDatabase', () => {
     profileHome = mkdtempSync(join(tmpdir(), 'mousse-run-db-'))
     const elsewhere = join(profileHome, 'elsewhere')
     mkdirSync(elsewhere)
-    symlinkSync(elsewhere, join(profileHome, 'run'))
+    // A junction on Windows: any process can make one there, while a symlink needs Developer Mode.
+    symlinkSync(elsewhere, join(profileHome, 'run'), process.platform === 'win32' ? 'junction' : 'dir')
     expect(codeOf(() => new ProfileDatabase({ profileHome: profileHome! }))).toBe('bad_request')
   })
 })

@@ -1,8 +1,13 @@
+import type { PictureInfo } from '../../pictureInfo'
 import type { AppletReference } from '../../applets'
 import type { BotLook } from './look'
 import type { BotChatQuestion } from './questions'
 import type { BotChatCard } from './cards'
 import type { BotDeviceAccessMode } from './deviceAccess'
+import type { ComputerFailureKind } from '../../bridge/computerErrors'
+import type { BotLane, BuiltInBot } from './definition'
+import type { BotFileAsk } from './fileAccess'
+import type { BotServerAsk } from './localServers'
 
 export type { BotChatQuestion } from './questions'
 export type { BotChatCard } from './cards'
@@ -20,6 +25,8 @@ export type BotState = 'idle' | 'working' | 'needs_you' | 'stuck' | 'paused'
 export interface BotError {
   /** "Gmail sign-in expired" / "Paused until 14:00 (your Claude usage limit)". */
   text: string
+  /** The lane that produced an error row. Older services omit this. */
+  lane?: BotLane
   /** `pick_model` opens About → Runs on (#673: a picked model that can't run). */
   action?: { kind: 'sign_in' | 'open_providers' | 'resume' | 'retry' | 'pick_model'; label: string; instanceId?: string }
 }
@@ -72,6 +79,24 @@ export interface BotAskCard {
   details?: { summary: string; items: string[]; more?: string }
   /** An MCP ask whose server has not listed its tools yet: Allow is off until they are filled in (Not now works). */
   loading?: true
+  /**
+   * One destructive command's ask: the card offers Allow once (`allow_once`: this command, now) beside Allow, which gives
+   * Full commands. `allowedOnce`: it was answered with Allow once.
+   */
+  once?: true
+  allowedOnce?: true
+  /**
+   * A folder ask (`{files: {folder, access}}`): the folder and access the bot asked for, and why. Its card answers Read
+   * only, Read and write (`bots.fileAccess.set` with the ask's id, widened to the drive or the whole computer if the owner
+   * picks) or Don't allow (`not_now`); a plain Allow is refused. Absent from other asks and from older services.
+   */
+  files?: BotFileAsk & { reason?: string }
+  /**
+   * A server ask (`{server: {port, hostPort}}`): the port its server listens on in its sandbox, the port it asked for
+   * here, and why. Its card answers Open in browser, Open on port N (`bots.sandbox.forward` with the ask's id) or Don't
+   * allow (`not_now`); a plain Allow is refused. Absent from other asks and from older services.
+   */
+  server?: BotServerAsk & { reason?: string }
 }
 
 export type BotMessageKind = 'text' | 'run_report' | 'notice' | 'error'
@@ -97,8 +122,15 @@ export interface BotActionCard {
   forgotten?: true
 }
 
+/** The agent thread whose words the chat is showing. */
+export interface BotThreadSender {
+  threadId: string
+  title?: string
+}
+
 /** One row of a bot's chat (`bot_messages`). */
 export interface BotChatMessage {
+  fromThread?: BotThreadSender
   action?: BotActionCard
   /** Only an expired held call of a schedule; adjacent ones fold in chat, rows remain stored. */
   expiredActionSchedule?: string
@@ -115,6 +147,8 @@ export interface BotChatMessage {
   systemLine?: true
   /** A service line's details, shown on hover. */
   systemTitle?: string
+  /** A line for secrets the owner shared with `/secform`: the chat shows the form's chip (`secrets.shares.list`). */
+  secretShare?: { shareId: string }
   /** Markdown. */
   text: string
   chips: BotChip[]
@@ -122,18 +156,35 @@ export interface BotChatMessage {
   error?: BotError
   activationId?: string
   /** Files: the owner's attachments, and pictures a tool handed the bot (kept in its files folder). */
-  /** `previewUrl`: the composer's picture of an image still being sent (this window only; never stored or sent). */
-  attachments?: Array<{ name: string; path: string; previewUrl?: string }>
+  /**
+   * `previewUrl`: the composer's picture of an image still being sent (this window only; never stored or sent).
+   * `remote`: a file of a bot of another computer, by its place in that bot's files folder; `path` is then its copy on
+   * this computer, empty until read (this window only, `stores/remoteBotFiles.ts`).
+   */
+  attachments?: Array<{ name: string; path: string; previewUrl?: string; remote?: string }>
+  /**
+   * The pictures the message shows, as the bot's computer read them (`PictureInfo`): an image file by its path there
+   * (another device: by its place in the bot's files folder, as `attachments[].remote` names it), a picture from the web
+   * by its address (`webImageAddress`). A window sizes each picture's box from it before the bytes come. Absent from
+   * older services, and for a picture not read yet.
+   */
+  pictures?: Record<string, PictureInfo>
   /** Applets the reply shows under its words, as a thread's reply does (`publish_applet`). Absent from older services. */
   applets?: BotChatApplet[]
   /** The message this one answers, as a short quote: a bot's reply to the owner's message, or the owner's reply to the bot's. */
   replyTo?: BotChatQuote
+  /**
+   * The work a bot message answers when a turn other than that work posted it: work started from a saved ask hands its
+   * result to a chat turn of its own, which writes the reply. The chat's live bubble for that work becomes this message.
+   * Absent otherwise, and from older services.
+   */
+  forWork?: string
   /** The owner's message: the request id it was sent with, which matches it to the bubble shown while it was on its way. */
   clientRequestId?: string
   /** A bot's message: the owner's reaction on it, an emoji (`bots.chat.react`). */
   reaction?: string
   /**
-   * A bot's question to tap an answer to (`ask_owner`, `bots.questions.answer`); on the owner's message that answered
+   * A bot's question to tap an answer to (`question_ask`, `bots.questions.answer`); on the owner's message that answered
    * one, its id alone. Absent from older services.
    */
   question?: BotChatQuestion
@@ -154,10 +205,11 @@ export interface BotChatMessage {
 
 /**
  * An applet a bot made: the bot's thread it was published in (the app reads and runs it from there, in the same sandbox
- * as a thread's) and its reference.
+ * as a thread's) and its reference. A bot of another computer's applet has no thread here: the app opens it through
+ * that bot (`bots.remote.applet`), by the message that shows it.
  */
 export interface BotChatApplet {
-  threadId: string
+  threadId?: string
   reference: AppletReference
 }
 
@@ -184,9 +236,15 @@ export interface BotChatQuote {
 export interface BotSummary {
   id: string
   name: string
+  builtIn?: BuiltInBot
   description: string
   /** The owner edited the description (its prompt) in About: Reset to default can put the earlier one back. */
   promptEdited?: true
+  /**
+   * The owner edited Mousse's own text for it (About → System instructions); `behind`: Mousse's text changed in a later
+   * build than the one the edit was made from.
+   */
+  systemEdited?: true | 'behind'
   look: BotLook
   state: BotState
   /** A shown open ask or question needs an answer; absent while paused, independent of errors. */
@@ -208,8 +266,12 @@ export interface BotSummary {
    * how the app shows "Started by <name>". Absent from older services.
    */
   homeThreadId?: string
-  /** The chat turn that runs now (its status line and Stop); absent while the chat is free. `offline`: it waits for the internet. */
-  chat?: { activationId: string; offline?: true }
+  /** Messages to other bots or wakes past the limit between bots, waiting for the owner's Continue or Stop (issue #1443). */
+  chainHold?: BotChainHoldView
+  /** The turn shown in the chat. `fromBot` runs on the notices thread, named once it starts. */
+  chat?: { activationId: string; offline?: true; fromBot?: true; threadId?: string }
+  /** A bot-message turn running beside the owner's reply. Its text stays ready until the chat can show it. */
+  botMessageChat?: { activationId: string; threadId: string }
   /** Work that runs or waits beside the chat (docs/plans/bot-always-free.md), oldest first. */
   work?: BotWorkItem[]
   /**
@@ -222,25 +284,42 @@ export interface BotSummary {
   /** Background commands it runs now (`watch_start`), oldest first: the chat's Background work, each with Stop. Absent from older services and while none runs. */
   watchers?: BotWatcherItem[]
   /**
-   * Its checklist (`create_task`, `update_task`): the tasks of its chat's thread, then of the threads its work runs in now,
-   * oldest first and at most `BOT_TASKS_SHOWN`. Absent from older services and while it keeps none.
+   * Its checklist from its open items (`asks_save`, `item_save`), oldest first and at most `BOT_TASKS_SHOWN`. Absent
+   * from older services and while it keeps no open item.
    */
   tasks?: BotTaskItem[]
   /**
-   * Which devices reach it (About's Devices), on its own computer's window only: anything but `all` shows a lock in the
-   * Bots list. Absent from older services and from what other devices get.
+   * Which devices reach it (About's Devices), on its own computer's window only: this computer alone, or other devices
+   * too, when the bot's menu offers Make private. Absent from older services and from what other devices get.
    */
   reach?: BotDeviceAccessMode
+  /**
+   * Its face picture (`face.png` in its files folder): `key` is what the saved one was drawn from, absent when none is
+   * saved. The app draws and saves it (`bots.facePicture.save`) when the key it would draw differs. Absent from older
+   * services, which save none.
+   */
+  facePicture?: { key?: string }
+  /**
+   * The computer it lives on, when that is another of the owner's computers: the viewing computer adds it to the bots
+   * it lists from there (`bots.remote.list`), whose ids are qualified (`<node>:<botId>`). `offline`: that computer
+   * can't be reached now, and the row and chat are its last copy. `level`: `full` where that computer lets this one set
+   * its bots up (About, the menu's setup items), absent where it lets this one only use them. `levelProblem`: that level
+   * could not be read from that computer, and why (`unknown` when the error names no problem a window tells apart);
+   * setup stays greyed and says so. Absent for this computer's own bots.
+   */
+  lives?: { node: string; name: string; level?: 'full'; offline?: true; levelProblem?: ComputerFailureKind | 'unknown' }
 }
 
 /** How many of a bot's tasks its summary carries. */
 export const BOT_TASKS_SHOWN = 50
 
-/** One line of a bot's checklist: its words, how far it is, and the bot's last short note on it. */
+/** One line of a bot's checklist: its words, how far it is, optional item stage, and the bot's last short note on it. */
 export interface BotTaskItem {
   id: string
   text: string
   status: import('../../types').TaskStatus
+  /** The open-item stage (`todo`, `investigating`, `building`, `in_dev`, `approved`, `waiting`, `done`, `dropped`). Absent from older services. */
+  stage?: import('./items').BotItemState
   /** The bot's latest short progress or failure note. */
   note?: string
 }
@@ -283,6 +362,23 @@ export interface BotLaunchedThread {
   updatedAt: string
   /** Kept out of the owner's sidebar (`Thread.hidden`): this list is where the owner finds it, and shows it again. */
   hidden?: true
+  /**
+   * The name of the computer it runs on when that is not the bot's own (`threadId` is qualified), as the bot's computer
+   * calls it: a device that can't reach that computer says where it is. Absent from older services.
+   */
+  computer?: string
+  /**
+   * What every computer knows that computer by (its helper identity on the new networking), while `threadId` names it by
+   * the bot's computer's own id for it, which only that computer uses: another device names the thread by this
+   * (`qualifyBotResult`). Absent for a computer paired on the first networking, whose node id is the same everywhere.
+   */
+  computerKey?: string
+  /**
+   * Set by the router of a computer that reads the bot from another one: the thread is on a computer it can't name (its
+   * `computerKey` matches none of its own), so `threadId` keeps the bot's computer's id for it. It is shown, never
+   * opened, read or answered from here.
+   */
+  unreached?: true
 }
 
 /**
@@ -333,6 +429,12 @@ export interface BotWorkItem {
   /** A scheduled run rather than work the chat started. */
   scheduled?: true
   /**
+   * Work a chat turn of the owner's started (their message, or an answer they tapped): its report is the bot's answer to
+   * them, so the chat shows a live bubble for it until the report posts. Absent for work a wake-up, a thread's notice or
+   * another bot's message started, and from older services.
+   */
+  forOwner?: true
+  /**
    * The model the owner asked for this work alone, when it is not the bot's usual one: `name` on the line ("Opus 5.5"),
    * `detail` on hover ("Opus 5.5 on Claude Code, high reasoning, for this work only").
    */
@@ -354,6 +456,8 @@ export interface BotPermissionItem {
   needsFullAccess?: true
   /** Every bot has it by default (MCP and each server, skills, automation tools): it can be switched off, not removed. */
   builtIn?: true
+  /** "Allow everything" is on and gives it: it can be switched off, not removed. Absent from older services. */
+  fromFullTrust?: true
   /** The id of the row it belongs under (one MCP server under MCP): shown inset below it. */
   under?: string
   id: string
@@ -405,9 +509,22 @@ export interface BotReminderItem {
 }
 
 /** About this bot. */
+/** What a bot holds for its owner (`BotSummary.chainHold`): its batch, how many steps, and to which bots. */
+export interface BotChainHoldView {
+  /** The batch an answer names: the oldest held step (`bots.chainHold.answer`). */
+  holdId: string
+  held: number
+  /** The bots its held messages are for, by name. */
+  to: string[]
+  /** Held wake-ups. */
+  wakes: number
+}
+
 export interface BotDetail {
   summary: BotSummary
   permissions: BotPermissionItem[]
+  /** "Allow everything" is on (`BotManifest.fullTrust`). Absent from older services, which have no such switch. */
+  fullTrust?: boolean
   runs: BotRunItem[]
   /** Waiting reminders, soonest first; absent from older services. */
   reminders?: BotReminderItem[]

@@ -9,6 +9,7 @@ import { join } from 'node:path'
 import { methods, PROTOCOL_VERSION, RequestError, type AgentApp } from '@agentclientprotocol/sdk'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AcpSessions, readAcpPromptUsage, type AcpTurnUsage, type SavedAcpSession } from '../../src/mms/harness/acp/session'
+import { mergeModelOptions, modelOptions } from '../../src/mms/harness/acp/models'
 import { NO_QUIRKS } from '../../src/mms/harness/acp/quirks'
 import { interruptWithDeadline } from '../../src/mms/harness/supervise'
 import { UserQuestionService } from '../../src/mms/orchestrator/UserQuestionService'
@@ -16,10 +17,13 @@ import { inProcessAgent } from '../../src/mms/run/testkit/acpAgent'
 import type { LlmModelOption } from '../../src/shared/settings'
 import type { HarnessCaps } from '../../src/shared/harness/types'
 import type { AdapterHost, TurnInput, TurnSink } from '../../src/mms/harness/adapter'
+import type { ContinuationInfo, ProviderTaskEnd } from '../../src/mms/harness/driver'
+import type { ProviderBackgroundTask } from '../../src/shared/backgroundWork'
 import { AcpAdapter } from '../../src/mms/harness/drivers/acp/adapter'
+import { BACKGROUND_SUMMARY } from '../../src/shared/agentActivity'
 import { GENERIC_ACP_CAPS } from '../../src/mms/harness/acp/presets/generic'
-import { GROK_CAPS } from '../../src/mms/harness/acp/presets/grok'
 import { holdControl } from '../support/steerHoldControl'
+import { transcriptSink } from '../support/transcriptSink'
 
 const sessionsUnderTest: AcpSessions[] = []
 const tempDirs: string[] = []
@@ -92,7 +96,7 @@ function scriptedAgent(script: AgentScript) {
   return { ...agentApp, calls, cancels }
 }
 
-function core(connect: ReturnType<typeof scriptedAgent>['connect'], options: { closeSessions?: boolean; cancelDeadlineMs?: number; promptSilenceMs?: number; clientFs?: boolean } = {}) {
+function core(connect: ReturnType<typeof scriptedAgent>['connect'], options: { closeSessions?: boolean; cancelDeadlineMs?: number; promptSilenceMs?: number; clientFs?: boolean; formElicitation?: boolean; backgroundWork?: boolean; continuationSettleMs?: number; continuationQuietMs?: number; wakeGraceMs?: number; idleCloseMs?: number; delegateIdleCloseMs?: number; maxIdleSessions?: number } = {}) {
   const saved = new Map<string, SavedAcpSession>()
   let models: LlmModelOption[] = []
   const questions = new UserQuestionService()
@@ -101,10 +105,17 @@ function core(connect: ReturnType<typeof scriptedAgent>['connect'], options: { c
     defaultInstanceId: 'acp:fake',
     questions,
     connect,
-    quirks: { ...NO_QUIRKS, ...(options.clientFs ? { clientFs: true } : {}) },
+    quirks: { ...NO_QUIRKS, ...(options.clientFs ? { clientFs: true } : {}), ...(options.backgroundWork ? { backgroundWork: true } : {}) },
+    ...(options.formElicitation ? { formElicitation: true } : {}),
     ...(options.closeSessions ? { closeSessions: true } : {}),
     ...(options.cancelDeadlineMs !== undefined ? { cancelDeadlineMs: options.cancelDeadlineMs } : {}),
     ...(options.promptSilenceMs !== undefined ? { promptSilenceMs: options.promptSilenceMs } : {}),
+    ...(options.continuationSettleMs !== undefined ? { continuationSettleMs: options.continuationSettleMs } : {}),
+    ...(options.continuationQuietMs !== undefined ? { continuationQuietMs: options.continuationQuietMs } : {}),
+    ...(options.wakeGraceMs !== undefined ? { wakeGraceMs: options.wakeGraceMs } : {}),
+    ...(options.idleCloseMs !== undefined ? { idleCloseMs: options.idleCloseMs } : {}),
+    ...(options.delegateIdleCloseMs !== undefined ? { delegateIdleCloseMs: options.delegateIdleCloseMs } : {}),
+    ...(options.maxIdleSessions !== undefined ? { maxIdleSessions: options.maxIdleSessions } : {}),
     store: {
       saved: (threadId) => saved.get(threadId),
       setSaved: (threadId, value) => (value ? saved.set(threadId, value) : saved.delete(threadId)),
@@ -322,7 +333,8 @@ describe('ACP sessions', () => {
       await expect(chat(sessions)).rejects.toMatchObject({ code: 'provider_api_error', message: '429 · Resource has been exhausted (e.g. check quota).' })
       const signIn = scriptedAgent({ prompt: async () => { throw RequestError.authRequired() } })
       const second = core(signIn.connect)
-      await expect(chat(second.sessions)).rejects.not.toMatchObject({ code: 'provider_api_error' })
+      // Its own words with its code, never the generic "Something went wrong … Reference" a plain Error becomes.
+      await expect(chat(second.sessions)).rejects.toMatchObject({ code: 'signed_out', message: 'Sign in first' })
     })
 
     it('cancelled, when nobody asked for a cancel, ends the turn as interrupted, not as a reply', async () => {
@@ -405,7 +417,7 @@ describe('ACP sessions', () => {
       expect(await sessions.chat({ threadId: 't', cwd: process.cwd(), model: 'default', prompt: 'ask me', onText: vi.fn(), prompter })).toBe('allowed')
     })
 
-    it('does not count the time one of Mousse’s own tools waits for the user (ask_user, plans, approvals), then counts again once it is answered', async () => {
+    it('does not count the time one of Mousse’s own tools waits for the user (question_ask, plans, approvals), then counts again once it is answered', async () => {
       let release: (() => void) | undefined
       const agent = scriptedAgent({
         prompt: async () => {
@@ -418,7 +430,7 @@ describe('ACP sessions', () => {
       const turn = sessions.chat({ threadId: 't', cwd: process.cwd(), model: 'default', prompt: 'plan it', onText: vi.fn() })
       const outcome = turn.then(() => 'finished', (error: { code?: string }) => error.code)
       await vi.waitFor(() => expect(release).toBeDefined())
-      // The same call the Mousse MCP server makes for `ask_user`: through the thread's questions, not the ACP connection.
+      // The same call the Mousse MCP server makes for `question_ask`: through the thread's questions, not the ACP connection.
       const asked = questions.requestAnswers([{ id: 'q', prompt: 'Which?', options: [{ id: 'a', label: 'A' }] }], 't', { timeoutMs: 5_000 })
       await new Promise((resolve) => setTimeout(resolve, 400))
       expect(agent.connections[0].killed).toBe(false)
@@ -836,98 +848,11 @@ describe('ACP sessions', () => {
       order(turn.events(), 'tool:complete:call-1', 'awaiting:tool-1:true', `drain:${STEER}`, `accepted:${STEER}@drain-1`)
     })
 
-    it('Grok, with its measured window: an agent\'s steer goes in about 100 ms after the tool\'s result when the agent shows nothing', async () => {
-      const toolStarted = gate()
-      const finishTool = gate()
-      const agent = scriptedAgent({
-        prompt: async (text, ctx) => {
-          if (text !== 'work') {
-            await ctx.notify(`then ${text}`)
-            return 'end_turn'
-          }
-          await ctx.update(toolCall('call-1'))
-          toolStarted.open()
-          await finishTool.opened
-          await ctx.update(toolDone('call-1'))
-          await ctx.cancelled
-          return 'cancelled'
-        }
-      })
-      const turn = holdTurn(agent, GROK_CAPS)
-      await toolStarted.opened
-      turn.hold.steer(STEER, { person: false })
-      await vi.waitFor(() => expect(turn.hold.held()).toBe(true))
-      finishTool.open()
-      await turn.result
-      expect(agent.cancels).toEqual(['native-1'])
-      expect(turn.hold.at('drain')! - turn.hold.at('tool', 'complete:call-1')!).toBeGreaterThanOrEqual(100 - 10)
-      expect(turn.events().filter((event) => event.startsWith('accepted:'))).toEqual([`accepted:${STEER}@drain-1`])
-    })
-
-    it('Grok\'s subagent call is never waited on: a steer while only the subagent runs cuts', async () => {
-      const subagentStarted = gate()
-      const agent = scriptedAgent({
-        prompt: async (text, ctx) => {
-          if (text !== 'work') {
-            await ctx.notify(`then ${text}`)
-            return 'end_turn'
-          }
-          await ctx.update({ sessionUpdate: 'tool_call', toolCallId: 'sub-1', title: 'research', name: 'start_subagent', status: 'in_progress' })
-          subagentStarted.open()
-          await ctx.cancelled
-          return 'cancelled'
-        }
-      })
-      const turn = holdTurn(agent, GROK_CAPS)
-      await subagentStarted.opened
-      turn.hold.steer(STEER)
-      await turn.result
-      expect(agent.cancels).toEqual(['native-1'])
-      expect(turn.events().filter((event) => event.startsWith('accepted:'))).toEqual([`accepted:${STEER}@drain-1`])
-    })
-
-    it('Grok: a subagent reporting progress does not keep an agent\'s steer held after the turn\'s own tool ends', async () => {
-      const toolStarted = gate()
-      const finishTool = gate()
-      const agent = scriptedAgent({
-        prompt: async (text, ctx) => {
-          if (text !== 'work') {
-            await ctx.notify(`then ${text}`)
-            return 'end_turn'
-          }
-          await ctx.update({ sessionUpdate: 'tool_call', toolCallId: 'sub-1', title: 'research', name: 'start_subagent', status: 'in_progress' })
-          await ctx.update(toolCall('call-1'))
-          toolStarted.open()
-          await finishTool.opened
-          await ctx.update(toolDone('call-1'))
-          // The subagent reports progress every 40 ms for a second, longer than Grok's 100 ms window many times over.
-          let cancelled = false
-          void ctx.cancelled.then(() => { cancelled = true })
-          for (let tick = 0; tick < 25 && !cancelled; tick++) {
-            await ctx.update({ sessionUpdate: 'tool_call_update', toolCallId: 'sub-1', status: 'in_progress', content: [{ type: 'content', content: { type: 'text', text: `step ${tick}` } }] })
-            await sleep(40)
-          }
-          await ctx.cancelled
-          return 'cancelled'
-        }
-      })
-      const turn = holdTurn(agent, GROK_CAPS)
-      await toolStarted.opened
-      turn.hold.steer(STEER, { person: false })
-      await vi.waitFor(() => expect(turn.hold.held()).toBe(true))
-      finishTool.open()
-      await turn.result
-      expect(agent.cancels).toEqual(['native-1'])
-      // About Grok's window after the tool's result, never the subagent's second of progress.
-      expect(turn.hold.at('drain')! - turn.hold.at('tool', 'complete:call-1')!).toBeLessThan(500)
-      expect(turn.events().filter((event) => event.startsWith('accepted:'))).toEqual([`accepted:${STEER}@drain-1`])
-    })
-
     describe.each([
       ['as Claude Code names MCP calls', 'mcp__mousse__ask_user'],
-      ['as some agents title them', 'ask_user (mousse MCP Server)'],
+      ['as some agents title them', 'question_ask (mousse MCP Server)'],
       ['a relayed tool waiting for its approval, named with capitals', 'mousse-relay/github__createIssue']
-    ])("Mousse's ask_user over MCP (%s): the steer cuts and answers it, on an agent whose window was never measured (strict)", (_name, title) => {
+    ])("Mousse's question_ask over MCP (%s): the steer cuts and answers it, on an agent whose window was never measured (strict)", (_name, title) => {
       const asks = (held: boolean) => {
         const toolStarted = gate()
         const finishTool = gate()
@@ -1237,5 +1162,1029 @@ describe('ACP sessions', () => {
       expect(inTurnAnswer).toEqual({ outcome: { outcome: 'selected', optionId: 'allow' } })
       expect(pending).not.toHaveBeenCalled()
     })
+  })
+
+  describe('Antigravity background work and reactive continuations', () => {
+    it('tracks a backgrounded run_command after end_turn, updates its row on completion, runs the reactive wakeup under the continuation turn permissionMode, and clears backgroundWork', async () => {
+      let agentClient: {
+        notify: (method: string, params: unknown) => Promise<void>
+        request: (method: string, params: unknown) => Promise<unknown>
+      } | undefined
+      const agent = inProcessAgent((app: AgentApp) => {
+        app
+          .onRequest(methods.agent.initialize, () => ({ protocolVersion: PROTOCOL_VERSION, agentCapabilities: {}, authMethods: [] }))
+          .onRequest(methods.agent.session.new, () => ({ sessionId: 'agy-bg-1', ...DEFAULT_SESSION }) as never)
+          .onRequest(methods.agent.session.prompt, async (c) => {
+            agentClient = c.client as unknown as typeof agentClient
+            await c.client.notify(methods.client.session.update, {
+              sessionId: 'agy-bg-1',
+              update: {
+                sessionUpdate: 'tool_call',
+                toolCallId: 'cmd-1',
+                name: 'run_command',
+                title: 'Run verify',
+                status: 'in_progress',
+                rawInput: { CommandLine: 'node scripts/verify.mjs', WaitMsBeforeAsync: 500 }
+              }
+            } as never)
+            await c.client.notify(methods.client.session.update, {
+              sessionId: 'agy-bg-1',
+              update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Verification is running in the background...' } }
+            })
+            await c.client.notify(methods.client.session.update, {
+              sessionId: 'agy-bg-1',
+              update: { sessionUpdate: 'usage_update', size: 100000, used: 1000 } as never
+            })
+            return { stopReason: 'end_turn' as const }
+          })
+      })
+      const formReceived = vi.fn()
+      const { sessions, questions } = core((launch) => {
+        const elicit = launch.handlers.createElicitation!
+        return agent.connect({
+          ...launch,
+          handlers: {
+            ...launch.handlers,
+            createElicitation: (request) => {
+              const reply = elicit(request)
+              formReceived()
+              return reply
+            }
+          }
+        })
+      }, { backgroundWork: true, formElicitation: true, continuationSettleMs: 30, wakeGraceMs: 500 })
+      const bgStates: Array<[string, boolean]> = []
+      const endedTasks: Array<[string, ProviderTaskEnd]> = []
+      const continuations: Array<[string, ContinuationInfo]> = []
+      const namedTasks: Array<[string, ProviderBackgroundTask[]]> = []
+      sessions.setLiveHost({
+        backgroundWork: (threadId, active) => bgStates.push([threadId, active]),
+        backgroundTasks: (threadId, tasks) => namedTasks.push([threadId, tasks]),
+        taskEnded: (threadId, info) => endedTasks.push([threadId, info]),
+        continuationStarted: (threadId, info) => continuations.push([threadId, info])
+      })
+
+      const turn1Tools: Array<Record<string, unknown>> = []
+      const turn1Text = await sessions.chat({
+        threadId: 't-bg',
+        cwd: process.cwd(),
+        model: 'default',
+        permissionMode: 'full',
+        prompt: 'run verify',
+        onText: vi.fn(),
+        onTool: (e) => turn1Tools.push(e as unknown as Record<string, unknown>)
+      })
+      sessions.commitConversation('t-bg', 'h-1')
+      expect(turn1Text).toBe('Verification is running in the background...')
+      expect(turn1Tools).toEqual([
+        expect.objectContaining({ phase: 'start', callId: 'cmd-1', toolName: 'run_command', activity: { kind: 'command', command: 'node scripts/verify.mjs' } }),
+        expect.objectContaining({ phase: 'complete', callId: 'cmd-1', toolName: 'run_command', status: 'background' })
+      ])
+      expect(bgStates).toEqual([['t-bg', true]])
+      expect(namedTasks).toEqual([['t-bg', [{ id: 'cmd-1', kind: 'shell', description: 'node scripts/verify.mjs', command: 'node scripts/verify.mjs', startedAt: expect.any(String) }]]])
+
+      // Background command finishes out-of-turn: taskEnded updates the row while backgroundWork stays true during grace.
+      await agentClient!.notify(methods.client.session.update, {
+        sessionId: 'agy-bg-1',
+        update: {
+          sessionUpdate: 'tool_call_update',
+          toolCallId: 'cmd-1',
+          status: 'completed',
+          rawOutput: { output: 'All 42 checks passed' }
+        }
+      })
+      await vi.waitFor(() => expect(endedTasks).toHaveLength(1))
+      expect(endedTasks[0]).toEqual(['t-bg', expect.objectContaining({ toolUseId: 'cmd-1', taskId: 'cmd-1', status: 'completed', summary: 'All 42 checks passed' })])
+      expect(bgStates).toEqual([['t-bg', true]])
+      // The command is no longer named, though backgroundWork holds through the grace.
+      expect(namedTasks.at(-1)).toEqual(['t-bg', []])
+
+      // Reactive wakeup arrives: thought + follow-up tool + permission request BEFORE chat({ continuation: true }) attaches!
+      await agentClient!.notify(methods.client.session.update, {
+        sessionId: 'agy-bg-1',
+        update: { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'Verify passed, opening PR.' } }
+      })
+      await vi.waitFor(() => expect(continuations).toHaveLength(1))
+      const contId = continuations[0]![1].id
+      expect(sessions.hasContinuation('t-bg', contId)).toBe(true)
+      expect(sessions.inFlightContinuation('t-bg')).toEqual({ id: contId, discarded: false })
+
+      await agentClient!.notify(methods.client.session.update, {
+        sessionId: 'agy-bg-1',
+        update: { sessionUpdate: 'tool_call', toolCallId: 'pr-1', name: 'run_command', title: 'gh pr create', status: 'in_progress', rawInput: { CommandLine: 'gh pr create' } }
+      })
+      const permPromise = agentClient!.request(methods.client.session.requestPermission, {
+        sessionId: 'agy-bg-1',
+        toolCall: { toolCallId: 'pr-1', title: 'gh pr create', kind: 'execute' },
+        options: [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }]
+      })
+
+      const formReply = agentClient!.request(methods.client.elicitation.create, {
+        sessionId: 'agy-bg-1',
+        mode: 'form',
+        message: 'Which branch should this go to?',
+        requestedSchema: {
+          type: 'object',
+          properties: { branch: { type: 'string', title: 'Base branch', enum: ['main', 'release'] } }
+        }
+      })
+      await vi.waitFor(() => expect(formReceived).toHaveBeenCalledOnce())
+      expect(sessions.hasContinuation('t-bg', contId)).toBe(true)
+      expect(questions.listPendingForThread('t-bg')).toEqual([])
+
+      // Now attach the continuation turn (with a different historyKey, since OrchestratorService inserts a notice).
+      const contTools: Array<Record<string, unknown>> = []
+      let contThinking = ''
+      const contPromise = sessions.chat({
+        threadId: 't-bg',
+        cwd: process.cwd(),
+        model: 'default',
+        permissionMode: 'full',
+        history: 'h-1-plus-notice',
+        continuation: true,
+        continuationId: contId,
+        prompt: 'A background task finished.',
+        onText: vi.fn(),
+        onThinking: (t) => { contThinking = t },
+        onTool: (e) => contTools.push(e as unknown as Record<string, unknown>)
+      })
+
+      // Permission request waited for continuation attach and auto-allowed under permissionMode: 'full'.
+      await expect(permPromise).resolves.toEqual({ outcome: { outcome: 'selected', optionId: 'allow' } })
+      await vi.waitFor(() => expect(questions.listPendingForThread('t-bg')).toHaveLength(1))
+      const [form] = questions.listPendingForThread('t-bg')
+      expect(form!.questions[0]?.prompt).toBe('Base branch')
+      questions.submitAnswers(form!.requestId, { q0: 'option-0' })
+      await expect(formReply).resolves.toEqual({ action: 'accept', content: { branch: 'main' } })
+
+      const followUp = JSON.stringify({ delegationId: 'd-next', threadId: 't-child', title: 'Reviewer', subagent: true })
+      await agentClient!.notify(methods.client.session.update, {
+        sessionId: 'agy-bg-1',
+        update: { sessionUpdate: 'tool_call', toolCallId: 'follow-up', name: 'mcp_mousse_thread_send', title: 'Follow up with reviewer', status: 'in_progress' }
+      })
+      await agentClient!.notify(methods.client.session.update, {
+        sessionId: 'agy-bg-1',
+        update: { sessionUpdate: 'tool_call_update', toolCallId: 'follow-up', status: 'completed', rawOutput: { content: [{ type: 'text', text: followUp }] } }
+      })
+
+      // Complete the follow-up tool and emit final reply + usage_update.
+      await agentClient!.notify(methods.client.session.update, {
+        sessionId: 'agy-bg-1',
+        update: { sessionUpdate: 'tool_call_update', toolCallId: 'pr-1', status: 'completed', rawOutput: 'https://github.com/org/repo/pull/99' }
+      })
+      await agentClient!.notify(methods.client.session.update, {
+        sessionId: 'agy-bg-1',
+        update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'PR #99 created.' } }
+      })
+      await agentClient!.notify(methods.client.session.update, {
+        sessionId: 'agy-bg-1',
+        update: { sessionUpdate: 'usage_update', size: 100000, used: 2000 } as never
+      })
+
+      const contText = await contPromise
+      expect(contText).toBe('PR #99 created.')
+      expect(contThinking).toBe('Verify passed, opening PR.')
+      expect(contTools).toEqual([
+        expect.objectContaining({ phase: 'start', callId: 'pr-1', toolName: 'run_command' }),
+        expect.objectContaining({ phase: 'start', callId: 'follow-up', toolName: 'mcp_mousse_thread_send' }),
+        expect.objectContaining({ phase: 'complete', callId: 'follow-up', status: 'completed', activity: { output: followUp } }),
+        expect.objectContaining({ phase: 'complete', callId: 'pr-1', status: 'completed' })
+      ])
+      expect(bgStates).toEqual([['t-bg', true], ['t-bg', false]])
+      expect(namedTasks).toHaveLength(2)
+      expect(sessions.inFlightContinuation('t-bg')).toBeUndefined()
+      expect(agent.connections).toHaveLength(1)
+    })
+
+    it('closes a daemon run_command (IsDaemon: true) as background without holding backgroundWork', async () => {
+      const agent = scriptedAgent({
+        prompt: async (_text, ctx) => {
+          await ctx.update({
+            sessionUpdate: 'tool_call',
+            toolCallId: 'daemon-1',
+            name: 'run_command',
+            title: 'Dev server',
+            status: 'in_progress',
+            rawInput: { CommandLine: 'npm run dev', IsDaemon: true, WaitMsBeforeAsync: 500 }
+          })
+          await ctx.notify('Dev server started.')
+          return 'end_turn'
+        }
+      })
+      const { sessions } = core(agent.connect, { backgroundWork: true })
+      const bgStates: Array<[string, boolean]> = []
+      sessions.setLiveHost({ backgroundWork: (threadId, active) => bgStates.push([threadId, active]) })
+      const tools: Array<Record<string, unknown>> = []
+      await sessions.chat({ threadId: 't-daemon', cwd: process.cwd(), model: 'default', prompt: 'start dev', onText: vi.fn(), onTool: (e) => tools.push(e as unknown as Record<string, unknown>) })
+      expect(tools[1]).toMatchObject({ phase: 'complete', callId: 'daemon-1', status: 'background' })
+      expect(bgStates).toEqual([])
+    })
+
+    it('tracks a slow invoke_subagent as background work until reactive wakeup settles it, while a fast in-turn invoke_subagent does not hold backgroundWork', async () => {
+      let agentClient: { notify: (method: string, params: unknown) => Promise<void> } | undefined
+      const agent = inProcessAgent((app: AgentApp) => {
+        app
+          .onRequest(methods.agent.initialize, () => ({ protocolVersion: PROTOCOL_VERSION, agentCapabilities: {}, authMethods: [] }))
+          .onRequest(methods.agent.session.new, () => ({ sessionId: 'agy-sub-1', ...DEFAULT_SESSION }) as never)
+          .onRequest(methods.agent.session.prompt, async (c) => {
+            agentClient = c.client as unknown as typeof agentClient
+            const promptText = (c.params.prompt[0] as { text: string }).text
+            const slow = promptText.includes('slow')
+            const callId = slow ? 'sub-slow' : 'sub-fast'
+            await c.client.notify(methods.client.session.update, {
+              sessionId: 'agy-sub-1',
+              update: {
+                sessionUpdate: 'tool_call',
+                toolCallId: callId,
+                name: 'invoke_subagent',
+                title: 'Run invoke_subagent',
+                status: 'in_progress',
+                rawInput: { Role: slow ? 'Slow Researcher' : 'Fast Solver', TypeName: 'research', Prompt: 'Check files' }
+              }
+            } as never)
+            await c.client.notify(methods.client.session.update, {
+              sessionId: 'agy-sub-1',
+              update: { sessionUpdate: 'tool_call_update', toolCallId: callId, status: 'completed' }
+            })
+            await c.client.notify(methods.client.session.update, {
+              sessionId: 'agy-sub-1',
+              update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Launched subagent.' } }
+            })
+            await c.client.notify(methods.client.session.update, {
+              sessionId: 'agy-sub-1',
+              update: { sessionUpdate: 'usage_update', size: 100000, used: 500 } as never
+            })
+            if (!slow) {
+              // Fast subagent wakes up and reports before session/prompt returns.
+              await c.client.notify(methods.client.session.update, {
+                sessionId: 'agy-sub-1',
+                update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: ' Answer is 42.' } }
+              })
+              await c.client.notify(methods.client.session.update, {
+                sessionId: 'agy-sub-1',
+                update: { sessionUpdate: 'usage_update', size: 100000, used: 900 } as never
+              })
+            }
+            return { stopReason: 'end_turn' as const }
+          })
+      })
+      const { sessions } = core(agent.connect, { backgroundWork: true, continuationSettleMs: 30 })
+      const bgStates: Array<[string, boolean]> = []
+      const endedTasks: Array<[string, ProviderTaskEnd]> = []
+      const continuations: Array<[string, ContinuationInfo]> = []
+      const namedTasks: Array<[string, ProviderBackgroundTask[]]> = []
+      sessions.setLiveHost({
+        backgroundWork: (threadId, active) => bgStates.push([threadId, active]),
+        backgroundTasks: (threadId, tasks) => namedTasks.push([threadId, tasks]),
+        taskEnded: (threadId, info) => endedTasks.push([threadId, info]),
+        continuationStarted: (threadId, info) => continuations.push([threadId, info])
+      })
+
+      // 1) Fast subagent completes in-turn: does NOT set backgroundWork(true), immediately settles taskEnded.
+      await sessions.chat({ threadId: 't-sub', cwd: process.cwd(), model: 'default', prompt: 'fast subagent', onText: vi.fn() })
+      sessions.commitConversation('t-sub', 'h-fast')
+      expect(bgStates).toEqual([])
+      expect(namedTasks).toEqual([])
+      expect(endedTasks).toEqual([['t-sub', expect.objectContaining({ toolUseId: 'sub-fast', status: 'completed' })]])
+
+      // 2) Slow subagent is still running at end_turn: emits status: 'background' & background: true, sets backgroundWork(true).
+      const slowTools: Array<Record<string, unknown>> = []
+      await sessions.chat({
+        threadId: 't-sub',
+        cwd: process.cwd(),
+        model: 'default',
+        history: 'h-fast',
+        prompt: 'slow subagent',
+        onText: vi.fn(),
+        onTool: (e) => slowTools.push(e as unknown as Record<string, unknown>)
+      })
+      expect(slowTools).toEqual([
+        expect.objectContaining({ phase: 'start', callId: 'sub-slow', activity: expect.objectContaining({ kind: 'subagent', description: 'Slow Researcher', background: true }) }),
+        expect.objectContaining({ phase: 'complete', callId: 'sub-slow', status: 'background' })
+      ])
+      expect(bgStates).toEqual([['t-sub', true]])
+      expect(namedTasks).toEqual([['t-sub', [{ id: 'sub-slow', kind: 'agent', description: 'Slow Researcher', startedAt: expect.any(String) }]]])
+
+      // Reactive wakeup arrives when slow subagent finishes.
+      await agentClient!.notify(methods.client.session.update, {
+        sessionId: 'agy-sub-1',
+        update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Slow Researcher finished.' } }
+      })
+      await agentClient!.notify(methods.client.session.update, {
+        sessionId: 'agy-sub-1',
+        update: { sessionUpdate: 'usage_update', size: 100000, used: 1200 } as never
+      })
+      await vi.waitFor(() => expect(continuations).toHaveLength(1))
+      const contId = continuations[0]![1].id
+      const reply = await sessions.chat({
+        threadId: 't-sub',
+        cwd: process.cwd(),
+        model: 'default',
+        continuation: true,
+        continuationId: contId,
+        prompt: 'A background task finished.',
+        onText: vi.fn()
+      })
+      expect(reply).toBe('Slow Researcher finished.')
+      expect(endedTasks).toHaveLength(2)
+      expect(endedTasks[1]).toEqual(['t-sub', expect.objectContaining({ toolUseId: 'sub-slow', status: 'completed' })])
+      expect(bgStates).toEqual([['t-sub', true], ['t-sub', false]])
+      expect(namedTasks.at(-1)).toEqual(['t-sub', []])
+      expect(namedTasks).toHaveLength(2)
+    })
+
+    it('stopThread kills a process waiting on background work, marks pending tasks stopped, and clears backgroundWork', async () => {
+      const agent = scriptedAgent({
+        prompt: async (_text, ctx) => {
+          await ctx.update({
+            sessionUpdate: 'tool_call',
+            toolCallId: 'cmd-stop',
+            name: 'run_command',
+            title: 'Long build',
+            status: 'in_progress',
+            rawInput: { CommandLine: 'npm run build' }
+          })
+          await ctx.notify('Building in background.')
+          return 'end_turn'
+        }
+      })
+      const { sessions } = core(agent.connect, { backgroundWork: true })
+      const bgStates: Array<[string, boolean]> = []
+      const endedTasks: Array<[string, ProviderTaskEnd]> = []
+      const namedTasks: Array<[string, ProviderBackgroundTask[]]> = []
+      sessions.setLiveHost({
+        backgroundWork: (threadId, active) => bgStates.push([threadId, active]),
+        backgroundTasks: (threadId, tasks) => namedTasks.push([threadId, tasks]),
+        taskEnded: (threadId, info) => endedTasks.push([threadId, info])
+      })
+
+      await sessions.chat({ threadId: 't-stop', cwd: process.cwd(), model: 'default', prompt: 'build', onText: vi.fn() })
+      expect(bgStates).toEqual([['t-stop', true]])
+      expect(namedTasks).toEqual([['t-stop', [{ id: 'cmd-stop', kind: 'shell', description: 'npm run build', command: 'npm run build', startedAt: expect.any(String) }]]])
+      expect(sessions.stopThread('t-stop')).toBe('stopped')
+      expect(namedTasks).toEqual([['t-stop', [{ id: 'cmd-stop', kind: 'shell', description: 'npm run build', command: 'npm run build', startedAt: expect.any(String) }]], ['t-stop', []]])
+      expect(endedTasks).toEqual([['t-stop', expect.objectContaining({ toolUseId: 'cmd-stop', status: 'stopped' })]])
+      expect(bgStates).toEqual([['t-stop', true], ['t-stop', false]])
+      expect(agent.connections[0].killed).toBe(true)
+      expect(sessions.stopThread('t-stop')).toBe('not_active')
+    })
+
+    it('names a background command and subagent by the arguments that arrive after their call opened, and by the title when none do', async () => {
+      // Rows: a command and a subagent whose arguments come in a later update, a command whose command line comes after
+      // other arguments, a subagent whose role comes with its launch's completion, a subagent whose role comes after its
+      // launch completed, and a command whose arguments never come.
+      const agent = scriptedAgent({
+        prompt: async (_text, ctx) => {
+          await ctx.update({ sessionUpdate: 'tool_call', toolCallId: 'cmd-late', name: 'run_command', title: 'Run command', status: 'pending' })
+          await ctx.update({ sessionUpdate: 'tool_call_update', toolCallId: 'cmd-late', status: 'in_progress', rawInput: { CommandLine: 'npm test' } })
+          await ctx.update({ sessionUpdate: 'tool_call', toolCallId: 'cmd-partial', name: 'run_command', title: 'Run command', status: 'pending' })
+          await ctx.update({ sessionUpdate: 'tool_call_update', toolCallId: 'cmd-partial', status: 'in_progress', rawInput: { Cwd: '/repo' } })
+          await ctx.update({ sessionUpdate: 'tool_call_update', toolCallId: 'cmd-partial', status: 'in_progress', rawInput: { Cwd: '/repo', CommandLine: 'npm run lint' } })
+          await ctx.update({ sessionUpdate: 'tool_call', toolCallId: 'cmd-bare', name: 'run_command', title: 'Run command', status: 'in_progress' })
+          await ctx.update({ sessionUpdate: 'tool_call', toolCallId: 'sub-late', name: 'invoke_subagent', title: 'Run invoke_subagent', status: 'pending' })
+          await ctx.update({ sessionUpdate: 'tool_call_update', toolCallId: 'sub-late', status: 'in_progress', rawInput: { Role: 'Reviewer', Prompt: 'Review it' } })
+          await ctx.update({ sessionUpdate: 'tool_call_update', toolCallId: 'sub-late', status: 'completed' })
+          await ctx.update({ sessionUpdate: 'tool_call', toolCallId: 'sub-on-launch', name: 'invoke_subagent', title: 'Run invoke_subagent', status: 'pending' })
+          await ctx.update({ sessionUpdate: 'tool_call_update', toolCallId: 'sub-on-launch', status: 'completed', rawInput: { Role: 'Tester' } })
+          await ctx.update({ sessionUpdate: 'tool_call', toolCallId: 'sub-after-launch', name: 'invoke_subagent', title: 'Run invoke_subagent', status: 'pending' })
+          await ctx.update({ sessionUpdate: 'tool_call_update', toolCallId: 'sub-after-launch', status: 'completed' })
+          await ctx.update({ sessionUpdate: 'tool_call_update', toolCallId: 'sub-after-launch', status: 'in_progress', rawInput: { Role: 'Auditor' } })
+          await ctx.notify('Working in the background.')
+          return 'end_turn'
+        }
+      })
+      const { sessions } = core(agent.connect, { backgroundWork: true })
+      const namedTasks: Array<[string, ProviderBackgroundTask[]]> = []
+      sessions.setLiveHost({ backgroundTasks: (threadId, tasks) => namedTasks.push([threadId, tasks]) })
+
+      await sessions.chat({ threadId: 't-late', cwd: process.cwd(), model: 'default', prompt: 'go', onText: vi.fn() })
+      expect(namedTasks).toEqual([['t-late', expect.arrayContaining([
+        { id: 'cmd-late', kind: 'shell', description: 'npm test', command: 'npm test', startedAt: expect.any(String) },
+        { id: 'cmd-partial', kind: 'shell', description: 'npm run lint', command: 'npm run lint', startedAt: expect.any(String) },
+        // No command line ever came: the title names it, and there is no command to open or copy.
+        { id: 'cmd-bare', kind: 'shell', description: 'Run command', startedAt: expect.any(String) },
+        { id: 'sub-late', kind: 'agent', description: 'Reviewer', startedAt: expect.any(String) },
+        { id: 'sub-on-launch', kind: 'agent', description: 'Tester', startedAt: expect.any(String) },
+        { id: 'sub-after-launch', kind: 'agent', description: 'Auditor', startedAt: expect.any(String) }
+      ])]])
+      expect(namedTasks[0]![1]).toHaveLength(6)
+      sessions.stopThread('t-late')
+    })
+
+    it('names background tasks by arguments that arrive after the turn ended or during a later turn, and keeps the title when an update brings none', async () => {
+      let later: ((update: Record<string, unknown>) => Promise<void>) | undefined
+      const agent = scriptedAgent({
+        prompt: async (text, ctx) => {
+          if (text === 'next') {
+            await ctx.update({ sessionUpdate: 'tool_call_update', toolCallId: 'sub-after', status: 'in_progress', rawInput: { Role: 'Reviewer' } })
+            await ctx.notify('Still waiting.')
+            return 'end_turn'
+          }
+          later = ctx.update
+          await ctx.update({ sessionUpdate: 'tool_call', toolCallId: 'cmd-after', name: 'run_command', title: 'Run command', status: 'pending' })
+          await ctx.update({ sessionUpdate: 'tool_call', toolCallId: 'sub-after', name: 'invoke_subagent', title: 'Run invoke_subagent', status: 'pending' })
+          await ctx.update({ sessionUpdate: 'tool_call_update', toolCallId: 'sub-after', status: 'completed' })
+          await ctx.notify('Working in the background.')
+          return 'end_turn'
+        }
+      })
+      const { sessions } = core(agent.connect, { backgroundWork: true })
+      const namedTasks: Array<[string, ProviderBackgroundTask[]]> = []
+      sessions.setLiveHost({ backgroundTasks: (threadId, tasks) => namedTasks.push([threadId, tasks]) })
+
+      await sessions.chat({ threadId: 't-after', cwd: process.cwd(), model: 'default', prompt: 'go', onText: vi.fn() })
+      const byId = (tasks: ProviderBackgroundTask[]) => Object.fromEntries(tasks.map((task) => [task.id, task]))
+      expect(byId(namedTasks.at(-1)![1])).toEqual({
+        'cmd-after': { id: 'cmd-after', kind: 'shell', description: 'Run command', startedAt: expect.any(String) },
+        'sub-after': expect.objectContaining({ id: 'sub-after', kind: 'agent' })
+      })
+      const reported = namedTasks.length
+
+      // An update with no command line or role changes nothing.
+      await later!({ sessionUpdate: 'tool_call_update', toolCallId: 'cmd-after', status: 'in_progress', rawInput: { Cwd: '/repo' } })
+      await later!({ sessionUpdate: 'tool_call_update', toolCallId: 'cmd-after', status: 'in_progress', rawInput: { CommandLine: 'npm test' } })
+      await vi.waitFor(() => expect(namedTasks).toHaveLength(reported + 1))
+      expect(byId(namedTasks.at(-1)![1])['cmd-after']).toEqual({ id: 'cmd-after', kind: 'shell', description: 'npm test', command: 'npm test', startedAt: expect.any(String) })
+
+      // The subagent's role comes while the next turn runs.
+      sessions.commitConversation('t-after', 'h-after')
+      await sessions.chat({ threadId: 't-after', cwd: process.cwd(), model: 'default', history: 'h-after', prompt: 'next', onText: vi.fn() })
+      expect(byId(namedTasks.at(-1)![1])).toEqual({
+        'cmd-after': { id: 'cmd-after', kind: 'shell', description: 'npm test', command: 'npm test', startedAt: expect.any(String) },
+        'sub-after': { id: 'sub-after', kind: 'agent', description: 'Reviewer', startedAt: expect.any(String) }
+      })
+      expect(namedTasks).toHaveLength(reported + 2)
+      sessions.stopThread('t-after')
+    })
+
+    it('records bounded subagent call metadata for Antigravity mcp_mousse_delegate_task calls and keeps drained_turn settled for native background tools', async () => {
+      const agent = scriptedAgent({
+        prompt: async (_text, ctx) => {
+          await ctx.update({
+            sessionUpdate: 'tool_call',
+            toolCallId: 'mcp-1',
+            name: 'mcp_mousse_delegate_task',
+            title: 'mcp_mousse_delegate_task',
+            status: 'in_progress',
+            rawInput: { title: 'API reviewer', prompt: 'SECRET PROMPT' }
+          })
+          await ctx.update({
+            sessionUpdate: 'tool_call_update',
+            toolCallId: 'mcp-1',
+            status: 'completed',
+            content: [{ type: 'content', content: { type: 'text', text: JSON.stringify({ delegationId: 'd-1', childThreadId: 'child-1', title: 'API reviewer', status: 'started' }) } }]
+          })
+          await ctx.update({
+            sessionUpdate: 'tool_call',
+            toolCallId: 'bg-cmd',
+            name: 'run_command',
+            title: 'Verify',
+            status: 'in_progress',
+            rawInput: { CommandLine: 'npm test' }
+          })
+          await ctx.notify('Delegated and running tests.')
+          return 'end_turn'
+        }
+      })
+      const { sessions } = core(agent.connect, { backgroundWork: true })
+      const adapter = new AcpAdapter(
+        () => ({
+          chat: (i) => sessions.chat(i),
+          commitConversation: (t, h) => sessions.commitConversation(t, h),
+          configured: () => true,
+          stopThread: (t) => sessions.stopThread(t)
+        }),
+        { driver: 'antigravity', label: 'Antigravity', capabilities: GENERIC_ACP_CAPS }
+      )
+      const toolEvents: Array<Record<string, unknown>> = []
+      const sink: TurnSink = {
+        providerRef: vi.fn(),
+        progress: vi.fn(),
+        text: vi.fn(),
+        thinking: vi.fn(),
+        tool: (e) => toolEvents.push(e as unknown as Record<string, unknown>),
+        usage: vi.fn(),
+        providerMetrics: vi.fn(),
+        steerAccepted: vi.fn()
+      }
+      const host: AdapterHost = {
+        context: {
+          prepareNativeContext: () => undefined,
+          nativeHistoryAfterTurn: (t) => t
+        }
+      } as unknown as AdapterHost
+      const result = await adapter.startTurn(
+        {
+          runId: 'r1',
+          attemptId: 'a1',
+          threadId: 't-mcp',
+          cwd: process.cwd(),
+          instanceId: 'antigravity',
+          model: 'default',
+          llmProvider: 'antigravity',
+          modelPinned: true,
+          mode: 'agent',
+          permissionMode: 'full',
+          prompt: 'go',
+          messages: [],
+          signal: new AbortController().signal
+        } as TurnInput,
+        sink,
+        { heartbeat: vi.fn(), drainSteer: () => undefined } as never,
+        host
+      )
+      expect(result.drain).toEqual({ toolCalls: 2, toolsSettled: true })
+      const mcpStart = toolEvents.find((e) => e.callId === 'mcp-1' && e.phase === 'start')
+      const mcpEnd = toolEvents.find((e) => e.callId === 'mcp-1' && e.phase === 'complete')
+      expect(mcpStart?.input).toEqual({ recordVersion: 1, title: 'API reviewer' })
+      expect(JSON.parse(String(mcpEnd?.response))).toEqual({ delegationId: 'd-1', childThreadId: 'child-1', title: 'API reviewer', status: 'started' })
+      const bgEnd = toolEvents.find((e) => e.callId === 'bg-cmd' && e.phase === 'complete')
+      expect(bgEnd?.activity).toMatchObject({ status: 'done', summary: BACKGROUND_SUMMARY })
+    })
+  })
+})
+
+/**
+ * What the agent wrote reaches the saved rows exactly: an empty chunk does not split a thought, a blank line or
+ * indentation the agent wrote after a tool call stays, and the blank line Mousse puts between a steer's prompts is
+ * the only thing a continuation row drops.
+ */
+describe('ACP rows keep the agent\'s words', () => {
+  const gate = () => {
+    let open!: () => void
+    const opened = new Promise<void>((resolve) => { open = resolve })
+    return { opened, open }
+  }
+  const thought = (text: string) => ({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text } })
+  const toolCall = (id: string) => ({ sessionUpdate: 'tool_call', toolCallId: id, title: 'npm test', kind: 'execute', status: 'in_progress' })
+  const toolDone = (id: string) => ({ sessionUpdate: 'tool_call_update', toolCallId: id, status: 'completed' })
+
+  /** A turn through the real session core and the ACP adapter, its events saved as the thread saves them. */
+  function savedTurn(agent: ReturnType<typeof scriptedAgent>) {
+    const { sessions, questions } = core(agent.connect)
+    const hold = holdControl(GENERIC_ACP_CAPS, { questions: { pending: () => questions.listPendingForThread('t').length > 0 } })
+    const transcript = transcriptSink()
+    const adapter = new AcpAdapter(() => ({ chat: (input) => sessions.chat(input), commitConversation: () => {}, configured: () => true }), { driver: 'acp', label: 'Fake agent', capabilities: GENERIC_ACP_CAPS })
+    const input = { threadId: 't', instanceId: 'acp:fake', llmProvider: '', model: 'default', mode: 'agent', prompt: 'work', cwd: process.cwd(), signal: new AbortController().signal } as unknown as TurnInput
+    const result = adapter.startTurn(input, hold.wrap(transcript.sink), hold.ctl, { context: { nativeHistoryAfterTurn: (text: string) => text } } as unknown as AdapterHost)
+    return { hold, result, rows: transcript.rows }
+  }
+
+  it('an empty message chunk in the middle of a thought leaves it one row', async () => {
+    const agent = scriptedAgent({
+      prompt: async (_text, ctx) => {
+        await ctx.update(thought('Check the fil'))
+        await ctx.notify('')
+        await ctx.update(thought('e.'))
+        await ctx.notify('Done.')
+        return 'end_turn'
+      }
+    })
+    const turn = savedTurn(agent)
+    await turn.result
+    expect(turn.rows()).toEqual([{ kind: 'thinking', content: 'Check the file.' }, { kind: 'text', content: 'Done.' }])
+  })
+
+  it('a blank line and indentation the agent wrote after a tool call stay on the thought and the note after it', async () => {
+    const agent = scriptedAgent({
+      prompt: async (_text, ctx) => {
+        await ctx.update(thought('Plan'))
+        await ctx.update(toolCall('call-1'))
+        await ctx.update(toolDone('call-1'))
+        await ctx.update(thought('\n\n    next'))
+        await ctx.notify('old')
+        await ctx.update(toolCall('call-2'))
+        await ctx.update(toolDone('call-2'))
+        await ctx.notify('\n\n    next')
+        await ctx.update(toolCall('call-3'))
+        await ctx.update(toolDone('call-3'))
+        await ctx.notify('Done.')
+        return 'end_turn'
+      }
+    })
+    const turn = savedTurn(agent)
+    expect((await turn.result).text).toBe('old\n\n    nextDone.')
+    expect(turn.rows()).toEqual([
+      { kind: 'thinking', content: 'Plan' },
+      { kind: 'tool', content: 'npm test' },
+      { kind: 'thinking', content: '\n\n    next' },
+      { kind: 'text', content: 'old' },
+      { kind: 'tool', content: 'npm test' },
+      { kind: 'text', content: '\n\n    next' },
+      { kind: 'tool', content: 'npm test' },
+      { kind: 'text', content: 'Done.' }
+    ])
+  })
+
+  // A person's steer with its drain token (`drainSteerEntry`) cuts the prompt; the next prompt carries it, and Mousse
+  // puts a blank line into the reply's text between the two prompts' words.
+  it.each([
+    ['while the reply row is still open', false],
+    ['after a tool call, with a lone space written after it', true]
+  ])('a steer %s: the continuation row is the agent\'s words exactly', async (_name, afterTool) => {
+    const steerable = gate()
+    const agent = scriptedAgent({
+      prompt: async (text, ctx) => {
+        if (text !== 'work') {
+          await ctx.notify('    next')
+          return 'end_turn'
+        }
+        await ctx.notify('old')
+        if (afterTool) {
+          await ctx.update(toolCall('call-1'))
+          await ctx.update(toolDone('call-1'))
+          await ctx.notify(' ')
+        }
+        steerable.open()
+        await ctx.cancelled
+        return 'cancelled'
+      }
+    })
+    const turn = savedTurn(agent)
+    await steerable.opened
+    turn.hold.steer('Use pnpm')
+    const result = await turn.result
+    expect(result.text).toBe(afterTool ? 'old \n\n    next' : 'old\n\n    next')
+    expect(turn.hold.log.filter(([event]) => event === 'accepted').map(([, detail]) => detail)).toEqual(['Use pnpm@drain-1'])
+    expect(turn.rows()).toEqual([
+      { kind: 'text', content: 'old' },
+      ...(afterTool ? [{ kind: 'tool', content: 'npm test' }] : []),
+      { kind: 'text', content: '    next' }
+    ])
+  })
+})
+
+describe('ACP thought_level reasoning options', () => {
+  // Shape recorded from live agy 1.5.16: base models in configOptions[model], active model's
+  // thought_level select, and per-level variants in models.availableModels.
+  const AGY_MODEL_OPTIONS = [
+    { value: 'gemini-4-neon', name: 'Gemini 4 Neon' },
+    { value: 'gemini-4-argon', name: 'Gemini 4 Argon' },
+    { value: 'claude-opus-5-5', name: 'Claude Opus 5.5' },
+    { value: 'gemini-pro-orchestrator-neon', name: 'Orchestrator (Neon)' },
+    { value: 'gpt-oss-120b-medium', name: 'GPT-OSS 120B (Medium)' }
+  ]
+  const AGY_THOUGHT_NEON = {
+    id: 'thought_level',
+    name: 'Thinking Level',
+    category: 'thought_level',
+    type: 'select',
+    currentValue: 'high',
+    options: [
+      { value: 'low', name: 'Low' },
+      { value: 'medium', name: 'Medium' },
+      { value: 'high', name: 'High' },
+      { value: 'xhigh', name: 'Extra' }
+    ]
+  }
+  const AGY_THOUGHT_THREE = (currentValue: string) => ({
+    id: 'thought_level',
+    name: 'Thinking Level',
+    category: 'thought_level',
+    type: 'select',
+    currentValue,
+    options: [
+      { value: 'low', name: 'Low' },
+      { value: 'medium', name: 'Medium' },
+      { value: 'high', name: 'High' }
+    ]
+  })
+  const AGY_SESSION = {
+    configOptions: [
+      { id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: 'gemini-4-neon', options: AGY_MODEL_OPTIONS },
+      AGY_THOUGHT_NEON
+    ],
+    models: {
+      currentModelId: 'gemini-4-neon-high',
+      availableModels: [
+        { modelId: 'gemini-4-neon-high', name: 'Gemini 4 Neon (High)' },
+        { modelId: 'gemini-4-neon-xhigh', name: 'Gemini 4 Neon (XHigh)' },
+        { modelId: 'gemini-4-neon-medium', name: 'Gemini 4 Neon (Medium)' },
+        { modelId: 'gemini-4-neon-low', name: 'Gemini 4 Neon (Low)' },
+        { modelId: 'gemini-4-argon-medium', name: 'Gemini 4 Argon (Medium)' },
+        { modelId: 'gemini-4-argon-high', name: 'Gemini 4 Argon (High)' },
+        { modelId: 'gemini-4-argon-low', name: 'Gemini 4 Argon (Low)' },
+        { modelId: 'claude-opus-5-5-low', name: 'Claude Opus 5.5 (Low)' },
+        { modelId: 'claude-opus-5-5-medium', name: 'Claude Opus 5.5 (Medium)' },
+        { modelId: 'claude-opus-5-5-high', name: 'Claude Opus 5.5 (High)' },
+        { modelId: 'gemini-pro-orchestrator-neon', name: 'Orchestrator (Neon)' },
+        { modelId: 'gpt-oss-120b-medium', name: 'GPT-OSS 120B (Medium)' }
+      ]
+    }
+  }
+
+  it('extracts per-model efforts, defaultEffort, and thinkingOff from agy session/new and preserves them across config_option_update', () => {
+    const listed = modelOptions(AGY_SESSION as never)
+    expect(listed).toEqual([
+      { id: 'gemini-4-neon', label: 'Gemini 4 Neon', efforts: ['low', 'medium', 'high', 'xhigh'], defaultEffort: 'high', thinkingOff: false },
+      { id: 'gemini-4-argon', label: 'Gemini 4 Argon', efforts: ['low', 'medium', 'high'], defaultEffort: 'high', thinkingOff: false },
+      { id: 'claude-opus-5-5', label: 'Claude Opus 5.5', efforts: ['low', 'medium', 'high'], defaultEffort: 'high', thinkingOff: false },
+      { id: 'gemini-pro-orchestrator-neon', label: 'Orchestrator (Neon)' },
+      { id: 'gpt-oss-120b-medium', label: 'GPT-OSS 120B (Medium)' }
+    ])
+
+    // When agy starts at xhigh on Neon, 3-level models clamp defaultEffort to high (matching agy's switch behavior).
+    const xhighSession = {
+      ...AGY_SESSION,
+      configOptions: [AGY_SESSION.configOptions[0], { ...AGY_THOUGHT_NEON, currentValue: 'xhigh' }]
+    }
+    const clamped = modelOptions(xhighSession as never)
+    expect(clamped.find((m) => m.id === 'gemini-4-neon')?.defaultEffort).toBe('xhigh')
+    expect(clamped.find((m) => m.id === 'claude-opus-5-5')?.defaultEffort).toBe('high')
+
+    // A mid-session config_option_update after setting claude-opus-5-5 to low must keep other models'
+    // efforts and must not replace claude-opus-5-5's defaultEffort with low.
+    const updateOpts = [
+      { id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: 'claude-opus-5-5', options: AGY_MODEL_OPTIONS },
+      AGY_THOUGHT_THREE('low')
+    ]
+    const merged = mergeModelOptions(listed, modelOptions({ configOptions: updateOpts } as never), updateOpts)
+    expect(merged.find((m) => m.id === 'gemini-4-neon')?.efforts).toEqual(['low', 'medium', 'high', 'xhigh'])
+    expect(merged.find((m) => m.id === 'claude-opus-5-5')).toMatchObject({
+      efforts: ['low', 'medium', 'high'],
+      defaultEffort: 'high',
+      thinkingOff: false
+    })
+  })
+
+  it('sends model and thought_level config options on turns, resets stale levels on reused sessions, and handles legacy and no-thinking models', async () => {
+    const calls: Array<{ configId: string; value: string }> = []
+    let activeModel = 'gemini-4-neon'
+    let activeThought: string | undefined = 'high'
+    const currentConfigOptions = () => {
+      const thought = activeModel === 'gemini-4-neon'
+        ? { ...AGY_THOUGHT_NEON, currentValue: activeThought ?? 'high' }
+        : activeModel === 'claude-opus-5-5' || activeModel === 'gemini-4-argon'
+          ? AGY_THOUGHT_THREE(activeThought === 'xhigh' ? 'high' : (activeThought ?? 'high'))
+          : undefined
+      return [
+        { id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: activeModel, options: AGY_MODEL_OPTIONS },
+        ...(thought ? [thought] : [])
+      ]
+    }
+    const agent = inProcessAgent((app: AgentApp) => {
+      app
+        .onRequest(methods.agent.initialize, () => ({ protocolVersion: PROTOCOL_VERSION, agentCapabilities: {}, authMethods: [] }))
+        .onRequest(methods.agent.session.new, () => ({ sessionId: 'ses-1', ...AGY_SESSION }) as never)
+        .onRequest(methods.agent.session.setConfigOption, async (c) => {
+          const { configId, value } = c.params as { configId: string; value: string }
+          calls.push({ configId, value })
+          if (configId === 'model') {
+            activeModel = value
+            if (value === 'gpt-oss-120b-medium' || value === 'gemini-pro-orchestrator-neon') activeThought = undefined
+            else activeThought ??= 'medium'
+          } else if (configId === 'thought_level') {
+            activeThought = value
+          }
+          const configOptions = currentConfigOptions()
+          await c.client.notify(methods.client.session.update, {
+            sessionId: c.params.sessionId,
+            update: { sessionUpdate: 'config_option_update', configOptions }
+          } as never)
+          return { configOptions } as never
+        })
+        .onRequest(methods.agent.session.prompt, async (c) => {
+          await c.client.notify(methods.client.session.update, {
+            sessionId: c.params.sessionId,
+            update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `${activeModel}@${activeThought ?? 'none'}` } }
+          })
+          return { stopReason: 'end_turn' as const }
+        })
+    })
+    const saved = new Map<string, SavedAcpSession>()
+    let models: LlmModelOption[] = []
+    const sessions = new AcpSessions({
+      label: 'Antigravity',
+      defaultInstanceId: 'antigravity',
+      questions: new UserQuestionService(),
+      connect: agent.connect,
+      quirks: { modelConfigId: 'model' },
+      store: {
+        saved: (id) => saved.get(id),
+        setSaved: (id, value) => (value ? saved.set(id, value) : saved.delete(id)),
+        models: () => models,
+        setModels: (next) => { models = next }
+      },
+      launchGeneration: () => 0,
+      signInGeneration: () => 0,
+      markSignedOut: vi.fn(),
+      signInRequiredMessage: 'Sign in first'
+    })
+    sessionsUnderTest.push(sessions)
+
+    // 1. Explicit reasoning level: sets model, then thought_level; config_option_update keeps all models' efforts.
+    expect(await sessions.chat({ threadId: 't', cwd: process.cwd(), model: 'gemini-4-neon:low', prompt: '1', onText: vi.fn() })).toBe('gemini-4-neon@low')
+    expect(calls.splice(0)).toEqual([
+      { configId: 'model', value: 'gemini-4-neon' },
+      { configId: 'thought_level', value: 'low' }
+    ])
+    expect(models.find((m) => m.id === 'claude-opus-5-5')?.efforts).toEqual(['low', 'medium', 'high'])
+    sessions.commitConversation('t', 'h1')
+
+    // 2. Reused session switching to a bare model (defaultEffort: high): resets thought_level instead of leaking low.
+    expect(await sessions.chat({ threadId: 't', cwd: process.cwd(), model: 'claude-opus-5-5', prompt: '2', history: 'h1', onText: vi.fn() })).toBe('claude-opus-5-5@high')
+    expect(calls.splice(0)).toEqual([
+      { configId: 'model', value: 'claude-opus-5-5' },
+      { configId: 'thought_level', value: 'high' }
+    ])
+    sessions.commitConversation('t', 'h2')
+
+    // 3. Unsupported level (xhigh on 3-level Claude Opus 5.5): sets model only, never sends an invalid thought_level.
+    expect(await sessions.chat({ threadId: 't', cwd: process.cwd(), model: 'claude-opus-5-5:xhigh', prompt: '3', history: 'h2', onText: vi.fn() })).toBe('claude-opus-5-5@high')
+    expect(calls.splice(0)).toEqual([{ configId: 'model', value: 'claude-opus-5-5' }])
+    sessions.commitConversation('t', 'h3')
+
+    // 4. Model without thought_level: sets model only, never sends thought_level.
+    expect(await sessions.chat({ threadId: 't', cwd: process.cwd(), model: 'gpt-oss-120b-medium', prompt: '4', history: 'h3', onText: vi.fn() })).toBe('gpt-oss-120b-medium@none')
+    expect(calls.splice(0)).toEqual([{ configId: 'model', value: 'gpt-oss-120b-medium' }])
+    sessions.commitConversation('t', 'h4')
+
+    // 5. Legacy saved model id (`gemini-4-neon-xhigh`) maps onto base model + thought_level on native agy.
+    expect(await sessions.chat({ threadId: 't', cwd: process.cwd(), model: 'gemini-4-neon-xhigh', prompt: '5', history: 'h4', onText: vi.fn() })).toBe('gemini-4-neon@xhigh')
+    expect(calls.splice(0)).toEqual([
+      { configId: 'model', value: 'gemini-4-neon' },
+      { configId: 'thought_level', value: 'xhigh' }
+    ])
+
+    // 6. One-shot requests also apply the chosen reasoning level.
+    expect(await sessions.oneShot({ cwd: process.cwd(), model: 'gemini-4-neon:low', system: 'Title', prompt: 'hi', signal: new AbortController().signal, onActivity: vi.fn() })).toBe('gemini-4-neon@low')
+    expect(calls.splice(0)).toEqual([
+      { configId: 'model', value: 'gemini-4-neon' },
+      { configId: 'thought_level', value: 'low' }
+    ])
+  })
+})
+
+describe('an idle thread’s agent process', () => {
+  const IDLE_MS = 80
+
+  /**
+   * An agent that can reopen its saved session (`session/load`). `prompt` runs each prompt; the default answers at once.
+   * The rest of the calls are recorded, per process.
+   */
+  function loadingAgent(prompt?: (text: string, client: { notify: (method: string, params: unknown) => Promise<void> }) => Promise<void>) {
+    const calls: string[] = []
+    const agent = inProcessAgent((app: AgentApp) => {
+      app
+        .onRequest(methods.agent.initialize, () => ({ protocolVersion: PROTOCOL_VERSION, agentCapabilities: { loadSession: true }, authMethods: [] }))
+        .onRequest(methods.agent.session.new, () => { calls.push('session/new'); return { sessionId: 'native-1', ...DEFAULT_SESSION } as never })
+        .onRequest(methods.agent.session.load, (c) => { calls.push(`session/load ${c.params.sessionId}`); return DEFAULT_SESSION as never })
+        .onRequest(methods.agent.session.prompt, async (c) => {
+          const text = (c.params.prompt[0] as { text: string }).text
+          calls.push(`session/prompt ${text}`)
+          await prompt?.(text, c.client as never)
+          return { stopReason: 'end_turn' as const }
+        })
+    })
+    return { ...agent, calls }
+  }
+
+  const turn = (sessions: AcpSessions, prompt: string, history?: string) =>
+    sessions.chat({ threadId: 't', cwd: process.cwd(), model: 'default', permissionMode: 'full', prompt, onText: vi.fn(), ...(history !== undefined ? { history } : {}) })
+
+  it('closes once it has been idle, and the next turn reopens the same session on a new process', async () => {
+    const agent = loadingAgent()
+    const { sessions, saved } = core(agent.connect, { idleCloseMs: IDLE_MS })
+
+    await turn(sessions, 'first')
+    sessions.commitConversation('t', 'h1')
+    expect(agent.connections[0].killed).toBe(false)
+
+    await vi.waitFor(() => expect(agent.connections[0].killed).toBe(true))
+    expect(saved.get('t')?.sessionId).toBe('native-1')
+
+    await turn(sessions, 'second', 'h1')
+    expect(agent.connections).toHaveLength(2)
+    expect(agent.calls).toEqual(['session/new', 'session/prompt first', 'session/load native-1', 'session/prompt second'])
+  })
+
+  it('a turn started before the idle window ends keeps the process, and the window counts from that turn’s end', async () => {
+    let release!: () => void
+    const agent = loadingAgent(async (text) => { if (text === 'long') await new Promise<void>((resolve) => { release = resolve }) })
+    const { sessions } = core(agent.connect, { idleCloseMs: IDLE_MS })
+
+    await turn(sessions, 'first')
+    sessions.commitConversation('t', 'h1')
+    const running = turn(sessions, 'long', 'h1')
+    await vi.waitFor(() => expect(agent.calls).toContain('session/prompt long'))
+    await new Promise((resolve) => setTimeout(resolve, IDLE_MS * 3))
+    expect(agent.connections[0].killed).toBe(false)
+
+    release()
+    await running
+    expect(agent.connections).toHaveLength(1)
+    await vi.waitFor(() => expect(agent.connections[0].killed).toBe(true))
+  })
+
+  it('stays open while background work runs, and closes an idle window after that work ends', async () => {
+    let client!: { notify: (method: string, params: unknown) => Promise<void> }
+    const agent = loadingAgent(async (_text, agentClient) => {
+      client = agentClient
+      await agentClient.notify(methods.client.session.update, {
+        sessionId: 'native-1',
+        update: { sessionUpdate: 'tool_call', toolCallId: 'cmd-1', name: 'run_command', title: 'Run verify', status: 'in_progress', rawInput: { CommandLine: 'node scripts/verify.mjs', WaitMsBeforeAsync: 500 } }
+      })
+    })
+    const { sessions } = core(agent.connect, { idleCloseMs: IDLE_MS, backgroundWork: true, wakeGraceMs: 20 })
+    const background: boolean[] = []
+    sessions.setLiveHost({ backgroundWork: (_threadId, active) => background.push(active) })
+
+    await turn(sessions, 'run verify')
+    expect(background).toEqual([true])
+    await new Promise((resolve) => setTimeout(resolve, IDLE_MS * 3))
+    expect(agent.connections[0].killed).toBe(false)
+
+    await client.notify(methods.client.session.update, { sessionId: 'native-1', update: { sessionUpdate: 'tool_call_update', toolCallId: 'cmd-1', status: 'completed' } })
+    await vi.waitFor(() => expect(background).toEqual([true, false]))
+    expect(agent.connections[0].killed).toBe(false)
+    await vi.waitFor(() => expect(agent.connections[0].killed).toBe(true))
+  })
+
+  it('bounds idle processes per instance, evicting delegated children first while preserving saved sessions for resume', async () => {
+    let nextSession = 0
+    const calls: string[] = []
+    const agent = inProcessAgent((app: AgentApp) => {
+      app
+        .onRequest(methods.agent.initialize, () => ({ protocolVersion: PROTOCOL_VERSION, agentCapabilities: { loadSession: true }, authMethods: [] }))
+        .onRequest(methods.agent.session.new, () => {
+          const sessionId = `native-${++nextSession}`
+          calls.push(`new:${sessionId}`)
+          return { sessionId, ...DEFAULT_SESSION } as never
+        })
+        .onRequest(methods.agent.session.load, (c) => {
+          calls.push(`load:${c.params.sessionId}`)
+          return DEFAULT_SESSION as never
+        })
+        .onRequest(methods.agent.session.prompt, () => ({ stopReason: 'end_turn' as const }))
+    })
+    const { sessions, saved } = core(agent.connect, { idleCloseMs: 60_000, delegateIdleCloseMs: 60_000, maxIdleSessions: 2 })
+    const run = (threadId: string, opts: { delegated?: true; history?: string } = {}) =>
+      sessions.chat({ threadId, cwd: process.cwd(), model: 'default', permissionMode: 'full', prompt: 'hi', onText: vi.fn(), ...opts })
+
+    // Two interactive threads fill the cap of 2.
+    await run('i1')
+    sessions.commitConversation('i1', 'h-i1')
+    await run('i2')
+    sessions.commitConversation('i2', 'h-i2')
+    expect(agent.connections.map((c) => c.killed)).toEqual([false, false])
+
+    // A delegated child finishes while 2 interactive threads are idle: the delegated child is evicted first,
+    // and its subsequent commitConversation still fingerprints the saved session so a follow-up resumes it.
+    await run('child', { delegated: true })
+    sessions.commitConversation('child', 'h-child')
+    expect(agent.connections[0].killed).toBe(false)
+    expect(agent.connections[1].killed).toBe(false)
+    expect(agent.connections[2].killed).toBe(true)
+    expect(saved.get('child')?.historyKey).toBeTruthy()
+
+    // A third interactive thread evicts the oldest interactive one (i1).
+    await run('i3')
+    sessions.commitConversation('i3', 'h-i3')
+    expect(agent.connections[0].killed).toBe(true)
+    expect(agent.connections[1].killed).toBe(false)
+    expect(agent.connections[3].killed).toBe(false)
+
+    // Resuming the evicted delegated child reopens its saved session instead of creating a new one.
+    await run('child', { delegated: true, history: 'h-child' })
+    expect(calls).toContain('load:native-3')
+  })
+
+  it('closes an idle delegated child after the shorter delegate grace while an interactive thread stays open', async () => {
+    let nextSession = 0
+    const agent = inProcessAgent((app: AgentApp) => {
+      app
+        .onRequest(methods.agent.initialize, () => ({ protocolVersion: PROTOCOL_VERSION, agentCapabilities: { loadSession: true }, authMethods: [] }))
+        .onRequest(methods.agent.session.new, () => ({ sessionId: `native-${++nextSession}`, ...DEFAULT_SESSION } as never))
+        .onRequest(methods.agent.session.prompt, () => ({ stopReason: 'end_turn' as const }))
+    })
+    const { sessions } = core(agent.connect, { idleCloseMs: 60_000, delegateIdleCloseMs: 40, maxIdleSessions: 4 })
+
+    await sessions.chat({ threadId: 'interactive', cwd: process.cwd(), model: 'default', permissionMode: 'full', prompt: 'hi', onText: vi.fn() })
+    await sessions.chat({ threadId: 'child', cwd: process.cwd(), model: 'default', permissionMode: 'full', prompt: 'hi', onText: vi.fn(), delegated: true })
+    await vi.waitFor(() => expect(agent.connections[1].killed).toBe(true))
+    expect(agent.connections[0].killed).toBe(false)
+  })
+
+  it('AcpAdapter forwards child turns as delegated so they use the shorter idle grace', async () => {
+    const received: Array<{ threadId: string; delegated?: true }> = []
+    const adapter = new AcpAdapter(
+      () => ({
+        chat: async (input) => {
+          received.push({ threadId: input.threadId, ...(input.delegated ? { delegated: input.delegated } : {}) })
+          return 'ok'
+        },
+        commitConversation: vi.fn(),
+        configured: () => true
+      }),
+      { driver: 'acp', label: 'Fake agent', capabilities: {} as never }
+    )
+    const noop = () => {}
+    const sink = { text: noop, thinking: noop, tool: noop, progress: noop, usage: noop, providerRef: noop, steerAccepted: noop, providerMetrics: noop, nativeMessages: noop, compaction: noop, retry: noop, lineEdits: noop } as never
+    const ctl = { drainSteer: () => undefined, heartbeat: noop } as never
+    const host = { tools: {}, context: { nativeHistoryAfterTurn: (t: string) => t, recoverOverflow: () => null, prepareNativeContext: () => null } } as never
+    const base = { runId: 'r1', attemptId: 'a1', cwd: process.cwd(), instanceId: 'acp:fake', model: 'default', llmProvider: 'acp', modelPinned: true, mode: 'agent', prompt: 'hi', messages: [], signal: new AbortController().signal } as never
+    await adapter.startTurn({ ...base, threadId: 'interactive' }, sink, ctl, host)
+    await adapter.startTurn({ ...base, threadId: 'child', child: { readOnly: false } }, sink, ctl, host)
+    expect(received).toEqual([{ threadId: 'interactive' }, { threadId: 'child', delegated: true }])
   })
 })

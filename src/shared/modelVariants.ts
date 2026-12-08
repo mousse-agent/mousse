@@ -1,3 +1,4 @@
+import { isLocalInstanceId } from './localServers'
 import { canonicalModelName } from './modelNames'
 import { ANTIGRAVITY_INSTANCE_ID } from './providerInstances'
 import type { LlmModelOption } from './settings'
@@ -50,6 +51,12 @@ export const EFFORT_LEVELS = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'
  */
 export const REASONING_LEVELS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'ultracode'] as const
 export const EFFORT_SUFFIXES = new Set<string>(['off', ...REASONING_LEVELS])
+
+/** The lowest reasoning level a model offers (ordered by `REASONING_LEVELS`, skipping `off`). */
+export function lowestReasoningLevel(efforts: readonly string[] | undefined): string | undefined {
+  if (!efforts?.length) return undefined
+  return REASONING_LEVELS.find((level) => efforts.includes(level)) ?? efforts.find((level) => level !== 'off')
+}
 const SPEED_SUFFIXES = new Set(['fast', 'slow'])
 
 /** Legacy Antigravity advertises Gemini levels as distinct IDs, which must reach ACP intact. */
@@ -71,6 +78,15 @@ export function parseThinkingSuffixFromModelId(modelId: string): {
   }
 
   return { baseId: modelId }
+}
+
+/**
+ * `parseThinkingSuffixFromModelId`, except that an id the agent lists as it is never loses its last part: a local
+ * server's `phi3:medium` is that model, not `phi3` at medium effort. Exact ids resolve before effort parsing.
+ */
+export function parseListedModelId(modelId: string, listed: (id: string) => boolean): { baseId: string; effort?: string } {
+  if (listed(modelId)) return { baseId: modelId }
+  return parseThinkingSuffixFromModelId(modelId)
 }
 
 export function extractFamilyLabel(label: string): string {
@@ -191,7 +207,7 @@ const BRAND_SECTION_ORDER = [
 const BRAND_LABELS: Record<string, string> = {
   opencode: 'OpenCode Zen',
   'opencode-go': 'OpenCode Go',
-  cursor: 'Cursor',
+  cursor: 'Grok Build',
   anthropic: 'Anthropic',
   openai: 'OpenAI',
   google: 'Google',
@@ -350,16 +366,24 @@ const newestFirstCollator = new Intl.Collator(undefined, { numeric: true, sensit
 function groupFamilies(providerId: string, models: LlmModelOption[]): ModelFamily[] {
   const byFamily = new Map<string, ParsedModelVariant[]>()
 
+  // A local server's ids are its models as they are (`phi3:medium` is not `phi3` at medium): one family each.
+  const local = isLocalInstanceId(providerId)
   for (const model of models) {
-    const parsed = parseModelVariant(model)
+    const parsed = local
+      ? { ...parseModelVariant(model), familyLabel: model.label, context: undefined, effort: undefined, speed: 'standard' }
+      : parseModelVariant(model)
     parsed.effort ??= antigravityModelEffort(providerId, model.id)
-    const bucket = byFamily.get(parsed.familyLabel) ?? []
+    const key = local ? model.id : parsed.familyLabel
+    const bucket = byFamily.get(key) ?? []
     bucket.push(parsed)
-    byFamily.set(parsed.familyLabel, bucket)
+    byFamily.set(key, bucket)
   }
 
   return [...byFamily.entries()]
-    .map(([familyLabel, variants]) => {
+    .flatMap((entry) => (local ? [entry] : splitByAlias(entry)))
+    .flatMap((entry) => (local ? [entry] : splitBySource(entry)))
+    .map(([key, variants]) => {
+      const familyLabel = local ? variants[0]!.familyLabel : key.split(SOURCE_SEPARATOR)[0]!
       const contexts = uniqueSorted(variants.map((variant) => variant.context))
       const efforts = uniqueEfforts([
         ...variants.map((variant) => variant.effort),
@@ -374,7 +398,7 @@ function groupFamilies(providerId: string, models: LlmModelOption[]): ModelFamil
       const brand = inferModelBrand(brandSource?.id ?? familyLabel, familyLabel, providerId)
 
       return {
-        familyId: `${providerId}:${familyLabel}`,
+        familyId: `${providerId}:${key}`,
         familyLabel,
         variants,
         contexts,
@@ -393,6 +417,50 @@ function groupFamilies(providerId: string, models: LlmModelOption[]): ModelFamil
     })
     .sort((a, b) => b.score - a.score || newestFirstCollator.compare(b.key, a.key))
     .map(({ family }) => family)
+}
+
+/** The `source/` prefix of a routed model id (`openai/o3` → `openai`), or '' when it has none. */
+function idSource(id: string): string {
+  const slash = id.indexOf('/')
+  return slash > 0 ? id.slice(0, slash) : ''
+}
+
+/**
+ * One model from two sources of a routing provider (`opencode-go/deepseek-v4-flash` and
+ * `opencode/deepseek-v4-flash`) is two families, so the picker lists each with its source. The key
+ * carries the source after `SOURCE_SEPARATOR` so it stays unique; the family's label is the part before it.
+ */
+const SOURCE_SEPARATOR = '\u0000'
+
+function splitBySource([familyLabel, variants]: [string, ParsedModelVariant[]]): Array<[string, ParsedModelVariant[]]> {
+  const sources = new Set(variants.map((variant) => idSource(variant.id)))
+  if (sources.size < 2) return [[familyLabel, variants]]
+  const split = new Map<string, ParsedModelVariant[]>()
+  for (const variant of variants) {
+    const key = `${familyLabel}${SOURCE_SEPARATOR}${idSource(variant.id)}`
+    split.set(key, [...(split.get(key) ?? []), variant])
+  }
+  return [...split.entries()]
+}
+
+/**
+ * A family whose models each carry a different name in brackets, and that no context, level or speed tells apart
+ * ("Orchestrator (Neon)", "Orchestrator (Carbon)"), is several models, not one. Each keeps its bracketed name as a
+ * family of its own, so every one stays selectable. A bracketed nickname beside the plain name ("Fable 5" and
+ * "Fable 5 (fable)") is the same model and stays in its family.
+ */
+function splitByAlias([familyLabel, variants]: [string, ParsedModelVariant[]]): Array<[string, ParsedModelVariant[]]> {
+  if (variants.length < 2 || variants.some((variant) => !variant.alias)) return [[familyLabel, variants]]
+  const aliases = new Set(variants.map((variant) => variant.alias!))
+  if (aliases.size < 2) return [[familyLabel, variants]]
+  const choiceOf = (variant: ParsedModelVariant) => `${variant.context ?? ''}|${variant.effort ?? ''}|${variant.speed}`
+  if (new Set(variants.map(choiceOf)).size === variants.length) return [[familyLabel, variants]]
+  const split = new Map<string, ParsedModelVariant[]>()
+  for (const variant of variants) {
+    const label = `${familyLabel} (${variant.alias})`
+    split.set(label, [...(split.get(label) ?? []), variant])
+  }
+  return [...split.entries()]
 }
 
 export function groupFamiliesByBrand(families: ModelFamily[]): ModelBrandSection[] {
@@ -448,8 +516,7 @@ export function findModelFamily(
         family.variants.some((variant) => variant.id === baseId)
     )
   }
-  const { familyLabel } = parseModelVariant(parsed)
-  return groupModelsByFamily(providerId, models).find((family) => family.familyLabel === familyLabel)
+  return groupModelsByFamily(providerId, models).find((family) => family.variants.some((variant) => variant.id === parsed.id))
 }
 
 function withEffortSuffix(variant: ParsedModelVariant, effort: string): ParsedModelVariant {
@@ -579,7 +646,9 @@ export function resolveReasoning(providerId: string, modelId: string, models: Ll
     const family = providerId ? findModelFamily(providerId, models, modelId) : undefined
     return { levels, current: saved ?? family?.efforts[0] ?? (model ? parseModelVariant(model).effort ?? model.efforts?.[0] : undefined), descriptions }
   }
-  const fallback = fixedEffort ?? defaultLevel ?? efforts[0]
+  // Ultracode is opted into, never fallen back to: a model that lists it as its only level runs at its
+  // agent's default until Ultracode is picked, as the turn does (a bare id sends no level).
+  const fallback = fixedEffort ?? defaultLevel ?? efforts.find((level) => level !== 'ultracode')
   if (saved && !levels.includes(saved)) return { levels, current: fallback, ...(defaultLevel ? { defaultLevel } : {}), unsupported: saved, descriptions }
   return { levels, current: saved ?? fallback, ...(defaultLevel ? { defaultLevel } : {}), descriptions }
 }

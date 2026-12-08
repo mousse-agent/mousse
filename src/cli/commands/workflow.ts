@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { isQualifiedId } from '../../shared/threadRef'
 import { open } from 'node:fs/promises'
 import type { WorkflowDocumentDto, WorkflowLibraryDto } from '../../shared/workflowPlatform'
 import type { WorkflowRunStartParams, WorkflowRunView } from '../../shared/workflowRunPlatform'
@@ -95,6 +96,9 @@ export async function prepareWorkflowCommand(args: ParsedArgs): Promise<Workflow
   const target = args.positional[0]
   if (target && (target.length > 160 || !target.trim())) throw new Error('Invalid workflow/run identity')
   if (RUN_COMMANDS.has(command)) uuid(target, 'Run identity')
+  // A workflow runs on the computer it is started on: a thread of another computer (`<computer id>:<thread id>`) is refused.
+  if (isQualifiedId(args.globals.sessionId) || (args.flags.has('session') && isQualifiedId(value(args.flags, 'session'))))
+    throw new Error('Workflows run on the computer they are started on: --session takes a thread of this computer.')
   for (const key of ['session', 'project', 'request-id', 'definition', 'approval-id']) if (args.flags.has(key)) uuid(value(args.flags, key), '--' + key)
   for (const key of ['revision', 'expected-draft']) if (args.flags.has(key) && !HASH.test(value(args.flags, key))) throw new Error('--' + key + ' requires a 64-character revision hash')
   integer(args.flags, 'limit', 1, 100)

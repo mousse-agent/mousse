@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import {
+  BOT_STREAM_EVENT_TYPES,
   BRIDGE_ROUTED_EVENT_TYPES,
   NetError,
   isId,
@@ -19,6 +20,7 @@ import type {
   StreamId,
   Signed
 } from '../../../shared/net'
+import { ROUTED_METHODS } from '../../../shared/bridge/routed'
 import type {
   BridgeEntityRef,
   BridgeMethod,
@@ -49,7 +51,7 @@ import type { BridgeDisplayPosition } from '../../../shared/bridge'
 import { DispatchInputJournal } from './inputs'
 import { streamBoundElsewhere } from '../../netEngine/store'
 import type { BridgeClient } from '../peers'
-import { engineTwin, openPrivateThread, routedResult } from './engine'
+import { engineTwin, isWordedRefusal, openPrivateThread, routedResult } from './engine'
 import { copyLimits } from '../copyLimits'
 
 /** How long a usage history read on another computer may take: its first read of many logs runs for minutes. */
@@ -92,9 +94,10 @@ export interface HubAttachOptions {
   open?: () => Promise<{ descriptor: StreamDescriptor; head: { epoch: number; seq: number } }>
   /**
    * Which room a private attachment counts against: threads in view, the channel for Git progress, a terminal's
-   * output, or the lists of a computer (one each).
+   * output, the lists of a computer (one each), or the bot streams (each computer's bots feed and the bot chats open
+   * here), so a bot's chat never waits for room behind thread traffic.
    */
-  room?: 'thread' | 'channel' | 'terminal' | 'lists'
+  room?: 'thread' | 'channel' | 'terminal' | 'lists' | 'bots'
 }
 interface Attachment {
   ref: BridgeEntityRef
@@ -139,6 +142,23 @@ export interface BridgeHubOptions {
    */
   engine?: {
     isEngine(node: NodeId): boolean
+    /**
+     * The client a request to `node` goes through, given only when the computer's status lets a call through
+     * (`RoutedClient.reach`): it waits while the connection is coming up and refuses an offline, outdated or refusing
+     * computer with that kind (`computer_*`), so the Hub has no online check of its own. Without it the directory's
+     * client is taken as it is (`client`).
+     */
+    reach?(node: NodeId, signal?: AbortSignal): Promise<BridgeClient>
+    /**
+     * What an error from a call to `node` means for the person (`RoutedClient.explain`): the same `computer_*` kind
+     * a routed call gets. Without it the Net error is thrown as it is.
+     */
+    explain?(error: unknown, node: NodeId, method: string): unknown
+    /**
+     * The routed rows `node` serves, by version (`RoutedClient.versionsOrRefusal`): read before a call sends a key its
+     * row gained after version 1. Without it no such key is sent.
+     */
+    versions?(node: NodeId): Promise<Record<string, number> | undefined>
     bind(stream: StreamId, node: NodeId): void
     verifyStream(stream: StreamId): void
     /**
@@ -192,12 +212,65 @@ function dropStagedData(request: { method: string; params: unknown }): void {
   if (request.method === 'attachments.stage' && request.params && typeof request.params === 'object')
     request.params = { ...(request.params as object), data: '' } as typeof request.params
 }
-/** A private attachment also takes the records only a private stream has (Git progress, terminal output). */
+/**
+ * A private attachment also takes the records only a private stream has (Git progress, terminal output); a bot stream
+ * (the bots feed, one bot's chat) takes the bot records instead.
+ */
 const projectionTypes = (options?: HubAttachOptions): readonly string[] =>
-  options?.open ? BRIDGE_ROUTED_EVENT_TYPES : []
+  options?.open ? (options.room === 'bots' ? BOT_STREAM_EVENT_TYPES : BRIDGE_ROUTED_EVENT_TYPES) : []
 /** Lets other work run between two steps of background work. */
 const pause = (ms: number): Promise<void> =>
   new Promise<void>((resolve) => (ms > 0 ? setTimeout(resolve, ms) : setImmediate(resolve)))
+/**
+ * For a read of a copy from its oldest record: passes over the records of a snapshot whose start is no longer held
+ * (its chunks and end before any begin; copies made by earlier builds can begin part-way through a snapshot). Only
+ * when a complete snapshot follows them: `finish` keeps the error otherwise, so a stream damaged at its start is not
+ * shown as if it were whole.
+ */
+function cutOffSnapshot() {
+  let leading = true,
+    skipped = 0,
+    shown = false
+  return {
+    skip(record: StoredRecord): boolean {
+      if (!leading) return false
+      const type = decodeEnvelope(record.envelope).envelope.type
+      if (type === 'thread.snapshot.chunk' || type === 'thread.snapshot.end') {
+        skipped++
+        return true
+      }
+      leading = false
+      return false
+    },
+    saw(value: ThreadDisplayUpdate | undefined): void {
+      if (value?.kind === 'snapshot') shown = true
+    },
+    /** How many records were passed over; throws `bad_request` when no complete snapshot came after them. */
+    finish(): number {
+      if (skipped && !shown) throw new NetError('bad_request', 'The stream begins part-way through a snapshot.')
+      return skipped
+    }
+  }
+}
+/**
+ * A record of the copy on disk that does not read is the copy's fault, not the other computer's: said as
+ * `snapshot_required`, so the caller can drop the copy (`dropCopy`) and read it fresh.
+ */
+const copyError = (error: unknown): unknown =>
+  error instanceof NetError && error.code === 'bad_request'
+    ? new NetError('snapshot_required', 'The copy on disk cannot be read.', { cause: error })
+    : error
+/** Free pages one step of giving space back moves (16 MiB of 4 KiB pages). */
+const RECLAIM_STEP_PAGES = 4096
+/** The code of an error, for a log line. */
+const codeOf = (error: unknown): string =>
+  error instanceof NetError
+    ? error.code
+    : typeof (error as { code?: unknown })?.code === 'string'
+      ? String((error as { code: string }).code)
+      : error instanceof Error
+        ? error.name
+        : 'internal'
 /** Trusted local caller journal. A sent mutation is never resubmitted by recovery. */
 export class BridgeHub {
   private readonly clock: Clock
@@ -240,6 +313,10 @@ export class BridgeHub {
   /** Copies to drop records from, each up to the start of its newest complete snapshot; one step at a time. */
   private readonly drops = new Map<StreamId, SnapshotStart>()
   private dropping?: Promise<void>
+  /** The work on copies that is failing now, each said once in the log until it works again. */
+  private readonly failing = new Set<string>()
+  /** The computer each copy in `drops` is of, for the log. */
+  private readonly dropNodes = new Map<StreamId, NodeId>()
   constructor(readonly options: BridgeHubOptions) {
     this.clock = options.clock ?? systemClock
     for (const [key, maximum] of [
@@ -333,22 +410,50 @@ export class BridgeHub {
    * The client a request to an engine pairing is sent through, held to the same capability of this profile as a
    * v1 request; v1's session and delegation checks do not apply to an engine id.
    */
-  private engineClient(target: NodeId, method: BridgeMethod): BridgeClient {
+  private async engineClient(target: NodeId, method: BridgeMethod, signal?: AbortSignal): Promise<BridgeClient> {
     this.guard()
     this.self(HUB_METHODS[method].capability)
+    const reach = this.options.engine?.reach
+    if (reach) {
+      const client = await reach(target, signal)
+      this.guard()
+      return client
+    }
     const client = this.options.client?.(target)
     if (!client || client.state() !== 'open') return fail('peer_offline')
     return client
   }
+  /**
+   * Whether a reply that came back may still be taken: this profile still holds the method's capability and, for a
+   * v1 device, its session and delegation still check out. An engine pairing's link is not asked again: the reply
+   * came on it.
+   */
+  private held(target: NodeId, method: BridgeMethod): void {
+    if (!this.isEngine(target)) {
+      this.session(target, method)
+      return
+    }
+    this.guard()
+    this.self(HUB_METHODS[method].capability)
+  }
+  /**
+   * An error a request to an engine pairing failed with on its way (its link lost, no answer in time, an outcome
+   * nobody knows), as the person is told it (`engine.explain`). Any other, and this computer's own checks, as it is.
+   */
+  private explained(error: unknown, target: NodeId, method: BridgeMethod): unknown {
+    const explain = this.options.engine?.explain
+    return explain && this.isEngine(target) ? explain(error, target, method) : error
+  }
   /** Where a request goes: an engine pairing's client and the routed twin, or the checked v1 session. */
-  private link(
+  private async link(
     target: NodeId,
-    method: BridgeMethod
-  ): { client: BridgeClient; method: string; params(params: unknown): unknown } {
+    method: BridgeMethod,
+    signal?: AbortSignal
+  ): Promise<{ client: BridgeClient; method: string; params(params: unknown): unknown }> {
     if (!this.isEngine(target))
       return { client: this.session(target, method), method, params: (params) => params }
     const twin = engineTwin(method)
-    return { client: this.engineClient(target, method), ...twin }
+    return { client: await this.engineClient(target, method, signal), ...twin }
   }
   /** The target of a new request: an engine pairing that answers `method`, or a v1 device of the roster. */
   private checkTarget(target: NodeId, method: BridgeMethod): void {
@@ -359,13 +464,9 @@ export class BridgeHub {
    * The client a private attachment reads through. An engine pairing's comes from the directory and is not held
    * to v1's delegation checks; any other is the checked v1 session.
    */
-  private attachClient(target: NodeId): BridgeClient {
+  private attachClient(target: NodeId): Promise<BridgeClient> | BridgeClient {
     if (!this.isEngine(target)) return this.session(target, 'bridge.thread.open')
-    this.guard()
-    this.self(HUB_METHODS['bridge.thread.open'].capability)
-    const client = this.options.client?.(target)
-    if (!client || client.state() !== 'open') return fail('peer_offline')
-    return client
+    return this.engineClient(target, 'bridge.thread.open')
   }
   private original(id: RpcId): RpcId {
     return (this.options.db.database
@@ -665,8 +766,8 @@ export class BridgeHub {
     queryOnly: boolean,
     signal: AbortSignal
   ): Promise<unknown> {
-    const link = this.link(request.target, request.method)
     if (request.state === 'failed') return fail(request.error ?? 'internal')
+    const link = await this.link(request.target, request.method, signal)
     if (request.state === 'completed')
       return this.resolve(request.wireResult, link.client, request, signal)
     const first = request.state === 'prepared' && !queryOnly
@@ -677,7 +778,8 @@ export class BridgeHub {
         this.save(request)
         this.options.db.checkpoint('bridge.hub.attempt.beforeCommit')
       })
-    let terminalCommitted = false
+    let terminalCommitted = false,
+      onLink = true
     try {
       const value = first
         ? await link.client.rpc(link.method, link.params(request.params), {
@@ -690,8 +792,9 @@ export class BridgeHub {
             deadlineMs: Math.min(request.deadlineMs, 30000),
             signal
           })
+      onLink = false
       if (canonicalJson(value).length > 64 * 1024) return fail('too_large')
-      this.link(request.target, request.method)
+      this.held(request.target, request.method)
       this.options.db.transaction(() => {
         request.state = 'completed'
         request.wireResult = value
@@ -718,7 +821,7 @@ export class BridgeHub {
           request.updatedAt = this.clock.now()
           this.save(request)
         })
-      throw error
+      throw onLink ? this.explained(error, request.target, request.method) : error
     }
   }
   private async resolve(
@@ -776,7 +879,7 @@ export class BridgeHub {
     request: Request,
     signal?: AbortSignal
   ): Promise<unknown> {
-    const link = this.link(request.target, request.method)
+    const link = { method: engineTwin(request.method).method }
     let result = value
     if ((value as { kind?: unknown } | null)?.kind === 'bridge.artifact.result.v1') {
       const resolve = this.options.engine?.resolveResult
@@ -784,7 +887,7 @@ export class BridgeHub {
       result = await resolve(value, client, request.target, request.id, link.method, signal)
     }
     if (request.method !== 'bridge.dispatch') result = await routedResult(result, client, signal)
-    this.link(request.target, request.method)
+    this.held(request.target, request.method)
     if (signal?.aborted) return fail('cancelled')
     if (canonicalJson(result, MAX_DISPLAY_JSON_NODES).length > 25 * 1024 * 1024) return fail('too_large')
     if (request.method !== 'bridge.dispatch') return result
@@ -822,7 +925,10 @@ export class BridgeHub {
       this.save(request)
     })
     this.active.get(request.id)?.controller.abort()
-    await this.link(request.target, request.method).client.rpcCancel(request.id)
+    const link = await this.link(request.target, request.method)
+    await link.client.rpcCancel(request.id).catch((error: unknown) => {
+      throw this.explained(error, request.target, request.method)
+    })
   }
   async call<M extends BridgeMethod>(
     target: NodeId,
@@ -885,15 +991,19 @@ export class BridgeHub {
       abort = () => controller.abort()
     signal?.addEventListener('abort', abort, { once: true })
     const promise = (async () => {
-      const link = this.link(target, method)
-      const value = await link.client.rpc(link.method, link.params(validated), {
-        id,
-        ...(request.idem ? { idem: request.idem } : {}),
-        deadlineMs,
-        signal: controller.signal
-      })
+      const link = await this.link(target, method, controller.signal)
+      const value = await link.client
+        .rpc(link.method, link.params(validated), {
+          id,
+          ...(request.idem ? { idem: request.idem } : {}),
+          deadlineMs,
+          signal: controller.signal
+        })
+        .catch((error: unknown) => {
+          throw this.explained(error, target, method)
+        })
       if (canonicalJson(value).length > 64 * 1024) return fail('too_large')
-      this.link(target, method)
+      this.held(target, method)
       return this.resolve(value, link.client, request, controller.signal)
     })().finally(() => {
       signal?.removeEventListener('abort', abort)
@@ -941,13 +1051,30 @@ export class BridgeHub {
       request
     )
   }
-  /** Registers an existing directory on the target as a project; the target validates the path. */
-  openProject(
+  /**
+   * Registers an existing directory on the target as a project; the target validates the path. The answer is
+   * `{ ok: true, project }` or `{ ok: false, error }` from any target: a v1 computer answers that itself, while an
+   * engine pairing answers the routed row's `{ project }` or refuses the folder (`project_refused`) in its own words.
+   */
+  async openProject(
     target: NodeId,
     path: string,
     options: BridgeHubRequestOptions = {}
   ): Promise<unknown> {
-    return this.call(target, 'projects.open', { path }, options)
+    let value: unknown
+    try {
+      value = await this.call(target, 'projects.open', { path }, options)
+    } catch (error) {
+      if (
+        isWordedRefusal(error) &&
+        (error.details as { reason?: unknown } | undefined)?.reason === 'project_refused'
+      )
+        return { ok: false, error: error.message }
+      throw error
+    }
+    if (value && typeof value === 'object' && !Object.hasOwn(value, 'ok') && Object.hasOwn(value, 'project'))
+      return { ok: true, project: (value as { project: unknown }).project }
+    return value
   }
   /** Asks the target which of its projects is the same repository; read-only, and sends no path. */
   matchProject(
@@ -957,12 +1084,33 @@ export class BridgeHub {
   ): Promise<unknown> {
     return this.call(target, 'projects.match', identity, options)
   }
-  composerOptions(
+  /**
+   * What the target's composer offers one of its threads (`threadId`), or a new chat drafted in one of its projects
+   * (`projectId`, with that project's skills). A computer from before `projectId` is asked without it, and offers that
+   * new chat its personal skills only.
+   */
+  async composerOptions(
     target: NodeId,
-    threadId?: string,
+    scope: { threadId?: string; projectId?: string } = {},
     options: BridgeHubRequestOptions = {}
   ): Promise<unknown> {
-    return this.call(target, 'composer.options', threadId ? { threadId } : {}, options)
+    const { threadId, projectId } = scope
+    const params = threadId
+      ? { threadId }
+      : projectId && (await this.ownerTakes(target, 'composer.options', 'projectId'))
+        ? { projectId }
+        : {}
+    return this.call(target, 'composer.options', params, options)
+  }
+  /**
+   * Whether `target` takes `key` of a routed row: an engine pairing whose version of the row has it. A v1 device, and a
+   * computer whose versions cannot be read, are sent the row's version 1 keys only.
+   */
+  private async ownerTakes(target: NodeId, method: BridgeMethod, key: string): Promise<boolean> {
+    const read = this.options.engine?.versions
+    if (!read || !this.isEngine(target)) return false
+    const versions = await read(target).catch(() => undefined)
+    return (versions?.[method] ?? 0) >= (ROUTED_METHODS[method]?.since?.[key] ?? 1)
   }
   setModel(
     ref: BridgeEntityRef,
@@ -1057,11 +1205,11 @@ export class BridgeHub {
       listener: DisplayListener = { update, error, ...(delta ? { delta } : {}), ...(catchUp ? { catchUp } : {}) },
       existing = this.attachments.get(key)
     if (existing) {
-      this.attachClient(ref.nodeId)
+      await this.attachClient(ref.nodeId)
       existing.listeners.add(listener)
       notifyCatchUp(listener, false)
       try {
-        await this.rebuild({
+        await this.rebuildCopy({
           ...existing,
           projection: new ThreadDisplayProjection(ref.entityId, projectionTypes(options)),
           listeners: new Set([listener])
@@ -1077,10 +1225,10 @@ export class BridgeHub {
     if (this.attaching.has(key)) return fail('conflict')
     this.detach(ref, options)
     // Streams that read the shared display, the threads this computer reads, its Git progress, its terminals'
-    // output and the lists of other computers each have a room of their own, so none crowds out the others.
+    // output, the lists of other computers and their bots each have a room of their own, so none crowds out the others.
     const roomOf = (other?: HubAttachOptions): string =>
       other?.open
-        ? other.room === 'channel' || other.room === 'terminal' || other.room === 'lists'
+        ? other.room === 'channel' || other.room === 'terminal' || other.room === 'lists' || other.room === 'bots'
           ? other.room
           : 'thread'
         : 'shared'
@@ -1106,7 +1254,7 @@ export class BridgeHub {
           })) as BridgeThreadOpenResult)
       const opened = raw as BridgeThreadOpenResult,
         engine = this.isEngine(ref.nodeId),
-        session = this.attachClient(ref.nodeId)
+        session = await this.attachClient(ref.nodeId)
       this.guard()
       if (
         !opened ||
@@ -1161,9 +1309,11 @@ export class BridgeHub {
       this.attachments.set(key, attachment)
       try {
         notifyCatchUp(listener, false)
-        await this.rebuild(attachment)
+        await this.rebuildCopy(attachment)
         if (attachment.stopped) return fail('cancelled')
         attachment.subscription = session.subscribe(descriptor.id, {
+          // A bot stream rides on the bot label, in places of its own: it never waits behind thread streams.
+          ...(options?.room === 'bots' ? { lane: 'bot' as const } : {}),
           onRecord: (record) => this.enqueue(attachment, record),
           // After the records queued before it have been displayed.
           onCaughtUp: () => {
@@ -1181,7 +1331,7 @@ export class BridgeHub {
                 for (const each of attachment.listeners) notifyCatchUp(each, false)
                 return this.rebuild(attachment)
               })
-              .catch((e) => this.attachmentError(attachment, e))
+              .catch((e) => this.attachmentError(attachment, copyError(e)))
           },
           onError: (code) => {
             if (
@@ -1244,17 +1394,21 @@ export class BridgeHub {
     if (!this.options.store.getStream(descriptor.id)) return false
     const projection = new ThreadDisplayProjection(ref.entityId, projectionTypes(options))
     const reader = this.openFromSnapshot(descriptor.id),
-      reading = this.reading()
+      reading = this.reading(),
+      cut = cutOffSnapshot()
     try {
       for (;;) {
         const page = reader.next(1024 * 1024, 64)
         for (const record of page.records) {
+          if (cut.skip(record)) continue
           const value = projection.accept(this.checkRecord(record, descriptor, reading))
+          cut.saw(value)
           if (value) update(value)
         }
         if (page.done) break
         await new Promise<void>((resolve) => setImmediate(resolve))
       }
+      this.passedOver(descriptor, cut.finish())
     } finally {
       reader.close()
     }
@@ -1306,7 +1460,7 @@ export class BridgeHub {
       room: 'thread',
       open: async () =>
         (await openPrivateThread(
-          this.engineClient(ref.nodeId, 'bridge.thread.open'),
+          await this.attachClient(ref.nodeId),
           ref.entityId
         )) as { descriptor: StreamDescriptor; head: { epoch: number; seq: number } }
     }
@@ -1461,19 +1615,37 @@ export class BridgeHub {
     if (!this.options.store.dropBefore || this.stopped || start.seq <= 1) return
     if (descriptor.authority === this.options.identity.self()?.node) return
     this.drops.set(descriptor.id, { ...start })
+    this.dropNodes.set(descriptor.id, descriptor.authority)
     if (this.dropping) return
     const run = (async () => {
       const { dropBatchRows, dropBatchBytes, dropPauseMs } = copyLimits()
-      while (this.drops.size && !this.stopped) {
-        const [stream, keep] = this.drops.entries().next().value!
-        let dropped = 0
-        try {
-          dropped = this.options.store.dropBefore!(stream, keep, { rows: dropBatchRows, bytes: dropBatchBytes })
-        } catch {
-          // The stream is gone, or writes are suspended: the next snapshot of it tries again.
+      // Drops that come while the space is given back are taken in the next round.
+      for (let round = true; round; round = this.drops.size > 0 && !this.stopped) {
+        while (this.drops.size && !this.stopped) {
+          const [stream, keep] = this.drops.entries().next().value!
+          let dropped = 0
+          try {
+            dropped = this.options.store.dropBefore!(stream, keep, {
+              rows: dropBatchRows,
+              bytes: dropBatchBytes
+            })
+            this.worked(`drop ${stream}`)
+          } catch (error) {
+            // The stream is gone, or writes are suspended: the next snapshot of it tries again.
+            this.failed(`drop ${stream}`, 'a copy could not drop the records before its snapshot', {
+              node: this.dropNodes.get(stream),
+              stream,
+              code: codeOf(error)
+            })
+          }
+          if (!dropped && this.drops.get(stream) === keep) {
+            this.drops.delete(stream)
+            this.dropNodes.delete(stream)
+          }
+          await pause(dropPauseMs)
         }
-        if (!dropped && this.drops.get(stream) === keep) this.drops.delete(stream)
-        await pause(dropPauseMs)
+        // What the drops freed goes back to the file system.
+        await this.reclaim()
       }
     })().finally(() => {
       this.cleanup.delete(run)
@@ -1500,7 +1672,10 @@ export class BridgeHub {
         let count = 0
         try {
           count = this.options.store.retireUnread({ rows: dropBatchRows, bytes: dropBatchBytes })
-        } catch {
+        } catch (error) {
+          this.failed('retire', 'the copies could not drop the records no read reaches', {
+            code: codeOf(error)
+          })
           break
         }
         if (!count) break
@@ -1508,8 +1683,9 @@ export class BridgeHub {
         await pause(dropPauseMs)
       }
     const rows = this.options.db.database
-      .prepare('SELECT entity,descriptor FROM net_bridge_hub_threads')
-      .all() as Array<{ entity: string; descriptor: string }>
+      .prepare('SELECT target,entity,descriptor FROM net_bridge_hub_threads')
+      .all() as Array<{ target: string; entity: string; descriptor: string }>
+    let kept = 0
     for (const row of rows) {
       if (this.stopped) return removed
       try {
@@ -1520,14 +1696,165 @@ export class BridgeHub {
           row.entity.startsWith('private:') ? row.entity.slice('private:'.length) : row.entity
         )
         if (start) this.dropBefore(descriptor, start)
-      } catch {
+        else kept++
+        this.worked(`tidy ${row.target} ${row.entity}`)
+      } catch (error) {
         // A copy that cannot be checked now keeps everything.
+        kept++
+        this.failed(
+          `tidy ${row.target} ${row.entity}`,
+          'a copy could not be checked to be tidied',
+          {
+            node: row.target,
+            entity: row.entity,
+            code: codeOf(error)
+          }
+        )
       }
       await pause(dropPauseMs)
     }
     const before = this.dropping
     if (before) await before
+    await this.compact()
+    if (removed || kept)
+      console.info('[net] copies of other computers tidied', {
+        unreadRows: removed,
+        keptWhole: kept
+      })
     return removed
+  }
+  /**
+   * Gives what the copies freed back to the file system. Once, a database made before that was possible is set to do
+   * it, by a rewrite that waits until what it holds is small (`NetDatabase.rewriteToReclaim`); then free pages go a
+   * step at a time.
+   */
+  private async compact(): Promise<void> {
+    if (this.stopped) return
+    try {
+      const done = this.options.db.rewriteToReclaim()
+      if (done.outcome === 'rewritten')
+        console.info('[net] net.db now gives back the space it frees', {
+          inUseMiB: Math.round(done.inUseBytes / 2 ** 20),
+          freedMiB: Math.round(done.freeBytes / 2 ** 20)
+        })
+      else if (done.outcome === 'deferred')
+        this.failed('rewrite', 'net.db cannot give back its free space yet', {
+          reason: done.reason,
+          inUseMiB: Math.round(done.inUseBytes / 2 ** 20),
+          freeMiB: Math.round(done.freeBytes / 2 ** 20)
+        })
+      else this.worked('rewrite')
+    } catch (error) {
+      this.failed('rewrite', 'net.db could not be rewritten to give back its free space', {
+        code: codeOf(error)
+      })
+    }
+    await this.reclaim()
+  }
+  /** Free pages back to the file system, a step at a time, between other work. */
+  private async reclaim(): Promise<void> {
+    const { dropPauseMs } = copyLimits()
+    while (!this.stopped) {
+      let freed = 0
+      try {
+        freed = this.options.db.reclaim(RECLAIM_STEP_PAGES)
+        this.worked('reclaim')
+      } catch (error) {
+        this.failed('reclaim', 'net.db could not give back free space', { code: codeOf(error) })
+        return
+      }
+      if (!freed) return
+      await pause(dropPauseMs)
+    }
+  }
+  /** Says in the log, once a run for each stream, that a read passed over the start of a cut-off snapshot. */
+  private passedOver(descriptor: StreamDescriptor, records: number): void {
+    if (records)
+      this.failed(`cut ${descriptor.id}`, 'a copy began part-way through a snapshot: its first records were passed over', {
+        node: descriptor.authority,
+        stream: descriptor.id,
+        records
+      })
+  }
+  /** Says in the log, once until it works again, that work on the copies failed, with its error code. */
+  private failed(key: string, what: string, details: Record<string, unknown>): void {
+    if (this.failing.has(key)) return
+    this.failing.add(key)
+    console.warn(`[net] ${what}`, details)
+  }
+  private worked(key: string): void {
+    this.failing.delete(key)
+  }
+  /**
+   * Drops this computer's copy of another computer's private stream (`ref` with the `options` it is attached with):
+   * what the Bridge remembers of it, its binding to a pairing, and the stream with everything stored under it, a step
+   * at a time. The copy is only a cache of what that computer holds: the next attach reads it fresh. False when
+   * there was none.
+   */
+  async dropCopy(ref: BridgeEntityRef, options: HubAttachOptions): Promise<boolean> {
+    this.guard()
+    this.detach(ref, options)
+    const entity = this.attachmentEntity(ref, options)
+    const row = this.options.db.database
+      .prepare('SELECT descriptor FROM net_bridge_hub_threads WHERE target=? AND entity=?')
+      .get(ref.nodeId, entity)
+    if (!row) return false
+    const descriptor = JSON.parse(row.descriptor as string) as StreamDescriptor,
+      stream = descriptor.id
+    this.drops.delete(stream)
+    this.dropNodes.delete(stream)
+    // First, in one step, the copy is emptied: stopped part-way (a quit, a failed step), it is read afresh by the
+    // next attach rather than as whole from where it was cut, and what it held goes with the next tidy. The binding
+    // stays until the end, so a later drop still finds the stream.
+    const { dropBatchRows, dropBatchBytes, dropPauseMs } = copyLimits()
+    const database = this.options.db.database
+    if (database.prepare('SELECT 1 FROM net_streams WHERE id=?').get(stream))
+      this.options.store.resetCopy?.(stream)
+    const has = (table: string): boolean =>
+      !!database.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(table)
+    // Records first, a bounded step at a time: a copy may hold gigabytes.
+    for (;;) {
+      if (this.stopped) return fail('cancelled')
+      const count = this.options.db.transaction(() => {
+        const rows = database
+          .prepare(
+            'SELECT r.rowid AS rowid,length(r.envelope)+length(r.sig) AS bytes FROM net_records r JOIN net_generations g ON g.id=r.generation WHERE g.stream=? LIMIT ?'
+          )
+          .all(stream, dropBatchRows) as Array<{ rowid: number; bytes: number }>
+        let total = 0,
+          taken = 0
+        for (const each of rows) {
+          taken++
+          total += Number(each.bytes)
+          if (total >= dropBatchBytes) break
+        }
+        const ids = database
+          .prepare('SELECT rowid FROM net_event_ids WHERE stream=? LIMIT ?')
+          .all(stream, Math.max(0, dropBatchRows - taken)) as Array<{ rowid: number }>
+        this.options.db.charge(taken + ids.length)
+        for (const each of rows.slice(0, taken))
+          database.prepare('DELETE FROM net_records WHERE rowid=?').run(each.rowid)
+        for (const each of ids)
+          database.prepare('DELETE FROM net_event_ids WHERE rowid=?').run(each.rowid)
+        return taken + ids.length
+      })
+      if (!count) break
+      await pause(dropPauseMs)
+    }
+    this.options.db.transaction(() => {
+      this.options.db.charge(1)
+      database
+        .prepare('DELETE FROM net_bridge_hub_threads WHERE target=? AND entity=?')
+        .run(ref.nodeId, entity)
+      if (has('net_engine_streams'))
+        database.prepare('DELETE FROM net_engine_streams WHERE stream=?').run(stream)
+      database.prepare('DELETE FROM net_blob_refs WHERE stream=?').run(stream)
+      if (has('net_outbox')) database.prepare('DELETE FROM net_outbox WHERE stream=?').run(stream)
+      database.prepare('DELETE FROM net_generations WHERE stream=?').run(stream)
+      database.prepare('DELETE FROM net_streams WHERE id=?').run(stream)
+    })
+    await this.reclaim()
+    return true
   }
   /** The newest snapshot of a copy on disk, if every one of its records passes a display's checks. */
   private async checkedSnapshot(
@@ -1566,19 +1893,30 @@ export class BridgeHub {
     )
     return pending
   }
+  /** `rebuild` for an attach, with an error of the copy on disk said as one (`copyError`). */
+  private async rebuildCopy(attachment: Attachment): Promise<void> {
+    try {
+      await this.rebuild(attachment)
+    } catch (error) {
+      throw copyError(error)
+    }
+  }
   private async rebuildNow(attachment: Attachment): Promise<void> {
     attachment.projection.reset()
     attachment.begin = undefined
     const reader = this.openFromSnapshot(attachment.descriptor.id),
-      reading = this.reading()
+      reading = this.reading(),
+      cut = cutOffSnapshot()
     try {
       for (;;) {
         if (attachment.stopped || this.stopped) return
         const page = reader.next(1024 * 1024, 64)
-        for (const record of page.records) await this.display(attachment, record, reading)
+        for (const record of page.records)
+          if (!cut.skip(record)) cut.saw(await this.display(attachment, record, reading))
         if (page.done) break
         await new Promise<void>((resolve) => setImmediate(resolve))
       }
+      this.passedOver(attachment.descriptor, cut.finish())
     } finally {
       reader.close()
     }
@@ -1587,8 +1925,8 @@ export class BridgeHub {
     attachment: Attachment,
     record: StoredRecord,
     reading?: () => { user: string }
-  ): Promise<void> {
-    if (attachment.stopped || this.stopped) return
+  ): Promise<ThreadDisplayUpdate | undefined> {
+    if (attachment.stopped || this.stopped) return undefined
     const envelope = this.checkRecord(record, attachment.descriptor, reading)
     const value = attachment.projection.accept(envelope)
     if (envelope.type === 'thread.snapshot.begin')
@@ -1614,6 +1952,7 @@ export class BridgeHub {
         }
       }
     }
+    return value
   }
   private enqueue(attachment: Attachment, record: StoredRecord): void {
     const bytes = record.envelope.length + record.sig.length
@@ -1624,7 +1963,9 @@ export class BridgeHub {
     attachment.queued++
     attachment.bytes += bytes
     attachment.pending = attachment.pending
-      .then(() => this.display(attachment, record))
+      .then(async () => {
+        await this.display(attachment, record)
+      })
       .catch((error) => this.attachmentError(attachment, error))
       .finally(() => {
         attachment.queued--
@@ -1664,6 +2005,7 @@ export class BridgeHub {
     this.stopped = true
     this.offRoster()
     this.drops.clear()
+    this.dropNodes.clear()
     this.inputs.close()
     this.ownerAttachments.clear()
     for (const pending of this.ownerPending.values()) pending.cancelled = true

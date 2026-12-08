@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { ChatImageAttachment, QueuedMessage } from '../../shared/types'
 import { readableError } from '../lib/errorText'
+import { hydrateQueuedImages, queuedImagesVersion, showQueuedImagesOf, subscribeQueuedImages, withQueuedImageBytes } from '../lib/messageImages'
 import { canEditQueued, isOptimisticQueueItem, queuedWords, splitQueuedContent, type QueueEditDraft } from '../lib/queuedContent'
 import { steerLanded, steerOnTheWay, type SteerOnTheWay } from '../lib/steersOnTheWay'
 import { useAppStore } from '../stores/appStore'
@@ -33,6 +34,8 @@ export function withDraftAppended(current: string, text: string): string {
 
 export interface UseThreadQueueOptions {
   threadId: string | null
+  /** A side panel owns only its thread. The main composer handles edits in other threads. */
+  sidePanel?: boolean
   /** Messages just sent while a reply runs, shown until the daemon lists them. */
   optimisticItems?: QueuedMessage[]
   onQueueObserved?: (threadId: string, items: QueuedMessage[]) => void
@@ -170,7 +173,10 @@ export function sameQueuedSend(item: QueuedMessage, optimistic: QueuedMessage): 
  */
 const EMPTY_QUEUE: QueuedMessage[] = []
 
-export function useThreadQueue({ threadId, optimisticItems = [], onQueueObserved, hold = null, onDraftToComposer, lastPromptId = null, lastPromptQueueItemId = null, hiddenRequestIds, replyOpen = true, turnActive = false, turnSettingUp = false }: UseThreadQueueOptions): ThreadQueue {
+// A visible side composer can recover its own edits and keep their attachments with it.
+const sideQueueOwners = new Set<string>()
+
+export function useThreadQueue({ threadId, sidePanel = false, optimisticItems = [], onQueueObserved, hold = null, onDraftToComposer, lastPromptId = null, lastPromptQueueItemId = null, hiddenRequestIds, replyOpen = true, turnActive = false, turnSettingUp = false }: UseThreadQueueOptions): ThreadQueue {
   const replyOpenRef = useRef(replyOpen)
   replyOpenRef.current = replyOpen
   const [loadedItems, setItems] = useState<QueuedMessage[]>([])
@@ -275,6 +281,7 @@ export function useThreadQueue({ threadId, optimisticItems = [], onQueueObserved
   // is not recovered. The message's text changed elsewhere while the draft has no changes: the draft follows it. An
   // edit read back after a reload gets the message's images again from the queue.
   const reconcileEdit = useCallback((thread: string, list: QueuedMessage[]) => {
+    if (thread !== threadIdRef.current && sideQueueOwners.has(thread)) return
     const store = useAppStore.getState()
     const draft = store.queueEditDrafts[thread]
     if (!draft || draft.saving) return
@@ -316,7 +323,9 @@ export function useThreadQueue({ threadId, optimisticItems = [], onQueueObserved
     // Prefer the select snapshot's queue:updated so we don't race thread.snapshot with queue.list.
     // Pushes for hidden threads also reconcile sends whose acknowledgements have yet to arrive.
     let settled = false
+    if (sidePanel && threadId) sideQueueOwners.add(threadId)
     const unsub = window.mousse.queue.onUpdated(({ threadId: updatedId, items: next }) => {
+      if (sidePanel && updatedId !== threadId) return
       rememberQueue(updatedId, next)
       if (updatedId !== threadId) {
         if (updatedId === useAppStore.getState().openingThreadId) openingList.current = { threadId: updatedId, items: next }
@@ -348,6 +357,7 @@ export function useThreadQueue({ threadId, optimisticItems = [], onQueueObserved
     }, 120)
     return () => {
       unsub()
+      if (sidePanel) sideQueueOwners.delete(threadId)
       window.clearTimeout(fallback)
       // The list this thread had when it stopped being shown, for an edit of it still saving.
       if (useAppStore.getState().queueEditDrafts[threadId] && itemsThreadRef.current === threadId) hiddenLists.current.set(threadId, itemsRef.current)
@@ -358,7 +368,7 @@ export function useThreadQueue({ threadId, optimisticItems = [], onQueueObserved
       if (retryTimer.current !== null) window.clearTimeout(retryTimer.current)
       retryTimer.current = null
     }
-  }, [threadId, loadQueue, reconcileEdit, rememberQueue])
+  }, [threadId, sidePanel, loadQueue, reconcileEdit, rememberQueue])
 
   useEffect(() => {
     if (threadId && itemsThread === threadId) reconcileEdit(threadId, items)
@@ -696,11 +706,21 @@ export function useThreadQueue({ threadId, optimisticItems = [], onQueueObserved
   ].filter((item) => !item.internal && (item.state !== 'steering' || next.has(item.id)) && !sentNow[item.id] && !composerSteerItemIds.has(item.id) &&
     item.id !== lastPromptQueueItemId && !(item.clientRequestId && hiddenRequestIds?.has(item.clientRequestId))),
   [startingShown, items, optimisticItems, threadId, sentNow, next, composerSteerItemIds, lastPromptQueueItemId, hiddenRequestIds])
+  // Images the list sent by name only (a queue past its preview budget, a thread of another computer) are fetched while
+  // the thread shows them, and drawn from what was fetched across the list's updates, which send them by name again.
+  const fetchedImages = useSyncExternalStore(subscribeQueuedImages, queuedImagesVersion)
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const shownWithImages = useMemo(() => (threadId ? withQueuedImageBytes(threadId, shown) : shown), [threadId, shown, fetchedImages])
+  useEffect(() => {
+    showQueuedImagesOf(threadId, shown)
+    if (threadId) void hydrateQueuedImages(threadId, shown)
+  }, [threadId, shown])
+  useEffect(() => () => showQueuedImagesOf(null, []), [])
   // The message on its way into its turn takes no change.
   const busy = useMemo(() => (startingShown ? { ...busyIds, [startingShown.id]: true } : busyIds), [busyIds, startingShown])
 
   return useMemo(
-    () => ({ threadId, items: shown, busyIds: busy, error, clearError, notice, clearNotice, draftMoved, dismissDraftMoved, editDraft, startEdit, updateEdit, closeEdit, hold, steer, beginComposerSteer, endComposerSteer, steersOnTheWay, sendingNext: next, remove, reorder, edit }),
-    [threadId, shown, busy, error, clearError, notice, clearNotice, draftMoved, dismissDraftMoved, editDraft, startEdit, updateEdit, closeEdit, hold, steer, beginComposerSteer, endComposerSteer, steersOnTheWay, next, remove, reorder, edit]
+    () => ({ threadId, items: shownWithImages, busyIds: busy, error, clearError, notice, clearNotice, draftMoved, dismissDraftMoved, editDraft, startEdit, updateEdit, closeEdit, hold, steer, beginComposerSteer, endComposerSteer, steersOnTheWay, sendingNext: next, remove, reorder, edit }),
+    [threadId, shownWithImages, busy, error, clearError, notice, clearNotice, draftMoved, dismissDraftMoved, editDraft, startEdit, updateEdit, closeEdit, hold, steer, beginComposerSteer, endComposerSteer, steersOnTheWay, next, remove, reorder, edit]
   )
 }

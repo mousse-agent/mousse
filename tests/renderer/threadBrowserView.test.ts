@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
 /**
  * A thread agent's browser without a window, in that thread's Browser panel: one line while the agent
- * has one open (nothing streams), View opens it over the tabs and watches it, Take over hands it to this
- * window, what the person types goes to that thread's browser, and Give back returns it. A thread with
- * no such browser shows no line.
+ * has one open (nothing streams), View opens it over the tabs and watches it, using its page (a key, a
+ * click) hands it to this window, what the person types goes to that thread's browser, and Give back or
+ * closing the view returns it. While the agent asks for the person the page is theirs at once. A thread
+ * with no such browser shows no line.
  */
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -20,6 +21,8 @@ let root: Root
 let host: HTMLElement
 let views: Record<string, ThreadBrowserView>
 let calls: Array<{ method: string; params: Record<string, unknown> }>
+/** Each take gets a hold of its own, as the daemon gives. */
+let takes = 0
 const initial = useThreadBrowserStore.getInitialState()
 
 const agentHas: ThreadBrowserView = { open: true, control: 'bot', tab: { url: 'https://shop.example.com/cart', title: 'Cart' } }
@@ -27,6 +30,7 @@ const agentHas: ThreadBrowserView = { open: true, control: 'bot', tab: { url: 'h
 beforeEach(() => {
   views = { thread_a: agentHas, thread_b: { open: false, control: 'bot' } }
   calls = []
+  takes = 0
   ;(window as unknown as { mousse: unknown }).mousse = {
     platformRequest: { request: vi.fn(async () => ({ allowed: true, pending: [] })) },
     inAppBrowser: { registerTab: vi.fn(async () => ({ uiTabId: 'ui' })), onState: () => () => {} },
@@ -39,7 +43,7 @@ beforeEach(() => {
       const request = params.request as { op: string }
       if (request.op === 'take') views[threadId] = { ...views[threadId]!, control: 'owner', holder: 'this-view' }
       if (request.op === 'release') views[threadId] = { ...views[threadId]!, control: 'bot', holder: 'bot' }
-      return { browser: views[threadId], ...(request.op === 'take' ? { hold: { id: 'hold_1', lastSeq: 0, computer: 'This Mac' } } : {}) }
+      return { browser: views[threadId], ...(request.op === 'take' ? { hold: { id: `hold_${++takes}`, lastSeq: 0, computer: 'This Mac' } } : {}) }
     }
     if (method === 'browser.view.send') return { acks: (params.inputs as Array<{ seq: number }>).map((sent) => ({ seq: sent.seq, status: 'applied' })), lastSeq: (params.inputs as Array<{ seq: number }>).at(-1)!.seq }
     if (method === 'browser.view.unwatch') return { ok: true }
@@ -64,7 +68,7 @@ const button = (name: string) => [...host.querySelectorAll('button')].find((entr
 const methods = () => calls.map((call) => call.method)
 
 describe('a thread agent\'s browser without a window, in its Browser panel', () => {
-  it('shows one line until View; then it is watched, taken over, typed into and given back from this window', async () => {
+  it('shows one line until View; then it is watched, taken by a key on its page, typed into, and given back by Give back and by closing the view', async () => {
     act(() => root.render(createElement(BrowserPanel)))
     await vi.waitFor(() => expect(host.querySelector('[aria-label="The agent\'s browser"]')?.textContent).toContain('Agent\'s browser'))
     // Nothing streams until the person opens it.
@@ -76,30 +80,76 @@ describe('a thread agent\'s browser without a window, in its Browser panel', () 
     const pane = host.querySelector<HTMLElement>('aside.watched-browser-pane')!
     expect(pane.getAttribute('aria-label')).toBe('The agent\'s browser')
     await vi.waitFor(() => expect(methods()).toContain('browser.view.watch'))
-    expect(pane.textContent).toContain('The agent\'s browser, without a window. Take over to click or type.')
+    expect(host.querySelector('.watched-browser-note')!.textContent).toBe('The agent is using it')
+    expect(button('Take over')).toBeUndefined()
 
-    act(() => button('Take over')!.click())
-    await vi.waitFor(() => expect(button('Give back')).toBeDefined())
-    expect(calls.find((call) => call.method === 'browser.view.hold')!.params).toMatchObject({ threadId: 'thread_a', request: { op: 'take' } })
-    expect(host.querySelector('.watched-browser-note')!.textContent).toBe('You have the agent\'s browser. Give it back when you\'re done.')
-
-    // What the person types goes to this thread's browser, on the hold.
-    const keys = host.querySelector<HTMLTextAreaElement>('textarea[aria-label="Type into The agent\'s browser"]')!
-    act(() => { keys.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', code: 'KeyA', keyCode: 65, bubbles: true })) })
+    // A key on the page (reached with Tab) takes it, and the key reaches this thread's browser, on the hold.
+    const page = host.querySelector<HTMLElement>('[aria-label="Use The agent\'s browser"]')!
+    expect(page.tabIndex).toBe(0)
+    act(() => { page.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', code: 'KeyA', keyCode: 65, bubbles: true, cancelable: true })) })
     await vi.waitFor(() => expect(methods()).toContain('browser.view.send'))
+    expect(calls.find((call) => call.method === 'browser.view.hold')!.params).toMatchObject({ threadId: 'thread_a', request: { op: 'take' } })
     const sent = calls.find((call) => call.method === 'browser.view.send')!
     expect(sent.params).toMatchObject({ threadId: 'thread_a', holdId: 'hold_1' })
-    expect(sent.params.inputs).toEqual(expect.arrayContaining([expect.objectContaining({ input: expect.objectContaining({ kind: 'keys', type: 'down', key: 'a' }) })]))
+    expect((sent.params.inputs as Array<{ input: unknown }>).map((entry) => entry.input)).toEqual([
+      { kind: 'keys', type: 'down', key: 'a', code: 'KeyA', keyCode: 65, modifiers: 0, text: 'a' },
+      { kind: 'keys', type: 'up', key: 'a', code: 'KeyA', keyCode: 65, modifiers: 0 }
+    ])
+    expect(host.querySelector('.watched-browser-note span')!.textContent).toBe('You\'re using it. The agent waits.')
+    const releases = () => calls.filter((call) => call.method === 'browser.view.hold' && (call.params.request as { op: string }).op === 'release').length
 
     act(() => button('Give back')!.click())
-    await vi.waitFor(() => expect(calls.some((call) => call.method === 'browser.view.hold' && (call.params.request as { op: string }).op === 'release')).toBe(true))
-    await vi.waitFor(() => expect(button('Take over')).toBeDefined())
+    await vi.waitFor(() => expect(releases()).toBe(1))
+    await vi.waitFor(() => expect(button('Give back')).toBeUndefined())
 
-    // Close: back to the panel's own tabs, and the line again.
+    // Taken again, then closed: the view goes, and the browser goes back with it.
+    await act(async () => { await useThreadBrowserStore.getState().takeOver('thread_a') })
     act(() => (host.querySelector('[aria-label="Close the browser view"]') as HTMLButtonElement).click())
-    await settle()
+    await vi.waitFor(() => expect(releases()).toBe(2))
     expect(host.querySelector('aside.watched-browser-pane')).toBeNull()
     expect(button('View')).toBeDefined()
+  })
+
+  it('while the agent asks for the person, the line says what it asks and the page is theirs: using it here takes it from no other window', async () => {
+    views.thread_a = { ...agentHas, control: 'owner', holder: 'another-view', asks: 'Sign in to the shop.' }
+    act(() => root.render(createElement(BrowserPanel)))
+    await vi.waitFor(() => expect(button('View')).toBeDefined())
+    act(() => button('View')!.click())
+    await settle()
+    const note = () => host.querySelector('.watched-browser-note')!
+    await vi.waitFor(() => expect(note().textContent).toBe('The agent asks for you: Sign in to the shop.'))
+    expect(note().getAttribute('title')).toBe('Sign in to the shop. Use the page; the agent has it again when you reply.')
+    const page = host.querySelector<HTMLElement>('[aria-label="Use The agent\'s browser"]')!
+    const releases = () => calls.filter((call) => call.method === 'browser.view.hold' && (call.params.request as { op: string }).op === 'release').length
+    act(() => { page.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true, cancelable: true })) })
+    await vi.waitFor(() => expect(button('Give back')).toBeDefined())
+    expect(calls.find((call) => call.method === 'browser.view.hold')!.params).toMatchObject({ threadId: 'thread_a', request: { op: 'take', force: true } })
+    // The person answers in the thread: the browser goes back to the agent.
+    await act(async () => { useThreadBrowserStore.getState().answered('thread_a') })
+    await vi.waitFor(() => expect(releases()).toBe(1))
+  })
+
+  it('typing in the page\'s prompt dialog stays in its field and takes nothing; its OK takes the browser and answers with the text', async () => {
+    views.thread_a = { ...agentHas, dialog: { type: 'prompt', message: 'Your name?', defaultPrompt: '' } }
+    act(() => root.render(createElement(BrowserPanel)))
+    await vi.waitFor(() => expect(button('View')).toBeDefined())
+    act(() => button('View')!.click())
+    await settle()
+    const field = await vi.waitFor(() => host.querySelector<HTMLInputElement>('input[aria-label="Your answer"]')!)
+    const typed = new KeyboardEvent('keydown', { key: 'J', code: 'KeyJ', keyCode: 74, bubbles: true, cancelable: true })
+    act(() => { field.dispatchEvent(typed) })
+    await settle()
+    expect(typed.defaultPrevented).toBe(false)
+    expect(methods()).not.toContain('browser.view.hold')
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, 'Jo')
+      field.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    act(() => button('OK')!.click())
+    await vi.waitFor(() => expect(methods()).toContain('browser.view.send'))
+    expect(calls.find((call) => call.method === 'browser.view.hold')!.params).toMatchObject({ request: { op: 'take' } })
+    const sent = calls.find((call) => call.method === 'browser.view.send')!
+    expect((sent.params.inputs as Array<{ input: unknown }>).map((entry) => entry.input)).toEqual([{ kind: 'dialog', accept: true, text: 'Jo' }])
   })
 
   it('shows no line for a thread whose agent has no browser open', async () => {

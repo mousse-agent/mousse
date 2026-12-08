@@ -7,6 +7,7 @@ import {
   type ProviderToolEvent
 } from '../../../../shared/agentActivity'
 import { recordSubagentCall, toolResultText } from '../../../../shared/subagentTools'
+import { mousseToolOfName, USE_TOOL, useToolTargetOf } from '../../../../shared/cuaActivity'
 import { claudeActivityComplete, claudeActivityStart, claudeCallContext, type ClaudeCallContext } from './claudeActivity'
 import type { ClaudeMetricsCollector } from './metrics'
 import { observeRateLimit, RejectedWindows } from './usageLimit'
@@ -29,6 +30,10 @@ function isAbortedResult(message: SDKMessage): boolean {
 export interface TurnFrameSink {
   onText: (text: string) => void
   onThinking?: (text: string) => void
+  /** The frames put `sep` into the cumulative text at `atOffset` (between blocks, or at a steer): not the model's words. */
+  onTextSeparator?: (atOffset: number, sep: string) => void
+  /** As `onTextSeparator`, for the cumulative thinking. */
+  onThinkingSeparator?: (atOffset: number, sep: string) => void
   onTool?: (event: ProviderToolEvent) => void
   /** What Claude is doing while it shows nothing: `waiting`, its first frame of the turn came; `reasoning`, a thinking block began. */
   onStatus?: (status: 'waiting' | 'reasoning') => void
@@ -65,6 +70,8 @@ export class TurnFrames {
   private readonly contexts = new Map<string, ClaudeCallContext>()
   /** A Mousse subagent call's bounded record input (its title, subagent and delegation id), per open call. */
   private readonly recordInputs = new Map<string, Record<string, unknown>>()
+  /** The tool each open bot `use_tool` call runs, once its arguments are in: every later event of the call says it. */
+  private readonly useToolTargets = new Map<string, string>()
   /** The call a subagent's call ran under, per open call. */
   private readonly parents = new Map<string, string | undefined>()
   /** Open calls whose result was a hand-off placeholder: only these end on their task's notification. */
@@ -203,8 +210,14 @@ export class TurnFrames {
 
   /** A steer cut the turn here: what follows is a new paragraph. */
   breakParagraph(): void {
-    if (this.text) this.text += '\n\n'
+    if (this.text) this.appendTextSeparator()
     this.segmentStart = this.text.length
+  }
+
+  /** A paragraph break of the frames' own between two parts of the text. */
+  private appendTextSeparator(): void {
+    this.sink.onTextSeparator?.(this.text.length, '\n\n')
+    this.text += '\n\n'
   }
 
   /**
@@ -220,8 +233,8 @@ export class TurnFrames {
     return this.text.length === this.segmentStart
   }
 
-  observe(message: SDKMessage): void {
-    this.metrics.observe(message)
+  observe(message: SDKMessage, measure = true): void {
+    if (measure) this.metrics.observe(message)
     observeRateLimit(message, this.rateLimits)
     this.sessionId = message.session_id || this.sessionId
     // The message being written ended (an aborted result, after a steer's cut) or the next one starts. A result that ends
@@ -244,24 +257,28 @@ export class TurnFrames {
     if (message.type === 'stream_event') {
       const event = message.event
       if (event.type === 'content_block_delta' && !message.parent_tool_use_id) {
-        if (event.delta.type === 'text_delta') {
+        // An empty delta (a block whose text is omitted streams one) adds nothing to show.
+        if (event.delta.type === 'text_delta' && event.delta.text) {
           this.text += event.delta.text
           this.sink.onText(this.text)
         }
-        if (event.delta.type === 'thinking_delta') {
+        if (event.delta.type === 'thinking_delta' && event.delta.thinking) {
           this.thinking += event.delta.thinking
-          // A block whose text is omitted streams an empty delta: there is no thought to show yet.
-          if (this.thinking) this.sink.onThinking?.(this.thinking)
+          this.sink.onThinking?.(this.thinking)
         }
       }
       // Each thinking block is a paragraph of its own, and so is each text block (a note before a tool call, then the answer).
       if (event.type === 'content_block_start' && event.content_block.type === 'thinking' && !message.parent_tool_use_id) {
-        if (this.thinking) this.thinking += '\n\n'
+        // An empty block before it left no paragraph to end.
+        if (/\S$/.test(this.thinking)) {
+          this.sink.onThinkingSeparator?.(this.thinking.length, '\n\n')
+          this.thinking += '\n\n'
+        }
         // Its text may come late, or not at all: the model is reasoning meanwhile.
         this.sink.onStatus?.('reasoning')
       }
       if (event.type === 'content_block_start' && event.content_block.type === 'text' && !message.parent_tool_use_id && /\S$/.test(this.text))
-        this.text += '\n\n'
+        this.appendTextSeparator()
       if (event.type === 'content_block_start' && event.content_block.type === 'tool_use') {
         const parent = message.parent_tool_use_id ?? undefined
         // A call of a subagent this turn does not have open (a background agent of an earlier turn) is not this turn's.
@@ -304,12 +321,15 @@ export class TurnFrames {
         const activity = claudeActivityStart(name, input, isRoot)
         this.contexts.set(block.id, claudeCallContext(name, input, isRoot))
         if (subagentRecord) this.recordInputs.set(block.id, subagentRecord.input)
+        const useToolTarget = mousseToolOfName(name) === USE_TOOL ? useToolTargetOf(input) : undefined
+        if (useToolTarget) this.useToolTargets.set(block.id, useToolTarget)
         if (subagentRecord || activity) {
           this.sink.onTool?.({
             phase: 'start',
             callId: block.id,
             title: name,
             toolName: name,
+            ...(useToolTarget ? { useToolTarget } : {}),
             ...(subagentRecord ? { record: subagentRecord } : {}),
             ...(activity ? { activity } : {}),
             ...(this.parents.get(block.id) ? { parentCallId: this.parents.get(block.id) } : {})
@@ -341,12 +361,14 @@ export class TurnFrames {
           if (early) this.endTask(callId, early)
           continue
         }
+        const useToolTarget = this.useToolTargets.get(callId)
         this.sink.onTool?.({
           phase: 'complete',
           callId,
           title,
           ...(subagentRecord ? { record: subagentRecord } : {}),
-          ...(completion.activity ? { toolName: title, activity: completion.activity } : {})
+          ...(completion.activity ? { toolName: title, activity: completion.activity } : {}),
+          ...(useToolTarget ? { useToolTarget } : {})
         })
         this.forget(callId)
       }
@@ -364,6 +386,7 @@ export class TurnFrames {
     this.tools.delete(callId)
     this.contexts.delete(callId)
     this.recordInputs.delete(callId)
+    this.useToolTargets.delete(callId)
     this.parents.delete(callId)
     this.handedOff.delete(callId)
     this.earlyEnds.delete(callId)

@@ -29,12 +29,14 @@ export function deviceNameOf(
 /**
  * The name a person here tells a device by, made safe to show (no control or direction characters, cut to a
  * readable length), with the last characters of its id after it when another device on the roster has the same name.
+ * `nicknameOf` gives the names given devices on this computer only; they count in place of the roster's.
  */
 export function deviceLabelOf(
   identity: Pick<NetIdentityService, 'self' | 'pinnedRootKey' | 'roster' | 'verifySigned'>,
-  node: NodeId
+  node: NodeId,
+  nicknameOf: (node: NodeId) => string | undefined = () => undefined
 ): string {
-  const own = cleanDeviceName(deviceNameOf(identity, node))
+  const own = cleanDeviceName(nicknameOf(node) ?? deviceNameOf(identity, node))
   try {
     const self = identity.self()
     const root = self && identity.pinnedRootKey(self.user)
@@ -44,7 +46,7 @@ export function deviceLabelOf(
       const others = new Set(
         roster.nodes
           .map((row) => identity.verifySigned<NodeDelegation>(row, root))
-          .filter((row) => row.subject !== node && cleanDeviceName(row.name ?? '') === own)
+          .filter((row) => row.subject !== node && cleanDeviceName(nicknameOf(row.subject) ?? row.name ?? '') === own)
           .map((row) => row.subject)
       )
       if (others.size) return `${own} (${node.slice(-4)})`

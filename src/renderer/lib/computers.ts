@@ -3,9 +3,15 @@ import { create } from 'zustand'
 import type { NodeId } from '../../shared/net'
 import type { NetStatus } from '../../shared/net/local'
 import type { NetEngineStatus } from '../../shared/netEngine/local'
+import { deviceStateOf, type ComputerStatus, type ComputerStatusChange } from '../../shared/netEngine/computerStatus'
+import type { BotLaunchedThread } from '../../shared/bots/personal/chat'
 import type { Thread } from '../../shared/types'
+import { parseQualifiedId, qualifyId } from '../../shared/threadRef'
 import { useAppStore } from '../stores/appStore'
+import { followSelfNickname } from './deviceNicknames'
 import { lastSeenLabel, type Device } from './netDevices'
+import { profileBound, readWhenIdleAfterBinding } from './readAfterBinding'
+import { tellCutOff } from './versionNotices'
 
 /**
  * One of the user's other computers, as a thread's row names it: the row carries `node`, and this is what
@@ -18,19 +24,47 @@ export interface Computer {
   online: boolean
   lastSeenAt?: number
   version?: string
+  /** Its one status, for a computer of the new networking (`online` follows from it). */
+  status?: ComputerStatus
 }
 
 export interface ComputersState {
   /** False until the first read has finished. */
   loaded: boolean
+  /** The profile's own node from net.status, including when only the new networking is on. */
+  selfNode?: NodeId
   /** Threads of other computers are listed and routed (`netBridge` and `netBridgeThreads`). */
   routed: boolean
   byNode: Readonly<Record<string, Computer>>
-  /** The devices as `bridge.nodes` lists them (this computer too, with the capabilities it holds); none while not routed. */
+  /**
+   * The devices as `bridge.nodes` lists them (this computer too, with the capabilities it holds), with each computer's
+   * status applied; none while not routed.
+   */
   devices: readonly Device[]
+  /**
+   * The same devices while networking is on (v1 with this computer's key unlocked, or the new networking), whether
+   * threads are routed or not: Storage and the network task picker reach the other computers without routed threads.
+   */
+  reachable: readonly Device[]
+  /**
+   * Each computer's one status (`docs/plans/online-status.md`), the newest this window has, pushed by the service or
+   * carried by a row. Whether such a computer is online, and when it was last seen, come only from here.
+   */
+  statuses: Readonly<Record<string, ComputerStatus>>
+  /** The rows as `bridge.nodes` last answered (`reachable`), before the statuses are applied. */
+  listed: readonly Device[]
 }
 
-export const NO_COMPUTERS: ComputersState = { loaded: false, routed: false, byNode: {}, devices: [] }
+export const NO_COMPUTERS: ComputersState = {
+  loaded: false,
+  selfNode: undefined,
+  routed: false,
+  byNode: {},
+  devices: [],
+  reachable: [],
+  statuses: {},
+  listed: []
+}
 
 export const useComputersStore = create<ComputersState>(() => NO_COMPUTERS)
 
@@ -39,7 +73,26 @@ export function routedThreadsOn(status: Pick<NetStatus, 'features'> | undefined)
   return status?.features?.netBridge === true && status.features.netBridgeThreads === true
 }
 
-/** The computers among the user's devices: not this one, not revoked, not a phone. */
+/**
+ * Whether a device is one of the user's other computers, the one rule every picker of computers uses (Run on, the side
+ * card's menu, Add to machine and its Clone into): not this one, not revoked, not a phone, not a device whose kind was
+ * never recorded, and not a computer paired one way that this one never uses (status `not_used`; Settings → Devices
+ * still shows it). A device from a daemon that predates `kind` counts as a computer.
+ */
+export function isOtherComputer(device: Pick<Device, 'self' | 'revoked' | 'kind' | 'computerStatus'>): boolean {
+  return (
+    !device.self &&
+    !device.revoked &&
+    device.kind !== 'phone' &&
+    device.kind !== 'unknown' &&
+    device.computerStatus?.kind !== 'not_used'
+  )
+}
+
+/**
+ * The computers a thread row can name: not this one, not revoked, not a phone. A device whose kind was never recorded
+ * is named too, so a thread it holds never shows as of an unknown computer.
+ */
 export function computersFrom(devices: readonly Device[]): Record<string, Computer> {
   const byNode: Record<string, Computer> = {}
   for (const device of devices) {
@@ -49,10 +102,79 @@ export function computersFrom(devices: readonly Device[]): Record<string, Comput
       name: device.name,
       online: device.state === 'open',
       ...(device.lastSeenAt !== undefined ? { lastSeenAt: device.lastSeenAt } : {}),
-      ...(device.version ? { version: device.version } : {})
+      ...(device.version ? { version: device.version } : {}),
+      ...(device.computerStatus ? { status: device.computerStatus } : {})
     }
   }
   return byNode
+}
+
+/**
+ * The rows with each computer's status applied: its state and last-seen time follow the status. A row that came with a
+ * status whose computer has none now (its pairing went, or networking stopped) reads closed.
+ */
+export function withStatuses(listed: readonly Device[], statuses: Readonly<Record<string, ComputerStatus>>): Device[] {
+  return listed.map((device) => {
+    const status = statuses[device.node]
+    if (!status) return device.computerStatus ? { ...device, state: 'closed' } : device
+    return {
+      ...device,
+      state: deviceStateOf(status),
+      computerStatus: status,
+      ...(status.lastSeenAt !== undefined ? { lastSeenAt: status.lastSeenAt } : {})
+    }
+  })
+}
+
+function viewOf(
+  listed: readonly Device[],
+  statuses: Readonly<Record<string, ComputerStatus>>,
+  routed: boolean
+): Pick<ComputersState, 'devices' | 'reachable' | 'byNode'> {
+  const reachable = withStatuses(listed, statuses)
+  const devices = routed ? reachable : []
+  return { devices, reachable, byNode: computersFrom(devices) }
+}
+
+/** The statuses after a read: each listed computer's newest one (the row's, or one pushed since); unlisted ones go. */
+function statusesAfterRead(rows: readonly Device[], before: Readonly<Record<string, ComputerStatus>>): Record<string, ComputerStatus> {
+  const statuses: Record<string, ComputerStatus> = {}
+  for (const row of rows) {
+    const held = before[row.node]
+    const carried = row.computerStatus
+    const newest = held && (!carried || held.revision > carried.revision) ? held : carried
+    if (newest) statuses[row.node] = newest
+  }
+  return statuses
+}
+
+/**
+ * A status the service pushed (`netEngine:computerStatus`): kept when it is newer than the one held, dropped with its
+ * pairing. Another profile's is not this window's.
+ */
+export function takeComputerStatus(change: ComputerStatusChange): void {
+  if (change.profileId && change.profileId !== useAppStore.getState().profileId) return
+  const state = useComputersStore.getState()
+  const held = state.statuses[change.node]
+  let statuses: Record<string, ComputerStatus>
+  if (!change.status) {
+    if (!held) return
+    statuses = { ...state.statuses }
+    delete statuses[change.node]
+  } else {
+    if (held && held.revision >= change.status.revision) return
+    statuses = { ...state.statuses, [change.node]: change.status }
+  }
+  useComputersStore.setState({ statuses, ...viewOf(state.listed, statuses, state.routed) })
+}
+
+let followingStatuses = false
+
+/** Takes every status the service pushes, for the window's lifetime. Safe to call more than once. */
+function followComputerStatuses(): void {
+  if (followingStatuses || typeof window === 'undefined' || !window.mousse?.netEngine?.onComputerStatus) return
+  followingStatuses = true
+  window.mousse.netEngine.onComputerStatus(takeComputerStatus)
 }
 
 /**
@@ -111,14 +233,21 @@ export function refreshComputers(): Promise<void> {
         request<NetStatus>('net.status', {}),
         request<NetEngineStatus>('netEngine.status', {}).catch(() => undefined)
       ])
+      if (useAppStore.getState().profileId !== profile) return
+      // A roster read can fail independently of the profile's own identity.
+      useComputersStore.setState({ selfNode: status.self?.node })
       const engineOn = engine?.on === true
       const routed = routedThreadsOn(status) || engineOn
+      // v1's computers come while Bridge is on, whether threads are routed or not (`reachable`).
       const listed =
-        (routedThreadsOn(status) && status.enabled && status.self && status.keystore === 'unlocked') || engineOn
+        (status.features?.netBridge === true && status.enabled && status.self && status.keystore === 'unlocked') || engineOn
       const nodes = listed ? (await request<{ nodes: Device[] }>('bridge.nodes', {})).nodes : []
       // A profile switch during the read: the answer is for the other profile.
       if (useAppStore.getState().profileId !== profile) return
-      useComputersStore.setState({ loaded: true, routed, byNode: computersFrom(nodes), devices: nodes })
+      const statuses = statusesAfterRead(nodes, useComputersStore.getState().statuses)
+      useComputersStore.setState({ loaded: true, routed, listed: nodes, statuses, ...viewOf(nodes, statuses, routed) })
+      // A device found cut off for its version has its one notice, wherever the window is.
+      if (engine?.on) tellCutOff(engine.devices ?? [])
     } catch {
       // Without an answer the last list stays; a window with Net off has none to begin with.
       if (useAppStore.getState().profileId === profile && !useComputersStore.getState().loaded)
@@ -134,15 +263,19 @@ export function refreshComputers(): Promise<void> {
   return reading
 }
 
-/** How often the list is read again while a view that shows computers is mounted. */
+/** The shortest time between two reads of the list on networking's changes (`followComputerChanges`). */
 export const COMPUTERS_REFRESH_MS = 15_000
 
 let subscribers = 0
 let stop: (() => void) | undefined
 
+/**
+ * While a view that shows computers is mounted: the list is read once and again on networking's changes and on focus.
+ * Whether each computer is online is pushed (`followComputerStatuses`), so nothing reads on a timer.
+ */
 function start(): () => void {
+  followComputerStatuses()
   void refreshComputers()
-  const timer = setInterval(() => void refreshComputers(), COMPUTERS_REFRESH_MS)
   const refresh = () => void refreshComputers()
   window.addEventListener('focus', refresh)
   // Net reports a change whenever a device connects or drops.
@@ -158,7 +291,6 @@ function start(): () => void {
     refresh()
   })
   return () => {
-    clearInterval(timer)
     window.removeEventListener('focus', refresh)
     offNet?.()
     offEngine?.()
@@ -166,13 +298,71 @@ function start(): () => void {
   }
 }
 
+let following = false
+
+/** How long after the window opens the computers already connected are read, when the window never goes idle first. */
+export const COMPUTERS_FIRST_READ_MS = 10_000
+
+/**
+ * Reads the computers again when one connects or drops, or the window gains focus while there are some, at most once per
+ * `COMPUTERS_REFRESH_MS` (a later change waits for the end of that time). The computers already connected when the
+ * window opened are read once, when it is idle after the profile is bound, so opening the app waits on nothing; there is no
+ * timer after that. A profile switch drops the other profile's list and reads this one's. The update button follows the
+ * computers behind this one with it. Safe to call more than once.
+ */
+export function followComputerChanges(): void {
+  if (following || typeof window === 'undefined' || !window.mousse) return
+  following = true
+  followComputerStatuses()
+  followSelfNickname()
+  let last = 0
+  let waiting: ReturnType<typeof setTimeout> | undefined
+  // Nothing is read before the profile is bound; the first read after the binding catches up on changes before it.
+  const refresh = () => {
+    if (waiting || !profileBound()) return
+    const wait = last + COMPUTERS_REFRESH_MS - Date.now()
+    const read = () => {
+      waiting = undefined
+      last = Date.now()
+      void refreshComputers()
+    }
+    if (wait <= 0) read()
+    else waiting = setTimeout(read, wait)
+  }
+  readWhenIdleAfterBinding(refresh, COMPUTERS_FIRST_READ_MS)
+  // Focus reads again only once other computers are known: networking's own changes found them.
+  window.addEventListener?.('focus', () => {
+    if (useComputersStore.getState().devices.some((device) => !device.self)) refresh()
+  })
+  window.mousse.net?.onUpdated?.(refresh)
+  window.mousse.netEngine?.onChanged?.((change) => {
+    if (!change.profileId || change.profileId === useAppStore.getState().profileId) refresh()
+  })
+  // The list belongs to one profile: the other one's is never shown under this one's name.
+  useAppStore.subscribe((state, previous) => {
+    if (state.profileId === previous.profileId || !previous.profileReady) return
+    useComputersStore.setState(NO_COMPUTERS)
+    last = 0
+    refresh()
+  })
+}
+
 /**
  * The user's other computers, kept current while any view that uses them is mounted. A view with nothing
- * from another computer to show passes `enabled: false`, so a window of one computer never polls.
+ * from another computer to show passes `enabled: false`, so a window of one computer never polls. Nothing is read
+ * before the window's profile is bound (a warm start can show rows of other computers before it).
  */
 export function useComputers(enabled = true): ComputersState {
+  useComputersKeptCurrent(enabled)
+  return useComputersStore()
+}
+
+/** Keeps the user's computers current while `enabled` and the window's profile is bound (`useComputers`). */
+function useComputersKeptCurrent(enabled: boolean): void {
+  const bound = useAppStore((state) => state.profileReady)
+  const active = enabled && bound
   useEffect(() => {
-    if (!enabled) return
+    if (!active) return
     if (subscribers++ === 0) stop = start()
     return () => {
       if (--subscribers === 0) {
@@ -180,8 +370,81 @@ export function useComputers(enabled = true): ComputersState {
         stop = undefined
       }
     }
-  }, [enabled])
-  return useComputersStore()
+  }, [active])
+}
+
+/**
+ * This computer's node, read while `enabled` (a view that shows something of another computer); undefined until the
+ * devices are read, and while threads of other computers are not routed. A view re-renders only when the node changes.
+ */
+export function useSelfNode(enabled: boolean): string | undefined {
+  useComputersKeptCurrent(enabled)
+  return useComputersStore((state) => state.devices.find((device) => device.self)?.node)
+}
+
+/**
+ * A thread `id` of the computer `node`, named by its id there (`startedFrom.agent.thread`, `AgentOrigin.from.thread`), as
+ * this computer names it: its own id when `node` is this computer, else qualified with that computer.
+ */
+export function threadIdHere(node: string, id: string, self: string | undefined): string {
+  return node === self ? id : qualifyId(node, id)
+}
+
+/**
+ * A thread id as this window names it: one qualified with this computer's node (a link copied here and read back) is its
+ * plain id; any other id stays as it is.
+ */
+export function threadIdOfHere(id: string, computers = useComputersStore.getState()): string {
+  const qualified = parseQualifiedId(id)
+  if (!qualified) return id
+  const here = qualified.node === computers.selfNode || computers.devices.some((device) => device.self && device.node === qualified.node)
+  return here ? qualified.id : id
+}
+
+/**
+ * Why a thread a bot started doesn't open from here, if it doesn't: undefined when it opens; an empty string while this
+ * computer has not read its computers yet, for a thread a bot of another computer started on a further computer (it
+ * waits, neither opened nor read); otherwise where it runs, "on AEONIX, not reachable from here". Such a thread is one
+ * the router could not name (`unreached`), or one on a computer that is not one of this one's own other computers (or
+ * one it never uses). A thread here, one on the bot's own computer (reached as the bot is), and the threads of a bot
+ * here, which are named by this computer, open as before while the computers are read.
+ */
+export function launchedThreadBlock(
+  thread: Pick<BotLaunchedThread, 'threadId' | 'computer' | 'unreached'>,
+  botId: string,
+  computers: Pick<ComputersState, 'loaded' | 'selfNode' | 'byNode'>
+): string | undefined {
+  const line = (name: string | undefined) => `on ${name || 'another computer'}, not reachable from here`
+  if (thread.unreached) return line(thread.computer)
+  const there = parseQualifiedId(thread.threadId)?.node
+  const botNode = parseQualifiedId(botId)?.node
+  if (!there || there === botNode) return undefined
+  if (!computers.loaded) return botNode ? '' : undefined
+  if (there === computers.selfNode) return undefined
+  const computer = computers.byNode[there]
+  if (computer && computer.status?.kind !== 'not_used') return undefined
+  return line(computer?.name ?? thread.computer)
+}
+
+/**
+ * The id a thread of this computer goes by in a link copied out of this window: qualified with this computer while the
+ * user has another computer (any a thread row can name, `computersFrom`, one paired one way included: it may read this
+ * one's threads), so the link still finds it when pasted there; its plain id otherwise, or before the devices are read.
+ */
+export function homeThreadId(id: string): string {
+  if (parseQualifiedId(id)) return id
+  const { devices } = useComputersStore.getState()
+  const self = devices.find((device) => device.self)?.node
+  return self && Object.keys(computersFrom(devices)).length ? qualifyId(self, id) : id
+}
+
+/**
+ * A bot of the computer `node` (undefined: this one), named by its id there (`AgentOrigin.bot.id`,
+ * `Thread.startedByBot.botId`), as this computer's Bots list names it: its own id for a bot of this computer, else
+ * `<node>:<botId>` (`bots.remote.list`).
+ */
+export function botIdHere(node: string | undefined, botId: string, self: string | undefined): string {
+  return node ? threadIdHere(node, botId, self) : botId
 }
 
 /** One computer by the `node` of a row; undefined for this computer's own rows and for an unknown node. */

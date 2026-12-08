@@ -65,14 +65,70 @@ export function signedDocument(value: unknown, signer: (bytes: Uint8Array) => Ui
   }
 }
 
+/** Most-recently-used map bounded by entry count and total key length. Keys are the exact inputs they stand for. */
+export class BoundedResults<V> {
+  private readonly entries = new Map<string, V>()
+  private chars = 0
+  constructor(
+    private readonly maxEntries: number,
+    private readonly maxChars: number
+  ) {}
+  get size(): number {
+    return this.entries.size
+  }
+  has(key: string): boolean {
+    return this.entries.has(key)
+  }
+  get(key: string): V | undefined {
+    if (!this.entries.has(key)) return undefined
+    const value = this.entries.get(key)!
+    this.entries.delete(key)
+    this.entries.set(key, value)
+    return value
+  }
+  set(key: string, value: V): void {
+    if (key.length > this.maxChars) return
+    if (this.entries.delete(key)) this.chars -= key.length
+    this.entries.set(key, value)
+    this.chars += key.length
+    for (const [oldest] of this.entries) {
+      if (this.entries.size <= this.maxEntries && this.chars <= this.maxChars) break
+      this.entries.delete(oldest)
+      this.chars -= oldest.length
+    }
+  }
+}
+
+/** Deep copy of a parsed protocol value; keeps the parser's null-prototype objects. */
+export function copyProtocolValue<T>(value: T): T {
+  if (Array.isArray(value)) return value.map(copyProtocolValue) as T
+  if (value === null || typeof value !== 'object') return value
+  const result = Object.create(null) as Record<string, unknown>
+  for (const key of Object.keys(value))
+    result[key] = copyProtocolValue((value as Record<string, unknown>)[key])
+  return result as T
+}
+
+/**
+ * Successful verifications, keyed by the exact wrapper strings, signer key and document kind. Every message re-checks
+ * the stored roster and its delegations, so the same few documents are verified thousands of times. Verification only
+ * reads its arguments, so an identical input always has the same answer; a document that differs in any byte, a
+ * different key or a different kind is a different entry and takes the full path. Failures are never stored, and
+ * callers get their own copy of the value.
+ */
+const verified = new BoundedResults<unknown>(512, 4 * 1024 * 1024)
+
 export function verifyDocument<T>(document: Signed, key: Base64Url, kind?: SignedDocumentKind): T {
   if (!validateSignedDocument('signed', document))
     throw new NetError('bad_request', 'Malformed signed wrapper.')
+  const entry = JSON.stringify([kind ?? null, key, document.sig, document.payload])
+  if (verified.has(entry)) return copyProtocolValue(verified.get(entry)) as T
   const payload = decodeBase64(document.payload)
   if (payload.length > MAX_INLINE_ENVELOPE_BYTES) throw new NetError('too_large')
   verifyBytes(payload, decodeBase64(document.sig, 64), key)
   const value = parseProtocolJson(payload)
   if (kind && !validateSignedDocument(kind, value))
     throw new NetError('bad_delegation', 'Invalid signed identity document.')
+  verified.set(entry, copyProtocolValue(value))
   return value as T
 }

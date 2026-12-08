@@ -1,13 +1,12 @@
 /**
  * A thread agent's wake-ups (`ThreadWakes`): kept in a file so a restart keeps them, fired into the thread's inbox at
- * their time or when what they wait for happens, with the bots' limits (the loop guard, give-up hours). The decisions on
+ * their time or when what they wait for happens, with the bots' pending duplicate check and event deadlines. The decisions on
  * a pull request's or thread's state are the bots' own, tested in botWakeSources; here is what the service adds.
  */
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { MAX_SAME_WAKES } from '../../src/shared/bots/personal/wakes'
 import type { WakePullRequestState, WakeThreadState } from '../../src/mms/bots/wakeSources'
 import type { ThreadWakePayload } from '../../src/mms/run/types'
 import { PR_WAKE_READ_MS } from '../../src/mms/bots/wakeSources'
@@ -24,13 +23,14 @@ function harness(options: { dir?: string; now?: number } = {}) {
   const clock = { now: options.now ?? T0 }
   const posts: Array<{ threadId: string; payload: ThreadWakePayload; key: string }> = []
   const changed: string[] = []
+  const holds: string[] = []
   const timers: Array<{ callback: () => void; ms: number; cleared: boolean }> = []
   const threads = new Map<string, WakeThreadState>()
   const existing = new Set(['t1', 't2', 'other'])
-  const personWrote = new Map<string, string>()
   let pr: PrRead = { state: 'open', title: 'Add wakes', headSha: 'abcdef1234', checkRuns: [{ name: 'build', state: 'pending' }] }
   let prReads = 0
   let failPosts = false
+  let failHolds = false
   const wakes = new ThreadWakes({
     file,
     post: (threadId, payload, key) => {
@@ -38,12 +38,15 @@ function harness(options: { dir?: string; now?: number } = {}) {
       posts.push({ threadId, payload, key })
     },
     changed: (threadId) => changed.push(threadId),
+    holding: (threadId, held) => {
+      if (failHolds) throw new Error('thread unreadable')
+      holds.push(`${threadId}:${held ? 'waiting' : 'free'}`)
+    },
     threadState: (_from, threadId) => threads.get(threadId) ?? { state: 'deleted' },
     pullRequestState: async () => {
       prReads += 1
       return pr
     },
-    personLastWroteAt: (threadId) => personWrote.get(threadId),
     threadExists: (threadId) => existing.has(threadId),
     now: () => clock.now,
     setTimer: (callback, ms) => {
@@ -67,10 +70,11 @@ function harness(options: { dir?: string; now?: number } = {}) {
     await settle()
   }
   return {
-    dir, file, clock, posts, changed, timers, threads, existing, personWrote, wakes, armed, advance,
+    dir, file, clock, posts, changed, holds, timers, threads, existing, wakes, armed, advance,
     setPr: (next: PrRead) => { pr = next },
     prReads: () => prReads,
     failPosts: (fail: boolean) => { failPosts = fail },
+    failHolds: (fail: boolean) => { failHolds = fail },
     stored: () => JSON.parse(readFileSync(file, 'utf8')) as { wakes: Array<{ id: string }> }
   }
 }
@@ -125,6 +129,41 @@ describe('thread wake-ups', () => {
     expect(h.posts[0]!.payload.text).toMatch(/is due \(it was for /)
   })
 
+  it('a time wake keeps its thread Waiting only once it is within 15 minutes, and frees it when it fires', async () => {
+    const h = make()
+    h.wakes.start()
+    await h.wakes.add('t1', { brief: 'Look again', dueAt: new Date(T0 + 30 * MINUTE).toISOString() })
+    expect(h.holds).toEqual([])
+    // Each tick looks again: the thread turns Waiting within a tick of coming within 15 minutes.
+    for (let elapsed = 0; elapsed < 15 * MINUTE; elapsed += THREAD_WAKE_TICK_MS) await h.advance(THREAD_WAKE_TICK_MS)
+    expect(h.holds).toEqual(['t1:waiting'])
+    await h.advance(15 * MINUTE)
+    expect(h.posts).toHaveLength(1)
+    expect(h.holds).toEqual(['t1:waiting', 't1:free'])
+  })
+
+  it('a thread that could not be told its wake keeps it waiting is told again at the next tick', async () => {
+    const h = make()
+    h.wakes.start()
+    h.failHolds(true)
+    await h.wakes.add('t1', { brief: 'Look again', dueAt: new Date(T0 + 5 * MINUTE).toISOString() })
+    expect(h.holds).toEqual([])
+    h.failHolds(false)
+    await h.advance(THREAD_WAKE_TICK_MS)
+    expect(h.holds).toEqual(['t1:waiting'])
+  })
+
+  it('a wake on a merge waits on a person, so its thread stays Done; one on checks or a review keeps it Waiting', async () => {
+    const h = make()
+    h.wakes.start()
+    await h.wakes.add('t1', { brief: 'Rebase after merge', event: { kind: 'pr', repo: 'acme/app', number: 12 } })
+    expect(h.holds).toEqual([])
+    const review = await h.wakes.add('t2', { brief: 'Answer the review', event: { kind: 'pr', repo: 'acme/app', number: 12, on: 'review' } })
+    expect(h.holds).toEqual(['t2:waiting'])
+    h.wakes.cancel('t2', review.wakeId)
+    expect(h.holds).toEqual(['t2:waiting', 't2:free'])
+  })
+
   it('a restart keeps a wake: a new service over the same file fires it at start, said late', async () => {
     const first = make()
     first.wakes.start()
@@ -157,11 +196,10 @@ describe('thread wake-ups', () => {
     const refused = (input: Parameters<ThreadWakes['add']>[1], thread = 't1') => h.wakes.add(thread, input).then(() => 'set', (error: Error) => error.message)
     expect(await refused({ brief: '  ', dueAt: new Date(T0 + MINUTE).toISOString() })).toMatch(/needs a brief/)
     expect(await refused({ brief: 'x', dueAt: new Date(T0 - 5 * MINUTE).toISOString() })).toMatch(/has passed/)
-    expect(await refused({ brief: 'x', dueAt: new Date(T0 + 8 * 24 * 60 * MINUTE).toISOString() })).toMatch(/at most 7 days ahead/)
     expect(await refused({ brief: 'x', event: { kind: 'thread', threadId: 't1' } })).toMatch(/That is this thread/)
     h.threads.set('t2', { state: 'running' })
-    expect(await refused({ brief: 'x', event: { kind: 'thread', threadId: 't2' }, hours: 0 })).toMatch(/more than 0, at most 168/)
-    expect(await refused({ brief: 'x', event: { kind: 'thread', threadId: 't2' }, hours: 169 })).toMatch(/more than 0, at most 168/)
+    expect(await refused({ brief: 'x', event: { kind: 'thread', threadId: 't2' }, hours: 0 })).toMatch(/positive/)
+    expect(await refused({ brief: 'x', event: { kind: 'thread', threadId: 't2' }, hours: Number.MAX_VALUE })).toMatch(/valid date/)
     h.threads.set('t2', { state: 'unreachable' })
     expect(await refused({ brief: 'x', event: { kind: 'thread', threadId: 't2' } })).toBe('Thread t2 is not available to you.')
     h.setPr({ none: true })
@@ -169,28 +207,37 @@ describe('thread wake-ups', () => {
     expect(h.wakes.list('t1')).toEqual([])
   })
 
-  it('refuses only a loop: the same wake set more than the limit since the person last wrote', async () => {
-    const h = make()
-    const at = new Date(T0 + 10 * MINUTE).toISOString()
-    for (let i = 0; i < MAX_SAME_WAKES; i++) await h.wakes.add('t1', { brief: 'Check CI', dueAt: at })
-    await expect(h.wakes.add('t1', { brief: 'Check CI', dueAt: at })).rejects.toThrow(/that is a loop/)
-    // A different brief, or another thread, is not the same wake.
-    await h.wakes.add('t1', { brief: 'Check CI: the flaky test was re-run', dueAt: at })
-    await h.wakes.add('t2', { brief: 'Check CI', dueAt: at })
-    // Once the person writes, the count starts again.
-    h.clock.now += MINUTE
-    h.personWrote.set('t1', new Date(h.clock.now).toISOString())
-    h.clock.now += MINUTE
-    await h.wakes.add('t1', { brief: 'Check CI', dueAt: at })
-  })
-
-  it('says how many wakes in a row ran without the person', async () => {
+  it('refuses a duplicate pending wake and accepts the same wake after cancellation or delivery', async () => {
     const h = make()
     h.wakes.start()
-    await h.wakes.add('t1', { brief: 'First', dueAt: new Date(T0 + MINUTE).toISOString() })
-    await h.wakes.add('t1', { brief: 'Second', dueAt: new Date(T0 + MINUTE).toISOString() })
-    await h.advance(MINUTE)
-    expect(h.posts.map((post) => post.payload.text.match(/wake-up (\d+) in a row without the person/)?.[1])).toEqual(['1', '2'])
+    const input = { brief: 'Check CI', event: { kind: 'pr' as const, repo: 'acme/app', number: 12, on: 'checks' as const } }
+    for (let i = 0; i < 5; i++) {
+      const scheduled = await h.wakes.add('t1', input)
+      h.clock.now += 1
+      await expect(h.wakes.add('t1', input)).rejects.toThrow('already pending')
+      expect(h.wakes.cancel('t1', scheduled.wakeId)).toBe(true)
+    }
+    await h.wakes.add('t1', input)
+    const longer = await h.wakes.add('t1', { ...input, hours: 48 })
+    expect(h.wakes.cancel('t1', longer.wakeId)).toBe(true)
+    await h.wakes.add('t2', input)
+    await h.wakes.add('t1', { ...input, event: { ...input.event, on: 'merged' } })
+    h.setPr({ state: 'open', headSha: 'abc', checkRuns: [{ name: 'build', state: 'passing' }] })
+    await h.advance(PR_WAKE_READ_MS)
+    expect(h.posts.map((post) => post.threadId)).toEqual(['t1', 't2'])
+    await expect(h.wakes.add('t1', input)).resolves.toHaveProperty('wakeId')
+  })
+
+  it('keeps time and event waits more than two years ahead', async () => {
+    const h = make()
+    h.threads.set('t2', { state: 'running' })
+    h.wakes.start()
+    const hours = 24 * 800
+    const dueAt = new Date(T0 + hours * 60 * MINUTE).toISOString()
+    await expect(h.wakes.add('t1', { brief: 'Check then', dueAt })).resolves.toMatchObject({ dueAt })
+    await expect(h.wakes.add('t1', { brief: 'Check work', event: { kind: 'thread', threadId: 't2' }, hours })).resolves.toMatchObject({ dueAt })
+    expect(h.wakes.list('t1')).toHaveLength(2)
+    expect(h.armed()?.ms).toBe(THREAD_WAKE_TICK_MS)
   })
 
   it('a wake on a pull request\'s checks fires once they settle, reading it at most every two minutes', async () => {
@@ -252,6 +299,61 @@ describe('thread wake-ups', () => {
     expect(h.posts[1]!.payload.text).toContain("ended without it: it didn't happen in time.")
   })
 
+  it('a wake on a thread\'s archive is set on an idle thread, sleeps through its turns ending, and fires when it is archived', async () => {
+    const h = make()
+    h.wakes.start()
+    h.threads.set('t2', { state: 'idle', title: 'Port the parser', lastRun: { status: 'completed' } })
+    const set = await h.wakes.add('t1', { brief: 'Delete its branch', event: { kind: 'thread', threadId: 't2', on: 'archived' } })
+    expect(set.label).toBe('when "Port the parser" is archived')
+    // The same brief on the same thread's turn is another wake, not a duplicate.
+    h.threads.set('t2', { state: 'running', title: 'Port the parser' })
+    await h.wakes.add('t1', { brief: 'Delete its branch', event: { kind: 'thread', threadId: 't2' } })
+    h.threads.set('t2', { state: 'idle', title: 'Port the parser', lastRun: { status: 'completed' } })
+    h.wakes.threadRunEnded('t2', { status: 'completed' })
+    await settle()
+    expect(h.posts.map((post) => post.payload.label)).toEqual(['Following up · "Port the parser" finished'])
+    await h.advance(THREAD_WAKE_TICK_MS)
+    expect(h.posts).toHaveLength(1)
+    expect(h.wakes.list('t1').map((wake) => wake.waitsFor)).toEqual(['when "Port the parser" is archived'])
+
+    h.threads.set('t2', { state: 'archived', title: 'Port the parser' })
+    h.wakes.threadRunEnded('t2')
+    await settle()
+    expect(h.posts.map((post) => post.payload.label)).toEqual(['Following up · "Port the parser" finished', 'Following up · "Port the parser" archived'])
+    expect(h.posts[1]!.payload.text).toContain('thread t2 was archived.')
+    expect(h.wakes.list('t1')).toEqual([])
+  })
+
+  it('a wake on a thread being done takes an idle thread still busy, ignores a run\'s end while it stays busy, and fires once it is not', async () => {
+    const h = make()
+    h.wakes.start()
+    h.threads.set('t2', { state: 'idle', title: 'Port the parser', lastRun: { status: 'completed' }, busy: false })
+    await expect(h.wakes.add('t1', { brief: 'Review it', event: { kind: 'thread', threadId: 't2', on: 'settled' } })).rejects.toThrow('is done now')
+    h.threads.set('t2', { state: 'idle', title: 'Port the parser', lastRun: { status: 'completed' }, busy: true })
+    const set = await h.wakes.add('t1', { brief: 'Review it', event: { kind: 'thread', threadId: 't2', on: 'settled' } })
+    expect(set.label).toBe('when "Port the parser" is done')
+    h.wakes.threadRunEnded('t2', { status: 'completed' })
+    await h.advance(THREAD_WAKE_TICK_MS)
+    expect(h.posts).toEqual([])
+    h.threads.set('t2', { state: 'idle', title: 'Port the parser', lastRun: { status: 'failed' }, busy: false })
+    h.wakes.threadRunEnded('t2')
+    await settle()
+    expect(h.posts.map((post) => post.payload.label)).toEqual(['Following up · "Port the parser" done'])
+    expect(h.posts[0]!.payload.text).toContain('thread t2 is done: its last turn ended (status: failed)')
+  })
+
+  it('a wake on a thread\'s archive is refused on a thread already archived, and gives up when it is deleted', async () => {
+    const h = make()
+    h.wakes.start()
+    h.threads.set('t2', { state: 'archived' })
+    await expect(h.wakes.add('t1', { brief: 'A', event: { kind: 'thread', threadId: 't2', on: 'archived' } })).rejects.toThrow('is archived')
+    h.threads.set('t2', { state: 'idle' })
+    await h.wakes.add('t1', { brief: 'A', event: { kind: 'thread', threadId: 't2', on: 'archived' } })
+    h.threads.set('t2', { state: 'deleted' })
+    await h.advance(THREAD_WAKE_TICK_MS)
+    expect(h.posts[0]!.payload.text).toContain('ended without it: the thread was deleted.')
+  })
+
   it('cancel removes one wake; a Stop cancels all of a thread\'s and, when told, tells its agent quietly once', async () => {
     const h = make()
     h.wakes.start()
@@ -283,5 +385,68 @@ describe('thread wake-ups', () => {
     await h.advance(MINUTE)
     expect(h.posts).toEqual([])
     expect(h.stored().wakes).toEqual([])
+  })
+
+  it('fires a review wake when a bot edits a pre-existing summary comment and ignores its review-triggered ack', async () => {
+    const h = make()
+    const summaryCreatedAt = new Date(T0 - 2 * MINUTE).toISOString()
+    const triggerCreatedAt = new Date(T0 - MINUTE).toISOString()
+    h.setPr({
+      state: 'open',
+      title: 'Compact offline list',
+      viewer: 'owner',
+      reviews: [],
+      comments: [
+        { id: 'c_summary', author: 'coderabbitai', body: 'Walkthrough in progress', createdAt: summaryCreatedAt, path: null },
+        { id: 'c_trigger', author: 'owner', body: '@coderabbitai review', createdAt: triggerCreatedAt, path: null }
+      ]
+    })
+    h.wakes.start()
+    await h.wakes.add('t1', { brief: 'Read CodeRabbit review', event: { kind: 'pr', repo: 'acme/app', number: 2603, on: 'review' }, hours: 1 })
+
+    // CodeRabbit posts a review-triggered acknowledgement: must not wake yet.
+    h.setPr({
+      state: 'open',
+      title: 'Compact offline list',
+      viewer: 'owner',
+      reviews: [],
+      comments: [
+        { id: 'c_summary', author: 'coderabbitai', body: 'Walkthrough in progress', createdAt: summaryCreatedAt, path: null },
+        { id: 'c_trigger', author: 'owner', body: '@coderabbitai review', createdAt: triggerCreatedAt, path: null },
+        {
+          id: 'c_ack',
+          author: 'coderabbitai',
+          body: '<!-- This is an auto-generated reply by CodeRabbit -->\n<details><summary>✅ Actions performed</summary>\n\nReview triggered.\n</details>',
+          createdAt: new Date(T0 + MINUTE).toISOString(),
+          path: null
+        }
+      ]
+    })
+    await h.advance(PR_WAKE_READ_MS)
+    expect(h.posts).toEqual([])
+
+    // CodeRabbit edits its pre-existing summary comment with the finished review: wakes once.
+    h.setPr({
+      state: 'open',
+      title: 'Compact offline list',
+      viewer: 'owner',
+      reviews: [],
+      comments: [
+        {
+          id: 'c_summary',
+          author: 'coderabbitai',
+          body: 'No actionable comments were generated.',
+          createdAt: summaryCreatedAt,
+          editedAt: new Date(T0 + PR_WAKE_READ_MS + MINUTE).toISOString(),
+          path: null
+        },
+        { id: 'c_trigger', author: 'owner', body: '@coderabbitai review', createdAt: triggerCreatedAt, path: null }
+      ]
+    })
+    await h.advance(PR_WAKE_READ_MS)
+    expect(h.posts).toHaveLength(1)
+    expect(h.posts[0]!.payload.label).toBe('Following up · acme/app#2603 · comment updated')
+    expect(h.posts[0]!.payload.text).toContain('pull request acme/app#2603 has an updated comment.')
+    expect(h.posts[0]!.payload.text).toContain('coderabbitai')
   })
 })

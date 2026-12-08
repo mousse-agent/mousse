@@ -1,3 +1,4 @@
+import { qualifyId } from './threadRef'
 import type { Thread, ThreadActivitySnapshot, ThreadActivityState } from './types'
 
 type LineageThread = Pick<Thread, 'id' | 'lineage'>
@@ -36,10 +37,10 @@ export function isSideChatThread(thread: Pick<Thread, 'lineage'>): boolean {
 }
 
 /** The side chats of `parentThreadId` that are not archived, newest first. */
-export function sideChatsOf<T extends Pick<Thread, 'id' | 'lineage' | 'settledAt' | 'updatedAt'>>(parentThreadId: string | null | undefined, threads: readonly T[]): T[] {
+export function sideChatsOf<T extends Pick<Thread, 'id' | 'lineage' | 'archivedAt' | 'updatedAt'>>(parentThreadId: string | null | undefined, threads: readonly T[]): T[] {
   if (!parentThreadId) return []
   return threads
-    .filter((thread) => isSideChatThread(thread) && thread.lineage!.parentThreadId === parentThreadId && !thread.settledAt)
+    .filter((thread) => isSideChatThread(thread) && thread.lineage!.parentThreadId === parentThreadId && !thread.archivedAt)
     .sort((a, b) => (b.updatedAt ?? '').localeCompare(a.updatedAt ?? ''))
 }
 
@@ -48,36 +49,61 @@ function indexById<T extends LineageThread>(threads: readonly T[]): Map<string, 
 }
 
 /**
+ * The parent a thread's agent started it below, when `has` knows that thread on another computer: a remote subagent
+ * (`startedFrom.agent.subagent`, a `delegate_task` with `computer`). Its record on the computer that runs it has no
+ * `lineage`, since its parent is not a thread there. The parent is named by its id on its own computer: qualified on any
+ * computer but that one, plain on it, where only the other computer's row of the subagent is seen (`node`).
+ */
+export function remoteSubagentParentId(thread: Partial<Pick<Thread, 'lineage' | 'node' | 'startedFrom'>>, has: (id: string) => boolean): string | undefined {
+  const from = thread.startedFrom
+  if (thread.lineage || !from?.agent?.subagent) return undefined
+  const qualified = qualifyId(from.node, from.agent.thread)
+  if (has(qualified)) return qualified
+  return thread.node && thread.node !== from.node && has(from.agent.thread) ? from.agent.thread : undefined
+}
+
+/**
+ * The thread a list shows `thread` below, when `has` knows it: a subagent's parent, or a remote subagent's
+ * (`remoteSubagentParentId`). Undefined for a thread listed on its own, which a subagent whose parent is gone is.
+ */
+export function listedParentId(thread: LineageThread & Partial<Pick<Thread, 'node' | 'startedFrom'>>, has: (id: string) => boolean): string | undefined {
+  if (isSubagentThread(thread)) return has(thread.lineage!.parentThreadId) ? thread.lineage!.parentThreadId : undefined
+  return remoteSubagentParentId(thread, has)
+}
+
+/**
  * The threads a list shows once subagents are folded under their parents: every thread except a
- * subagent whose parent is in `inventory`. A subagent whose parent is gone (trashed, purged) has
- * nothing to show under, so it stays in the list as a normal thread; the check is per level, so a
- * nested subagent hides under its parent even when that parent is itself shown as an orphan.
+ * subagent whose parent is in `inventory`, on this computer or another (`listedParentId`). A subagent
+ * whose parent is gone (trashed, purged) has nothing to show under, so it stays in the list as a normal
+ * thread; the check is per level, so a nested subagent hides under its parent even when that parent is
+ * itself shown as an orphan.
  *
  * `inventory` is the complete set of threads the parents are looked up in. Pass it when `threads`
  * is a slice of it (one project, search matches), so a slice never decides a parent is missing.
  */
 export function visibleThreads<T extends LineageThread>(threads: readonly T[], inventory: readonly LineageThread[] = threads): T[] {
   const known = new Set(inventory.map((thread) => thread.id))
+  const has = (id: string) => known.has(id)
   // The Automation manager's thread is opened from Automations ("Open conversation"), never listed; a side chat is
   // opened from its parent's side panel only, even when that parent is gone.
-  return threads.filter((thread) => !(thread as Partial<Pick<Thread, 'automationManager'>>).automationManager && !isSideChatThread(thread) && (!isSubagentThread(thread) || !known.has(thread.lineage!.parentThreadId)))
+  return threads.filter((thread) => !(thread as Partial<Pick<Thread, 'automationManager'>>).automationManager && !isSideChatThread(thread) && listedParentId(thread, has) === undefined)
 }
 
 /**
- * The thread a list shows in place of `threadId`: the thread itself, or for a subagent its nearest
- * ancestor that is not a subagent. A subagent whose parent is not in `threads` (trashed, or not
- * loaded) has nothing above it to show under, so it stands for itself. Undefined for an unknown id.
+ * The thread a list shows in place of `threadId`: the thread itself, or for a subagent (here or on another
+ * computer, `listedParentId`) its nearest ancestor that is not a subagent. A subagent whose parent is not in
+ * `threads` (trashed, or not loaded) has nothing above it to show under, so it stands for itself. Undefined
+ * for an unknown id.
  */
 export function nearestVisibleAncestor(threadId: string, threads: readonly LineageThread[]): string | undefined {
   const byId = indexById(threads)
+  const has = (id: string) => byId.has(id)
   let current = byId.get(threadId)
   if (!current) return undefined
   const seen = new Set<string>()
-  while (isSubagentThread(current) && !seen.has(current.id)) {
+  for (let parentId = listedParentId(current, has); parentId !== undefined && !seen.has(current.id); parentId = listedParentId(current, has)) {
     seen.add(current.id)
-    const parent = byId.get(current.lineage!.parentThreadId)
-    if (!parent) break
-    current = parent
+    current = byId.get(parentId)!
   }
   return current.id
 }
@@ -140,14 +166,16 @@ function rolledUp(own: ThreadActivityState, below: readonly (ThreadActivityState
   if (own === 'processing' || below.includes('processing')) return 'processing'
   // A run waiting out a usage limit is not working, but the row should not read Waiting or Done either.
   if (own === 'paused' || below.includes('paused')) return 'paused'
+  // A subagent still waiting on work of its own (a monitor, a wake-up due soon) keeps a finished parent from reading Done.
+  if ((own === 'completed' || own === 'idle') && below.includes('waiting')) return 'waiting'
   return own
 }
 
 /**
  * The activity a thread row shows once its subagents are counted: needing input anywhere below
  * outranks running anywhere below, and either outranks the thread's own state unless that is already
- * needing input. A pause anywhere below comes after running. Finished or idle subagents add nothing,
- * so a quiet parent stays quiet.
+ * needing input. A pause anywhere below comes after running, and a subagent still waiting turns a
+ * finished or quiet parent Waiting. Finished or idle subagents add nothing, so a quiet parent stays quiet.
  */
 export function rollUpActivity(
   threadId: string,
@@ -172,18 +200,29 @@ export function rollUpActivities(threads: readonly LineageThread[], activity: Th
 }
 
 /**
- * True for a thread kept out of the owner's sidebar by one of their bots (`Thread.hidden`), and for any subagent
- * below one: a subagent takes its root's visibility. Such a thread notifies the owner only when they chose
- * `notifications.botThreads`; Show in sidebar clears the mark and it notifies like any thread again.
+ * The owner's bot on this computer that started `thread` (`Thread.startedByBot`). A bot of another computer (`node`) is
+ * named for display only: no bot here has its id, so it decides nothing here (computer use, supervision, its family).
+ */
+export function ownBotOf<T extends { botId: string; node?: string }>(thread: { startedByBot?: T } | undefined): T | undefined {
+  const bot = thread?.startedByBot
+  return bot && !bot.node ? bot : undefined
+}
+
+/**
+ * True for a thread kept out of the owner's sidebar by one of their bots (`Thread.hidden` on a thread a bot started),
+ * and for any subagent below one: a subagent takes its root's visibility. Such a thread notifies the owner only when
+ * they chose `notifications.botThreads`; Show in sidebar clears the mark and it notifies like any thread again. A hidden
+ * thread an agent started is not one: its questions and approvals are the person's, so it notifies like any thread.
  */
 export function hiddenFromOwner(
   threadId: string,
-  threadOf: (id: string) => Pick<Thread, 'id' | 'lineage' | 'hidden'> | undefined
+  threadOf: (id: string) => Pick<Thread, 'id' | 'lineage' | 'hidden' | 'startedByBot'> | undefined
 ): boolean {
+  const quiet = (thread: Pick<Thread, 'hidden' | 'startedByBot'> | undefined) => Boolean(thread?.hidden && thread.startedByBot)
   let current = threadOf(threadId)
-  if (current?.lineage?.rootThreadId && threadOf(current.lineage.rootThreadId)?.hidden) return true
+  if (current?.lineage?.rootThreadId && quiet(threadOf(current.lineage.rootThreadId))) return true
   for (let depth = 0; current && depth < 64; depth++) {
-    if (current.hidden) return true
+    if (quiet(current)) return true
     const parentId = current.lineage?.parentThreadId
     current = parentId ? threadOf(parentId) : undefined
   }

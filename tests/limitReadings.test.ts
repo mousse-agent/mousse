@@ -63,6 +63,32 @@ describe('keeping limit readings', () => {
     expect(await readings.lastReadAt('claud')).toBeUndefined()
   })
 
+  it('lists a provider that reads several sign-ins once per sign-in, not once per copy of their windows in its own', async () => {
+    const readings = store()
+    // As the CLI API proxy reports several sign-ins: each one's windows, and the same again in the provider's own list.
+    const copy = (index: number, id: string, used: number, who: string): ProviderUsageWindow => ({ ...window(`${index}:${id}`, used), label: `${id === 'five_hour' ? '5-hour limit' : 'Weekly limit'} · ${who}` })
+    await readings.record(usage([copy(0, 'five_hour', 30, 'work@'), copy(0, 'seven_day', 50, 'work@'), copy(1, 'five_hour', 10, 'home@'), copy(1, 'seven_day', 20, 'home@')], { accounts: [
+      { id: 'work', label: 'work@', windows: [window('five_hour', 30), window('seven_day', 50)] },
+      { id: 'home', label: 'home@', windows: [window('five_hour', 10), window('seven_day', 20)] }
+    ] }))
+    expect((await readings.trends('24h')).map((trend) => [trend.label, trend.windows.map((entry) => entry.id)])).toEqual([
+      ['Claude · home@', ['five_hour', 'seven_day']],
+      ['Claude · work@', ['five_hour', 'seven_day']]
+    ])
+  })
+
+  it('leaves out the per-copy sources an older build kept, while the sign-ins keep theirs', async () => {
+    mkdirSync(join(dir, 'cache'), { recursive: true })
+    const reading = (p: string, l: string) => JSON.stringify({ t: T0 - HOUR, p, l, w: { five_hour: [30, null], seven_day: [50, null] } })
+    writeFileSync(file(), [
+      reading('claude#0', 'Claude · 5-hour limit'),
+      reading('claude#1', 'Claude · 5-hour limit'),
+      reading('claude#work', 'Claude · work@'),
+      reading('antigravity#gemini-models', 'Antigravity · Gemini Models')
+    ].join('\n') + '\n')
+    expect((await store().trends('24h')).map((trend) => trend.id)).toEqual(['antigravity#gemini-models', 'claude#work'])
+  })
+
   it('keeps each scoped limit (an Antigravity model group) as its own trend, named by its group', async () => {
     const readings = store()
     const scoped = (id: string, label: string, used: number): ProviderUsageWindow => ({ ...window(id, used), label })

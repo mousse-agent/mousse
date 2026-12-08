@@ -33,6 +33,63 @@
   from { opacity: 0; }
 }
 
+/* The bot's computer is away: a small moon over the dozing face instead of the z. It rocks slowly a few times, then
+   rests, as reduced motion (`data-still`) shows it. */
+.bot-face-moon {
+  position: absolute;
+  top: 0;
+  right: 2%;
+  color: var(--bot-face-moon, #e3cf86);
+  opacity: 0.9;
+  pointer-events: none;
+  transform-origin: 60% 60%;
+}
+.bot-face-live:not([data-still]) .bot-face-moon {
+  /* In steps, as the z beside it: a few frames a second, never every frame. */
+  animation: bot-face-moon 5.2s steps(20, jump-none) 3;
+}
+@keyframes bot-face-moon {
+  0%, 100% { transform: translateY(0) rotate(0deg); opacity: 0.9; }
+  50% { transform: translateY(-1.5px) rotate(-10deg); opacity: 0.6; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .bot-face-moon { animation: none !important; }
+}
+
+/* Voice chat: listening, thinking and speaking hold their pose, drawn once (`holdsPose` in facePoses.ts), and move only
+   here, while the state shows. In steps, as the z, never every frame: listening and thinking change 4 to 5 times a second,
+   speaking about 10 during its bobs (`steps()` applies to each pair of keyframes). A still face (`data-still`, reduced
+   motion) shows the pose alone. */
+.bot-face-live:is([data-state="listening"], [data-state="thinking"], [data-state="speaking"]) .bot-face-canvas { transform-origin: 50% 92%; }
+/* Listening: leans in towards you and back, slowly. */
+.bot-face-live[data-state="listening"]:not([data-still]) .bot-face-canvas {
+  animation: bot-face-listen 1.6s steps(8, jump-none) infinite alternate;
+}
+@keyframes bot-face-listen {
+  to { transform: scale(1.035); }
+}
+/* Thinking: a slow sway while it ponders. */
+.bot-face-live[data-state="thinking"]:not([data-still]) .bot-face-canvas {
+  animation: bot-face-think 2s steps(8, jump-none) infinite alternate;
+}
+@keyframes bot-face-think {
+  from { transform: rotate(-1.5deg); }
+  to { transform: rotate(2deg); }
+}
+/* Speaking: three bobs in the rhythm of syllables, then a pause between phrases. Each keyframe pair lasts 0.2 s in three
+   steps, so the face changes about 10 times a second while it bobs and not at all in the pause. */
+.bot-face-live[data-state="speaking"]:not([data-still]) .bot-face-canvas {
+  animation: bot-face-speak 1.6s steps(3, jump-none) infinite;
+}
+@keyframes bot-face-speak {
+  0%, 25%, 50%, 75%, 100% { transform: none; }
+  12.5%, 62.5% { transform: translateY(-3%) scaleY(1.02); }
+  37.5% { transform: translateY(-2%) scaleY(1.012); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .bot-face-live .bot-face-canvas { animation: none !important; }
+}
+
 /* The look picker: a large preview with Shuffle and the character on the left; colours, eyes and
    accessories on the right, as compact face-only tiles (eight to a row), so the dialog fits without
    scrolling. The picked tile shows by its background alone: no border, outline or edge bar. */

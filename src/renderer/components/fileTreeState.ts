@@ -1,4 +1,5 @@
 import type { FileEntry } from '../../shared/types'
+import { errorText } from '../lib/errorText'
 
 /** One folder's listing in the Files tree. The tree's own folder is the path ''. */
 export interface FolderListing {
@@ -14,10 +15,6 @@ export type FileTreeRow =
   | { kind: 'error'; key: string; path: string; depth: number; message: string }
 
 type ListFolder = (path: string) => Promise<FileEntry[]>
-
-function errorText(error: unknown): string {
-  return error instanceof Error ? error.message : String(error)
-}
 
 /**
  * What the Files tree needs to come back exactly as it was: its folder listings, open folders and scroll offset.

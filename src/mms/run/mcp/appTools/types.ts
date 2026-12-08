@@ -10,7 +10,6 @@ import type { BotAuthority } from '../../../../shared/bots/personal/authority'
 import type { BrowserExecutionBinding } from '../../../orchestrator/browser'
 import type { BrowserRuntimePort } from '../../../../shared/browser/runtime'
 import type { LlmToolEvent, StreamingLlmToolEvent } from '../../../harness/turnEvents'
-import type { ModeCeiling } from '../../types'
 import type { DelegationToolHost } from './delegation'
 import type { ToolAccessPolicy } from './authority'
 import { legacyRefusal, REFUSAL_FAULT_CODES } from './refusal'
@@ -20,7 +19,7 @@ import { legacyRefusal, REFUSAL_FAULT_CODES } from './refusal'
  * - `reads`: reads state; the handler limits what the caller may see.
  * - `actsAsCaller`: acts on the caller's own thread and run (delegation, questions, plans, tasks).
  * - `writesThreads`: writes a thread named by `threadId`; only the caller's thread is allowed.
- * - `startsThreads`: creates threads; refused under a `plan` ceiling.
+ * - `startsThreads`: creates threads; refused for a read-only child.
  * - `editsWorkspace`: changes the caller's workspace or hands work over to it (integration, merge-back);
  *   only the caller's own thread, and it asks the thread's user first unless the caller's permission
  *   mode allows edits.
@@ -29,7 +28,7 @@ import { legacyRefusal, REFUSAL_FAULT_CODES } from './refusal'
  *   `ctx.scope`.
  * - `managesOthers`: changes threads other than the caller's own.
  * - `changesSettings`: changes the profile's settings (the theme). Like a change in Settings it needs a turn that may
- *   edit: refused for a read-only child and under a Plan ceiling, and it asks the thread's user first unless the
+ *   edit: refused for a read-only child, and it asks the thread's user first unless the
  *   caller's permission mode allows edits.
  */
 export type ToolAccess = 'reads' | 'actsAsCaller' | 'writesThreads' | 'startsThreads' | 'editsWorkspace' | 'readsOthers' | 'managesOthers' | 'changesSettings'
@@ -64,26 +63,43 @@ export type ToolClass = 'read' | 'mutation' | 'delegation'
 
 /**
  * A capability a tool declares it needs beyond its `access` (docs/plans/tool-api.md §1.3). `threads.delegate` (start a
- * child no wider than yourself) is every delegation tool's and every thread holds it, readers and Plan included;
- * `threads.start` (an independent thread or a fork) is not held under a Plan ceiling or by a read-only child.
+ * child no wider than yourself) is every delegation tool's and every thread holds it, readers included;
+ * `threads.start` (an independent thread or a fork) is not held by a read-only child.
  */
-export type ToolCapability = 'threads.start' | 'themes' | 'quick_actions'
+export type ToolCapability = 'threads.delegate' | 'threads.start'
 
 export const TOOL_CLASSES: ReadonlySet<string> = new Set<ToolClass>(['read', 'mutation', 'delegation'])
 
-/** Who a call acts as: the thread's active run, under the ceiling its turn was given. */
+/** What a tool of variants reads to pick the variant of a call: who calls, in which turn, and the call's id. */
+export interface VariantSite {
+  threadId: string
+  turn: AppToolTurn
+  /** The call's id as the registry keys its receipts (`mcp:<clientRequestId>` over MCP). */
+  toolCallId?: string
+}
+
+/**
+ * The variant a call is: its tool and the arguments it runs with. `conceals` is a thread the variant read from what
+ * the call named rather than from the call: a refusal that would name it gets `refusal` instead.
+ */
+export interface ToolVariant {
+  tool: MousseTool
+  args: Record<string, unknown>
+  conceals?: { threadId: string; refusal: ToolOutcome }
+}
+
+/** Who a call acts as: the thread's active run. */
 export interface McpCaller {
   threadId: string
   runId: string
   provider: string
-  modeCeiling: ModeCeiling
   /** The level the run's credential recorded; it no longer limits anything (every agent reads and manages every thread). */
   accessLevel: AgentAccessLevel
 }
 
 /** A mode's permissions as tool selection reads them. */
 export interface ModeFacts {
-  /** Edits or shell are denied (Plan and other read-only modes). */
+  /** Edits or shell are denied (a read-only mode). */
   readOnly: boolean
   agent: boolean
   build: boolean
@@ -104,7 +120,6 @@ export interface AppToolTurn {
   mode: ChatMode
   /** What the mode allows, from its descriptor (`ModeRegistry`). */
   modeFacts: ModeFacts
-  modeCeiling: ModeCeiling
   /**
    * The permission mode the turn runs in; an MCP turn's is
    * read from its run's binding (`ToolRegistryOptions.permissionModeFor`). Absent, nothing runs unasked that a
@@ -115,7 +130,7 @@ export interface AppToolTurn {
    * The agent access level recorded for the run (SPEC §15.1). It no longer limits anything.
    */
   accessLevel?: AgentAccessLevel
-  /** The thread is a Mousse subagent (its lineage says so): the owner's own preferences do not pass down to it. */
+  /** The thread is a Mousse subagent (its lineage says so); it holds what its parent holds. */
   subagent: boolean
   projectPath?: string
   actor: IntegrationActor
@@ -128,6 +143,18 @@ export interface AppToolTurn {
   browserRuntime?: BrowserRuntimePort
   /** Stages an applet for the response (a subagent's too, in its own thread); absent when applets are off. */
   onPublishApplet?: (source: unknown) => unknown
+  /** Reads a published applet's stored source in pages (`read_applet`); absent when applets are off. */
+  onReadApplet?: (args: Record<string, unknown>) => unknown
+  /**
+   * The applet a `publish_applet` call with these arguments would stage, checked as publishing checks it, without
+   * staging it (`preview_applet`); throws the refusal publishing would give. Absent when applets are off.
+   */
+  onPrepareApplet?: (source: unknown) => import('../../../../shared/applets').AppletSubmission
+  /**
+   * Hands files to the person on the turn's reply (`files_attach`, docs/plans/handed-files.md): checks each and stages
+   * the ones that pass. Throws `HandedFilesArgumentsError` for arguments that name no files. A thread's turns only.
+   */
+  onAttachFiles?: (args: Record<string, unknown>) => Promise<import('../../../handedFiles/attach').HandedFilesAnswer>
   enabledSkills: SkillDescriptor[]
   loadedSkills: Array<{ name: string; content: string }>
   /** A read-only (`shared`) child's workspace capability. */
@@ -148,6 +175,19 @@ export interface AppToolTurn {
    * skills are only the granted ones.
    */
   bot?: BotAuthority
+  /**
+   * The thread's tool catalogue is on for this turn (docs/plans/local-tool-catalogue.md): a thread's turn on a Pi
+   * connection whose switch is on, never a bot's, an agent definition's, an automation run's or the Automation manager
+   * thread's. Its requests declare only the core tools (`threadCatalogue.ts`), every other tool is reached through
+   * `tool_catalogue` and `use_tool`, and its session text is the catalogue's. Named apart from a bot's `bot.catalogue`.
+   */
+  threadCatalogue?: true
+  /**
+   * The turn runs on a Pi connection, which takes its tools per turn (`ToolRegistry.listForTurn`) and checks and repairs
+   * their arguments itself. A bot's catalogue turn there (`piBotCatalogueTurn`) registers its catalogued tools hidden and
+   * repairs `use_tool` arguments as Pi does.
+   */
+  piTools?: true
   /** The turn's model takes images in tool results (`toolImages`): an MCP result's images reach it, within limits. */
   toolImages?: boolean
   /**
@@ -219,15 +259,14 @@ export function checkedInHandler(where: string): ToolAuthorize {
 export type Availability = true | string
 
 /**
- * The thread-stable listing a native MCP client caches: a tool is listed when the thread's ceiling,
+ * The thread-stable listing a native MCP client caches: a tool is listed when the thread's
  * read-only status and the build allow it, whatever the current turn's mode.
  */
 export interface ToolListing {
   /** The thread the list is for, when it is one thread's. */
   threadId?: string
   readOnly: boolean
-  modeCeiling: ModeCeiling
-  /** The thread is a Mousse subagent: it does not list what never passes down (the owner's own preferences). */
+  /** The thread is a Mousse subagent; it lists what its parent lists. */
   subagent?: boolean
   /** The thread's role when it is a personal bot's thread (PR 6 §5): only bot threads list the bot tools. */
   botRole?: 'activation' | 'context' | 'subagent'
@@ -261,6 +300,8 @@ export interface MousseTool {
    * (a bot has no project: the git tools take the thread or project it reads).
    */
   botInputSchema?: JsonSchema
+  /** What a personal bot's thread lists instead of `class`, where the bot's tool of a shared name is another kind. */
+  botClass?: ToolClass
   /**
    * A tool whose personal bot's call its grant answers: once the registry has held the call to the bot's grant, it asks
    * nobody, whatever `access` would ask of a thread (the owner allowing the permission is the bot's Full access for it).
@@ -278,14 +319,15 @@ export interface MousseTool {
   permissionKey?: string
   /**
    * The question an `editsWorkspace` or `changesSettings` tool asks the person when the permission mode does not allow it;
-   * a function when the question names what the call would do (the file a theme would use as its wallpaper).
+   * a function when the question names what the call would do (the file a theme would use as its wallpaper), or where
+   * (`caller`: the thread whose project a quick action would go to).
    */
-  approvalPrompt?: string | ((args: Record<string, unknown>) => string)
+  approvalPrompt?: string | ((args: Record<string, unknown>, caller: McpCaller) => string)
   /**
    * The permission mode a call runs in without asking: `edit` (default: any mode that allows edits) or `full` (only Full
    * access; every other mode asks).
    */
-  runsWithoutAsking?(args: Record<string, unknown>): 'edit' | 'full'
+  runsWithoutAsking?(args: Record<string, unknown>, turn: AppToolTurn): 'edit' | 'full'
   class: ToolClass
   /**
    * A read-only (`shared`) delegated child may call this although it is not a `reads` tool: it
@@ -299,21 +341,14 @@ export interface MousseTool {
   messageIntent?(args: Record<string, unknown>): MessageIntent | undefined
   /**
    * Capabilities the tool needs beyond what its `access` says (docs/plans/tool-api.md §1.3): `threads.start` for a tool
-   * that starts an independent thread (a Plan ceiling and a read-only child lack it), `themes` and `quick_actions` for
-   * the owner's own preferences, which never pass down to a subagent.
+   * that starts an independent thread (a read-only child lacks it).
    */
   capabilities?: readonly ToolCapability[]
   /**
    * The browser right a call needs (docs/plans/tool-api.md §2.6 "Rights"): `browser.read` to observe, `browser.act` to
-   * open, act or change tabs, read from the arguments. A Plan ceiling and a read-only child do not hold `browser.act`.
+   * open, act or change tabs, read from the arguments. A read-only child, and a mode that denies edits, do not hold `browser.act`.
    */
   browserRight?(args: Record<string, unknown>): 'browser.read' | 'browser.act'
-  /**
-   * The call needs `person` (docs/plans/tool-api.md §1.3 "Provenance"): only a turn a person started holds it, and it
-   * never passes down to a subagent. `true` for every call, or the variants that need it, read from the arguments. A bot's
-   * turn is held to its grant instead.
-   */
-  needsPerson?: true | ((args: Record<string, unknown>) => boolean)
   /**
    * `in_process`: never callable over MCP (an older name kept for replayed transcripts). Whether it is listed is
    * `listed`'s to say.
@@ -326,7 +361,7 @@ export interface MousseTool {
    */
   alwaysLoad?: true
   /**
-   * The call waits for the user: an approval (a quick action) or a question (`ask_user`). A run
+   * The call waits for the user: an approval (a quick action) or a question (`question_ask`). A run
    * whose approvals are `never` refuses it before the handler runs.
    */
   asksUser?: 'approval' | 'question'
@@ -354,16 +389,24 @@ export interface MousseTool {
    * handler checks it. Registration refuses a tool that takes such an argument without it.
    */
   authorize?: ToolAuthorize
+  /**
+   * A tool whose variant is decided by what its arguments name, not by an argument the caller picks (`request_answer`:
+   * the kind of the request its id names). Each variant is a whole tool with its own authority: the tool is listed and
+   * held when one of them is, and a call is checked and run as the variant `variantOf` picks, under this tool's name.
+   */
+  variants?: readonly MousseTool[]
+  variantOf?(args: Record<string, unknown>, site: VariantSite): ToolVariant | { refused: ToolOutcome }
   handler(args: Record<string, unknown>, ctx: ToolCallContext): Promise<ToolOutcome> | ToolOutcome
 }
 
 export type McpToolErrorCode =
   | 'mousse_scope_denied'
   | 'mousse_caller_not_live'
-  | 'mousse_ceiling_exceeded'
   | 'mousse_read_only'
   | 'mousse_conflict'
   | 'mousse_unknown_tool'
+  /** What the call's authority depends on could not be read (its run's permission mode): it is refused, never narrowed or widened. */
+  | 'mousse_unreadable'
 
 /**
  * A refusal a tool throws. The registry and the MCP server turn it into an error result in the refusal shape
@@ -396,7 +439,7 @@ export type ToolLedger = {
   failed(id: string): void
 }
 
-/** `ask_user` over MCP blocks at most this long (or until the caller's run ends). */
+/** `question_ask` over MCP blocks at most this long (or until the caller's run ends). */
 export const ASK_USER_TIMEOUT_MS = 60 * 60 * 1000
 
 export const CLIENT_REQUEST_ID_SCHEMA: JsonSchema = {

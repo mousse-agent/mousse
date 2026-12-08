@@ -1,3 +1,4 @@
+import { isBotId } from '../../../shared/bots/personal/remoteFiles'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
@@ -7,6 +8,8 @@ import {
   DEFAULT_BOT_MODEL,
   MAX_BOT_CONTEXT_THREADS,
   MAX_BOT_DESCRIPTION_CHARS,
+  MAX_BOT_SYSTEM_TEXT_BYTES,
+  botSystemTextSize,
   MAX_BOT_NAME_CHARS,
   type BotDefinition,
   type BotDefinitionV1,
@@ -37,12 +40,10 @@ export class BotDefinitionError extends Error {
   }
 }
 
-const BOT_ID = /^[a-z0-9][a-z0-9-]{0,63}$/
 const HASH = /^[a-f0-9]{64}$/
 
-export function isBotId(value: unknown): value is string {
-  return typeof value === 'string' && BOT_ID.test(value)
-}
+/** A bot's id, as its files folder is named too (shared with the windows of other devices). */
+export { isBotId }
 
 const isModelChoice = (value: unknown): value is BotModelChoice => {
   const choice = value as Partial<{ mode: unknown; depth: unknown; model: unknown }> | null
@@ -68,6 +69,7 @@ export function definitionProblem(definition: BotDefinition): string | undefined
   if (before !== undefined && (!before || typeof before !== 'object' || typeof before.description !== 'string' || before.description.length > MAX_BOT_DESCRIPTION_CHARS || typeof before.role !== 'string' || before.role.length > 64 * 1024))
     return 'The default prompt is invalid.'
   if (definition.promptChangedAt !== undefined && (typeof definition.promptChangedAt !== 'string' || Number.isNaN(Date.parse(definition.promptChangedAt)))) return 'The prompt change time is invalid.'
+  if (systemTextProblem(definition.systemText)) return 'The edited system instructions are invalid.'
   const thread = threadProblem(definition.main)
   if (thread) return thread
   if (!Array.isArray(definition.context)) return 'The context threads are invalid.'
@@ -83,6 +85,18 @@ export function definitionProblem(definition: BotDefinition): string | undefined
   if (!definition.triggers || definition.triggers.manual !== true || Object.keys(definition.triggers).some((key) => key !== 'manual'))
     return 'A bot is started by its owner or by its schedules.'
   return manifestProblem(definition.permissions)
+}
+
+/** Whether an owner's edit of Mousse's text (`BotDefinition.systemText`) has the wrong shape: one section, `chat`, of text and a hash. */
+function systemTextProblem(value: unknown): boolean {
+  if (value === undefined) return false
+  const given = value as { chat?: { text?: unknown; from?: unknown } } | null
+  if (!given || typeof given !== 'object' || Array.isArray(given) || Object.keys(given).some((key) => key !== 'chat')) return true
+  if (given.chat === undefined) return false
+  const chat = given.chat
+  return !chat || typeof chat !== 'object' || Object.keys(chat).some((key) => key !== 'text' && key !== 'from') ||
+    typeof chat.text !== 'string' || !chat.text.trim() || botSystemTextSize(chat.text) > MAX_BOT_SYSTEM_TEXT_BYTES ||
+    typeof chat.from !== 'string' || !/^[a-f0-9]{16}$/.test(chat.from)
 }
 
 function threadProblem(thread: BotThreadSpec): string | undefined {

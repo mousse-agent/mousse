@@ -20,6 +20,7 @@ import { WALLPAPER_REFUSED } from '../../src/shared/themes/wallpaperImage'
 import { pngHeader } from '../fixtures/wallpaperBytes'
 import { appToolRegistry, appTurn, fakeAppToolHost, refusalOf } from './appToolsFixture'
 import { delegationFixture, type DelegationFixture } from './delegationFixture'
+import { NO_FILE_SCOPE } from '../../src/mms/bots/files/BotFileAccess'
 
 const themeNames = (names: readonly string[]) => names.filter((name) => name.startsWith('theme_')).sort()
 
@@ -54,7 +55,7 @@ describe('a bot\'s theme tools', () => {
     })
     if (!compiled.ok) throw new Error(compiled.error.message)
     const role = options.role ?? 'activation'
-    const authority = createBotAuthority({
+    const authority = createBotAuthority({ files: NO_FILE_SCOPE,
       activationId: 'act-1', role, permissions: compiled.permissions, waiting: () => false,
       counters: { charge: () => ({ ok: true, count: 1 }) }, time: { deadline: () => 0, signal: new AbortController().signal }, spend: null
     })
@@ -89,7 +90,7 @@ describe('a bot\'s theme tools', () => {
       // A refusal reads as its words; its shape is checked in toolRefusalShape.test.ts.
       return { error: outcome.isError === true, text: refusalOf(outcome)?.message ?? outcome.text }
     }
-    const listed = () => themeNames(registry.listForThread('home', 'default', homeRun.runId).map((tool) => tool.name))
+    const listed = () => themeNames(registry.listForThread('home', homeRun.runId).map((tool) => tool.name))
     /** A PNG at `folder` (the bot's files folder by default). */
     const picture = (folder = files, name = 'wall.png'): string => {
       mkdirSync(folder, { recursive: true })

@@ -32,15 +32,21 @@ export const SETTINGS_CLASSIFICATION: readonly SettingsClassificationEntry[] = [
     notes: 'Leftover of the removed "What bots may do here" switches; it stays with the installation and nothing reads it.'
   },
   {
+    path: 'settings.profile.ownerAddress',
+    scope: 'profile',
+    notes: 'What bots call the owner (docs/plans/what-bots-call-you.md) is personal; only the profile service writes it.'
+  },
+  {
     path: 'settings.profile.username',
     scope: 'profile',
-    notes: 'Display username is personal presentation state.'
+    notes: 'The old random display name: read once, to make settings.profile.ownerAddress, and kept for older builds.'
   },
   { path: 'settings.appearance', scope: 'profile', notes: 'Theme, accent, and acrylic follow the selected profile.' },
   { path: 'settings.notifications', scope: 'profile', notes: 'Notification preferences are personal.' },
   { path: 'settings.shortcuts', scope: 'profile', notes: 'Keyboard shortcut overrides are personal.' },
   { path: 'settings.permissions', scope: 'profile', notes: 'The default permission mode of new threads is personal.' },
   { path: 'settings.runs', scope: 'profile', notes: 'Whether a paused run continues by itself after a usage limit is a per-profile choice.' },
+  { path: 'settings.guardrails', scope: 'profile', notes: 'How far agent chains, bot exchanges and background commands may run is a per-profile choice.' },
   { path: 'settings.experimental', scope: 'profile', notes: 'Experimental features, such as a worktree for every subagent, are a per-profile choice.' },
   { path: 'settings.storage', scope: 'profile', notes: 'Where new worktrees go (Settings → Storage → Worktree folder) is a per-profile choice.' },
   { path: 'settings.agentAccess', scope: 'profile', notes: 'How far agents may act on other threads is a per-profile trust choice.' },

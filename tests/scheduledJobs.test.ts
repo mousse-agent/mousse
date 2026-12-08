@@ -1,7 +1,7 @@
 import { describe, expect, it, beforeEach, afterEach, vi } from 'vitest'
 import { computeNextRun, isSilentOutput, minCronGapMinutes } from '../src/mms/scheduled/computeNextRun'
 import { botScheduleProblem, scheduleProblem } from '../src/mms/scheduled/botJobs'
-import { AGENT_JOB_LIMIT_DEFAULTS } from '../src/mms/scheduled/agentJobLimits'
+import { AGENT_JOB_LIMIT_DEFAULTS } from '../src/shared/agentJobLimits'
 import { asJobSchedule } from '../src/mms/protocol/validators'
 import { scheduleRefusal } from '../src/mms/run/mcp/appTools/schedules'
 import { ScheduledJobStore, type ScheduledRunProbe, type ScheduledRunView } from '../src/mms/scheduled/ScheduledJobStore'
@@ -137,60 +137,21 @@ describe('ScheduledJobStore', () => {
     })
   })
 
-  it('has "Agents may create jobs" off until a person turns it on, and keeps the choice', () => {
+  it('defaults agent schedules to one minute and keeps a person’s higher minimum', () => {
     const config = MousseConfigStore.load(tempHome)
-    expect(config.agentJobsEnabled()).toBe(false)
-    config.updateScheduledSection({ agentJobs: true })
-    expect(MousseConfigStore.load(tempHome).agentJobsEnabled()).toBe(true)
-    config.updateScheduledSection({ agentJobs: false })
-    expect(MousseConfigStore.load(tempHome).agentJobsEnabled()).toBe(false)
-    // Other changes to the section leave the choice alone, and a value that is not a boolean never turns it on.
-    config.updateScheduledSection({ agentJobs: true })
-    config.updateScheduledSection({ enabled: true })
-    expect(MousseConfigStore.load(tempHome).agentJobsEnabled()).toBe(true)
-    config.set('scheduled.agentJobs', 'true')
-    expect(config.agentJobsEnabled()).toBe(false)
-  })
-
-  it('has the limits on jobs agents create at their defaults, keeps a person\'s choice, and reads it without a restart', () => {
-    const config = MousseConfigStore.load(tempHome)
-    expect(config.agentJobLimits()).toEqual({ maxActive: 10, minIntervalMinutes: 15, lifetimeDays: 7 })
-    config.updateScheduledSection({ agentJobMaxActive: 3, agentJobMinIntervalMinutes: 60 })
-    expect(config.agentJobLimits()).toEqual({ maxActive: 3, minIntervalMinutes: 60, lifetimeDays: 7 })
-    expect(MousseConfigStore.load(tempHome).agentJobLimits()).toEqual({ maxActive: 3, minIntervalMinutes: 60, lifetimeDays: 7 })
-    // The ends of each range are allowed; other changes to the section leave the values alone.
-    config.updateScheduledSection({ agentJobMaxActive: 100, agentJobMinIntervalMinutes: 1440, agentJobLifetimeDays: 365 })
-    config.updateScheduledSection({ agentJobs: true })
-    expect(MousseConfigStore.load(tempHome).agentJobLimits()).toEqual({ maxActive: 100, minIntervalMinutes: 1440, lifetimeDays: 365 })
-    config.updateScheduledSection({ agentJobMaxActive: 1, agentJobMinIntervalMinutes: 1, agentJobLifetimeDays: 1 })
-    expect(config.agentJobLimits()).toEqual({ maxActive: 1, minIntervalMinutes: 1, lifetimeDays: 1 })
-  })
-
-  it.each([
-    ['agentJobMaxActive', [0, 101, 1.5, -1, Number.NaN, '5', null]],
-    ['agentJobMinIntervalMinutes', [0, 1441, 14.5, -15, Number.POSITIVE_INFINITY, '15']],
-    ['agentJobLifetimeDays', [0, 366, 0.5, -7, '7']]
-  ] as const)('refuses a value of %s that is not a whole number in range, and keeps what was saved', (key, bad) => {
-    const config = MousseConfigStore.load(tempHome)
-    config.updateScheduledSection({ agentJobMaxActive: 4, agentJobMinIntervalMinutes: 20, agentJobLifetimeDays: 9 })
-    for (const value of bad) {
-      expect(() => config.updateScheduledSection({ [key]: value } as never), String(value)).toThrow(/whole number from/)
-    }
-    // One bad value in a change saves none of it.
-    expect(() => config.updateScheduledSection({ agentJobMaxActive: 5, [key]: 0 } as never)).toThrow()
-    expect(config.agentJobLimits()).toEqual({ maxActive: 4, minIntervalMinutes: 20, lifetimeDays: 9 })
-    expect(MousseConfigStore.load(tempHome).agentJobLimits()).toEqual({ maxActive: 4, minIntervalMinutes: 20, lifetimeDays: 9 })
-  })
-
-  it('reads a value that is not a whole number in range as the default, so a hand-edited file never disables a limit', () => {
-    const config = MousseConfigStore.load(tempHome)
-    config.updateScheduledSection({ agentJobMaxActive: 4 })
-    config.set('scheduled.agentJobMaxActive', 100000)
+    expect(config.agentJobLimits().minIntervalMinutes).toBe(1)
+    config.updateScheduledSection({ agentJobMinIntervalMinutes: 60 })
+    expect(config.agentJobLimits().minIntervalMinutes).toBe(60)
+    expect(MousseConfigStore.load(tempHome).agentJobLimits().minIntervalMinutes).toBe(60)
     config.set('scheduled.agentJobMinIntervalMinutes', 'often')
-    config.set('scheduled.agentJobLifetimeDays', 0)
-    expect(config.agentJobLimits()).toEqual({ maxActive: 10, minIntervalMinutes: 15, lifetimeDays: 7 })
-    config.save()
-    expect(MousseConfigStore.load(tempHome).agentJobLimits()).toEqual({ maxActive: 10, minIntervalMinutes: 15, lifetimeDays: 7 })
+    expect(config.agentJobLimits().minIntervalMinutes).toBe(1)
+  })
+
+  it.each([0, 1441, 14.5, -15, Number.POSITIVE_INFINITY, '15'])('refuses an invalid cadence setting (%s)', (value) => {
+    const config = MousseConfigStore.load(tempHome)
+    config.updateScheduledSection({ agentJobMinIntervalMinutes: 20 })
+    expect(() => config.updateScheduledSection({ agentJobMinIntervalMinutes: value } as never)).toThrow(/whole number from/)
+    expect(config.agentJobLimits().minIntervalMinutes).toBe(20)
   })
 
   it('finds the fewest minutes between runs of a cron expression, hours and days included', () => {
@@ -822,14 +783,14 @@ describe('scheduled job fields, manual jobs and occurrences', () => {
     return { job, due, token: due.runClaim!.token }
   }
 
-  it('keeps the model, mode, workspace and creator across a reload', () => {
+  it('keeps the model, workspace and creator across a reload', () => {
     const selection = { instanceId: 'codex', llmProvider: 'codex', model: 'gpt-x' }
     const job = store.createJob({
-      name: 'Fields', prompt: 'p', schedule: { kind: 'manual' }, projectId: 'p1', selection, mode: 'plan',
+      name: 'Fields', prompt: 'p', schedule: { kind: 'manual' }, projectId: 'p1', selection,
       workspace: { kind: 'worktree', path: '/repo/wt' }, createdBy: { threadId: 't1', runId: 'r1' }
     })
     const reloaded = new ScheduledJobStore(MousseConfigStore.load(tempHome)).getJob(job.id)
-    expect(reloaded).toMatchObject({ selection, mode: 'plan', workspace: { kind: 'worktree', path: '/repo/wt' }, createdBy: { threadId: 't1', runId: 'r1' } })
+    expect(reloaded).toMatchObject({ selection, workspace: { kind: 'worktree', path: '/repo/wt' }, createdBy: { threadId: 't1', runId: 'r1' } })
   })
 
   it('never completes a manual job and runs it only when started', () => {
@@ -887,7 +848,7 @@ describe('scheduled job fields, manual jobs and occurrences', () => {
     const { job, token } = claimed({ repeat: { times: 3 } })
     store.markClaimThread(job.id, token, 'thread-1')
     store.markOccurrenceAdmitted(job.id, token, 'run-1')
-    const held = store.markQueuedOccurrence(job.id, token, 'item-1', { threadId: 'thread-1', runId: 'run-1', mode: 'agent' })!
+    const held = store.markQueuedOccurrence(job.id, token, 'item-1', { threadId: 'thread-1', runId: 'run-1' })!
     expect(held).toMatchObject({ state: 'scheduled', runClaim: undefined, repeat: { times: 3, completed: 0 } })
     expect(held.pendingOccurrence).toEqual({ occurrenceKey: PAST, threadId: 'thread-1', runId: 'run-1', queueItemId: 'item-1', state: 'queued' })
     expect(held.runHistory).toEqual([expect.objectContaining({ status: 'queued', occurrenceKey: PAST, threadId: 'thread-1', runId: 'run-1', queueItemId: 'item-1' })])
@@ -1113,8 +1074,6 @@ describe('ScheduledJobService concurrency and occurrences', () => {
     tempHome = mkdtempSync(join(tmpdir(), 'mousse-scheduled-service-'))
     process.env.MOUSSE_HOME = tempHome
     config = MousseConfigStore.load(tempHome)
-    // Jobs agents created run only while agents may create jobs; the tests that say otherwise turn it off.
-    config.updateScheduledSection({ agentJobs: true })
     store = new ScheduledJobStore(config)
   })
 
@@ -1248,18 +1207,18 @@ describe('ScheduledJobService concurrency and occurrences', () => {
     expect(store.getJob(job.id)).toMatchObject({ state: 'scheduled', enabled: true })
   })
 
-  it('starts a few overdue jobs per tick, not all of them at once, and never claims a job it is already running', async () => {
-    const jobs = ['a', 'b', 'c', 'd', 'e'].map((name) => due(name))
+  it('starts thirty overdue jobs per tick and leaves the rest for the next tick', async () => {
+    const jobs = Array.from({ length: 31 }, (_, index) => due(`Job ${index}`))
     const release = deferred<void>()
     const started: string[] = []
     const service = serviceOf({ runIsolated: async (prompt) => { started.push(prompt); await release.promise; return { text: prompt, silent: false, transcriptWritten: true } } })
     service.start()
-    await vi.waitFor(() => expect(started).toHaveLength(3))
-    expect(jobs.filter((job) => store.getJob(job.id)?.state === 'scheduled')).toHaveLength(2)
+    await vi.waitFor(() => expect(started).toHaveLength(30))
+    expect(jobs.filter((job) => store.getJob(job.id)?.state === 'scheduled')).toHaveLength(1)
 
     await (service as any).tick()
-    await vi.waitFor(() => expect(started).toHaveLength(5))
-    expect(new Set(started).size).toBe(5)
+    await vi.waitFor(() => expect(started).toHaveLength(31))
+    expect(new Set(started).size).toBe(31)
     release.resolve()
     await vi.waitFor(() => expect(jobs.every((job) => store.getJob(job.id)?.lastStatus === 'ok')).toBe(true))
   })
@@ -1298,7 +1257,6 @@ describe('ScheduledJobService concurrency and occurrences', () => {
   })
 
   it('labels every run record of an agent-created job as the agent\'s, whichever way the run ends, and no record of a person\'s', async () => {
-    // Three jobs: a tick starts at most three.
     const mine = due('Agent made ok', { createdBy: { threadId: 'agent-thread', runId: 'r1' } })
     const slash = due('Agent made slash', { prompt: '/workflow run ship', createdBy: { threadId: 'agent-thread', runId: 'r1' } })
     const person = due('Person made')
@@ -1348,23 +1306,16 @@ describe('ScheduledJobService concurrency and occurrences', () => {
       serviceOf({ runIsolated: runner }).start()
       await vi.waitFor(() => expect(store.getJob(live.id)?.lastStatus).toBe('ok'))
       expect(runner).toHaveBeenCalledTimes(1)
-      expect(store.getJob(ended.id)).toMatchObject({ state: 'completed', nextRunAt: null, lastError: expect.stringContaining('ends after 7 days') })
+      expect(store.getJob(ended.id)).toMatchObject({ state: 'completed', nextRunAt: null, lastError: 'Ended, as planned.' })
       expect(store.getJob(ended.id)?.runHistory).toEqual([])
     })
 
-    it('says the lifetime that is set now, and extends by it when no days are named', () => {
-      config.updateScheduledSection({ agentJobLifetimeDays: 30 })
-      const ended = due('Ended', { createdBy: { threadId: 'agent-thread' }, expiresAt: new Date(Date.now() - 1000).toISOString() })
-      store.claimDueJobs()
-      expect(store.getJob(ended.id)).toMatchObject({ state: 'completed', lastError: expect.stringContaining('ends after 30 days') })
+    it('adds seven days when a person explicitly extends without naming days', () => {
+      const job = due('With an end', { createdBy: { threadId: 'agent-thread' }, expiresAt: new Date(Date.now() + 60_000).toISOString() })
       const before = Date.now()
-      const extended = store.extendJob(ended.id)
-      expect(Date.parse(extended!.expiresAt!)).toBeGreaterThanOrEqual(before + 30 * 24 * 3_600_000)
-      expect(Date.parse(extended!.expiresAt!)).toBeLessThanOrEqual(Date.now() + 30 * 24 * 3_600_000)
-      // Days named by the caller still win, and a shorter lifetime applies at once.
-      config.updateScheduledSection({ agentJobLifetimeDays: 1 })
-      expect(Date.parse(store.extendJob(ended.id, 3)!.expiresAt!)).toBeGreaterThan(Date.now() + 2 * 24 * 3_600_000)
-      expect(Date.parse(store.extendJob(ended.id)!.expiresAt!)).toBeLessThan(Date.now() + 2 * 24 * 3_600_000)
+      const extended = store.extendJob(job.id)!
+      expect(Date.parse(extended.expiresAt!)).toBeGreaterThanOrEqual(before + 7 * 24 * 3_600_000)
+      expect(Date.parse(extended.expiresAt!)).toBeLessThanOrEqual(Date.now() + 7 * 24 * 3_600_000)
     })
 
     it('a person extends it: a recurring job starts again, a finished one-time job stays finished', () => {
@@ -1412,20 +1363,25 @@ describe('ScheduledJobService concurrency and occurrences', () => {
       const runner = vi.fn(async () => ({ text: 'ran', silent: false, transcriptWritten: true }))
       const { service, threads } = withThreads(runner)
       const archivedThread = threads.createThread('Archived')
-      threads.setThreadSettled(archivedThread.id, true)
+      threads.setThreadArchived(archivedThread.id, true)
       const live = threads.createThread('Alive')
       const archived = due('Archived target', { threadId: archivedThread.id })
       const orphan = due('Orphaned', { createdBy: { threadId: 'deleted-thread' } })
       const fine = due('Fine', { createdBy: { threadId: live.id } })
+      // An agent on another computer made it from a thread there, which this computer does not keep (#2202).
+      const remote = due('Made from another computer', { createdBy: { threadId: 'nod_11111111111111111111111111:far-thread', node: 'nod_11111111111111111111111111' } })
       service.start()
       await vi.waitFor(() => expect(store.getJob(fine.id)?.lastStatus, store.getJob(fine.id)?.lastError).toBe('ok'))
+      await vi.waitFor(() => expect(store.getJob(remote.id)?.lastStatus, store.getJob(remote.id)?.lastError).toBe('ok'))
       await vi.waitFor(() => {
         expect(store.getJob(archived.id)?.state).toBe('paused')
         expect(store.getJob(orphan.id)?.state).toBe('paused')
       })
       expect(store.getJob(archived.id)?.pausedReason).toBe('Its thread was archived')
       expect(store.getJob(orphan.id)?.pausedReason).toBe('The thread that created it was deleted')
-      expect(runner).toHaveBeenCalledTimes(1)
+      // The live creator's job and the one made from another computer ran; the others did not.
+      expect(runner).toHaveBeenCalledTimes(2)
+      expect(store.getJob(remote.id)?.state).not.toBe('paused')
     })
   })
 
@@ -1435,6 +1391,38 @@ describe('ScheduledJobService concurrency and occurrences', () => {
     serviceOf({ runIsolated: async (_prompt, ingress) => { ingresses.push({ ...ingress }); return { text: 'ok', silent: false, transcriptWritten: true } } }).start()
     await vi.waitFor(() => expect(store.getJob(job.id)?.lastStatus).toBe('ok'))
     expect(ingresses[0]).toMatchObject({ permissionCeiling: 'accept_edits', jobName: 'Capped' })
+  })
+
+  // A job a bot made (schedule_create) in a turn held to another device's limit keeps that device: each run is held to
+  // the narrower of its ceiling, the limit saved then and the device's limit now, and runs at Ask once the device no
+  // longer reaches the bot, its limit can't be read safely, or what was saved can't be read.
+  it.each([
+    ['unchanged', 'accept_edits', {}, 'accept_edits'],
+    ['lowered since', 'ask', {}, 'ask'],
+    ['raised since: never wider than saved', 'full', {}, 'accept_edits'],
+    ['unknown now (Bridge is off): the saved limit', undefined, {}, 'accept_edits'],
+    ['no longer reaching the bot', null, {}, 'ask'],
+    ['unreadable now (the read throws)', 'throws', {}, 'ask'],
+    ['saved unreadable', 'full', { limit: 'root' }, 'ask'],
+    ['saved read-only', 'full', { readOnly: true }, 'ask']
+  ] as const)('a job a bot made for another device: its device %s', async (_name, now, saved, expected) => {
+    const ingresses: Array<Record<string, unknown>> = []
+    const asked: string[] = []
+    const job = due('Held', { createdBy: { threadId: 'bot-chat' }, permissionCeiling: 'full', heldTo: { botId: 'b1', node: 'n_phone', limit: 'accept_edits', ...saved } as never })
+    const service = serviceOf({ runIsolated: async (_prompt, ingress) => { ingresses.push({ ...ingress }); return { text: 'ok', silent: false, transcriptWritten: true } } })
+    service.setBotRunner({
+      findOccurrence: () => undefined,
+      runOccurrence: () => ({ kind: 'not_ready' }),
+      deviceLimit: (botId, node) => {
+        asked.push(`${botId}/${node}`)
+        if (now === 'throws') throw new Error('unreadable')
+        return now
+      }
+    })
+    service.start()
+    await vi.waitFor(() => expect(store.getJob(job.id)?.lastStatus).toBe('ok'))
+    expect(ingresses[0]).toMatchObject({ permissionCeiling: expected })
+    if (!('limit' in saved) && !('readOnly' in saved)) expect(asked).toContain('b1/n_phone')
   })
 
   it('does not apply the slash rule to a job a person created', async () => {
@@ -1456,7 +1444,7 @@ describe('ScheduledJobService concurrency and occurrences', () => {
     })
     service.start()
     await vi.waitFor(() => expect(store.getJob(job.id)?.pendingOccurrence).toMatchObject({ runId: 'run-1', queueItemId: 'item-1', state: 'queued' }))
-    expect(store.getJob(job.id)?.runHistory?.[0]).toMatchObject({ status: 'queued', threadId: 'thread-1', mode: 'agent' })
+    expect(store.getJob(job.id)?.runHistory?.[0]).toMatchObject({ status: 'queued', threadId: 'thread-1' })
     // The tick after the claim finds the job held and does not run it again.
     service.wake()
     await new Promise((resolve) => setTimeout(resolve, 30))
@@ -1472,15 +1460,15 @@ describe('ScheduledJobService concurrency and occurrences', () => {
 
   it('records the model, thread and run of a finished turn on its run record', async () => {
     const selection = { instanceId: 'codex', llmProvider: 'codex', model: 'gpt-x' }
-    const job = due('Finished', { selection, mode: 'plan' })
+    const job = due('Finished', { selection })
     serviceOf({
       runIsolated: async (_prompt, ingress) => {
-        expect(ingress).toMatchObject({ selection, mode: 'plan', occurrenceKey: PAST })
+        expect(ingress).toMatchObject({ selection, occurrenceKey: PAST })
         return { text: 'done', silent: false, threadId: 'thread-1', runId: 'run-1', selection, transcriptWritten: true }
       }
     }).start()
     await vi.waitFor(() => expect(store.getJob(job.id)?.lastStatus).toBe('ok'))
-    expect(store.getJob(job.id)?.runHistory?.[0]).toMatchObject({ status: 'ok', threadId: 'thread-1', runId: 'run-1', selection, mode: 'plan', occurrenceKey: PAST })
+    expect(store.getJob(job.id)?.runHistory?.[0]).toMatchObject({ status: 'ok', threadId: 'thread-1', runId: 'run-1', selection, occurrenceKey: PAST })
   })
 })
 

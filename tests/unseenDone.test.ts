@@ -25,6 +25,8 @@ describe('Done until seen', () => {
   async function startService(): Promise<void> {
     mms = await MousseMainService.create({ homeDir: home, headless: true, ownerKind: 'test' })
     await mms.start()
+    // Done shows as soon as work ends here; the delay before it is the runtime manager's own (threadActivityOwnership).
+    mms.threadRuntimes.setDoneDelay(0)
     ownerToken = mms.getOwnerLease()!.owner.token
     server = new MmsProtocolServer({ mms, ownerToken, version: 'test' })
     endpoint = await server.start()
@@ -94,6 +96,19 @@ describe('Done until seen', () => {
     await expect(client.request('threads.markSeen', { threadId: thread.id })).resolves.toEqual({ seen: false })
   })
 
+  it('keeps the Done mark while a wake-up holds the finished thread Waiting, so a restart still restores it', async () => {
+    const thread = mms.threads.createThread('Follows up')
+    finishTurn(thread.id)
+    expect(marked()).toEqual([thread.id])
+    // At a restart the wakes report before Done is restored: the hold must not drop the mark.
+    mms.threadRuntimes.setPendingWakes(thread.id, true)
+    expect(mms.threadRuntimes.getActivity(thread.id)).toBe('waiting')
+    expect(marked()).toEqual([thread.id])
+    mms.threadRuntimes.setPendingWakes(thread.id, false)
+    expect(mms.threadRuntimes.getActivity(thread.id)).toBe('completed')
+    expect(marked()).toEqual([thread.id])
+  })
+
   it('keeps every unseen Done across a service restart', async () => {
     const unseen = mms.threads.createThread('Unseen')
     const seen = mms.threads.createThread('Seen')
@@ -120,7 +135,7 @@ describe('Done until seen', () => {
     const kept = mms.threads.createThread('Kept')
     finishTurn(archived.id)
     finishTurn(kept.id)
-    mms.threads.setThreadSettled(archived.id, true)
+    mms.threads.setThreadArchived(archived.id, true)
     await stopService()
 
     await startService()

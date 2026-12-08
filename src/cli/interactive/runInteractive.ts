@@ -21,6 +21,8 @@ import {
 } from './sigintSemantics'
 import { canUsePiTui, loadPiTui } from './piTui'
 import { alwaysOption, describeApproval, handleApprovalCommand, type PendingApproval } from './approvals'
+import { shortThreadId } from '../../shared/threadSelection'
+import { ReplyPrinter, threadSwitcher } from './threadView'
 
 export interface InteractiveChatOptions {
   client: DaemonClient
@@ -36,10 +38,10 @@ export async function runInteractiveChat(opts: InteractiveChatOptions): Promise<
   let threadId = initialThreadId
 
   if (!threadId && !opts.privateChat) {
-    const list = await client.request<{ threads: { id: string; settledAt?: string }[] }>(
+    const list = await client.request<{ threads: { id: string; archivedAt?: string }[] }>(
       'threads.list'
     )
-    threadId = list.threads.find((t) => !t.settledAt)?.id ?? null
+    threadId = list.threads.find((t) => !t.archivedAt)?.id ?? null
   }
   if (!threadId) {
     const created = await client.request<{ thread: { id: string } }>('threads.create', {
@@ -49,7 +51,11 @@ export async function runInteractiveChat(opts: InteractiveChatOptions): Promise<
     threadId = created.thread.id
   }
 
-  await client.request('thread.snapshot', { threadId })
+  // Each message is printed once; a thread on another computer is held in view while shown (`threadView.ts`).
+  const printer = new ReplyPrinter((line) => writeLine(line))
+  const view = threadSwitcher(client, (messages) => printer.seen(messages))
+
+  await view.show(threadId, () => undefined)
   await client.client.subscribe(0).catch(() => undefined)
 
   const state: InteractiveSessionState = {
@@ -72,13 +78,7 @@ export async function runInteractiveChat(opts: InteractiveChatOptions): Promise<
   // Stream protocol events for this thread.
   const unsub = client.client.onEvent((ev) => {
     if (ev.threadId && ev.threadId !== state.threadId) return
-    if (ev.type === 'thread.message') {
-      const msg = (ev.data as { message?: { role?: string; content?: string } })?.message
-      if (msg?.content) {
-        const role = msg.role ?? 'assistant'
-        writeLine(role === 'user' ? `you> ${msg.content}` : msg.content)
-      }
-    }
+    printer.event(ev.type, ev.data)
     // A saved approval request: show what it asks, why, and how to answer it from here.
     if (ev.type === 'questions.pending') {
       const entry = ev.data as PendingApproval
@@ -114,8 +114,10 @@ export async function runInteractiveChat(opts: InteractiveChatOptions): Promise<
   }
 
   const listThreads = async (): Promise<Array<{ id: string; name?: string }>> => {
+    // The other computers' threads too, by the ids that select them (`<computer id>:<thread id>`), as a window lists them.
     const res = await client.request<{ threads: { id: string; name?: string }[] }>(
-      'threads.list'
+      'threads.list',
+      { otherComputers: true }
     )
     return res.threads
   }
@@ -194,8 +196,9 @@ export async function runInteractiveChat(opts: InteractiveChatOptions): Promise<
       return true
     },
     bindThread: (id: string) => {
-      state.threadId = id
-      void client.request('thread.snapshot', { threadId: id })
+      // The thread becomes the session's once it is in view and read (`show`); until then the session stays where it is.
+      void view.show(id, () => { state.threadId = id }).catch((err: unknown) =>
+        writeLine(`Error: ${err instanceof Error ? err.message : String(err)} Still on thread ${state.threadId ? shortThreadId(state.threadId) : 'none'}.`))
     },
     setModelOverride: (override) => {
       state.modelOverride = override
@@ -286,8 +289,9 @@ export async function runInteractiveChat(opts: InteractiveChatOptions): Promise<
         if (state.threadId && steerText) {
           await client.request('orchestrator.steer', { threadId: state.threadId, text: steerText, source: 'cli' })
         }
-      } else if ((text.startsWith('/thread') || text.startsWith('/threads')) && text.split(/\s+/).length > 1 && state.threadId) {
-        await client.request('thread.snapshot', { threadId: state.threadId })
+      } else if ((text.startsWith('/thread') || text.startsWith('/threads')) && text.split(/\s+/).length > 1) {
+        // The next line goes to the thread selected, once the switch is done (or has failed).
+        await view.settled()
       }
       return
     }
@@ -343,7 +347,7 @@ export async function runInteractiveChat(opts: InteractiveChatOptions): Promise<
   }
 
   if (initialMessage?.trim()) await handleLine(initialMessage.trim())
-  writeLine(`Mousse — thread ${state.threadId?.slice(0, 8)}  /help for commands  Ctrl+C stops; twice exits`)
+  writeLine(`Mousse — thread ${state.threadId ? shortThreadId(state.threadId) : undefined}  /help for commands  Ctrl+C stops; twice exits`)
 
   startReadlinePrompt()
 

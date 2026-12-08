@@ -77,6 +77,70 @@ describe('publish_applet from a vendor turn', () => {
     expect(vendor.bridges[1].sessionInstructions).toBe(vendor.bridges[0].sessionInstructions)
   }, 30_000)
 
+  it('a later turn reads a published applet in pages and revises it with edits, without resending its source', async () => {
+    const results: Record<string, ToolCallResult> = {}
+    let shown: { appletId: string; revisionId: string } | undefined
+    const vendor = new VendorAdapter(async ({ input, mcp }) => {
+      if (input.prompt === 'Chart it') {
+        await callTool(mcp!, 'publish_applet', { ...applet('Costs'), data: { rows: 3 }, stateVersion: 2 })
+        return 'Here is the chart.'
+      }
+      const { appletId, revisionId } = shown!
+      if (input.prompt === 'Revise it again') {
+        // The newest revision's reply was undone: neither it nor the one before it can be built on, and its id stays unnamed.
+        results.hiddenHead = await callTool(mcp!, 'publish_applet', { schemaVersion: 1, appletId, expectedRevision: revisionId, edits: [{ part: 'js', old_str: 'void 0', new_str: '' }] })
+        return 'Could not.'
+      }
+      results.sizes = await callTool(mcp!, 'read_applet', { appletId })
+      results.page = await callTool(mcp!, 'read_applet', { appletId, part: 'html', offset: 1, limit: 3 })
+      results.search = await callTool(mcp!, 'read_applet', { appletId, part: 'css', search: 'teal' })
+      results.unknown = await callTool(mcp!, 'read_applet', { appletId: 'applet_missing' })
+      results.missing = await callTool(mcp!, 'publish_applet', { schemaVersion: 1, appletId, expectedRevision: revisionId, edits: [{ part: 'css', old_str: 'navy', new_str: 'red' }] })
+      results.stale = await callTool(mcp!, 'publish_applet', { schemaVersion: 1, appletId, expectedRevision: 'rev_old', edits: [{ part: 'css', old_str: 'teal', new_str: 'red' }] })
+      results.both = await callTool(mcp!, 'publish_applet', { schemaVersion: 1, appletId, expectedRevision: revisionId, html: '<p/>', edits: [{ part: 'css', old_str: 'teal', new_str: 'red' }] })
+      results.edited = await callTool(mcp!, 'publish_applet', {
+        schemaVersion: 1, appletId, expectedRevision: revisionId,
+        edits: [{ part: 'css', old_str: 'teal', new_str: 'crimson' }, { part: 'html', old_str: 'Costs</h1>', new_str: 'Costs</h1><p>2026</p>' }]
+      })
+      results.again = await callTool(mcp!, 'publish_applet', { schemaVersion: 1, appletId, expectedRevision: revisionId, edits: [{ part: 'js', old_str: 'void 0', new_str: '' }] })
+      return 'Made it red.'
+    })
+    d = await vendorDaemon([vendor])
+    const store = new AppletStore(d.home, (threadId) => join(d!.home, 'applet-threads', threadId))
+    d.orch.setAppletStore(store)
+    await d.send('Chart it')
+    const first = d.orch.getMessages(d.thread.id).flatMap((message) => message.presentationParts ?? []).find((part) => part.type === 'applet')
+    if (first?.type !== 'applet') throw new Error('No published applet')
+    shown = first.reference
+    await d.send('Make it red')
+
+    for (const result of Object.values(results)) expect(result.error).toBeUndefined()
+    expect(JSON.parse(results.sizes.text!)).toMatchObject({ revisionId: shown.revisionId, parts: { html: { chars: '<h1>Costs</h1>'.length, lines: 1 } } })
+    expect(JSON.parse(results.page.text!)).toMatchObject({ part: 'html', offset: 1, text: 'h1>', nextOffset: 4 })
+    expect(JSON.parse(results.search.text!)).toMatchObject({ matches: [{ line: 1, text: 'h1 { color: teal; }' }], totalMatches: 1 })
+    expect(refusalOf(results.unknown)?.message).toMatch(/No applet applet_missing is shown/)
+    expect(refusalOf(results.missing)?.message).toMatch(/Edit 1 \(css\): old_str was not found/)
+    expect(refusalOf(results.stale)?.message).toMatch(new RegExp(`is at revision ${shown.revisionId}, not rev_old`))
+    expect(refusalOf(results.both)?.message).toMatch(/Give edits or html, not both/)
+    expect(JSON.parse(results.edited.text!)).toEqual({ queued: true, title: 'Costs' })
+    expect(refusalOf(results.again)?.message).toMatch(/already revises that applet/)
+
+    // The revision is the edited source; what the edits left out (title, data, state version) is the first revision's.
+    const head = store.head(d.thread.id, shown.appletId)!
+    expect(head.revisionId).not.toBe(shown.revisionId)
+    const revised = store.load(d.thread.id, shown.appletId, head.revisionId)
+    expect(revised.previousRevisionId).toBe(shown.revisionId)
+    expect(revised.source).toMatchObject({ title: 'Costs', description: 'Costs chart', html: '<h1>Costs</h1><p>2026</p>', css: 'h1 { color: crimson; }', js: 'void 0', data: { rows: 3 }, stateVersion: 2 })
+
+    // Undo hides the reply that shows the new revision.
+    const undone = d.orch.getMessages(d.thread.id).find((message) => message.presentationParts?.some((part) => part.type === 'applet' && part.reference.revisionId === head.revisionId))!
+    undone.hidden = true
+    await d.send('Revise it again')
+    expect(refusalOf(results.hiddenHead)?.message).toMatch(/newest revision is not shown in this conversation/)
+    expect(refusalOf(results.hiddenHead)?.message).not.toContain(head.revisionId)
+    expect(store.head(d.thread.id, shown.appletId)!.revisionId).toBe(head.revisionId)
+  }, 30_000)
+
   it('without an applet store the call returns "Applets are off for this turn." and nothing is staged', async () => {
     let result: ToolCallResult | undefined
     const vendor = new VendorAdapter(async ({ mcp }) => {
@@ -107,6 +171,67 @@ describe('publish_applet from a vendor turn', () => {
     const reply = d.orch.getMessages(d.thread.id).filter((message) => message.role === 'assistant').at(-1)!
     expect(fences(reply.content)).toBe(0)
   }, 30_000)
+
+  it('preview_applet checks a draft as publishing would, stages nothing, and says when this service cannot render', async () => {
+    const results: Record<string, ToolCallResult> = {}
+    const vendor = new VendorAdapter(async ({ mcp }) => {
+      results.viewport = await callTool(mcp!, 'preview_applet', { ...applet('Viewport'), css: 'main { min-height: 100dvh }' })
+      results.publishViewport = await callTool(mcp!, 'publish_applet', { ...applet('Viewport'), css: 'main { min-height: 100dvh }' })
+      results.frames = await callTool(mcp!, 'preview_applet', { ...applet('Frames'), frames: ['phone'] })
+      results.draft = await callTool(mcp!, 'preview_applet', applet('Draft'))
+      return 'Checked.'
+    })
+    d = await vendorDaemon([vendor])
+    d.orch.setAppletStore(new AppletStore(d.home, (threadId) => join(d!.home, 'applet-threads', threadId)))
+    await d.send('Chart it')
+
+    expect(refusalOf(results.viewport)?.message).toBe(refusalOf(results.publishViewport)?.message)
+    expect(refusalOf(results.frames)?.message).toMatch(/frames must name one to three of chat, panel, narrow/)
+    // The test runs the service on plain Node: no Electron to render with, so the agent is told to publish without it.
+    expect(results.draft.isError).toBeFalsy()
+    expect(results.draft.text).toMatch(/^Preview is not available here: .*Publish without it\.$/)
+    const reply = d.orch.getMessages(d.thread.id).filter((message) => message.role === 'assistant').at(-1)!
+    expect(fences(reply.content)).toBe(0)
+    expect(reply.presentationParts ?? []).toEqual([])
+  }, 30_000)
+})
+
+describe('preview_applet renders what publishing would stage', () => {
+  const page = applet('Costs')
+  const report = { frames: [{ name: 'chat', width: 736, heights: [{ ms: 50, height: 120 }], ready: true, unsettled: false, errors: ['x is not defined'], console: [] }], image: { png: 'iVBORw0KGgo=', width: 736, height: 120, cropped: false }, ms: 1500 }
+  const setup = (toolImages: boolean) => {
+    const requests: unknown[] = []
+    const prepared: Array<Record<string, unknown>> = []
+    const tools = appletTools({
+      appletPreview: () => ({ preview: async (request) => (requests.push(request), { result: report as never }) }),
+      appearance: () => ({ get: () => ({ theme: 'light', accentColor: '#ff8800' }) as never })
+    })
+    const tool = tools.find((candidate) => candidate.name === 'preview_applet')!
+    const onPrepareApplet = (args: Record<string, unknown>) => (prepared.push(args), { ...page, ...args, html: `${String(args.html)}<p>edited</p>`, stateVersion: 1 })
+    const ctx = { signal: new AbortController().signal, turn: { toolImages, onPrepareApplet } } as unknown as Parameters<typeof tool.handler>[1]
+    return { tool, ctx, requests, prepared }
+  }
+
+  it('sends the prepared source, not the arguments, and returns the report with a screenshot only when asked', async () => {
+    const { tool, ctx, requests, prepared } = setup(true)
+    const plain = await tool.handler({ ...page, frames: ['chat'] }, ctx)
+    expect(prepared[0]).not.toHaveProperty('frames')
+    expect(requests[0]).toMatchObject({ source: { html: '<h1>Costs</h1><p>edited</p>' }, frames: ['chat'], appearance: { colorScheme: 'light', tokens: { '--accent': '#ff8800' } } })
+    expect(requests[0]).not.toHaveProperty('screenshot')
+    expect(plain.text).toMatch(/^preview "Costs" · theme light · 1\.5 s\nchat 736: height 120\nflags: 1\n! error: x is not defined/)
+    expect(plain.images).toBeUndefined()
+    const shot = await tool.handler({ ...page, frames: ['chat'], screenshot: 'panel' }, ctx)
+    expect(requests[1]).toMatchObject({ frames: ['chat', 'panel'], screenshot: 'panel' })
+    expect(shot.images).toEqual([{ data: 'iVBORw0KGgo=', mimeType: 'image/png' }])
+  })
+
+  it('takes no screenshot a model cannot read, and still gives it the report', async () => {
+    const { tool, ctx, requests } = setup(false)
+    const result = await tool.handler({ ...page, screenshot: 'chat' }, ctx)
+    expect(requests[0]).not.toHaveProperty('screenshot')
+    expect(result.text).toMatch(/^preview "Costs"[\s\S]*\nscreenshot: none, this model cannot read images in tool results$/)
+    expect(result.images).toBeUndefined()
+  })
 })
 
 describe('an applet\'s parts from files (#761)', () => {

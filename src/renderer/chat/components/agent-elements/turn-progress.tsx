@@ -9,13 +9,14 @@ import { isWaitingPermissionRequest } from "./tools/permission-request";
 import { useSubagentCards } from "./tools/subagent-cards-context";
 import type { SubagentCardModel } from "../../adapters/subagentCards";
 import { parseMcpToolType } from "./tools/tool-registry";
-import { mousseToolLabels, mousseToolOf } from "./tools/mousse-tools";
+import { cuaPresentation, mousseToolLabels, mousseToolOf, mousseToolSubject } from "./tools/mousse-tools";
 import { isCompactionRow, thoughtSourceOf, thoughtTextFromPart, type ToolPartBase } from "./utils/assistant-blocks";
 import { liveThoughtText, thoughtHeadline } from "./utils/format-tool";
 import { commandLabel } from "../../../../shared/agentActivity";
 import { useLiveThought } from "../../../stores/liveTextStore";
 import { ThinkingIcon } from "../../../lib/icons";
 import { ToolIcon } from "./tools/tool-icon";
+import { TextShimmer } from "./text-shimmer";
 import { useOffscreenPause } from "../../../lib/offscreenMotion";
 import { countRender } from "./render-counts";
 import "./turn-progress.css";
@@ -99,7 +100,7 @@ export type TurnProgressInput = {
   now: number;
 };
 
-type Part = { type?: string; state?: string; input?: unknown; text?: string; subagentTool?: unknown; toolCallId?: string };
+type Part = { type?: string; state?: string; input?: unknown; output?: unknown; text?: string; subagentTool?: unknown; toolCallId?: string; useToolTarget?: unknown };
 
 /** Fields a call's row has before its arguments arrive; they say nothing about what it will do. */
 const PLACEHOLDER_INPUT_KEYS = new Set(["label", "cwd"]);
@@ -161,11 +162,15 @@ function callDetail(part: Part & { type: string }): string | undefined {
  * detail. The live row says a call that just finished this way, and a run of one call is titled with it.
  */
 export function callPhrase(part: Part & { type: string }, tense: "running" | "done" | "failed"): { label: string; detail?: string } {
+  // A computer use call says what it did and one kept detail, never its raw arguments.
+  const cua = cuaPresentation(part);
+  if (cua) return { label: cua.labels[tense], ...(cua.detail ? { detail: cua.detail } : {}) };
   const detail = callDetail(part);
   const mousseTool = mousseToolOf(part.type);
   if (mousseTool) {
-    const labels = mousseToolLabels(mousseTool);
-    return { label: tense === "running" ? labels.running : tense === "done" ? labels.done : labels.failed, detail };
+    const labels = mousseToolLabels(mousseTool, part.input);
+    const subject = mousseToolSubject(mousseTool, part.input) ?? detail;
+    return { label: tense === "running" ? labels.running : tense === "done" ? labels.done : labels.failed, detail: subject };
   }
   const name = toolName(part.type);
   if (tense === "failed") return { label: part.type === "tool-Bash" ? "Failed" : `${name} failed`, detail };
@@ -190,6 +195,11 @@ export function callTitle(part: { type: string; state?: string; input?: unknown 
 }
 
 function toolProgress(part: Part): TurnProgress {
+  const cua = cuaPresentation(part);
+  if (cua) {
+    const label = `${cua.labels.running}…`;
+    return cua.input ? { kind: "running-tool", label, title: cua.detail, detail: cua.detail, tool: part.type } : { kind: "preparing-tool", label, tool: part.type };
+  }
   const detail = inputDetail(part.input);
   if (part.type === "tool-Subagent" || part.type === "tool-Task" || part.type === "tool-Agent" || part.subagentTool) {
     return { kind: "running-tool", label: "Running subagent…", title: detail, detail };
@@ -207,8 +217,9 @@ function toolProgress(part: Part): TurnProgress {
   // Mousse's own tools say what they do, from the start: "Creating a thread in Mousse…".
   const mousseTool = mousseToolOf(part.type);
   if (mousseTool) {
-    const label = `${mousseToolLabels(mousseTool).running}…`;
-    return preparing ? { kind: "preparing-tool", label, title: detail, tool: part.type } : { kind: "running-tool", label, title: detail, detail, tool: part.type };
+    const label = `${mousseToolLabels(mousseTool, part.input).running}…`;
+    const subject = mousseToolSubject(mousseTool, part.input) ?? detail;
+    return preparing ? { kind: "preparing-tool", label, title: subject, tool: part.type } : { kind: "running-tool", label, title: subject, detail: subject, tool: part.type };
   }
   if (preparing) return { kind: "preparing-tool", label: `Preparing ${name}…`, title: detail, tool: part.type };
   return { kind: "running-tool", label: `Running ${name}…`, title: detail, detail, tool: part.type };
@@ -489,7 +500,8 @@ export function TurnProgressRow({
   // The thought as it is written (see liveTextStore), or as the transcript holds it.
   const liveThought = useLiveThought(thought ? thoughtSourceOf(thought) : undefined);
   const thoughtText = liveThought || (thought ? thoughtTextFromPart(thought) : "");
-  const headline = thoughtHeadline(thoughtText);
+  // A thought still being written keeps its last full paragraph as the line while a new one begins.
+  const headline = thoughtHeadline(thoughtText, { live: thought?.state === "input-available" });
   const [ownOpen, setOwnOpen] = useState(false);
   const kept = useToolOpen(run?.openKey, false);
   const open = Boolean(run && run.count > 0) && (kept ? kept[0] : ownOpen);
@@ -570,7 +582,7 @@ export function TurnProgressRow({
           <span className="turn-progress-icon" aria-hidden="true">
             <ThinkingIcon size={18} />
           </span>
-          <span className="turn-live-headline">{headline}</span>
+          <TextShimmer as="span" className="turn-live-headline">{headline}</TextShimmer>
         </div>
       )}
       {progress && (

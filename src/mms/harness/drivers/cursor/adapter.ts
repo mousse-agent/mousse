@@ -1,7 +1,7 @@
 import type { CursorChatInput, CursorChatResult } from '../../cursor/session'
 import type { ProviderRef } from '../../../run/types'
 import type { AdapterHost, ModelInfo, ProviderAdapter, ProviderCapabilities, TurnControl, TurnInput, TurnResult, TurnSink } from '../../adapter'
-import { promptStreams, runtimeToolEvent } from '../../../run/transcript/promptRuntime'
+import { createRuntimeToolMapper, promptStreams } from '../../../run/transcript/promptRuntime'
 
 /**
  * Cursor runs its own agent loop and tools in the project workspace (weak containment) through
@@ -30,6 +30,8 @@ export const CURSOR_CAPABILITIES: ProviderCapabilities = Object.freeze({
 export interface CursorTurnClient {
   chat(input: CursorChatInput): Promise<CursorChatResult>
   commitConversation(threadId: string, history: string): void
+  /** Per-thread private working directory when a chat has no project workspace. */
+  standaloneWorkspace?(threadId: string): string
   configured(): boolean
   interrupt(agentId: string | undefined): Promise<'interrupted' | 'not_active'>
 }
@@ -38,7 +40,7 @@ export class CursorAdapter implements ProviderAdapter {
   readonly driver = 'cursor' as const
   readonly capabilities = CURSOR_CAPABILITIES
 
-  constructor(private readonly client: () => CursorTurnClient | null, private readonly label = 'Cursor') {}
+  constructor(private readonly client: () => CursorTurnClient | null, private readonly label = 'Grok Build') {}
 
   /** Cursor reports usage per turn but publishes no context window. */
   describe(_model: string): ModelInfo {
@@ -49,13 +51,20 @@ export class CursorAdapter implements ProviderAdapter {
     return this.client()?.configured() ?? false
   }
 
+  standaloneWorkspace(threadId: string): string | undefined {
+    return this.client()?.standaloneWorkspace?.(threadId)
+  }
+
   async startTurn(input: TurnInput, sink: TurnSink, ctl: TurnControl, host: AdapterHost): Promise<TurnResult> {
     const client = this.client()
-    if (!client || !input.cwd) throw new Error(`${this.label} requires a project workspace`)
+    const cwd = input.cwd ?? client?.standaloneWorkspace?.(input.threadId)
+    if (!client || !cwd) throw new Error(`${this.label} requires a project workspace`)
     const startedAt = Date.now()
     const providerRef: ProviderRef = { provider: input.llmProvider, instanceId: input.instanceId, model: input.model }
     sink.providerRef(providerRef)
     const streams = promptStreams(sink)
+    // One per turn: it follows each call by its id, so a computer use call's row stays held on every event.
+    const toolRows = createRuntimeToolMapper({ aborted: () => input.signal.aborted })
     const progress = (): void => {
       sink.progress()
       ctl.heartbeat()
@@ -65,9 +74,8 @@ export class CursorAdapter implements ProviderAdapter {
     const toolCalls = new Map<string, 'running' | 'completed' | 'unfinished'>()
     const result = await client.chat({
       threadId: input.threadId,
-      cwd: input.cwd,
+      cwd,
       model: input.model,
-      ...(input.mode === 'plan' ? { mode: 'plan' as const } : {}),
       prompt: input.prompt,
       ...(input.images ? { images: input.images } : {}),
       signal: input.signal,
@@ -77,6 +85,7 @@ export class CursorAdapter implements ProviderAdapter {
       mcp: host.bridge?.mcp ?? null,
       ...(host.bridge?.sessionInstructions ? { orchestrationInstructions: host.bridge.sessionInstructions } : {}),
       ...(host.bot ? { bot: true as const } : {}),
+      ...(input.child && !host.bot ? { delegated: true as const } : {}),
       drainSteer: () => ctl.drainSteer(),
       // Per drain, with its token (docs/design/steer-and-interruptions.md §2.6, §2.7): read only once the run that
       // carries it started, handed back otherwise.
@@ -103,6 +112,7 @@ export class CursorAdapter implements ProviderAdapter {
         progress()
         streams.text.update(content)
       },
+      onTextSeparator: (atOffset, sep) => streams.text.markSyntheticSeparator(atOffset, sep),
       onThinking: (content) => {
         progress()
         streams.thinking.update(content)
@@ -116,7 +126,7 @@ export class CursorAdapter implements ProviderAdapter {
           streams.thinking.break()
           streams.text.break()
         }
-        sink.tool(runtimeToolEvent(event))
+        sink.tool(toolRows(event))
       },
       // The ref names the agent once there is one, so stop and terminate find its run.
       onSession: (agentId) => sink.providerRef({ ...providerRef, sessionId: agentId })

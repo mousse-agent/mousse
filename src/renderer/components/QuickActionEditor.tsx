@@ -1,8 +1,9 @@
-import { useCallback, useId, useState } from 'react'
+import { useCallback, useEffect, useId, useRef, useState } from 'react'
+import { errorText, ipcErrorLine } from '../lib/errorText'
 import { FloatingPortal } from '../lib/floatingLayer'
 import { validateQuickAction, type QuickAction, type QuickActionKind } from '../lib/quickActions'
 import { useAppStore } from '../stores/appStore'
-import { useQuickActionsStore, type QuickActionInput } from '../stores/quickActionsStore'
+import { useQuickActionsStore, type QuickActionDraft, type QuickActionInput } from '../stores/quickActionsStore'
 import { refocusActionsSection } from './sideCard/actionsRunLogic'
 import { Select } from './ui/Select'
 import { Modal } from './ui/Modal'
@@ -19,10 +20,14 @@ const KIND_SELECT_OPTIONS = KIND_OPTIONS.map(({ value, label }) => ({ value, lab
 interface QuickActionEditorProps {
   /** The action to edit, or null to create one. */
   action: QuickAction | null
-  onSave: (input: QuickActionInput) => void
+  onSave: (input: QuickActionInput) => void | Promise<void>
   /** Offered only when editing. */
-  onDelete?: () => void
+  onDelete?: () => void | Promise<void>
   onClose: () => void
+  /** What the person typed into the new-action editor last time, offered only when creating. */
+  draft?: QuickActionDraft | null
+  /** Reports every change while creating, so closing the dialog does not lose the draft. */
+  onDraftChange?: (draft: QuickActionDraft) => void
 }
 
 /**
@@ -44,12 +49,14 @@ export function QuickActionEditorHost() {
     <QuickActionEditor
       key={`${profileId}:${editing?.id ?? 'new'}`}
       action={editing}
+      draft={editor.target.mode === 'add' ? useQuickActionsStore.getState().draft : null}
+      onDraftChange={editing ? undefined : (draft) => useQuickActionsStore.getState().setDraft(draft)}
       onSave={(input) => {
         const store = useQuickActionsStore.getState()
-        if (editing) store.update(editing.id, input, profileId)
-        else store.add(input, profileId)
+        if (editing) return store.update(editing.id, input, profileId, editing.projectId)
+        return store.add(input, profileId).then(() => useQuickActionsStore.getState().setDraft(null))
       }}
-      onDelete={editing ? () => useQuickActionsStore.getState().remove(editing.id, profileId) : undefined}
+      onDelete={editing ? () => useQuickActionsStore.getState().remove(editing.id, profileId, editing.projectId) : undefined}
       onClose={handleClose}
     />
   )
@@ -65,14 +72,33 @@ export function QuickActionEditor(props: QuickActionEditorProps) {
 }
 
 /** The editor's markup, in the shared modal, so it looks and behaves like every other dialog. */
-export function QuickActionDialog({ action, onSave, onDelete, onClose }: QuickActionEditorProps) {
-  const [draftLabel, setDraftLabel] = useState(action?.label ?? '')
-  const [draftKind, setDraftKind] = useState<QuickActionKind>(action?.kind ?? 'send-current')
-  const [draftPayload, setDraftPayload] = useState(action?.payload ?? '')
+export function QuickActionDialog({ action, onSave, onDelete, onClose, draft, onDraftChange }: QuickActionEditorProps) {
+  const [draftLabel, setDraftLabel] = useState(action?.label ?? draft?.label ?? '')
+  const [draftKind, setDraftKind] = useState<QuickActionKind>(action?.kind ?? draft?.kind ?? 'send-current')
+  const [draftPayload, setDraftPayload] = useState(action?.payload ?? draft?.payload ?? '')
   const [editorError, setEditorError] = useState<string | null>(null)
+  const [saving, setSaving] = useState(false)
+  const finish = async (change: () => void | Promise<void>) => {
+    setSaving(true)
+    setEditorError(null)
+    try {
+      await change()
+      onClose()
+    } catch (error) {
+      setEditorError(ipcErrorLine(error) || errorText(error))
+    } finally {
+      setSaving(false)
+    }
+  }
   const kindLabelId = useId()
 
   const editing = action !== null
+  // While creating, every change goes to the caller's draft, so closing without saving keeps it.
+  const onDraftChangeRef = useRef(onDraftChange)
+  onDraftChangeRef.current = onDraftChange
+  useEffect(() => {
+    if (!editing) onDraftChangeRef.current?.({ label: draftLabel, kind: draftKind, payload: draftPayload })
+  }, [editing, draftLabel, draftKind, draftPayload])
   const draftHint = KIND_OPTIONS.find((option) => option.value === draftKind)?.hint ?? 'Content'
 
   const handleSave = () => {
@@ -81,33 +107,31 @@ export function QuickActionDialog({ action, onSave, onDelete, onClose }: QuickAc
       setEditorError(error)
       return
     }
-    onSave({ label: draftLabel, kind: draftKind, payload: draftPayload })
-    onClose()
+    void finish(() => onSave({ label: draftLabel, kind: draftKind, payload: draftPayload }))
   }
 
   return (
     <Modal
       open
       title={editing ? 'Edit action' : 'Create action'}
-      onClose={onClose}
+      onClose={() => { if (!saving) onClose() }}
+      closeDisabled={saving}
       footer={
         <>
           {editing && onDelete && (
             <button
               type="button"
               className="btn btn-ghost quick-actions-dialog-delete"
-              onClick={() => {
-                onDelete()
-                onClose()
-              }}
+              disabled={saving}
+              onClick={() => void finish(onDelete)}
             >
               Delete
             </button>
           )}
-          <button type="button" className="btn btn-ghost" onClick={onClose}>
+          <button type="button" className="btn btn-ghost" disabled={saving} onClick={onClose}>
             Cancel
           </button>
-          <button type="button" className="btn btn-primary" onClick={handleSave}>
+          <button type="button" className="btn btn-primary" disabled={saving} onClick={handleSave}>
             {editing ? 'Save changes' : 'Save action'}
           </button>
         </>

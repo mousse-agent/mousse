@@ -10,16 +10,54 @@ export const ENGINE_LABELS = [
   'mousse.blob',
   'mousse.put',
   // Phase 1b: one editor tunnel per stream, opened by the caller (§9.2).
-  'mousse.tunnel'
+  'mousse.tunnel',
+  // Bot traffic, in stream places and credit of its own (mousse-net `BOT_LABELS`): the bots feed and bot chats, bot
+  // calls, and the pictures of a bot's live browser view. Threads never ride on these, nor bots on the thread labels.
+  'mousse.botsub',
+  'mousse.botrpc',
+  'mousse.botview'
 ] as const
 export type EngineLabel = (typeof ENGINE_LABELS)[number]
+
+/** The labels that take the bot places of a connection (mousse-net `BOT_LABELS`), apart from the thread ones. */
+export const BOT_ENGINE_LABELS: ReadonlySet<EngineLabel> = new Set(['mousse.botsub', 'mousse.botrpc', 'mousse.botview'])
+export const isBotLabel = (label: EngineLabel): boolean => BOT_ENGINE_LABELS.has(label)
+
+/**
+ * The labels that take the control places of a connection (mousse-net `CONTROL_LABELS`), apart from the thread and bot
+ * ones: `mousse.hello`, which stays open as long as the connection, so it never holds a place a call needs.
+ */
+export const CONTROL_ENGINE_LABELS: ReadonlySet<EngineLabel> = new Set(['mousse.hello'])
+export const isControlLabel = (label: EngineLabel): boolean => CONTROL_ENGINE_LABELS.has(label)
+
+/**
+ * What this app understands beyond protocol 1, said in `mousse.hello` both ways. `one-way`: a computer it let in
+ * may never pair back, and its row is complete without that. `loopback-tunnel` (`LOOPBACK_TUNNEL_FEATURE`): it answers
+ * `tunnel.open {kind: 'loopback'}`, a browser connection to a port of its own loopback; an older computer is never sent one.
+ */
+export const SESSION_FEATURES = ['one-way', 'loopback-tunnel'] as const
+
+/**
+ * Said beside `SESSION_FEATURES` only while this computer's helper can grant over a live connection
+ * (`grant-add-connected`): a computer of a one-way pairing may ask for the other direction (`access.*` messages on
+ * one long-lived `mousse.hello` stream the calling side opens with `access.open`).
+ */
+export const ACCESS_FEATURE = 'access-ask'
 
 /**
  * One stream of a connection, as the helper hands it to the app: ordered bytes each way, a FIN, or a reset.
  * The helper process and the in-memory test link both implement it.
  */
+/** A grant's role as the wire defines it (wire §7): 1 to 32 bytes of `[a-z0-9-]`. */
+export const GRANT_ROLE = /^[a-z0-9-]{1,32}$/
+
 export interface EngineStream {
   readonly label: EngineLabel
+  /**
+   * On a stream the other computer opened: the role of this computer's grant it is served under, as the helper
+   * named it (`stream.incoming {role}`, pairing flow §8.4). Absent from a helper that does not say.
+   */
+  readonly role?: string
   write(bytes: Uint8Array): void
   /** FIN: nothing more is written this way. */
   end(): void

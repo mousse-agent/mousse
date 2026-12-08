@@ -2,7 +2,7 @@ import { ROUTED_AGENT_KEY } from '../../shared/bridge/routed'
 import { DomainRpcError } from '../protocol/domainRegistry'
 import type { RemoteComputersPort } from '../protocol/remoteComputersPort'
 import type { RemoteLaunchRecord, RemoteLaunchRecords } from '../run/delegation/remoteLaunches'
-import { REMOTE_START_TRANSIENT, runRemoteThreadStart, sendRefusal, sentRunId } from './remoteThreadStart'
+import { hiddenOnTheWire, REMOTE_START_TRANSIENT, runRemoteThreadStart, sendRefusal, sentRunId } from './remoteThreadStart'
 
 /**
  * Threads agents here launch on another of the user's computers (`thread_create` with `computer`, issue #1160). Each
@@ -16,20 +16,17 @@ import { REMOTE_START_TRANSIENT, runRemoteThreadStart, sendRefusal, sentRunId } 
  * The tool call runs the first attempt and waits for it (`launch`). A launch the call did not finish (a lost link, a
  * restart) is finished by later passes: at boot, when Bridge comes up, and every few seconds while one is open. One that
  * is refused for good before it is set up ends `abandoned`, and a thread already made for it there is archived
- * (`threads.settle`); deleting it is that computer's choice. A first message refused for good keeps the thread.
+ * (`threads.archive`); deleting it is that computer's choice. A first message refused for good keeps the thread.
  */
 
 export interface RemoteThreadLaunchesDeps {
   records: RemoteLaunchRecords
   /** The Bridge side; undefined while Bridge is off. */
   port: () => RemoteComputersPort | undefined
-  /**
-   * Whether agents here may still work on that computer (the switch in Agent access, and that computer ticked), read
-   * before every attempt: a launch the user turned off since is not finished.
-   */
-  allowed: (node: string) => boolean
+
   /** The launch reached the other computer for the first time: the launcher's thread notes it. */
   launched: (record: RemoteLaunchRecord) => void
+  mayAdvance?: (record: RemoteLaunchRecord) => boolean
   /** How often open launches are tried again (default 5 s). */
   pollMs?: number
   /** A launch still open after this long is given up (default a day): a thread made for it there is archived. */
@@ -151,41 +148,51 @@ export class RemoteThreadLaunches {
     if (record.state === 'abandoned' || (setUp && !sending)) return this.outcomeOf(record)
     const key = record.creationKey
     const name = record.computerName
+    const paused = (): RemoteLaunchOutcome => ({
+      ok: 'pending', code: 'owner_work_paused', message: 'The owner’s current access does not allow this launch.',
+      record: this.deps.records.get(key) ?? record
+    })
+    if (this.deps.mayAdvance?.(record) === false) return paused()
     let remoteThreadId = record.remoteThreadId
     let step = ''
     // Too old to finish: whatever was made there is archived, and nothing more is sent.
     if (this.now() - Date.parse(record.createdAt) >= (this.deps.giveUpMs ?? 24 * 60 * 60_000))
       return this.abandon(record, remoteThreadId, `${name} did not confirm the launch within a day, so it was given up.`, 'launch_expired')
-    if (!this.deps.allowed(record.node)) {
-      const message = `The user no longer allows agents to work on ${name}.`
-      if (!setUp) return this.abandon(record, remoteThreadId, message, 'computer_not_allowed')
-      return { ok: true, record: this.deps.records.update(key, { firstMessageState: 'failed', lastError: message })! }
-    }
+
     try {
       const port = this.deps.port()
       if (!port) throw new DomainRpcError('bridge_off', 'Connecting to your other computers is turned off on this computer.')
       const mark = { [ROUTED_AGENT_KEY]: record.mark }
+      const self = port.self?.()
+      const hidden = await hiddenOnTheWire(port, record.node, record.hidden, remoteThreadId !== null,
+        () => this.deps.records.update(key, { hidden: null }))
       const started = await runRemoteThreadStart({
         key,
         name: record.title,
         projectId: record.remoteProjectId,
         worktree: record.worktree,
+        ...(hidden !== null ? { hidden } : {}),
         instanceId: record.instanceId,
         model: record.model,
         permissionMode: record.permissionMode,
+        ...(record.inheritDefault ? { inheritDefault: true } : {}),
+        createdMode: record.remoteMode,
         remoteThreadId,
         modelPending: !setUp,
         mark,
-        ...(sending && record.firstMessage ? { message: { ...record.firstMessage, clientRequestId: key } } : {})
+        ...(sending && record.firstMessage ? { message: { ...record.firstMessage, clientRequestId: key, ...(record.senderBot ? { bot: record.senderBot } : {}) } } : {})
       }, {
         computerName: name,
+        context: { node: record.node, ...(self ? { self } : {}) },
         call: (method, params, idem) => {
+          if (this.deps.mayAdvance?.(record) === false)
+            throw new DomainRpcError('owner_work_paused', 'The owner’s current access does not allow this launch.')
           step = method
           return port.call(record.node, method, params, { ...(idem ? { idem } : {}), signal: AbortSignal.timeout(CALL_TIMEOUT_MS) })
         },
-        created: (id) => {
+        created: (id, mode) => {
           remoteThreadId = id
-          this.deps.records.update(key, { remoteThreadId: id, state: 'created', lastError: null })
+          this.deps.records.update(key, { remoteThreadId: id, remoteMode: mode, state: 'created', lastError: null })
         }
       })
       const runId = sentRunId(started.sent)
@@ -203,6 +210,7 @@ export class RemoteThreadLaunches {
       return { ok: true, record: updated }
     } catch (error) {
       const code = codeOf(error)
+      if (code === 'owner_work_paused') return paused()
       const message = messageOf(error)
       const transient = REMOTE_START_TRANSIENT.has(code)
       if (step === 'orchestrator.send') {
@@ -228,7 +236,7 @@ export class RemoteThreadLaunches {
     const updated = this.deps.records.update(record.creationKey, { state: 'abandoned', lastError: message })!
     if (remoteThreadId) {
       const port = this.deps.port()
-      await port?.call(record.node, 'threads.settle', { threadId: remoteThreadId, settled: true }, { idem: `${record.creationKey}:settle`, signal: AbortSignal.timeout(CALL_TIMEOUT_MS) }).catch(() => undefined)
+      await port?.call(record.node, 'threads.archive', { threadId: remoteThreadId, archived: true, force: true }, { idem: `${record.creationKey}:archive`, signal: AbortSignal.timeout(CALL_TIMEOUT_MS) }).catch(() => undefined)
     }
     return { ok: false, code, message, record: updated }
   }

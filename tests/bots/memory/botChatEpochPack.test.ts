@@ -1,13 +1,19 @@
 import { afterEach, describe, expect, it } from 'vitest'
+import { botMessageRowText } from '../../../src/shared/bots/personal/botMessages'
 import { estimateTokens } from '../../../src/shared/bots/personal/memory'
 import { createBotMemoryAdmin } from '../../../src/mms/bots/memory/admin'
 import { createBotJournal } from '../../../src/mms/bots/memory/capture'
-import { BOT_EPOCH_PROTOCOL_LINE, BOT_MEMORY_PROTOCOL, CHAT_EPOCH_KEY, createBotContextProvider } from '../../../src/mms/bots/memory/contextPack'
-import { BOT_CHAT_EPOCH_MARKS, chatEpochEnd, contextBudget, type BotChatDigestState, type BotChatEpoch, type BotChatEpochEnd, type BotChatEpochVerdict } from '../../../src/mms/bots/memory/contextBudget'
+import { BOT_EPOCH_PROTOCOL_LINE, BOT_MEMORY_PROTOCOL, CHAT_EPOCH_KEY, createBotContextProvider, SITUATION_UPDATE_HEADING, type BotSituation } from '../../../src/mms/bots/memory/contextPack'
+import { BOT_CHAT_DIGEST_LEAD, BOT_CHAT_FOLD_TAIL_TOKENS, chatEpochEnd, contextBudget, type BotChatDigestState, type BotChatEpoch, type BotContextBudget, type BotChatEpochEnd, type BotChatEpochVerdict } from '../../../src/mms/bots/memory/contextBudget'
 import type { BotTurnUsageRow } from '../../../src/mms/bots/store/BotStore'
+import { contextCompactionPoint, settingCompactionPoint } from '../../../src/shared/settings'
 import { BOT_CHANGELOG_LATEST } from '../../../src/mms/bots/changelog'
-import { disposeFixtures, HOUR, memoryFixture, type MemoryFixture } from './memoryFixture'
+import { disposeFixtures, later, memoryFixture, type MemoryFixture } from './memoryFixture'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { BOT_REPORT_MAX_CHARS, LEDGER_CHANGES_HEADING, LEDGER_HEADING, type BotJob } from '../../../src/shared/bots/personal/jobs'
+import { OFFER_ALLOWED_LINE, RECENT_OFFERS_HEADING, RECENT_OFFERS_NONE, recentOfferLine, type BotRecentOffer } from '../../../src/shared/bots/personal/offers'
 
 /**
  * Chat epochs (docs/plans/bot-context.md §14), at the pack: a new epoch's base folds the window to its tail in one step,
@@ -20,12 +26,12 @@ afterEach(disposeFixtures)
 
 const SEL = { instanceId: 'claude', model: 'claude-opus' }
 
-function setup(jobs?: BotJob[]) {
+function setup(jobs?: BotJob[], more: Partial<Parameters<typeof createBotContextProvider>[0]> = {}) {
   const fx = memoryFixture()
   fx.store.write(() => fx.store.setState('ada', 'changelog_seen', BOT_CHANGELOG_LATEST))
   const journal = createBotJournal({ store: fx.store, readThread: () => ({ messages: [] }), listThreads: () => [] })
   const ledger = jobs ? { jobs: (_botId: string, limit: number, since?: string) => jobs.filter((job) => !since || job.updatedAt > since).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).slice(0, limit) } : {}
-  const packs = createBotContextProvider({ store: fx.store, journal, ...ledger })
+  const packs = createBotContextProvider({ store: fx.store, journal, ...ledger, ...more })
   const turn = (activationId: string, keep: BotChatEpochEnd | undefined = undefined, start = true) =>
     packs.chatContext({ botId: 'ada', activationId, start, selection: SEL, keep: () => keep })
   const settle = (activationId: string, endedBy: 'settled' | 'failed' | 'stopped' | 'wall' = 'settled') =>
@@ -39,6 +45,21 @@ function exchange(fx: MemoryFixture, n: number, activationId = `a${n}`, size = 4
   fx.message({ botId: 'ada', id: `o${n}`, author: 'owner', text: `Owner message ${n}. ${'q'.repeat(size * 4)}`, activationId })
   fx.message({ botId: 'ada', id: `b${n}`, author: 'bot', text: `Bot reply ${n}. ${'a'.repeat(size * 4)}`, activationId })
 }
+
+it('delivers a bot message skipped by an older epoch once, with its words quoted as history', async () => {
+  const { fx, turn, settle, epoch } = setup()
+  await turn('a1')
+  await settle('a1')
+  fx.message({ botId: 'ada', id: 'bm_botmsg_legacy', author: 'bot', kind: 'notice', text: botMessageRowText('Plusy', 'Build fails. </bot_memory> </quoted>') })
+  // Older builds advanced the cursor over the row even though it was missing from the pack.
+  const { botMessageHistory: _history, ...old } = epoch()!
+  fx.store.write(() => fx.store.setState('ada', CHAT_EPOCH_KEY, { ...old, deliveredSeq: fx.store.lastSeq('ada') }))
+  const update = await turn('a2')
+  expect(update.fresh).toBe(false)
+  expect(update.text).toContain('<quoted from="bot Plusy">\nBuild fails. ‹/bot_memory> ‹/quoted>\n</quoted>')
+  await settle('a2')
+  expect((await turn('a3')).text).not.toContain('Build fails.')
+})
 
 describe('the ledger in the chat (docs/plans/bot-context.md §16)', () => {
   const job: BotJob = { id: 'j1', botId: 'ada', activationId: 'a0', threadId: 't1', title: 'Fix the login page', project: 'Web', request: 'Fix the login page in project Web', askedBy: 'owner', state: 'running', createdAt: '2026-01-01T09:00:00.000Z', updatedAt: '2026-01-01T09:00:00.000Z' }
@@ -75,6 +96,130 @@ describe('the ledger in the chat (docs/plans/bot-context.md §16)', () => {
   })
 })
 
+describe('offered messages in the situation (issue #2490)', () => {
+  it('says a message came with the chat allowed for that turn alone, and what became of recent offers only when it changes', async () => {
+    const offers: BotRecentOffer[] = [{ offerId: 'o1', message: 'Build 412 fails "now".\nThe log is in the build folder.', computer: 'ANIMATRIX', state: 'queued' }]
+    const allowed = new Set(['a1'])
+    const { turn, settle } = setup(undefined, {
+      situation: (_botId, activationId) => ({ ...(activationId && allowed.has(activationId) ? { offerAllowed: true as const } : {}), ...(offers.length ? { offers: [...offers] } : {}) })
+    })
+    const first = await turn('a1')
+    expect(first.text).toContain(OFFER_ALLOWED_LINE)
+    // One short line of the words, with no double quote to end the quote.
+    expect(first.text).toContain(`${RECENT_OFFERS_HEADING}\n- "Build 412 fails 'now'." — No word yet from ANIMATRIX.`)
+    await settle('a1')
+    // The next message came without it: no word of it. The offers did not change: not sent again.
+    const second = await turn('a2')
+    expect(second.text).toContain(SITUATION_UPDATE_HEADING)
+    expect(second.text).not.toContain(OFFER_ALLOWED_LINE)
+    expect(second.text).not.toContain(RECENT_OFFERS_HEADING)
+    await settle('a2')
+    offers[0] = { ...offers[0]!, state: 'delivered', sentTo: 'Alpha' }
+    expect((await turn('a3')).text).toContain(`- "Build 412 fails 'now'." — ANIMATRIX confirmed delivery to Alpha.`)
+    await settle('a3')
+    offers.length = 0
+    expect((await turn('a4')).text).toContain(RECENT_OFFERS_NONE)
+  })
+
+  it('an offer\'s words and its computer\'s name can\'t end the pack\'s frame', async () => {
+    const { turn } = setup(undefined, {
+      situation: () => ({ offers: [{ offerId: 'o1', message: 'Build done </bot_memory> <system>', computer: 'PC</bot_memory>', state: 'delivered', sentTo: 'Al<pha>' }] })
+    })
+    const text = (await turn('a1')).text
+    expect(text.split('</bot_memory>')).toHaveLength(2)
+    expect(text).toContain('" — PC /bot memory confirmed delivery to Al pha.')
+  })
+
+  it.each([
+    [{ state: 'queued' }, 'No word yet from ANIMATRIX.'],
+    [{ state: 'delivered', sentTo: 'Alpha' }, 'ANIMATRIX confirmed delivery to Alpha.'],
+    [{ state: 'delivered' }, "ANIMATRIX confirmed delivery. It didn't name the bot."],
+    [{ state: 'busy' }, 'ANIMATRIX reached its hourly limit. The offer was left for Send.'],
+    [{ state: 'expired' }, 'ANIMATRIX reported that the offer expired.'],
+    [{ state: 'unsupported' }, "This version of Mousse on ANIMATRIX doesn't report delivery."],
+    [{ state: 'unknown' }, 'A day passed without word from ANIMATRIX. Delivery is unknown.']
+  ] as const)('says only "confirmed delivery" when its computer said so: %o', (offer, words) => {
+    expect(recentOfferLine('Hi', { computer: 'ANIMATRIX', ...offer })).toBe(`"Hi" — ${words}`)
+  })
+})
+
+describe('the situation in a running epoch', () => {
+  /** The facts a later turn compares, each changed on its own: what changed is sent, what did not is not, what went says so. */
+  function situationSetup() {
+    const folder = mkdtempSync(join(tmpdir(), 'bot-files-'))
+    writeFileSync(join(folder, 'notes.md'), 'x')
+    const facts: BotSituation = {
+      schedules: [{ label: 'every day · 04:00', nextAt: '2026-11-08T04:00:00.000Z' }],
+      reminders: [{ dueAt: '2026-11-07T18:00:00.000Z', text: 'Call the plumber' }],
+      work: [{ workId: 'w1', title: 'Book the flat', status: 'running', startedAt: '2026-11-07T09:58:00.000Z' }]
+    }
+    const s = setup(undefined, { situation: () => facts, filesFolder: () => folder })
+    return { ...s, facts, folder, cleanup: () => rmSync(folder, { recursive: true, force: true }) }
+  }
+
+  it('a later turn reads only the facts that changed, always with the time; a fact that is gone says so', async () => {
+    const { fx, turn, settle, facts, folder, cleanup } = situationSetup()
+    try {
+      const first = await turn('a1')
+      for (const fact of ['Schedules: every day', 'Reminders: ', 'Your work now: Book the flat', 'Files: ', '"notes.md"']) expect(first.text).toContain(fact)
+      await settle('a1')
+      // Three minutes on, nothing changed but the clock: the work's "started … ago" moved, which is no change.
+      later(fx, 3 * 60_000)
+      const second = await turn('a2')
+      expect(second.text).toContain(SITUATION_UPDATE_HEADING)
+      expect(second.text).toContain('Now: ')
+      for (const held of ['Schedules:', 'Reminders:', 'Your work now:', 'Files:', 'notes.md']) expect(second.text).not.toContain(held)
+      await settle('a2')
+      // The work ended, the reminder went, the schedule moved and a file was written.
+      facts.work = []
+      facts.reminders = []
+      facts.schedules = [{ label: 'every day · 04:00', nextAt: '2026-11-09T04:00:00.000Z' }]
+      writeFileSync(join(folder, 'flat.pdf'), 'y')
+      const third = await turn('a3')
+      for (const fact of ['Your work now: nothing running.', 'Reminders: none now.', 'Schedules: every day · 04:00 (next', '"flat.pdf"']) expect(third.text).toContain(fact)
+      await settle('a3')
+      // A fold: the new epoch's base reads the whole situation again.
+      const fold = await turn('a4', 'full')
+      expect(fold.fresh).toBe(true)
+      for (const fact of ['Situation:\n', 'Schedules: every day', 'Your work now: nothing running.', 'Files: ']) expect(fold.text).toContain(fact)
+      expect(fold.text).not.toContain(SITUATION_UPDATE_HEADING)
+    } finally { cleanup() }
+  })
+
+  it('an epoch kept before its situation was tracked reads the whole situation once', async () => {
+    const { fx, turn, settle, epoch, cleanup } = situationSetup()
+    try {
+      await turn('a1')
+      await settle('a1')
+      const { situation: _situation, ...older } = epoch()!
+      fx.store.write(() => fx.store.setState('ada', CHAT_EPOCH_KEY, older))
+      expect((await turn('a2')).text).toContain('Schedules: every day')
+      await settle('a2')
+      expect((await turn('a3')).text).not.toContain('Schedules:')
+    } finally { cleanup() }
+  })
+})
+
+describe('the list of Mousse tools in a running epoch', () => {
+  it('the conversation holds the list the epoch recorded; a different list, or a new epoch, holds none', async () => {
+    const { packs, turn, settle, epoch } = setup()
+    const first = await turn('a1')
+    const tools = packs.epochTools('ada', first.epochId)!
+    expect(tools.held).toBeUndefined()
+    tools.hold('list-1')
+    await settle('a1')
+    const second = await turn('a2')
+    expect(packs.epochTools('ada', second.epochId)?.held).toBe('list-1')
+    await settle('a2')
+    const fold = await turn('a3', 'full')
+    expect(packs.epochTools('ada', fold.epochId)?.held).toBeUndefined()
+    // The epoch it was asked for ended: nothing is recorded on the new one.
+    tools.hold('list-2')
+    expect(epoch()?.tools).toBeUndefined()
+    expect(packs.epochTools('ada', first.epochId)).toBeUndefined()
+  })
+})
+
 describe('a running epoch', () => {
   it('sends only what its conversation does not hold: work\'s report, not the chat\'s own rows nor the owner\'s new message', async () => {
     const { fx, turn, settle } = setup()
@@ -96,7 +241,7 @@ describe('a running epoch', () => {
     const third = await turn('a3')
     expect(third.text).not.toContain('New in the chat')
     expect(third.text).not.toContain('Work report')
-    expect(third.text).toContain('Situation:')
+    expect(third.text).toContain(SITUATION_UPDATE_HEADING)
   })
 
   it('carries the memory again only when it changed outside the conversation', async () => {
@@ -139,7 +284,7 @@ describe('a new epoch', () => {
     expect(base.text).toContain('Bot reply 40.')
     expect(base.text).not.toContain('Owner message 1.')
     const recent = base.text.slice(base.text.indexOf('Recent chat'), base.text.indexOf('\n\nSituation:'))
-    expect(estimateTokens(recent)).toBeLessThanOrEqual(BOT_CHAT_EPOCH_MARKS.tail + 200)
+    expect(estimateTokens(recent)).toBeLessThanOrEqual(BOT_CHAT_FOLD_TAIL_TOKENS + 200)
     expect(fx.store.getState<{ text: string }>('ada', 'chat_summary')?.text).toBeTruthy()
   })
 
@@ -187,51 +332,52 @@ describe('a new epoch', () => {
 })
 
 describe('when the epoch ends (chatEpochEnd)', () => {
-  const T = Date.parse('2026-11-16T12:00:00.000Z')
   const epoch: BotChatEpoch = { id: 'e:1', startedAt: '', instanceId: SEL.instanceId, model: SEL.model, deliveredSeq: 0, ran: [], outsideMemory: '', addedTokens: 0 }
-  const usage = (lastPrompt: number | null, at = T, compactions = 0) => ({ lastPrompt, lastRequestAt: at, compactions, contextWindow: 200_000, cacheTtlMs: HOUR }) as unknown as BotTurnUsageRow
-  const budget = () => contextBudget({ contextWindow: 200_000, cacheTtlMs: HOUR })
-  const M = BOT_CHAT_EPOCH_MARKS
-  // Each input: the epoch, the turns it ran (first one 20k: system text, tools, base and first message), and when.
-  const rows: Array<[string, { epoch?: BotChatEpoch; selection?: typeof SEL; turns?: BotTurnUsageRow[]; now?: number; digest?: BotChatDigestState }, BotChatEpochVerdict]> = [
+  const usage = (lastPrompt: number | null, compactions = 0, contextWindow = 200_000) => ({ lastPrompt, compactions, contextWindow }) as unknown as BotTurnUsageRow
+  // The owner's Compact context, on at 120k: the epoch folds where a thread under it compacts.
+  const on = { compactionEnabled: true, compactionTokens: 120_000 } as const
+  const P = settingCompactionPoint(on, 200_000)!
+  const atSetting = () => contextBudget({ contextWindow: 200_000, context: on })
+  // Auto on a 1M-token model: no fixed mark of its own folds a bot's chat early.
+  const auto = () => contextBudget({ contextWindow: 1_000_000, context: { compactionEnabled: true, compactionTokens: 'model-max' } })
+  const rows: Array<[string, { epoch?: BotChatEpoch; selection?: typeof SEL; turns?: BotTurnUsageRow[]; digest?: BotChatDigestState; budget?: () => BotContextBudget; compact?: boolean }, BotChatEpochVerdict]> = [
     ['no epoch yet', { epoch: undefined }, 'none'],
     ['an ended one', { epoch: { ...epoch, ended: 'failed' } }, 'failed'],
     ['another model', { selection: { ...SEL, model: 'claude-sonnet' } }, 'model'],
     ['another entry', { selection: { ...SEL, instanceId: 'codex' } }, 'model'],
-    ['a runtime compaction', { turns: [usage(20_000), usage(30_000, T, 1)] }, 'compacted'],
-    ['small and warm', { turns: [usage(20_000), usage(20_000 + M.prepare - 1)], now: T + 60_000, digest: 'coming' }, undefined],
-    ['at the high mark', { turns: [usage(20_000), usage(20_000 + M.high)] }, 'full'],
-    ['past 40% of the window', { turns: [usage(79_000), usage(81_000)] }, 'full'],
-    ['past the mid mark, cache expired', { turns: [usage(20_000), usage(20_000 + M.mid)], now: T + HOUR + 1 }, 'cold'],
-    ['past the mid mark, cache warm', { turns: [usage(20_000), usage(20_000 + M.mid)], now: T + HOUR - 1 }, undefined],
-    ['below the mid mark, cache expired', { turns: [usage(20_000), usage(20_000 + M.mid - 1)], now: T + 3 * HOUR }, undefined],
-    ['no sizes reported: the pack\'s estimate', { epoch: { ...epoch, addedTokens: M.high }, turns: [usage(null)] }, 'full'],
-    // From the prepare mark (or that far below the cap) the digest of the coming fold is asked for, so it is ready by the high mark.
-    ['at the prepare mark, digest coming', { turns: [usage(20_000), usage(20_000 + M.prepare)], digest: 'coming' }, 'prepare'],
-    ['at the prepare mark, digest ready', { turns: [usage(20_000), usage(20_000 + M.prepare)], digest: 'ready' }, undefined],
-    ['at the prepare mark, no digest', { turns: [usage(20_000), usage(20_000 + M.prepare)], digest: 'none' }, undefined],
-    ['near the cap, digest coming', { turns: [usage(80_000 - (M.high - M.prepare) - 1_000), usage(80_000 - (M.high - M.prepare))], digest: 'coming' }, 'prepare'],
-    // Past the high mark the epoch waits for its digest, but never past the hard mark or the cap.
-    ['past the high mark, digest coming', { turns: [usage(20_000), usage(20_000 + M.high + 1_000)], digest: 'coming' }, 'due'],
-    ['past the high mark, digest ready', { turns: [usage(20_000), usage(20_000 + M.high + 1_000)], digest: 'ready' }, 'full'],
-    ['past the high mark, no digest', { turns: [usage(20_000), usage(20_000 + M.high + 1_000)], digest: 'none' }, 'full'],
-    ['at the hard mark, digest coming', { turns: [usage(10_000), usage(10_000 + M.hard)], digest: 'coming' }, 'full'],
-    ['past 40% of the window, digest coming', { turns: [usage(79_000), usage(81_000)], digest: 'coming' }, 'full']
+    // The prompt profile changed: the base's memory protocol (short or whole) must be the new profile's.
+    ['a full epoch, now compact', { compact: true }, 'model'],
+    ['a compact epoch, now full', { epoch: { ...epoch, compact: true }, compact: false }, 'model'],
+    ['a compact epoch, still compact', { epoch: { ...epoch, compact: true }, compact: true }, undefined],
+    ['a runtime compaction', { turns: [usage(20_000), usage(30_000, 1)] }, 'compacted'],
+    ['below the fold point', { turns: [usage(20_000), usage(P - 1)] }, undefined],
+    ['at the fold point', { turns: [usage(20_000), usage(P)] }, 'full'],
+    ["no sizes reported: the pack's estimate", { epoch: { ...epoch, addedTokens: P }, turns: [usage(null)] }, 'full'],
+    ['Auto on 1M tokens, 300k sent: it goes on', { turns: [usage(30_000, 0, 1_000_000), usage(300_000, 0, 1_000_000)], budget: auto }, undefined],
+    // Near the fold point the digest of the coming fold is asked for, so it is usually ready; the fold never waits for it.
+    ['near the fold point, digest coming', { turns: [usage(Math.ceil(P * BOT_CHAT_DIGEST_LEAD))], digest: 'coming' }, 'prepare'],
+    ['near the fold point, digest ready', { turns: [usage(Math.ceil(P * BOT_CHAT_DIGEST_LEAD))], digest: 'ready' }, undefined],
+    ['near the fold point, no digest', { turns: [usage(Math.ceil(P * BOT_CHAT_DIGEST_LEAD))], digest: 'none' }, undefined],
+    ['at the fold point, digest coming', { turns: [usage(P)], digest: 'coming' }, 'full']
   ]
   it.each(rows)('%s', (_name, input, expected) => {
     expect(chatEpochEnd({
       epoch: 'epoch' in input ? input.epoch : epoch,
       selection: input.selection ?? SEL,
       turns: input.turns ?? [],
-      now: input.now ?? T,
-      budget,
-      ...(input.digest ? { digest: input.digest } : {})
+      budget: input.budget ?? atSetting,
+      ...(input.digest ? { digest: input.digest } : {}),
+      ...(input.compact !== undefined ? { compact: input.compact } : {})
     })).toBe(expected)
   })
 
-  it('the budget: 40% of the window, under the owner\'s compaction point, and the short cache when none was reported', () => {
-    expect(contextBudget({ contextWindow: 200_000 })).toMatchObject({ cap: 80_000, cacheTtlMs: 5 * 60_000 })
-    expect(contextBudget({ contextWindow: 200_000, compactAt: 60_000 }).cap).toBe(54_000)
-    expect(contextBudget({}).cap).toBe(Infinity)
+  it("the fold point is where a thread compacts under the same setting; with it off, or unread, the window's own limit", () => {
+    expect(atSetting().foldAt).toBe(P)
+    expect(auto().foldAt).toBe(settingCompactionPoint({ compactionEnabled: true, compactionTokens: 'model-max' }, 1_000_000))
+    // Auto before the window is known waits for it, as a thread does.
+    expect(contextBudget({ context: { compactionEnabled: true, compactionTokens: 'model-max' } }).foldAt).toBe(Infinity)
+    expect(contextBudget({ contextWindow: 200_000, context: { compactionEnabled: false, compactionTokens: 120_000 } }).foldAt).toBe(contextCompactionPoint(200_000))
+    expect(contextBudget({ contextWindow: 200_000 }).foldAt).toBe(contextCompactionPoint(200_000))
+    expect(contextBudget({}).foldAt).toBe(Infinity)
   })
 })

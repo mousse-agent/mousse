@@ -61,7 +61,20 @@ export interface BrowserElement {
   bounds?: BrowserBounds
   states: string[]
 }
-export interface BrowserTab { id: string; title: string; url: string }
+export interface BrowserTab {
+  id: string
+  title: string
+  url: string
+  /** The tab the session acts in now (in-app tabs). */
+  active?: boolean
+  /** The person is using this tab now: an agent leaves it alone (in-app tabs). */
+  userActive?: boolean
+  /**
+   * Not this run's yet, and no other run's (a bot's browser): a tab its owner opened, or one an earlier run left open.
+   * Switching to it, or naming it, makes it this run's.
+   */
+  free?: true
+}
 export interface BrowserObservation {
   sessionId: string
   tabId: string
@@ -254,6 +267,11 @@ export type BrowserHumanInputResult =
   | { applied: true; copied?: string; shifted?: { x: number; y: number }; navigation?: import('./navigation').BrowserNavigation }
   | { applied: false; code: 'page_changed' | 'dialog_open' | 'no_chooser' | 'too_large'; message: string }
 
+export interface BrowserViewerNavigation {
+  url: string
+  page?: string
+}
+
 /**
  * A live picture of a managed tab for a person watching (a bot's browser preview): not an
  * observation, never sent to a model, never stored. `data` is a JPEG in base64.
@@ -270,6 +288,10 @@ export interface BrowserViewerFrame {
   /** The page's viewport in CSS pixels, which the image shows whole. */
   viewport: { width: number; height: number }
   capturedAt: string
+  /** The navigation this picture was captured for. */
+  navigation?: BrowserViewerNavigation
+  /** The current navigation, which can advance while a capture is pending. */
+  page?: string
   /** Where the agent last acted in this tab, while it is recent. */
   cursor?: import('./agentCursor').BrowserAgentCursor
   /** The document and scroll it shows (for a person's input on it). */
@@ -305,9 +327,16 @@ export interface BrowserViewerUpdate {
    * document and scroll it shows, so a person's input on it lands on what they saw. `viewport`: the
    * page's size it shows (it may differ from the tab's now, just after a resize).
    */
-  picture?: { data: string; width: number; height: number; at: number; sharp: boolean; spot?: BrowserPictureSpot; viewport?: { width: number; height: number } }
+  picture?: { data: string; width: number; height: number; at: number; sharp: boolean; spot?: BrowserPictureSpot; navigation?: BrowserViewerNavigation; viewport?: { width: number; height: number } }
   /** Where the agent last acted in this tab, while it is recent. */
   cursor?: import('./agentCursor').BrowserAgentCursor
+  /**
+   * The newest tab still open that the page opened (a sign-in pop-up, a link to a new tab) while a person holds the
+   * browser: it is in front, and the person's view moves to it.
+   */
+  opened?: string
+  /** The tab that opened this one while a person holds the browser (it is a pop-up): they go back there once it closes. */
+  openedBy?: string
   /** Nothing changed within the wait. */
   idle?: true
 }

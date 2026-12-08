@@ -6,13 +6,15 @@ import { normalizeDriverPath } from '../../shared/computerUse'
  */
 
 import { isExpiryPreset } from '../../shared/threadExpiry'
+import type { ThreadAnsweredAsInput } from '../../shared/types'
 import { isKeyName, MAX_KEYS_PER_AUTOMATION } from '../../shared/automationKeys'
 import { parseTellMe, isThreadEventKind, THREAD_EVENT_KINDS, type ChatImageAttachment, type ChatMode, type ScheduledJobAgent, type ScheduledJobWorkspace, type TellMe, type ThreadEventKind } from '../../shared/types'
 import { PROVIDER_DRIVER_KINDS, type ModelOverride } from '../../shared/providerInstances'
 import { upgradeSelection } from '../../shared/modelSelection'
-import { MAX_USAGE_LIMIT_PAUSE_CAP } from '../../shared/settings'
+import { GUARDRAIL_RANGES, MAX_USAGE_LIMIT_PAUSE_CAP } from '../../shared/settings'
+import { parsePillSettings } from '../../shared/pill'
 import { MAX_GOAL_TURN_LIMIT } from '../../shared/threadGoal'
-import { isInlineImageMimeType } from '../../shared/imageLimits'
+import { imageTypeOfBase64, isCanonicalBase64, withoutImageDataUrl } from '../../shared/inlineImageData'
 import { isPermissionMode, type PermissionMode } from '../../shared/permissionMode'
 import {
   RESERVED_AGENT_IDS,
@@ -29,6 +31,7 @@ import {
 } from '../../shared/harness/types'
 import { parseCliConfigPatch } from '../harness/cliConfig'
 import { cronProblem } from '../scheduled/computeNextRun'
+import { isMeetingId, MEETING_CHUNK_BYTES, MEETING_SOURCES, type MeetingSegment, type MeetingSource, type MeetingWireChunk } from '../meetings/types'
 import {
   parseClientCommandResponse,
   parseServerCommandCancel,
@@ -65,6 +68,53 @@ export function isObject(v: unknown): v is Record<string, unknown> {
 
 export function isFiniteNonNegativeNumber(v: unknown): v is number {
   return typeof v === 'number' && Number.isFinite(v) && v >= 0
+}
+
+export function asMeetingId(value: unknown): string {
+  if (!isMeetingId(value)) throw invalidParams('Invalid meeting id.')
+  return value
+}
+
+export function asMeetingSources(value: unknown): MeetingSource[] {
+  if (!Array.isArray(value) || value.length < 1 || value.length > MEETING_SOURCES.length ||
+      !value.every(source => MEETING_SOURCES.includes(source)) || new Set(value).size !== value.length)
+    throw invalidParams('Choose at least one distinct meeting audio source.')
+  return [...value]
+}
+
+const MAX_MEETING_SEGMENT_TEXT = 16_384
+
+export function asMeetingSegment(value: unknown): MeetingSegment {
+  if (!isObject(value) || Object.keys(value).some(key => !['start', 'end', 'source', 'text'].includes(key)))
+    throw invalidParams('A transcript segment needs start, end, source and text.')
+  const { text } = value
+  const timing = asMeetingTiming(value)
+  if (!isBoundedString(text, MAX_MEETING_SEGMENT_TEXT, { nonEmpty: true }))
+    throw invalidParams('A transcript segment needs text of at most 16,384 characters.')
+  return { ...timing, text }
+}
+
+function asMeetingTiming(value: Record<string, unknown>): Omit<MeetingSegment, 'text'> {
+  const { start, end, source } = value
+  if (!isFiniteNonNegativeNumber(start) || !isFiniteNonNegativeNumber(end) || end < start ||
+      end > Number.MAX_SAFE_INTEGER)
+    throw invalidParams('Invalid transcript segment times.')
+  if (source !== 'You' && source !== 'Others')
+    throw invalidParams('Invalid transcript segment source.')
+  return { start, end, source }
+}
+
+export function asMeetingAudio(value: unknown): MeetingWireChunk {
+  if (!isObject(value) || Object.keys(value).some(key => !['start', 'end', 'source', 'pcm'].includes(key)))
+    throw invalidParams('Expected a meeting audio chunk.')
+  const { pcm } = value
+  if (typeof pcm !== 'string' || pcm.length === 0 || pcm.length > 4 * Math.ceil(MEETING_CHUNK_BYTES / 3) ||
+      pcm.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(pcm))
+    throw invalidParams('Invalid meeting audio.')
+  const bytes = Buffer.byteLength(pcm, 'base64')
+  if (bytes === 0 || bytes > MEETING_CHUNK_BYTES || bytes % Float32Array.BYTES_PER_ELEMENT !== 0)
+    throw invalidParams('Invalid meeting audio size.')
+  return { ...asMeetingTiming(value), pcm }
 }
 
 export function isBoundedString(
@@ -321,6 +371,14 @@ export function asOptionalString(v: unknown, maxLen = MMS_PROTOCOL_MAX_TEXT_LENG
   return v
 }
 
+export function asThreadAnsweredAs(v: unknown): ThreadAnsweredAsInput | undefined {
+  if (v === undefined) return undefined
+  if (!isObject(v)) throw invalidParams('answeredAs must be an object')
+  if (v.kind !== 'quick_chat' && v.kind !== 'meeting_notes')
+    throw invalidParams('answeredAs.kind must be quick_chat or meeting_notes')
+  return { botId: asString(v.botId, 'answeredAs.botId', 256), kind: v.kind }
+}
+
 // Optional secret/token fields: the renderer always sends the full draft, so
 // empty means "unchanged", not an error. Blank is dropped to undefined.
 function asOptionalNonEmptyString(v: unknown, name: string, maxLen = MMS_PROTOCOL_MAX_TEXT_LENGTH): string | undefined {
@@ -372,7 +430,7 @@ export function asStringArray(
   return out
 }
 
-const BUILTIN_MODES = new Set(['agent', 'plan', 'build'])
+const BUILTIN_MODES = new Set(['agent', 'build'])
 
 function invalidParams(message: string) {
   return knownAppError({ code: 'invalid_params', message }, { category: 'invalid', retryable: false })
@@ -387,7 +445,7 @@ function imageTooLarge(message: string, image?: string) {
 export function asChatMode(v: unknown, name = 'mode'): ChatMode {
   if (typeof v === 'string') {
     if (!BUILTIN_MODES.has(v)) {
-      throw invalidParams(`${name} must be agent|plan|build or { type: 'skill', skillId }`)
+      throw invalidParams(`${name} must be agent|build or { type: 'skill', skillId }`)
     }
     return v
   }
@@ -397,7 +455,7 @@ export function asChatMode(v: unknown, name = 'mode'): ChatMode {
     }
     return { type: 'skill', skillId: v.skillId }
   }
-  throw invalidParams(`${name} must be agent|plan|build or { type: 'skill', skillId }`)
+  throw invalidParams(`${name} must be agent|build or { type: 'skill', skillId }`)
 }
 
 export function asOptionalChatMode(v: unknown, name = 'mode'): ChatMode | undefined {
@@ -405,7 +463,19 @@ export function asOptionalChatMode(v: unknown, name = 'mode'): ChatMode | undefi
   return asChatMode(v, name)
 }
 
-/** Validate images array shape and data size within frame constraints. */
+/** An image whose data is not base64 of its bytes. */
+function unreadableImage(image: string) {
+  return knownAppError(
+    { code: 'image_unreadable', message: `${image} could not be read as an image. Attach it again.`, details: { image } },
+    { category: 'invalid', retryable: false }
+  )
+}
+
+/**
+ * Validate images: shape, size within frame constraints, and data that is canonical base64 of a PNG, JPEG, GIF or
+ * WebP (`shared/inlineImageData.ts`). A `data:` URL in place of the base64 is taken as the base64 after its comma, and
+ * each image's type is the one its bytes have.
+ */
 export function asChatImages(v: unknown, name = 'images'): ChatImageAttachment[] {
   if (!Array.isArray(v)) throw invalidParams(`${name} must be an array`)
   if (v.length > MMS_PROTOCOL_MAX_IMAGES) {
@@ -424,24 +494,29 @@ export function asChatImages(v: unknown, name = 'images'): ChatImageAttachment[]
       throw invalidParams(`${name}[${i}].mimeType must be a non-empty string`)
     }
     if (item.mimeType.length > 128) throw invalidParams(`${name}[${i}].mimeType too long`)
-    // Refused here, before the message is saved, rather than by the provider once its turn has started.
-    if (!isInlineImageMimeType(item.mimeType)) {
+    if (typeof item.data !== 'string' || !item.data) {
+      throw invalidParams(`${name}[${i}].data must be a non-empty string`)
+    }
+    // An older phone build sends the whole `data:` URL; only the base64 after its comma is the image.
+    const data = withoutImageDataUrl(item.data)
+    if (data.length > MMS_PROTOCOL_MAX_IMAGE_DATA_CHARS) {
+      throw imageTooLarge(`${item.name} is larger than one image may be.`, item.name)
+    }
+    total += data.length
+    if (total > MMS_PROTOCOL_MAX_MESSAGE_IMAGE_DATA_CHARS) {
+      throw imageTooLarge('These images are larger together than one message may carry.')
+    }
+    // Refused here, before the message is saved, rather than kept as text that never shows, or refused by the
+    // provider once its turn has started. The image's type is what its bytes say, never what the sender claimed.
+    if (!data || !isCanonicalBase64(data)) throw unreadableImage(item.name)
+    const mimeType = imageTypeOfBase64(data)
+    if (!mimeType) {
       throw knownAppError(
         { code: 'image_unsupported', message: `${item.name} is not a JPEG, PNG, GIF or WebP image.`, details: { image: item.name } },
         { category: 'invalid', retryable: false }
       )
     }
-    if (typeof item.data !== 'string' || !item.data) {
-      throw invalidParams(`${name}[${i}].data must be a non-empty string`)
-    }
-    if (item.data.length > MMS_PROTOCOL_MAX_IMAGE_DATA_CHARS) {
-      throw imageTooLarge(`${item.name} is larger than one image may be.`, item.name)
-    }
-    total += item.data.length
-    if (total > MMS_PROTOCOL_MAX_MESSAGE_IMAGE_DATA_CHARS) {
-      throw imageTooLarge('These images are larger together than one message may carry.')
-    }
-    out.push({ name: item.name, mimeType: item.mimeType, data: item.data })
+    out.push({ name: item.name, mimeType, data })
   }
   return out
 }
@@ -603,15 +678,6 @@ export function asAddInstanceInput(v: unknown): AddInstanceInput {
   }
   if (o.signIn !== undefined && o.signIn !== 'ambient') throw invalidParams('signIn must be ambient')
   return { driver, ...(Object.keys(config).length > 0 ? { config } : {}), ...(slug ? { slug } : {}), ...(o.signIn ? { signIn: 'ambient' as const } : {}) }
-}
-
-/** Device scope takes a boolean; a project may also clear its override with null. */
-export function asEnabledForScope(v: unknown, scope: ProviderScope): boolean | null {
-  if (v === null && scope.kind === 'project') return null
-  if (typeof v !== 'boolean') {
-    throw invalidParams(scope.kind === 'project' ? 'enabled must be a boolean or null' : 'enabled must be a boolean')
-  }
-  return v
 }
 
 function asModelCapabilities(v: unknown, name: string): ModelCapabilities {
@@ -776,7 +842,6 @@ export type CreateScheduledJobInputValidated = {
   createThread?: boolean
   selection?: ModelOverride
   agent?: ScheduledJobAgent
-  mode?: 'agent' | 'plan'
   permissionMode?: PermissionMode
   workspace?: ScheduledJobWorkspace
   repeat?: { times?: number }
@@ -828,9 +893,12 @@ export function asJobSelection(v: unknown, name = 'selection'): ModelOverride {
   return upgradeSelection({ ...(instanceId ? { instanceId } : {}), llmProvider: llmProvider ?? '', model, ...(effort ? { effort } : {}) })
 }
 
-export function asJobMode(v: unknown, name = 'mode'): 'agent' | 'plan' {
-  if (v !== 'agent' && v !== 'plan') throw new Error(`${name} must be agent|plan`)
-  return v
+/**
+ * A job's retired `mode` field, from a client older than this one: `agent` (or `null` in a patch) was the default and is
+ * dropped; anything else, `plan` included, is refused, since the job would run with more than the client asked for.
+ */
+function assertRetiredJobMode(v: unknown, name: string): void {
+  if (v !== undefined && v !== null && v !== 'agent') throw new Error(`${name} is no longer supported: a job runs as an agent turn`)
 }
 
 /** A job's permission mode. The job's ceiling has no validator: no request may carry one (the key is refused). */
@@ -874,7 +942,7 @@ export function asCreateScheduledJobInput(v: unknown): CreateScheduledJobInputVa
   if (o.createThread !== undefined) input.createThread = asBoolean(o.createThread, 'createThread')
   if (o.selection !== undefined) input.selection = asJobSelection(o.selection)
   if (o.agent !== undefined) input.agent = asJobAgent(o.agent)
-  if (o.mode !== undefined) input.mode = asJobMode(o.mode)
+  assertRetiredJobMode(o.mode, 'mode')
   if (o.permissionMode !== undefined) input.permissionMode = asJobPermissionMode(o.permissionMode)
   if (o.workspace !== undefined) input.workspace = asJobWorkspace(o.workspace)
   if (o.tellMe !== undefined) input.tellMe = asTellMe(o.tellMe)
@@ -919,7 +987,6 @@ export function asScheduledJobPatch(v: unknown): {
   createThread?: boolean
   selection?: ModelOverride | null
   agent?: ScheduledJobAgent | null
-  mode?: 'agent' | 'plan' | null
   permissionMode?: PermissionMode | null
   workspace?: ScheduledJobWorkspace | null
   repeat?: { times?: number } | null
@@ -949,6 +1016,7 @@ export function asScheduledJobPatch(v: unknown): {
   for (const key of Object.keys(o)) {
     if (!allowed.has(key)) throw new Error(`patch.${key} is not allowed`)
   }
+  assertRetiredJobMode(o.mode, 'patch.mode')
   const patch: ReturnType<typeof asScheduledJobPatch> = {}
   if (o.name !== undefined) patch.name = asString(o.name, 'name', 256)
   if (o.prompt !== undefined) patch.prompt = asString(o.prompt, 'prompt')
@@ -962,8 +1030,6 @@ export function asScheduledJobPatch(v: unknown): {
   // `null` clears the field: the job goes back to the default.
   if (o.selection === null) patch.selection = null
   else if (o.selection !== undefined) patch.selection = asJobSelection(o.selection)
-  if (o.mode === null) patch.mode = null
-  else if (o.mode !== undefined) patch.mode = asJobMode(o.mode)
   if (o.permissionMode === null) patch.permissionMode = null
   else if (o.permissionMode !== undefined) patch.permissionMode = asJobPermissionMode(o.permissionMode)
   if (o.workspace === null) patch.workspace = null
@@ -995,10 +1061,12 @@ export function asSettingsPartial(v: unknown): Record<string, unknown> {
     'appearance',
     'notifications',
     'shortcuts',
+    'pill',
     'permissions',
     'context',
     'agentAccess',
     'runs',
+    'guardrails',
     'provider',
     'title',
     'botModel',
@@ -1037,9 +1105,15 @@ export function asSettingsPartial(v: unknown): Record<string, unknown> {
     throw new Error(`${path} has unsupported type`)
   }
   const walked = walk(o, 'partial', 0) as Record<string, unknown>
+  if (walked.pill !== undefined) {
+    parsePillSettings(walked.pill, process.platform, (path, expected) => {
+      throw new Error(`partial.${path} ${expected}`)
+    })
+  }
   if (walked.agentAccess !== undefined) assertAgentAccessPatch(walked.agentAccess)
   if (walked.permissions !== undefined) assertPermissionsPatch(walked.permissions)
   if (walked.runs !== undefined) assertRunsPatch(walked.runs)
+  if (walked.guardrails !== undefined) assertGuardrailsPatch(walked.guardrails)
   if (walked.errorReports !== undefined) assertErrorReportsPatch(walked.errorReports)
   if (walked.branches !== undefined) assertBranchesPatch(walked.branches)
   return walked
@@ -1076,6 +1150,17 @@ function assertPermissionsPatch(value: unknown): void {
     throw new Error('partial.permissions.defaultMode must be ask, accept_edits, auto or full')
 }
 
+/** Each guardrail is a whole number in its range (`GUARDRAIL_RANGES`); anything else is refused, not guessed at. */
+function assertGuardrailsPatch(value: unknown): void {
+  const patch = asPlainObject(value, 'partial.guardrails')
+  for (const [key, item] of Object.entries(patch)) {
+    const range = (GUARDRAIL_RANGES as Record<string, { min: number; max: number } | undefined>)[key]
+    if (!range) throw new Error(`partial.guardrails.${key} is not allowed`)
+    if (!Number.isInteger(item) || (item as number) < range.min || (item as number) > range.max)
+      throw new Error(`partial.guardrails.${key} must be a whole number from ${range.min} to ${range.max}`)
+  }
+}
+
 function assertRunsPatch(value: unknown): void {
   const patch = asPlainObject(value, 'partial.runs')
   for (const key of Object.keys(patch)) {
@@ -1103,23 +1188,21 @@ function assertRunsPatch(value: unknown): void {
     throw new Error(`partial.runs.goalTurnLimit must be a whole number from 1 to ${MAX_GOAL_TURN_LIMIT}`)
 }
 
+const AGENT_ACCESS_PATCH_KEYS: ReadonlySet<string> = new Set(['level', 'projectIds', 'projectsUnreadable', 'remoteSubagents', 'computers', 'fromOtherDevices', 'answerApprovals', 'computerUse', 'computerDriver'])
+
 /** `agentAccess` widens what agents may do, so a malformed patch is refused rather than guessed at. */
 function assertAgentAccessPatch(value: unknown): void {
   const patch = asPlainObject(value, 'partial.agentAccess')
   for (const key of Object.keys(patch)) {
-    // `level`, `projectIds` and `projectsUnreadable` are the removed access level's: an older client may still send them, and they are dropped.
-    if (key !== 'level' && key !== 'projectIds' && key !== 'projectsUnreadable' && key !== 'answerApprovals' && key !== 'remoteSubagents' && key !== 'computers' && key !== 'computerUse' && key !== 'computerDriver') throw new Error(`partial.agentAccess.${key} is not allowed`)
+    // `level`, `projectIds` and `projectsUnreadable` are the removed access level's, `remoteSubagents`, `computers` and
+    // `fromOtherDevices` the removed switches for the user's other computers, and `answerApprovals` the removed approvals
+    // switch: an older client may still send them, and they are dropped.
+    if (!AGENT_ACCESS_PATCH_KEYS.has(key)) throw new Error(`partial.agentAccess.${key} is not allowed`)
   }
-  if (patch.answerApprovals !== undefined && typeof patch.answerApprovals !== 'boolean') throw new Error('partial.agentAccess.answerApprovals must be a boolean')
-  if (patch.remoteSubagents !== undefined && typeof patch.remoteSubagents !== 'boolean') throw new Error('partial.agentAccess.remoteSubagents must be a boolean')
   if (patch.computerUse !== undefined && typeof patch.computerUse !== 'boolean') throw new Error('partial.agentAccess.computerUse must be a boolean')
   // An empty string clears the chosen driver; anything else must be an absolute path.
   if (patch.computerDriver !== undefined && patch.computerDriver !== '' && normalizeDriverPath(patch.computerDriver) === undefined)
     throw new Error('partial.agentAccess.computerDriver must be an absolute path')
-  if (patch.computers !== undefined) {
-    if (!Array.isArray(patch.computers) || patch.computers.some((node) => typeof node !== 'string' || node.length === 0 || node.length > 256))
-      throw new Error('partial.agentAccess.computers must be an array of computer ids')
-  }
 }
 
 export function asStringEnvMap(v: unknown, name = 'env'): Record<string, string> {

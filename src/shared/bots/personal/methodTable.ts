@@ -1,0 +1,387 @@
+import type { NodeCapability } from '../../net/capabilities'
+import type { AccessClass } from '../../net/accessClasses'
+import { BOTS_PERSONAL_V2_CAPABILITY, type BotsPersonalV2Method } from './methods'
+import type { BotDeviceLocalMethod } from './deviceAccess'
+import {
+  BOTS_BROWSER_HOLD_CAPABILITY,
+  BOTS_BROWSER_STREAM_CAPABILITY,
+  BOTS_BROWSER_WINDOW_CAPABILITY,
+  type BOT_BROWSER_FILES_METHOD,
+  type BOT_BROWSER_WINDOW_METHOD,
+  type BotsBrowserMethod
+} from './browser'
+import { BOT_LARGE_FILE_VERSION, BOT_LARGE_SEND_VERSION } from './remoteFiles'
+
+/**
+ * Who on this computer may call a local method, when not every client of the profile may: `window`, only the app's own
+ * window (`clientType` gui); `this_computer`, its window or its command line. A call that came through Bridge (another
+ * computer's routed call) is refused either way, with `forbidden` and `refusal`'s words.
+ */
+/** The `bots.chat.send` version from which a bot's computer takes `spoken`; an older one is sent the message without it. */
+export const BOT_SPOKEN_SEND_VERSION = 5
+
+export interface BotMethodCallers {
+  callers: 'window' | 'this_computer'
+  refusal: string
+}
+
+/** How this computer's own clients call a bot method (the daemon's `bots.*` handlers). */
+export interface BotMethodLocal {
+  /**
+   * The registration that serves it: `chat`, `registerPersonalBotMethods` (the profile's `BotChatService`); `devices`,
+   * `registerBotDeviceMethods` (About → Devices); `browser`, `registerBotBrowserMethods` (the bot's browser).
+   */
+  by: 'chat' | 'devices' | 'browser'
+  /** The exact keys it takes, besides `profileId`. Any other key is `invalid_params`. */
+  keys: readonly string[]
+  /** The protocol capability it is offered under. */
+  capability: string
+  /** Absent: any client of the profile. */
+  only?: BotMethodCallers
+}
+
+/**
+ * How the user's other devices (phones and other computers) call a bot method here (`remoteBotMethods`). A method
+ * without it is never offered to another device.
+ */
+export interface BotMethodRemote {
+  /** The Net capability the call needs. */
+  capability: NodeCapability
+  /** A change: its result is kept in the request ledger, and a retry gets it back. A read is never kept. */
+  mutating: boolean
+  /** The keys it must have, and those it may have; any other is `bad_request`. */
+  required: readonly string[]
+  optional?: readonly string[]
+  /** The version `net.info` reports for it (`bots`), when above 1, so a device sends only keys this computer knows. */
+  version?: number
+  /**
+   * Only another computer's bot engine sends it, for one of its bots (`bot_send`): a window's routed call
+   * (`BotRouter.dispatch`) is refused, so no window speaks as a bot.
+   */
+  fromBot?: true
+  /**
+   * The keys that hold secret values (`/secform`'s `values`): no part of what the request ledger matches a retry on, so
+   * the ledger keeps not even a hash of one. The result it keeps names the secrets only.
+   */
+  secret?: readonly string[]
+}
+
+/**
+ * What a bot method needs of the device that calls it (`docs/bots.md`, Bot access per device): `use`, a device at Use
+ * or Full; `full`, a device at Full; `local`, this computer's own clients only, whatever any device's level (a path on
+ * this computer, or a handle only its main process holds). Another device calls only the rows with `remote`, and only
+ * at the level the row names, checked in `remoteBotMethods`' one wrapper.
+ */
+export type BotMethodLevel = 'use' | 'full' | 'local'
+
+export type BotMethodRow =
+  | { level: 'use' | 'full'; local?: BotMethodLocal; remote?: BotMethodRemote }
+  /** A `local` row is never offered to another device. */
+  | { level: 'local'; local: BotMethodLocal; remote?: never }
+
+type LocalBy<By extends BotMethodLocal['by']> = BotMethodLocal & { by: By }
+const chat = (keys: readonly string[], only?: BotMethodCallers): LocalBy<'chat'> => ({ by: 'chat', keys, capability: BOTS_PERSONAL_V2_CAPABILITY, ...(only ? { only } : {}) })
+const browser = (keys: readonly string[], capability: string = BOTS_PERSONAL_V2_CAPABILITY): LocalBy<'browser'> => ({ by: 'browser', keys, capability })
+const THIS_COMPUTER: BotMethodCallers = { callers: 'this_computer', refusal: 'Change which devices reach a bot on its own computer.' }
+const devices = (keys: readonly string[]): LocalBy<'devices'> => ({ by: 'devices', keys, capability: BOTS_PERSONAL_V2_CAPABILITY, only: THIS_COMPUTER })
+const reads = (required: readonly string[], optional?: readonly string[], version?: number): BotMethodRemote => ({ capability: 'read', mutating: false, required, ...(optional ? { optional } : {}), ...(version ? { version } : {}) })
+const chats = (required: readonly string[], optional?: readonly string[], version?: number): BotMethodRemote => ({ capability: 'chat', mutating: true, required, ...(optional ? { optional } : {}), ...(version ? { version } : {}) })
+/** A Full action that changes nothing kept: its result is never saved, and a retry runs it again (the bot's browser). */
+const acts = (required: readonly string[], optional?: readonly string[]): BotMethodRemote => ({ capability: 'write', mutating: false, required, ...(optional ? { optional } : {}) })
+/**
+ * The key a device's router adds to a person's answer from a Mousse window (`bots.chainHold.answer`), always `person`. The
+ * bot's computer takes the answer only with it; a window never sets it itself. The same word as the routed thread rows'
+ * `ROUTED_SEND_WINDOW_KEY`.
+ */
+export const BOT_PERSON_KEY = 'window'
+/** A bot's system instructions are read and edited in a Mousse window only. */
+const SYSTEM_TEXT_CALLERS: BotMethodCallers = { callers: 'window', refusal: "Change a bot's system instructions in the Mousse window." }
+/** A bot's command sandbox is changed in a Mousse window only. */
+const FILE_ACCESS_CALLERS: BotMethodCallers = { callers: 'window', refusal: "Change a bot's file access in the Mousse window." }
+const SANDBOX_CALLERS: BotMethodCallers = { callers: 'window', refusal: "Change a bot's command sandbox in the Mousse window." }
+/** `/secform`'s secrets are shared with a bot, listed and revoked by a person at a Mousse window only. */
+const SECRET_SHARE_CALLERS: BotMethodCallers = { callers: 'window', refusal: 'Share secrets from a Mousse window.' }
+const writes = (required: readonly string[], optional?: readonly string[], version?: number): BotMethodRemote => ({ capability: 'write', mutating: true, required, ...(optional ? { optional } : {}), ...(version ? { version } : {}) })
+
+/**
+ * Every personal-bot method, local and remote, in one place: the level a device needs for it (`level`), what this
+ * computer's clients send (`local`), and whether and how the user's other devices may call it (`remote`). The daemon's
+ * registrations, `remoteBotMethods` (and its one gate) and the bot rows of `METHOD_ACCESS` are all made from it, so a
+ * method is added here once. Each row's handler stays with its registration in the daemon, keyed by the row's name.
+ *
+ * Use is for using a bot as it is set up: chat, answers to its questions and held actions (within its permissions),
+ * Stop, reading its chat, memory and browser. Full is everything else another device may do: setting it up, granting
+ * permissions (answering an ask is a grant), memory edits, delete, taking over its browser, its Devices, new bots.
+ * A row with a level but no `remote` is not offered to another device yet; its level is the one it gets when it is.
+ *
+ * The remote keys differ from the local ones where a device has no use for them: `staged` files instead of a message's
+ * `attachments` (which name files on this computer), and no single `model` by name on a new bot (an app from before
+ * rows). A new bot's `access` from another device always keeps that device, as does `bots.devices.set`.
+ */
+export const BOT_METHODS = {
+  // ---------------------------------------------------------------- the Bot UI (`bots.personal.v2`)
+  'bots.personal.list': { level: 'use', local: chat([]) },
+  'bots.create': {
+    level: 'full',
+    local: chat(['look', 'name', 'description', 'clientRequestId', 'model', 'slots', 'image', 'access', 'sandbox']),
+    // 2: `reach` (`RemoteBotReach`). 3: the rows, the Images row and the Devices step of New bot "Lives on" (`slots`,
+    // `image`, `access`), each as the bot's computer offers them. 4: its Sandbox step (`sandbox`).
+    remote: writes(['look', 'description', 'clientRequestId'], ['name', 'reach', 'slots', 'image', 'access', 'sandbox'], 4)
+  },
+  'bots.get': { level: 'use', local: chat(['botId']), remote: reads(['botId']) },
+  // 2: `description`, the bot's instructions as About edits them.
+  'bots.update': { level: 'full', local: chat(['botId', 'name', 'look', 'description']), remote: writes(['botId'], ['name', 'look', 'description'], 2) },
+  'bots.personal.pause': { level: 'full', local: chat(['botId']), remote: writes(['botId']) },
+  'bots.personal.resume': { level: 'full', local: chat(['botId']), remote: writes(['botId']) },
+  'bots.delete': { level: 'full', local: chat(['botId']), remote: writes(['botId']) },
+  'bots.chat.list': { level: 'use', local: chat(['botId', 'beforeSeq', 'limit']), remote: reads(['botId'], ['beforeSeq', 'limit']) },
+  'bots.chat.send': {
+    level: 'use',
+    local: chat(['botId', 'text', 'attachments', 'clientRequestId', 'replyTo', 'spoken']),
+    // `staged`: files another device sent ahead with `bots.stage`, for this bot and from that device alone. 2: `sent`,
+    // the files of a send that device opened for this bot's chat (`bots.send.open`), each with its name; never with `staged`.
+    // 3: `offers` (`BOT_OFFERS_KEY`), set by the sending computer's router: it takes offered messages (`bot_offer`).
+    // 4: `offers: 2`, it also reports what becomes of each; and `run` (`BOT_OFFER_RUN_KEY`), the token of a message sent
+    // under its chat grant, which the turn's offers carry back.
+    // 5: `spoken`, a voice chat's message: the bot keeps its reply short, to be read aloud (`BOT_SPOKEN_SEND_VERSION`).
+    remote: chats(['botId', 'text', 'clientRequestId'], ['replyTo', 'staged', 'sent', 'offers', 'run', 'spoken'], BOT_SPOKEN_SEND_VERSION)
+  },
+  // What became of an offered message, from the computer it is for (issue #2490): sent by that computer's router itself,
+  // never a window (`fromBot`), and taken only for an offer made for that device.
+  // The same outcome again changes nothing, so it is not kept in the request ledger.
+  'bots.offers.outcome': { level: 'use', remote: { capability: 'chat', mutating: false, required: ['botId', 'offerId', 'state'], optional: ['to'], fromBot: true } },
+  'bots.chat.stop': { level: 'use', local: chat(['botId']), remote: chats(['botId']) },
+  'bots.chat.markRead': { level: 'use', local: chat(['botId', 'seq']), remote: chats(['botId', 'seq']) },
+  // Allow on a permission ask is a grant, and Not now answers the same card.
+  'bots.asks.answer': { level: 'full', local: chat(['botId', 'askId', 'answer']), remote: chats(['botId', 'askId', 'answer']) },
+  'bots.permissions.set': {
+    level: 'full',
+    local: chat(['botId', 'permissionId', 'enabled'], { callers: 'window', refusal: 'Change permissions in the app window.' }),
+    remote: writes(['botId', 'permissionId', 'enabled'])
+  },
+  'bots.permissions.revoke': { level: 'full', local: chat(['botId', 'permissionId']), remote: writes(['botId', 'permissionId']) },
+  // `model`: a model by name, which the bot's computer saves as a pick on an entry of its own that offers it.
+  'bots.schedules.add': { level: 'full', local: chat(['botId', 'when', 'prompt', 'model']), remote: writes(['botId', 'when', 'prompt'], ['model']) },
+  'bots.schedules.remove': { level: 'full', local: chat(['botId', 'scheduleId']), remote: writes(['botId', 'scheduleId']) },
+  // Runs on: the bot's models and the entries they are on, as the bot's computer has them.
+  'bots.model.get': { level: 'full', local: chat(['botId']), remote: reads(['botId']) },
+  'bots.model.set': { level: 'full', local: chat(['botId', 'model']) },
+  'bots.memory.list': { level: 'use', local: chat(['botId', 'history']), remote: reads(['botId']) },
+  'bots.memory.forget': { level: 'full', local: chat(['botId', 'id']), remote: writes(['botId', 'id']) },
+  // Writes a new folder into a folder of the bot's computer: from another device, one that could be a project for it.
+  'bots.memory.export': { level: 'full', local: chat(['botId', 'dir']), remote: writes(['botId', 'dir']) },
+
+  // ---------------------------------------------------------------- added after the Bot UI set (`BOTS_WORK_METHODS`)
+  'bots.reminders.snooze': { level: 'use', local: chat(['botId', 'messageId', 'choice']), remote: chats(['botId', 'messageId', 'choice']) },
+  'bots.work.stop': { level: 'use', local: chat(['botId', 'workId']), remote: chats(['botId', 'workId']) },
+  'bots.reminders.cancel': { level: 'full', local: chat(['botId', 'reminderId']), remote: writes(['botId', 'reminderId']) },
+  // New bot's choices on the computer it will live on: its models, and its devices for the Devices step.
+  'bots.model.choices': { level: 'full', local: chat([]), remote: reads([]) },
+  'bots.model.setSlots': { level: 'full', local: chat(['botId', 'slots', 'oneWork']), remote: writes(['botId'], ['slots', 'oneWork']) },
+  'bots.model.setImage': { level: 'full', local: chat(['botId', 'pick']), remote: writes(['botId', 'pick']) },
+  // The owner's reaction, from any device that may chat with the bot; the bot reads it with its next turn.
+  'bots.chat.react': { level: 'use', local: chat(['botId', 'messageId', 'emoji']), remote: chats(['botId', 'messageId', 'emoji']) },
+  // A picture from the web a message of the bot shows, fetched and kept by the bot's computer, in pieces. Only an address
+  // the named message shows as a picture is fetched: another device asks the bot's computer, which fetches it, never
+  // the web itself.
+  // Version 2: `width` reads the picture drawn as wide as the box that shows it (`BOT_FILE_PICTURES_VERSION`).
+  'bots.chat.webPicture': { level: 'use', local: chat(['botId', 'messageId', 'src', 'offset', 'width']), remote: reads(['botId', 'messageId', 'src'], ['offset', 'width'], 2) },
+  'bots.questions.answer': {
+    level: 'use',
+    local: chat(['botId', 'questionId', 'choice', 'clientRequestId']),
+    remote: chats(['botId', 'questionId', 'choice', 'clientRequestId'])
+  },
+  'bots.memory.edit': { level: 'full', local: chat(['botId', 'id', 'text']), remote: writes(['botId', 'id', 'text']) },
+  // A held action runs within the permissions the bot already has: sending it grants nothing.
+  'bots.actions.answer': {
+    level: 'use',
+    local: chat(['botId', 'actionId', 'digest', 'answer']),
+    remote: chats(['botId', 'actionId', 'digest', 'answer'])
+  },
+  // The owner's `/clear`, `/forget`, `/forget history`, `/reset` and a custom slot of `/model`, run on the bot's computer.
+  'bots.chat.clear': { level: 'full', local: chat(['botId']), remote: writes(['botId']) },
+  'bots.memory.wipe': { level: 'full', local: chat(['botId', 'keep']), remote: writes(['botId'], ['keep']) },
+  'bots.reset': { level: 'full', local: chat(['botId']), remote: writes(['botId']) },
+  'bots.model.setCustom': { level: 'full', local: chat(['botId', 'name', 'pick', 'description']), remote: writes(['botId', 'name', 'pick'], ['description']) },
+  // Only the owner lets bots go on messaging each other (issue #1443): a person at a Mousse window, on this computer or
+  // on another device (#2045). Continue sends only what the bot already sent, within its permissions: it grants nothing.
+  // From another device the call carries `window: person`, which the device's router sets for a window's call and for
+  // nothing else (`BotRouter`), as `threads.chainHold` does: an authenticated device alone is not a person.
+  'bots.chainHold.answer': {
+    level: 'use',
+    local: chat(['botId', 'holdId', 'answer'], { callers: 'window', refusal: 'Answer this in a Mousse window.' }),
+    remote: chats(['botId', 'holdId', 'answer', BOT_PERSON_KEY])
+  },
+  // About → System instructions: Mousse's own text of the bot's chat turns, read and edited by a person at a Mousse
+  // window alone, here or on another device (its router marks a window's call with `window: person`, as for
+  // `bots.chainHold.answer`): no bot, thread it started or command line reads or rewrites a bot's instructions.
+  'bots.systemInstructions.get': { level: 'full', local: chat(['botId'], SYSTEM_TEXT_CALLERS), remote: reads(['botId', BOT_PERSON_KEY]) },
+  'bots.systemInstructions.set': { level: 'full', local: chat(['botId', 'text'], SYSTEM_TEXT_CALLERS), remote: writes(['botId', 'text', BOT_PERSON_KEY]) },
+  // About → Can use → Sandbox commands (docs/plans/bot-sandbox-setting.md): the owner's setting, changed and installed
+  // for by a person at a Mousse window alone, here or on another device (its router marks a window's call with
+  // `window: person`, as for the system instructions). No bot, thread it started or command line changes it.
+  'bots.sandbox.get': { level: 'full', local: chat(['botId', 'recheck']), remote: reads(['botId'], ['recheck']) },
+  'bots.sandbox.set': { level: 'full', local: chat(['botId', 'sandbox', 'network', 'servers', 'removeAllowance', 'expectedRevision'], SANDBOX_CALLERS), remote: writes(['botId', BOT_PERSON_KEY], ['sandbox', 'network', 'servers', 'removeAllowance', 'expectedRevision']) },
+  'bots.sandbox.install': { level: 'full', local: chat(['botId', 'entry'], SANDBOX_CALLERS), remote: acts(['botId', BOT_PERSON_KEY], ['entry']) },
+  'bots.fileAccess.get': { level: 'full', local: chat(['botId']), remote: reads(['botId']) },
+  'bots.fileAccess.set': { level: 'full', local: chat(['botId', 'change', 'expectedRevision', 'askId'], FILE_ACCESS_CALLERS), remote: writes(['botId', BOT_PERSON_KEY, 'change', 'expectedRevision'], ['askId']) },
+  // A background command the sandbox kept (its card's Allow once or Keep allowing), answered by the same person alone.
+  'bots.sandbox.launch': { level: 'full', local: chat(['botId', 'launchId', 'answer', 'expectedRevision'], SANDBOX_CALLERS), remote: writes(['botId', 'launchId', 'answer', 'expectedRevision', BOT_PERSON_KEY]) },
+  // A server of the bot's sandbox opened to its owner (Local servers, or a server ask's card), or closed: the same person alone.
+  'bots.sandbox.forward': { level: 'full', local: chat(['botId', 'change', 'expectedRevision', 'askId'], SANDBOX_CALLERS), remote: writes(['botId', 'change', 'expectedRevision', BOT_PERSON_KEY], ['askId']) },
+  // `/secform` in the bot's chat: a person at a Mousse window shares named secrets with the bot, reads their chips and
+  // revokes them, here or on another device (its router marks a window's call with `window: person`). The values travel
+  // in `values`, apart from the names in `fields`, go once into the secret store of the bot's computer for its chat, and
+  // are left out of the request ledger's match (`secret`). No reply holds a value.
+  'bots.secrets.share': {
+    level: 'use',
+    local: chat(['botId', 'fields', 'values', 'expiry', 'singleUse'], SECRET_SHARE_CALLERS),
+    remote: { ...chats(['botId', 'fields', 'values', 'expiry', BOT_PERSON_KEY], ['singleUse']), secret: ['values'] }
+  },
+  'bots.secrets.list': { level: 'use', local: chat(['botId'], SECRET_SHARE_CALLERS), remote: reads(['botId', BOT_PERSON_KEY]) },
+  'bots.secrets.revoke': { level: 'use', local: chat(['botId', 'shareId'], SECRET_SHARE_CALLERS), remote: chats(['botId', 'shareId', BOT_PERSON_KEY]) },
+  // The face picture is the app window's drawing of the bot's look: no agent, CLI or other device writes it.
+  'bots.facePicture.save': { level: 'local', local: chat(['botId', 'key', 'png'], { callers: 'window', refusal: "Only the Mousse window saves a bot's face picture." }) },
+
+  // ---------------------------------------------------------------- another device only
+  // A picture from a bot's chat, in parts; this computer's app reads the file itself.
+  // It stays until the phone app moves to `bots.chat.file` (#2023).
+  'bots.chat.attachment': { level: 'use', remote: reads(['botId', 'messageId', 'index'], ['offset']) },
+  // A file of the bot's files folder, in pages (never SVG); this computer's app reads the file itself. Version 2: a
+  // picture drawn as wide as the box that shows it (`width`), and its first page saying what it is (`describe`).
+  // Version 3: a file up to 50 MiB (`BOT_LARGE_FILE_VERSION`); before, 25 MiB.
+  'bots.chat.file': { level: 'use', remote: reads(['botId', 'path'], ['offset', 'width', 'describe'], BOT_LARGE_FILE_VERSION) },
+  // A file for a message to the bot, sent ahead in parts: the first names it (`name`, `size`), the rest its `stage`.
+  // Version 2: a file up to 50 MiB, SVG included (`BOT_LARGE_SEND_VERSION`); before, 25 MiB.
+  'bots.stage': { level: 'use', remote: chats(['botId', 'clientRequestId', 'offset', 'dataB64'], ['name', 'size', 'stage'], BOT_LARGE_SEND_VERSION) },
+  // The files of a message to the bot, sent with it: a send's id and each file's size and digest, in order, answered with
+  // where each stands there. Their bytes go on the bulk lane, and the message names them (`bots.chat.send`'s `sent`).
+  // Version 2: a file up to 50 MiB (`BOT_LARGE_SEND_VERSION`); before, 25 MiB.
+  'bots.send.open': { level: 'use', remote: chats(['botId', 'send', 'items'], undefined, BOT_LARGE_SEND_VERSION) },
+  // An applet a message of the bot shows (`messageId`), named by its id and revision: its source and its saved state, in
+  // pages, and its state saved back here, which owns it. This computer's app runs its bots' applets from their threads.
+  'bots.applets.get': { level: 'use', remote: reads(['botId', 'messageId', 'appletId', 'revisionId'], ['offset']) },
+  'bots.applets.state.get': { level: 'use', remote: reads(['botId', 'messageId', 'appletId', 'revisionId'], ['offset']) },
+  'bots.applets.state.save': { level: 'use', remote: chats(['botId', 'messageId', 'appletId', 'revisionId', 'state']) },
+  // Moving a personal bot between computers: Full bot access on both computers. Source prepares/reads/finalizes;
+  // target stages and commits atomically (`bots.transfer.import`, like `bots.create`, names no existing bot there).
+  'bots.transfer.prepare': { level: 'full', remote: writes(['botId', 'transferId']) },
+  'bots.transfer.read': { level: 'full', remote: reads(['botId', 'transferId', 'kind'], ['path', 'offset']) },
+  'bots.transfer.finalize': { level: 'full', remote: writes(['botId', 'transferId', 'action']) },
+  'bots.transfer.import': {
+    level: 'full',
+    remote: writes(['transferId', 'op'], ['kind', 'path', 'size', 'offset', 'dataB64', 'bundleSize', 'bundleSha256', 'fileCount', 'access'])
+  },
+  // A message to the bot from one of the owner's bots on the calling computer (`bot_send`, `thread_send` to
+  // `bot:<name>`): it shows in this bot's chat as that bot's and starts a chat turn here that no person started. Use, as
+  // any message to the bot. `from`: the sending bot (`{ botId, name, chain }`); `clientRequestId`: the message's id, so
+  // a retry is the same message; `since`: when the sender's owner last wrote to it (the repeat guard's start).
+  // Version 2 takes a webhook's origin (`webhookRooted`).
+  'bots.botMessage.send': { level: 'use', remote: { ...chats(['botId', 'from', 'message', 'clientRequestId'], ['since', 'webhookRooted'], 2), fromBot: true } },
+  // News for a bot here from the bot of the calling computer it messaged (`BotEngine.receiveRelayNews`).
+  'bots.botMessage.news': { level: 'use', remote: { ...chats(['botId', 'from', 'messageId', 'clientRequestId', 'state', 'text'], ['questions']), fromBot: true } },
+  // A message to the bot from a thread's agent on the calling computer, whose person tagged this bot in the message that
+  // opened the turn (`thread_send` to `bot:<id>`): a turn in this bot's chat, framed as from that thread, as
+  // `message_parent` is. Never a bot's or the owner's message. `thread`: `{ id, title }` there; `clientRequestId`: the
+  // message's id, so a retry is the same message; `from`: other computers whose person wrote that turn, each checked
+  // here as the calling computer is.
+  'bots.threadMessage.send': { level: 'use', remote: { ...chats(['botId', 'thread', 'message', 'clientRequestId'], ['from']), fromBot: true } },
+
+  // ---------------------------------------------------------------- About → Devices (`BOT_DEVICE_METHODS`, `BOT_OFFERS_SWITCH_METHOD`)
+  // From another device the list always keeps that device: it never shuts itself out of a bot it sets up.
+  'bots.devices.get': { level: 'full', local: devices(['botId']), remote: reads(['botId']) },
+  // 2: `offers: false`, Make private from that device: the bot takes no offered messages here either, closed first.
+  'bots.devices.set': { level: 'full', local: devices(['botId', 'access']), remote: writes(['botId', 'access'], ['offers'], 2) },
+  // Whether the bot takes offered messages (issue #2490): set on its own computer alone, never from another device.
+  'bots.devices.offers': { level: 'local', local: devices(['botId', 'open']) },
+
+  // ---------------------------------------------------------------- the bot's browser (`BOTS_BROWSER_METHODS`)
+  // Taking over, input, a fresh picture, opening and closing are the desktop app's on this computer alone; each handler
+  // checks its connection, as some depend on the params (`get` with `frame`). Watching is Use; taking over is Full.
+  // Another device reads the state, takes over, sends input and opens the browser through these rows; its pictures
+  // come on a `mousse.botview` stream of their own (`RemoteBotBrowsers`), never in a call, so `watch` has no row.
+  'bots.browser.get': { level: 'use', local: browser(['botId', 'frame', 'viewId']), remote: reads(['botId'], ['viewId']) },
+  'bots.browser.control': { level: 'full', local: browser(['botId', 'control']) },
+  'bots.browser.input': { level: 'full', local: browser(['botId', 'input']) },
+  'bots.browser.open': { level: 'full', local: browser(['botId', 'url', 'viewId', 'platform']), remote: acts(['botId'], ['url', 'viewId', 'platform']) },
+  'bots.browser.close': { level: 'full', local: browser(['botId']) },
+  'bots.browser.watch': { level: 'use', local: browser(['botId', 'watchId', 'width', 'fps', 'viewId', 'page'], BOTS_BROWSER_STREAM_CAPABILITY) },
+  'bots.browser.unwatch': { level: 'use', local: browser(['botId', 'watchId'], BOTS_BROWSER_STREAM_CAPABILITY) },
+  'bots.browser.hold': { level: 'full', local: browser(['botId', 'viewId', 'request'], BOTS_BROWSER_HOLD_CAPABILITY), remote: acts(['botId', 'viewId', 'request']) },
+  'bots.browser.send': { level: 'full', local: browser(['botId', 'viewId', 'holdId', 'inputs'], BOTS_BROWSER_HOLD_CAPABILITY), remote: acts(['botId', 'viewId', 'holdId', 'inputs']) },
+  // The owner's tabs: show, open and close them, as their view's hold for a new one.
+  'bots.browser.tab': { level: 'full', local: browser(['botId', 'viewId', 'request'], BOTS_BROWSER_HOLD_CAPABILITY), remote: acts(['botId', 'viewId', 'request']) },
+  // The app's main process's alone: the renderer's request bridge does not offer them.
+  'bots.browser.window': { level: 'local', local: browser(['botId', 'viewId', 'holdId', 'op', 'display'], BOTS_BROWSER_WINDOW_CAPABILITY) },
+  'bots.browser.files': { level: 'local', local: browser(['botId', 'viewId', 'holdId', 'paths'], BOTS_BROWSER_HOLD_CAPABILITY) }
+} as const satisfies Record<string, BotMethodRow>
+
+type Rows = typeof BOT_METHODS
+export type BotMethod = keyof Rows
+/** The methods another device may call here. */
+export type RemoteBotMethod = { [M in BotMethod]: Rows[M] extends { remote: BotMethodRemote } ? M : never }[BotMethod]
+/** The methods one local registration serves. */
+export type LocalBotMethod<By extends BotMethodLocal['by']> = { [M in BotMethod]: Rows[M] extends { local: { by: By } } ? M : never }[BotMethod]
+
+/** Each registration's rows are exactly the methods its published list names; a row missing or extra fails to compile. */
+type Same<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false
+const LISTS_MATCH: [
+  Same<LocalBotMethod<'chat'>, BotsPersonalV2Method>,
+  Same<LocalBotMethod<'devices'>, BotDeviceLocalMethod>,
+  Same<LocalBotMethod<'browser'>, BotsBrowserMethod | typeof BOT_BROWSER_WINDOW_METHOD | typeof BOT_BROWSER_FILES_METHOD>
+] = [true, true, true]
+void LISTS_MATCH
+
+const NAMES = Object.keys(BOT_METHODS) as BotMethod[]
+const row = (name: BotMethod): BotMethodRow => BOT_METHODS[name]
+
+/** The methods `by` registers locally, in the table's order. */
+export function localBotMethods<By extends BotMethodLocal['by']>(by: By): LocalBotMethod<By>[] {
+  return NAMES.filter((name) => row(name).local?.by === by) as LocalBotMethod<By>[]
+}
+
+/** How this computer's clients call `name`. */
+export function localBotMethod(name: BotMethod): BotMethodLocal {
+  const local = row(name).local
+  if (!local) throw new Error(`${name} is not a local bot method`)
+  return local
+}
+
+/** The methods another device may call here, in the table's order. */
+export const REMOTE_BOT_METHOD_NAMES: readonly RemoteBotMethod[] = NAMES.filter((name) => row(name).remote) as RemoteBotMethod[]
+
+/** How another device calls `name`. */
+export function remoteBotMethod(name: RemoteBotMethod): BotMethodRemote {
+  return row(name).remote!
+}
+
+/** The level `name` needs: of every bot method, for the table test; another device reaches only the remote rows. */
+export function botMethodLevel(name: BotMethod): BotMethodLevel {
+  return row(name).level
+}
+
+/** The level a device needs to call `name` from another device: `use` or `full` (a `local` row has no `remote`). */
+export function remoteBotLevel(name: RemoteBotMethod): 'use' | 'full' {
+  const level = row(name).level
+  if (level === 'local') throw new Error(`${name} is local`)
+  return level
+}
+
+/** The bot rows of `METHOD_ACCESS`: each method another device may call, with the class of its level. */
+export function botMethodAccess(): Record<RemoteBotMethod, AccessClass> {
+  return Object.fromEntries(
+    REMOTE_BOT_METHOD_NAMES.map((name) => [name, remoteBotLevel(name) === 'full' ? 'bots_full' : 'bots_use'])
+  ) as Record<RemoteBotMethod, AccessClass>
+}
+
+/** The calls that open a bot stream on the bot's computer: the bots feed and one bot's chat. */
+export const BOT_STREAM_OPEN_METHODS = ['bridge.bots.open', 'bridge.bot.open'] as const
+const BOT_NET_METHODS: ReadonlySet<string> = new Set<string>([...REMOTE_BOT_METHOD_NAMES, ...BOT_STREAM_OPEN_METHODS])
+
+/**
+ * Whether a Net call is a bot's: one of the remote rows, or a bot stream's open. Bot calls ride on the engine's bot label
+ * (`mousse.botrpc`) and no other call does, so a bot call never waits for a thread's place and threads can't take bot places.
+ */
+export function isBotNetMethod(method: string): boolean {
+  return BOT_NET_METHODS.has(method)
+}

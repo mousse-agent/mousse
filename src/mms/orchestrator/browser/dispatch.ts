@@ -128,9 +128,9 @@ export async function dispatchBrowserTool(input: {
     }
   }
 
-  let userAllowed = false
   try {
-    userAllowed = await input.port.requestAccess?.(input.binding.execution, input.signal) === 'allowed'
+    // A thread agent at the window waits here for a tab of its thread; nothing asks the person.
+    await input.port.requestAccess?.(input.binding.execution, input.signal)
   } catch (error) {
     return { text: formatBrowserError(error, 'Browser access request failed.'), isError: true, dispatched: false }
   }
@@ -138,8 +138,7 @@ export async function dispatchBrowserTool(input: {
     return { text: 'This model does not support image input. Use browser_observe or browser_find instead.', isError: true, dispatched: false }
   }
   const resolved = resolveTrustedBrowserTarget(input.port, input.binding.execution)
-  const accessNotice = userAllowed ? 'The user selected Allow for agents browser access.\n' : ''
-  if (resolved.error) return { text: accessNotice + resolved.error, isError: true, dispatched: false }
+  if (resolved.error) return { text: resolved.error, isError: true, dispatched: false }
 
   const context: BrowserToolContext = {
     execution: input.binding.execution,
@@ -157,18 +156,20 @@ export async function dispatchBrowserTool(input: {
     const screenshot = output.observation?.screenshot
     if (input.name === 'browser_screenshot') {
       if (!context.vision || !input.port.readScreenshot || !screenshot || !output.observation) {
-        return { text: accessNotice + 'Screenshot image delivery is unavailable for this model or browser session.', isError: true, dispatched: true }
+        return { text: 'Screenshot image delivery is unavailable for this model or browser session.', isError: true, dispatched: true }
       }
-      result.image = await input.port.readScreenshot(context, output.observation.sessionId, screenshot.artifactId)
+      const shot = await input.port.readScreenshot(context, output.observation.sessionId, screenshot.artifactId)
+      result.image = { data: shot.data, mimeType: shot.mimeType }
+      if (shot.note) result.text = `${result.text}\n${shot.note}`
     }
-    return userAllowed ? { ...result, text: accessNotice + result.text } : result
+    return result
   } catch (error) {
     // A page that failed in its class: a bot hears what to do next in its owner's terms.
     const problem = (error as { details?: { problem?: BrowserProblem } } | undefined)?.details?.problem
     const text = problem && reader === 'bot' && BROWSER_PROBLEM_CODES[problem.kind]
       ? `${BROWSER_PROBLEM_CODES[problem.kind]}: ${browserProblemForAgent(problem, reader)}`
       : formatBrowserError(error, 'Browser tool dispatch failed.')
-    return { text: accessNotice + text, isError: true, dispatched: true }
+    return { text, isError: true, dispatched: true }
   }
 }
 

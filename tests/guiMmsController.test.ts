@@ -14,6 +14,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MousseMainService } from '../src/mms/MousseMainService'
 import { MmsProtocolServer } from '../src/mms/protocol/server'
 import { GuiMmsController } from '../src/main/mms/GuiMmsController'
+import { publishOwnRuntimeRecord } from '../src/cli/mmsRuntime'
 import { PresentationState } from '../src/main/mms/PresentationState'
 import { bridgeProtocolEvent, broadcastThreadSnapshot } from '../src/main/mms/protocolEventBridge'
 import { MMS_PROTOCOL_VERSION, type ProtocolEvent } from '../src/mms/protocol/types'
@@ -118,7 +119,7 @@ describe('GuiMmsController lifecycle', () => {
       let clock = Date.now()
       mms.orchestrator.residency.now = () => clock
       let shown: string | null = null
-      gui.setShownThreadSource(() => shown)
+      gui.setShownThreadSource(() => shown ? [shown] : [])
       const internals = gui as unknown as { windowSessions: Map<number, { client: import('../src/mms/protocol/client').LocalMmsClient }> }
 
       // The window selects the thread, as `threads:select` does.
@@ -154,6 +155,8 @@ describe('GuiMmsController lifecycle', () => {
     await gui.start()
     try {
       const thread = await gui.request<{ thread: { id: string } }>('threads.create', { name: 'Finished' })
+      // Start from a settled thread so the test can exercise recovery after its Done event leaves the ring.
+      mms.threadRuntimes.setDoneDelay(0)
       mms.threadRuntimes.setActivity(thread.thread.id, 'completed')
       // A long reply's events push the last status out of the replay ring.
       const ring = (server as unknown as {ringFor:(profileId:string)=>{push:(type:string,data:unknown)=>unknown}}).ringFor(mms.profileId)
@@ -236,6 +239,63 @@ describe('GuiMmsController lifecycle', () => {
       await gui.stop()
       rmSync(cold, { recursive: true, force: true })
     }
+  })
+
+  describe('a home whose service the systemd user unit runs (Linux)', () => {
+    type Internals = { spawnDaemon(): Promise<unknown> }
+
+    it('starts the service through the unit and connects to it, with no service of its own', async () => {
+      const cold = mkdtempSync(join(tmpdir(), 'mousse-gui-unit-'))
+      const unitService: Array<{ mms: MousseMainService; server: MmsProtocolServer }> = []
+      const unit = {
+        runsHome: vi.fn(() => true),
+        // As systemd does: the unit's own service starts for that home and publishes its readiness.
+        start: vi.fn(async () => {
+          const service = await MousseMainService.create({ homeDir: cold, headless: true, ownerKind: 'daemon' })
+          await service.start()
+          const token = service.getOwnerLease()!.owner.token
+          const unitServer = new MmsProtocolServer({ mms: service, ownerToken: token, version: 'test' })
+          service.getOwnerLease()?.setEndpoint(await unitServer.start())
+          unitService.push({ mms: service, server: unitServer })
+          publishOwnRuntimeRecord(cold, { ownerToken: token })
+          return { ok: true }
+        })
+      }
+      const gui = new GuiMmsController({ homeDir: cold, systemdService: unit, requestTimeoutMs: 5_000 })
+      const spawn = vi.spyOn(gui as unknown as Internals, 'spawnDaemon').mockRejectedValue(new Error('spawned'))
+      try {
+        await gui.start()
+        expect(unit.runsHome).toHaveBeenCalledWith(expect.stringContaining('mousse-gui-unit-'))
+        expect(unit.start).toHaveBeenCalledTimes(1)
+        expect(spawn).not.toHaveBeenCalled()
+        expect((await gui.request<{ ok: boolean }>('health')).ok).toBe(true)
+      } finally {
+        await gui.stop()
+        for (const started of unitService) {
+          await started.server.stop()
+          await started.mms.stop()
+        }
+        rmSync(cold, { recursive: true, force: true })
+      }
+    })
+
+    it.each([
+      { row: 'no unit runs this home', runs: false, ok: true, started: 0 },
+      { row: 'systemctl refuses', runs: true, ok: false, started: 1 }
+    ])('$row: the app starts its own service', async ({ runs, ok, started }) => {
+      const cold = mkdtempSync(join(tmpdir(), 'mousse-gui-unit-'))
+      const unit = { runsHome: vi.fn(() => runs), start: vi.fn(async () => ({ ok, detail: 'Unit mousse-mms.service not found.' })) }
+      const gui = new GuiMmsController({ homeDir: cold, systemdService: unit, maxReconnectAttempts: 0, requestTimeoutMs: 5_000 })
+      const spawn = vi.spyOn(gui as unknown as Internals, 'spawnDaemon').mockRejectedValue(new Error('spawned'))
+      try {
+        await expect(gui.start()).rejects.toThrow()
+        expect(unit.start).toHaveBeenCalledTimes(started)
+        expect(spawn).toHaveBeenCalled()
+      } finally {
+        await gui.stop()
+        rmSync(cold, { recursive: true, force: true })
+      }
+    })
   })
 
   it('a start made while a reconnect waits for the service joins that reconnect: one service, one connection', async () => {
@@ -330,17 +390,27 @@ describe('GuiMmsController lifecycle', () => {
     }
   })
 
-  function advertiseOldMethods(): void {
+  function advertiseOldMethods(missing = 'queue.list'): void {
     const transport = server as unknown as { sendRaw(session: unknown, value: unknown): boolean }
     const send = transport.sendRaw.bind(server)
     vi.spyOn(transport, 'sendRaw').mockImplementation((session, value) => {
       const frame = value as { result?: { methods?: string[] } }
       if (Array.isArray(frame.result?.methods)) {
-        value = { ...frame, result: { ...frame.result, methods: frame.result.methods.filter(method => method !== 'queue.list') } }
+        value = { ...frame, result: { ...frame.result, methods: frame.result.methods.filter(method => method !== missing) } }
       }
       return send(session, value)
     })
   }
+
+  it('rejects a pre-E5 daemon that cannot report a recording or guard turning off the pill', async () => {
+    advertiseOldMethods('meetings.active')
+    const gui = new GuiMmsController({ homeDir: home, disableAutoStart: true, endpointOverride: endpoint, ownerTokenOverride: ownerToken })
+    try {
+      await expect(gui.start()).rejects.toThrow(/service stop.*Missing APIs: meetings\.active/)
+      expect(gui.connected).toBe(false)
+      expect(mms.getOwnerLease()?.owner.token).toBe(ownerToken)
+    } finally { await gui.stop() }
+  })
 
   it('rechecks the exact window connection and closes an incompatible window client', async () => {
     const gui = new GuiMmsController({ homeDir: home, disableAutoStart: true, endpointOverride: endpoint, ownerTokenOverride: ownerToken })

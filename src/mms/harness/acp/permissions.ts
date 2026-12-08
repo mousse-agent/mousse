@@ -134,7 +134,7 @@ export function questionsPrompter(questions: UserQuestionService): PermissionPro
   }
 }
 
-/** The run's approvals policy; a preset that has a launch flag for it (Grok) maps it there. Permission modes decide what is asked. */
+/** The run's approvals policy; a preset that has a launch flag for it maps it there. Permission modes decide what is asked. */
 export type PermissionApprovals = 'ask' | 'grants' | 'never'
 
 /**
@@ -196,6 +196,9 @@ function isDescribed(rawInput: unknown): rawInput is Record<string, unknown> {
   return typeof rawInput === 'object' && rawInput !== null && !Array.isArray(rawInput) && Object.keys(rawInput).length > 0
 }
 
+/** A permission request Mousse allows without asking anyone (`AcpPreset.allowsUnasked`); `cwd` is the turn's folder. */
+export type AllowsUnasked = (request: RequestPermissionRequest, cwd: string) => boolean
+
 /** A path the agent may touch: inside the workspace, also after resolving links. */
 export function workspacePath(scope: AcpRequestScope, path: string): string {
   scope.throwIfAborted()
@@ -238,12 +241,14 @@ export async function writeWorkspaceFile(
   questions: UserQuestionService,
   scope: AcpRequestScope,
   request: WriteTextFileRequest,
-  label: string
+  label: string,
+  /** A bot's turn whose authority already allowed the write (`checkBotFileRequest`): nobody is asked. */
+  botAllowed = false
 ): Promise<WriteTextFileResponse> {
   const path = workspacePath(scope, request.path)
   if (!scope.threadId) throw new Error('ACP file write has no thread')
   if (scope.approvals === 'never') throw new Error(APPROVALS_REFUSED_MESSAGE)
-  const mode = scope.permissionMode ?? 'ask'
+  const mode = botAllowed ? 'full' : scope.permissionMode ?? 'ask'
   // Full access writes anything in the workspace without asking, so there is nothing to tell apart.
   const write = permissionModeAllows(mode, 'command') ? { action: 'edit' as const } : await permissionActionForWrite(scope.cwd, path)
   scope.throwIfAborted()

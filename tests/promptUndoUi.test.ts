@@ -22,6 +22,8 @@ vi.mock('../src/renderer/stores/appStore', () => {
   const state = { get profileId() { return hooks.profileId } }
   return { useAppStore: Object.assign((selector: (value: typeof state) => unknown) => selector(state), { getState: () => state, subscribe: () => () => undefined }) }
 })
+// A thread on this computer: its copy is never out of date (`tests/renderer/promptUndoReads.test.ts` covers one that is).
+vi.mock('../src/renderer/hooks/useThreadFreshness', () => ({ useThreadCached: () => false }))
 import { PromptUndoButton, PromptUndoProvider, promptUndoNotice, type PromptUndoState } from '../src/renderer/components/PromptUndoControls'
 import { isSessionClosing } from '../src/renderer/lib/errorText'
 

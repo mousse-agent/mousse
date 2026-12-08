@@ -12,25 +12,22 @@ import { BRIDGE_HUB_THREAD_EVENT, BridgeDisplayDecoder } from '../../shared/brid
 import type { NodeId as NetNodeId } from '../../shared/net'
 import { validateBridgeHubLocal } from '../../mms/bridge/hub/local'
 import { netCliFailure } from './net'
-export const BRIDGE_HUB_HELP = `  mousse-cli bridge projects <node-id>
-  mousse-cli bridge threads <node-id> [--project <project-id>]
-  mousse-cli bridge get <node-id> <thread-id>
-  mousse-cli bridge search <node-id> <query> [--limit <count>]
-  mousse-cli bridge create <node-id> <name> [--project <project-id>] [--id <rpc-id>] [--idem <key>]
-  mousse-cli bridge send <node-id> <thread-id> <content> [--id <rpc-id>] [--idem <key>]
-  mousse-cli bridge attach <node-id> <thread-id>
-  mousse-cli bridge steer <node-id> <thread-id> <run-rpc-id> <text>
-  mousse-cli bridge abort <node-id> <thread-id> <run-rpc-id>
-  mousse-cli bridge dispatch <node-id> --repo <repo-id> --base <commit> --agent <id> --prompt <text> --turns <count> --tools <count> --elapsed <ms>
-  mousse-cli bridge result <rpc-id>
-  mousse-cli bridge cancel <rpc-id>
-  mousse-cli bridge requests [node-id]
-
-Mutations print their chosen rpc_ identifier so a lost reply can be recovered
-with bridge result. Result lookup never re-executes an operation. Attach shows
-verified display updates until interrupted. Provider, login and arbitrary path
-arguments are rejected.
-`
+import { computerFailureKind, computerFailureLine } from '../../shared/bridge/computerErrors'
+/**
+ * What a failed command prints. A request to another computer that its status refused or that failed on its way keeps
+ * its kind's code and the words naming that computer, as a window shows them; anything else is a Net failure.
+ */
+export function bridgeCliFailure(error: unknown): { code: string; error: string; exitCode: number } {
+  const kind = computerFailureKind(error)
+  if (!kind) return netCliFailure(error)
+  const { code, message, details } = error as { code: string; message?: unknown; details?: { name?: unknown } }
+  const name = typeof details?.name === 'string' ? details.name : 'The other computer'
+  return {
+    code,
+    error: typeof message === 'string' && message.trim() ? message.slice(0, 300) : computerFailureLine(kind, name),
+    exitCode: 1
+  }
+}
 export const BRIDGE_HUB_SUBCOMMANDS = [
   'projects',
   'threads',
@@ -383,7 +380,7 @@ export async function runBridgeHubCommand(args: ParsedArgs): Promise<void> {
       }
     })
   } catch (error) {
-    const failure = netCliFailure(error)
+    const failure = bridgeCliFailure(error)
     process.stderr.write(
       args.globals.mode === 'json'
         ? `${JSON.stringify({ code: failure.code, error: failure.error })}\n`

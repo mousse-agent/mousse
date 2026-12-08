@@ -1,0 +1,131 @@
+import { useEffect, useState } from 'react'
+import type { Thread } from '../../../shared/types'
+import { parseQualifiedId } from '../../../shared/threadRef'
+import type { NodeId } from '../../../shared/net'
+import { useAppStore } from '../../stores/appStore'
+import { followSideThread, loadSideChat, useSideChatsStore } from '../../stores/sideChatsStore'
+import { ArrowUpRight, X } from '../../lib/icons'
+import { setThreadHidden } from '../../lib/threadActions'
+import { readUnlistedThread } from '../../lib/unlistedThreads'
+import { UNKNOWN_COMPUTER_NAME, useComputer } from '../../lib/computers'
+import { ComputerBadgeView } from '../ComputerBadge'
+import { OrchestratorChat } from '../OrchestratorChat'
+import './sideChats.css'
+
+export type SideThreadKind = 'sideChat' | 'subagent' | 'botThread'
+
+export interface SideThreadColumnProps {
+  threadId: string
+  thread?: Thread
+  kind: SideThreadKind
+  /** Title shown before the thread row is listed in the store. */
+  fallbackTitle?: string
+  /** Optional quiet subtitle beside or under the title (such as the project or parent name). */
+  subtitle?: string
+  /** Pop out to the full main thread view. */
+  onOpenFull?: () => void
+  /** Close this side thread panel/tab. */
+  onClose?: () => void
+}
+
+/** Where a forked side chat starts: the time it was made. */
+function forkLine(thread: Thread | undefined): string {
+  if (!thread) return 'Forked from this thread'
+  const at = new Date(thread.createdAt)
+  return Number.isFinite(at.getTime())
+    ? `Forked from this thread at ${at.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
+    : 'Forked from this thread'
+}
+
+/** The thread header and lease for a chat shown without changing the workspace's selection. */
+export function SideThreadColumn({ threadId, thread: providedThread, kind, fallbackTitle, subtitle, onOpenFull, onClose }: SideThreadColumnProps) {
+  const listedThread = useAppStore((state) => state.threads.find((entry) => entry.id === threadId))
+  const thread = listedThread ?? providedThread
+  // A thread on another computer may be opened by qualified id before its row arrives in the store.
+  const remoteNode = (thread?.node ?? parseQualifiedId(threadId)?.node) as NodeId | undefined
+  // Resolve an unlisted thread (e.g., archived or remote link) so its title, project, and model metadata show.
+  useEffect(() => {
+    if (thread) return
+    let active = true
+    void readUnlistedThread(threadId).then((found) => {
+      if (!active || !found) return
+      const current = useAppStore.getState()
+      if (!current.threads.some((entry) => entry.id === found.id)) current.upsertThread(found)
+    }).catch(() => undefined)
+    return () => { active = false }
+  }, [threadId, thread])
+
+  useEffect(() => followSideThread(threadId), [threadId])
+  const loadError = useSideChatsStore((state) => state.loadErrors[threadId])
+  const hasMessages = useSideChatsStore((state) => Boolean(state.transcripts[threadId]?.length))
+  const remoteComputer = useComputer(remoteNode)
+  const [showingInSidebar, setShowingInSidebar] = useState(false)
+
+  const title = thread?.name.trim() || fallbackTitle?.trim() || (kind === 'subagent' ? 'Subagent' : 'Untitled thread')
+  const showHeader = kind !== 'sideChat'
+
+  return (
+    <div className="chat side-chat" data-side-chat data-side-thread-kind={kind} data-side-thread-id={threadId}>
+      {showHeader && (
+        <header className="side-thread-header">
+          <div className="side-thread-heading">
+            <span className="side-thread-title" title={title}>{title}</span>
+            {(subtitle || remoteNode || thread?.hidden) && (
+              <span className="side-thread-meta">
+                {subtitle && <span>{subtitle}</span>}
+                {remoteNode && (
+                  <ComputerBadgeView
+                    name={remoteComputer?.name ?? UNKNOWN_COMPUTER_NAME}
+                    state={remoteComputer?.online ? 'online' : 'offline'}
+                    offline="Offline"
+                    withName
+                    className="side-thread-computer"
+                  />
+                )}
+                {thread?.hidden && (
+                  <button
+                    type="button"
+                    className="side-thread-show-sidebar"
+                    disabled={showingInSidebar}
+                    title="Not in your sidebar. Show it there."
+                    onClick={() => {
+                      setShowingInSidebar(true)
+                      void setThreadHidden(threadId, false).finally(() => setShowingInSidebar(false))
+                    }}
+                  >
+                    Show in sidebar
+                  </button>
+                )}
+              </span>
+            )}
+          </div>
+          <div className="side-thread-actions">
+            {onOpenFull && (
+              <button type="button" className="side-thread-action" aria-label="Open in main view" title="Open in main view" onClick={onOpenFull}>
+                <ArrowUpRight size={14} aria-hidden />
+              </button>
+            )}
+            {onClose && (
+              <button type="button" className="side-thread-action" aria-label="Close thread panel" title="Close" onClick={onClose}>
+                <X size={14} aria-hidden />
+              </button>
+            )}
+          </div>
+        </header>
+      )}
+      {loadError && !hasMessages ? (
+        <div className="side-thread-state" role="status">
+          <p>{loadError}</p>
+          <button type="button" className="settings-btn" onClick={() => void loadSideChat(threadId)}>Retry</button>
+        </div>
+      ) : (
+        <OrchestratorChat
+          key={threadId}
+          sideThreadId={threadId}
+          fork={kind === 'sideChat'}
+          beforeTurns={kind === 'sideChat' ? <p className="side-chat-fork">{forkLine(thread)}</p> : undefined}
+        />
+      )}
+    </div>
+  )
+}

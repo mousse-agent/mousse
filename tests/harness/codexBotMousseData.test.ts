@@ -27,6 +27,7 @@ import { codexPackageOf } from '../../src/mms/harness/vendors/codex/childPolicy'
 import { UserQuestionService } from '../../src/mms/orchestrator/UserQuestionService'
 import { createBotAuthority } from '../../src/mms/bots/authority/botAuthority'
 import type { NeutralTool } from '../../src/shared/harness/tools'
+import { NO_FILE_SCOPE } from '../../src/mms/bots/files/BotFileAccess'
 
 const pinned = new CodexInstallation({ installationHome: resolve(__dirname, '..', '..', '.cache', 'codex-pin') }).installed()
 const listed = (process.env.MOUSSE_CODEX_BINARIES || process.env.MOUSSE_CODEX_BINARY || '').split(delimiter).filter(Boolean)
@@ -187,11 +188,11 @@ for (const BINARY of BINARIES) for (const entry of ENTRIES) describe.skipIf(!BIN
   /** A bot holding `tools`, with its own folders as compile gives them. */
   function botOf(tools: NeutralTool[]) {
     const workspace = { roots: [], access: 'read' as const, writeRoots: [], scratch: at.scratch, files: at.files }
-    const bot = createBotAuthority({
+    const bot = createBotAuthority({ files: NO_FILE_SCOPE,
       activationId: `act-${threads}`, role: 'activation',
       permissions: { tools, appTools: [], mcp: [], skills: [], workspace },
       waiting: () => false, counters: { charge: () => ({ ok: true, count: 1 }) },
-      time: { deadline: () => Number.MAX_SAFE_INTEGER, signal: new AbortController().signal }, spend: null
+      time: { deadline: () => Number.MAX_SAFE_INTEGER, signal: new AbortController().signal }, spend: null, sandbox: { policy: { kind: 'held', revision: 1, network: { kind: 'blocked' } }, computer: 'this computer', runner: async () => ({ kind: 'held', revision: 1, network: { kind: 'blocked' } }) }
     })
     return { bot }
   }

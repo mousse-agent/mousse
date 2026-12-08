@@ -7,7 +7,7 @@ import type {
   BotBrowserSent,
   BotBrowserView
 } from '../../../shared/bots/personal/browser'
-import type { WatchedBrowserPageSize, WatchedBrowserView } from '../../../shared/browser/watched'
+import { WATCHED_BROWSER_AGENT_WAIT_MS, type WatchedBrowserPageSize, type WatchedBrowserTabRequest, type WatchedBrowserView } from '../../../shared/browser/watched'
 import { browserTakeoverMessage } from '../../../shared/browser/types'
 import type { BotLane } from '../../../shared/bots/personal/definition'
 import { BOT_BROWSER_TOOLS } from '../../../shared/bots/personal/manifest'
@@ -20,12 +20,13 @@ import type { BrowserNavigation, BrowserProblem } from '../../../shared/browser/
 import type { ExecutionContext, ExecutionPolicySnapshot } from '../../../shared/execution/types'
 import { BrowserAutomationError, defineBrowserSessionKeeper } from '../../browser/automation/BrowserSessionManager'
 import type { MmsBrowserService } from '../../browser/MmsBrowserService'
-import { BROWSER_SIDE_CALL_MS, WatchedBrowser, actsOrLoads, legacyView, type PageInput } from '../../browser/viewer/WatchedBrowser'
+import { BROWSER_SIDE_CALL_MS, WatchedBrowser, actsOrLoads, heldElsewhere, legacyView, type PageInput } from '../../browser/viewer/WatchedBrowser'
 import { BROWSER_TURN_HOLD_MS, BROWSER_TURN_WAIT_MS, BrowserTurns, MAX_BROWSER_WAITERS, OWNER_CUT_IN_MS, OWNER_KEEP_MS, type BrowserTurnsText } from '../../browser/viewer/BrowserTurns'
 import { ExecutionPolicyService } from '../../execution/ExecutionPolicyService'
 import { snapshotBrowserExecutionBinding } from '../../orchestrator/browser/binding'
 import { browserToolCapability } from '../../orchestrator/browser/tools'
 import type { BotBrowserHost, BotTurnBrowser } from '../activation/dispatcher'
+import { keepToolImages } from '../chat/toolImages'
 import type { BrowserWindowDisplay } from '../../../shared/browser/window'
 
 /**
@@ -48,6 +49,11 @@ import type { BrowserWindowDisplay } from '../../../shared/browser/window'
  *   general browser methods, another thread's agent, a group chat or a workflow are refused.
  */
 
+/** How long a bot's browser stays open after its last run ends, for the owner to look at what it left. */
+export const BOT_BROWSER_IDLE_MS = 10 * 60_000
+/** How long it stays open when that run's work waits for its owner (a question, an action to approve): to take over or check the page. */
+export const BOT_BROWSER_HANDOFF_IDLE_MS = 30 * 60_000
+
 /** The browser surface `BotBrowsers` uses: the profile's sessions, tool dispatcher and artifacts. */
 export type BotBrowserService = Pick<MmsBrowserService, 'sessions' | 'tools' | 'artifacts' | 'workspaceDataDir'>
 
@@ -57,8 +63,15 @@ export interface BotBrowsersOptions {
   browser(): BotBrowserService | undefined
   /** The bot's home thread, which owns its browser session; undefined for an unknown or deleted bot. */
   homeThread(botId: string): string | undefined
-  /** How long a browser no activation uses stays open while nobody watches (default 2 minutes). */
+  /** How long a browser no activation uses stays open while nobody watches (default `BOT_BROWSER_IDLE_MS`). */
   idleMs?: number
+  /** How long the bot's action waits for its owner to finish with the browser (default `WATCHED_BROWSER_AGENT_WAIT_MS`; tests). */
+  ownerWaitMs?: number
+  /**
+   * The same when the last activation let go of it to wait for its owner (default `BOT_BROWSER_HANDOFF_IDLE_MS`, or three
+   * times a given `idleMs`).
+   */
+  handoffIdleMs?: number
   now?(): number
   setTimer?(fn: () => void, ms: number): { clear(): void }
   /** How often a first-use install is checked on (default 1 second). */
@@ -84,11 +97,27 @@ export interface BotBrowserSetup {
 }
 
 interface ActivationTabs {
-  /** Tabs this activation opened in the bot's session: the only ones it may use. */
+  /** Tabs this activation opened in the bot's session, or took from its owner: the only ones it may use. */
   tabs: Set<string>
+  /** Of those, the owner's tabs it took (`adopt`): they stay open, the owner's again, when it ends. */
+  adopted: Set<string>
   /** The tab it used last: where an observation without a tab looks. */
   current?: string
   ended: boolean
+  /**
+   * It went on after waiting for its owner, with the tabs it left them: its first call drops those the owner (or anything
+   * else) closed meanwhile.
+   */
+  resumed?: boolean
+}
+
+/**
+ * Work that let go of the browser to wait for its owner's answer (a question, an action to approve): its tabs stay open
+ * and its own (`ActivationTabs.tabs`, kept), whatever other activations do, for the owner to check or take over and for
+ * the work when it goes on; the browser stays open until `deadline` at least.
+ */
+interface Handoff {
+  deadline: number
 }
 
 /** One view that watches a bot's browser, on one connection. */
@@ -115,9 +144,28 @@ interface BotBrowserState {
    */
   followed?: string
   idle?: { clear(): void }
+  /** When the armed `idle` ends. */
+  idleAt?: number
+  /** When the browser may close after the last activation that ended as usual (or the owner opened it): `BOT_BROWSER_IDLE_MS` later. */
+  idleUntil?: number
+  /**
+   * Work waiting for its owner, by activation: until each goes on or ends, its tabs stay and the browser stays open until
+   * its deadline, so another activation's end never closes them or cuts its wait short.
+   */
+  handoffs: Map<string, Handoff>
   /** The owner's views of it: pictures, the followed tab, holds and their input (`WatchedBrowser`). */
   viewer: WatchedBrowser
+  /**
+   * The tab the owner chose to see (Show, or a new tab of theirs): the views follow it, whichever run's it is, until it
+   * closes or new work shows its first page (`refollow`).
+   */
+  shown?: string
+  /** Tabs the owner closed lately (bounded): a run that names one is told so. */
+  ownerClosed: Set<string>
 }
+
+/** Tabs remembered per bot as closed by its owner. */
+const MAX_OWNER_CLOSED = 64
 
 interface OpenedSession {
   sessionId: string
@@ -167,7 +215,12 @@ export const WINDOW_STOPPED_NOTICE = 'My browser window stopped unexpectedly. I 
 
 /** The bot's answer when it tries to act, open or load a page while its owner holds the browser. */
 function ownerHolds(): BrowserAutomationError {
-  return new BrowserAutomationError({ code: 'human_controlled', message: 'Your owner is using your browser now. Wait for them to give it back, or carry on without it.' })
+  return new BrowserAutomationError({ code: 'human_controlled', message: 'Your owner is using your browser now. It comes back to you once they leave it for 15 seconds, reply or close it: carry on without it meanwhile, or ask them in your reply.' })
+}
+
+/** A run's `browser_tabs` close of the tab its owner is using: it waits for them, and is refused, as acting is. */
+function closesHeld(state: { viewer: { heldTab: string | undefined } }, name: BrowserAutomationTool, params: Record<string, unknown>): boolean {
+  return name === 'browser_tabs' && params.operation === 'close' && typeof params.tabId === 'string' && params.tabId === state.viewer.heldTab
 }
 
 /** The owner's input waited too long for the call under way. */
@@ -189,13 +242,15 @@ export class BotBrowsers implements BotBrowserHost {
   private installing: { percent?: number } | undefined
   private readonly now: () => number
   private readonly idleMs: number
+  private readonly handoffIdleMs: number
   private readonly setTimer: (fn: () => void, ms: number) => { clear(): void }
   private readonly computer: string
   private notice: BotBrowserNotice | undefined
 
   constructor(private readonly options: BotBrowsersOptions) {
     this.now = options.now ?? Date.now
-    this.idleMs = options.idleMs ?? 2 * 60_000
+    this.idleMs = options.idleMs ?? BOT_BROWSER_IDLE_MS
+    this.handoffIdleMs = options.handoffIdleMs ?? (options.idleMs !== undefined ? options.idleMs * 3 : BOT_BROWSER_HANDOFF_IDLE_MS)
     this.setTimer = options.setTimer ?? defaultTimer
     this.computer = options.computerName ?? (hostname().replace(/\.local\.?$/i, '').trim() || 'this computer')
   }
@@ -210,13 +265,20 @@ export class BotBrowsers implements BotBrowserHost {
     this.notice = notice
   }
 
-  turn(input: { botId: string; activationId: string; lane: BotLane; homeThreadId: string; runId: string; signal: AbortSignal }): BotTurnBrowser | undefined {
+  turn(input: { botId: string; activationId: string; lane: BotLane; homeThreadId: string; runId: string; signal: AbortSignal; filesFolder?: string }): BotTurnBrowser | undefined {
     if (!this.options.browser()) return undefined
     const state = this.state(input.botId, input.homeThreadId)
-    // Work that let go of the browser while it waited (for room, or a usage limit's reset) opens fresh tabs when it goes on.
+    // Work that let go of the browser while it waited (for room, or a usage limit's reset) opens fresh tabs when it goes on;
+    // work that waited for its owner goes on with the tabs it left them, and its longer wait is over.
     const known = state.activations.get(input.activationId)
-    const activation = known && !known.ended ? known : { tabs: new Set<string>(), ended: false }
+    const handedOff = known?.ended && state.handoffs.delete(input.activationId)
+    if (known && handedOff) {
+      known.ended = false
+      known.resumed = known.tabs.size > 0
+    }
+    const activation = known && !known.ended ? known : { tabs: new Set<string>(), adopted: new Set<string>(), ended: false }
     state.activations.set(input.activationId, activation)
+    if (handedOff) this.refollow(state)
     const policy = this.policy(500)
     const execution: ExecutionContext = {
       profileId: this.options.profileId,
@@ -234,24 +296,51 @@ export class BotBrowsers implements BotBrowserHost {
       // The owner's grant is the bot's access: there is no tab-access prompt for its own browser.
       requestAccess: async () => 'already-allowed',
       capabilities: () => state.viewer.record()?.capabilities,
-      readScreenshot: (context, sessionId, artifactId) => this.readScreenshot(state, context, sessionId, artifactId),
+      readScreenshot: (context, sessionId, artifactId) => this.readScreenshot(state, context, sessionId, artifactId, { activationId: input.activationId, filesFolder: input.filesFolder }),
       dispatch: (context, name, args) => this.dispatch(state, input.activationId, input.signal, context, name, args)
     }
     return { binding, runtime }
   }
 
-  activationEnded(input: { botId: string; activationId: string }): void {
+  activationEnded(input: { botId: string; activationId: string; waitingForOwner?: boolean }): void {
     const state = this.bots.get(input.botId)
     const activation = state?.activations.get(input.activationId)
-    if (!state || !activation || activation.ended) return
+    if (!state || !activation) return
+    if (activation.ended) {
+      // Work that waited for its owner ended without going on (stopped, its question withdrawn): its page and its longer
+      // wait go as an ordinary end's would.
+      if (!input.waitingForOwner && state.handoffs.delete(input.activationId)) this.letGo(state, activation)
+      return
+    }
     activation.ended = true
-    const others = [...state.activations.values()].some((entry) => !entry.ended)
-    if (others && state.sessionId) {
-      // Another activation still works in the browser: only this one's tabs go.
+    activation.resumed = undefined
+    if (input.waitingForOwner && state.sessionId) {
+      // It waits for its owner, who may check its page or take it over: its tabs stay open and its own, whatever other
+      // activations do, and the browser stays open until its deadline at least.
+      state.handoffs.set(input.activationId, { deadline: this.now() + this.handoffIdleMs })
+      if (!this.anyLive(state)) this.armIdle(state)
+      return
+    }
+    this.letGo(state, activation)
+  }
+
+  /**
+   * An activation ended as usual: while another one works in the browser or waits for its owner, only its tabs close;
+   * after the last one the browser stays a while for the owner's view (`BOT_BROWSER_IDLE_MS`, or the longer wait of work
+   * that waits for its owner), then closes.
+   */
+  private letGo(state: BotBrowserState, activation: ActivationTabs): void {
+    const live = this.anyLive(state)
+    // The owner's tabs it took are the owner's again, open as they are; only the tabs it opened close.
+    for (const tabId of activation.adopted) activation.tabs.delete(tabId)
+    activation.adopted.clear()
+    if ((live || state.handoffs.size > 0) && state.sessionId) {
       const sessionId = state.sessionId
       const tabs = [...activation.tabs]
       activation.tabs.clear()
       activation.current = undefined
+      // A tab the owner chose to see that closes now: the view goes back to the work still going on.
+      if (state.shown && tabs.includes(state.shown)) state.shown = undefined
       this.refollow(state)
       // In the browser's turn: closing a tab while another activation acts would move its front tab.
       void (async () => {
@@ -260,10 +349,15 @@ export class BotBrowsers implements BotBrowserHost {
           state.viewer.tabClosed(tabId)
         }
       })()
-      return
     }
-    // The last one: the browser stays a while for the owner's view, then closes.
+    if (live) return
+    state.idleUntil = this.now() + this.idleMs
     this.armIdle(state)
+  }
+
+  /** Whether an activation uses the browser now. */
+  private anyLive(state: BotBrowserState): boolean {
+    return [...state.activations.values()].some((entry) => !entry.ended)
   }
 
   async removeBot(botId: string, purge: boolean): Promise<void> {
@@ -315,6 +409,14 @@ export class BotBrowsers implements BotBrowserHost {
     return { browser: this.botView(state, browser), ...(hold ? { hold } : {}) }
   }
 
+  /**
+   * Ends the hold a connection has of the bot's browser, as if its lease ran out (`WatchedBrowser.endHoldOf`): another
+   * device that lost its Full access or its reach to the bot gives the browser back at once. A bot never opened is left.
+   */
+  async endHoldsOf(botId: string, connectionId: string): Promise<void> {
+    await this.bots.get(botId)?.viewer.endHoldOf(connectionId)
+  }
+
   /** Numbered inputs of a view's hold (`bots.browser.send`; `WatchedBrowser.send`). */
   async send(botId: string, viewId: string, holdId: string, inputs: BotBrowserSent[], connectionId = 'local'): Promise<{ acks: BotBrowserAck[]; lastSeq: number }> {
     return this.stateFor(botId).viewer.send(viewId, holdId, inputs, connectionId)
@@ -324,8 +426,8 @@ export class BotBrowsers implements BotBrowserHost {
    * The files the person chose in this computer's own file dialog for the page's file picker
    * (`bots.browser.files`, called by the app's main process alone; `WatchedBrowser.chooseFiles`).
    */
-  async chooseFiles(botId: string, viewId: string, holdId: string, paths: string[], connectionId = 'local'): Promise<{ token: string; count: number }> {
-    return this.stateFor(botId).viewer.chooseFiles(viewId, holdId, paths, connectionId)
+  async chooseFiles(botId: string, viewId: string, holdId: string, paths: string[], connectionId = 'local', release?: () => unknown): Promise<{ token: string; count: number }> {
+    return this.stateFor(botId).viewer.chooseFiles(viewId, holdId, paths, connectionId, release)
   }
 
   /**
@@ -367,9 +469,61 @@ export class BotBrowsers implements BotBrowserHost {
     const hold = await state.viewer.open(viewId, connectionId, { platform: view.platform ?? 'other', ...(view.viewId ? {} : { legacy: true }), ...(url ? { url } : {}) },
       async (context) => (await this.ensureSession(state, context, undefined)).sessionId)
     state.viewer.markViewed()
-    if (![...state.activations.values()].some((entry) => !entry.ended)) this.armIdle(state)
+    if (!this.anyLive(state)) {
+      state.idleUntil = Math.max(state.idleUntil ?? 0, this.now() + this.idleMs)
+      this.armIdle(state)
+    }
     state.viewer.startCapture()
     return { browser: this.botView(state, await state.viewer.viewAfterChange(viewId, connectionId)), ...(view.viewId ? { hold: state.viewer.holdAnswer(hold) } : {}) }
+  }
+
+  /**
+   * The owner's tabs in their view (`bots.browser.tab`), as a browser's tab strip works:
+   *
+   * - `show`: the views follow that tab, whichever run's it is, until it closes or new work shows its first page; while
+   *   this view holds the browser, the hold moves there.
+   * - `new`: a tab of the owner's own, as their view's hold (the browser opens on it when closed), on `url` when given.
+   *   It is no run's: the bot sees it in `browser_tabs` and uses it once it switches to it.
+   * - `close`: the tab closes; a run that used it is told its owner closed it. The view moves to the tab beside it. The
+   *   last tab closes the browser, as a window's last tab does.
+   *
+   * Another view's hold is refused (`held_elsewhere`), as for every input.
+   */
+  async tab(botId: string, viewId: string, request: WatchedBrowserTabRequest, connectionId = 'local'): Promise<{ browser: BotBrowserView; hold?: BotBrowserHold }> {
+    const state = this.stateFor(botId)
+    if (request.op === 'new') {
+      const hold = await state.viewer.openTab(viewId, connectionId, { platform: request.platform ?? 'other', ...(request.url ? { url: request.url } : {}) },
+        async (context) => (await this.ensureSession(state, context, undefined)).sessionId)
+      state.shown = hold.tabId
+      state.viewer.markViewed()
+      if (!this.anyLive(state)) {
+        state.idleUntil = Math.max(state.idleUntil ?? 0, this.now() + this.idleMs)
+        this.armIdle(state)
+      }
+      state.viewer.startCapture()
+      return { browser: this.botView(state, await state.viewer.viewAfterChange(viewId, connectionId)), hold: state.viewer.holdAnswer(hold) }
+    }
+    if (request.op === 'show') {
+      await state.viewer.showTab(viewId, connectionId, request.tabId)
+      state.shown = request.tabId
+      state.viewer.markViewed()
+      return { browser: this.botView(state, await state.viewer.viewAfterChange(viewId, connectionId)) }
+    }
+    const tabs = await state.viewer.listTabs()
+    if (tabs.length === 1 && tabs[0]!.id === request.tabId) {
+      // The browser's last tab: the browser closes with it.
+      if (state.viewer.held && state.viewer.holdingView !== viewId) throw heldElsewhere()
+      this.forgetTab(state, request.tabId, true)
+      await this.closeSession(state)
+      return { browser: this.botView(state, await state.viewer.view({ viewId, connectionId })) }
+    }
+    const followed = state.viewer.followedTab
+    const { next } = await state.viewer.closeTab(viewId, connectionId, request.tabId)
+    this.forgetTab(state, request.tabId, true)
+    // The view moves to the tab beside the one it showed, as a browser's does.
+    if (followed === request.tabId && next) state.shown = next
+    this.refollow(state)
+    return { browser: this.botView(state, await state.viewer.viewAfterChange(viewId, connectionId)) }
   }
 
   /** The viewer's state, with what only a bot's view shows: the runs that used it, the one it follows, and a first-use install. */
@@ -398,7 +552,6 @@ export class BotBrowsers implements BotBrowserHost {
 
   async close(botId: string): Promise<BotBrowserView> {
     const state = this.stateFor(botId)
-    state.idle?.clear()
     await this.closeSession(state)
     return this.view(botId)
   }
@@ -432,9 +585,10 @@ export class BotBrowsers implements BotBrowserHost {
     this.markUsed(state, activationId)
     state.idle?.clear()
     state.idle = undefined
-    // While the owner holds the browser the bot reads it, and acts, opens or loads nothing.
+    // While the owner holds the browser the bot reads it; an action that acts, opens or loads, or closes the tab they are
+    // using, waits for them to finish (they stop for a while, reply or close it), and one that would wait too long is refused.
     const opens = actsOrLoads(name, params)
-    if (opens && state.viewer.held) throw ownerHolds()
+    if ((opens || closesHeld(state, name, params)) && state.viewer.personHas && !await state.viewer.whenFree(this.options.ownerWaitMs ?? WATCHED_BROWSER_AGENT_WAIT_MS, context.signal)) throw ownerHolds()
     // A page the bot could not open (in a tab that closed again, too): its owner's view says so.
     // Only the run the view follows: another run's page never shows over its tab.
     const noted = (error: unknown): never => {
@@ -458,8 +612,9 @@ export class BotBrowsers implements BotBrowserHost {
   private async dispatchInTurn(state: BotBrowserState, activation: ActivationTabs, context: BrowserToolContext, name: BrowserAutomationTool, params: Record<string, unknown>, opened: OpenedSession | undefined, url: string | undefined): Promise<BrowserToolOutput> {
     let result: BrowserToolOutput
     const opens = actsOrLoads(name, params)
-    // Checked again in the call's turn: the owner may have taken the browser over while it waited.
-    if (opens && state.viewer.held) throw ownerHolds()
+    // Checked again in the call's turn: the owner may have taken the browser over, or moved to the tab it closes, while it waited.
+    if ((opens || closesHeld(state, name, params)) && state.viewer.held) throw ownerHolds()
+    if (activation.resumed) await this.keepOpenTabs(state, activation, context)
     if (opened) {
       const open = async (session: OpenedSession): Promise<BrowserToolOutput> => {
         let tabId: string | undefined
@@ -486,16 +641,19 @@ export class BotBrowsers implements BotBrowserHost {
       if (name === 'browser_tabs') {
         result = await this.tabs(state, activation, context, sessionId, params)
       } else {
-        // An observation without a tab looks at this activation's own tab; another's is refused.
-        if (params.tabId === undefined && activation.current) params.tabId = activation.current
-        if (typeof params.tabId === 'string' && !activation.tabs.has(params.tabId))
-          throw new BrowserAutomationError({ code: 'profile_mismatch', message: 'That tab belongs to another of your runs. Open your own with browser_open.' })
+        // An observation without a tab looks at this activation's own tab; another's is refused. With none of its own it
+        // would see (or screenshot) whichever tab is in front, maybe another run's: it opens a page first.
+        if (params.tabId === undefined) {
+          if (!activation.current) throw new BrowserAutomationError({ code: 'invalid_action', message: 'You have no page open in your browser yet. Open one with browser_open first, or use a tab your owner opened (browser_tabs).' })
+          params.tabId = activation.current
+        }
+        if (typeof params.tabId === 'string') await this.mayUse(state, activation, params.tabId)
         result = await this.invoke(context, name, params)
       }
     }
     // Its owner took the browser over while this action ran: the bot hears it in its owner's terms,
     // and whether the action took effect.
-    if (result.action?.takeover) result = { ...result, action: { ...result.action, message: browserTakeoverMessage(result.action.takeover, 'Your owner') + ' Wait for them to give the browser back, or carry on without it.' } }
+    if (result.action?.takeover) result = { ...result, action: { ...result.action, message: browserTakeoverMessage(result.action.takeover, 'Your owner') + ' It comes back to you once they leave it for 15 seconds, reply or close it.' } }
     const navigation = result.navigation ?? result.action?.navigation
     if (opens && navigation && this.isFollowed(state, activation)) state.viewer.noteProblem(navigation.problem)
     const tabId = result.observation?.tabId ?? result.action?.observation?.tabId
@@ -511,23 +669,87 @@ export class BotBrowsers implements BotBrowserHost {
       navigation = made.navigation
       if (made.tabId) this.useTab(state, activation, made.tabId)
     } else if (operation === 'switch' || operation === 'close') {
-      if (typeof params.tabId !== 'string' || !activation.tabs.has(params.tabId))
-        throw new BrowserAutomationError({ code: 'profile_mismatch', message: 'That tab belongs to another of your runs.' })
+      if (typeof params.tabId !== 'string') throw new BrowserAutomationError({ code: 'invalid_action', message: 'Name the tab by its tabId from browser_tabs.' })
+      await this.mayUse(state, activation, params.tabId)
       await this.invoke(context, 'browser_tabs', { sessionId, operation, tabId: params.tabId })
       if (operation === 'switch') this.useTab(state, activation, params.tabId)
       else {
         activation.tabs.delete(params.tabId)
+        activation.adopted.delete(params.tabId)
         if (activation.current === params.tabId) activation.current = [...activation.tabs].pop()
+        if (state.shown === params.tabId) state.shown = undefined
         state.viewer.tabClosed(params.tabId)
         this.refollow(state)
       }
     } else if (operation !== 'list') throw new BrowserAutomationError({ code: 'invalid_action', message: 'Invalid browser operation' })
-    // Every operation answers with this activation's own tabs.
+    // Every operation answers with this activation's own tabs, and the ones it may take: its owner's, and those no run uses.
     const listed = await this.invoke(context, 'browser_tabs', { sessionId, operation: 'list' })
-    return { tabs: (listed.tabs ?? []).filter((tab: BrowserTab) => activation.tabs.has(tab.id)), ...(navigation ? { navigation } : {}) }
+    return {
+      tabs: (listed.tabs ?? []).flatMap((tab: BrowserTab): BrowserTab[] => activation.tabs.has(tab.id) ? [tab] : this.userOf(state, tab.id) ? [] : [{ ...tab, free: true }]),
+      ...(navigation ? { navigation } : {})
+    }
+  }
+
+  /**
+   * The activation whose tab this is: one that uses the browser now, or waits for its owner with its tabs kept. A tab
+   * none of those has is free: its owner's (opened from their view), or one an earlier run left for them to see.
+   */
+  private userOf(state: BotBrowserState, tabId: string): string | undefined {
+    for (const [id, entry] of state.activations) if (entry.tabs.has(tabId) && (!entry.ended || state.handoffs.has(id))) return id
+    return undefined
+  }
+
+  /**
+   * Whether an activation may use a tab: its own, or a free one, which becomes its own (`adopted`: the owner's again,
+   * open, when it ends). Another run's is refused, and so is one its owner closed, in those words.
+   */
+  private async mayUse(state: BotBrowserState, activation: ActivationTabs, tabId: string): Promise<void> {
+    if (activation.tabs.has(tabId)) return
+    if (state.ownerClosed.has(tabId)) throw new BrowserAutomationError({ code: 'stale_ref', message: 'Your owner closed that tab. Use another of your tabs, or open a page with browser_open.' })
+    if (this.userOf(state, tabId)) throw new BrowserAutomationError({ code: 'profile_mismatch', message: 'That tab belongs to another of your runs. Open your own with browser_open.' })
+    if (!(await state.viewer.listTabs()).some((tab) => tab.id === tabId)) throw new BrowserAutomationError({ code: 'stale_ref', message: 'That tab is not open. List your tabs with browser_tabs.' })
+    for (const entry of state.activations.values()) if (entry !== activation) entry.tabs.delete(tabId)
+    activation.tabs.add(tabId)
+    activation.adopted.add(tabId)
+  }
+
+  /**
+   * A tab closed that runs may still name: none uses it any more, and a run that names it is told so. A run whose current
+   * tab it was keeps naming it, so its next call is refused in those words, never quietly sent to another page.
+   */
+  private forgetTab(state: BotBrowserState, tabId: string, byOwner: boolean): void {
+    for (const entry of state.activations.values()) {
+      if (!entry.tabs.delete(tabId)) continue
+      entry.adopted.delete(tabId)
+    }
+    if (byOwner) {
+      state.ownerClosed.add(tabId)
+      if (state.ownerClosed.size > MAX_OWNER_CLOSED) state.ownerClosed.delete(state.ownerClosed.values().next().value!)
+    }
+    if (state.shown === tabId) state.shown = undefined
+  }
+
+  /**
+   * Work that went on after waiting for its owner keeps the tabs it left them that are still open (the owner may have
+   * closed one, or gone elsewhere in it: its next observation shows the page as it is now).
+   */
+  private async keepOpenTabs(state: BotBrowserState, activation: ActivationTabs, context: BrowserToolContext): Promise<void> {
+    activation.resumed = undefined
+    const sessionId = state.viewer.liveSession()
+    if (!sessionId) return
+    const listed = await this.invoke(context, 'browser_tabs', { sessionId, operation: 'list' })
+    const open = new Set((listed.tabs ?? []).map((tab: BrowserTab) => tab.id))
+    for (const tabId of [...activation.tabs]) if (!open.has(tabId)) activation.tabs.delete(tabId)
+    if (activation.current && !activation.tabs.has(activation.current)) activation.current = [...activation.tabs].pop()
   }
 
   private useTab(state: BotBrowserState, activation: ActivationTabs, tabId: string): void {
+    if (!activation.tabs.has(tabId)) {
+      // Work's first page shows, once, over a tab the owner chose to see, as a thread's agent's first tab does.
+      if (activation.tabs.size === 0 && !state.viewer.held) state.shown = undefined
+      // A tab the views have not listed yet.
+      state.viewer.tabsChanged()
+    }
     activation.tabs.add(tabId)
     activation.current = tabId
     // While the owner holds the browser the view stays on the tab they took, whatever a run reads (`refollow`).
@@ -536,14 +758,19 @@ export class BotBrowsers implements BotBrowserHost {
 
   /**
    * Sets the tab the owner's view follows. While the owner holds the browser nothing changes: it stays the tab they took.
-   * Otherwise it is the current tab of one activation (`followed`), the newest that uses the browser when the one it
-   * followed has ended; another activation's call never moves it, so the preview and the split view never jump
-   * between runs.
+   * Otherwise it is the tab the owner chose to see (`shown`), or the current tab of one activation (`followed`), the
+   * newest that uses the browser when the one it followed has ended; another activation's call never moves it, so the
+   * preview and the split view never jump between runs.
    */
   private refollow(state: BotBrowserState): void {
     if (state.viewer.held) return
+    if (state.shown) {
+      state.viewer.followTab(state.shown)
+      return
+    }
     let followed = state.followed ? state.activations.get(state.followed) : undefined
-    if (!followed || followed.ended) {
+    // Work that waits for its owner keeps the view on its page, for them to check or take over.
+    if (!followed || (followed.ended && !state.handoffs.has(state.followed!))) {
       const next = [...state.used].reverse().find((id) => state.activations.get(id)?.ended === false)
       if (next) {
         state.followed = next
@@ -573,12 +800,18 @@ export class BotBrowsers implements BotBrowserHost {
     return result.value
   }
 
-  private async readScreenshot(state: BotBrowserState, context: BrowserToolContext, sessionId: string, artifactId: string): Promise<{ data: string; mimeType: 'image/png' }> {
+  /**
+   * A screenshot the bot took. With its files folder it is also kept for its owner (`keepToolImages`): saved under
+   * `images/<date>/` and shown under the bot's next message, and the bot is told so (`note`).
+   */
+  private async readScreenshot(state: BotBrowserState, context: BrowserToolContext, sessionId: string, artifactId: string, owner: { activationId: string; filesFolder?: string }): Promise<{ data: string; mimeType: 'image/png'; note?: string }> {
     if (!context.vision) throw new BrowserAutomationError({ code: 'policy_denied', message: 'Screenshots need a model that can see images' })
     if (sessionId !== state.sessionId) throw new BrowserAutomationError({ code: 'profile_mismatch', message: 'That screenshot is not from your browser' })
     const artifact = await this.service().artifacts.read({ profileId: this.options.profileId, threadId: state.homeThreadId, sessionId }, artifactId, Math.min(context.policy.maxArtifactBytes, 16 * 1024 * 1024))
     if (artifact.ref.mediaType !== 'image/png') throw new BrowserAutomationError({ code: 'invalid_action', message: 'Browser screenshot must be PNG' })
-    return { data: Buffer.from(artifact.bytes).toString('base64'), mimeType: 'image/png' }
+    const data = Buffer.from(artifact.bytes).toString('base64')
+    const kept = owner.filesFolder ? keepToolImages({ activationId: owner.activationId, filesFolder: owner.filesFolder, source: 'browser-screenshot', images: [{ data }] }) : undefined
+    return { data, mimeType: 'image/png', ...(kept ? { note: kept } : {}) }
   }
 
   // -- the session
@@ -637,32 +870,52 @@ export class BotBrowsers implements BotBrowserHost {
   }
 
   private async closeSession(state: BotBrowserState): Promise<void> {
+    // Nothing is left to wait for: no idle wait, and no work's page kept for its owner.
+    state.idle?.clear()
+    state.idle = undefined
+    state.idleAt = undefined
+    state.idleUntil = undefined
+    state.handoffs.clear()
     const sessionId = state.sessionId
     if (!sessionId) return
     state.viewer.closed()
     state.sessionId = undefined
+    state.shown = undefined
     for (const activation of state.activations.values()) {
       activation.tabs.clear()
+      activation.adopted.clear()
       activation.current = undefined
     }
     if (!this.options.browser()) return
     await this.ownerCall(state, (context) => this.service().sessions.close(context, sessionId))
   }
 
-  /** After the last activation, the browser closes once nobody has watched or held it for a while. */
+  /**
+   * After the last activation, the browser closes once nobody has watched or held it: at the latest of its ordinary wait
+   * (`idleUntil`) and the deadlines of the work that waits for its owner (`handoffs`), so a shorter wait never cuts a
+   * longer one short, and a wait that is over (work that went on or ended) no longer counts. While the owner watches or
+   * holds it when that time comes, each wait starts again at its own length.
+   */
   private armIdle(state: BotBrowserState): void {
+    const at = Math.max(state.idleUntil ?? 0, ...[...state.handoffs.values()].map((handoff) => handoff.deadline))
+    if (state.idle && state.idleAt === at) return
     state.idle?.clear()
+    state.idleAt = at
     state.idle = this.setTimer(() => {
       state.idle = undefined
-      if ([...state.activations.values()].some((entry) => !entry.ended)) return
+      state.idleAt = undefined
+      if (this.anyLive(state)) return
       const watched = state.viewer.watched()
       const held = state.viewer.record()?.lifecycle === 'human-controlled'
       if (watched || held) {
+        const now = this.now()
+        if (state.idleUntil !== undefined) state.idleUntil = Math.max(state.idleUntil, now + this.idleMs)
+        for (const handoff of state.handoffs.values()) handoff.deadline = Math.max(handoff.deadline, now + this.handoffIdleMs)
         this.armIdle(state)
         return
       }
       void this.closeSession(state).catch((error) => console.warn('a bot browser could not be closed', { botId: state.botId, error: error instanceof Error ? error.message : String(error) }))
-    }, this.idleMs)
+    }, Math.max(0, at - this.now()))
   }
 
   // -- scopes and records
@@ -700,11 +953,7 @@ export class BotBrowsers implements BotBrowserHost {
       target: { backend: 'managed-chromium' },
       keeper: BOT_BROWSER_KEEPER
     }
-    try {
-      return await call(context)
-    } finally {
-      this.options.browser()?.sessions.retireViewerBudget(context)
-    }
+    return await call(context)
   }
 
   private markUsed(state: BotBrowserState, activationId: string): void {
@@ -716,7 +965,7 @@ export class BotBrowsers implements BotBrowserHost {
   private state(botId: string, homeThreadId: string): BotBrowserState {
     const known = this.bots.get(botId)
     if (known && known.homeThreadId === homeThreadId) return known
-    const state = { botId, homeThreadId, activations: new Map(), turns: new BrowserTurns(BOT_TURN_TEXT), used: [] } as Omit<BotBrowserState, 'viewer'> as BotBrowserState
+    const state = { botId, homeThreadId, activations: new Map(), handoffs: new Map(), turns: new BrowserTurns(BOT_TURN_TEXT), used: [], ownerClosed: new Set() } as Omit<BotBrowserState, 'viewer'> as BotBrowserState
     // The owner's views of it, through the bot's own scope (`ownerCall`) and turn (`ownerInput`).
     state.viewer = new WatchedBrowser({
       profileId: this.options.profileId,
@@ -728,6 +977,15 @@ export class BotBrowsers implements BotBrowserHost {
       input: (call, tabId) => this.ownerInput(state, call, tabId),
       // The split view's size: in the owner's turn, after the bot's step under way (never stopping it).
       resize: (call) => state.turns.personCall((held) => this.ownerCall(state, call, held), { busy: ownerInputBusy }),
+      // The owner's tabs, listed in their view; closing one while nobody holds the browser waits for the step under way.
+      tabs: true,
+      person: (call) => state.turns.personCall((held) => this.ownerCall(state, call, held), { busy: ownerInputBusy }),
+      // A tab that closed by itself (its page closed it, or it crashed): no run uses it, and the view moves on.
+      tabGone: (tabId) => {
+        this.forgetTab(state, tabId, false)
+        state.viewer.tabClosed(tabId)
+        this.refollow(state)
+      },
       // The bot has its browser again: the view follows a run's tab again.
       givenBack: () => this.refollow(state),
       expired: () => this.notice?.(botId, HOLD_EXPIRED_NOTICE),

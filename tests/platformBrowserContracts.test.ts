@@ -41,7 +41,7 @@ describe('browser grounding contracts', () => {
     expect(validateBrowserAction({ type: 'fill', target: { kind: 'ref', ref: 'el_1' }, text: '' })).toEqual({ type: 'fill', target: { kind: 'ref', ref: 'el_1' }, text: '' })
     expect(() => validateBrowserAction({ type: 'evaluate', code: 'document.cookie' })).toThrow('unsupported action')
     expect(() => validateBrowserAction({ type: 'click', target: { kind: 'ref', ref: 'el_1', selector: '#unobserved' } })).toThrow('unexpected field')
-    expect(() => validateBrowserAction({ type: 'upload', target: { kind: 'ref', ref: 'el_1' }, artifactIds: ['C:\\secret.txt'] })).toThrow('invalid identifier')
+    expect(() => validateBrowserAction({ type: 'upload', target: { kind: 'ref', ref: 'el_1' }, artifactIds: ['C:\\secret.txt'] })).toThrow('each of artifactIds must be an id')
   })
   it('requires observation, lease and bounded timeout on action transactions', () => {
     const request = { requestId: 'req', sessionId: 'session', tabId: 'tab', generation: 1, observationId: 'obs', controlLeaseId: 'lease', action: { type: 'reload' }, timeoutMs: 1000 }

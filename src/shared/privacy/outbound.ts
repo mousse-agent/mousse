@@ -40,6 +40,14 @@ export const OUTBOUND: readonly OutboundEntry[] = [
     sources: ['src/main/updates/index.ts']
   },
   {
+    label: 'Git for Windows prerequisite (GitHub)',
+    kind: 'contacted',
+    hosts: ['github.com'],
+    when: 'When the Windows desktop app starts its workspace service and neither Git on PATH nor the Mousse copy is available.',
+    sends: 'a download request for the pinned MinGit release.',
+    sources: ['src/main/mms/windowsGit.ts']
+  },
+  {
     label: 'Codex download (GitHub)',
     kind: 'contacted',
     hosts: ['github.com'],
@@ -59,9 +67,9 @@ export const OUTBOUND: readonly OutboundEntry[] = [
     label: 'ACP agent registry',
     kind: 'contacted',
     hosts: ['cdn.agentclientprotocol.com'],
-    when: 'When you browse or install agents in Add provider → More ACP agents.',
-    sends: 'a request for the registry list.',
-    sources: ['src/mms/harness/agents/registry.ts']
+    when: "When you browse or install agents in Add provider → More ACP agents, or open an added registry agent's settings: the registry list (downloaded again after five minutes) and the icons of listed agents that Mousse has not cached for their current version and icon. An icon that failed is tried once more after each new download of the list; one Mousse refused, only when the agent's version or icon changes. When you install OpenCode, and at most every six hours while Mousse’s own OpenCode is installed, to learn its newest release: the registry list only. At any other time: only the icon of an added agent that has none cached, once for each version or icon of it in the last downloaded list, and never the list itself.",
+    sends: 'requests for the registry list and agent icons.',
+    sources: ['src/mms/harness/agents/registry.ts', 'src/mms/harness/drivers/opencode.ts']
   },
   {
     label: 'npm registry',
@@ -138,9 +146,9 @@ export const OUTBOUND: readonly OutboundEntry[] = [
   {
     label: 'Providers you set up',
     kind: 'contacted',
-    hosts: ['api.anthropic.com', 'api.openai.com', 'auth.openai.com', 'opencode.ai', 'grok.com', 'cli-chat-proxy.grok.com', 'ai-gateway.vercel.sh'],
-    when: 'Only for a provider you added: Claude API key, ChatGPT sign-in in Mousse, OpenCode, Grok, Vercel AI Gateway.',
-    sends: 'your chats, the provider sign-in, and requests for its models and usage.',
+    hosts: ['api.anthropic.com', 'api.openai.com', 'auth.openai.com', 'opencode.ai', 'grok.com', 'cli-chat-proxy.grok.com', 'api.x.ai', 'ai-gateway.vercel.sh'],
+    when: 'Only for a provider you added: Claude API key, ChatGPT sign-in in Mousse, OpenCode, Grok, Vercel AI Gateway. Also when one of them writes thread titles or a suggested commit message.',
+    sends: 'your chats, the provider sign-in (its key or token), and requests for its models and usage. A thread title sends an excerpt of the chat; a suggested commit message sends the changes in your repository.',
     sources: [
       'src/mms/harness/claude/apiKey.ts',
       'src/mms/harness/chatgpt/discovery.ts',
@@ -177,8 +185,9 @@ export const OUTBOUND: readonly OutboundEntry[] = [
     label: 'Links and names Mousse never connects to',
     kind: 'link',
     hosts: [
-      'accounts.google.com', 'agentclientprotocol.com', 'api.example.com', 'auth.x.ai', 'chatgpt.com', 'code.claude.com',
-      'example.com', 'example.invalid', 'name.example.com', 'unavailable.invalid', 'www.apple.com', 'www.w3.org'
+      'accounts.google.com', 'agentclientprotocol.com', 'antigravity.google', 'api.example.com', 'auth.x.ai', 'chatgpt.com', 'code.claude.com',
+      'dash.cloudflare.com', 'example.com', 'example.invalid', 'login.cloudflareaccess.org', 'name.example.com',
+      'unavailable.invalid', 'www.apple.com', 'www.w3.org'
     ]
   },
   {

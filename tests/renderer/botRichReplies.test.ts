@@ -17,7 +17,6 @@ vi.mock('../../src/renderer/components/chats/ChatResourcesPanel', () => ({ ChatR
 vi.mock('../../src/renderer/components/chats/NetworkTranscript', () => ({ NetworkTranscript: () => null }))
 vi.mock('../../src/renderer/components/chats/NetworkChatActions', () => ({ NetworkChatActions: () => null }))
 vi.mock('../../src/renderer/components/chats/NetworkTaskPicker', () => ({ NetworkTaskPicker: () => null }))
-vi.mock('../../src/renderer/components/chats/ChatBrowserAccess', () => ({ ChatBrowserAccess: () => null }))
 vi.mock('../../src/renderer/components/ComposerQuestionModal', () => ({ ComposerQuestionModal: () => null }))
 vi.mock('../../src/renderer/dictation/microphone', () => ({}))
 
@@ -65,7 +64,13 @@ beforeEach(() => {
     export: vi.fn(async () => {})
   }
   installPreload(fake, { applets, fs: { readAsset: vi.fn(async () => { throw new Error('no file') }) } })
-  vi.stubGlobal('IntersectionObserver', class { observe() {} unobserve() {} disconnect() {} })
+  // Everything drawn here is in view: each element observed is reported so at once, as a browser's first report says.
+  vi.stubGlobal('IntersectionObserver', class {
+    constructor(private readonly report: IntersectionObserverCallback) {}
+    observe(target: Element) { this.report([{ target, isIntersecting: true } as IntersectionObserverEntry], this as unknown as IntersectionObserver) }
+    unobserve() {}
+    disconnect() {}
+  })
   window.matchMedia ??= ((query: string) => ({ matches: false, media: query, addEventListener: () => {}, removeEventListener: () => {} })) as unknown as typeof window.matchMedia
   setBotsClient(fake.client)
   host = document.createElement('div')
@@ -168,8 +173,8 @@ describe('a reply shaped by a web page', () => {
     expect(shown.querySelector('script, iframe, source')).toBeNull()
     expect((window as { __botRan?: unknown }).__botRan).toBeUndefined()
     expect([...shown.querySelectorAll('a[href]')].some((link) => /^(javascript|file):/i.test(link.getAttribute('href')!))).toBe(false)
-    // A web picture is a quiet link to it, never loaded.
-    expect([...shown.querySelectorAll('a.bot-image-link')].map((link) => link.getAttribute('title'))).toEqual(expect.arrayContaining(['https://tracker.example/chart.png', 'https://tracker.example/a.gif']))
+    // A web picture is never loaded here: the bot's computer is asked for it, by the message that shows it.
+    expect(fake.calls.filter(([name]) => name === 'webPicture').map((call) => call[3])).toEqual(expect.arrayContaining(['https://tracker.example/chart.png', 'https://tracker.example/a.gif']))
   })
 
   it('keeps the bot\'s rule for text a thread drew first', async () => {
@@ -178,11 +183,16 @@ describe('a reply shaped by a web page', () => {
     document.body.append(thread)
     const threadRoot = createRoot(thread)
     await act(async () => threadRoot.render(createElement(Markdown, { content: text })))
-    expect(thread.querySelector('img')?.getAttribute('src')).toBe('https://example.com/map.png')
+    // Markdown with no reply behind it shows a web picture as its link.
+    expect(thread.querySelector('img')).toBeNull()
+    expect(thread.querySelector('a.an-md-image-web')?.getAttribute('href')).toBe('https://example.com/map.png')
     fake.chats.trip = [message(1, { text })]
+    URL.createObjectURL = vi.fn(() => 'blob:map')
+    URL.revokeObjectURL = vi.fn()
     await open()
-    expect(reply().querySelector('img')).toBeNull()
-    expect(reply().querySelector('a.bot-image-link')?.getAttribute('title')).toBe('https://example.com/map.png')
+    // The bot's rule asks the bot's computer for it, for this message.
+    expect(fake.calls.filter(([name]) => name === 'webPicture')).toEqual([['webPicture', 'trip', 'm1', 'https://example.com/map.png', 0]])
+    expect(reply().querySelector('button[aria-label="Open image: Map"]')).not.toBeNull()
     act(() => threadRoot.unmount())
     thread.remove()
   })

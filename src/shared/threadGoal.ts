@@ -1,13 +1,14 @@
 /**
  * Thread goals (issue #1207): `/goal <what done looks like>` sets a goal on a thread, and Mousse keeps starting turns
- * until the agent reports it met (`goal_status`), the agent is blocked, a limit is reached or the person stops it.
+ * until the agent reports it met (`goal_update`), the agent is blocked, a limit is reached or the person stops it.
  * The goal is saved on the thread (`Thread.goal`), so it survives a restart.
  */
+import type { PermissionMode } from './permissionMode'
 
 /** `working`: Mousse starts the next turn after each one. The others start nothing until Continue. */
 export type ThreadGoalState = 'working' | 'met' | 'stuck' | 'stopped'
 
-/** What the agent says with `goal_status`. */
+/** What the agent says with `goal_update`. */
 export type GoalReportStatus = 'met' | 'continue' | 'blocked'
 
 /** Why a goal stopped. */
@@ -35,10 +36,15 @@ export interface ThreadGoal {
   turns: number
   /** Goal turns allowed before the goal stops; Continue allows this many again. */
   turnLimit: number
-  /** Goal turns in a row that ended without a `goal_status` report. */
+  /** Goal turns in a row that ended without a `goal_update` report. */
   silentTurns: number
   /** The agent's latest report. */
   lastReport?: GoalReport
+  /**
+   * The most a goal turn may run in: the limit this computer gives the device that set or continued the goal from
+   * another of the user's computers. A person at this computer who sets or continues it removes it. It only narrows.
+   */
+  permissionLimit?: PermissionMode
   setAt: string
   updatedAt: string
 }
@@ -53,7 +59,7 @@ export const MAX_GOAL_REASON = 500
 export const GOAL_SILENT_TURN_LIMIT = 2
 
 /** The name of the app tool the agent reports with. */
-export const GOAL_STATUS_TOOL = 'goal_status'
+export const GOAL_UPDATE_TOOL = 'goal_update'
 
 /** The choices Settings offers for the turn limit. A value saved by hand outside these stays listed. */
 export const GOAL_TURN_LIMIT_CHOICES = [5, 10, 20, 50, 100] as const
@@ -67,15 +73,18 @@ function clip(text: string, max: number): string {
   return trimmed.length > max ? `${trimmed.slice(0, max - 1)}…` : trimmed
 }
 
-/** A new goal, counting the turn that starts it. */
-export function newGoal(text: string, turnLimit: number, now: string, epoch: string): ThreadGoal {
-  return { text: text.trim().slice(0, MAX_GOAL_TEXT), epoch, state: 'working', turns: 1, turnLimit: normalizeGoalTurnLimit(turnLimit), silentTurns: 0, setAt: now, updatedAt: now }
+/** A new goal, counting the turn that starts it; `permissionLimit` when another computer's device set it. */
+export function newGoal(text: string, turnLimit: number, now: string, epoch: string, permissionLimit?: PermissionMode): ThreadGoal {
+  return { text: text.trim().slice(0, MAX_GOAL_TEXT), epoch, state: 'working', turns: 1, turnLimit: normalizeGoalTurnLimit(turnLimit), silentTurns: 0, ...(permissionLimit ? { permissionLimit } : {}), setAt: now, updatedAt: now }
 }
 
-/** Continue: the goal works again with a fresh allowance of turns, counting the turn Continue starts. */
-export function continuedGoal(goal: ThreadGoal, turnLimit: number, now: string, epoch: string): ThreadGoal {
-  const { stoppedBy: _stoppedBy, ...rest } = goal
-  return { ...rest, epoch, state: 'working', turns: 1, turnLimit: normalizeGoalTurnLimit(turnLimit), silentTurns: 0, updatedAt: now }
+/**
+ * Continue: the goal works again with a fresh allowance of turns, counting the turn Continue starts. Its limit is the
+ * one of whoever continues it: a device's, or none for a person at this computer.
+ */
+export function continuedGoal(goal: ThreadGoal, turnLimit: number, now: string, epoch: string, permissionLimit?: PermissionMode): ThreadGoal {
+  const { stoppedBy: _stoppedBy, permissionLimit: _earlier, ...rest } = goal
+  return { ...rest, epoch, state: 'working', turns: 1, turnLimit: normalizeGoalTurnLimit(turnLimit), silentTurns: 0, ...(permissionLimit ? { permissionLimit } : {}), updatedAt: now }
 }
 
 export function stoppedGoal(goal: ThreadGoal, cause: GoalStopCause, now: string): ThreadGoal {
@@ -83,7 +92,7 @@ export function stoppedGoal(goal: ThreadGoal, cause: GoalStopCause, now: string)
 }
 
 /**
- * A `goal_status` report: `met` ends the goal, `blocked` makes it stuck, `continue` keeps it working. Only a working
+ * A `goal_update` report: `met` ends the goal, `blocked` makes it stuck, `continue` keeps it working. Only a working
  * goal takes a report; any other is returned as it is.
  */
 export function applyGoalReport(goal: ThreadGoal, status: GoalReportStatus, reason: string, now: string): ThreadGoal {
@@ -100,7 +109,7 @@ export interface GoalTurnEnd {
   outcome: GoalTurnOutcome
   /** The turn was one Mousse started for the goal (not a message the person sent). */
   goalTurn: boolean
-  /** The agent called `goal_status` in this turn. */
+  /** The agent called `goal_update` in this turn. */
   reported: boolean
   /** An approval or a question is still waiting for the person. */
   waitingForPerson: boolean
@@ -135,7 +144,7 @@ export function goalNote(goal: Pick<ThreadGoal, 'text' | 'turns' | 'turnLimit'>)
     '<mousse_goal>',
     `This thread has a goal. Done looks like: ${goal.text}`,
     `Keep working toward it. Mousse starts the next turn for you after this one (turn ${goal.turns} of at most ${goal.turnLimit}), so do as much as you can in each turn and don't ask whether to continue.`,
-    `Before you end each turn, call the ${GOAL_STATUS_TOOL} tool once: "met" only when the goal is fully done and you checked it, "blocked" when you can't go on without the person (say what you need), or "continue" with a short note of what you did and what is next.`,
+    `Before you end each turn, call the ${GOAL_UPDATE_TOOL} tool once: "met" only when the goal is fully done and you checked it, "blocked" when you can't go on without the person (say what you need), or "continue" with a short note of what you did and what is next.`,
     '</mousse_goal>'
   ].join('\n')
 }

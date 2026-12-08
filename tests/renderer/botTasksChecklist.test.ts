@@ -18,7 +18,6 @@ vi.mock('../../src/renderer/components/chats/ChatResourcesPanel', () => ({ ChatR
 vi.mock('../../src/renderer/components/chats/NetworkTranscript', () => ({ NetworkTranscript: () => null }))
 vi.mock('../../src/renderer/components/chats/NetworkChatActions', () => ({ NetworkChatActions: () => null }))
 vi.mock('../../src/renderer/components/chats/NetworkTaskPicker', () => ({ NetworkTaskPicker: () => null }))
-vi.mock('../../src/renderer/components/chats/ChatBrowserAccess', () => ({ ChatBrowserAccess: () => null }))
 vi.mock('../../src/renderer/components/ComposerQuestionModal', () => ({ ComposerQuestionModal: () => null }))
 vi.mock('../../src/renderer/dictation/microphone', () => ({}))
 
@@ -151,4 +150,53 @@ it('the bot menu hides the checklist and shows it again, and the choice is kept 
   await menuItem('Show checklist')
   expect(checklistButton()!.textContent).toBe('1/3')
   expect(JSON.parse(localStorage.getItem('mousse-bot-checklist-hidden')!)).toEqual([])
+})
+
+it('shows item stage labels and tooltips when stage is present, and hides "Hide checklist" when there are no items unless already hidden', async () => {
+  const staged: BotTaskItem[] = [
+    { id: 'i1', text: 'Read issue', status: 'in_progress', stage: 'investigating', note: 'Checking stack trace' },
+    { id: 'i2', text: 'Implement fix', status: 'in_progress', stage: 'in_dev' },
+    { id: 'i3', text: 'Await answer', status: 'pending', stage: 'waiting' },
+    { id: 'i4', text: 'Ship PR', status: 'completed', stage: 'done' }
+  ]
+  await open(summary('flats', { name: 'Flat finder', tasks: staged }))
+  expect(checklistButton()!.textContent).toBe('1/4')
+  await act(async () => checklistButton()!.click())
+  await settle()
+  expect(rows()).toEqual([
+    'Investigating: Read issue',
+    'In dev: Implement fix',
+    'Waiting: Await answer',
+    'Done: Ship PR'
+  ])
+  expect(popover()!.querySelectorAll('li')[0]!.getAttribute('title')).toContain('Investigating: Read issue')
+
+  const menuLabels = async () => {
+    await act(async () => header().querySelector<HTMLButtonElement>('button[aria-label="Bot menu"]')!.click())
+    const labels = [...header().querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].map((button) => button.textContent)
+    await act(async () => header().querySelector<HTMLButtonElement>('button[aria-label="Bot menu"]')!.click())
+    return labels
+  }
+
+  // With tasks and visible, menu offers "Hide checklist".
+  expect(await menuLabels()).toContain('Hide checklist')
+
+  // Hide checklist, then clear tasks: "Show checklist" stays offered so the user can unhide it.
+  await act(async () => header().querySelector<HTMLButtonElement>('button[aria-label="Bot menu"]')!.click())
+  await act(async () => [...header().querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((b) => b.textContent === 'Hide checklist')!.click())
+  await settle()
+
+  fake.bots = [summary('flats', { name: 'Flat finder' })]
+  await act(async () => fake.emit.changed('flats'))
+  await settle()
+  expect(checklistButton()).toBeNull()
+  expect(await menuLabels()).toContain('Show checklist')
+
+  // Unhide while empty: "Hide checklist" is now omitted because there is no checklist.
+  await act(async () => header().querySelector<HTMLButtonElement>('button[aria-label="Bot menu"]')!.click())
+  await act(async () => [...header().querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((b) => b.textContent === 'Show checklist')!.click())
+  await settle()
+  const finalLabels = await menuLabels()
+  expect(finalLabels).not.toContain('Hide checklist')
+  expect(finalLabels).not.toContain('Show checklist')
 })

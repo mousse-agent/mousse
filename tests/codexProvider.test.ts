@@ -2,11 +2,15 @@ import { EventEmitter, getEventListeners } from 'node:events'
 import { createInterface } from 'node:readline'
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
+import { createServer } from 'node:http'
 import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
+import { harnessAppError } from '../src/shared/harness/types'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { UserQuestionService } from '../src/mms/orchestrator/UserQuestionService'
-import { userCodexLimitsReader } from '../src/mms/harness/drivers/codex'
+import { setDiagSink } from '../src/mms/log/diag'
+import { codexDriver, userCodexLimitsReader } from '../src/mms/harness/drivers/codex'
+import { routeLabel } from '../src/mms/harness/oneShot/admission'
 import { LoginSession } from '../src/mms/providers/LoginSession'
 import { claudeLockedSpawn } from '../src/mms/harness/claude/locked'
 import type { WindowsProviderTree } from '../src/mms/harness/windowsProviderProcess'
@@ -20,13 +24,18 @@ import {
   CodexTurnFailure,
   codexEnvironment,
   codexModelOption,
+  codexRetryDetail,
+  type CodexRetryDetail,
   type CodexServiceDependencies,
   type CodexServiceOptions
 } from '../src/mms/harness/vendors/codex/CodexProviderService'
+import { customProviderArgs } from '../src/mms/harness/vendors/codex/providerRoute'
+import { managedCodexConfigArgs } from '../src/mms/harness/vendors/codex/managedRuntime'
 import { codexMcpConfigOverrides } from '../src/mms/run/mcp/attachment'
 import { codexFixtureAccessToken } from '../src/mms/run/testkit/codexAppServerReplay'
 import { CODEX_ONE_SHOT_FEATURES_OFF, codexOneShotRunsOn } from '../src/mms/harness/vendors/codex/oneShot'
-import { CHATGPT_CODEX_BASE_URL, type CodexDirectStream } from '../src/mms/harness/vendors/codex/directOneShot'
+import type { OneShotSpec } from '../src/mms/harness/driver'
+import { CHATGPT_CODEX_BASE_URL, type CodexDirectStream, type CodexResponsesStream } from '../src/mms/harness/vendors/codex/directOneShot'
 import { createAssistantMessageEventStream, type AssistantMessage, type AssistantMessageEventStream } from '@earendil-works/pi-ai'
 
 type Message = { id?: number | string; method?: string; params?: unknown }
@@ -128,11 +137,11 @@ afterEach(() => {
   rmSync(home, { recursive: true, force: true })
 })
 
-function create(server: Pick<ReturnType<typeof scriptedServer>, 'launch'>, settings: Record<string, unknown> = {}, options: CodexServiceOptions = {}): CodexProviderService {
+function create(server: Pick<ReturnType<typeof scriptedServer>, 'launch'>, settings: Record<string, unknown> = {}, options: CodexServiceOptions = {}, dependencies: Omit<CodexServiceDependencies, 'launch'> = {}): CodexProviderService {
   mkdirSync(join(home, 'providers', 'codex'), { recursive: true })
   writeFileSync(join(home, 'providers', 'codex', 'settings.json'), JSON.stringify({ binaryPath: binary, ...settings }))
   // The instance config's launch settings and sign-out flag, as the gateway hands them over.
-  const service = new CodexProviderService(home, questions, { launch: server.launch }, {
+  const service = new CodexProviderService(home, questions, { launch: server.launch, ...dependencies }, {
     launch: () => ({ binaryPath: binary }),
     signedOut: () => signedOut,
     ...options
@@ -318,7 +327,7 @@ describe('CodexProviderService', () => {
     expect(server.methods().filter((method) => method === 'account/read')).toHaveLength(1)
 
     account = { result: { account: null, requiresOpenaiAuth: true } }
-    expect(await service.status({ force: true })).toMatchObject({ state: 'signed_out', message: expect.stringContaining('codex login') })
+    expect(await service.status({ force: true })).toMatchObject({ state: 'signed_out', message: expect.stringContaining('Sign in from Settings') })
     expect(service.configured()).toBe(false)
     expect(server.methods().filter((method) => method === 'account/read')).toHaveLength(2)
 
@@ -501,28 +510,112 @@ describe('CodexProviderService', () => {
     expect(server.launches).toHaveLength(1)
   })
 
-  it('connects through the terminal sign-in: Recheck until signed in, without running a login', async () => {
-    let signedIn = false
-    const server = scriptedServer((message) => {
-      if (message.method === 'account/read') return signedIn ? chatgpt : { result: { account: null, requiresOpenaiAuth: true } }
-      if (message.method === 'model/list') return { error: { code: -32600, message: 'unavailable' } }
-      return { result: {} }
+  /**
+   * Codex's browser sign-in (`account/login/start`, `account/login/completed`, `account/login/cancel`).
+   * Hand-authored from the codex-cli 0.172 v2 app-server schema: it proves Mousse's side only.
+   */
+  describe('browser sign-in on the user\'s own home', () => {
+    const AUTH_URL = 'https://auth.openai.com/oauth/authorize?state=test'
+    /** A server that is signed out until `signedIn()` says otherwise, and answers the sign-in start with `start`. */
+    function signInServer(signedIn: () => boolean, start: Reply = { result: { type: 'chatgpt', loginId: 'login-a', authUrl: AUTH_URL } }) {
+      const starts: number[] = []
+      const server = scriptedServer((message, launchIndex) => {
+        if (message.method === 'account/read') return signedIn() ? chatgpt : { result: { account: null, requiresOpenaiAuth: true } }
+        if (message.method === 'account/login/start') {
+          starts.push(launchIndex)
+          return start
+        }
+        if (message.method === 'account/login/cancel') return { result: { status: 'canceled' } }
+        if (message.method === 'model/list') return { result: { data: [], nextCursor: null } }
+        return { result: {} }
+      })
+      /** Codex's end-of-sign-in notification, on the process the sign-in started on. */
+      const complete = (params: object) => server.processes[starts.at(-1)!].stdout.write(JSON.stringify({ method: 'account/login/completed', params }) + '\n')
+      return { server, starts, complete }
+    }
+
+    it('shows Codex\'s link, waits for its completion, and counts the sign-in only once a fresh check reads signed in', async () => {
+      let signedIn = false
+      const { server, starts, complete } = signInServer(() => signedIn)
+      const service = create(server)
+      const session = new LoginSession('login-1')
+      const events: Array<{ type: string; url?: string; usesCallbackServer?: boolean }> = []
+      session.on('event', (event: { type: string; url?: string; usesCallbackServer?: boolean }) => {
+        events.push(event)
+        if (event.type !== 'auth_url') return
+        // Another sign-in's completion is not this one's.
+        complete({ loginId: 'someone-else', success: true, error: null })
+        signedIn = true
+        complete({ loginId: 'login-a', success: true, error: null })
+      })
+      expect(await service.login(session, home)).toEqual({ success: true, sessionId: 'login-1' })
+      expect(events.filter((event) => event.type === 'auth_url')).toEqual([expect.objectContaining({ url: AUTH_URL, usesCallbackServer: true })])
+      expect(events.some((event) => event.type === 'select')).toBe(false)
+      const startMessage = server.messages.find((message) => message.method === 'account/login/start')
+      expect(startMessage?.params).toEqual({ type: 'chatgpt' })
+      // The process that started the sign-in ran until Codex finished it, then ended; it was never cancelled.
+      expect(server.processes[starts[0]].signalCode).toBe('SIGTERM')
+      expect(server.methods()).not.toContain('account/login/cancel')
+      expect(service.configured()).toBe(true)
+      // The confirming check ran on a process started after the sign-in.
+      expect(server.launches.length).toBeGreaterThan(starts[0] + 1)
     })
-    const service = create(server)
-    const session = new LoginSession('login-1')
-    const prompts: string[] = []
-    session.on('event', (event: { type: string; message?: string }) => {
-      if (event.type !== 'select') return
-      prompts.push(event.message ?? '')
-      signedIn = true
-      session.respond({ sessionId: session.sessionId, kind: 'select', value: 'check' })
+
+    it('fails when Codex reports the sign-in failed, without a check loop', async () => {
+      const { server, complete } = signInServer(() => false)
+      const service = create(server)
+      const session = new LoginSession('login-2')
+      session.on('event', (event: { type: string }) => {
+        if (event.type === 'auth_url') complete({ loginId: 'login-a', success: false, error: 'access denied' })
+        if (event.type === 'select') session.respond({ sessionId: session.sessionId, kind: 'cancel' })
+      })
+      expect(await service.login(session, home)).toMatchObject({ success: false, error: expect.stringContaining('access denied') })
+      expect(service.configured()).toBe(false)
     })
-    expect(await service.login(session, home)).toEqual({ success: true, sessionId: 'login-1' })
-    expect(prompts).toHaveLength(1)
-    expect(prompts[0]).toContain('codex login')
-    expect(service.configured()).toBe(true)
-    expect(server.methods()).not.toContain('account/logout')
-    expect(server.methods().filter((method) => method?.startsWith('account/login'))).toEqual([])
+
+    it('sends account/login/cancel for the started sign-in when the person cancels or it times out', async () => {
+      for (const ending of ['cancel', 'timeout'] as const) {
+        const { server, starts } = signInServer(() => false)
+        const service = create(server, {}, {}, ending === 'timeout' ? { signInTimeoutMs: 20 } : {})
+        const session = new LoginSession(`login-${ending}`)
+        session.on('event', (event: { type: string }) => {
+          if (event.type === 'auth_url' && ending === 'cancel') session.respond({ sessionId: session.sessionId, kind: 'cancel' })
+        })
+        const result = await service.login(session, home)
+        expect(result).toMatchObject({ success: false, error: ending === 'cancel' ? expect.stringMatching(/cancel/i) : expect.stringMatching(/timed out/i) })
+        const cancel = server.messages.find((message) => message.method === 'account/login/cancel')
+        expect(cancel?.params).toEqual({ loginId: 'login-a' })
+        expect(server.processes[starts[0]].signalCode).toBe('SIGTERM')
+        expect(service.configured()).toBe(false)
+      }
+    })
+
+    it('falls back to the terminal sign-in and Check sign-in when this Codex has no account/login/start', async () => {
+      let signedIn = false
+      const { server } = signInServer(() => signedIn, { error: { code: -32601, message: 'method not found' } })
+      const service = create(server)
+      const session = new LoginSession('login-3')
+      const prompts: string[] = []
+      session.on('event', (event: { type: string; message?: string }) => {
+        if (event.type === 'auth_url') throw new Error('no link without a browser sign-in')
+        if (event.type !== 'select') return
+        prompts.push(event.message ?? '')
+        signedIn = true
+        session.respond({ sessionId: session.sessionId, kind: 'select', value: 'check' })
+      })
+      expect(await service.login(session, home)).toEqual({ success: true, sessionId: 'login-3' })
+      expect(prompts).toHaveLength(1)
+      expect(prompts[0]).toContain('codex login')
+      expect(service.configured()).toBe(true)
+      expect(server.methods()).not.toContain('account/logout')
+    })
+
+    it('starts no sign-in when Codex already reads signed in', async () => {
+      const { server } = signInServer(() => true)
+      const service = create(server)
+      expect(await service.login(new LoginSession('login-4'), home)).toEqual({ success: true, sessionId: 'login-4' })
+      expect(server.methods()).not.toContain('account/login/start')
+    })
   })
 
   it('closes the idle process, keeps Codex listed, and starts a new one on the next use', async () => {
@@ -558,7 +651,7 @@ describe('CodexProviderService options (managed Codex)', () => {
   type Turn = { status: 'completed' | 'failed'; error?: unknown }
 
   /** A server that runs turns: threads answer with `provider`, every turn ends as `turn` says. */
-  function turnServer(options: { provider?: (method: string) => string; turn?: () => Turn | null; compact?: () => Turn | 'unknown'; resume?: 'missing' | 'another'; beforeOpen?: (message: Message) => boolean; account?: (launchIndex: number) => Reply; authStatus?: (launchIndex: number) => Reply; authStore?: string | ((launch: number) => string) } = {}) {
+  function turnServer(options: { provider?: (method: string) => string; turn?: () => Turn | null; compact?: () => Turn | 'unknown'; resume?: 'missing' | 'another'; beforeOpen?: (message: Message) => boolean; account?: (launchIndex: number) => Reply; authStatus?: (launchIndex: number) => Reply; authStore?: string | ((launch: number) => string); unsubscribe?: (message: Message) => Reply | undefined } = {}) {
     let threads = 0
     const server = scriptedServer((message, launchIndex) => {
       const method = message.method!
@@ -592,6 +685,7 @@ describe('CodexProviderService options (managed Codex)', () => {
         })
         return { result: {} }
       }
+      if (method === 'thread/unsubscribe' && options.unsubscribe) return options.unsubscribe(message)
       if (method === 'thread/list') return { error: { code: -32601, message: 'unknown method' } }
       return { result: {} }
     })
@@ -678,6 +772,131 @@ describe('CodexProviderService options (managed Codex)', () => {
     expect(JSON.stringify(server.requests('turn/start').at(-1))).toContain(history)
     expect(await service.status({ force: true })).toMatchObject({ state: 'connected' })
     expect(service.account()?.subject).toBe('chatgpt:me@example.com')
+  })
+
+  /** A ChatGPT sign-in whose tokens name their user, as Codex writes it. */
+  function writeTerminalUser(dir: string, workspace: string, user: string, signature = 'fixture'): void {
+    const claims = Buffer.from(JSON.stringify({ 'https://api.openai.com/auth': { chatgpt_account_id: workspace, chatgpt_user_id: user } })).toString('base64url')
+    const token = `fixture.${claims}.${signature}`
+    writeFileSync(join(dir, 'auth.json'), JSON.stringify({ auth_mode: 'chatgpt', tokens: { id_token: token, access_token: token, account_id: workspace }, last_refresh: signature }))
+  }
+
+  it('keeps the warm process when the Codex app rewrites config.toml or another Codex refreshes the token', async () => {
+    const codexHome = process.env.CODEX_HOME!
+    writeTerminalUser(codexHome, 'workspace-one', 'user-1')
+    const server = turnServer()
+    const service = create(server)
+    await chat(service)
+    // What the Codex app writes while Mousse runs (the failure seen on 2026-11-29), and a refresh of the same account.
+    writeFileSync(join(codexHome, 'config.toml'), "[projects.'C:\\\\work']\ntrust_level = \"trusted\"\n\n[desktop.appearance]\ntheme = \"dark\"\n")
+    writeTerminalUser(codexHome, 'workspace-one', 'user-1', 'refreshed')
+
+    await chat(service, { threadId: 'second' })
+    expect(server.launches).toHaveLength(1)
+    expect(server.processes[0]!.signalCode).toBeNull()
+    expect(server.requests('turn/start')).toHaveLength(2)
+
+    // The control: a setting that picks the credentials does start a new process.
+    writeFileSync(join(codexHome, 'config.toml'), 'forced_chatgpt_workspace_id = "workspace-one"\n')
+    await chat(service, { threadId: 'third' })
+    expect(server.launches).toHaveLength(2)
+  })
+
+  it('a sign-in change while a turn runs lets that turn finish, then the next turn gets a new process', async () => {
+    let held = true
+    const server = turnServer({ turn: () => (held ? null : { status: 'completed' }) })
+    const service = create(server)
+    const first = chat(service)
+    await vi.waitFor(() => expect(server.requests('turn/start')).toHaveLength(1))
+    writeTerminalAuth(process.env.CODEX_HOME!, 'workspace-two', 'replacement-token')
+    held = false
+
+    const second = chat(service, { threadId: 'second' })
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    // The running turn owns its process: it is neither closed nor given another turn.
+    expect(server.processes[0]!.signalCode).toBeNull()
+    expect(server.requests('turn/start')).toHaveLength(1)
+
+    const threadId = (server.requests('turn/start')[0]!.params as { threadId: string }).threadId
+    server.processes[0]!.stdout.write(JSON.stringify({ method: 'turn/completed', params: { threadId, turn: { id: 'turn-1', status: 'completed', error: null } } }) + '\n')
+    await expect(first).resolves.toMatchObject({ codexThreadId: threadId })
+    await second
+    expect(server.launches).toHaveLength(2)
+    expect(server.processes[0]!.signalCode).toBe('SIGTERM')
+    expect(server.requests('turn/start')).toHaveLength(2)
+  })
+
+  it('a turn on a process Mousse closes fails with the reason it was closed', async () => {
+    const server = turnServer({ turn: () => null })
+    const service = create(server)
+    const running = chat(service)
+    await vi.waitFor(() => expect(server.requests('turn/start')).toHaveLength(1))
+    // The server reports another kind of sign-in: the process is retired.
+    server.processes[0]!.stdout.write(JSON.stringify({ method: 'account/updated', params: { authMode: 'apikey' } }) + '\n')
+    await expect(running).rejects.toThrow('Codex app-server was closed (account changed)')
+  })
+
+  it('logs where a turn spent its time, and a turn after warm finds its process ready', async () => {
+    const lines: string[] = []
+    setDiagSink((_level, line) => { lines.push(line) })
+    try {
+      const turn = async (threadId: string, warm: boolean) => {
+        const server = turnServer({ turn: () => null })
+        const service = create(server)
+        if (warm) {
+          service.warm()
+          await vi.waitFor(() => expect(server.requests('account/read').length).toBeGreaterThan(0))
+        }
+        const running = chat(service, { threadId })
+        await vi.waitFor(() => expect(server.requests('turn/start')).toHaveLength(1))
+        const started = server.requests('turn/start')[0]!.params as { threadId: string }
+        const write = (method: string, params: unknown) => server.processes[0]!.stdout.write(JSON.stringify({ method, params }) + '\n')
+        write('item/started', { threadId: started.threadId, turnId: 'turn-1', item: { type: 'agentMessage', id: 'msg-1', text: '' } })
+        write('turn/completed', { threadId: started.threadId, turn: { id: 'turn-1', status: 'completed', error: null } })
+        await running
+        expect(server.launches).toHaveLength(1)
+      }
+      await turn('cold', false)
+      await turn('warmed', true)
+
+      const logged = lines.filter((line) => line.startsWith('[codex-turn] ')).map((line) => JSON.parse(line.slice('[codex-turn] '.length)))
+      expect(logged.map((line) => [line.threadId, line.process, line.outcome])).toEqual([['cold', 'new', 'answered'], ['warmed', 'warm', 'answered']])
+      expect(logged[0]).toMatchObject({ spawnMs: expect.any(Number), initializeMs: expect.any(Number) })
+      expect(logged[1].spawnMs).toBeUndefined()
+      const order = ['connected', 'account', 'admitted', 'thread', 'turnStarted', 'firstOutput', 'settled']
+      expect(Object.keys(logged[0].ms)).toEqual(order)
+      const times = order.map((label) => logged[0].ms[label] as number)
+      expect(times).toEqual([...times].sort((a, b) => a - b))
+      expect(lines.filter((line) => line.startsWith('[codex-process] '))).toHaveLength(2)
+    } finally {
+      setDiagSink(null)
+    }
+  })
+
+  it('warm starts the app-server and checks its sign-in before any turn, once', async () => {
+    const server = turnServer()
+    const service = create(server)
+    service.warm()
+    service.warm()
+    await vi.waitFor(() => expect(server.requests('account/read').length).toBeGreaterThan(0))
+    expect(server.launches).toHaveLength(1)
+    await chat(service)
+    expect(server.launches).toHaveLength(1)
+  })
+
+  it('a chat that starts while the CLI is being updated waits, then starts Codex once the update ends', async () => {
+    const server = turnServer()
+    const service = create(server)
+    service.holdExecutable(true)
+    let answered = false
+    const pending = chat(service).then(() => { answered = true })
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    // No app-server meanwhile: it would hold the files the update replaces (issue #2264).
+    expect(server.launches).toHaveLength(0)
+    expect(answered).toBe(false)
+    service.holdExecutable(false)
+    await pending
+    expect(server.launches).toHaveLength(1)
   })
 
   it('rebuilds history when Codex only identifies the account by its email', async () => {
@@ -1108,6 +1327,31 @@ describe('CodexProviderService options (managed Codex)', () => {
   })
 
   describe('one-shot', () => {
+    /** The provider a managed entry pins: its single requests are app-server turns (`codex:app_server`). */
+    const CUSTOM = 'openai_chatgpt_plan'
+    /** An entry on that provider, as a managed entry runs. */
+    const onProvider = (server: Pick<ReturnType<typeof scriptedServer>, 'launch'>, settings: Record<string, unknown> = {}, options: CodexServiceOptions = {}, dependencies: Omit<CodexServiceDependencies, 'launch'> = {}) =>
+      create(server, settings, { modelProvider: CUSTOM, ...options }, dependencies)
+    /**
+     * The runner's request on the service's transport, after the entry's check (admission needs one). A tool it reports
+     * ends it, as the runner does: `tools` records each.
+     */
+    const send = async (service: CodexProviderService, spec: { model: string; system: string; prompt: string; onActivity?: () => void; task?: OneShotSpec['task']; effort?: string }, signal = new AbortController().signal, tools: string[] = []) => {
+      if (!service.configured()) await service.status()
+      const stop = new AbortController()
+      const text = await service.oneShotTransport({ model: spec.model, ...(spec.effort ? { effort: spec.effort } : {}), ...(spec.task ? { task: spec.task } : {}) })
+        .send({ model: spec.model, system: spec.system, prompt: spec.prompt }, {
+          activity: spec.onActivity ?? (() => {}),
+          text: () => {},
+          tool: (what) => {
+            tools.push(what)
+            stop.abort(harnessAppError({ code: 'one_shot_tool_refused', reason: 'tool_detected', message: `Codex tried to use a tool (${what}).` }))
+          },
+          launching: () => {},
+          sending: () => {}
+        }, AbortSignal.any([signal, stop.signal]))
+      return { text }
+    }
     type Event = { method: string; params: Record<string, unknown> }
     /**
      * A server whose turn sends `events` of the turn's thread, then the turn's end (none when `end` is null).
@@ -1124,7 +1368,7 @@ describe('CodexProviderService options (managed Codex)', () => {
         if (method === 'config/read') return mcp ? { result: { config: { mcp_servers: mcp }, layers: [] } } : { error: { code: -32603, message: 'config unreadable' } }
         if (method === 'thread/start') {
           const asked = (message.params as { model?: string }).model
-          return { result: { thread: { id: 'thr-once' }, model: (honourModel && asked) || 'gpt-configured', modelProvider: 'openai', cwd: home } }
+          return { result: { thread: { id: 'thr-once' }, model: (honourModel && asked) || 'gpt-configured', modelProvider: CUSTOM, cwd: home } }
         }
         if (method === 'turn/start') {
           const write = (name: string, params: unknown) => server.processes.at(-1)!.stdout.write(JSON.stringify({ method: name, params }) + '\n')
@@ -1144,8 +1388,8 @@ describe('CodexProviderService options (managed Codex)', () => {
       ...(multiAgentVersion === undefined ? {} : { multiAgentVersion })
     })
     const LISTED = [listed('gpt-x', null, true), listed('gpt-v1', 'v1'), listed('gpt-v2', 'v2'), listed('gpt-old'), listed('gpt-configured', 'v2')]
-    const once = (service: CodexProviderService, signal = new AbortController().signal, onActivity: () => void = () => {}) =>
-      service.oneShot({ model: 'gpt-x', system: 's', prompt: 'p', onActivity }, signal)
+    const once = (service: CodexProviderService, signal = new AbortController().signal, onActivity: () => void = () => {}, tools: string[] = []) =>
+      send(service, { model: 'gpt-x', system: 's', prompt: 'p', onActivity }, signal, tools)
     /** The `abort` listeners on the service's app-server connection. */
     const connectionListeners = (service: CodexProviderService) =>
       getEventListeners((service as unknown as { app: { conn: { signal: AbortSignal } } }).app.conn.signal, 'abort').length
@@ -1158,9 +1402,9 @@ describe('CodexProviderService options (managed Codex)', () => {
         { method: 'item/agentMessage/delta', params: { itemId: 'b', delta: 'Login ' } },
         { method: 'item/agentMessage/delta', params: { itemId: 'b', delta: 'redirect fix' } }
       ])
-      const service = create(server, { models: [{ id: 'gpt-x', label: 'GPT X', efforts: ['low', 'high'] }] })
+      const service = onProvider(server, { models: [{ id: 'gpt-x', label: 'GPT X', efforts: ['low', 'high'] }] })
       const onActivity = vi.fn()
-      const answer = await service.oneShot({ model: 'gpt-x:low', system: 'Name the chat.', prompt: 'Request: fix the login redirect', onActivity }, new AbortController().signal)
+      const answer = await send(service, { model: 'gpt-x:low', system: 'Name the chat.', prompt: 'Request: fix the login redirect', onActivity }, new AbortController().signal)
       expect(answer).toEqual({ text: 'Login redirect fix' })
       const [start] = server.requests('thread/start').map((message) => message.params as Record<string, unknown>)
       expect(start).toMatchObject({ approvalPolicy: 'never', sandbox: 'read-only', model: 'gpt-x', baseInstructions: 'Name the chat.', ephemeral: true })
@@ -1172,7 +1416,7 @@ describe('CodexProviderService options (managed Codex)', () => {
         'mcp_servers.github.enabled': false,
         'mcp_servers.mousse.enabled': false,
         'mcp_servers.mousse-relay.enabled': false,
-        model_provider: 'openai'
+        model_provider: CUSTOM
       })
       expect(CODEX_ONE_SHOT_FEATURES_OFF).toEqual(expect.arrayContaining(['shell_tool', 'unified_exec', 'view_image', 'image_generation', 'multi_agent', 'multi_agent_v2', 'apps', 'plugins', 'hooks']))
       expect(server.requests('turn/start').map((message) => message.params)).toEqual([expect.objectContaining({
@@ -1188,26 +1432,51 @@ describe('CodexProviderService options (managed Codex)', () => {
       expect(server.requests('turn/interrupt')).toEqual([])
     })
 
+    /** A listed model offering `low`, `medium` and `high`, whose own default is `medium`. */
+    const leveled = (id: string, multiAgentVersion?: string | null) => ({
+      ...listed(id, multiAgentVersion),
+      supportedReasoningEfforts: ['low', 'medium', 'high'].map((reasoningEffort) => ({ reasoningEffort, description: '' })),
+      defaultReasoningEffort: 'medium'
+    })
+
+    it('names a thread or branch at low reasoning when no level is chosen; other requests and chosen levels are left alone', async () => {
+      const effortOf = async (spec: Partial<{ model: string; task: OneShotSpec['task']; effort: string }>, models: Array<Record<string, unknown>> = [leveled('gpt-x', null)]) => {
+        const server = oneShotServer([{ method: 'item/completed', params: { item: { type: 'agentMessage', id: 'a', text: 'Title' } } }], { status: 'completed' }, undefined, models)
+        const service = onProvider(server, { models: [{ id: 'gpt-x', label: 'GPT X', efforts: ['low', 'medium', 'high'] }] })
+        await send(service, { model: 'gpt-x', system: 's', prompt: 'p', ...spec }, new AbortController().signal)
+        return (server.requests('turn/start')[0]!.params as { effort?: string }).effort
+      }
+      expect(await effortOf({ task: 'title' })).toBe('low')
+      expect(await effortOf({ task: 'branch_name' })).toBe('low')
+      expect(await effortOf({ task: 'pull_request' })).toBeUndefined()
+      expect(await effortOf({})).toBeUndefined()
+      // A chosen level wins, as an effort or the model id's suffix.
+      expect(await effortOf({ task: 'title', effort: 'high' })).toBe('high')
+      expect(await effortOf({ task: 'title', model: 'gpt-x:high' })).toBe('high')
+      // A model that does not offer `low` keeps its own default.
+      expect(await effortOf({ task: 'title' }, [listed('gpt-x', null)])).toBeUndefined()
+    })
+
     it('is refused, with no thread started, when the MCP servers cannot be listed or one cannot be turned off', async () => {
       const unreadable = oneShotServer([], { status: 'completed' }, null)
-      await expect(once(create(unreadable))).rejects.toMatchObject({ code: 'policy_unenforceable' })
+      await expect(once(onProvider(unreadable))).rejects.toMatchObject({ code: 'policy_unenforceable' })
       expect(unreadable.requests('thread/start')).toEqual([])
       const unnamed = oneShotServer([], { status: 'completed' }, { 'my.server': {} })
-      await expect(once(create(unnamed))).rejects.toMatchObject({ code: 'policy_unenforceable' })
+      await expect(once(onProvider(unnamed))).rejects.toMatchObject({ code: 'policy_unenforceable' })
       expect(unnamed.requests('thread/start')).toEqual([])
     })
 
     it('runs only on a model whose subagent tools a one-shot turns off, as this Codex lists it', async () => {
       const server = oneShotServer([{ method: 'item/completed', params: { item: { type: 'agentMessage', id: 'a', text: 'Title' } } }])
-      const service = create(server)
-      const run = (model: string) => service.oneShot({ model, system: 's', prompt: 'p', onActivity: () => {} }, new AbortController().signal)
+      const service = onProvider(server)
+      const run = (model: string) => send(service, { model, system: 's', prompt: 'p', onActivity: () => {} }, new AbortController().signal)
       // Subagents of any version start a child before Codex reports the call (`v1` through its handler even
       // with the feature off); an unlisted version is refused too.
       await expect(run('gpt-v2')).rejects.toMatchObject({ code: 'unsupported', message: expect.stringContaining('GPT-V2 can start subagents') })
       await expect(run('gpt-v1')).rejects.toMatchObject({ code: 'unsupported', message: expect.stringContaining('GPT-V1 can start subagents') })
       await expect(run('gpt-old')).rejects.toMatchObject({ code: 'unsupported' })
       await expect(run('gpt-missing')).rejects.toMatchObject({ code: 'unsupported' })
-      await expect(service.oneShot({ model: 'gpt-v2', system: 's', prompt: 'p', task: 'commit_message', onActivity: () => {} }, new AbortController().signal)).rejects.toThrow('cannot write commit messages')
+      await expect(send(service, { model: 'gpt-v2', system: 's', prompt: 'p', task: 'commit_message', onActivity: () => {} }, new AbortController().signal)).rejects.toThrow('cannot write commit messages')
       expect(server.requests('thread/start')).toEqual([])
       // `model/list` is asked with hidden models included.
       expect(server.requests('model/list').at(-1)!.params).toMatchObject({ includeHidden: true })
@@ -1218,8 +1487,8 @@ describe('CodexProviderService options (managed Codex)', () => {
     it('pins the checked model, `default` included, so a configured model never runs instead', async () => {
       // The user's config names gpt-configured (`v2`); the catalog's default, gpt-x, has no subagents.
       const server = oneShotServer([{ method: 'item/completed', params: { item: { type: 'agentMessage', id: 'a', text: 'Title' } } }])
-      const service = create(server)
-      const run = (model: string) => service.oneShot({ model, system: 's', prompt: 'p', onActivity: () => {} }, new AbortController().signal)
+      const service = onProvider(server)
+      const run = (model: string) => send(service, { model, system: 's', prompt: 'p', onActivity: () => {} }, new AbortController().signal)
       expect(await run('default')).toEqual({ text: 'Title' })
       expect(await run('gpt-x')).toEqual({ text: 'Title' })
       // Both requests name the checked model: none is left to Codex's config.
@@ -1228,10 +1497,22 @@ describe('CodexProviderService options (managed Codex)', () => {
 
       // A Codex that opens the thread on its configured model anyway: no turn runs, and the thread is let go.
       const stubborn = oneShotServer([], { status: 'completed' }, undefined, LISTED, false)
-      await expect(create(stubborn).oneShot({ model: 'default', system: 's', prompt: 'p', onActivity: () => {} }, new AbortController().signal))
+      await expect(send(onProvider(stubborn), { model: 'default', system: 's', prompt: 'p', onActivity: () => {} }, new AbortController().signal))
         .rejects.toMatchObject({ code: 'unsupported', message: expect.stringContaining('gpt-configured instead of gpt-x') })
       expect(stubborn.requests('turn/start')).toEqual([])
       expect(stubborn.requests('thread/unsubscribe')).toHaveLength(1)
+    })
+
+    it("is held as a direct request on built-in, managed, and custom-route Codex entries", () => {
+      const routeOf = (config: Record<string, unknown> = {}) => {
+        const decision = codexDriver({} as never).oneShotRoute!({ config, installedVersion: undefined, instanceId: 'codex', model: 'gpt-x' } as never)
+        if (!('route' in decision)) throw new Error(decision.refused)
+        return decision.route
+      }
+      for (const config of [{}, { setup: 'managed' }, { modelRoute: { kind: 'custom', table: 'cliproxy', baseUrl: 'http://127.0.0.1:8317/v1' } }]) {
+        expect(routeOf(config)).toMatchObject({ id: 'codex:direct', facts: { tools: 'none_offered', attempts: 'one', isolation: 'verified', launch: 'in_process' } })
+        expect(routeLabel(routeOf(config))).toBe('held')
+      }
     })
 
     it('marks listed models whose subagents cannot be turned off as unable to run one-shots', () => {
@@ -1264,22 +1545,22 @@ describe('CodexProviderService options (managed Codex)', () => {
         }) as unknown as CodexDirectStream
         return { send, requests }
       }
-      /** A server that answers `getAuthStatus` as `auth` says, and lists `LISTED`. */
-      function authServer(auth: Record<string, unknown>) {
+      /** A server that answers `getAuthStatus` as `auth` says, and lists `models`. */
+      function authServer(auth: Record<string, unknown>, models: Array<Record<string, unknown>> = LISTED) {
         const server = scriptedServer((message) => {
           const method = message.method!
           if (method === 'account/read') return chatgpt
           if (method === 'getAuthStatus') return { result: { authMethod: null, ...auth } }
-          if (method === 'model/list') return { result: { data: LISTED, nextCursor: null } }
+          if (method === 'model/list') return { result: { data: models, nextCursor: null } }
           if (method === 'config/read') return { result: { config: { mcp_servers: {} }, layers: [] } }
           return { result: {} }
         })
         return { ...server, requests: (method: string) => server.messages.filter((message) => message.method === method) }
       }
-      const withStream = (server: { launch: NonNullable<CodexServiceDependencies['launch']> }, send: CodexDirectStream, settings: Record<string, unknown> = {}) => {
+      const withStream = (server: { launch: NonNullable<CodexServiceDependencies['launch']> }, stream: CodexDirectStream, settings: Record<string, unknown> = {}) => {
         mkdirSync(join(home, 'providers', 'codex'), { recursive: true })
         writeFileSync(join(home, 'providers', 'codex', 'settings.json'), JSON.stringify({ binaryPath: binary, ...settings }))
-        const service = new CodexProviderService(home, questions, { launch: server.launch, directStream: send }, { launch: () => ({ binaryPath: binary }), signedOut: () => signedOut })
+        const service = new CodexProviderService(home, questions, { launch: server.launch, directStream: stream }, { launch: () => ({ binaryPath: binary }), signedOut: () => signedOut })
         services.push(service)
         return service
       }
@@ -1289,7 +1570,7 @@ describe('CodexProviderService options (managed Codex)', () => {
         const direct = directStream()
         const service = withStream(server, direct.send, { models: [{ id: 'gpt-v2', label: 'GPT V2', efforts: ['low', 'high'] }] })
         const onActivity = vi.fn()
-        const answer = await service.oneShot({ model: 'gpt-v2:low', system: 'Name the chat.', prompt: 'Request: fix the login redirect', onActivity }, new AbortController().signal)
+        const answer = await send(service, { model: 'gpt-v2:low', system: 'Name the chat.', prompt: 'Request: fix the login redirect', onActivity }, new AbortController().signal)
         expect(answer).toEqual({ text: 'Login redirect fix' })
         // Codex's token as it holds it: Mousse never asks Codex to refresh it.
         const authChecks = server.requests('getAuthStatus')
@@ -1310,13 +1591,147 @@ describe('CodexProviderService options (managed Codex)', () => {
         expect(onActivity).toHaveBeenCalled()
       })
 
+      it('names a thread or branch at low reasoning on this path too, unless a level is chosen', async () => {
+        const effortOf = async (spec: Partial<{ task: OneShotSpec['task']; effort: string }>) => {
+          const direct = directStream()
+          const service = withStream(authServer({ authMethod: 'chatgpt', authToken: TOKEN }, [leveled('gpt-v2', 'v2')]), direct.send, { models: [{ id: 'gpt-v2', label: 'GPT V2', efforts: ['low', 'medium', 'high'] }] })
+          await send(service, { model: 'gpt-v2', system: 's', prompt: 'p', ...spec }, new AbortController().signal)
+          return direct.requests[0].options.reasoningEffort
+        }
+        expect(await effortOf({ task: 'title' })).toBe('low')
+        expect(await effortOf({ task: 'branch_name' })).toBe('low')
+        // Anything else runs at the model's own default.
+        expect(await effortOf({})).toBe('medium')
+        expect(await effortOf({ task: 'title', effort: 'high' })).toBe('high')
+      })
+
+      it('runs custom-route one-shots directly via openai-responses on any model at the lowest effort without spawning app-server', async () => {
+        const routeHome = mkdtempSync(join(tmpdir(), 'codex-route-oneshot-'))
+        try {
+        const baseUrl = 'http://127.0.0.1:8317/v1'
+        const token = 'sk-cliproxy-test-key'
+        const route = { kind: 'custom' as const, table: 'cliproxy', baseUrl }
+        writeFileSync(join(routeHome, 'config.toml'), [
+          'model_provider = "cliproxy"',
+          '[model_providers.cliproxy]',
+          'name = "CLIProxy"',
+          `base_url = "${baseUrl}"`,
+          'wire_api = "responses"',
+          `experimental_bearer_token = "${token}"`
+        ].join('\n'))
+        const server = authServer({ authMethod: null })
+        const requests: Array<{ model: any; context: any; options: any }> = []
+        const responsesStream = vi.fn((model: unknown, context: unknown, options: any) => {
+          requests.push({ model, context, options })
+          const stream = createAssistantMessageEventStream()
+          queueMicrotask(() => {
+            const message = reply('Fix proxy titles')
+            stream.push({ type: 'text_delta', contentIndex: 0, delta: 'Fix proxy titles', partial: message })
+            stream.push({ type: 'done', reason: 'stop', message })
+            stream.end(message)
+          })
+          return stream
+        }) as unknown as CodexResponsesStream
+        const service = new CodexProviderService(home, questions, {
+          launch: server.launch,
+          responsesStream,
+          fetch: vi.fn(async () => new Response(JSON.stringify({ data: [] }), { status: 200 })) as unknown as typeof fetch
+        }, {
+          dir: join(home, 'providers', 'codex-route'),
+          env: () => ({ CODEX_HOME: routeHome }),
+          launch: () => ({ binaryPath: binary }),
+          signedOut: () => signedOut,
+          modelRoute: () => route
+        })
+        services.push(service)
+        mkdirSync(join(home, 'providers', 'codex-route'), { recursive: true })
+        writeFileSync(join(home, 'providers', 'codex-route', 'settings.json'), JSON.stringify({
+          binaryPath: binary,
+          models: [
+            { id: 'gpt-6.2-sol', label: 'GPT 6.2 Sol', efforts: ['low', 'medium', 'high', 'ultra'], defaultEffort: 'medium', oneShot: false },
+            { id: 'gpt-none', label: 'GPT None', efforts: ['none', 'low', 'medium'], defaultEffort: 'medium', oneShot: false }
+          ]
+        }))
+        // Reload cached models from settings.json on a fresh instance and confirm `oneShot: false` is stripped.
+        const reloaded = new CodexProviderService(home, questions, {
+          launch: server.launch,
+          responsesStream,
+          fetch: vi.fn(async () => new Response(JSON.stringify({ data: [] }), { status: 200 })) as unknown as typeof fetch
+        }, {
+          dir: join(home, 'providers', 'codex-route'),
+          env: () => ({ CODEX_HOME: routeHome }),
+          launch: () => ({ binaryPath: binary }),
+          signedOut: () => signedOut,
+          modelRoute: () => route
+        })
+        services.push(reloaded)
+        expect(reloaded.models().every((model) => model.oneShot === undefined)).toBe(true)
+
+        const answer = await send(reloaded, { model: 'gpt-6.2-sol', task: 'title', system: 'Name the chat.', prompt: 'Fix proxy' })
+        expect(answer).toEqual({ text: 'Fix proxy titles' })
+        expect(server.processes).toHaveLength(0)
+        expect(requests[0]!.model).toMatchObject({ id: 'gpt-6.2-sol', api: 'openai-responses', baseUrl, reasoning: true })
+        expect(requests[0]!.options).toMatchObject({ apiKey: token, maxRetries: 0, cacheRetention: 'none', reasoningEffort: 'low' })
+
+        // A model offering `none` runs at `none` (model.reasoning true, no reasoningEffort summary).
+        await send(reloaded, { model: 'gpt-none', task: 'title', system: 'Name the chat.', prompt: 'Fix proxy' })
+        expect(requests[1]!.model).toMatchObject({ id: 'gpt-none', api: 'openai-responses', baseUrl, reasoning: true })
+        expect(requests[1]!.options.reasoningEffort).toBeUndefined()
+
+        // If config.toml changes base_url, the direct request refuses without sending anything.
+        writeFileSync(join(routeHome, 'config.toml'), [
+          'model_provider = "cliproxy"',
+          '[model_providers.cliproxy]',
+          'name = "CLIProxy"',
+          'base_url = "http://127.0.0.1:9999/v1"',
+          'wire_api = "responses"',
+          `experimental_bearer_token = "${token}"`
+        ].join('\n'))
+        await expect(send(reloaded, { model: 'gpt-6.2-sol', task: 'title', system: 's', prompt: 'p' })).rejects.toMatchObject({ code: 'signed_out' })
+        expect(requests).toHaveLength(2)
+
+        // stopAll() cancels an in-flight custom-route direct one-shot.
+        writeFileSync(join(routeHome, 'config.toml'), [
+          'model_provider = "cliproxy"',
+          '[model_providers.cliproxy]',
+          'name = "CLIProxy"',
+          `base_url = "${baseUrl}"`,
+          'wire_api = "responses"',
+          `experimental_bearer_token = "${token}"`
+        ].join('\n'))
+        let seenSignal: AbortSignal | undefined
+        const stalled = new CodexProviderService(home, questions, {
+          launch: server.launch,
+          responsesStream: vi.fn((_model: unknown, _context: unknown, options: { signal: AbortSignal }) => {
+            seenSignal = options.signal
+            return createAssistantMessageEventStream()
+          }) as unknown as CodexResponsesStream,
+          fetch: vi.fn(async () => new Response(JSON.stringify({ data: [] }), { status: 200 })) as unknown as typeof fetch
+        }, {
+          dir: join(home, 'providers', 'codex-route'),
+          env: () => ({ CODEX_HOME: routeHome }),
+          launch: () => ({ binaryPath: binary }),
+          signedOut: () => signedOut,
+          modelRoute: () => route
+        })
+        services.push(stalled)
+        const pending = send(stalled, { model: 'gpt-6.2-sol', task: 'title', system: 's', prompt: 'p' }).then(() => undefined, (error) => error)
+        await vi.waitFor(() => expect(seenSignal).toBeDefined())
+        await stalled.stopAll('The model provider changed.')
+        expect(await pending).toBeInstanceOf(Error)
+        expect(seenSignal!.aborted).toBe(true)
+        } finally {
+          rmSync(routeHome, { recursive: true, force: true })
+        }
+      })
+
       it("runs the model Codex lists for `default`, with that model's own effort, and refuses an unlisted one", async () => {
         const direct = directStream()
         const service = withStream(authServer({ authMethod: 'chatgpt', authToken: TOKEN }), direct.send)
-        await service.oneShot({ model: 'default', system: 's', prompt: 'p', onActivity: () => {} }, new AbortController().signal)
+        await send(service, { model: 'default', system: 's', prompt: 'p', onActivity: () => {} }, new AbortController().signal)
         expect(direct.requests[0].model.id).toBe('gpt-x')
         expect(direct.requests[0].options.reasoningEffort).toBe('low')
-        await expect(service.oneShot({ model: 'gpt-missing', system: 's', prompt: 'p', onActivity: () => {} }, new AbortController().signal)).rejects.toMatchObject({ code: 'model_unavailable' })
+        await expect(send(service, { model: 'gpt-missing', system: 's', prompt: 'p', onActivity: () => {} }, new AbortController().signal)).rejects.toMatchObject({ code: 'model_unavailable' })
         expect(direct.requests).toHaveLength(1)
       })
 
@@ -1325,7 +1740,7 @@ describe('CodexProviderService options (managed Codex)', () => {
         const direct = directStream((_stream, signal) => { seen = signal })
         const service = withStream(authServer({ authMethod: 'chatgpt', authToken: TOKEN }), direct.send)
         const stop = new AbortController()
-        const run = service.oneShot({ model: 'gpt-v2', system: 's', prompt: 'p', onActivity: () => {} }, stop.signal)
+        const run = send(service, { model: 'gpt-v2', system: 's', prompt: 'p', onActivity: () => {} }, stop.signal)
         await vi.waitFor(() => expect(seen).toBeDefined())
         stop.abort(new Error('Stopped'))
         await expect(run).rejects.toThrow()
@@ -1339,16 +1754,58 @@ describe('CodexProviderService options (managed Codex)', () => {
           stream.end(message)
         })
         const service = withStream(authServer({ authMethod: 'chatgpt', authToken: TOKEN }), direct.send)
-        await expect(service.oneShot({ model: 'gpt-v2', system: 's', prompt: 'p', onActivity: () => {} }, new AbortController().signal)).rejects.toMatchObject({ code: 'provider_usage_limit' })
+        await expect(send(service, { model: 'gpt-v2', system: 's', prompt: 'p', onActivity: () => {} }, new AbortController().signal)).rejects.toMatchObject({ code: 'provider_usage_limit' })
       })
 
-      it('is not used by a managed entry on its own provider, which keeps the app-server rule and its marks', async () => {
+      it('reads the sign-in as last checked: a check that is due is neither waited for nor started', async () => {
+        const ask = (service: CodexProviderService) => service.oneShotTransport({ model: 'gpt-v2' })
+          .send({ model: 'gpt-v2', system: 's', prompt: 'p' }, { activity: () => {}, text: () => {}, tool: () => {}, launching: () => {}, sending: () => {} }, new AbortController().signal)
+        const direct = directStream()
+        const service = withStream(authServer({ authMethod: 'chatgpt', authToken: TOKEN }), direct.send)
+        await service.status()
+        const status = vi.spyOn(service, 'status')
+        vi.spyOn(service as unknown as { checkDue(): boolean }, 'checkDue').mockReturnValue(true)
+        await expect(ask(service)).resolves.toBe('Login redirect fix')
+        expect(status).not.toHaveBeenCalled()
+        // Never checked: refused as signed out at once, with no check.
+        const unchecked = withStream(authServer({ authMethod: 'chatgpt', authToken: TOKEN }), directStream().send)
+        const never = vi.spyOn(unchecked, 'status')
+        await expect(ask(unchecked)).rejects.toMatchObject({ code: 'signed_out' })
+        expect(never).not.toHaveBeenCalled()
+      })
+
+      it.each([429, 503])('a model answered %i at the backend is asked once: no WebSocket, no retry, no second request', async (status) => {
+        // pi-ai's own Codex transport, unchanged, against a loopback backend that refuses every request.
+        const contacts: string[] = []
+        const backend = createServer((request, response) => {
+          contacts.push(`${request.method} ${request.url}`)
+          request.resume()
+          response.writeHead(status, { 'content-type': 'application/json' })
+          response.end(JSON.stringify({ error: { message: 'busy' } }))
+        })
+        backend.on('upgrade', (request, socket) => { contacts.push(`UPGRADE ${request.url}`); socket.destroy() })
+        await new Promise<void>((resolve) => backend.listen(0, '127.0.0.1', resolve))
+        try {
+          const claim = Buffer.from(JSON.stringify({ 'https://api.openai.com/auth': { chatgpt_account_id: 'acct' } })).toString('base64url')
+          const server = authServer({ authMethod: 'chatgpt', authToken: `e30.${claim}.sig` })
+          mkdirSync(join(home, 'providers', 'codex'), { recursive: true })
+          writeFileSync(join(home, 'providers', 'codex', 'settings.json'), JSON.stringify({ binaryPath: binary }))
+          const service = new CodexProviderService(home, questions, { launch: server.launch, directBaseUrl: `http://127.0.0.1:${(backend.address() as { port: number }).port}` }, { launch: () => ({ binaryPath: binary }), signedOut: () => signedOut })
+          services.push(service)
+          await expect(send(service, { model: 'gpt-x', system: 'You name chats.', prompt: 'fix the login bug' })).rejects.toThrow()
+          expect(contacts).toEqual(['POST /codex/responses'])
+        } finally {
+          backend.close()
+        }
+      })
+
+      it('is not used by a managed entry on its own provider, which keeps the app-server route and its marks', async () => {
         const server = authServer({ authMethod: 'chatgpt', authToken: TOKEN })
         const direct = directStream()
         const service = managed(server as never, { models: { list: async () => [{ id: 'gpt-v2', label: 'GPT V2', oneShot: false }] } }, { directStream: direct.send })
         await service.refreshModels()
         expect(service.models()).toEqual([{ id: 'gpt-v2', label: 'GPT V2', oneShot: false }])
-        await expect(service.oneShot({ model: 'gpt-v2', system: 's', prompt: 'p', onActivity: () => {} }, new AbortController().signal)).rejects.toMatchObject({ code: 'unsupported' })
+        await expect(send(service, { model: 'gpt-v2', system: 's', prompt: 'p', onActivity: () => {} }, new AbortController().signal)).rejects.toMatchObject({ code: 'unsupported' })
         expect(server.requests('getAuthStatus')).toEqual([])
         expect(direct.requests).toEqual([])
       })
@@ -1357,30 +1814,34 @@ describe('CodexProviderService options (managed Codex)', () => {
         ['an API-key sign-in', { authMethod: 'apikey', authToken: 'sk-test' }],
         ['no token', { authMethod: 'chatgpt', authToken: null }],
         ['a Codex that does not report one', {}]
-      ])('keeps the app-server rule with %s', async (_case, auth) => {
+      ])('is not sent, nor sent another way, with %s: the request fails as signed out', async (_case, auth) => {
+        const server = authServer(auth)
         const direct = directStream()
-        const service = withStream(authServer(auth), direct.send)
-        await expect(service.oneShot({ model: 'gpt-v2', system: 's', prompt: 'p', onActivity: () => {} }, new AbortController().signal))
-          .rejects.toMatchObject({ code: 'unsupported', message: expect.stringContaining('GPT-V2 can start subagents') })
+        const service = withStream(server, direct.send)
+        await expect(send(service, { model: 'gpt-v2', system: 's', prompt: 'p', onActivity: () => {} }, new AbortController().signal))
+          .rejects.toMatchObject({ code: 'signed_out' })
         expect(direct.requests).toEqual([])
+        expect(server.requests('thread/start')).toEqual([])
       })
     })
 
-    it('ends as refused and interrupts the turn when Codex starts any tool', async () => {
+    it('reports any tool Codex starts to the runner, which ends the request; the turn is interrupted', async () => {
       for (const type of ['commandExecution', 'fileChange', 'mcpToolCall', 'webSearch', 'collabAgentToolCall', 'dynamicToolCall']) {
         const server = oneShotServer([{ method: 'item/started', params: { item: { type, id: 'tool-1' } } }], null)
-        await expect(once(create(server))).rejects.toMatchObject({ code: 'policy_unenforceable', message: expect.stringContaining(type) })
+        const tools: string[] = []
+        await expect(once(onProvider(server), undefined, undefined, tools)).rejects.toMatchObject({ code: 'one_shot_tool_refused' })
+        expect(tools).toEqual([type])
         expect(server.requests('turn/interrupt').map((message) => message.params)).toEqual([{ threadId: 'thr-once', turnId: 'turn-1' }])
         expect(server.requests('thread/unsubscribe')).toHaveLength(1)
       }
     })
 
     it('reports a failed turn, and a stop interrupts the turn and lets the thread go', async () => {
-      const failed = create(oneShotServer([], { status: 'failed', error: { message: 'model not available' } }))
+      const failed = onProvider(oneShotServer([], { status: 'failed', error: { message: 'model not available' } }))
       await expect(once(failed)).rejects.toThrow('model not available')
 
       const server = oneShotServer([{ method: 'turn/started', params: { turn: { id: 'turn-1', status: 'inProgress', error: null } } }], null)
-      const service = create(server)
+      const service = onProvider(server)
       const stop = new AbortController()
       // Stopped once the turn runs (its first event), with no end coming.
       let events = 0
@@ -1393,10 +1854,9 @@ describe('CodexProviderService options (managed Codex)', () => {
       let mode: 'answer' | 'fail' | 'hold' = 'answer'
       const server = scriptedServer((message) => {
         const method = message.method!
-        if (method === 'getAuthStatus') return { result: { authMethod: 'chatgpt', authToken: null } }
         if (method === 'model/list') return { result: { data: LISTED, nextCursor: null } }
         if (method === 'config/read') return { result: { config: { mcp_servers: {} }, layers: [] } }
-        if (method === 'thread/start') return { result: { thread: { id: 'thr-once' }, model: 'gpt-x', modelProvider: 'openai', cwd: home } }
+        if (method === 'thread/start') return { result: { thread: { id: 'thr-once' }, model: 'gpt-x', modelProvider: CUSTOM, cwd: home } }
         if (method === 'turn/start') {
           const write = (name: string, params: unknown) => server.processes.at(-1)!.stdout.write(JSON.stringify({ method: name, params }) + '\n')
           setImmediate(() => {
@@ -1408,7 +1868,7 @@ describe('CodexProviderService options (managed Codex)', () => {
         }
         return { result: {} }
       })
-      const service = create(server, {}, {
+      const service = onProvider(server, {}, {
         account: { read: async () => ({ kind: 'signed_in', planType: 'plus', email: null, subject: 'chatgpt:account' }) }
       })
       await service.status()
@@ -1617,12 +2077,39 @@ describe('CodexProviderService options (managed Codex)', () => {
   it('a failed turn throws CodexTurnFailure with the error kind and HTTP status', async () => {
     const server = turnServer({
       provider: () => MANAGED,
-      turn: () => ({ status: 'failed', error: { message: 'usage limit', additionalDetails: null, codexErrorInfo: { responseStreamFailed: { httpStatusCode: 429 } } } })
+      turn: () => ({ status: 'failed', error: { message: 'too many requests', additionalDetails: null, codexErrorInfo: { responseStreamFailed: { httpStatusCode: 429 } } } })
     })
     const service = managed(server)
     const failure = await chat(service).catch((error: unknown) => error)
     expect(failure).toBeInstanceOf(CodexTurnFailure)
-    expect(failure).toMatchObject({ message: 'usage limit', httpStatus: 429, codexErrorInfo: { responseStreamFailed: { httpStatusCode: 429 } } })
+    expect(failure).toMatchObject({ message: 'too many requests', httpStatus: 429, codexErrorInfo: { responseStreamFailed: { httpStatusCode: 429 } } })
+  })
+
+  it('a turn that failed mid-way (#1999) keeps its Codex thread for a turn that continues it, and only for that', async () => {
+    // Recorded shape from Codex 0.162.1: `/v1/responses` answered 400 with a bare "Bad Request" envelope.
+    const envelope = JSON.stringify({ error: { message: 'Bad Request', type: null, code: null, param: null }, status: 400 }, null, 2)
+    const turns: Array<'failed' | 'completed'> = ['failed', 'completed', 'failed', 'completed']
+    const server = turnServer({
+      provider: () => MANAGED,
+      turn: () => turns.shift() === 'failed' ? { status: 'failed', error: { message: envelope, additionalDetails: null, codexErrorInfo: 'other' } } : { status: 'completed' }
+    })
+    const service = managed(server)
+    const threadOf = (message: { params?: unknown }) => (message.params as { threadId: string }).threadId
+
+    await expect(chat(service, { history: 'H1' })).rejects.toBeInstanceOf(CodexTurnFailure)
+    expect(service.failedThreadKept('t')).toBe(true)
+    // The continuation: the adapter fingerprints the history the turn carries now, and the same Codex thread goes on.
+    service.commitInterrupted('t', 'H1 + request')
+    await chat(service, { history: 'H1 + request', prompt: 'continue' })
+    expect(server.requests('thread/start')).toHaveLength(1)
+    expect(server.requests('turn/start').map(threadOf)).toEqual(['thr-1', 'thr-1'])
+    service.commitConversation('t', 'H2')
+
+    // Control: a failed turn nobody continues leaves the thread's next turn on a fresh Codex thread, as before.
+    await expect(chat(service, { history: 'H2' })).rejects.toBeInstanceOf(CodexTurnFailure)
+    await chat(service, { history: 'H2 + request' })
+    expect(server.requests('thread/start')).toHaveLength(2)
+    expect(server.requests('turn/start').map(threadOf).at(-1)).toBe('thr-2')
   })
 
   it('a models source replaces model/list and no fallback model is listed before it', async () => {
@@ -1751,36 +2238,41 @@ describe('CodexProviderService options (managed Codex)', () => {
       expect(server.launches).toHaveLength(2)
     })
 
-    it('reserves the last loaded-thread slot once across parallel sign-in checks while a turn is active', async () => {
+    it('a Send at the cap starts at once, unloading idle threads in parallel while Codex is slow to let them go', async () => {
       const account = { kind: 'signed_in' as const, planType: 'plus', email: null, subject: 'chatgpt:account' }
       const reads: Array<(result: typeof account) => void> = []
       let holdReads = false
       let holdTurn = false
-      const server = turnServer({ provider: () => MANAGED, turn: () => holdTurn ? null : { status: 'completed' } })
+      // Codex neither answers an unsubscribe nor closes a thread during this test (it waits out an idle grace, a minute by default).
+      const server = turnServer({ provider: () => MANAGED, turn: () => holdTurn ? null : { status: 'completed' }, unsubscribe: () => undefined })
       const service = managed(server, { account: { read: async () => holdReads ? new Promise((resolve) => reads.push(resolve)) : account } })
       const lifetime = new AbortController()
       const start = (threadId: string) => chat(service, { threadId, signal: lifetime.signal })
       const pending: Array<Promise<unknown>> = []
+      const unloaded = () => server.requests('thread/unsubscribe').map((message) => (message.params as { threadId: string }).threadId)
       try {
-        for (let index = 0; index < CODEX_MAX_LOADED_THREADS - 2; index++) await start('idle' + index)
+        for (let index = 0; index < CODEX_MAX_LOADED_THREADS - 1; index++) await start('idle' + index)
         holdTurn = true
         pending.push(start('active'))
-        await vi.waitFor(() => expect(server.requests('turn/start')).toHaveLength(CODEX_MAX_LOADED_THREADS - 1))
-
+        await vi.waitFor(() => expect(server.requests('turn/start')).toHaveLength(CODEX_MAX_LOADED_THREADS))
+        const active = (server.requests('turn/start').at(-1)!.params as { threadId: string }).threadId
         holdTurn = false
+
+        // At the cap, the next Send runs to the end while its unsubscribe is still unanswered.
+        await start('next')
+        expect(unloaded()).toEqual(['thr-1'])
+
+        // Two Sends admitted together each free one more idle thread: the unloads are in flight side by side.
         holdReads = true
-        pending.push(start('parallel-a'), start('parallel-b'))
+        const both = [start('parallel-a'), start('parallel-b')]
+        pending.push(...both)
         await vi.waitFor(() => expect(reads).toHaveLength(2))
         holdReads = false
         for (const reply of reads) reply(account)
-        await vi.waitFor(() => expect(server.requests('thread/unsubscribe')).toHaveLength(1))
-        expect(server.requests('thread/start')).toHaveLength(CODEX_MAX_LOADED_THREADS)
-        expect(server.launches).toHaveLength(1)
-
-        const victim = (server.requests('thread/unsubscribe')[0]!.params as { threadId: string }).threadId
-        server.processes[0]!.stdout.write(JSON.stringify({ method: 'thread/closed', params: { threadId: victim } }) + '\n')
-        await Promise.all(pending.slice(1))
-        expect(server.requests('thread/start')).toHaveLength(CODEX_MAX_LOADED_THREADS + 1)
+        await Promise.all(both)
+        expect(server.requests('thread/start')).toHaveLength(CODEX_MAX_LOADED_THREADS + 3)
+        expect(unloaded()).toEqual(['thr-1', 'thr-2', 'thr-3'])
+        expect(unloaded()).not.toContain(active)
         expect(server.launches).toHaveLength(1)
       } finally {
         lifetime.abort()
@@ -1832,69 +2324,56 @@ describe('CodexProviderService options (managed Codex)', () => {
       }
     )
 
-    it('admits a queued ninth Send after a stopped turn finishes settling', async () => {
+    it('with every loaded thread busy, a ninth Send loads over the cap at once; the next Send after they end unloads the surplus together', async () => {
       let holdTurn = true
       const server = turnServer({ provider: () => MANAGED, turn: () => holdTurn ? null : { status: 'completed' } })
-      let reads = 0
-      const service = managed(server, { account: { read: async () => {
-        reads += 1
-        return { kind: 'signed_in', planType: 'plus', email: null, subject: 'chatgpt:account' }
-      } } })
+      const service = managed(server)
       const lifetime = new AbortController()
-      const stop = new AbortController()
       const pending: Array<Promise<unknown>> = []
-      const start = (threadId: string, signal = lifetime.signal) => {
-        const turn = chat(service, { threadId, signal })
+      const start = (threadId: string) => {
+        const turn = chat(service, { threadId, signal: lifetime.signal })
         void turn.catch(() => undefined)
         pending.push(turn)
         return turn
       }
+      const unloaded = () => server.requests('thread/unsubscribe').map((message) => (message.params as { threadId: string }).threadId)
       try {
-        const stopped = start('stopped', stop.signal)
-        await vi.waitFor(() => expect(server.requests('turn/start')).toHaveLength(1))
-        const victim = (server.requests('turn/start')[0]!.params as { threadId: string }).threadId
-        for (let index = 1; index < CODEX_MAX_LOADED_THREADS; index++) start('active-' + index)
+        for (let index = 0; index < CODEX_MAX_LOADED_THREADS; index++) start('busy-' + index)
         await vi.waitFor(() => expect(server.requests('turn/start')).toHaveLength(CODEX_MAX_LOADED_THREADS))
-
-        const readsBefore = reads
-        const queued = start('ninth')
-        await vi.waitFor(() => expect(reads).toBeGreaterThan(readsBefore))
-        expect(server.requests('thread/start')).toHaveLength(CODEX_MAX_LOADED_THREADS)
-
-        stop.abort(new Error('Stopped'))
-        await expect(stopped).rejects.toThrow('Stopped')
-        expect(server.requests('turn/interrupt').map((message) => message.params)).toContainEqual({ threadId: victim, turnId: 'turn-1' })
-        expect(server.requests('thread/unsubscribe')).toHaveLength(0)
+        start('ninth')
+        await vi.waitFor(() => expect(server.requests('turn/start')).toHaveLength(CODEX_MAX_LOADED_THREADS + 1))
+        expect(unloaded()).toEqual([])
 
         const notify = (method: string, params: unknown) => server.processes[0]!.stdout.write(JSON.stringify({ method, params }) + '\n')
-        notify('turn/completed', { threadId: victim, turn: { id: 'turn-1', status: 'interrupted', error: null } })
-        await vi.waitFor(() => expect(server.requests('thread/unsubscribe').map((message) => message.params)).toEqual([{ threadId: victim }]))
+        for (const message of server.requests('turn/start'))
+          notify('turn/completed', { threadId: (message.params as { threadId: string }).threadId, turn: { id: 'turn-1', status: 'completed', error: null } })
+        await Promise.all(pending)
         holdTurn = false
-        notify('thread/closed', { threadId: victim })
-
-        expect((await queued).codexThreadId).not.toBe(victim)
-        expect(server.requests('turn/start')).toHaveLength(CODEX_MAX_LOADED_THREADS + 1)
+        await start('tenth')
+        expect(unloaded()).toEqual(['thr-1', 'thr-2'])
         expect(server.launches).toHaveLength(1)
       } finally {
-        stop.abort()
         lifetime.abort()
         await service.stop()
         await Promise.allSettled(pending)
       }
     })
 
-    it('recycles when unsubscribe acknowledges without confirming unload', async () => {
-      const server = turnServer({ provider: () => MANAGED })
+    it('keeps the process when Codex acknowledges an unsubscribe without closing the thread yet', async () => {
+      const server = turnServer({ provider: () => MANAGED, unsubscribe: () => ({ result: { status: 'unsubscribed' } }) })
       const service = managed(server)
+      const unloaded = () => server.requests('thread/unsubscribe').map((message) => (message.params as { threadId: string }).threadId)
       // Reuse t0 just before the ninth turn, so thr-2 is the least recently used.
       for (let index = 0; index < CODEX_MAX_LOADED_THREADS; index++) await chat(service, { threadId: 't' + index })
       service.commitConversation('t0', 'h')
       await chat(service, { threadId: 't0', history: 'h' })
       await chat(service, { threadId: 'overflow' })
-      expect(server.requests('thread/unsubscribe').map((request) => request.params)).toContainEqual({ threadId: 'thr-2' })
-      expect(server.processes[0].signalCode).toBe('SIGTERM')
+      expect(unloaded()).toEqual(['thr-2'])
+      expect(server.processes[0].signalCode).toBeNull()
+      // The thread still closing no longer counts: the next one unloads the next least recently used.
       await chat(service, { threadId: 'later' })
-      expect(server.launches).toHaveLength(2)
+      expect(unloaded()).toEqual(['thr-2', 'thr-3'])
+      expect(server.launches).toHaveLength(1)
     })
 
     it('one process serves turns on different threads for the whole idle window, and closes once it has passed', async () => {
@@ -1910,6 +2389,41 @@ describe('CodexProviderService options (managed Codex)', () => {
       expect(server.processes[0].signalCode).toBeNull()
       await vi.advanceTimersByTimeAsync(CODEX_IDLE_CLOSE_MS + 1)
       expect(server.processes[0].signalCode).toBe('SIGTERM')
+    })
+
+    it('unloads a completed delegated child thread via thread/unsubscribe after its grace while keeping the shared server warm and saved history resumable', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+      const server = turnServer({ provider: () => MANAGED })
+      const service = managed(server, undefined, { idleCloseMs: 15 * 60_000, delegateUnloadMs: 2 * 60_000 })
+      await chat(service, { threadId: 'parent' })
+      service.commitConversation('parent', 'hp')
+      const child = await chat(service, { threadId: 'child', child: { readOnly: false } })
+      service.commitConversation('child', 'hc')
+      expect(server.requests('thread/unsubscribe')).toHaveLength(0)
+
+      // After the delegate grace, only the child thread unloads; the shared app-server stays alive for the parent.
+      await vi.advanceTimersByTimeAsync(2 * 60_000 + 1)
+      expect(server.requests('thread/unsubscribe').map((request) => request.params)).toEqual([{ threadId: child.codexThreadId }])
+      expect(server.processes[0].signalCode).toBeNull()
+
+      // A follow-up on the unloaded child resumes the saved Codex thread cleanly on the same warm server.
+      server.processes[0]!.stdout.write(JSON.stringify({ method: 'thread/closed', params: { threadId: child.codexThreadId } }) + '\n')
+      await Promise.resolve()
+      await chat(service, { threadId: 'child', child: { readOnly: false }, history: 'hc' })
+      expect(server.launches).toHaveLength(1)
+      expect(server.requests('thread/resume').map((request) => request.params)).toContainEqual(expect.objectContaining({ threadId: child.codexThreadId }))
+    })
+
+    it('evicts an idle delegated thread before an older interactive thread at the loaded-thread cap', async () => {
+      const server = turnServer({ provider: () => MANAGED })
+      const service = managed(server, undefined, { delegateUnloadMs: 60 * 60_000 })
+      // t0 is interactive (oldest); t1 is delegated; t2..t7 are interactive.
+      await chat(service, { threadId: 't0' })
+      const child = await chat(service, { threadId: 't1', child: { readOnly: false } })
+      for (let index = 2; index < CODEX_MAX_LOADED_THREADS; index++) await chat(service, { threadId: 't' + index })
+      // Admitting one more thread evicts the delegated thread first, not the older interactive t0.
+      await chat(service, { threadId: 'overflow' })
+      expect(server.requests('thread/unsubscribe').map((request) => request.params)[0]).toEqual({ threadId: child.codexThreadId })
     })
   })
 })
@@ -1997,6 +2511,28 @@ describe('a usage limit on a Codex turn', () => {
     const server = failingServer({ error: limitError(undefined, "You've hit your usage limit. Try again at 2:01 PM."), rateLimits: { result: { rateLimits: exhausted(inHours(1)) } } })
     const error = await chat(create(server)).catch((caught: unknown) => caught)
     expect(error).toMatchObject({ code: 'provider_usage_limit', details: { estimated: false } })
+  })
+
+  it('a plan limit Codex reports as a dropped stream is a usage limit', async () => {
+    const reset = inHours(2)
+    const server = failingServer({ error: limitError({ responseStreamDisconnected: { httpStatusCode: null } }, "stream disconnected before completion: You've hit your usage limit."), rateLimits: { result: { rateLimits: exhausted(reset) } } })
+    const error = await chat(create(server)).catch((caught: unknown) => caught)
+    expect(error).toMatchObject({ code: 'provider_usage_limit', details: { provider: 'codex', limitKind: 'five_hour', estimated: false, resetsAt: new Date(reset * 1000).toISOString() } })
+  })
+
+  // OpenAI's app limit (the share of the plan ChatGPT gives Mousse) as Codex 0.162 sent it, and with the code passed on.
+  const SHARING = 'stream disconnected before completion: The ChatGPT user has reached their Subscription Sharing usage limit. Ask the user to try again after their usage limit resets or use an API key instead.'
+  it.each([
+    ['as a dropped stream', limitError({ responseStreamDisconnected: { httpStatusCode: null } }, SHARING)],
+    ['with no kind of its own', limitError('other', SHARING)],
+    ['classified as a usage limit', limitError('usageLimitExceeded', SHARING)],
+    ['as a 429 with the code in its details', { ...limitError({ responseTooManyFailedAttempts: { httpStatusCode: 429 } }, 'exceeded retry limit, last status: 429 Too Many Requests'), additionalDetails: JSON.stringify({ error: { code: 'subscription_sharing_usage_limit_exceeded' } }) }]
+  ])("an app limit %s is not a plan limit: no plan reset is read, and Mousse's own line replaces OpenAI's", async (_name, error) => {
+    const server = failingServer({ error, rateLimits: { result: { rateLimits: exhausted(inHours(2)) } } })
+    const failure = await chat(create(server)).catch((caught: unknown) => caught)
+    expect(failure).toMatchObject({ code: 'provider_app_limit', details: { provider: 'codex' }, errorInfo: { retryable: false } })
+    expect((failure as Error).message).toBe('Codex limit for Mousse reached. Your plan may still have usage.')
+    expect(server.methods()).not.toContain('account/rateLimits/read')
   })
 
   it('a structured kind that is not a limit is believed over the message', async () => {
@@ -2180,5 +2716,303 @@ describe('plan usage limits for the usage page', () => {
     expect(again.reportedRateLimits(subject)).toMatchObject({ snapshot: limits(40), at: expect.any(Number) })
     expect(again.reportedRateLimits('chatgpt:other@example.com')).toBeUndefined()
     expect(again.reportedRateLimits(undefined)).toBeUndefined()
+  })
+})
+
+describe('Codex retry surfacing, fail-fast on cooldowns, and long Retry-After bounds', () => {
+  it.each([
+    [
+      '429 Retry-After wait (recorded from codex-cli 0.172.0)',
+      { message: 'Reconnecting... 1/5', codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: 429 } }, additionalDetails: 'exceeded retry limit, last status: 429 Too Many Requests' },
+      { attempt: 1, status: 429, detail: { maxAttempts: 5, cause: 'rate limited' } }
+    ],
+    [
+      '503 auth_unavailable from local proxy (recorded from codex-cli 0.172.0)',
+      { message: 'Reconnecting... 1/5', codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: 503 } }, additionalDetails: 'unexpected status 503 Service Unavailable: no auth available, url: http://127.0.0.1:8317/v1/responses' },
+      { attempt: 1, status: 503, detail: { maxAttempts: 5, cause: 'no auth available (503)' } }
+    ],
+    [
+      'SSE turn_rate_limit_exceeded capacity refusal (recorded from codex-cli 0.172.0)',
+      { message: 'Reconnecting... 2/5', codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: null } }, additionalDetails: 'stream disconnected before completion: Codex is at capacity, please try again later' },
+      { attempt: 2, detail: { maxAttempts: 5, cause: 'at capacity' } }
+    ],
+    [
+      'bare Reconnecting with no status or count',
+      { message: 'Reconnecting', codexErrorInfo: null },
+      { attempt: 3, detail: { cause: 'connection error' } }
+    ]
+  ])('parses retry detail: %s', (_label, error, expected) => {
+    expect(codexRetryDetail(error, 3)).toEqual(expected)
+  })
+
+  it('disables silent inner HTTP retries (request_max_retries=0) on custom and managed provider configs', () => {
+    const helper = { command: 'node', args: ['helper.js'] }
+    expect(customProviderArgs({ name: 'Proxy', baseUrl: 'http://127.0.0.1:8317/v1' }, helper).join(' ')).toContain('request_max_retries=0')
+    expect(managedCodexConfigArgs(helper).join(' ')).toContain('request_max_retries=0')
+  })
+
+  function retryServer(options: {
+    onTurnStart: (out: PassThrough) => void
+    rateLimits?: Reply
+    interruptCompletes?: boolean
+  }) {
+    const server = scriptedServer((message) => {
+      switch (message.method) {
+        case 'account/read':
+          return chatgpt
+        case 'config/read':
+          return { result: { config: { mcp_servers: {} }, layers: [] } }
+        case 'thread/start':
+        case 'thread/resume':
+          return { result: { thread: { id: 'thr-1' }, model: 'gpt-x', modelProvider: CODEX_MODEL_PROVIDER, cwd: home } }
+        case 'turn/start':
+          setImmediate(() => options.onTurnStart(server.processes.at(-1)!.stdout))
+          return { result: { turn: { id: 'turn-1', status: 'inProgress', error: null } } }
+        case 'turn/interrupt':
+          if (options.interruptCompletes !== false) {
+            setImmediate(() => {
+              server.processes.at(-1)!.stdout.write(JSON.stringify({
+                method: 'turn/completed',
+                params: { threadId: 'thr-1', turn: { id: 'turn-1', status: 'interrupted', error: null } }
+              }) + '\n')
+            })
+          }
+          return { result: {} }
+        case 'account/rateLimits/read':
+          return options.rateLimits ?? { error: { code: -32601, message: 'method not found' } }
+        default:
+          return { result: {} }
+      }
+    })
+    return server
+  }
+
+  it('fails fast on 503 auth_unavailable during willRetry without waiting out Codex retries', async () => {
+    const server = retryServer({
+      onTurnStart: (out) => {
+        out.write(JSON.stringify({
+          method: 'error',
+          params: {
+            threadId: 'thr-1',
+            turnId: 'turn-1',
+            willRetry: true,
+            error: {
+              message: 'Reconnecting... 1/5',
+              codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: 503 } },
+              additionalDetails: 'unexpected status 503 Service Unavailable: no auth available, url: http://127.0.0.1:8317/v1/responses'
+            }
+          }
+        }) + '\n')
+      }
+    })
+    const retries: Array<{ attempt: number; detail?: CodexRetryDetail }> = []
+    const service = create(server)
+    const err = await service.chat({
+      threadId: 't',
+      cwd: home,
+      model: 'gpt-x',
+      prompt: 'hi',
+      onText: () => {},
+      onRetry: (attempt, detail) => retries.push({ attempt, detail })
+    }).catch((caught: unknown) => caught)
+    expect(err).toBeInstanceOf(CodexTurnFailure)
+    expect((err as CodexTurnFailure).message).toContain('no auth available')
+    expect((err as CodexTurnFailure).httpStatus).toBe(503)
+    expect(retries).toEqual([])
+    expect(server.methods()).toContain('turn/interrupt')
+  })
+
+  it('fails fast on SSE turn_rate_limit_exceeded capacity refusal without treating it as a 5-hour plan limit', async () => {
+    const server = retryServer({
+      onTurnStart: (out) => {
+        out.write(JSON.stringify({
+          method: 'error',
+          params: {
+            threadId: 'thr-1',
+            turnId: 'turn-1',
+            willRetry: true,
+            error: {
+              message: 'Reconnecting... 1/5',
+              codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: null } },
+              additionalDetails: 'stream disconnected before completion: Codex is at capacity, please try again later'
+            }
+          }
+        }) + '\n')
+      }
+    })
+    const service = create(server)
+    const err = await service.chat({ threadId: 't', cwd: home, model: 'gpt-x', prompt: 'hi', onText: () => {} }).catch((caught: unknown) => caught)
+    expect(err).toBeInstanceOf(CodexTurnFailure)
+    expect((err as CodexTurnFailure).message).toContain('Codex is at capacity, please try again later')
+    expect(server.methods()).toContain('turn/interrupt')
+    expect(server.methods()).not.toContain('account/rateLimits/read')
+  })
+
+  it('interrupts a silent 429 Retry-After sleep once retryRateLimitTimeoutMs elapses and fails cleanly when no plan window is exhausted', async () => {
+    const server = retryServer({
+      onTurnStart: (out) => {
+        out.write(JSON.stringify({
+          method: 'error',
+          params: {
+            threadId: 'thr-1',
+            turnId: 'turn-1',
+            willRetry: true,
+            error: {
+              message: 'Reconnecting... 1/5',
+              codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: 429 } },
+              additionalDetails: 'exceeded retry limit, last status: 429 Too Many Requests'
+            }
+          }
+        }) + '\n')
+      },
+      rateLimits: {
+        result: {
+          rateLimits: {
+            primary: { usedPercent: 12, windowDurationMins: 300, resetsAt: Math.floor(Date.now() / 1000) + 7200 },
+            secondary: { usedPercent: 5, windowDurationMins: 10_080, resetsAt: Math.floor(Date.now() / 1000) + 86400 }
+          }
+        }
+      }
+    })
+    const retries: Array<{ attempt: number; detail?: CodexRetryDetail }> = []
+    const service = new CodexProviderService(
+      home,
+      questions,
+      { launch: server.launch, retryRateLimitTimeoutMs: 60 },
+      { launch: () => ({ binaryPath: binary }), signedOut: () => signedOut }
+    )
+    services.push(service)
+    const err = await service.chat({
+      threadId: 't',
+      cwd: home,
+      model: 'gpt-x',
+      prompt: 'hi',
+      onText: () => {},
+      onRetry: (attempt, detail) => retries.push({ attempt, detail })
+    }).catch((caught: unknown) => caught)
+    expect(retries).toEqual([{ attempt: 1, detail: { maxAttempts: 5, cause: 'rate limited' } }])
+    expect(server.methods()).toContain('turn/interrupt')
+    expect(err).toMatchObject({
+      code: 'provider_rate_limited',
+      errorInfo: { category: 'unavailable', retryable: false },
+      details: { provider: 'codex', status: 429 }
+    })
+    expect((err as Error).message).toContain('429 ·')
+  })
+
+  it('pauses with the real plan reset when a timed-out 429 wait coincides with an exhausted ChatGPT plan window', async () => {
+    const resetAt = Math.floor(Date.now() / 1000) + 3600
+    const server = retryServer({
+      onTurnStart: (out) => {
+        out.write(JSON.stringify({
+          method: 'error',
+          params: {
+            threadId: 'thr-1',
+            turnId: 'turn-1',
+            willRetry: true,
+            error: {
+              message: 'Reconnecting... 1/5',
+              codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: 429 } },
+              additionalDetails: 'exceeded retry limit, last status: 429 Too Many Requests'
+            }
+          }
+        }) + '\n')
+      },
+      rateLimits: {
+        result: {
+          rateLimits: {
+            primary: { usedPercent: 100, windowDurationMins: 300, resetsAt: resetAt },
+            secondary: { usedPercent: 20, windowDurationMins: 10_080, resetsAt: resetAt + 86400 }
+          }
+        }
+      }
+    })
+    const service = new CodexProviderService(
+      home,
+      questions,
+      { launch: server.launch, retryRateLimitTimeoutMs: 60 },
+      { launch: () => ({ binaryPath: binary }), signedOut: () => signedOut }
+    )
+    services.push(service)
+    const err = await service.chat({ threadId: 't', cwd: home, model: 'gpt-x', prompt: 'hi', onText: () => {} }).catch((caught: unknown) => caught)
+    expect(err).toMatchObject({
+      code: 'provider_usage_limit',
+      details: { provider: 'codex', limitKind: 'five_hour', estimated: false, resetsAt: new Date(resetAt * 1000).toISOString() }
+    })
+  })
+
+  it('clears the retry wait timer when a transient 429 recovers before the timeout', async () => {
+    const server = retryServer({
+      onTurnStart: (out) => {
+        out.write(JSON.stringify({
+          method: 'error',
+          params: {
+            threadId: 'thr-1',
+            turnId: 'turn-1',
+            willRetry: true,
+            error: {
+              message: 'Reconnecting... 1/5',
+              codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: 429 } },
+              additionalDetails: 'exceeded retry limit, last status: 429 Too Many Requests'
+            }
+          }
+        }) + '\n')
+        setTimeout(() => {
+          out.write(JSON.stringify({ method: 'item/agentMessage/delta', params: { threadId: 'thr-1', turnId: 'turn-1', itemId: 'm1', delta: 'Recovered' } }) + '\n')
+          out.write(JSON.stringify({ method: 'turn/completed', params: { threadId: 'thr-1', turn: { id: 'turn-1', status: 'completed', error: null } } }) + '\n')
+        }, 25)
+      }
+    })
+    const service = new CodexProviderService(
+      home,
+      questions,
+      { launch: server.launch, retryRateLimitTimeoutMs: 250 },
+      { launch: () => ({ binaryPath: binary }), signedOut: () => signedOut }
+    )
+    services.push(service)
+    const result = await service.chat({ threadId: 't', cwd: home, model: 'gpt-x', prompt: 'hi', onText: () => {} })
+    expect(result.text).toBe('Recovered')
+    expect(server.methods()).not.toContain('turn/interrupt')
+  })
+
+  it('keeps the retry-abort fallback timer alive when another error arrives before turn/completed', async () => {
+    const server = retryServer({
+      interruptCompletes: false,
+      onTurnStart: (out) => {
+        out.write(JSON.stringify({
+          method: 'error',
+          params: {
+            threadId: 'thr-1',
+            turnId: 'turn-1',
+            willRetry: true,
+            error: {
+              message: 'Reconnecting... 1/5',
+              codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: 503 } },
+              additionalDetails: 'unexpected status 503 Service Unavailable: no auth available, url: http://127.0.0.1:8317/v1/responses'
+            }
+          }
+        }) + '\n')
+        // A second error arrives while turn/interrupt is in flight and turn/completed never arrives.
+        setTimeout(() => {
+          out.write(JSON.stringify({
+            method: 'error',
+            params: {
+              threadId: 'thr-1',
+              turnId: 'turn-1',
+              willRetry: true,
+              error: {
+                message: 'Reconnecting... 2/5',
+                codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: 503 } },
+                additionalDetails: 'unexpected status 503 Service Unavailable: no auth available, url: http://127.0.0.1:8317/v1/responses'
+              }
+            }
+          }) + '\n')
+        }, 50)
+      }
+    })
+    const service = create(server)
+    const err = await service.chat({ threadId: 't', cwd: home, model: 'gpt-x', prompt: 'hi', onText: () => {} }).catch((caught: unknown) => caught)
+    expect(err).toBeInstanceOf(CodexTurnFailure)
+    expect((err as CodexTurnFailure).message).toContain('no auth available')
   })
 })
