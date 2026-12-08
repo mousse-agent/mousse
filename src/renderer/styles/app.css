@@ -1255,9 +1255,13 @@ html[data-chat-width='full'] .chat {
   text-overflow: ellipsis;
 }
 
-/* With a detail after it, the title keeps its width and the detail is the part that is cut. */
+/*
+ * With a detail after it, the title keeps its width and the detail is the part that is cut. On a narrow line the title
+ * is cut too, leaving the detail a short stub, so neither ever runs under the notice's buttons.
+ */
 .composer-notice-title:has(+ .composer-notice-detail) {
   flex: none;
+  max-width: calc(100% - 8px - min(6em, 35%));
 }
 
 /* A notice with a shorter title switches to it when the line is narrow. */
