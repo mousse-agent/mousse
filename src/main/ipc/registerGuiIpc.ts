@@ -4176,7 +4176,10 @@ export function registerGuiIpc(
     saveHandedFileInPages((offset, length) =>
       guiMms.request<HandedFilePieceReply>('thread.handedFile', withThreadId({ messageId, fileId, offset, length }, threadId)),
     name, BrowserWindow.fromWebContents(event.sender), app.getPath('downloads'), shown,
-    typeof saveId === 'string' ? (saved, size) => { if (!event.sender.isDestroyed()) event.sender.send('threads:saveProgress', { saveId, saved, size }) } : undefined))
+    typeof saveId === 'string' ? (saved, size) => {
+      // Progress is only shown; a window that can't hear it never fails the save.
+      try { if (!event.sender.isDestroyed()) event.sender.send('threads:saveProgress', { saveId, saved, size }) } catch { /* ignored */ }
+    } : undefined))
   registerHandler(
     'fs:writeFile',
     async (
