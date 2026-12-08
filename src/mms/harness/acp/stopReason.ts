@@ -156,24 +156,25 @@ export function verificationRequiredError(label: string, provider: string | unde
 export function acpVerificationReply(reply: string, label: string, provider: string | undefined, nativeError?: () => string | undefined): AppError | undefined {
   const notice = VERIFICATION_NOTICE.exec(reply)
   if (!notice) return undefined
-  let record = ''
+  let refusal: { url?: string } | undefined
   try {
-    record = nativeError?.() ?? ''
+    refusal = googleValidationRefusal(nativeError?.() ?? '')
   } catch {
-    record = ''
+    refusal = undefined
   }
-  const refused = record.includes('VALIDATION_REQUIRED')
-  if (reply.slice(0, notice.index).trim() && !refused) return undefined
-  return verificationRequiredError(label, provider, refused ? googleVerifyUrl(record) : undefined)
+  if (reply.slice(0, notice.index).trim() && !refusal) return undefined
+  return verificationRequiredError(label, provider, refusal?.url)
 }
 
 /**
- * Google's verify link in an error agy recorded (403 `PERMISSION_DENIED`, an `ErrorInfo` with reason
- * `VALIDATION_REQUIRED` and `metadata.validation_url`): the HTTP body is JSON inside the text. Only an https link to
- * Google's account pages is kept; undefined for anything else.
+ * Google's refusal for verification in an error agy recorded: the HTTP body (JSON inside the text) is a 403 whose
+ * `error.details` has an `ErrorInfo` with reason `VALIDATION_REQUIRED`. `url` is its `metadata.validation_url` when that
+ * is an https link to Google's account pages. Undefined when the text holds no such refusal (the words alone, anywhere
+ * in the text, are not one).
  */
-export function googleVerifyUrl(text: string): string | undefined {
+export function googleValidationRefusal(text: string): { url?: string } | undefined {
   if (!text.includes('VALIDATION_REQUIRED')) return undefined
+  let found: { url?: string } | undefined
   for (const match of text.matchAll(/\{\s*"error"\s*:/g)) {
     const json = balancedObject(text, match.index)
     if (!json) continue
@@ -186,12 +187,20 @@ export function googleVerifyUrl(text: string): string | undefined {
     const details = (body as { error?: { details?: unknown } } | null)?.error?.details
     if (!Array.isArray(details)) continue
     for (const detail of details) {
-      if (!detail || typeof detail !== 'object' || (detail as { reason?: unknown }).reason !== 'VALIDATION_REQUIRED') continue
-      const url = googleAccountsUrl((detail as { metadata?: { validation_url?: unknown } }).metadata?.validation_url)
-      if (url) return url
+      if (!detail || typeof detail !== 'object') continue
+      const { reason, '@type': type, metadata } = detail as { reason?: unknown; '@type'?: unknown; metadata?: { validation_url?: unknown } }
+      if (reason !== 'VALIDATION_REQUIRED' || (type !== undefined && type !== 'type.googleapis.com/google.rpc.ErrorInfo')) continue
+      const url = googleAccountsUrl(metadata?.validation_url)
+      if (url) return { url }
+      found ??= {}
     }
   }
-  return undefined
+  return found
+}
+
+/** Google's verify link in an error agy recorded (`googleValidationRefusal`); undefined for anything else. */
+export function googleVerifyUrl(text: string): string | undefined {
+  return googleValidationRefusal(text)?.url
 }
 
 /** The JSON object that starts at `start` in `text`, by its balanced braces outside strings; undefined when it does not close. */
