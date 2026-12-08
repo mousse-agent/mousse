@@ -151,8 +151,9 @@ export function wrapElectronWebContents(contents: WebContents): GuestWebContents
       }
     },
     onNavigated(listener) {
-      const onNav = (_event: unknown, url: string) => listener(url)
-      const onInPage = (_event: unknown, url: string) => listener(url)
+      const onNav = (_event: unknown, url: string) => listener(url, false)
+      // Only the main frame's own hash or history change keeps its document; a subframe's leaves the page as it is.
+      const onInPage = (_event: unknown, url: string, isMainFrame?: boolean) => { if (isMainFrame !== false) listener(url, true) }
       contents.on('did-navigate', onNav)
       contents.on('did-navigate-in-page', onInPage)
       return () => {

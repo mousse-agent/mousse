@@ -23,9 +23,10 @@ import type { CdpCommandOptions, CdpTransport } from '../../../browser-worker/cd
 import { BrowserWorkerError, fail, isBrowserWorkerError } from '../../../browser-worker/errors'
 import { prepareActionableTarget, readControlValue, type ActionableTarget } from '../../../browser-worker/action/actionability'
 import { dispatchAction, waitForLoad } from '../../../browser-worker/action/dispatch'
-import { collectStructuredObservation, MAX_OBSERVATION_ELEMENTS } from '../../../browser-worker/observation/collect'
+import { collectStructuredObservation, MAX_OBSERVATION_ELEMENTS, type ObservationCandidate } from '../../../browser-worker/observation/collect'
+import { NO_PROGRESS_MESSAGE, RepeatedActionTracker, sameDocumentUrl, unknownEffectCode } from '../../../browser-worker/session/progress'
 import { captureViewportScreenshot } from '../../../browser-worker/observation/screenshot'
-import { BrowserReferenceStore, type ReferenceIdentity } from '../../../browser-worker/observation/ReferenceStore'
+import { BrowserReferenceStore, type ObservedNode, type ReferenceIdentity } from '../../../browser-worker/observation/ReferenceStore'
 import { boundText, nowIso, optionalBoolean, optionalString, requiredId, sanitizeUrl, sleep } from '../../../browser-worker/util'
 import type { AttachedControlState, AttachedUiTabId } from '../../../shared/browser/attached'
 import { ElectronDebuggerTransport, type DebuggerTransportOptions } from './debuggerTransport'
@@ -155,7 +156,15 @@ interface TabState {
   documentId: string
   loaderId: string
   frameId: string
+  /** The last full navigation that replaced the document, and which signal reported it first (`invalidateDocument`). */
+  lastNavigation?: { url: string; source: 'cdp' | 'guest'; at: number }
 }
+
+/** A full navigation reported by one signal is the same one the other reports within this time. */
+const NAVIGATION_DEDUPE_MS = 2_000
+
+/** The actions that load a page in the tab. */
+const NAVIGATING_ACTIONS: ReadonlySet<string> = new Set(['navigate', 'reload', 'back', 'forward'])
 
 /** One in-app tab the session knows: its guest, and the debugger attached to it once the session uses it. */
 interface SessionTab {
@@ -181,6 +190,21 @@ export interface AttachedStepOptions {
 }
 
 const ATTACHED_CDP_SESSION = ''
+
+/** `Page.navigate` answers a same-document navigation with its frame and no new loader. */
+function sameDocumentNavigation(sent: unknown): boolean {
+  return !!sent && typeof sent === 'object' && typeof (sent as { frameId?: unknown }).frameId === 'string' && !(sent as { loaderId?: unknown }).loaderId
+}
+
+type Bounds = { x: number; y: number; width: number; height: number }
+function boundsOverlap(a: Bounds, b: Bounds): boolean {
+  return a.x <= b.x + b.width && a.x + a.width >= b.x && a.y <= b.y + b.height && a.y + a.height >= b.y
+}
+/** Whether `outer` holds all of `inner` and more (half a pixel of rounding aside): a box around it, not on it. */
+function encloses(outer: Bounds, inner: Bounds): boolean {
+  return outer.x <= inner.x + 0.5 && outer.y <= inner.y + 0.5 && outer.x + outer.width >= inner.x + inner.width - 0.5
+    && outer.y + outer.height >= inner.y + inner.height - 0.5 && outer.width * outer.height > inner.width * inner.height + 1
+}
 
 export class AttachedPageSession {
   readonly id: string
@@ -212,8 +236,7 @@ export class AttachedPageSession {
     viewport: BrowserObservation['viewport']
     screenshot?: BrowserObservation['screenshot']
   }>()
-  private lastActionFingerprint = ''
-  private repeatedActionCount = 0
+  private readonly repeats = new RepeatedActionTracker()
   /** The turns that gave way to the person (`USER_CONFLICT_REPEAT_MESSAGE`). */
   private readonly conflicts: ConflictBreaker
   /** Aborted when the session closes or disconnects: a waiting step stops at once. */
@@ -474,29 +497,46 @@ export class AttachedPageSession {
     const includeScreenshot = optionalBoolean(params.includeScreenshot) === true
     const requestedMax = Math.min(MAX_OBSERVATION_ELEMENTS, Math.max(1,
       Math.floor(typeof params.maxElements === 'number' ? params.maxElements : MAX_OBSERVATION_ELEMENTS)))
+    // Narrowed to one element seen before: resolved first, as reading the page mints new refs.
+    const scopeRef = optionalString(params.ref, 160)
+    const scope = scopeRef ? this.resolveHeldRef(tab, scopeRef, params.observationId) : undefined
+    const scopeBox = scope ? await this.nodeViewportBounds(tab, scope) : undefined
+    const include = scope
+      ? (node: ObservationCandidate) => {
+        if (node.backendNodeId === scope.backendNodeId) return true
+        // What lies on it, not what it lies in: the page, and the boxes around it, are not part of it.
+        return !!scopeBox && !!node.bounds && boundsOverlap(node.bounds, scopeBox) && !encloses(node.bounds, scopeBox)
+      }
+      : undefined
     const collected = await collectStructuredObservation(this.requireCdp(tab), ATTACHED_CDP_SESSION, {
       visibleOnly: optionalBoolean(params.visibleOnly),
       continuation: optionalString(params.continuation, 64),
-      maxElements: requestedMax
+      maxElements: requestedMax,
+      ...(include ? { include } : {})
     })
     state.url = collected.url
     state.title = collected.title
-    state.documentId = collected.documentId
-    state.loaderId = collected.loaderId
-    state.frameId = collected.frameId
+    // Reading the page again is not a new document: its id (and the refs and pictures of it) stay until it changes.
+    if (!state.loaderId || state.loaderId !== collected.loaderId || state.frameId !== collected.frameId) {
+      state.documentId = collected.documentId
+      state.loaderId = collected.loaderId
+      state.frameId = collected.frameId
+    }
+    const documentId = state.documentId
     const observationId = 'obs_' + randomUUID()
     const identity: ReferenceIdentity = {
       profileId: this.profileId,
       sessionId: this.id,
       generation: this.generation,
       tabId: state.publicId,
-      documentId: collected.documentId,
+      documentId,
       observationId
     }
     const refs = this.refs.observe(identity, collected.nodes)
     const elements: BrowserElement[] = collected.elements.map((element, index) => ({ ...element, ref: refs[index] }))
     let screenshot: BrowserObservation['screenshot']
-    const warnings = [...collected.warnings]
+    const hasChildFrames = collected.warnings.includes('unsupported-oopif') || collected.warnings.includes('iframe-observation-limited')
+    const warnings = [...collected.warnings, ...(hasChildFrames ? ['oopif-unsupported'] : []), ...(scope && !scopeBox ? ['scope-not-laid-out'] : [])]
     if (includeScreenshot) {
       if (!this.artifacts) {
         warnings.push('screenshot-unavailable')
@@ -527,7 +567,7 @@ export class AttachedPageSession {
     this.observations.set(observationId, {
       tabId: state.publicId,
       generation: this.generation,
-      documentId: collected.documentId,
+      documentId,
       viewport: collected.viewport,
       ...(screenshot ? { screenshot } : {})
     })
@@ -537,7 +577,7 @@ export class AttachedPageSession {
       tabId: state.publicId,
       generation: this.generation,
       observationId,
-      documentId: collected.documentId,
+      documentId,
       capturedAt: nowIso(this.clock),
       url: collected.url,
       title: boundText(collected.title, 512),
@@ -547,12 +587,12 @@ export class AttachedPageSession {
       ...(screenshot ? { screenshot } : {}),
       truncated: collected.truncated,
       ...(collected.continuation ? { continuation: collected.continuation } : {}),
-      warnings: [...new Set([...warnings, 'oopif-unsupported'])],
+      warnings: [...new Set(warnings)],
       provenance: 'untrusted-page'
     }
   }
 
-  async find(params: Record<string, unknown>): Promise<{ observationId: string; elements: BrowserElement[]; truncated: boolean }> {
+  async find(params: Record<string, unknown>): Promise<{ observationId: string; generation: number; controlLeaseId: string; elements: BrowserElement[]; truncated: boolean }> {
     const observation = await this.observe({ ...params, includeScreenshot: false })
     const role = optionalString(params.role, 64)?.toLowerCase()
     const name = optionalString(params.name, 240)?.toLowerCase()
@@ -564,27 +604,31 @@ export class AttachedPageSession {
       if (text && !(`${element.name ?? ''} ${element.text ?? ''}`).toLowerCase().includes(text)) return false
       return true
     }).slice(0, maxResults)
-    return { observationId: observation.observationId, elements, truncated: elements.length === maxResults }
+    return { observationId: observation.observationId, generation: this.generation, controlLeaseId: this.controlLeaseId, elements, truncated: elements.length === maxResults }
   }
 
   async extract(params: Record<string, unknown>): Promise<{ provenance: 'untrusted-page'; text: string; truncated: boolean }> {
+    // With a ref the observation is already narrowed to that element and what it holds.
     const observation = await this.observe({ ...params, includeScreenshot: false })
-    const ref = optionalString(params.ref, 160)
-    const selected = ref ? observation.elements.filter((element) => element.ref === ref) : observation.elements
-    const text = boundText(selected.map((element) => [element.role, element.name, element.text].filter(Boolean).join(' ')).join('\n'), 8_000)
-    return { provenance: 'untrusted-page', text, truncated: text.length >= 8_000 }
+    const text = boundText(observation.elements.map((element) => [element.role, element.name, element.text].filter(Boolean).join(' ')).join('\n'), 8_000)
+    return { provenance: 'untrusted-page', text, truncated: observation.truncated || text.length >= 8_000 }
   }
 
   async wait(params: Record<string, unknown>, signal?: AbortSignal): Promise<BrowserObservation> {
     const condition = validateBrowserWait(params.condition ?? params)
     const timeoutMs = typeof params.timeoutMs === 'number' ? params.timeoutMs : 5_000
     const deadline = Date.now() + Math.min(timeoutMs, 30_000)
-    let observation = await this.observe(params)
+    const tab = await this.resolveTab(params.tabId)
+    // The element waited for, by its node: every observation mints new refs, so the caller's ref never reappears.
+    const node = condition.type === 'element' ? this.resolveHeldRef(tab, condition.ref, params.observationId).backendNodeId : undefined
+    // An element condition's ref is what it waits for, not a narrowing of what it reads.
+    const observeParams = { ...params, ref: undefined }
+    let observation = await this.observe(observeParams)
     while (Date.now() < deadline) {
       if (signal?.aborted) fail('cancelled', 'Wait cancelled')
-      if (this.matchWait(observation, condition)) return observation
+      if (await this.matchWait(observation, condition, tab, node)) return observation
       await new Promise((resolve) => setTimeout(resolve, 100))
-      observation = await this.observe(params)
+      observation = await this.observe(observeParams)
     }
     fail('timeout', 'Wait condition was not met')
   }
@@ -754,9 +798,12 @@ export class AttachedPageSession {
     // Dispatched from the moment it is sent: its own new document never fences it (`invalidateDocument`).
     this.inFlight = { requestId, tab, actionType: 'navigate', dispatched: true, abort }
     const endNavigation = tab.activity.beginOwnNavigation()
+    let sameDocument = this.sameDocumentAs(tab, target)
     try {
-      await cdp.send('Page.navigate', { url: target }, { sessionId: ATTACHED_CDP_SESSION, signal: abort.signal })
-      await waitForLoad(cdp, ATTACHED_CDP_SESSION, 15_000, abort.signal)
+      const sent = await cdp.send<{ frameId?: string; loaderId?: string }>('Page.navigate', { url: target }, { sessionId: ATTACHED_CDP_SESSION, signal: abort.signal })
+      sameDocument ||= sameDocumentNavigation(sent)
+      // A hash change keeps its document: there is no load to wait for.
+      if (!sameDocument) await waitForLoad(cdp, ATTACHED_CDP_SESSION, 15_000, abort.signal)
     } catch (error) {
       if (fence.aborted && fence.reason === PREEMPTED) fail('human_controlled', browserTakeoverMessage('unknown', 'The person'))
       if (signal?.aborted) fail('cancelled', 'Stopped while the page was loading; it may still be loading')
@@ -766,7 +813,7 @@ export class AttachedPageSession {
       fence.removeEventListener('abort', onFence)
       signal?.removeEventListener('abort', onSignal)
       if (this.inFlight?.requestId === requestId) this.inFlight = null
-      this.refs.invalidateTab(tab.state.publicId)
+      if (!sameDocument) this.refs.invalidateTab(tab.state.publicId)
     }
   }
 
@@ -801,7 +848,9 @@ export class AttachedPageSession {
     }
     this.inFlight = { requestId: request.requestId, tab, actionType: request.action.type, dispatched: false, abort }
     let dispatched = false
-    const navigates = ['navigate', 'reload', 'back', 'forward'].includes(request.action.type)
+    const navigates = NAVIGATING_ACTIONS.has(request.action.type)
+    // A hash change keeps its document: nothing loads, and its refs stay.
+    const sameDocument = request.action.type === 'navigate' && this.sameDocumentAs(tab, browserNavigationUrl(request.action.url))
     let endNavigation: (() => void) | undefined
     try {
       await this.journal.append({
@@ -873,7 +922,7 @@ export class AttachedPageSession {
           await keyboardFocus?.release(request.controlLeaseId === this.controlLeaseId)
         }
       }
-      if (request.action.type === 'navigate' || request.action.type === 'reload' || request.action.type === 'back' || request.action.type === 'forward') {
+      if (navigates && !sameDocument) {
         await waitForLoad(this.requireCdp(tab), ATTACHED_CDP_SESSION, request.timeoutMs, abort.signal)
         this.refs.invalidateTab(state.publicId)
       }
@@ -883,14 +932,8 @@ export class AttachedPageSession {
         if (value.value !== request.action.text) fail('not_actionable', 'Fill did not stick')
       }
       const observation = await this.observe({ tabId: state.publicId })
-      const fingerprint = JSON.stringify({
-        action: request.action.type,
-        target: 'target' in request.action ? request.action.target : 'from' in request.action ? [request.action.from, request.action.to] : undefined
-      })
-      this.repeatedActionCount = fingerprint === this.lastActionFingerprint ? this.repeatedActionCount + 1 : 1
-      this.lastActionFingerprint = fingerprint
-      if (this.repeatedActionCount > 3 && !request.expected) fail('no_progress', 'Repeated browser action made no observable progress; refresh or request human takeover')
-      if (request.expected && !this.matchWait(observation, request.expected)) {
+      if (this.repeats.record(request.action, observation) && !request.expected) fail('no_progress', NO_PROGRESS_MESSAGE)
+      if (request.expected && !(await this.matchWait(observation, request.expected, tab, this.expectedNode(tab, request)))) {
         const result: BrowserActionResult = {
           requestId: request.requestId, outcome: 'unverified', dispatched: true, observation, artifactIds: [],
           code: 'timeout', message: 'Expected state was not observed'
@@ -932,7 +975,7 @@ export class AttachedPageSession {
           outcome,
           dispatched: true,
           artifactIds: [],
-          code: 'worker_disconnected',
+          code: unknownEffectCode(error),
           message: error instanceof Error ? error.message : String(error)
         }
       }
@@ -1056,9 +1099,11 @@ export class AttachedPageSession {
     tab.attached = true
     transport.on('disconnect', () => this.handleDisconnect(tab, transport))
     transport.on('Page.frameNavigated', (params) => this.handleFrameNavigated(tab, params))
-    tab.stopNav = tab.guest.guest.onNavigated((url) => {
+    tab.stopNav = tab.guest.guest.onNavigated((url, inPage) => {
       tab.state.url = sanitizeUrl(url)
-      this.invalidateDocument(tab)
+      // A hash or history change keeps the document, its refs, and the step running in it.
+      if (inPage) { this.touch(); this.emitControl(tab); return }
+      this.invalidateDocument(tab, 'guest')
     })
     const cdp = this.requireCdp(tab)
     await Promise.all([
@@ -1083,17 +1128,21 @@ export class AttachedPageSession {
     const cdp = this.requireCdp(tab)
     if (target.kind === 'image-point') {
       const observation = this.observations.get(request.observationId)
-      if (!observation || !observation.screenshot || observation.tabId !== state.publicId || observation.generation !== this.generation || observation.documentId !== state.documentId) {
+      if (!observation || observation.tabId !== state.publicId || observation.generation !== this.generation || observation.documentId !== state.documentId) {
         fail('stale_observation', 'Image point geometry is stale')
       }
-      const mapped = imagePointToViewport(target.point, observation.screenshot, observation.viewport)
+      if (!observation.screenshot) fail('stale_observation', 'Observation has no screenshot; take a screenshot before using image-point targeting')
+      let mapped: { x: number; y: number }
+      try { mapped = imagePointToViewport(target.point, observation.screenshot, observation.viewport) }
+      catch { fail('invalid_geometry', 'Image point is outside the screenshot') }
+      // CDP takes whole pixels here; the exact point is kept for the hit test and the input.
       const located = await cdp.send<{ backendNodeId?: number }>('DOM.getNodeForLocation', {
-        x: mapped.x, y: mapped.y, includeUserAgentShadowDOM: false
+        x: Math.round(mapped.x), y: Math.round(mapped.y), includeUserAgentShadowDOM: false
       }, { sessionId: ATTACHED_CDP_SESSION, signal: this.inFlight?.abort.signal })
       if (!located.backendNodeId) fail('not_actionable', 'No DOM target exists at the image point')
       const prepared = await prepareActionableTarget(cdp, ATTACHED_CDP_SESSION, {
         backendNodeId: located.backendNodeId, frameRef: 'frame_' + state.frameId, cdpSessionId: ATTACHED_CDP_SESSION, frameId: state.frameId, fingerprint: 'image-point'
-      }, this.inFlight?.abort.signal)
+      }, this.inFlight?.abort.signal, { point: mapped })
       const hit = await cdp.send<{ result?: { value?: { ok?: boolean } } }>('Runtime.callFunctionOn', {
         objectId: prepared.objectId,
         functionDeclaration: 'function(x, y) { const hit = document.elementFromPoint(x, y); return { ok: this === hit || this.contains(hit) }; }',
@@ -1149,7 +1198,71 @@ export class AttachedPageSession {
     }
   }
 
-  private matchWait(observation: BrowserObservation, condition: BrowserWaitCondition): boolean {
+  /**
+   * The ref an earlier observation of this tab and document gave, from the one named first, then the newest. Refused
+   * as stale when no held observation knows it.
+   */
+  private resolveHeldRef(tab: SessionTab, ref: string, observationId?: unknown): Readonly<ObservedNode> {
+    const ids = [...this.observations.keys()].reverse()
+    if (typeof observationId === 'string') ids.unshift(observationId)
+    for (const id of ids) {
+      const entry = this.observations.get(id)
+      if (!entry || entry.tabId !== tab.state.publicId || entry.generation !== this.generation || entry.documentId !== tab.state.documentId || !this.refs.hasObservation(id)) continue
+      try {
+        return this.refs.resolve({ profileId: this.profileId, sessionId: this.id, generation: this.generation, tabId: tab.state.publicId, documentId: entry.documentId, observationId: id }, ref)
+      } catch {
+        continue
+      }
+    }
+    fail('stale_ref', 'Observed ref is not valid for this session')
+  }
+
+  /** The node of an `expected` element condition, when it names one. */
+  private expectedNode(tab: SessionTab, request: BrowserActionRequest): number | undefined {
+    if (request.expected?.type !== 'element') return undefined
+    try { return this.resolveHeldRef(tab, request.expected.ref, request.observationId).backendNodeId } catch { return undefined }
+  }
+
+  /** The box of an element in the tab's viewport, or null when it is not laid out. */
+  private async nodeViewportBounds(tab: SessionTab, node: ObservedNode): Promise<Bounds | null> {
+    try {
+      const quads = await this.requireCdp(tab).send<{ quads?: number[][] }>('DOM.getContentQuads', { backendNodeId: node.backendNodeId }, { sessionId: ATTACHED_CDP_SESSION })
+      const points = (quads.quads ?? []).filter((quad) => quad.length >= 8)
+      if (!points.length) return null
+      const xs = points.flatMap((quad) => [quad[0]!, quad[2]!, quad[4]!, quad[6]!])
+      const ys = points.flatMap((quad) => [quad[1]!, quad[3]!, quad[5]!, quad[7]!])
+      return { x: Math.min(...xs), y: Math.min(...ys), width: Math.max(...xs) - Math.min(...xs), height: Math.max(...ys) - Math.min(...ys) }
+    } catch {
+      return null
+    }
+  }
+
+  /** Whether a URL is the tab's current document with another `#fragment`, as its guest or its last observation knows it. */
+  private sameDocumentAs(tab: SessionTab, target: string): boolean {
+    let live = ''
+    try { live = tab.guest.guest.isDestroyed() ? '' : tab.guest.guest.getURL() } catch { /* gone */ }
+    return (!!live && sameDocumentUrl(live, target)) || sameDocumentUrl(tab.state.url, target)
+  }
+
+  /** Whether the page's document has been parsed (`interactive`) or fully loaded. */
+  private async documentReady(tab: SessionTab): Promise<boolean> {
+    try {
+      const ready = await this.requireCdp(tab).send<{ result?: { value?: unknown } }>('Runtime.evaluate', { expression: 'document.readyState', returnByValue: true }, { sessionId: ATTACHED_CDP_SESSION, timeoutMs: 2_000 })
+      return ready.result?.value === 'complete' || ready.result?.value === 'interactive'
+    } catch {
+      return false
+    }
+  }
+
+  /** The element the observation shows for a node, through its refs. */
+  private elementOfNode(observation: BrowserObservation, backendNodeId: number): BrowserElement | undefined {
+    const identity: ReferenceIdentity = { profileId: this.profileId, sessionId: this.id, generation: this.generation, tabId: observation.tabId, documentId: observation.documentId, observationId: observation.observationId }
+    return observation.elements.find((element) => {
+      try { return this.refs.resolve(identity, element.ref).backendNodeId === backendNodeId } catch { return false }
+    })
+  }
+
+  private async matchWait(observation: BrowserObservation, condition: BrowserWaitCondition, tab: SessionTab, node?: number): Promise<boolean> {
     switch (condition.type) {
       case 'url':
         if (condition.equals) return observation.url === condition.equals
@@ -1159,7 +1272,7 @@ export class AttachedPageSession {
         return condition.present === haystack.includes(condition.text)
       }
       case 'element': {
-        const element = observation.elements.find((entry) => entry.ref === condition.ref)
+        const element = node === undefined ? undefined : this.elementOfNode(observation, node)
         if (!element) return condition.state === 'hidden'
         if (condition.state === 'visible') return element.states.includes('visible')
         if (condition.state === 'hidden') return element.states.includes('hidden')
@@ -1167,7 +1280,7 @@ export class AttachedPageSession {
         return element.states.includes('disabled')
       }
       case 'document-ready':
-        return true
+        return this.documentReady(tab)
     }
   }
 
@@ -1206,27 +1319,33 @@ export class AttachedPageSession {
   private handleFrameNavigated(tab: SessionTab, params: unknown): void {
     const frame = (params as { frame?: { id?: string; parentId?: string; loaderId?: string; url?: string } })?.frame
     if (!frame || frame.parentId) return
+    // The same loader in the same frame is the document already known: nothing to invalidate.
+    if (frame.loaderId && frame.loaderId === tab.state.loaderId && (frame.id ?? tab.state.frameId) === tab.state.frameId) return
     tab.state.loaderId = frame.loaderId ?? tab.state.loaderId
     tab.state.frameId = frame.id ?? tab.state.frameId
     tab.state.url = sanitizeUrl(frame.url ?? tab.state.url)
-    this.invalidateDocument(tab)
+    this.invalidateDocument(tab, 'cdp')
   }
 
-  /** A new document in a tab: its refs go, and a step in that tab that did not navigate it is fenced. */
-  private invalidateDocument(tab: SessionTab): void {
+  /**
+   * A new document in a tab: its refs and pictures go, and a step in that tab that did not navigate it is fenced. The
+   * generation stays (only a change of control moves it): the document id fences what belonged to the old page. One
+   * navigation is reported by both the debugger and the guest; the second report changes nothing.
+   */
+  private invalidateDocument(tab: SessionTab, source: 'cdp' | 'guest'): void {
+    const now = Date.now()
+    const last = tab.state.lastNavigation
+    if (last && last.source !== source && last.url === tab.state.url && now - last.at < NAVIGATION_DEDUPE_MS) {
+      tab.state.lastNavigation = undefined
+      return
+    }
+    tab.state.lastNavigation = { url: tab.state.url, source, at: now }
     const inFlight = this.inFlight?.tab === tab ? this.inFlight : null
-    const ownNavigation = inFlight?.dispatched === true &&
-      ['navigate', 'reload', 'back', 'forward'].includes(inFlight.actionType)
+    const ownNavigation = inFlight?.dispatched === true && NAVIGATING_ACTIONS.has(inFlight.actionType)
     if (inFlight && !ownNavigation) this.fenceInFlight('cancelled')
     tab.state.documentId = 'doc_' + randomUUID()
     this.refs.invalidateTab(tab.state.publicId)
-    // A page changing in a tab the session is not acting in leaves its current work alone.
-    // A new document is a new generation; the control lease stays the same (only a change of control replaces it).
-    if (tab === this.current) {
-      this.generation += 1
-      this.refs = new BrowserReferenceStore({ profileId: this.profileId, sessionId: this.id, generation: this.generation })
-      this.observations.clear()
-    }
+    for (const [id, entry] of this.observations) if (entry.tabId === tab.state.publicId) this.observations.delete(id)
     this.touch()
     this.emitControl(tab)
   }

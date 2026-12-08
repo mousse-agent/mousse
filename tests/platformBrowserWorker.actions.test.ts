@@ -160,6 +160,56 @@ describe.skipIf(!chrome.ok)('atomic action execution', () => {
     await broker.close()
   }, 120_000)
 
+  it('runs five distinct navigations, hash routes among them, without no_progress', async () => {
+    const { broker } = await createInProcessBroker()
+    const opened = await broker.call(workerRequest('profile_distinct', 'session.open', { url: `${origin}/form.html` }))
+    expect(opened.ok, JSON.stringify(opened.error)).toBe(true)
+    const payload = opened.result as { session: BrowserSessionRecord; observation: BrowserObservation }
+    let observation = payload.observation
+    for (const [index, path] of ['/nav-a.html', '/nav-b.html', '/nav-b.html#one', '/nav-b.html#two', '/coordinate.html'].entries()) {
+      const response = await broker.call(workerRequest('profile_distinct', 'act', actParams(payload.session, observation, { type: 'navigate', url: `${origin}${path}` }, `distinct_${index}`)))
+      expect(response.ok, `${path}: ${JSON.stringify(response.error)}`).toBe(true)
+      observation = (response.result as BrowserActionResult).observation!
+    }
+    await broker.close()
+  }, 120_000)
+
+  it('keeps a screenshot and its refs usable after a find on the same page', async () => {
+    const { broker } = await createInProcessBroker()
+    const opened = await broker.call(workerRequest('profile_keep', 'session.open', { url: `${origin}/coordinate.html` }))
+    expect(opened.ok, JSON.stringify(opened.error)).toBe(true)
+    const payload = opened.result as { session: BrowserSessionRecord; observation: BrowserObservation }
+    const shot = await broker.call(workerRequest('profile_keep', 'observe', { sessionId: payload.session.id, includeScreenshot: true }))
+    const screenshot = shot.result as BrowserObservation
+    const found = await broker.call(workerRequest('profile_keep', 'find', { sessionId: payload.session.id, name: 'Point target' }))
+    expect(found.ok, JSON.stringify(found.error)).toBe(true)
+    const result = found.result as { observationId: string; generation: number; controlLeaseId: string; elements: BrowserElement[] }
+    expect(result.generation).toBe(payload.session.generation)
+    expect(result.controlLeaseId).toBe(payload.session.controlLeaseId)
+    // Reading the page again does not make it a new document: the screenshot's point and the earlier ref still work.
+    const again = (await broker.call(workerRequest('profile_keep', 'observe', { sessionId: payload.session.id }))).result as BrowserObservation
+    expect(again.documentId).toBe(screenshot.documentId)
+    const point = imagePointOf(screenshot, middleOf(named(screenshot, 'Point target')))
+    const byPoint = await broker.call(workerRequest('profile_keep', 'act', actParams(payload.session, screenshot, { type: 'click', target: { kind: 'image-point', point } }, 'keep_point')))
+    expect(byPoint.ok, JSON.stringify(byPoint.error)).toBe(true)
+    const byRef = await broker.call(workerRequest('profile_keep', 'act', actParams(payload.session, payload.observation, { type: 'click', target: { kind: 'ref', ref: named(payload.observation, 'Point target').ref } }, 'keep_ref')))
+    expect(byRef.ok, JSON.stringify(byRef.error)).toBe(true)
+    await broker.close()
+  }, 120_000)
+
+  it('waits for an element to disappear instead of passing at once', async () => {
+    const { broker } = await createInProcessBroker()
+    const opened = await broker.call(workerRequest('profile_gone', 'session.open', { url: `${origin}/disappears.html` }))
+    expect(opened.ok, JSON.stringify(opened.error)).toBe(true)
+    const payload = opened.result as { session: BrowserSessionRecord; observation: BrowserObservation }
+    const going = named(payload.observation, 'Going soon')
+    const waited = await broker.call(workerRequest('profile_gone', 'wait', { sessionId: payload.session.id, observationId: payload.observation.observationId, condition: { type: 'element', ref: going.ref, state: 'hidden' }, timeoutMs: 5_000 }))
+    expect(waited.ok, JSON.stringify(waited.error)).toBe(true)
+    // Passed only once the button was gone, not because the ref was new.
+    expect((waited.result as BrowserObservation).elements.some((element) => element.name === 'Going soon')).toBe(false)
+    await broker.close()
+  }, 120_000)
+
   it('does not automatically replay an action after disconnect', async () => {
     const { broker } = await createInProcessBroker()
     const opened = await broker.call(workerRequest('profile_disc', 'session.open', { url: `${origin}/form.html` }))
