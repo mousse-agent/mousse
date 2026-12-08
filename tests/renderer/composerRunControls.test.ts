@@ -291,6 +291,22 @@ describe('composer model picker', () => {
     expect(footer()).toBeNull()
   })
 
+  it('turns Ultracode off on a model whose only level is Ultracode, and shows it off afterwards', () => {
+    const solo: LlmModelOption = { id: 'solo', label: 'Solo 1', efforts: ['ultracode'], thinkingOff: false }
+    const ultracodeButton = () => footer()!.querySelector<HTMLButtonElement>('.model-picker-ultracode')!
+    const on = render({ models: [solo, sonnet], modelId: 'solo:ultracode' })
+    expect(ultracodeButton().getAttribute('aria-pressed')).toBe('true')
+    act(() => ultracodeButton().click())
+    // No other level to fall back to: the model runs with no level saved, at its agent's default.
+    expect(on.onModelSelect).toHaveBeenCalledWith('claude-subscription', 'solo', undefined)
+
+    act(() => root.unmount())
+    root = createRoot(host)
+    render({ models: [solo, sonnet], modelId: 'solo' })
+    expect(ultracodeButton().getAttribute('aria-pressed')).toBe('false')
+    expect(modelButton().textContent).not.toContain('Ultracode')
+  })
+
   it('puts the favorites star at the top of the provider rail, with no "All" item', () => {
     render({ providers: [provider([opus, sonnet]), provider([{ id: 'gpt', label: 'GPT-5.5' }], false, 'Codex', 'codex')] })
     const rail = document.querySelector('.model-picker-rail')!
