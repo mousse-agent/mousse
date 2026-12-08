@@ -22,7 +22,7 @@ const thread = (id: string, name: string, over: Partial<Thread> = {}): Thread =>
 
 type AppPatch = Partial<ReturnType<typeof useAppStore.getState>>
 const appInitial = useAppStore.getInitialState()
-const appKeys = ['projects', 'threads', 'threadActivity', 'activeThreadId', 'threadsSidebarView', 'threadsSidebarOpen', 'notifyBotThreads'] as const
+const appKeys = ['projects', 'threads', 'threadActivity', 'activeThreadId', 'threadsSidebarView', 'threadsSidebarOpen', 'notifyBotThreads', 'threadFeedGroupByStatus'] as const
 const appOriginal = Object.fromEntries(appKeys.map((key) => [key, appInitial[key]])) as AppPatch
 
 /** Server rendering reads the store's initial state, so patch both it and the live state. */
@@ -94,7 +94,8 @@ describe('the Needs me group', () => {
   })
 
   it('holds a waiting thread in the Threads view, which leaves it out of the list below', () => {
-    setStore({ projects, threads, threadActivity: waiting, threadsSidebarView: 'threads' })
+    // Ungrouped, so the working thread left below is a card rather than folded into the closed Working section.
+    setStore({ projects, threads, threadActivity: waiting, threadsSidebarView: 'threads', threadFeedGroupByStatus: false })
     const html = sidebar()
     expect(titlesIn(html.replace(needsMeSection(html), ''))).toEqual(['Refactor'])
   })
