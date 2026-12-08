@@ -32,6 +32,12 @@ export interface AcpQuirks {
    * (`LiveProcessHost.backgroundWork`) and runs each reactive wakeup as a `provider-continuation` turn.
    */
   backgroundWork?: boolean
+  /**
+   * The agent answers a prompt Google refused until the account is verified with "⚠ Verification Required" as its
+   * reply (Antigravity `agy` 1.5): that reply is the verification error, and a last line that may become it is held
+   * back while the reply streams (`acpVerificationReply`, `noticeTailStart`).
+   */
+  verificationNotice?: boolean
 }
 
 export const NO_QUIRKS: Readonly<AcpQuirks> = Object.freeze({})

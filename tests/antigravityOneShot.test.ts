@@ -348,7 +348,7 @@ describe('Antigravity one-shot', () => {
       return { stopReason: 'end_turn' }
     })
     const failed = await s.ask(s.spec(), new AbortController().signal).then(() => undefined, (error: unknown) => error)
-    expect(failed).toMatchObject({ message: expect.stringMatching(/^Google asks you to verify your Antigravity account\./) })
+    expect(failed).toMatchObject({ code: 'provider_verification_required', message: expect.stringMatching(/^Google asks you to verify the Google account Antigravity uses\./) })
   })
 
   it('a stop before it starts launches nothing', async () => {

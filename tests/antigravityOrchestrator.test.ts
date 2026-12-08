@@ -14,6 +14,8 @@ import { inProcessAgent } from '../src/mms/run/testkit/acpAgent'
 import { ThreadRuntimeManager } from '../src/mms/runtime/ThreadRuntimeManager'
 import { BACKGROUND_SUMMARY } from '../src/shared/agentActivity'
 import { phase6Daemon, waitFor } from './run/phase6Fixture'
+import { VERIFICATION_REQUIRED_CODE } from '../src/shared/harness/verification'
+import { AGY_VERIFICATION_ERROR_TEXT, VERIFY_URL } from './fixtures/agyVerification'
 
 it('persists ACP replies and accepted steer in canonical context and forwards it on the next turn', async () => {
   const home = mkdtempSync(join(realpathSync(tmpdir()), 'mousse-acp-orchestrator-'))
@@ -286,6 +288,61 @@ it('replies in a No Project Antigravity thread started from another computer', a
   } finally {
     await main.stop()
     vi.restoreAllMocks()
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+it("never keeps agy's verification notice as the thread's reply: the turn's error offers Google's verify page", async () => {
+  const home = mkdtempSync(join(realpathSync(tmpdir()), 'mousse-agy-verify-orch-'))
+  const previousHome = process.env.MOUSSE_HOME
+  process.env.MOUSSE_HOME = home
+  const workspace = join(home, 'workspace')
+  mkdirSync(workspace)
+  const settingsDir = join(home, 'providers', 'antigravity')
+  mkdirSync(settingsDir, { recursive: true })
+  writeFileSync(join(settingsDir, 'settings.json'), JSON.stringify({ nativeSignedIn: true, models: [{ id: 'gemini-3-pro', label: 'Gemini 3 Pro' }] }))
+  // What agy 1.5 sends when Google answers 403 VALIDATION_REQUIRED: a few words, then its notice, with a normal end.
+  const agent = inProcessAgent((app: AgentApp) => {
+    app
+      .onRequest(methods.agent.initialize, () => ({ protocolVersion: PROTOCOL_VERSION, agentCapabilities: {}, authMethods: [] }))
+      .onRequest(methods.agent.session.new, () => ({
+        sessionId: 'agy-verify-1',
+        configOptions: [{ id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: 'gemini-3-pro', options: [{ value: 'gemini-3-pro', name: 'Gemini 3 Pro' }] }]
+      }) as never)
+      .onRequest(methods.agent.session.setConfigOption, () => ({ configOptions: [] }))
+      .onRequest(methods.agent.session.prompt, async (c) => {
+        for (const text of ['Reading the repository.\n\n', '\u26A0 Verif', 'ication Required'])
+          await c.client.notify(methods.client.session.update, { sessionId: 'agy-verify-1', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } } })
+        return { stopReason: 'end_turn' as const }
+      })
+  })
+  // The error agy saved for the session, as its connection reads it (`AcpConnection.nativeError`).
+  const service = new AntigravityProviderService(home, home, new UserQuestionService(), undefined, {
+    connect: (request) => Object.assign(agent.connect(request), { nativeError: () => AGY_VERIFICATION_ERROR_TEXT }),
+    findUserAgy: () => process.execPath
+  })
+  const d = phase6Daemon(home, [], { drivers: [antigravityDriver({ builtIn: () => service })] })
+  d.orch.setRuntimeManager(new ThreadRuntimeManager())
+  d.settings.provider = { ...d.settings.provider, llmProvider: 'antigravity', instanceId: 'antigravity', model: 'gemini-3-pro' }
+  try {
+    const project = d.projects.openProject(workspace)
+    const thread = d.store.createThread('Verify account', project.id, workspace)
+    await d.orch.send({ content: 'what changed?', mode: 'agent' }, false, { threadId: thread.id, clientRequestId: 'req-verify' })
+    const messages = d.orch.getMessages(thread.id)
+    // The notice is in no row: not as the reply, nor as the failed turn's incomplete words.
+    expect(messages.filter((message) => message.content.includes('Verification Required'))).toEqual([])
+    expect(messages.some((message) => message.role === 'assistant' && message.content.includes('Reading the repository.'))).toBe(true)
+    const failure = messages.find((message) => message.role === 'system' && message.error)
+    expect(failure?.error).toMatchObject({ code: VERIFICATION_REQUIRED_CODE, details: { verifyUrl: VERIFY_URL } })
+    // The link is the error's Verify account, never its words.
+    expect(failure?.content).not.toContain('accounts.google.com')
+    expect(failure?.error?.message).not.toContain('accounts.google.com')
+  } finally {
+    service.stop()
+    await d.stop()
+    vi.restoreAllMocks()
+    if (previousHome === undefined) delete process.env.MOUSSE_HOME
+    else process.env.MOUSSE_HOME = previousHome
     rmSync(home, { recursive: true, force: true })
   }
 })

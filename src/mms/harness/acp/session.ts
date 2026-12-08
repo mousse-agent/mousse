@@ -39,7 +39,7 @@ import {
 import type { AcpQuirks } from './quirks'
 import { answerBotPermission, checkBotFileRequest } from './botApprovals'
 import type { BotAuthority } from '../../../shared/bots/personal/authority'
-import { acpAgentError, acpQuotaReply, acpVerificationReply, agentCancelledError, promptStopOutcome } from './stopReason'
+import { acpAgentError, acpQuotaReply, acpVerificationReply, agentCancelledError, noticeTailStart, promptStopOutcome } from './stopReason'
 import { ONE_SHOT_INSTRUCTION } from '../oneShot/runner'
 
 /** A subagent's role from its launch arguments; empty when they name none. */
@@ -1796,8 +1796,20 @@ export class AcpSessions {
     let text = ''
     let thinking = ''
     // The blank line Mousse puts between prompts' replies is its own, not the agent's: a row it opens drops it.
+    // agy writes its notice that Google asks to verify the account as its reply (`acpVerificationReply`): a last line
+    // that may become that notice is held back while the reply streams, so it never shows or is kept as the answer.
+    // It is shown once the prompt ends as an answer, or as soon as the line becomes anything else.
+    const holdsNotice = this.options.quirks.verificationNotice === true
+    let shownText = ''
+    const showText = (all = false): void => {
+      const visible = all || !holdsNotice ? text : text.slice(0, noticeTailStart(text))
+      if (visible.length <= shownText.length) return
+      shownText = visible
+      input.onText(visible)
+    }
     const appendTextSeparator = (): void => {
       if (!text) return
+      showText(true)
       input.onTextSeparator?.(text.length, '\n\n')
       text += '\n\n'
     }
@@ -1911,7 +1923,7 @@ export class AcpSessions {
         if (chunk) for (const sub of launchedSubagents.values()) sub.sawTextInStep = true
         if (chunk.length > 0) {
           text += chunk
-          input.onText(text)
+          showText()
         }
       }
       if (event.sessionUpdate === 'usage_update') {
@@ -2430,9 +2442,11 @@ export class AcpSessions {
           // agy also ends a prompt normally whose reply is its notice that Google asks to verify the account: never an
           // answer (a bot would post it as its reply), the verification error, with Google's link from agy's own record.
           const prompted = active
-          const verify = acpVerificationReply(text, label, this.options.usageLimitProvider, () => prompted.nativeError?.(prompted.sessionId!))
+          const verify = holdsNotice ? acpVerificationReply(text, label, this.options.usageLimitProvider, () => prompted.nativeError?.(prompted.sessionId!)) : undefined
           if (verify) throw verify
         }
+        // An answer: what was held back is its own words.
+        showText(true)
         input.signal?.throwIfAborted()
         if (steerFailure) throw steerFailure
         // The prompt is over and none of its tools runs: a held steer goes in as the next prompt, with no cancel
@@ -2517,6 +2531,8 @@ export class AcpSessions {
         this.syncBackgroundWork(active)
       }
       if (turnUsage) input.onUsage?.(turnUsage)
+      // The turn ended as an answer (a reactive continuation's words too): nothing of it is held back.
+      showText(true)
       return text
     } catch (error) {
       // An agent that reopens a saved session by `session/resume` keeps it after a failed or stopped prompt. The next
@@ -2650,7 +2666,7 @@ export class AcpSessions {
       const quota = oneShotQuota(acpQuotaReply(text, this.options.usageLimitProvider), label)
       if (quota) throw quota
       // Nor is agy's notice that Google asks to verify the account ("⚠ Verification Required").
-      const verify = acpVerificationReply(text, label, this.options.usageLimitProvider, () => active.nativeError?.(active.sessionId!))
+      const verify = quirks.verificationNotice ? acpVerificationReply(text, label, this.options.usageLimitProvider, () => active.nativeError?.(active.sessionId!)) : undefined
       if (verify) throw verify
       return text
     } catch (error) {

@@ -100,25 +100,33 @@ function quotaLimit(text: string, provider: string | undefined, cause: unknown, 
 }
 
 /** The notice agy writes as its reply, or as the reply's last line, when Google asks to verify the account (agy 1.5). */
-const VERIFICATION_NOTICE = /(?:^|\n)[^\S\n]*⚠️?[^\S\n]*Verification Required\s*$/i
+const VERIFICATION_NOTICE = /(?:^|\n)[^\S\n]*\u26A0\uFE0F?[^\S\n]*Verification Required\s*$/i
 
-/** Whether `reply` ends with agy's notice that Google asks to verify the account ("⚠ Verification Required"). */
-export function verificationNotice(reply: string): boolean {
-  return VERIFICATION_NOTICE.test(reply)
+/** The notice's line, as agy writes it, in both forms of its sign, for a line still being written (`noticeTailStart`). */
+const NOTICE_LINES = ['\u26A0 verification required', '\u26A0\uFE0F verification required']
+
+/**
+ * Where the reply's text stops being safe to show while it streams: at the start of its last line when that line may
+ * still become agy's verification notice (it starts the notice, whitespace aside), or is whitespace that may be followed
+ * by it. Anything before is shown; the rest waits for the next chunk or the prompt's end (`acpVerificationReply`).
+ */
+export function noticeTailStart(text: string): number {
+  const start = text.lastIndexOf('\n') + 1
+  const line = text.slice(start).trimStart().replace(/[^\S\n]+/g, ' ').toLowerCase()
+  if (!line) return start
+  return NOTICE_LINES.some((notice) => notice.startsWith(line) || (line.startsWith(notice) && !line.slice(notice.length).trim())) ? start : text.length
 }
 
 /**
  * The error a turn ends with when Google asks to verify the account (403 `VALIDATION_REQUIRED`): never an answer, and
- * not a sign-out, since signing in again does not clear it. `verifyUrl` is Google's page that does, when known; it is
- * in the message, for chats that show only text, and in `details.verifyUrl`, for a link.
+ * not a sign-out, since signing in again does not clear it. `verifyUrl`, Google's page that verifies it, is only in
+ * `details.verifyUrl` (the transcript's and a bot's Verify account): the words reach logs and a bot's next prompt, and
+ * the link carries a sign-in token.
  */
 export function verificationRequiredError(label: string, provider: string | undefined, verifyUrl?: string): AppError {
-  const message = verifyUrl
-    ? `Google asks you to verify your ${label} account. Open the link to verify, then retry: ${verifyUrl}`
-    : `Google asks you to verify your ${label} account. Sign in to that Google account in your browser and complete the verification Google asks for, then retry.`
   return knownAppError({
     code: VERIFICATION_REQUIRED_CODE,
-    message,
+    message: `Google asks you to verify the Google account ${label} uses. Verify it, then retry.`,
     details: { ...(provider ? { provider } : {}), status: 403, ...(verifyUrl ? { verifyUrl } : {}) }
   }, { category: 'denied', retryable: false })
 }
@@ -126,17 +134,22 @@ export function verificationRequiredError(label: string, provider: string | unde
 /**
  * A prompt agy ended normally whose reply ends with its verification notice: never an answer, the verification error.
  * `nativeError` reads why agy ended it from its own files (`AcpConnection.nativeError`), for Google's verify link; it is
- * read only for such a reply. Undefined for any other reply.
+ * read only for such a reply. A reply that is the notice alone is the error on its own word; a notice after other text
+ * is one only when agy's record says Google refused the prompt for verification (an answer may quote the notice last).
+ * Undefined for any other reply.
  */
 export function acpVerificationReply(reply: string, label: string, provider: string | undefined, nativeError?: () => string | undefined): AppError | undefined {
-  if (!verificationNotice(reply)) return undefined
-  let url: string | undefined
+  const notice = VERIFICATION_NOTICE.exec(reply)
+  if (!notice) return undefined
+  let record = ''
   try {
-    url = googleVerifyUrl(nativeError?.() ?? '')
+    record = nativeError?.() ?? ''
   } catch {
-    url = undefined
+    record = ''
   }
-  return verificationRequiredError(label, provider, url)
+  const refused = record.includes('VALIDATION_REQUIRED')
+  if (reply.slice(0, notice.index).trim() && !refused) return undefined
+  return verificationRequiredError(label, provider, refused ? googleVerifyUrl(record) : undefined)
 }
 
 /**

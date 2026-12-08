@@ -347,28 +347,33 @@ describe('Antigravity verification answers', () => {
     const reads: string[] = []
     const { service, input } = fixture(undefined, false, undefined, 'native', AGY_VERIFICATION_REPLY, (sessionId) => { reads.push(sessionId); return record })
     ;(service as unknown as { settings: unknown }).settings = { nativeSignedIn: true, models: [{ id: 'account-model', label: 'Account Model' }] }
-    const error = await service.chat({ ...input, ...extra }).then(() => undefined, (caught: unknown) => caught as AppError)
-    return { error, reads, service }
+    const shown: string[] = []
+    const error = await service.chat({ ...input, ...extra, onText: (text: string) => shown.push(text) }).then(() => undefined, (caught: unknown) => caught as AppError)
+    return { error, reads, service, shown }
   }
 
   it.each([
     ['a thread turn', {}],
     ['a bot chat turn', { bot: true, botAuthority: { check: vi.fn() } }]
   ])("fails %s with Google's verify link instead of answering with the notice", async (_, extra) => {
-    const { error, reads, service } = await verifyOutcome(extra, AGY_VERIFICATION_ERROR_TEXT)
+    const { error, reads, service, shown } = await verifyOutcome(extra, AGY_VERIFICATION_ERROR_TEXT)
     expect(error).toBeDefined()
     expect(error).toMatchObject({ code: VERIFICATION_REQUIRED_CODE, details: { provider: 'antigravity', verifyUrl: VERIFY_URL } })
-    expect(error!.message).toBe(`Google asks you to verify your Antigravity account. Open the link to verify, then retry: ${VERIFY_URL}`)
+    // The link is only in details: the words go to logs and a bot's next prompt.
+    expect(error!.message).toBe('Google asks you to verify the Google account Antigravity uses. Verify it, then retry.')
+    // The notice never streamed as the turn's text.
+    expect(shown.join('')).not.toContain('Verification Required')
     // The link comes from the record of the session the prompt ran in.
     expect(reads).toEqual(['session-1'])
     // Signing in again does not clear it: the entry stays signed in.
     expect((service as unknown as { settings: { nativeSignedIn?: boolean } }).settings.nativeSignedIn).toBe(true)
   })
 
-  it("still fails, saying what to do, when agy's record has no link", async () => {
+  it("still fails, with no link, when agy's record has none", async () => {
     const { error } = await verifyOutcome({}, undefined)
     expect(error).toMatchObject({ code: VERIFICATION_REQUIRED_CODE })
-    expect(error!.message).toMatch(/^Google asks you to verify your Antigravity account\. Sign in to that Google account/)
+    expect(error!.message).toBe('Google asks you to verify the Google account Antigravity uses. Verify it, then retry.')
+    expect((error!.details as { verifyUrl?: string }).verifyUrl).toBeUndefined()
   })
 })
 
