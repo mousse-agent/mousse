@@ -287,7 +287,7 @@ describe('profile start order (H4)', () => {
       undoRetention: { start: () => undefined },
       lifecycle: { cleanup: { start: () => undefined } },
       events: { emit: () => undefined },
-      projects: { listProjects: () => [] },
+      projects: { listProjects: () => [], watchFolders: () => () => undefined },
       threads: { listAllThreads: () => [], startSearchIndexSweep: () => undefined, startBackgroundImport: () => undefined },
       settings: { get: () => ({ appearance: { userThemes: [] } }) },
       wallpapers: { collect: async () => 0 }
