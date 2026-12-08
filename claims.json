@@ -2,6 +2,18 @@
   "version": 1,
   "claims": [
     {
+      "task": "antigravity-account-email",
+      "session": "animatrix-k-9ddd81",
+      "machine": "animatrix-k",
+      "branch": "antigravity-account-email",
+      "paths": [
+        "src/mms/harness/drivers/antigravity.ts",
+        "src/mms/harness/acp/presets/antigravity/AntigravityProviderService.ts"
+      ],
+      "claimedAt": "2026-12-08T07:03:35.537Z",
+      "expiresAt": "2026-12-08T09:03:35.537Z"
+    },
+    {
       "task": "issue-2885-data-url-image-guard",
       "session": "animatrix-k-0e0e2d",
       "machine": "animatrix-k",
