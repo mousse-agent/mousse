@@ -107,7 +107,7 @@ const BOT_COMPACT: Record<string, CompactEntry> = {
   thread_list: {
     grantInvariant: true,
     description: () => [
-      'List your work. scope "bot_work": what you are working on now.',
+      'scope "bot_work" lists your own work. Without scope it lists your owner\'s threads and projects when you may read them, and otherwise your work.',
       lookUp('thread_list', 'your owner\'s threads and projects, filters, paging, models or other computers')
     ].join(' '),
     keep: { scope: { loose: { type: 'string' } } }

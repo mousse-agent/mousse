@@ -64,6 +64,8 @@ describe('a bot\'s hello on a local model (compact profile)', () => {
     for (const { declared } of [few, every]) expect(declared.map((tool) => tool.name).filter((name) => !BOT_COMPACT_CORE_TOOLS.includes(name))).toEqual([])
     expect(every.chars).toBeLessThanOrEqual(CEILING)
     expect(few.chars).toBeLessThanOrEqual(CEILING)
+    // thread_list says what a call without scope lists, as the grant decides it, in the same words for every grant.
+    expect(few.declared.find((tool) => tool.name === 'thread_list')!.description).toMatch(/scope "bot_work" lists your own work\. Without scope it lists your owner's threads and projects when you may read them/)
     // The grant changes what the bot holds, never what its requests declare.
     expect(every.json).toBe(few.json)
     // ...while the wide grant does hold more, registered hidden.
