@@ -158,6 +158,23 @@ describe('definitions through the gateway', () => {
     expect(defs.turns).toEqual([])
   })
 
+  it('tells a definition’s runtime the Compact context setting, as a thread’s turn is told it', async () => {
+    const stored = publish('claude-code', `pi:${PROVIDER}`)
+    const resolved = resolver.resolve({ definitionId: stored.id, revision: stored.revision })
+    // Turned off: the runtime clears and compacts nothing ahead of an overflow (Pi's tool-output clearing reads this).
+    settings.context = { ...settings.context, compactionEnabled: false }
+    defs.outputs.push(say('off'))
+    await orch.runAgentDefinition(request(resolved, store.createThread('off').id))
+    expect(defs.turns.at(-1)!.host.context.compactionOff).toBe(true)
+    expect(defs.turns.at(-1)!.host.context.compactionTokens).toBeUndefined()
+    // A chosen size: the runtime compacts at it.
+    settings.context = { ...settings.context, compactionEnabled: true, compactionTokens: 300_000 }
+    defs.outputs.push(say('sized'))
+    await orch.runAgentDefinition(request(resolved, store.createThread('sized').id))
+    expect(defs.turns.at(-1)!.host.context.compactionOff).toBeUndefined()
+    expect(defs.turns.at(-1)!.host.context.compactionTokens).toBe(300_000)
+  })
+
   it('runs the same stored kind on a runtime that holds definitions, with its own session, instructions, grants and limits', async () => {
     const stored = publish('claude-code', `pi:${PROVIDER}`)
     const before = revisionBytes(stored.revision)

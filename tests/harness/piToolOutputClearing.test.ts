@@ -44,25 +44,30 @@ afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup()
 })
 
-/** A 32k-token model; Pi's own compaction is off, so only the clearing changes the context. */
-const setup = (options: SetupOptions = {}) => setupEngine(cleanups, {
+/** A 32k-token model (or `window`); Pi's own compaction is off, so only the clearing changes the context. */
+const setup = (options: SetupOptions = {}, window = 32_000) => setupEngine(cleanups, {
   compaction: () => false,
-  models: (url) => [{ id: 'mock-model', name: 'Mock model', api: 'openai-completions', provider: 'mock', baseUrl: `${url}/v1`, reasoning: false, input: ['text'], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 32_000, maxTokens: 2048, compat: { supportsStore: false, supportsDeveloperRole: false } }],
+  models: (url) => [{ id: 'mock-model', name: 'Mock model', api: 'openai-completions', provider: 'mock', baseUrl: `${url}/v1`, reasoning: false, input: ['text'], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: window, maxTokens: 2048, compat: { supportsStore: false, supportsDeveloperRole: false } }],
   ...options
 })
 
 const FILES = ['a', 'b', 'c', 'd', 'e', 'f']
 
-/** Reads each file in turn, then answers; reports the request's size as its prompt tokens (four characters a token). */
-function readEachFile(project: string) {
+/**
+ * Reads the files one step each (or, `together`, all in one step), then answers; reports the request's size as its
+ * prompt tokens (four characters a token).
+ */
+function readEachFile(project: string, together = false) {
   let index = 0
+  const read = (name: string, position: number, step: number) => ({ index: position, id: `call_${step}_${position}`, type: 'function', function: { name: 'read', arguments: JSON.stringify({ path: join(project, `${name}.txt`) }) } })
   return (request: RecordedRequest, res: ServerResponse) => {
     const step = index
     index += 1
     const usage = { prompt_tokens: Math.ceil(request.body.length / 4), completion_tokens: 5, total_tokens: Math.ceil(request.body.length / 4) + 5 }
-    const chunks: unknown[] = step < FILES.length
+    const reads = together ? (step === 0 ? FILES : []) : step < FILES.length ? [FILES[step]] : []
+    const chunks: unknown[] = reads.length
       ? [
-          { id: 'c', object: 'chat.completion.chunk', choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: `call_${step}`, type: 'function', function: { name: 'read', arguments: JSON.stringify({ path: join(project, `${FILES[step]}.txt`) }) } }] } }] },
+          { id: 'c', object: 'chat.completion.chunk', choices: [{ index: 0, delta: { tool_calls: reads.map((name, position) => read(name, position, step)) } }] },
           { id: 'c', object: 'chat.completion.chunk', choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }], usage }
         ]
       : [
@@ -106,6 +111,30 @@ describe('Pi clears older tool results past half the window', () => {
       .filter((file) => file.endsWith('.jsonl'))
       .flatMap((file) => readFileSync(join(sessions, file), 'utf8').trim().split('\n').map((line) => JSON.parse(line) as { type: string }))
     expect(lines.filter((entry) => entry.type === 'context_edit')).toHaveLength(2)
+  }, 90_000)
+
+  it('below half the window nothing is cleared, though older reads would free enough (a 64k window: 27k used, 8k clearable)', async () => {
+    const { engine, recorder, project } = await setup({}, 64_000)
+    writeFiles(project)
+    recorder.respond(readEachFile(project))
+    const turn = harness(project, { prompt: 'Read the files' })
+    expect((await engine.startTurn(turn.input, turn.sink, turn.ctl, turn.host)).text).toBe('done')
+    const last = recorder.requests.at(-1)!.body
+    for (const name of ['A', 'B', 'C', 'D', 'E', 'F']) expect(last).toContain(`FILE-${name}`)
+    expect(last).not.toContain(TOOL_OUTPUT_CLEARED_TEXT)
+  }, 90_000)
+
+  it('the results of the step that just ended are never cleared, even when it read more than the four kept', async () => {
+    const { engine, recorder, project } = await setup()
+    writeFiles(project)
+    recorder.respond(readEachFile(project, true))
+    const turn = harness(project, { prompt: 'Read the files' })
+    expect((await engine.startTurn(turn.input, turn.sink, turn.ctl, turn.host)).text).toBe('done')
+    // Past the trigger, with a and b older than the four most recent: the model still gets all six once.
+    expect(recorder.requests).toHaveLength(2)
+    const last = recorder.requests.at(-1)!.body
+    for (const name of ['A', 'B', 'C', 'D', 'E', 'F']) expect(last).toContain(`FILE-${name}`)
+    expect(last).not.toContain(TOOL_OUTPUT_CLEARED_TEXT)
   }, 90_000)
 
   it('with compaction turned off nothing is cleared', async () => {
