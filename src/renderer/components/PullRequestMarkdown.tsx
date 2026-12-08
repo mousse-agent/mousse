@@ -67,17 +67,29 @@ const components: Components = {
   img: ({ src, alt }) => <CommentImage src={src} alt={alt} />
 }
 
-function htmlImageContent(node: DefaultTreeAdapterMap['node']): Array<Image | Text> {
+const HTML_BLOCK_TAGS = new Set([
+  'address', 'article', 'aside', 'blockquote', 'caption', 'dd', 'details', 'dialog', 'div', 'dl', 'dt', 'fieldset',
+  'figcaption', 'figure', 'footer', 'form', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'header', 'hgroup', 'hr', 'li',
+  'main', 'menu', 'nav', 'ol', 'p', 'pre', 'search', 'section', 'summary', 'table', 'tbody', 'td', 'tfoot', 'th', 'thead', 'tr', 'ul'
+])
+const HTML_TEXT_SEPARATOR: Text = { type: 'text', value: '\n' }
+
+function htmlImageContent(node: DefaultTreeAdapterMap['node'], fragment: { hasImage: boolean }): Array<Image | Text> {
   if ('value' in node) return [{ type: 'text', value: node.value }]
   if ('tagName' in node) {
     if (node.tagName === 'script' || node.tagName === 'style' || node.tagName === 'noscript') return []
     if (node.tagName === 'img') {
+      fragment.hasImage = true
       const url = safeWebUrl(node.attrs.find((attribute) => attribute.name === 'src')?.value)
       const alt = node.attrs.find((attribute) => attribute.name === 'alt')?.value ?? ''
       return url ? [{ type: 'image', url, alt }] : []
     }
+    if (node.tagName === 'br') return [HTML_TEXT_SEPARATOR]
   }
-  return 'childNodes' in node ? node.childNodes.flatMap(htmlImageContent) : []
+  const content = 'childNodes' in node ? node.childNodes.flatMap((child) => htmlImageContent(child, fragment)) : []
+  return 'tagName' in node && HTML_BLOCK_TAGS.has(node.tagName)
+    ? [HTML_TEXT_SEPARATOR, ...content, HTML_TEXT_SEPARATOR]
+    : content
 }
 
 function replaceHtmlImages(parent: Parent): void {
@@ -87,8 +99,10 @@ function replaceHtmlImages(parent: Parent): void {
       return [child]
     }
     // Markdown can put the text on the next line in the same HTML block as the image.
-    const content = htmlImageContent(parseFragment(child.value))
-    if (!content.some((node) => node.type === 'image')) return [child]
+    const fragment = { hasImage: false }
+    const content = htmlImageContent(parseFragment(child.value), fragment)
+    if (!fragment.hasImage) return [child]
+    if (!content.some((node) => node.type === 'image' || node.value.trim())) return []
     if (parent.type === 'root' || parent.type === 'blockquote' || parent.type === 'listItem' || parent.type === 'footnoteDefinition') {
       return [{ type: 'paragraph', children: content }]
     }

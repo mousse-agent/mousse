@@ -662,6 +662,23 @@ describe('comment text is rendered safely', () => {
     expect(html).not.toContain('<strong>More detail</strong>')
   })
 
+  it('keeps the caption when an HTML image URL is rejected', () => {
+    const html = render(ready(detail({ body: '<p><img src="./docs/screenshot.png">Keep this caption.</p>' })))
+    expect(html).toContain('Keep this caption.')
+    expect(html).not.toContain('<img ')
+  })
+
+  it('separates text across HTML line breaks and blocks beside an image', () => {
+    const original = 'https://example.test/before.png'
+    const camo = 'https://camo.githubusercontent.com/before/image'
+    const html = render(ready(detail({
+      body: `<div><img src="${original}">Before<br>After<p>Next</p>End</div>`,
+      imageProxies: { [original]: camo }
+    })))
+    expect(html).toContain(`src="${camo}"`)
+    expect(html).toMatch(/Before\s+After\s+Next\s+End/)
+  })
+
   it.each([
     ['https://github.com/user-attachments/assets/abc', true],
     ['https://github.com/owner/repo/assets/12/abc', true],
