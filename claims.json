@@ -2,16 +2,16 @@
   "version": 1,
   "claims": [
     {
-      "task": "pi-readonly-gate-builtins-only",
-      "session": "Animatrix-b3b8cd",
-      "machine": "Animatrix",
-      "branch": "pi-readonly-gate-builtins-only",
+      "task": "issue-2885-data-url-image-guard",
+      "session": "animatrix-k-0e0e2d",
+      "machine": "animatrix-k",
+      "branch": "issue-2885-data-url-image-guard",
       "paths": [
-        "src/mms/harness/pi/engine.ts",
-        "tests/harness/piRpcProcess.test.ts"
+        "src/mms/protocol/validators.ts",
+        "src/mms/data/threadDb/threadBlobs.ts"
       ],
-      "claimedAt": "2026-12-06T21:18:46.403Z",
-      "expiresAt": "2026-12-06T23:18:46.403Z"
+      "claimedAt": "2026-12-08T05:15:12.701Z",
+      "expiresAt": "2026-12-08T07:15:12.701Z"
     }
   ]
 }
