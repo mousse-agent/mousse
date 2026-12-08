@@ -82,6 +82,19 @@
       "expiresAt": "2026-12-08T23:16:35.250Z"
     },
     {
+      "task": "fix/browser-session-fencing-and-parity",
+      "session": "animatrix-k-08434d",
+      "machine": "animatrix-k",
+      "branch": "fix/browser-session-fencing-and-parity",
+      "paths": [
+        "src/main/browser/automation/session.ts",
+        "src/main/browser/automation/electronGuest.ts",
+        "src/browser-worker/session/Session.ts"
+      ],
+      "claimedAt": "2026-12-08T21:16:51.622Z",
+      "expiresAt": "2026-12-08T23:16:51.622Z"
+    },
+    {
       "task": "fix/browser-tools-catalogue-and-capabilities",
       "session": "animatrix-k-08434d",
       "machine": "animatrix-k",
