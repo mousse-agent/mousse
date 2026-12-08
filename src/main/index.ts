@@ -484,7 +484,10 @@ function startGuiApp(): void {
     })
     attachLinuxWindowShape(mainWindow)
 
-    mainWindow.on('ready-to-show', () => {
+    // Once only: Electron emits `ready-to-show` on this window again for every <webview> guest that draws its first
+    // frame (an applet mounting, a browser tab loading), and `show()` activates the window. On Windows that took focus
+    // from the app the person was working in whenever agent work brought a new webview on screen.
+    mainWindow.once('ready-to-show', () => {
       browserOwner.show()
       if (settings) refreshWindowChrome(browserOwner, settings)
     })
