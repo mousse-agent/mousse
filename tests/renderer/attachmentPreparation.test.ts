@@ -24,13 +24,13 @@ import { THREAD_FILES_MAX, THREAD_FILES_MAX_BYTES } from '../../src/shared/bridg
 const LIMITS: ImageFitLimits = { perImage: 4000, total: 6000, maxImages: 16, maxEdge: 8000 }
 
 /** Decodes the files named in `images` at their size; any other is undecodable. Encoding writes about w×h×quality/8 bytes. */
-function codec(images: Record<string, { width: number; height: number; alpha?: boolean }>): ImageCodec & { decodes: number } {
+function codec(images: Record<string, { width: number; height: number; alpha?: boolean; damaged?: boolean }>): ImageCodec & { decodes: number } {
   const state = {
     decodes: 0,
     size: async (file: Blob) => images[(file as File).name] ?? null,
     decode: async (file: Blob) => {
       const known = images[(file as File).name]
-      if (!known) return null
+      if (!known || known.damaged) return null
       state.decodes += 1
       return {
         width: known.width,
@@ -40,6 +40,10 @@ function codec(images: Record<string, { width: number; height: number; alpha?: b
           new Blob([new Uint8Array(Math.ceil((width * height * quality) / 8))], { type }),
         close: () => undefined
       }
+    },
+    verify: async (file: Blob) => {
+      const known = images[(file as File).name]
+      return known !== undefined && known.damaged !== true
     }
   }
   return state
@@ -82,6 +86,23 @@ describe('fitting attached images', () => {
       const result = await fitImages([{ id: 'x', file: f }], images, LIMITS)
       try { check(result) } catch (error) { throw new Error(`${label}: ${(error as Error).message}`) }
     }
+  })
+})
+
+describe('checking an image before it goes byte for byte', () => {
+  it('sends a damaged image with a whole header, or bytes with no image header, as a file, and a whole one as it is', async () => {
+    const images = codec({ 'whole.png': { width: 40, height: 40 }, 'damaged.png': { width: 40, height: 40, damaged: true } })
+    const result = await fitImages(
+      [
+        { id: 'whole', file: file('whole.png', 900, 'image/png') },
+        { id: 'damaged', file: file('damaged.png', 900, 'image/png') },
+        { id: 'garbage', file: file('garbage.png', 900, 'image/png') }
+      ],
+      images,
+      LIMITS
+    )
+    expect(result.images.map((image) => [image.id, image.changed])).toEqual([['whole', false]])
+    expect(result.asFiles).toEqual([{ id: 'damaged', reason: 'unreadable' }, { id: 'garbage', reason: 'unreadable' }])
   })
 })
 
@@ -143,6 +164,20 @@ describe('preparing attachments as they are attached', () => {
     expect(sent.images).toHaveLength(2)
     expect(sent.images.reduce((sum, image) => sum + image.data.length, 0)).toBeLessThanOrEqual(LIMITS.total)
     expect(fake.decodes).toBe(1)
+  })
+
+  it('never sends a damaged image inline: a file here, refused on a thread of another computer', async () => {
+    const damaged = [attached('d', file('shot.png', 900, 'image/png'))]
+    const local = setup({ 'shot.png': { width: 40, height: 40, damaged: true } })
+    local.preparation.update(damaged, false)
+    await local.settled()
+    expect(chipStatus(local.preparation.getSnapshot().images.get('d'), false)).toMatchObject({ label: 'Sent as file', noPreview: true })
+    expect(preparedSend(damaged, local.preparation.getSnapshot())).toMatchObject({ images: [], files: [{ id: 'd', asPath: true }] })
+
+    const remote = setup({ 'shot.png': { width: 40, height: 40, damaged: true } })
+    remote.preparation.update(damaged, true)
+    await remote.settled()
+    expect(chipStatus(remote.preparation.getSnapshot().images.get('d'), true)).toMatchObject({ label: "Can't be sent", noPreview: true })
   })
 
   it('sends an undecodable image as a file, and on a thread of another computer refuses Send until it is removed', async () => {
