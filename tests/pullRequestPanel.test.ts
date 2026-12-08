@@ -10,7 +10,6 @@ import {
   commentFileLink,
   commentFileTarget,
   groupPullRequestComments,
-  htmlImagesToMarkdown,
   inlineImageUrl,
   checkSummary,
   prepareCommentBody,
@@ -612,12 +611,72 @@ describe('comment text is rendered safely', () => {
     expect(count(html, '<img ')).toBe(2)
     expect(html).toContain('src="https://github.com/user-attachments/assets/abc"')
     expect(html).toContain('src="https://raw.githubusercontent.com/o/r/main/a.png"')
-    expect(html).toContain('>Image: tracker</a>')
-    expect(html).toContain('>Image: plain</a>')
+    expect(html).toContain('Image: tracker · External image not loaded · <a href="https://example.test/a.png" target="_blank" rel="noopener noreferrer">Open image in browser</a>')
+    expect(html).toContain('Image: plain · External image not loaded')
     expect(html).not.toContain('src="https://example.test')
     expect(html).not.toContain('onerror')
     expect(html).not.toContain('data:image')
     expect(html).toContain('(not shown)')
+  })
+
+  it('draws a pasted outside GIF with parentheses through camo and leaves a rejected proxy as a link', () => {
+    const original = 'https://example.test/demo(1).gif'
+    const normalized = 'https://example.test/demo%281%29.gif'
+    const camo = 'https://camo.githubusercontent.com/gif/image'
+    const rejected = 'https://camo.githubusercontent.com.example.test/other.gif'
+    const html = render(ready(detail({
+      body: `<img src="${original}" alt="animation">
+
+<img src="https://example.test/other.gif" alt="other">`,
+      imageProxies: { [normalized]: camo, 'https://example.test/other.gif': rejected }
+    })))
+    expect(count(html, '<img ')).toBe(1)
+    expect(html).toContain(`src="${camo}"`)
+    expect(html).toMatch(/referrerpolicy="no-referrer"/i)
+    expect(html).not.toContain('src="https://example.test')
+    expect(html).not.toContain(`src="${rejected}"`)
+    expect(html).toContain('Image: other · External image not loaded')
+    expect(html).toContain('href="https://example.test/other.gif"')
+  })
+
+  it('draws a GIF inside a recorded HTML paragraph through camo', () => {
+    const { description } = JSON.parse(readFileSync(new URL('./fixtures/github/pr-camo-rest.json', import.meta.url), 'utf8'))
+    const original = /data-canonical-src="([^"]+)"/.exec(description.body_html)?.[1] ?? ''
+    const camo = / src="([^"]+)"/.exec(description.body_html)?.[1] ?? ''
+    const html = render(ready(detail({ body: description.body, imageProxies: { [original]: camo } })))
+    expect(count(html, '<img ')).toBe(1)
+    expect(html).toContain(`src="${camo}"`)
+    expect(html).not.toContain(`src="${original}"`)
+  })
+
+  it('keeps the text directly after an HTML image as plain text', () => {
+    const original = 'https://example.test/before.png'
+    const camo = 'https://camo.githubusercontent.com/before/image'
+    const html = render(ready(detail({
+      body: `<img src="${original}" alt="before">\nThis is the reported result. <strong>More detail</strong>`,
+      imageProxies: { [original]: camo }
+    })))
+    expect(html).toContain(`src="${camo}"`)
+    expect(html).toContain('This is the reported result.')
+    expect(html).toContain('More detail')
+    expect(html).not.toContain('<strong>More detail</strong>')
+  })
+
+  it('keeps the caption when an HTML image URL is rejected', () => {
+    const html = render(ready(detail({ body: '<p><img src="./docs/screenshot.png">Keep this caption.</p>' })))
+    expect(html).toContain('Keep this caption.')
+    expect(html).not.toContain('<img ')
+  })
+
+  it('separates text across HTML line breaks and blocks beside an image', () => {
+    const original = 'https://example.test/before.png'
+    const camo = 'https://camo.githubusercontent.com/before/image'
+    const html = render(ready(detail({
+      body: `<div><img src="${original}">Before<br>After<p>Next</p>End</div>`,
+      imageProxies: { [original]: camo }
+    })))
+    expect(html).toContain(`src="${camo}"`)
+    expect(html).toMatch(/Before\s+After\s+Next\s+End/)
   })
 
   it.each([
@@ -633,13 +692,19 @@ describe('comment text is rendered safely', () => {
     expect(inlineImageUrl(url) !== null).toBe(inline)
   })
 
-  it('turns pasted HTML images into markdown images, whatever else the tag carries', () => {
-    expect(htmlImagesToMarkdown('<img width="300" alt="the [bug]" src="https://example.test/a(1).png" />'))
-      .toBe('![the bug](https://example.test/a%281%29.png)')
-    expect(htmlImagesToMarkdown("<img src='https://example.test/b.png'>")).toBe('![](https://example.test/b.png)')
-    expect(htmlImagesToMarkdown('<img src="javascript:alert(1)">x')).toBe('x')
-    expect(htmlImagesToMarkdown('<img src="file:///etc/passwd">')).toBe('')
-    expect(htmlImagesToMarkdown('no images')).toBe('no images')
+  it('reads only the image URL and alt text from pasted HTML', () => {
+    const html = renderToStaticMarkup(createElement(PullRequestMarkdown, {
+      text: [
+        '<p><img width="300" alt="the [bug]" src="https://raw.githubusercontent.com/o/r/main/a(1).png" srcset="https://example.test/large.png" onerror="x()" /></p>',
+        '<img src="javascript:alert(1)">',
+        '<script><img src="https://raw.githubusercontent.com/o/r/main/hidden.png"></script>',
+        '<!-- <img src="https://raw.githubusercontent.com/o/r/main/comment.png"> -->'
+      ].join('\n\n')
+    }))
+    expect(count(html, '<img ')).toBe(1)
+    expect(html).toContain('src="https://raw.githubusercontent.com/o/r/main/a%281%29.png"')
+    expect(html).toContain('alt="the [bug]"')
+    expect(html).not.toMatch(/width=|srcset=|onerror=|javascript:|hidden\.png|comment\.png/i)
   })
 
   it('removes HTML comments, but not inside code', () => {

@@ -185,6 +185,8 @@ export interface PullRequestDetail extends GitPullRequestInfo {
   closedAt: string | null
   /** Whether the host would merge it now; absent from older daemons, which reads as unknown. */
   mergeState?: PullRequestMergeState
+  /** Outside image address -> GitHub's proxy copy of it (`camo.githubusercontent.com`); absent from older daemons. */
+  imageProxies?: Record<string, string>
 }
 
 /**
