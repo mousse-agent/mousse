@@ -11,36 +11,38 @@ function CaptionIcon({ children }: { children: React.ReactNode }) {
 }
 
 /**
- * Whether the caption buttons should drop their hover look: from the moment the window loses focus until the pointer
- * really moves or presses again. Minimize takes the window away from under the pointer, so Chromium never sees the
- * pointer leave the button; when the window comes back it still holds the pointer's old spot and draws Minimize
- * hovered. A move to that same spot is that replay, not the person, so it does not count.
+ * Whether the caption buttons should drop their hover look: from the moment the window is hidden (minimized) until the
+ * pointer really moves or presses again. Minimize takes the window away from under the pointer, so Chromium never sees
+ * the pointer leave the button; when the window comes back it still holds the pointer's old spot and draws Minimize
+ * hovered. A move of the same pointer to that same spot is that replay, not the person, so it does not count. Losing
+ * focus alone is not enough: focus moving into a webview blurs the page while the pointer is really on a button.
  */
 export function useStaleCaptionHover(): boolean {
   const [stale, setStale] = useState(false)
   useEffect(() => {
-    let last: { x: number; y: number } | null = null
-    // Where the pointer was when the window lost focus; undefined while the hover look is real.
-    let staleAt: { x: number; y: number } | null | undefined
+    let last: { x: number; y: number; pointerType: string } | null = null
+    // Where the pointer was when the window was hidden; undefined while the hover look is real.
+    let staleAt: { x: number; y: number; pointerType: string } | null | undefined
     const clear = () => {
       if (staleAt === undefined) return
       staleAt = undefined
       setStale(false)
     }
-    const blur = () => {
+    const visibility = () => {
+      if (document.visibilityState !== 'hidden') return
       staleAt = last
       setStale(true)
     }
     const move = (event: PointerEvent) => {
-      last = { x: event.clientX, y: event.clientY }
-      if (staleAt && staleAt.x === event.clientX && staleAt.y === event.clientY) return
+      last = { x: event.clientX, y: event.clientY, pointerType: event.pointerType }
+      if (staleAt && staleAt.x === event.clientX && staleAt.y === event.clientY && staleAt.pointerType === event.pointerType) return
       clear()
     }
-    window.addEventListener('blur', blur)
+    document.addEventListener('visibilitychange', visibility)
     window.addEventListener('pointermove', move, true)
     window.addEventListener('pointerdown', clear, true)
     return () => {
-      window.removeEventListener('blur', blur)
+      document.removeEventListener('visibilitychange', visibility)
       window.removeEventListener('pointermove', move, true)
       window.removeEventListener('pointerdown', clear, true)
     }

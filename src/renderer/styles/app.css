@@ -346,7 +346,7 @@ html.platform-darwin .titlebar-left {
   color: white;
 }
 
-/* A caption button the window went away under (Minimize) is not hovered until the pointer moves again
+/* A caption button the window was minimized under is not hovered until the pointer moves again
    (useStaleCaptionHover). */
 .icon-btn-titlebar.titlebar-caption-stale:hover:not(:disabled) {
   background: none;
