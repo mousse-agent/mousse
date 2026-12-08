@@ -217,13 +217,16 @@ function repairedImageAt(root: Skeleton, path: BlobKey[], text: string): Skeleto
   return repaired ? { ...parent, data: repaired.data, mimeType: repaired.mimeType } : undefined
 }
 
+/** A JSON string value that starts as a `data:image/` URL, in any letter case, as `repairedImageDataUrl` accepts it. */
+const INLINE_DATA_URL = /"data:image\//i
+
 /**
- * A payload without blobs whose small images an older phone build sent as `data:` URLs (kept inline, under
- * `BLOB_IMAGE_THRESHOLD`), with each repaired as `repairedImageAt` repairs a blob-backed one. Undefined when nothing
- * changed; a payload that holds no `data:image/` text is not parsed.
+ * A payload whose small images an older phone build sent as `data:` URLs (kept inline, under `BLOB_IMAGE_THRESHOLD`,
+ * also in a row whose other values are in blobs), with each repaired as `repairedImageAt` repairs a blob-backed one.
+ * Undefined when nothing changed; a payload that holds no `data:image/` text is not parsed.
  */
 export function repairInlineImages(payload: string): string | undefined {
-  if (!payload.includes('"data:image/')) return undefined
+  if (!INLINE_DATA_URL.test(payload)) return undefined
   let changed = false
   const walk = (value: Skeleton): Skeleton => {
     if (Array.isArray(value)) return value.map(walk)

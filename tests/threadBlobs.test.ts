@@ -121,6 +121,17 @@ describe('thread blobs', () => {
     expect((loaded[0] as unknown as { toolCall: { details: { data: string } } }).toolCall.details.data).toBe(`data:image/png;base64,${png}`)
   })
 
+  it('repairs a small data: URL image in a row whose other image is in a blob, and a prefix in capitals', () => {
+    const png = Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), randomBytes(200)]).toString('base64')
+    const big = image(3000)
+    store.save(dir, {
+      messages: [message('a', 'x', { images: [{ name: 'big.png', mimeType: 'image/png', data: big }, { name: 'small.png', mimeType: 'image/png', data: `DATA:IMAGE/PNG;BASE64,${png}` }] })]
+    })
+    expect(blobFiles(dir)).toHaveLength(1)
+    const loaded = new ThreadDbStore(client).load(dir).messages
+    expect(loaded[0]!.images!.map((item) => item.data)).toEqual([big, png])
+  })
+
   it('keeps a key named __proto__ when it repairs a small image in the same row', () => {
     const png = Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), randomBytes(200)]).toString('base64')
     const extra = JSON.parse('{"__proto__":{"important":1}}') as Record<string, unknown>

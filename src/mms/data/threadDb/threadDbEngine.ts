@@ -177,7 +177,7 @@ function hydrateRows(dir: string, raw: Array<DbRow & { blob_paths: string | null
     const base = { rid: row.rid, coll: row.coll, ord: row.ord, seq: row.seq }
     if (!row.blob_paths) return { ...base, payload: repairInlineImages(row.payload) ?? row.payload }
     const hydrated = hydratePayload(dir, row.payload, row.blob_paths, options)
-    return { ...base, payload: hydrated.payload, hasBlobs: true, ...(hydrated.missing.length ? { missing: hydrated.missing } : {}) }
+    return { ...base, payload: repairInlineImages(hydrated.payload) ?? hydrated.payload, hasBlobs: true, ...(hydrated.missing.length ? { missing: hydrated.missing } : {}) }
   })
 }
 
