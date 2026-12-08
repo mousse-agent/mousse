@@ -105,34 +105,23 @@ function quotaLimit(text: string, provider: string | undefined, cause: unknown, 
  */
 const VERIFICATION_NOTICE = /^\u26A0\uFE0F?[^\S\n]*Verification Required$/i
 
-/** The start of the notice's line up to its words: whitespace, the sign (either form), whitespace (`VERIFICATION_NOTICE`). */
-const NOTICE_SIGN = /^[^\S\n]*\u26A0\uFE0F?[^\S\n]*/
+/** The notice's start up to its words: the sign (either form), then whitespace (`VERIFICATION_NOTICE`). */
+const NOTICE_SIGN = /^\u26A0\uFE0F?[^\S\n]*/
 const NOTICE_WORDS = 'verification required'
 
 /**
- * Whether `line` (a reply's text from the start of a line to its end) is agy's notice, or may still become it as more is
- * written: the form `VERIFICATION_NOTICE` accepts, or any start of it, with any whitespace after the complete words.
+ * Whether a prompt's whole reply so far may still be agy's notice alone (`acpVerificationReply`): once trimmed, it is
+ * empty, or a start of a form the detector accepts, or one of those forms. Held while it streams, it never shows as an
+ * answer; a reply with any other words is an answer, never held.
  */
-function mayBecomeNotice(line: string): boolean {
-  const sign = NOTICE_SIGN.exec(line)
-  if (!sign || !sign[0].includes('\u26A0')) return false
-  const rest = line.slice(sign[0].length).toLowerCase()
-  return NOTICE_WORDS.startsWith(rest) || (rest.startsWith(NOTICE_WORDS) && !rest.slice(NOTICE_WORDS.length).trim())
-}
-
-/**
- * Where the reply's text stops being safe to show while it streams. What follows the start of its last line with any
- * words in it waits when that line is, or may still become, agy's verification notice (trailing whitespace and line
- * breaks included); so does whitespace after the last line break, which the notice may follow. A reply that is the
- * notice alone is never shown before the prompt ends (`acpVerificationReply`); a notice after other words is shown then.
- */
-export function noticeTailStart(text: string): number {
-  const end = text.trimEnd().length
-  if (end === 0) return 0
-  const start = text.lastIndexOf('\n', end - 1) + 1
-  if (mayBecomeNotice(text.slice(start))) return start
-  // Whitespace after the last line break may still be followed by the notice's sign.
-  return end < text.length ? Math.max(end, text.lastIndexOf('\n') + 1) : text.length
+export function mayBeNoticeReply(reply: string): boolean {
+  const trimmed = reply.trim()
+  if (!trimmed) return true
+  // The sign's emoji form comes in two code units: its first alone may still become it.
+  const sign = NOTICE_SIGN.exec(trimmed)
+  if (!sign) return false
+  const rest = trimmed.slice(sign[0].length).toLowerCase()
+  return NOTICE_WORDS.startsWith(rest) || rest === NOTICE_WORDS
 }
 
 /**

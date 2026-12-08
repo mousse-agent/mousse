@@ -39,7 +39,7 @@ import {
 import type { AcpQuirks } from './quirks'
 import { answerBotPermission, checkBotFileRequest } from './botApprovals'
 import type { BotAuthority } from '../../../shared/bots/personal/authority'
-import { acpAgentError, acpQuotaReply, acpVerificationReply, agentCancelledError, noticeTailStart, promptStopOutcome } from './stopReason'
+import { acpAgentError, acpQuotaReply, acpVerificationReply, agentCancelledError, mayBeNoticeReply, promptStopOutcome } from './stopReason'
 import { ONE_SHOT_INSTRUCTION } from '../oneShot/runner'
 
 /** A subagent's role from its launch arguments; empty when they name none. */
@@ -1798,17 +1798,23 @@ export class AcpSessions {
     let text = ''
     let thinking = ''
     // The blank line Mousse puts between prompts' replies is its own, not the agent's: a row it opens drops it.
-    // agy writes its notice that Google asks to verify the account as its reply (`acpVerificationReply`): a last line
-    // that may become that notice is held back while the reply streams, so it never shows or is kept as the answer.
-    // It is shown once the prompt ends as an answer, or as soon as the line becomes anything else.
+    // agy writes its notice that Google asks to verify the account as a prompt's whole reply (`acpVerificationReply`):
+    // while the prompt's reply so far may still be the notice alone, it is held back, so it never shows or is kept as
+    // the answer. It is shown as soon as it is anything else, before the agent's next tool call or other work, and when
+    // the prompt ends any other way than with the verification error.
     const holdsNotice = this.options.quirks.verificationNotice === true
     let shownText = ''
     // Once a prompt answered while a steer's prompt rides on, what the agent writes is the steer's prompt's: it waits for
     // the separator (`appendTextSeparator`), which puts it after the earlier prompt's words.
     let nextPromptFrom: number | undefined
-    const showText = (all = false): void => {
-      // The earlier prompt's words are held on their own: the next prompt's words, on the same line, change nothing of it.
-      const visible = all || !holdsNotice ? text : text.slice(0, noticeTailStart(text.slice(0, nextPromptFrom ?? text.length)))
+    /**
+     * Shows the reply so far: all of it (`all`), or what is safe to show, which leaves out the running prompt's reply
+     * while it may still be the notice alone (`release` shows it), and a steer's prompt's words until the separator.
+     */
+    const showText = (all = false, release = false): void => {
+      const upTo = nextPromptFrom ?? text.length
+      const visible = all || !holdsNotice ? text
+        : !release && mayBeNoticeReply(text.slice(promptTextStart, upTo)) ? text.slice(0, promptTextStart) : text.slice(0, upTo)
       if (visible.length <= shownText.length) return
       shownText = visible
       input.onText(visible)
@@ -1816,6 +1822,8 @@ export class AcpSessions {
     // Where the reply of the prompt now running starts in `text`: each prompt's reply is read on its own
     // (`acpVerificationReply`), so a steer's prompt that answers with the notice alone is never an earlier answer's quote.
     let promptTextStart = 0
+    /** The verification error a prompt's reply ended the turn with: the one end whose held words stay unshown. */
+    let verificationFailure: unknown
     /**
      * The blank line before the next prompt's reply. `answeredAt` is where `text` ended when the prompt before answered:
      * the agent wrote what came after it once it had answered, so it is the next prompt's (a steer's prompt that writes
@@ -1945,6 +1953,8 @@ export class AcpSessions {
         worked = true
         readCarried()
       }
+      // Work the agent reports after words it wrote comes after them: words held as a possible notice are shown first.
+      if (holdsNotice && event.sessionUpdate && event.sessionUpdate !== 'agent_message_chunk' && PROMPT_WORK_UPDATES.has(event.sessionUpdate)) showText(false, true)
       if (event.sessionUpdate === 'agent_message_chunk' && textContent?.type === 'text') {
         const chunk = textContent.text ?? ''
         if (chunk) for (const sub of launchedSubagents.values()) sub.sawTextInStep = true
@@ -2460,7 +2470,7 @@ export class AcpSessions {
           // anything else is its words, shown with it (`appendTextSeparator`).
           if (holdsNotice && !cancelSent && !active.cancelRequested && !input.signal?.aborted) {
             const verify = acpVerificationReply(text.slice(promptTextStart, answeredAt), label, this.options.usageLimitProvider)
-            if (verify) throw verify
+            if (verify) throw (verificationFailure = verify)
           }
           const taken = riding
           riding = undefined
@@ -2489,7 +2499,7 @@ export class AcpSessions {
           // agy also ends a prompt normally whose reply is its notice that Google asks to verify the account: never an
           // answer (a bot would post it as its reply), the verification error. This prompt's reply alone is read.
           const verify = holdsNotice ? acpVerificationReply(text.slice(promptTextStart), label, this.options.usageLimitProvider) : undefined
-          if (verify) throw verify
+          if (verify) throw (verificationFailure = verify)
         }
         // An answer: what was held back is its own words.
         showText(true)
@@ -2581,6 +2591,8 @@ export class AcpSessions {
       showText(true)
       return text
     } catch (error) {
+      // A prompt that ended any other way than with agy's notice keeps what it wrote: held words are its own.
+      if (error !== verificationFailure) showText(true)
       // An agent that reopens a saved session by `session/resume` keeps it after a failed or stopped prompt. The next
       // turn may resume it when the agent holds what Mousse's history then says: a prompt of this turn reached it, the
       // session already held the conversation before it (resumed or reused) or the agent worked on it (a new session's

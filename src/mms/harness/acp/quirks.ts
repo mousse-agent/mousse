@@ -34,8 +34,8 @@ export interface AcpQuirks {
   backgroundWork?: boolean
   /**
    * The agent answers a prompt Google refused until the account is verified with "⚠ Verification Required" as its
-   * reply (Antigravity `agy` 1.5): that reply is the verification error, and a last line that may become it is held
-   * back while the reply streams (`acpVerificationReply`, `noticeTailStart`).
+   * reply (Antigravity `agy` 1.5): that reply is the verification error, and a prompt's reply that may still be it is
+   * held back while it streams (`acpVerificationReply`, `mayBeNoticeReply`).
    */
   verificationNotice?: boolean
 }
