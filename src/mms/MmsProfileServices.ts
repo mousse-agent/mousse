@@ -3716,6 +3716,13 @@ export class MmsProfileServices {
   private async startMcpServer(): Promise<void> {
     try {
       await this.mcpServer.start()
+      // It starts before the webhook listener, on a port the system picks: one that is the webhooks' own is given back.
+      const webhooks = this.config.getScheduledSection().webhooks
+      const webhookPort = webhooks?.enabled ? String(scheduledWebhookPort(webhooks.port)) : undefined
+      for (let tries = 0; webhookPort && new URL(this.mcpServer.url).port === webhookPort && tries < 3; tries++) {
+        await this.mcpServer.stop()
+        await this.mcpServer.start()
+      }
       this.orchestrator.setMcpAttachment(this.mcpServer)
     } catch (error) {
       console.warn('Mousse MCP server failed to start; vendor runtimes run without Mousse tools', error)
